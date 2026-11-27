@@ -286,7 +286,7 @@ function showWindow(): BrowserWindow {
 function showNeeds(count: number): void {
   needsCount = count;
   tray?.setTitle(count ? ` ${count}` : '');
-  tray?.setToolTip(count ? `Relay: ${count} need${count === 1 ? 's' : ''} you` : 'Relay');
+  tray?.setToolTip(count ? `Relay: ${count} action${count === 1 ? '' : 's'} required` : 'Relay');
   app.dock?.setBadge(count ? String(count) : '');
 }
 

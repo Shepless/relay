@@ -12,6 +12,7 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { mapLayout } from './Roadmap';
+import { homeActions } from './Home';
 import { AgentList, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { FileRow, splitActions } from '../kit';
@@ -579,10 +580,10 @@ suite('The plan: outcome, checks and tasks', () => {
 suite('The full layout: getting around', () => {
   const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
 
-  test('the rail has nine sections, Home first, with Settings last; six of them have a list, and the Roadmap and the Board are drawn on the whole middle', () => {
+  test('the rail has nine sections, Home first, with Settings last; five of them have a list, and Home, the Roadmap and the Board are drawn on the whole middle', () => {
     assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Product', 'Roadmap', 'Board', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
-    assert.deepEqual(LISTED, ['slices', 'product', 'chats', 'agents', 'usage', 'knowledge']);
-    assert.deepEqual(CANVASED, ['roadmap', 'board']);
+    assert.deepEqual(LISTED, ['product', 'chats', 'agents', 'usage', 'knowledge']);
+    assert.deepEqual(CANVASED, ['slices', 'roadmap', 'board']);
     // (closing the panel over them puts what was picked there away)
     assert.equal(shown(go.unpick(go.pick(go.section(START, 'roadmap'), sliceView('a.md')))), undefined);
     assert.deepEqual([START.section, START.over, START.opened, shown(START)], ['slices', [], false, undefined]);
@@ -1005,5 +1006,16 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     assert.ok((at.get('a') as { y: number }).y < (at.get('d') as { y: number }).y, 'two that need nothing: one under the other');
     assert.deepEqual(bands.map((band) => band.id), ['A', 'B']);
     assert.ok(bands[1].y >= bands[0].y + bands[0].h, 'the next milestone is under the last');
+  });
+
+  test('Home: Actions required, one card each, the stuck first, with the buttons of its own page', () => {
+    const asked: string[] = [];
+    const act = { agree: (p: string) => void asked.push(`agree ${p}`), approve: noop, requestChanges: noop, retry: (p: string) => void asked.push(`retry ${p}`), open: noop };
+    const list = homeActions([...entries, { ...entry('07'), phase: 'yours', group: 'needs' }], [], act);
+    assert.deepEqual(list.map((action) => [action.kind, action.where, action.title]), [['failed', 'v1 · 03', 'Scrapbook grid'], ['review', 'v1 · 07', 'Timeline'], ['plan', 'v1 · 05', 'Arcs'], ['plan', 'v1 · 08', 'Stitcher']]);
+    list[0].buttons.find((button) => button.label === 'Try again')?.run?.();
+    list[2].buttons[0].run?.();
+    assert.deepEqual(asked, ['retry .relay/milestones/v1/03-grid.md', 'agree .relay/milestones/v1/05-arcs.md']);
+    assert.ok(list[1].buttons.some((button) => button.label === 'Ask for changes' && button.ask), 'asking for changes asks for the words first');
   });
 });

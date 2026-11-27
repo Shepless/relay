@@ -346,8 +346,19 @@ https://claude.ai/artifact/VCP8wyEGFzjJA2Jf62KB3z).
   refused and says why. A milestone's tag on a card shows that milestone only.
 - **A click opens the slice or milestone in a panel that slides over the right** (kit `SlideOver`), on both. The
   canvas or board stays where it was; ✕ or Escape closes it. A milestone opened on the canvas is zoomed to.
-- **Not built yet:** "In progress → To do stops it" (a stopped build is a failure today, not a slice back in To do)
-  and reordering To do as the build order (Relay has no build queue for an order to drive). Both need engine work.
+- **Then (signed off 2026-11-27, mock-up `docs/design/mockups/actions-required.html`, published at
+  https://claude.ai/artifact/72HzWr1AZG2ruscGK2e1my):**
+  - **Stopped** is a slice state of its own (`stopped`, not failed): In progress → To do stops a build after asking;
+    its work stays in its copy, and the next build carries on in that copy (`SliceRuns.start`, `Worktrees.handOver`).
+  - **Build when ready:** To do → In progress builds it now if it can be, else queues it to start by itself as soon
+    as it can (`PlanService.buildWhenReady`, the queue drained on every change). Reordering was left out: with no
+    more ready slices than build slots, an order changes nothing.
+  - **Failed** is its own column; dragging back to In progress tries again. Needs plan was folded into To do, a plan
+    to agree at the top with Agree on its card, so the five columns always fit.
+  - **"Needs you" became "Actions required"** on Home: one card for each, in its kind's colour (a question yellow, a
+    plan to agree violet, an outcome to approve teal, a failure red), its buttons at its foot, done right there.
+    The same badge and colour mark the slice on the Board and the Roadmap. Home fills the middle, with Working now
+    and Recently done under the cards. The counts are still the one list (`needsOf`).
 
 #### A.8 Look
 

@@ -33,17 +33,18 @@ import { usePanels } from '../kit/Panel';
 import { PaneBar, SlideOver } from '../kit';
 import { RoadmapMap } from './Roadmap';
 import { Board } from './Board';
+import { HomePage, homeActions } from './Home';
 import { agentsAsking, chatsAtWork, milestoneWaits, needsOf } from '../../../src/shared/needs';
-import { chatRows, deletedSaid, entriesOf, firstSlice, listedKeys, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
+import { chatRows, deletedSaid, entriesOf, listedKeys, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
 /** (the first is Home: what needs the owner, what is being worked on, what is next) */
 /** (in the approved design's order; running the product has its own section, Product) */
 export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['product', 'Product'], ['roadmap', 'Roadmap'], ['board', 'Board'], ['chats', 'Chats'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['agents', 'Agents'], ['usage', 'Subscriptions']];
 /** The sections with a list beside what is selected; the rest take the width. */
-export const LISTED: Section[] = ['slices', 'product', 'chats', 'agents', 'usage', 'knowledge'];
+export const LISTED: Section[] = ['product', 'chats', 'agents', 'usage', 'knowledge'];
 /** The sections drawn on the whole middle, what is opened on them sliding over their right (the owner, 2026-11-27). */
-export const CANVASED: Section[] = ['roadmap', 'board'];
+export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
 
 /** Below this, Relay is beside the code: one column, the sections as a row, an item opening over its list. */
 export const NARROW_PX = 860;
@@ -123,7 +124,7 @@ const ICONS: Record<Section | 'collapse', ReactNode> = {
 
 function RailButton({ icon, label, current, count, onClick, extra }: { icon: keyof typeof ICONS; label: string; current?: boolean; count?: number; onClick(): void; extra?: string }) {
   return (
-    <button type="button" className={`rl-rb${extra ? ` ${extra}` : ''}`} aria-current={current ? 'page' : undefined} onClick={onClick} title={count ? `${label}: ${count} need${count === 1 ? 's' : ''} you` : label}>
+    <button type="button" className={`rl-rb${extra ? ` ${extra}` : ''}`} aria-current={current ? 'page' : undefined} onClick={onClick} title={count ? `${label}: ${count} action${count === 1 ? '' : 's'} required` : label}>
       <svg viewBox="0 0 24 24" aria-hidden="true">
         {ICONS[icon]}
       </svg>
@@ -447,10 +448,6 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
                 ? proposals.length > 0
                 : true;
   const first = ((): View | undefined => {
-    if (place.section === 'slices') {
-      const specPath = firstSlice(entries);
-      return specPath ? { kind: 'slice', specPath, tab: 'overview' } : undefined;
-    }
     if (place.section === 'agents') {
       return agents[0] ? { kind: 'agent', name: agents[0].name } : undefined;
     }
@@ -688,6 +685,17 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   const panelOf = canvased && (base?.kind === 'slice' || base?.kind === 'milestone') ? base : undefined;
   const canvas = !canvased ? null : !plan.plan ? (
     <p className="rl-muted rl-mid">Loading…</p>
+  ) : place.section === 'slices' ? (
+    <HomePage
+      actions={homeActions(entries, others, { ...sliceAct, agree: (specPath) => void plan.actions.agree(specPath), open: (specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'evidence' : 'overview' }) })}
+      entries={entries}
+      chats={chatsAtWork(dashboard)}
+      now={now}
+      onSlice={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
+      onChat={showChat}
+      onNewChat={() => open({ kind: 'chat', id: 'new' })}
+      empty={!plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
+    />
   ) : !plan.plan.milestones.length ? (
     <div className="rl-canvas-empty">
       <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} />

@@ -1958,3 +1958,98 @@ button.k-file:hover {
 .k-map-top > .k-actpill {
   margin-left: auto;
 }
+
+/* Home (the owner, 2026-11-27): Actions required as cards, each in its kind's colour, its buttons at its foot on one
+   row; then what is working now and what was done last, as rows. It fills the middle, as the Board does. */
+.k-home {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+  padding: var(--k-s-4) var(--k-s-5) var(--k-s-5);
+}
+.k-home-count {
+  color: var(--k-needs);
+  font-variant-numeric: tabular-nums;
+}
+.k-home-n {
+  color: var(--k-faint);
+  font-variant-numeric: tabular-nums;
+}
+.k-acards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--k-s-3);
+  margin-bottom: var(--k-s-3);
+}
+.k-acard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+  padding: var(--k-s-3) var(--k-s-4);
+  border: 1px solid color-mix(in srgb, var(--k-ac) 55%, transparent);
+  border-radius: var(--k-r-md);
+  background: linear-gradient(color-mix(in srgb, var(--k-ac) 16%, transparent), color-mix(in srgb, var(--k-ac) 16%, transparent)) top / 100% 3px no-repeat, var(--k-raised);
+}
+.k-acard-head {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-acard-where {
+  margin-left: auto;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-acard-title {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+button.k-acard-title:hover {
+  text-decoration: underline;
+}
+.k-acard-why {
+  margin: 0;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-acard-do {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--k-s-1);
+  min-width: 0;
+  margin-top: auto;
+  padding-top: var(--k-s-1);
+}
+.k-acard-do > .k-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-home-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  overflow: hidden;
+  margin-bottom: var(--k-s-3);
+}
+
+.k-home-top {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: calc(-1 * var(--k-s-5));
+}

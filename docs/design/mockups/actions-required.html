@@ -1,0 +1,820 @@
+<title>Relay Actions Required</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: Relay's window (rail + one full-width pane). Roadmap = a pan/zoom canvas; Board = five columns. A slice or
+   milestone opens in a panel that slides over the right edge, on both. Single dark look: Relay's Original theme. */
+:root {
+  color-scheme: dark;
+  --bg: #1f1f1f; --pane: #181818; --raised: #262626; --card: #242424; --hover: #2a2a2a;
+  --fg: #cccccc; --strong: #e6e6e6; --muted: #9d9d9d; --faint: #707070;
+  --line: #2b2b2b; --line2: #3a3a3a;
+  --accent: #8f8fff; --sel: rgba(143,143,255,.15);
+  --needs: #cca700; --work: #3794ff; --done: #89d185; --bad: #f85149;
+  --plan: #b48cf2; --plan-soft: rgba(180,140,242,.16); --appr: #2ec4b6; --appr-soft: rgba(46,196,182,.15);
+  --needs-soft: rgba(204,167,0,.16); --work-soft: rgba(55,148,255,.16); --done-soft: rgba(137,209,133,.14); --bad-soft: rgba(248,81,73,.15); --quiet-soft: rgba(204,204,204,.08);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --r-sm: 6px; --r-md: 9px;
+}
+html, body { height: 100%; }
+body { background: var(--pane); color: var(--fg); font: 13px/1.45 var(--font); margin: 0; overflow: hidden; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.app { display: grid; grid-template-rows: 36px 1fr; height: 100%; }
+.title { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); background: #141414; position: relative; padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px)); }
+.title .tag { position: absolute; right: max(16px, env(safe-area-inset-right, 0px)); font-size: 11px; color: var(--faint); }
+.body { display: grid; grid-template-columns: 220px 1fr; min-height: 0; }
+.rail { display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; padding-left: max(10px, env(safe-area-inset-left, 0px)); border-right: 1px solid var(--line); min-width: 0; }
+.proj { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); margin-bottom: 10px; font-weight: 600; color: var(--strong); }
+.proj i { font-style: normal; font-size: 10px; font-weight: 700; background: #35505a; color: #cfe; border-radius: 5px; padding: 2px 5px; }
+.nav { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: var(--r-sm); border: 0; background: none; text-align: left; cursor: pointer; color: var(--muted); }
+.nav:hover { background: var(--hover); color: var(--fg); }
+.nav[aria-current="page"] { background: var(--sel); color: var(--strong); }
+.nav svg { width: 16px; height: 16px; flex: none; }
+.nav.sub { padding-left: 36px; }
+.nav .new { margin-left: auto; font-size: 10px; color: var(--accent); border: 1px solid rgba(143,143,255,.4); border-radius: 999px; padding: 0 6px; }
+.nav .n { margin-left: auto; color: var(--needs); font-size: 12px; }
+.rail .gap { flex: 1; }
+
+.main { position: relative; min-width: 0; min-height: 0; background: var(--bg); margin: 10px; margin-right: max(10px, env(safe-area-inset-right, 0px)); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+.bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); min-height: 44px; box-sizing: border-box; flex-wrap: wrap; }
+.bar h1 { font-size: 15px; margin: 0; color: var(--strong); font-weight: 600; }
+.bar .sp { flex: 1; }
+.btn { height: 28px; padding: 0 10px; border-radius: var(--r-sm); border: 1px solid var(--line2); background: var(--raised); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.btn:hover { background: var(--hover); }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.danger { color: var(--bad); }
+.btn.quiet { background: none; border-color: transparent; color: var(--muted); }
+.btn.icon { width: 28px; padding: 0; justify-content: center; }
+.seg { display: inline-flex; border: 1px solid var(--line2); border-radius: var(--r-sm); overflow: hidden; }
+.seg button { border: 0; background: var(--raised); height: 26px; padding: 0 9px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line2); }
+.seg button:hover { background: var(--hover); }
+.seg .z { min-width: 46px; color: var(--muted); font-variant-numeric: tabular-nums; cursor: default; }
+select { height: 28px; border-radius: var(--r-sm); border: 1px solid var(--line2); background: var(--raised); color: var(--fg); padding: 0 8px; font: inherit; }
+.legend { display: flex; gap: 12px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+
+/* Status marks: the same four colours as everywhere in Relay */
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
+.dot.needs { background: var(--needs); } .dot.work { background: var(--work); } .dot.done { background: var(--done); } .dot.bad { background: var(--bad); }
+.dot.spin { background: none; border: 2px solid var(--work); border-right-color: transparent; width: 6px; height: 6px; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .dot.spin { animation: none; } .panel { transition: none !important; } }
+.chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--quiet-soft); color: var(--muted); white-space: nowrap; }
+.chip.needs { background: var(--needs-soft); color: var(--needs); } .chip.work { background: var(--work-soft); color: var(--work); } .chip.done { background: var(--done-soft); color: var(--done); } .chip.bad { background: var(--bad-soft); color: var(--bad); }
+
+/* Roadmap canvas */
+.canvas { position: relative; flex: 1; overflow: hidden; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  background-image: radial-gradient(circle, #2c2c2c 1px, transparent 1.2px); background-size: 22px 22px; }
+.canvas.dragging { cursor: grabbing; }
+.world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.world svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.world path.hot { stroke: #8f8fff; stroke-width: 2.6; stroke-dasharray: none; }
+.world path.from { stroke: #8f8fff; stroke-opacity: .45; stroke-width: 1.8; }
+.ms { position: absolute; border: 1px solid var(--line2); border-radius: 14px; background: rgba(24,24,24,.72); }
+.ms.cur { border-color: var(--accent); }
+.msh { position: absolute; left: 0; right: 0; top: 0; height: 46px; display: flex; align-items: center; gap: 10px; padding: 0 16px; border: 0; background: none; cursor: pointer; text-align: left; border-bottom: 1px solid var(--line); border-radius: 14px 14px 0 0; }
+.msh:hover { background: var(--hover); }
+.msh b { color: var(--strong); font-size: 14px; }
+.msh .mid { color: var(--faint); font-family: var(--mono); font-size: 11px; }
+.msh .prog { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.msh .track { width: 90px; height: 5px; background: #333; border-radius: 3px; overflow: hidden; }
+.msh .track i { display: block; height: 100%; background: var(--done); }
+.node { position: absolute; width: 210px; height: 68px; box-sizing: border-box; border: 1px solid var(--line2); border-radius: 10px; background: var(--card); padding: 8px 10px; cursor: pointer; text-align: left; display: flex; flex-direction: column; gap: 3px; }
+.node:hover { border-color: #555; background: #2a2a2a; }
+.node.cur { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(143,143,255,.25); }
+.node.needs { border-color: rgba(204,167,0,.55); }
+.node.bad { border-color: rgba(248,81,73,.6); }
+.node.done { opacity: .72; }
+.node .top { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.node .num { font-family: var(--mono); color: var(--faint); }
+.node .t { color: var(--strong); font-size: 12.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.zoomhint { position: absolute; left: 14px; bottom: 12px; color: var(--faint); font-size: 12px; pointer-events: none; }
+
+/* Board */
+.board { flex: 1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; padding: 12px; overflow-x: hidden; overflow-y: auto; min-height: 0; }
+.col { display: flex; flex-direction: column; min-height: 0; border-radius: 12px; background: var(--pane); border: 1px solid var(--line); }
+.colh { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.colh b { color: var(--strong); font-size: 12px; text-transform: uppercase; letter-spacing: .07em; }
+.colh .c { color: var(--faint); font-variant-numeric: tabular-nums; }
+.colh .why { margin-left: auto; color: var(--faint); font-size: 11px; }
+.cards { display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow-y: auto; flex: 1; min-height: 80px; }
+.col.over { border-color: var(--accent); background: rgba(143,143,255,.06); }
+.col.no { border-color: rgba(248,81,73,.5); }
+.card { border: 1px solid var(--line2); border-radius: 10px; background: var(--card); padding: 10px; cursor: grab; display: flex; flex-direction: column; gap: 6px; text-align: left; user-select: none; }
+.card:hover { border-color: #555; }
+.card.cur { border-color: var(--accent); }
+.card.needs { border-color: rgba(204,167,0,.55); }
+.card.bad { border-color: rgba(248,81,73,.6); }
+.card.lift { opacity: .45; }
+.card.flash { animation: flash 1s ease; }
+@keyframes flash { 0% { box-shadow: 0 0 0 3px rgba(143,143,255,.55); } 100% { box-shadow: none; } }
+.card .t { color: var(--strong); font-size: 13px; line-height: 1.3; }
+.card .meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+.card .mtag { border: 1px solid var(--line2); border-radius: 999px; padding: 0 7px; color: var(--muted); background: none; cursor: pointer; font-size: 11px; }
+.card .mtag:hover { color: var(--strong); border-color: #666; }
+.card .live { font-size: 11.5px; color: var(--muted); }
+.card .num { font-family: var(--mono); color: var(--faint); }
+.drop-line { height: 2px; background: var(--accent); border-radius: 2px; margin: -5px 0; }
+
+/* Slide-over panel */
+.panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(600px, 92%); background: var(--bg); border-left: 1px solid var(--line2); box-shadow: -18px 0 40px rgba(0,0,0,.45); transform: translateX(105%); transition: transform .2s ease; display: flex; flex-direction: column; z-index: 5; }
+.panel.open { transform: none; }
+.ph { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--line); min-height: 44px; box-sizing: border-box; }
+.ph h2 { margin: 0; font-size: 14px; color: var(--strong); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb { overflow-y: auto; padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 14px; }
+.eyebrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+.eyebrow code { font-family: var(--mono); font-size: 11px; background: #2a2a2a; padding: 1px 5px; border-radius: 4px; }
+.pb h3 { margin: 0; font-size: 21px; color: var(--strong); line-height: 1.25; text-wrap: balance; }
+.lead { margin: 0; color: var(--fg); max-width: 62ch; }
+.steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; }
+.steps span { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); }
+.steps span.past { color: var(--fg); } .steps span.now { color: var(--strong); font-weight: 600; }
+.steps em { font-style: normal; color: var(--muted); font-weight: 700; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.tabs button { border: 0; background: none; padding: 8px 10px; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; }
+.tabs button[aria-selected="true"] { color: var(--strong); border-bottom-color: var(--accent); }
+.box { border: 1px solid var(--line2); border-radius: 10px; padding: 12px 14px; background: var(--card); display: flex; flex-direction: column; gap: 8px; }
+.box.needs { border-color: rgba(204,167,0,.5); background: rgba(204,167,0,.06); }
+.box h4 { margin: 0; font-size: 13px; color: var(--strong); }
+.box p { margin: 0; color: var(--muted); }
+.acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.lbl { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.list { border: 1px solid var(--line2); border-radius: 10px; overflow: hidden; }
+.li { display: flex; gap: 10px; align-items: center; padding: 9px 12px; border: 0; background: none; width: 100%; text-align: left; cursor: pointer; }
+.li + .li { border-top: 1px solid var(--line); }
+.li:hover { background: var(--hover); }
+.li .t { flex: 1; min-width: 0; color: var(--fg); }
+.li .s { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.tl { display: grid; grid-template-columns: 20px 1fr auto; gap: 4px 10px; align-items: baseline; }
+.tl i { font-style: normal; width: 18px; height: 18px; border-radius: 50%; background: #333; color: var(--muted); font-size: 10px; display: inline-grid; place-items: center; }
+.tl .w { color: var(--faint); font-size: 12px; }
+.muted { color: var(--muted); }
+
+/* Actions required */
+.apill { font-size: 10.5px; font-weight: 600; padding: 0 6px; border-radius: 999px; background: var(--needs-soft); color: var(--needs); white-space: nowrap; }
+/* One colour per kind of action, the same on Home, the Board and the Roadmap */
+.k-question { --kc: var(--needs); --ks: var(--needs-soft); }
+.k-plan { --kc: var(--plan); --ks: var(--plan-soft); }
+.k-review { --kc: var(--appr); --ks: var(--appr-soft); }
+.k-failed { --kc: var(--bad); --ks: var(--bad-soft); }
+.apill[class*="k-"], .chip[class*="k-"] { background: var(--ks); color: var(--kc); }
+.card.ak, .node.ak { border-color: color-mix(in srgb, var(--kc) 60%, transparent); }
+.card .agree { align-self: flex-start; height: 24px; font-size: 12px; background: var(--plan); border-color: var(--plan); color: #fff; }
+.node .apill { margin-left: auto; }
+.node.bad { border-color: rgba(248,81,73,.6); }
+.home { flex: 1; overflow-y: auto; padding: 18px 22px 40px; display: flex; flex-direction: column; gap: 18px; }
+.home h2 { margin: 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.home h2 .cnt { color: var(--needs); letter-spacing: 0; font-size: 12px; }
+.acards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.acard { border: 1px solid var(--line2); border-radius: 12px; background: var(--card); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.acard[class*="k-"] { border-color: color-mix(in srgb, var(--kc) 55%, transparent); background: linear-gradient(var(--ks), var(--ks)) top / 100% 3px no-repeat, var(--card); }
+.acard .head { display: flex; align-items: center; gap: 8px; }
+.acard .where { color: var(--faint); font-size: 11.5px; font-family: var(--mono); margin-left: auto; }
+.acard .t { color: var(--strong); font-weight: 600; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; font-size: 13.5px; }
+.acard .t:hover { text-decoration: underline; }
+.acard .why { color: var(--muted); margin: 0; }
+/* Its buttons: always at the foot of the card, always on one row */
+.acard > .acts { margin-top: auto; padding-top: 4px; flex-wrap: nowrap; gap: 6px; min-width: 0; }
+.acard > .acts .btn { height: 26px; padding: 0 9px; font-size: 12px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.inbox { border: 1px solid var(--line2); border-radius: 12px; overflow: hidden; }
+.inbox .grp { padding: 8px 14px; background: #222; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; border-top: 1px solid var(--line); display: flex; gap: 8px; }
+.inbox .grp:first-child { border-top: 0; }
+.inbox .row { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); }
+.inbox .row .t { color: var(--strong); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; font: inherit; font-weight: 600; }
+.inbox .row .why { color: var(--muted); font-size: 12.5px; grid-column: 1; }
+.inbox .row .acts { grid-row: 1 / span 2; grid-column: 2; justify-content: flex-end; }
+.wlist { border: 1px solid var(--line2); border-radius: 12px; overflow: hidden; }
+.wrow { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 0; background: none; width: 100%; text-align: left; cursor: pointer; }
+.wrow + .wrow { border-top: 1px solid var(--line); }
+.wrow:hover { background: var(--hover); }
+.wrow .t { color: var(--fg); flex: 1; min-width: 0; }
+.wrow .s { color: var(--muted); font-size: 12px; }
+#traypill { position: absolute; left: max(16px, env(safe-area-inset-left, 0px)); }
+.tbtn { height: 24px; border-radius: 999px; border: 1px solid rgba(204,167,0,.5); background: var(--needs-soft); color: var(--needs); font-size: 12px; font-weight: 600; padding: 0 10px; cursor: pointer; }
+.tray { position: absolute; top: 40px; left: 12px; width: min(460px, calc(100vw - 24px)); background: var(--raised); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 20px 50px rgba(0,0,0,.5); z-index: 20; max-height: 70vh; overflow-y: auto; }
+.tray .row { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.tray .row:first-child { border-top: 0; }
+.tray .t { color: var(--strong); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; font: inherit; font-weight: 600; }
+.tray .why { color: var(--muted); font-size: 12.5px; }
+.variant { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.sw { font-size: 11px; color: var(--accent); border: 1px dashed rgba(143,143,255,.5); border-radius: 6px; padding: 2px 6px; }
+
+/* Dialog and toast */
+.scrim { position: absolute; inset: 0; background: rgba(0,0,0,.5); display: grid; place-items: center; z-index: 9; padding: 16px; }
+.dlg { width: min(420px, 100%); background: var(--raised); border: 1px solid var(--line2); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0,0,0,.5); }
+.dlg h4 { margin: 0; font-size: 15px; color: var(--strong); }
+.dlg p { margin: 0; color: var(--muted); }
+.dlg textarea { min-height: 80px; resize: vertical; background: var(--bg); color: var(--fg); border: 1px solid var(--line2); border-radius: var(--r-sm); padding: 8px; font: inherit; }
+.dlg .acts { justify-content: flex-end; }
+.toast { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); background: #2d2d2d; border: 1px solid var(--line2); border-radius: 10px; padding: 9px 14px; z-index: 10; max-width: min(560px, 90%); box-shadow: 0 10px 30px rgba(0,0,0,.45); display: flex; gap: 8px; align-items: baseline; }
+.toast.no { border-color: rgba(248,81,73,.55); }
+.toast b { color: var(--strong); }
+
+/* What to try */
+.notes { position: absolute; left: 12px; top: 56px; width: 300px; background: rgba(38,38,38,.97); border: 1px solid var(--line2); border-radius: 12px; padding: 12px 14px; z-index: 4; font-size: 12.5px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+.notes h4 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); display: flex; align-items: center; }
+.notes h4 button { margin-left: auto; }
+.notes ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; color: var(--fg); }
+.notes .fine { color: var(--faint); font-size: 11.5px; }
+
+@media (max-width: 760px) {
+  .body { grid-template-columns: 56px 1fr; }
+  .rail .lab, .proj span, .nav .new, .nav.sub .lab { display: none; }
+  .nav.sub { padding-left: 10px; }
+  .notes { width: auto; right: 12px; }
+}
+</style>
+
+<div class="app">
+  <div class="title">Relay — relay-sandbox<span id="traypill"></span><span class="tag">Mock-up for sign-off</span></div>
+  <div class="body">
+    <nav class="rail" aria-label="Sections">
+      <div class="proj"><i>RS</i><span>relay-sandbox</span></div>
+      <button class="nav" data-go="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 11l8-7 8 7M6 10v9h12v-9"/></svg><span class="lab">Home</span><span class="n"></span></button>
+      <button class="nav" data-go="product"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></svg><span class="lab">Product</span></button>
+      <button class="nav" data-go="roadmap" id="nav-roadmap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg><span class="lab">Roadmap</span></button>
+      <button class="nav sub" data-go="board" id="nav-board"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg><span class="lab">Board</span><span class="new">new</span></button>
+      <button class="nav" data-go="chats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="lab">Chats</span></button>
+      <button class="nav" data-go="knowledge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5c3-1 6-1 8 1 2-2 5-2 8-1v14c-3-1-6-1-8 1-2-2-5-2-8-1z"/></svg><span class="lab">Knowledge</span></button>
+      <button class="nav" data-go="git"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 4-11 7"/></svg><span class="lab">Git</span></button>
+      <button class="nav" data-go="agents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg><span class="lab">Agents</span></button>
+      <div class="gap"></div>
+      <button class="nav" data-go="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="lab">Settings</span></button>
+    </nav>
+    <main class="main" id="main"></main>
+  </div>
+</div>
+
+<script>
+/* ---- The sandbox's real milestones and slices. States marked * are set for this mock-up so every column has a card. ---- */
+const MS = [
+  { id: 'M1', title: 'Full scientific calculator', purpose: 'Turn the calculator into a full scientific calculator.' },
+  { id: 'M2', title: 'Graph plotting mode', purpose: 'A graph plotting mode in the style of an advanced Texas Instruments graphing calculator.' },
+  { id: 'M3', title: 'Parallel test', purpose: 'Three independent slices built at the same time, to try parallel builds.' },
+  { id: 'M4', title: 'History tape and Ans', purpose: 'A tape of past calculations with click-to-reuse, an Ans key, and copy and paste of the displayed number.' },
+];
+const S = [];
+const add = (ms, num, title, deps, state, extra = {}) => S.push({ id: ms + '-' + num, ms, num, title, deps: deps.map((d) => ms + '-' + d), state, ...extra });
+add('M1', '01', 'Operator precedence engine', [], 'done');
+add('M1', '02', 'Guard-digit numeric accuracy', ['01'], 'done');
+add('M1', '03', 'Parentheses', ['02'], 'done');
+add('M1', '04', 'Powers, roots, reciprocal, factorial and constants', ['03'], 'done');
+add('M1', '05', 'Scientific keypad and 2nd layer', ['04'], 'done');
+add('M1', '06', 'Trigonometry and angle mode', ['05'], 'done');
+add('M1', '07', 'Logarithms, exponentials and hyperbolics', ['05'], 'done');
+add('M1', '08', 'Scientific notation entry (EE)', ['05'], 'done');
+add('M1', '09', 'Memory keys', ['05'], 'done');
+add('M1', '10', 'Dark theme for the calculator', ['05'], 'progress', { set: true, stage: 'Build', live: 'Coder: moving every colour to named tokens · 6 min', question: { who: 'Coder', text: 'Should dark mode only follow the system setting, or also have its own switch on the calculator?', options: ['Follow the system only', 'Add a switch too'] } });
+add('M1', '11', 'Dark theme for graph mode', ['10'], 'plan', { set: true, why: 'Its plan changed after you agreed it.' });
+add('M2', '01', 'Expression parser and evaluator', [], 'done');
+add('M2', '02', 'Window model, coordinate mapping and zoom maths', [], 'done');
+add('M2', '03', 'Curve sampling and value formatting', [], 'done');
+add('M2', '04', 'Graph mode shell, core state and Y= editor', [], 'done');
+add('M2', '09', 'Numeric analysis: value, zero, minimum, maximum, intersect', [], 'done');
+add('M2', '05', 'GRAPH screen: canvas with axes, grid and curves', ['02', '03', '04'], 'done');
+add('M2', '06', 'WINDOW editor, ZOOM menu and panning', ['02', '04'], 'done');
+add('M2', '07', 'TRACE cursor and coordinate readout', ['02', '03', '04'], 'done');
+add('M2', '08', 'TABLE of values', ['03', '04'], 'done');
+add('M2', '10', 'CALC menu on the graph', ['02', '03', '04', '09'], 'done');
+add('M2', '11', 'Whole graph mode check', ['05', '06', '07', '08', '10'], 'done');
+add('M3', '01', 'Temperature conversion', [], 'done');
+add('M3', '02', 'Mean and median', [], 'done');
+add('M3', '03', 'Percentages', [], 'todo', { set: true, stopped: true });
+add('M4', '01', 'Tape model', [], 'done');
+add('M4', '02', 'Clipboard number text', [], 'review', { set: true, rev: 1 });
+add('M4', '03', 'Ans key logic and value entry', [], 'done');
+add('M4', '04', 'Tape panel', ['01', '03'], 'failed', { set: true, stage: 'Test', reason: 'The tests still fail after 3 tries: tape-panel.test.js, 2 failing.', found: 'Lead looked first: on a narrow window the tape scrolls the newest entry out of view, so the two tests that click it miss.' });
+add('M4', '05', 'Ans key, Copy and Paste on screen', ['02', '03', '04'], 'todo', { set: true });
+const byId = Object.fromEntries(S.map((s) => [s.id, s]));
+let order = S.filter((s) => s.state === 'todo').map((s) => s.id);
+
+const COLS = [
+  { id: 'todo', name: 'To do', why: 'plans to agree first' },
+  { id: 'progress', name: 'In progress', why: 'Relay moves these' },
+  { id: 'failed', name: 'Failed', why: 'Relay could not finish' },
+  { id: 'review', name: 'In review', why: 'waits for you' },
+  { id: 'done', name: 'Done', why: 'merged' },
+];
+const waitsFor = (s) => s.deps.map((d) => byId[d]).filter((d) => d && d.state !== 'done');
+const standing = (s) => {
+  if (s.state === 'done') return { word: 'Done', tone: 'done', dot: 'done' };
+  if (s.state === 'review') return { word: 'Your review · R' + s.rev, tone: 'needs', dot: 'needs' };
+  if (s.state === 'failed') return { word: 'Failed', tone: 'bad', dot: 'bad' };
+  if (s.state === 'progress' && s.question) return { word: s.question.who + ' asks you', tone: 'needs', dot: 'needs' };
+  if (s.state === 'progress') return { word: s.stage, tone: 'work', dot: 'spin' };
+  if (s.state === 'plan') return { word: 'Agree its plan', tone: 'needs', dot: 'needs' };
+  const w = waitsFor(s);
+  if (s.queued) return { word: w.length ? 'Queued · starts when ' + w.map((d) => d.num).join(', ') + ' in' : 'Queued · starts when a build slot frees', tone: 'work', dot: 'work' };
+  if (s.stopped) return { word: 'Stopped · its work is kept', tone: 'quiet', dot: '' };
+  return w.length ? { word: 'Waits for ' + w.map((d) => d.num).join(', '), tone: 'quiet', dot: '' } : { word: 'Ready to build', tone: 'quiet', dot: '' };
+};
+/* What the owner has to do about a slice, if anything: the one list behind Actions required, the badges and the counts. */
+const KIND = { plan: 'Plan to agree', review: 'Ready to approve', failed: 'Failed', question: 'Question' };
+const badge = (s) => { const a = actionOf(s); return a ? `<span class="apill k-${a.kind}">${KIND[a.kind]}</span>` : ''; };
+function actionOf(s) {
+  if (s.state === 'plan') return { kind: 'plan', why: s.why || 'Are its checks the right ones? Agreeing does not start a build.', buttons: [['Agree the plan', 'pri', 'agree'], ['Review plan', '', 'reviewplan']] };
+  if (s.state === 'review') return { kind: 'review', why: 'R' + s.rev + ': its checks are proven and its tests pass on this code.', buttons: [['Approve R' + s.rev, 'pri', 'approve'], ['Ask for changes', '', 'changes']] };
+  if (s.state === 'failed') return { kind: 'failed', why: s.reason + ' ' + s.found, buttons: [['Fix it with Lead', 'pri', 'fix'], ['Try again', '', 'retry']] };
+  if (s.question) return { kind: 'question', why: s.question.who + ': ' + s.question.text, buttons: s.question.options.map((o, i) => [o, i ? '' : 'pri', 'answer:' + i]) };
+  return null;
+}
+const actions = () => S.map((s) => [s, actionOf(s)]).filter(([, a]) => a);
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/* ---- App state ---- */
+const VIEWS = ['home', 'roadmap', 'board'];
+const st = { view: VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home', panel: null, tab: 'overview', filter: 'all', notes: true, cam: null, variant: 'cards', tray: false };
+const main = document.getElementById('main');
+
+function setView(v) {
+  st.view = v;
+  try { history.replaceState(null, '', '#' + v); } catch (e) {}
+  render();
+}
+document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => {
+  const g = b.dataset.go;
+  if (VIEWS.includes(g)) setView(g);
+  else toast('Only Home, Roadmap and Board are in this mock-up.');
+}));
+window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (VIEWS.includes(v) && v !== st.view) { st.view = v; render(); } });
+
+function render() {
+  document.getElementById('nav-roadmap').setAttribute('aria-current', st.view === 'roadmap' ? 'page' : 'false');
+  document.getElementById('nav-board').setAttribute('aria-current', st.view === 'board' ? 'page' : 'false');
+  document.querySelector('[data-go="home"]').setAttribute('aria-current', st.view === 'home' ? 'page' : 'false');
+  const n = actions().length;
+  document.querySelector('[data-go="home"] .n').textContent = n || '';
+  renderTrayPill(n);
+  main.innerHTML = '';
+  if (st.view === 'roadmap') renderRoadmap(); else if (st.view === 'board') renderBoard(); else renderHome();
+  main.appendChild(panelEl);
+  renderPanel();
+  if (st.notes) main.appendChild(notesEl());
+}
+
+/* ---- What to try ---- */
+function notesEl() {
+  const n = document.createElement('aside');
+  n.className = 'notes';
+  n.setAttribute('aria-label', 'What to try');
+  n.innerHTML = st.view === 'home'
+    ? `<h4>What to try<button class="btn quiet icon" aria-label="Hide" data-x>✕</button></h4><ul>
+      <li>Switch how <b>Actions required</b> looks, at the top: <b>Cards</b>, <b>Inbox</b> or a <b>Tray</b> in the title bar that is there on every screen.</li>
+      <li>Press a button on an action: it is done right there, without opening anything. A title opens the slice.</li>
+      <li>Each kind has its own colour, the same on Home, the Board and the Roadmap: <span class="apill k-question">Question</span> <span class="apill k-plan">Plan to agree</span> <span class="apill k-review">Ready to approve</span> <span class="apill k-failed">Failed</span></li></ul>
+      <p class="fine">The counts on Home, the menu bar and the Dock are this one list.</p>`
+    : st.view === 'roadmap'
+    ? `<h4>What to try<button class="btn quiet icon" aria-label="Hide" data-x>✕</button></h4><ul>
+      <li>Drag the empty space to move around; pinch or ⌘ + scroll to zoom, or use − / + / Fit.</li>
+      <li>Click a milestone's name: it zooms to fit and its page slides in.</li>
+      <li>Click a slice: its page slides in over the right. Esc or ✕ closes it; the canvas stays where it was.</li></ul>
+      <p class="fine">Arrows show what waits on what. The sandbox's real slices; the states of M1 10–11 and M4 02, 04, 05 are set for the mock-up.</p>`
+    : `<h4>What to try<button class="btn quiet icon" aria-label="Hide" data-x>✕</button></h4><ul>
+      <li>Plans waiting for you are at the top of <b>To do</b>, violet, with <b>Agree the plan</b> on the card. Five columns: no sideways scrolling.</li>
+      <li>Drag <b>M4 05</b> to In progress: it waits for others, so it is <b>queued</b> and starts by itself when they are in.</li>
+      <li>Drag <b>10 · Dark theme</b> back to To do: that <b>stops</b> it, keeping its work. <b>M3 03</b> is one you stopped.</li>
+      <li>Drag <b>M4 04</b> from <b>Failed</b> to In progress: that tries again. Open it for Fix it with Lead.</li>
+      <li>Drag <b>M4 02</b> from In review to Done (approve) or back to In progress (ask for changes).</li>
+      <li>Drag a card into Done from anywhere else, or out of Done: it snaps back and says why.</li>
+      <li>Click a card, or its milestone tag to filter.</li></ul>`;
+  n.querySelector('[data-x]').addEventListener('click', () => { st.notes = false; n.remove(); });
+  return n;
+}
+
+/* ---- Roadmap canvas ---- */
+const NW = 210, NH = 68, CG = 56, RG = 14, PAD = 20, HEAD = 46, BAND = 44;
+function layout() {
+  const boxes = []; let y = 0;
+  for (const m of MS) {
+    const sl = S.filter((s) => s.ms === m.id);
+    const depth = {};
+    const d = (s) => depth[s.id] ?? (depth[s.id] = s.deps.length ? 1 + Math.max(...s.deps.map((x) => d(byId[x]))) : 0);
+    sl.forEach(d);
+    const cols = [];
+    sl.forEach((s) => { (cols[depth[s.id]] = cols[depth[s.id]] || []).push(s); });
+    const rows = Math.max(...cols.map((c) => c.length));
+    const w = PAD * 2 + cols.length * NW + (cols.length - 1) * CG;
+    const h = HEAD + PAD * 2 + rows * NH + (rows - 1) * RG;
+    const pos = {};
+    cols.forEach((c, ci) => c.forEach((s, ri) => {
+      const off = ((rows - c.length) * (NH + RG)) / 2;
+      pos[s.id] = { x: PAD + ci * (NW + CG), y: HEAD + PAD + off + ri * (NH + RG) };
+    }));
+    boxes.push({ m, x: 0, y, w: Math.max(w, 520), h, pos, sl });
+    y += h + BAND;
+  }
+  return boxes;
+}
+let cam = { x: 40, y: 40, k: 0.8 };
+function renderRoadmap() {
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+  bar.innerHTML = `<h1>Roadmap</h1>
+    <div class="legend"><span><i class="dot needs"></i>needs you</span><span><i class="dot work"></i>in progress</span><span><i class="dot done"></i>done</span><span><i class="dot"></i>not started</span></div>
+    <span class="sp"></span>
+    <div class="seg" role="group" aria-label="Zoom"><button data-z="-" aria-label="Zoom out">−</button><button class="z" tabindex="-1" id="zv"></button><button data-z="+" aria-label="Zoom in">+</button><button data-z="fit">Fit</button></div>
+    <button class="btn">＋ New milestone</button>`;
+  main.appendChild(bar);
+  const cv = document.createElement('div');
+  cv.className = 'canvas';
+  cv.setAttribute('aria-label', 'Roadmap canvas');
+  const world = document.createElement('div');
+  world.className = 'world';
+  cv.appendChild(world);
+  const hint = document.createElement('div');
+  hint.className = 'zoomhint';
+  hint.textContent = 'Drag to move · pinch or ⌘ scroll to zoom';
+  cv.appendChild(hint);
+  main.appendChild(cv);
+
+  const boxes = layout();
+  const W = Math.max(...boxes.map((b) => b.w)), H = boxes.at(-1).y + boxes.at(-1).h;
+  let svg = `<svg width="${W}" height="${H}"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#666"/></marker><marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8f8fff"/></marker></defs>`;
+  let html = '';
+  for (const b of boxes) {
+    const done = b.sl.filter((s) => s.state === 'done').length;
+    const msCur = st.panel && st.panel.kind === 'ms' && st.panel.id === b.m.id;
+    html += `<div class="ms${msCur ? ' cur' : ''}" style="left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px"><button class="msh" data-ms="${b.m.id}"><span class="mid">${b.m.id}</span><b>${esc(b.m.title)}</b><span class="prog"><span class="track"><i style="width:${(100 * done) / b.sl.length}%"></i></span>${done} / ${b.sl.length}</span></button></div>`;
+    for (const s of b.sl) {
+      const p = b.pos[s.id], sd = standing(s);
+      for (const dep of s.deps) {
+        const q = b.pos[dep];
+        if (!q) continue;
+        const x1 = b.x + q.x + NW, y1 = b.y + q.y + NH / 2, x2 = b.x + p.x - 2, y2 = b.y + p.y + NH / 2, mx = (x1 + x2) / 2;
+        const live = byId[dep].state !== 'done' && s.state !== 'done';
+        svg += `<path data-from="${dep}" data-to="${s.id}" d="M${x1} ${y1} C${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="${live ? '#8f8fff' : '#4a4a4a'}" stroke-width="${live ? 1.6 : 1.2}" ${live ? 'stroke-dasharray="4 4"' : ''} marker-end="url(#${live ? 'arw' : 'ar'})"/>`;
+      }
+      const cur = st.panel && st.panel.kind === 'slice' && st.panel.id === s.id;
+      html += `<button class="node ${s.state === 'done' ? 'done' : ''} ${actionOf(s) ? 'ak k-' + actionOf(s).kind : ''} ${cur ? 'cur' : ''}" data-slice="${s.id}" style="left:${b.x + p.x}px;top:${b.y + p.y}px"><span class="top"><i class="dot ${sd.dot}"></i><span class="num">${s.num}</span><span>${esc(sd.word)}</span>${badge(s)}</span><span class="t">${esc(s.title)}</span></button>`;
+    }
+  }
+  world.innerHTML = svg + '</svg>' + html;
+  lightArrows();
+  world.style.width = W + 'px';
+  world.style.height = H + 'px';
+
+  const apply = () => { world.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.k})`; const zv = document.getElementById('zv'); if (zv) zv.textContent = Math.round(cam.k * 100) + '%'; };
+  const fitTo = (x, y, w, h, animate) => {
+    const r = cv.getBoundingClientRect();
+    const room = st.panel ? Math.min(600, r.width * 0.92) : 0;
+    const k = Math.min(1.25, Math.max(0.25, Math.min((r.width - room - 60) / w, (r.height - 60) / h)));
+    const to = { k, x: (r.width - room - w * k) / 2 - x * k, y: (r.height - h * k) / 2 - y * k };
+    if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) { cam = to; apply(); return; }
+    const from = { ...cam }, t0 = performance.now();
+    const step = (t) => { const a = Math.min(1, (t - t0) / 280), e = 1 - Math.pow(1 - a, 3); cam = { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, k: from.k + (to.k - from.k) * e }; apply(); if (a < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  };
+  if (!st.cam) { requestAnimationFrame(() => fitTo(0, 0, W, H, false)); st.cam = true; } else apply();
+  const zoomAt = (f, cx, cy) => { const k = Math.min(2, Math.max(0.2, cam.k * f)); cam = { x: cx - ((cx - cam.x) * k) / cam.k, y: cy - ((cy - cam.y) * k) / cam.k, k }; apply(); };
+  bar.querySelectorAll('[data-z]').forEach((b) => b.addEventListener('click', () => {
+    const r = cv.getBoundingClientRect();
+    if (b.dataset.z === 'fit') fitTo(0, 0, W, H, true); else zoomAt(b.dataset.z === '+' ? 1.2 : 1 / 1.2, r.width / 2, r.height / 2);
+  }));
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const r = cv.getBoundingClientRect();
+    if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
+    else { cam.x -= e.deltaX; cam.y -= e.deltaY; apply(); }
+  }, { passive: false });
+  let drag = null;
+  cv.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.node, .msh, .notes')) return;
+    drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y };
+    cv.setPointerCapture(e.pointerId);
+    cv.classList.add('dragging');
+  });
+  cv.addEventListener('pointermove', (e) => { if (!drag) return; cam.x = drag.cx + e.clientX - drag.x; cam.y = drag.cy + e.clientY - drag.y; apply(); });
+  const end = () => { drag = null; cv.classList.remove('dragging'); };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  world.addEventListener('click', (e) => {
+    const n = e.target.closest('[data-slice]');
+    if (n) return openPanel({ kind: 'slice', id: n.dataset.slice });
+    const m = e.target.closest('[data-ms]');
+    if (m) {
+      const b = boxes.find((x) => x.m.id === m.dataset.ms);
+      openPanel({ kind: 'ms', id: b.m.id });
+      fitTo(b.x, b.y, b.w, b.h, true);
+    }
+  });
+  roadmapFit = (id) => { const s = byId[id]; const b = boxes.find((x) => x.m.id === s.ms); const p = b.pos[id]; fitTo(b.x + p.x - 120, b.y + p.y - 80, NW + 240, NH + 160, true); };
+}
+let roadmapFit = null;
+/* The selected slice's arrows: bright to what it unlocks, fainter from what it waits for. */
+function lightArrows() {
+  const id = st.panel && st.panel.kind === 'slice' ? st.panel.id : null;
+  document.querySelectorAll('.world path[data-from]').forEach((p) => {
+    const hot = p.dataset.from === id, from = p.dataset.to === id;
+    p.classList.toggle('hot', hot);
+    p.classList.toggle('from', from && !hot);
+    p.setAttribute('marker-end', hot || from ? 'url(#arw)' : byId[p.dataset.from].state !== 'done' && byId[p.dataset.to].state !== 'done' ? 'url(#arw)' : 'url(#ar)');
+    if (hot) p.parentNode.appendChild(p);
+  });
+}
+
+/* ---- Home: Actions required, three ways to show it, then what is working ---- */
+function actionButtons(s, a) {
+  return `<div class="acts">${a.buttons.map(([label, kind, what]) => `<button class="btn ${kind}" data-do="${what}" data-s="${s.id}">${esc(label)}</button>`).join('')}</div>`;
+}
+function wireActions(root) {
+  root.querySelectorAll('[data-do]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); st.tray = false; act(byId[b.dataset.s], b.dataset.do); }));
+  root.querySelectorAll('[data-openslice]').forEach((b) => b.addEventListener('click', () => { st.tray = false; renderTrayPill(actions().length); openPanel({ kind: 'slice', id: b.dataset.openslice }); }));
+}
+const titleOf = (s) => `${s.ms} · ${s.num} ${esc(s.title)}`;
+function renderHome() {
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+  bar.innerHTML = `<h1>Home</h1><span class="sp"></span><div class="variant"><span class="sw">Mock-up switch</span>Actions required as <div class="seg" role="group" aria-label="Show actions as">${[['cards', 'Cards'], ['inbox', 'Inbox'], ['tray', 'Tray']].map(([id, l]) => `<button data-v="${id}" style="${st.variant === id ? 'background:var(--sel);color:var(--strong)' : ''}">${l}</button>`).join('')}</div></div><button class="btn">＋ New chat</button>`;
+  bar.querySelectorAll('[data-v]').forEach((b) => b.addEventListener('click', () => { st.variant = b.dataset.v; st.tray = false; render(); }));
+  main.appendChild(bar);
+  const home = document.createElement('div');
+  home.className = 'home';
+  const list = actions();
+  let top = '';
+  if (st.variant === 'cards') {
+    top = `<h2>Actions required <span class="cnt">${list.length || ''}</span></h2>` + (list.length ? `<div class="acards">${list.map(([s, a]) => `<article class="acard k-${a.kind}"><div class="head"><span class="chip k-${a.kind}">${KIND[a.kind]}</span><span class="where">${s.ms} · ${s.num}</span></div><button class="t" data-openslice="${s.id}">${esc(s.title)}</button><p class="why">${esc(a.why)}</p>${actionButtons(s, a)}</article>`).join('')}</div>` : '<p class="muted" style="margin:0">Nothing needs you. Relay carries on by itself.</p>');
+  } else if (st.variant === 'inbox') {
+    const groups = ['failed', 'question', 'review', 'plan'].map((k) => [k, list.filter(([, a]) => a.kind === k)]).filter(([, g]) => g.length);
+    top = `<h2>Actions required <span class="cnt">${list.length || ''}</span></h2>` + (list.length ? `<div class="inbox">${groups.map(([k, g]) => `<div class="grp"><span>${KIND[k]}</span><span style="color:var(--faint)">${g.length}</span></div>${g.map(([s, a]) => `<div class="row"><button class="t" data-openslice="${s.id}">${titleOf(s)}</button><span class="why">${esc(a.why)}</span>${actionButtons(s, a)}</div>`).join('')}`).join('')}</div>` : '<p class="muted" style="margin:0">Nothing needs you.</p>');
+  } else {
+    top = `<p class="muted" style="margin:0">With the tray, Home has no list of actions: the <b style="color:var(--needs)">${list.length} actions required</b> button at the top left of the window, on every screen, opens them.</p>`;
+  }
+  const working = S.filter((s) => s.state === 'progress' && !s.question);
+  const queued = S.filter((s) => s.state === 'todo' && s.queued);
+  const recent = S.filter((s) => s.state === 'done' && s.set !== undefined).concat(S.filter((s) => s.ms === 'M4' && s.state === 'done')).slice(0, 3);
+  home.innerHTML = top + `<h2>Working now <span style="color:var(--faint);letter-spacing:0">${working.length + queued.length}</span></h2><div class="wlist">${working.map((s) => `<button class="wrow" data-openslice="${s.id}"><i class="dot spin"></i><span class="t">${titleOf(s)}<br><span class="s">${esc(s.live || s.stage)}</span></span><span class="chip work">${esc(s.stage)}</span></button>`).join('')}${queued.map((s) => `<button class="wrow" data-openslice="${s.id}"><i class="dot work"></i><span class="t">${titleOf(s)}</span><span class="chip work">${esc(standing(s).word)}</span></button>`).join('')}${!working.length && !queued.length ? '<p class="muted" style="margin:10px 14px">Nothing is being worked on.</p>' : ''}</div>
+    <h2>Recently done</h2><div class="wlist">${[...new Set(recent)].map((s) => `<button class="wrow" data-openslice="${s.id}"><i class="dot done"></i><span class="t">${titleOf(s)}</span><span class="chip done">Done</span></button>`).join('')}</div>`;
+  wireActions(home);
+  main.appendChild(home);
+}
+function renderTrayPill(n) {
+  const holder = document.getElementById('traypill');
+  holder.innerHTML = '';
+  document.querySelectorAll('.tray').forEach((t) => t.remove());
+  if (st.variant !== 'tray' || !n) return;
+  const b = document.createElement('button');
+  b.className = 'tbtn';
+  b.setAttribute('aria-expanded', String(st.tray));
+  b.textContent = `⚑ ${n} action${n === 1 ? '' : 's'} required`;
+  b.addEventListener('click', () => { st.tray = !st.tray; renderTrayPill(actions().length); });
+  holder.appendChild(b);
+  if (!st.tray) return;
+  const t = document.createElement('div');
+  t.className = 'tray';
+  t.setAttribute('role', 'dialog');
+  t.setAttribute('aria-label', 'Actions required');
+  t.innerHTML = actions().map(([s, a]) => `<div class="row"><div class="acts" style="gap:6px"><span class="chip k-${a.kind}">${KIND[a.kind]}</span><span class="muted" style="font-size:11.5px">${s.ms} · ${s.num}</span></div><button class="t" data-openslice="${s.id}">${esc(s.title)}</button><span class="why">${esc(a.why)}</span>${actionButtons(s, a)}</div>`).join('');
+  wireActions(t);
+  document.querySelector('.app').appendChild(t);
+}
+/* A queued slice starts by itself once what it waits for is in */
+function startQueued() {
+  for (const q of S.filter((x) => x.state === 'todo' && x.queued && !waitsFor(x).length)) {
+    q.state = 'progress'; q.stage = 'Build'; delete q.queued; q.live = 'Coder: started by itself from the queue · just now';
+    toast(`<b>Started from the queue:</b> ${q.num} · ${esc(q.title)}.`);
+  }
+}
+
+/* ---- Board ---- */
+function renderBoard() {
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+  bar.innerHTML = `<h1>Board</h1><label class="muted" for="msf" style="margin-left:6px">Milestone</label>
+    <select id="msf"><option value="all">All milestones</option>${MS.map((m) => `<option value="${m.id}" ${st.filter === m.id ? 'selected' : ''}>${m.id} · ${esc(m.title)}</option>`).join('')}</select>
+    <span class="sp"></span><span class="muted" style="font-size:12px">Drag a card to agree, build, queue, stop, try again, approve or ask for changes. Relay moves the rest.</span>`;
+  main.appendChild(bar);
+  bar.querySelector('#msf').value = st.filter;
+  bar.querySelector('#msf').addEventListener('change', (e) => { st.filter = e.target.value; render(); });
+  const board = document.createElement('div');
+  board.className = 'board';
+  const shown = (s) => st.filter === 'all' || s.ms === st.filter;
+  for (const c of COLS) {
+    let list = S.filter((s) => colOf(s) === c.id && shown(s));
+    // (To do: the plans that wait for you first, then the agreed)
+    if (c.id === 'todo') list = [...S.filter((s) => s.state === 'plan' && shown(s)), ...order.map((id) => byId[id]).filter((s) => s && s.state === 'todo' && shown(s))];
+    if (c.id === 'done') list = list.slice().reverse();
+    const col = document.createElement('section');
+    col.className = 'col';
+    col.dataset.col = c.id;
+    col.setAttribute('aria-label', c.name);
+    col.innerHTML = `<div class="colh"><b>${c.name}</b><span class="c">${list.length}</span><span class="why">${c.why}</span></div><div class="cards"></div>`;
+    const cards = col.querySelector('.cards');
+    for (const s of list) cards.appendChild(cardEl(s));
+    if (!list.length) cards.insertAdjacentHTML('beforeend', `<p class="muted" style="margin:6px 2px;font-size:12px">${{ plan: 'Every plan is agreed.', todo: 'Nothing waiting to be built, and every plan is agreed.', progress: 'Nothing is being worked on.', review: 'Nothing waits for your approval. With approval set to Never, Relay merges by itself.', failed: 'Nothing failed.', done: 'Nothing merged yet.' }[c.id]}</p>`);
+    wireDrop(col);
+    board.appendChild(col);
+  }
+  main.appendChild(board);
+}
+function cardEl(s) {
+  const sd = standing(s), m = MS.find((x) => x.id === s.ms);
+  const el = document.createElement('div');
+  el.className = `card ${actionOf(s) ? 'ak k-' + actionOf(s).kind : ''} ${st.panel && st.panel.kind === 'slice' && st.panel.id === s.id ? 'cur' : ''}`;
+  el.draggable = true;
+  el.tabIndex = 0;
+  el.dataset.slice = s.id;
+  el.innerHTML = `<div class="meta"><button class="mtag" data-filter="${s.ms}" title="Show only ${esc(m.title)}">${s.ms}</button><span class="num">${s.num}</span><span style="margin-left:auto">${badge(s)}</span></div>
+    <div class="t">${esc(s.title)}</div>
+    <div class="meta"><i class="dot ${sd.dot}"></i><span class="chip ${actionOf(s) ? 'k-' + actionOf(s).kind : sd.tone}">${esc(sd.word)}</span></div>
+    ${s.live && s.state === 'progress' && !s.question ? `<div class="live">${esc(s.live)}</div>` : ''}${s.state === 'failed' ? `<div class="live">${esc(s.reason)}</div>` : ''}${s.state === 'plan' ? '<button class="btn agree" data-agreecard>Agree the plan</button>' : ''}`;
+  el.addEventListener('click', (e) => {
+    if (e.target.closest('[data-agreecard]')) { e.stopPropagation(); return act(s, 'agree'); }
+    const f = e.target.closest('[data-filter]');
+    if (f) { e.stopPropagation(); st.filter = f.dataset.filter; return render(); }
+    openPanel({ kind: 'slice', id: s.id });
+  });
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') openPanel({ kind: 'slice', id: s.id }); });
+  el.addEventListener('dragstart', (e) => { dragging = s.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', s.id); requestAnimationFrame(() => el.classList.add('lift')); });
+  el.addEventListener('dragend', () => { el.classList.remove('lift'); dragging = null; document.querySelectorAll('.col').forEach((c) => c.classList.remove('over', 'no')); document.querySelectorAll('.drop-line').forEach((l) => l.remove()); });
+  return el;
+}
+let dragging = null;
+
+/* What a drop means. Each allowed move is a real action; the rest are refused, with why. */
+const colOf = (s) => (s.state === 'plan' ? 'todo' : s.state);
+function verdict(s, to) {
+  if (s.state === 'plan') return to === 'todo' ? { no: null } : to === 'progress' ? { no: 'Agree its plan first: press Agree the plan on its card.' } : { no: 'Agree its plan first: press Agree the plan on its card.' };
+  const from = s.state;
+  if (from === to) return { no: null };
+  if (to === 'failed') return { no: 'Relay puts a slice here when it could not finish it.' };
+  if (from === 'failed') return to === 'progress' ? { ok: 'retry' } : to === 'done' ? { no: 'Done means merged: Relay moves a slice there once it is in your project.' } : { no: 'Drag it to In progress to try again, or open it to fix it with Lead.' };
+  if (from === 'done') return { no: 'It is in your project. To take it back out, use Revert on its page.' };
+  if (to === 'done') return from === 'review' ? { ok: 'approve' } : { no: 'Done means merged: Relay moves a slice here once it is in your project.' };
+  if (to === 'review') return { no: 'Relay puts a slice here when it waits for your approval.' };
+  if (from === 'todo' && to === 'progress') { const w = waitsFor(s); return w.length ? (s.queued ? { no: 'Already queued: it starts by itself when ' + w.map((d) => d.num).join(' and ') + ' are in.' } : { ok: 'queue' }) : { ok: 'build' }; }
+  if (from === 'review' && to === 'progress') return { ok: 'changes' };
+  if (from === 'review' && to === 'todo') return { no: 'To send it back, drag it to In progress and say what should change.' };
+  if (from === 'progress' && to === 'todo') return { ok: 'stop' };
+  return { no: 'That move is not something Relay can do.' };
+}
+function wireDrop(col) {
+  const to = col.dataset.col;
+  col.addEventListener('dragover', (e) => {
+    if (!dragging) return;
+    const v = verdict(byId[dragging], to);
+    e.preventDefault();
+    col.classList.toggle('over', !!v.ok);
+    col.classList.toggle('no', !v.ok && v.no !== null);
+    document.querySelectorAll('.drop-line').forEach((l) => l.remove());
+
+  });
+  col.addEventListener('dragleave', (e) => { if (!col.contains(e.relatedTarget)) { col.classList.remove('over', 'no'); } });
+  col.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const s = byId[dragging];
+    if (!s) return;
+    const v = verdict(s, to);
+    const line = col.querySelector('.drop-line');
+    const beforeId = line && line.nextElementSibling && line.nextElementSibling.dataset ? line.nextElementSibling.dataset.slice : null;
+    if (!v.ok) { if (v.no) toast(v.no, true); return render(); }
+    act(s, v.ok, beforeId);
+  });
+}
+function placeInOrder(id, beforeId) {
+  order = order.filter((x) => x !== id);
+  const i = beforeId ? order.indexOf(beforeId) : -1;
+  if (i < 0) order.push(id); else order.splice(i, 0, id);
+}
+function act(s, what, beforeId) {
+  if (what === 'reorder') { placeInOrder(s.id, beforeId); toast(`Build order changed: ${s.num} · ${s.title} is now ${order.filter((id) => byId[id].state === 'todo').indexOf(s.id) + 1}${['st', 'nd', 'rd'][order.filter((id) => byId[id].state === 'todo').indexOf(s.id)] || 'th'}.`); return render(); }
+  if (what === 'agree') { s.state = 'todo'; delete s.why; placeInOrder(s.id, beforeId); toast(`<b>Plan agreed.</b> ${s.num} · ${esc(s.title)} is ready to build.`); return done(s); }
+  if (what === 'build') { const back = s.stopped; s.state = 'progress'; s.stage = 'Build'; delete s.stopped; delete s.queued; s.live = back ? 'Coder: carrying on from its kept work · just now' : 'Coder: reading the code its plan names · just now'; toast(`<b>Building</b> ${s.num} · ${esc(s.title)}${back ? ', from where it stopped' : ''}. It goes into your project by itself once proven.`); return done(s); }
+  if (what === 'queue') { s.queued = true; toast(`<b>Queued.</b> ${s.num} · ${esc(s.title)} starts by itself when ${waitsFor(s).map((d) => d.num + ' · ' + esc(d.title)).join(' and ')} ${waitsFor(s).length > 1 ? 'are' : 'is'} in.`); return done(s); }
+  if (what === 'retry') { s.state = 'progress'; s.stage = 'Build'; delete s.reason; s.live = 'Coder: trying again, with what Lead found · just now'; toast(`<b>Trying again.</b> ${s.num} · ${esc(s.title)} is back in Build.`); return done(s); }
+  if (what === 'fix') { s.state = 'progress'; s.stage = 'Build'; delete s.reason; s.live = 'Lead: fixing why the tape scrolls out of view, then trying again · just now'; toast(`<b>Given to Lead.</b> It is tried again by itself when Lead has finished.`); return done(s); }
+  if (what.startsWith('answer:')) { const o = s.question.options[Number(what.slice(7))]; delete s.question; toast(`<b>Answered:</b> ${esc(o)}. ${s.num} · ${esc(s.title)} carries on.`); return done(s); }
+  if (what === 'reviewplan') { toast('A chat with Lead about this plan opens (not in the mock-up).'); return; }
+  if (what === 'approve') {
+    s.state = 'progress'; s.stage = 'Merging'; s.live = 'Relay: merging R' + s.rev + ' into main';
+    toast(`<b>Approved R${s.rev}.</b> Relay is merging it; it moves to Done by itself.`); done(s);
+    setTimeout(() => { s.state = 'done'; delete s.live; startQueued(); render(); flash(s.id); }, 2200);
+    return;
+  }
+  if (what === 'changes') return ask({
+    title: `Ask for changes to ${s.num} · ${s.title}?`,
+    body: 'Say what should be different. It goes back to its builder as revision R' + (s.rev + 1) + ', and comes back to you when proven.',
+    field: true, go: 'Send', run: (text) => { s.state = 'progress'; s.stage = 'Build'; s.rev += 1; s.live = 'Coder: making the changes you asked for · just now'; toast(`<b>Sent to its builder.</b> R${s.rev} is being built.`); done(s); },
+  });
+  if (what === 'stop') return ask({
+    title: `Stop ${s.num} · ${s.title}?`,
+    body: 'Its agents stop after the step under way. Its work so far is kept in its own copy; building it again carries on from there.',
+    go: 'Stop', danger: true, run: () => { s.state = 'todo'; s.stopped = true; delete s.live; delete s.question; placeInOrder(s.id, beforeId); toast(`<b>Stopped.</b> Its work is kept; Build carries on from it.`); done(s); },
+  });
+}
+function done(s) { render(); flash(s.id); }
+function flash(id) { const el = document.querySelector(`.card[data-slice="${id}"], .node[data-slice="${id}"]`); if (el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); } }
+
+/* ---- Dialog and toast ---- */
+function ask({ title, body, field, go, danger, run }) {
+  const sc = document.createElement('div');
+  sc.className = 'scrim';
+  sc.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h4>${esc(title)}</h4><p>${esc(body)}</p>${field ? '<textarea id="ask-text" placeholder="For example: keep the copy button beside the number, not under it"></textarea>' : ''}<div class="acts"><button class="btn quiet" data-c>Cancel</button><button class="btn ${danger ? 'danger' : 'pri'}" data-g ${field ? 'disabled' : ''}>${go}</button></div></div>`;
+  main.appendChild(sc);
+  const ta = sc.querySelector('textarea'), g = sc.querySelector('[data-g]');
+  if (ta) { ta.focus(); ta.addEventListener('input', () => { g.disabled = !ta.value.trim(); }); } else g.focus();
+  const close = () => { sc.remove(); render(); };
+  sc.querySelector('[data-c]').addEventListener('click', close);
+  sc.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
+  g.addEventListener('click', () => { const t = ta ? ta.value.trim() : ''; sc.remove(); run(t); });
+}
+let toastTimer;
+function toast(html, no) {
+  document.querySelectorAll('.toast').forEach((t) => t.remove());
+  const t = document.createElement('div');
+  t.className = 'toast' + (no ? ' no' : '');
+  t.setAttribute('role', 'status');
+  t.innerHTML = (no ? '<b>Not moved.</b> ' : '') + html;
+  main.appendChild(t);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.remove(), 4200);
+}
+
+/* ---- The slide-over panel: a slice's page or a milestone's page, the same on both screens ---- */
+const panelEl = document.createElement('aside');
+panelEl.className = 'panel';
+panelEl.setAttribute('aria-label', 'Details');
+function openPanel(p) {
+  st.panel = p; st.tab = 'overview';
+  renderPanel();
+  document.querySelectorAll('.node.cur, .card.cur, .ms.cur').forEach((x) => x.classList.remove('cur'));
+  if (p.kind === 'slice') document.querySelectorAll(`[data-slice="${p.id}"]`).forEach((x) => x.classList.add('cur'));
+  else { const h = document.querySelector(`[data-ms="${p.id}"]`); if (h) h.parentElement.classList.add('cur'); }
+  lightArrows();
+  requestAnimationFrame(() => panelEl.classList.add('open'));
+}
+function closePanel() {
+  panelEl.classList.remove('open');
+  st.panel = null;
+  document.querySelectorAll('.node.cur, .card.cur, .ms.cur').forEach((x) => x.classList.remove('cur'));
+  lightArrows();
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st.panel && !document.querySelector('.scrim')) closePanel(); });
+const STEPS = ['Plan', 'Build', 'Test', 'Code Review', 'Your Review', 'Merging', 'Done'];
+function stepIndex(s) {
+  if (s.state === 'plan' || s.state === 'todo') return 0;
+  if (s.state === 'review') return 4;
+  if (s.state === 'failed') return STEPS.indexOf(s.stage);
+  if (s.state === 'done') return 7;
+  return Math.max(1, STEPS.indexOf(s.stage));
+}
+function renderPanel() {
+  const p = st.panel;
+  if (!p) { panelEl.classList.remove('open'); return; }
+  if (p.kind === 'ms') {
+    const m = MS.find((x) => x.id === p.id), sl = S.filter((s) => s.ms === m.id), done = sl.filter((s) => s.state === 'done').length;
+    panelEl.innerHTML = `<div class="ph"><h2>${esc(m.title)}</h2><button class="btn">Review plan</button><button class="btn quiet icon" aria-label="Close" data-close>✕</button></div>
+      <div class="pb"><div class="eyebrow"><span>Milestone ${m.id}</span><span class="chip ${done === sl.length ? 'done' : 'work'}">${done === sl.length ? 'Done' : 'In progress'}</span></div>
+      <h3>${esc(m.title)}</h3><p class="lead">${esc(m.purpose)}</p>
+      <div class="box"><div class="acts"><b style="color:var(--strong)">${done} of ${sl.length} slices done</b></div><div style="height:6px;background:#333;border-radius:3px;overflow:hidden"><i style="display:block;height:100%;width:${(100 * done) / sl.length}%;background:var(--done)"></i></div></div>
+      <div class="lbl">Its slices</div><div class="list">${sl.map((s) => { const sd = standing(s); return `<button class="li" data-open="${s.id}"><i class="dot ${sd.dot}"></i><span class="num" style="font-family:var(--mono);color:var(--faint)">${s.num}</span><span class="t">${esc(s.title)}</span><span class="s">${esc(sd.word)}</span></button>`; }).join('')}</div>
+      <p class="muted" style="margin:0;font-size:12px">Clicking a slice here opens it in this panel. On the Roadmap the canvas also moves to it.</p></div>`;
+  } else {
+    const s = byId[p.id], sd = standing(s), m = MS.find((x) => x.id === s.ms), at = stepIndex(s);
+    const steps = STEPS.map((n, i) => `<span class="${i < at ? 'past' : i === at ? 'now' : ''}"><i class="dot ${i < at ? 'done' : i === at ? (s.state === 'failed' ? 'bad' : s.question ? 'needs' : s.state === 'progress' ? 'spin' : sd.tone === 'needs' ? 'needs' : '') : ''}"></i>${n}</span>${i < STEPS.length - 1 ? '<em>→</em>' : ''}`).join('');
+    const tabs = s.state === 'plan' || (s.state === 'todo' && !s.stopped) ? ['overview'] : ['overview', 'evidence', 'changes', 'history'];
+    const T = { overview: 'Overview', evidence: 'Evidence', changes: 'Changes', history: 'History' };
+    let body = '';
+    if (st.tab === 'overview') {
+      if (s.state === 'plan') body = `<div class="box needs"><h4>Waiting on you: agree its plan</h4><p>${esc(s.why || 'Are its checks the right ones?')} Agreeing does not start a build.</p><div class="acts"><button class="btn pri" data-agree>Agree the plan</button><button class="btn">Review plan</button></div></div>`;
+      else if (s.state === 'todo' && s.queued) body = `<div class="box"><h4>Queued</h4><p>It starts by itself ${waitsFor(s).length ? 'when ' + waitsFor(s).map((d) => d.num + ' · ' + esc(d.title)).join(' and ') + (waitsFor(s).length > 1 ? ' are' : ' is') + ' in' : 'when a build slot frees'}.</p><div class="acts"><button class="btn" data-unqueue>Take it out of the queue</button></div></div>`;
+      else if (s.state === 'todo' && s.stopped) body = `<div class="box"><h4>Stopped by you</h4><p>Its work so far is kept in its own copy. Build carries on from there.</p><div class="acts"><button class="btn pri" data-build>Build</button></div></div>`;
+      else if (s.state === 'todo') body = waitsFor(s).length ? `<div class="box"><h4>Waits for ${waitsFor(s).map((d) => d.num + ' · ' + esc(d.title)).join(' and ')}</h4><p>Build when ready queues it: it starts by itself once they are in.</p><div class="acts"><button class="btn pri" data-queue>Build when ready</button></div></div>` : `<div class="box"><h4>Ready to build</h4><p>Its plan is agreed. Build starts it; it goes into your project by itself once proven.</p><div class="acts"><button class="btn pri" data-build>Build</button></div></div>`;
+      else if (s.state === 'failed') body = `<div class="box" style="border-color:rgba(248,81,73,.5)"><h4>It could not be finished</h4><p>${esc(s.reason)}</p><p style="color:var(--fg)">${esc(s.found)}</p><div class="acts"><button class="btn pri" data-fix>Fix it with Lead</button><button class="btn" data-retry>Try again</button></div></div>`;
+      else if (s.question) body = `<div class="box needs"><h4>${esc(s.question.who)} asks you</h4><p style="color:var(--fg)">${esc(s.question.text)}</p><div class="acts">${s.question.options.map((o, i) => `<button class="btn ${i ? '' : 'pri'}" data-answer="${i}">${esc(o)}</button>`).join('')}</div></div>`;
+      else if (s.state === 'review') body = `<div class="box needs"><h4>Waiting on you: approve R${s.rev}</h4><p>Its checks are proven and its tests pass on this code.</p><div class="acts"><button class="btn pri" data-approve>Approve R${s.rev}</button><button class="btn" data-changes>Ask for changes</button></div></div>`;
+      body += `<div class="lbl">Tasks</div><div class="list"><div class="li"><i class="dot ${s.state === 'done' ? 'done' : ''}"></i><span class="t">Write the change its plan describes</span></div><div class="li"><i class="dot ${s.state === 'done' ? 'done' : ''}"></i><span class="t">Prove each check with a test</span></div></div>
+        <div class="list"><button class="li"><span class="t">The whole plan<br><span class="muted" style="font-size:12px">${s.num}-${esc(s.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, ''))}.md: its goal, its rules and how to check</span></span><span class="s">Open ›</span></button></div>
+        <div class="lbl">Agents and timeline</div>
+        <div class="tl"><i>1</i><span>Plan agreed</span><span class="w">2h ago</span>${s.state !== 'plan' && s.state !== 'todo' ? '<i>2</i><span>Moved to Build</span><span class="w">48m ago</span><i>3</i><span>Moved to Test</span><span class="w">20m ago</span>' : ''}${s.state === 'progress' && s.stage === 'Code Review' ? '<i>4</i><span>Moved to Code Review</span><span class="w">4m ago</span>' : ''}${s.state === 'done' ? '<i>4</i><span>Done: merged into main</span><span class="w">yesterday</span>' : ''}</div>
+        <p class="muted" style="margin:0;font-size:12px">In the panel, the agents and timeline sit under the Overview, as the panel has no right column of its own.</p>`;
+    } else if (st.tab === 'evidence') body = `<div class="list"><div class="li"><i class="dot done"></i><span class="t">The tests pass on this code</span><span class="s">npm test · 212 passed</span></div><div class="li"><i class="dot ${s.state === 'done' || s.state === 'review' ? 'done' : ''}"></i><span class="t">Each check proven by its test</span><span class="s">${s.state === 'done' || s.state === 'review' ? 'met' : 'not ruled yet'}</span></div></div>`;
+    else if (st.tab === 'changes') body = `<p class="muted" style="margin:0">Its changes, file by file, as on the slice page today (each file closed until clicked).</p>`;
+    else body = `<p class="muted" style="margin:0">Its history, revision by revision, as on the slice page today.</p>`;
+    panelEl.innerHTML = `<div class="ph"><h2>${esc(s.title)}</h2>${s.state !== 'done' ? '<button class="btn">Review plan</button>' : ''}${s.state === 'progress' || s.state === 'review' ? '<button class="btn">Open its chat</button>' : ''}<button class="btn quiet icon" aria-label="Close" data-close>✕</button></div>
+      <div class="pb"><div class="eyebrow"><button class="btn quiet" style="height:22px;padding:0 6px" data-openms="${m.id}">${esc(m.title)} ›</button><span>slice ${s.num}</span><span class="chip ${sd.tone}">${esc(sd.word)}</span></div>
+      <h3>${esc(s.title)}</h3>
+      <div class="steps" aria-label="Where it is">${steps}</div>
+      ${tabs.length > 1 ? `<div class="tabs" role="tablist">${tabs.map((t) => `<button role="tab" aria-selected="${st.tab === t}" data-tab="${t}">${T[t]}</button>`).join('')}</div>` : ''}
+      ${body}</div>`;
+  }
+  panelEl.querySelector('[data-close]').addEventListener('click', closePanel);
+  panelEl.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { st.tab = b.dataset.tab; renderPanel(); }));
+  panelEl.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => { openPanel({ kind: 'slice', id: b.dataset.open }); if (st.view === 'roadmap' && roadmapFit) roadmapFit(b.dataset.open); }));
+  panelEl.querySelectorAll('[data-openms]').forEach((b) => b.addEventListener('click', () => openPanel({ kind: 'ms', id: b.dataset.openms })));
+  const s = p.kind === 'slice' ? byId[p.id] : null;
+  const btn = (sel, fn) => { const b = panelEl.querySelector(sel); if (b) b.addEventListener('click', fn); };
+  btn('[data-agree]', () => act(s, 'agree'));
+  btn('[data-build]', () => act(s, 'build'));
+  btn('[data-approve]', () => act(s, 'approve'));
+  btn('[data-changes]', () => act(s, 'changes'));
+  btn('[data-queue]', () => act(s, 'queue'));
+  btn('[data-unqueue]', () => { delete s.queued; toast('Taken out of the queue.'); done(s); });
+  btn('[data-fix]', () => act(s, 'fix'));
+  btn('[data-retry]', () => act(s, 'retry'));
+  panelEl.querySelectorAll('[data-answer]').forEach((b) => b.addEventListener('click', () => act(s, 'answer:' + b.dataset.answer)));
+}
+
+render();
+</script>
