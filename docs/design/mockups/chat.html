@@ -140,6 +140,7 @@ code { font-family: var(--mono); font-size: 12px; background: var(--code-bg); bo
 .tail span { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tail span:last-child { color: var(--muted); }
 .steps li.thought { grid-template-columns: 16px minmax(0, 1fr); color: var(--faint); font-style: italic; }
+.steps li.thought svg { color: var(--muted); }
 .steps li.thought span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; white-space: pre-line; }
 .steps li.thought.open span { display: block; -webkit-line-clamp: unset; }
 .helpers { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
@@ -184,8 +185,7 @@ code { font-family: var(--mono); font-size: 12px; background: var(--code-bg); bo
   <div class="lights"><i></i><i></i><i></i></div>
   Relay — wan-editor
   <div class="mockbar">
-    <span class="grp"><span>Work</span><button data-set="work:fold">Folded</button><button data-set="work:tail">Last 2 steps</button><button data-set="work:think">With reasoning</button></span>
-    <span class="grp"><span>Lead</span><button data-set="live:0">Finished</button><button data-set="live:1">Working</button></span>
+        <span class="grp"><span>Lead</span><button data-set="live:0">Finished</button><button data-set="live:1">Working</button></span>
     <span class="grp"><span>Question</span><button data-set="q:open">Open</button><button data-set="q:done">Answered</button></span>
   </div>
 </div>
@@ -236,7 +236,7 @@ const ICON = {
   read: '<svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
   know: '<svg viewBox="0 0 16 16"><path d="M3 3h4.5v10H3zM8.5 3H13v10H8.5z" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
   relay: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.4 1.6"/></svg>',
-  think: '<svg viewBox="0 0 16 16"><path d="M5 11.5a4.5 4.5 0 1 1 6 0V13H5z M6.5 14.5h3" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>',
+  think: '<svg viewBox="0 0 16 16"><path d="M4.2 9.6a2.6 2.6 0 0 1 .4-5.1 3 3 0 0 1 5.6-.4 2.4 2.4 0 0 1 2.4 3.1 2.2 2.2 0 0 1-1.6 3.8H5.4a1.9 1.9 0 0 1-1.2-1.4z" fill="none" stroke="currentColor" stroke-width="1.15"/><circle cx="4.6" cy="12.4" r="1" fill="currentColor"/><circle cx="2.8" cy="14.3" r=".65" fill="currentColor"/></svg>',
 };
 const CHEV = '<svg class="chev" viewBox="0 0 16 16" width="11" height="11"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -274,11 +274,11 @@ const LIST = [
   { id: 'stuck', title: CHATS.stuck.title, ago: '22 Nov' },
 ];
 
-const state = { at: 'pose', work: 'fold', live: false, q: 'open', top: false };
+const state = { at: 'pose', live: false, q: 'open', top: false };
 // (for checking a state without clicking: #at=stall&work=think&q=done&top)
 for (const part of location.hash.slice(1).split('&').filter(Boolean)) {
   const [key, value] = part.split('=');
-  state[key] = key === 'live' ? value === '1' : key === 'top' ? true : value;
+  state[key] = key === 'live' ? value === '1' : key === 'top' || key === 'open' ? true : value;
 }
 
 function counts(work) {
@@ -291,11 +291,11 @@ function workBlock(t, live) {
   const all = live ? t.work.slice(0, Math.max(1, t.work.findIndex((w) => w.s) + 1)) : t.work;
   const steps = all.filter((w) => w.s);
   if (!steps.length) return '';
-  const shown = state.work === 'think' ? all : steps;
+  // (its reasoning in its place among the steps, marked as thinking)
+  const shown = all;
   const items = shown.map((w, i) => (w.r ? `<li class="thought" onclick="this.classList.toggle('open')">${ICON.think}<span>${esc(w.r)}</span></li>` : `<li class="${live && i === shown.length - 1 ? 'now' : ''}">${ICON[w.k] ?? ICON.relay}<span>${w.s}</span></li>`)).join('');
   const head = live ? '<span class="spin"></span><span class="live">Working · 0:12</span>' : `${CHEV}<span>Worked ${dur(t.secs)} · ${counts(t.work)}</span>`;
-  const tail = state.work === 'tail' && !live ? `<div class="tail">${steps.slice(-2).map((w) => `<span>${w.s}</span>`).join('')}</div>` : '';
-  return `<details class="work"${live || state.work === 'think' ? ' open' : ''}><summary>${head}</summary>${tail}<ol class="steps">${items}</ol></details>`;
+  return `<details class="work"${live || state.open ? ' open' : ''}><summary>${head}</summary><ol class="steps">${items}</ol></details>`;
 }
 
 function helpersBlock(t) {
@@ -307,7 +307,8 @@ function questionBlock(q, answeredBy) {
   if (state.q === 'open') {
     return `<div class="ask" role="group" aria-label="Lead asks"><div class="ah">Lead asks</div><div class="aq">${esc(q.title)}</div><div class="opts">${q.options.map((o, i) => `<button class="opt"><kbd>${i + 1}</kbd><span>${esc(o.label)}</span></button>`).join('')}</div><div class="hint2">Or write your own answer below.</div></div>`;
   }
-  return `<div class="asked"><div class="aq">Lead asked: ${esc(q.title)}</div><div class="an">You answered in the chat: <b>${esc(answeredBy)}</b></div></div>`;
+  // (answered: your answer is your own message, next in the chat; the card keeps only what was asked)
+  return `<div class="asked"><div class="aq">Lead asked: ${esc(q.title)}</div></div>`;
 }
 
 function filesBlock(t) {
