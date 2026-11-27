@@ -304,6 +304,32 @@ function makeTray(): void {
   showNeeds(needsCount);
 }
 
+/**
+ * The app's own menu, in place of Electron's: it has no Reload or Force Reload (⌘R, ⇧⌘R), which threw the window
+ * away mid-task (the owner, 2026-11-27). Relay reloads its window itself when it must. Edit keeps copy and paste
+ * working in its fields; the developer tools are there only when not installed.
+ */
+function makeAppMenu(): void {
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      {
+        label: 'View',
+        submenu: [
+          { role: 'resetZoom' },
+          { role: 'zoomIn' },
+          { role: 'zoomOut' },
+          { type: 'separator' },
+          { role: 'togglefullscreen' },
+          ...(app.isPackaged ? [] : [{ type: 'separator' as const }, { role: 'toggleDevTools' as const }]),
+        ],
+      },
+      { role: 'windowMenu' },
+    ]),
+  );
+}
+
 /** The menu-bar icon's menu: while Relay waits for agents to quit, a way to change one's mind. */
 function makeTrayMenu(): void {
   tray?.setContextMenu(
@@ -543,6 +569,7 @@ app.whenReady().then(() => {
     }
     return new Response(found.body, { status: found.status, headers });
   });
+  makeAppMenu();
   engine = startEngine();
   openWindow();
   if (!process.env.RELAY_APP_SHOT) {
