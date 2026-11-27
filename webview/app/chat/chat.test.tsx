@@ -13,8 +13,8 @@ import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
 import { buildTranscript, chatStatus, exchangesOf, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts } from './model';
-import { ExchangeView, routeSaid, unsaid } from './Exchange';
-import { titleFromSummary } from '../../../src/shared/title';
+import { ExchangeView, Lightbox, routeSaid, unsaid } from './Exchange';
+import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { ChatList } from '../shell/Sections';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -576,6 +576,16 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.match(renderToStaticMarkup(<ExchangeView exchange={built[1]} actions={actions} agent="Lead" />), /class="k-ev k-ev-done"[^>]*><i aria-hidden="true"><\/i><span>Done\. Merged into milestone\/character-studio-3d as 32059a9\.<\/span>/);
   });
 
+  test('a picture the owner sent is a thumbnail on their message; clicked, it opens full size over the window', () => {
+    const picture = { mimeType: 'image/png', data: 'AAAA' };
+    const sent = exchangesOf(buildTranscript([turn('p1', 1, 'user', 'ended')], [item('user_message', 'p1', { text: 'see attached', images: [picture, picture] })]), null, stepTitle);
+    const html = renderToStaticMarkup(<ExchangeView exchange={sent[0]} actions={actions} agent="Lead" />);
+    assert.equal(count(html, '<button type="button" title="See it full size"><img alt="Picture'), 2);
+    const box = renderToStaticMarkup(<Lightbox images={[picture, picture]} at={1} onAt={() => undefined} />);
+    assert.match(box, /<div class="k-lightbox" role="dialog" aria-label="Picture 2 of 2">/);
+    assert.match(box, /<span class="k-lightbox-n">2 \/ 2<\/span>/);
+  });
+
   test("a chat is named by the agent's own line for what was asked, from its first summary", () => {
     assert.deepEqual(
       [
@@ -586,6 +596,8 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
       ],
       ['Diagnose why front plate generations for Russian Muscle Beast stalled at 50%', 'Are the two active slice builds stuck?', 'Propose the fastest interactive 3D review setup', undefined],
     );
+    // A helper's chat is named by the task it was given, not "Untitled chat"
+    assert.equal(titleFrom('[dispatch] Four-week grid\nrun: 5a90751e\ntask: a313f5b1'), 'Four-week grid');
   });
 
   test('the Chats list: newest first, a row its name and when; a line only while it works or asks', () => {

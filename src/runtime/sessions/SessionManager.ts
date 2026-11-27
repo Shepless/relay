@@ -439,6 +439,11 @@ export class SessionManager {
     if (begun && typeof begun.runner?.byOwner !== 'boolean') {
       journal.setRunnerInfo(sessionId, { runner: { ...(begun.runner ?? {}), byOwner: input.source === 'user' } }, true);
     }
+    // A helper's chat is named by the task it was given ("Four-week grid"), not left untitled (the owner, 2026-11-27)
+    if (begun?.parentSessionId && typeof begun.runner?.autoTitle !== 'string' && titleFrom(input.text)) {
+      const helper = journal.getSession(sessionId) ?? begun;
+      journal.setRunnerInfo(sessionId, { runner: { ...(helper.runner ?? {}), autoTitle: titleFrom(input.text) } }, true);
+    }
     if (input.source === 'user') {
       // What the user first asked names the chat, until they name it themselves
       const session = journal.getSession(sessionId);

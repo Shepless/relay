@@ -713,7 +713,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       selected={panelOf?.kind === 'slice' ? { kind: 'slice', specPath: panelOf.specPath } : panelOf?.kind === 'milestone' ? { kind: 'milestone', id: panelOf.id } : undefined}
       onSlice={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
       onMilestone={(id) => pick({ kind: 'milestone', id })}
-      covered={panelOf ? Math.min(640, width * 0.6) : 0}
+      covered={panelOf ? Math.min(820, width * 0.92) : 0}
     />
   ) : (
     <Board

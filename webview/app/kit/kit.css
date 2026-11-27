@@ -1898,12 +1898,14 @@ button.k-file:hover {
 }
 
 /* SlideOver: a slice's or a milestone's page over the right of the Roadmap or the Board, which stay put behind it. */
+/* (over the whole window, not the page it was opened from: flush with the window's foot and the bar at its top; wide
+   enough for a slice's steps on one row. The owner, 2026-11-27) */
 .k-slide {
-  position: absolute;
-  top: 0;
+  position: fixed;
+  top: 34px;
   right: 0;
   bottom: 0;
-  width: min(640px, 92%);
+  width: min(820px, 92vw);
   display: flex;
   flex-direction: column;
   background: var(--r-bg);
@@ -1911,7 +1913,7 @@ button.k-file:hover {
   box-shadow: -18px 0 40px color-mix(in srgb, var(--r-shadow) 45%, transparent);
   transform: translateX(105%);
   transition: transform 0.2s ease;
-  z-index: 5;
+  z-index: 40;
 }
 .k-slide-open {
   transform: none;
@@ -2643,11 +2645,67 @@ button.k-acard-title:hover {
   border-color: var(--k-accent-line);
   color: var(--k-fg);
 }
-.k-you-img {
-  display: block;
-  max-width: 100%;
+.k-you-pics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
   margin-top: var(--k-s-2);
+}
+.k-you-pics > button {
+  padding: 0;
+  border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
+  background: none;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.k-you-pics > button:hover {
+  border-color: var(--k-accent-line);
+}
+.k-you-pics img {
+  display: block;
+  height: 72px;
+  max-width: 160px;
+  object-fit: cover;
+}
+.k-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 40px;
+  background: color-mix(in srgb, var(--r-shadow, black) 82%, transparent);
+  cursor: zoom-out;
+}
+.k-lightbox > img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--k-r-md);
+  box-shadow: 0 20px 60px color-mix(in srgb, var(--r-shadow, black) 60%, transparent);
+  cursor: default;
+}
+.k-lightbox-close {
+  position: absolute;
+  top: var(--k-s-4);
+  right: var(--k-s-4);
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--k-line-strong);
+  border-radius: 50%;
+  background: var(--k-raised);
+  color: var(--k-fg);
+  font: inherit;
+  cursor: pointer;
+}
+.k-lightbox-n {
+  position: absolute;
+  bottom: var(--k-s-4);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
 }
 .k-in {
   align-self: center;

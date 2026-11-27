@@ -8,9 +8,9 @@ export function chatTitle(session: { runner: Record<string, unknown> | null }): 
   return typeof own === 'string' && own.trim() ? own.trim() : typeof first === 'string' && first.trim() ? first.trim() : undefined;
 }
 
-/** The first line of a message, short enough for a title. */
+/** The first line of a message, short enough for a title (a task's or a report's "[kind] " left off). */
 export function titleFrom(text: string, max = 80): string {
-  const line = (text.split('\n').find((candidate) => candidate.trim()) ?? '').trim();
+  const line = (text.split('\n').find((candidate) => candidate.trim()) ?? '').trim().replace(/^\[\w+\]\s*/, '');
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 

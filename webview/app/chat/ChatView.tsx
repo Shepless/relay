@@ -281,7 +281,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
       {inside && !embedded ? (
         <>
           {/* (inside Relay its top is the page bar: its name, and ⋯ for renaming or deleting it; the owner, 2026-11-27) */}
-          <PageTitle>{chatTitle(session) || 'Untitled chat'}</PageTitle>
+          <PageTitle>{chatTitle(session) || `${session.agentName}'s chat`}</PageTitle>
           <ActionBar>
             <Menu
               items={[

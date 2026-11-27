@@ -1968,8 +1968,8 @@ export class Runtime {
     await this.toolServer.start();
     // Chats from before chats had titles are named after what was first asked in them, once
     for (const session of this.journal.listSessions()) {
-      if (!session.parentSessionId && typeof session.runner?.autoTitle !== 'string') {
-        // (what the user first asked; for a chat Relay started itself, what it was first told)
+      if (typeof session.runner?.autoTitle !== 'string') {
+        // (what the user first asked; for a chat Relay started itself, or a helper's, what it was first told)
         const messages = this.journal.listItems(session.id).filter((item) => item.kind === 'user_message');
         const asked = messages.find((item) => !item.payload.source) ?? messages[0];
         const title = typeof asked?.payload.text === 'string' ? titleFrom(asked.payload.text) : '';
