@@ -21,8 +21,9 @@ suite('The menu bar and notifications: what needs the owner', () => {
     let dashboard = { needsYou: [] as unknown[], copies: [] };
     const hub = new ViewHub({ plan: { build: () => plan, tables: 'all', everyMs: 1 }, dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 } });
     const counts: number[] = [];
+    const kinds: string[] = [];
     const notices: Notice[] = [];
-    const stop = watchNeeds(hub, 'argus', { count: (n) => counts.push(n), notify: (notice) => notices.push(notice) });
+    const stop = watchNeeds(hub, 'argus', { count: (n, by) => (counts.push(n), kinds.push(Object.entries(by).filter(([, count]) => count).map(([kind, count]) => `${kind} ${count}`).join(', '))), notify: (notice) => notices.push(notice) });
     await settle(10);
     assert.deepEqual([counts, notices.length], [[1], 0], 'the plan to agree was already waiting');
     dashboard = { needsYou: [ask()], copies: [] };
@@ -36,6 +37,8 @@ suite('The menu bar and notifications: what needs the owner', () => {
     hub.changed({ table: 'slices' });
     await settle(20);
     assert.deepEqual(counts, [1, 2, 1]);
+    // (and of which kind each is, for the project switcher's coloured dots: a plan to agree, then a question too)
+    assert.deepEqual(kinds, ['plan 1', 'question 1, plan 1', 'question 1']);
     stop();
     hub.dispose();
   });

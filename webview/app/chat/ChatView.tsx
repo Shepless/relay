@@ -459,8 +459,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         tries={running ? `try ${running.tries} of ${running.maxTries}` : ''}
         onOpen={(id) => actions.openChat?.(id)}
         onStop={(id) => actions.stop?.(id)}
-        onRedirect={() => (setSpeaking(true), requestAnimationFrame(() => frame.current?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()))}
-        onStopSelf={() => void bridge.request('session.stop', { sessionId }).then(say)}
+        // (Redirect and Stop only while the message box is closed: open, it has its own Stop and Interrupt, and the
+        // strip just says who is working. The owner, 2026-11-27: the two rows of the same buttons were duplication)
+        onRedirect={speaking ? undefined : () => (setSpeaking(true), requestAnimationFrame(() => frame.current?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()))}
+        onStopSelf={speaking ? undefined : () => void bridge.request('session.stop', { sessionId }).then(say)}
       />
       <Feedback said={feedback.said} />
       {!speaking ? (

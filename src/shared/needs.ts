@@ -187,3 +187,30 @@ export const CHAT_WORD: Record<ChatStanding, string> = { needs: 'Needs you', wor
 export const chatsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.chatId] : need.copy ? [need.copy.chatId] : [])));
 /** The agents that ask the owner something. */
 export const agentsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.agent] : [])));
+
+/**
+ * What the owner has to do about a need, by kind, each in its own colour wherever it is shown (the owner,
+ * 2026-11-27): something that failed, a question, something to review or add, a plan to agree. The same kinds as
+ * Home's action cards; the project switcher and the menu bar colour their dots by them.
+ */
+export type NeedKind = 'failed' | 'question' | 'review' | 'plan';
+/** Most pressing first: what is stuck, what an agent waits on, then the owner's yes. */
+export const NEED_KINDS: NeedKind[] = ['failed', 'question', 'review', 'plan'];
+export function needKindOf(need: Need): NeedKind {
+  if (need.about === 'chat') {
+    return need.why === 'add' ? 'review' : 'question';
+  }
+  if (need.ask) {
+    return 'question';
+  }
+  return need.why === 'failed' ? 'failed' : need.why === 'agree' ? 'plan' : 'review';
+}
+
+/** How many needs there are of each kind. */
+export function needKinds(needs: Need[]): Record<NeedKind, number> {
+  const count: Record<NeedKind, number> = { failed: 0, question: 0, review: 0, plan: 0 };
+  for (const need of needs) {
+    count[needKindOf(need)] += 1;
+  }
+  return count;
+}

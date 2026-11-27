@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { NeedKind } from '../../src/shared/needs';
 import { connect, type Bridge, type RelayAppApi } from './bridge';
 
 /**
@@ -10,7 +11,10 @@ export interface ProjectRow {
   name: string;
   root: string;
   up: boolean;
-  needs: number;
+  /** How many things need the owner in it; null until its engine has said. */
+  needs: number | null;
+  /** Of which kinds (src/shared/needs.ts, NeedKind). */
+  kinds?: Partial<Record<NeedKind, number>>;
   working: number;
   problem: string | null;
 }

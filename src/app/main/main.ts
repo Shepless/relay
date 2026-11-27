@@ -23,8 +23,9 @@ interface Engine {
   child: UtilityProcess;
   /** It has said it is up (its requests are answered). */
   up: boolean;
-  /** How many things need the owner, and how many agents are at work, as it last said. */
-  needs: number;
+  /** How many things need the owner (null until it has said), of which kinds, and how many agents are at work. */
+  needs: number | null;
+  kinds: Record<string, number>;
   working: number;
   /** Why it is not running, when it could not start. */
   problem: string | null;
@@ -126,7 +127,9 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     }
   } else if (message?.type === 'needs' && typeof (message as { count?: unknown }).count === 'number') {
     from.needs = (message as { count: number }).count;
-    showNeeds([...engines.values()].reduce((sum, one) => sum + one.needs, 0));
+    const kinds = (message as { kinds?: unknown }).kinds;
+    from.kinds = kinds && typeof kinds === 'object' ? (kinds as Record<string, number>) : {};
+    showNeeds([...engines.values()].reduce((sum, one) => sum + (one.needs ?? 0), 0));
     tellProjects();
   } else if (message?.type === 'working' && typeof (message as { count?: unknown }).count === 'number') {
     from.working = (message as { count: number }).count;
@@ -194,7 +197,7 @@ function startEngine(entry: ProjectEntry | null): Engine {
     delete env.RELAY_APP_PROJECT;
   }
   const child = utilityProcess.fork(path.join(__dirname, 'app-engine.js'), [], { serviceName: entry ? `Relay engine: ${entry.name}` : 'Relay engine', env: env as Record<string, string>, stdio: 'inherit' });
-  const one: Engine = { entry, child, up: false, needs: 0, working: 0, problem: null, restarts: engines.get(key)?.restarts ?? [] };
+  const one: Engine = { entry, child, up: false, needs: null, kinds: {}, working: 0, problem: null, restarts: engines.get(key)?.restarts ?? [] };
   engines.set(key, one);
   child.on('message', (message: EngineMessage) => doForEngine(message, one));
   // If an engine dies (not on quitting), it is started again: its store recovers as on any start, and the window
@@ -268,7 +271,7 @@ function projectsNow() {
       .filter((entry) => engines.has(entry.id))
       .map((entry) => {
         const one = engines.get(entry.id) as Engine;
-        return { id: entry.id, name: entry.name, root: entry.root, up: one.up, needs: one.needs, working: one.working, problem: one.problem };
+        return { id: entry.id, name: entry.name, root: entry.root, up: one.up, needs: one.needs, kinds: one.kinds, working: one.working, problem: one.problem };
       }),
   };
 }

@@ -8,7 +8,7 @@ import { Button } from '../kit';
 import { bridgeTo, type ProjectRow } from '../projects';
 import { useView } from '../views';
 import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
-import { ActionCards, DoneRows, homeActions, MilestoneBar, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
+import { ActionCards, DoneRows, homeActions, kindsOf, MilestoneBar, NeedDots, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
 import { doneThisWeek, inGroup, milestoneNow, type SliceEntry } from './model';
 
 /** One project's part of Home across every project, read over its own line to its engine. */
@@ -68,7 +68,7 @@ export function AllHome({ rows, feedback, now, onOpen, onAdd }: { rows: ProjectR
   const up = rows.filter((row) => row.up);
   const shown = rows.map((row) => ({ row, feed: feeds[row.id] }));
   const actions = shown.flatMap(({ feed }) => (feed ? feed.actions.map((action) => ({ ...action, project: feed.tag })) : []));
-  const needsCount = shown.reduce((sum, { row, feed }) => sum + (feed ? feed.actions.length : row.needs), 0);
+  const needsCount = shown.reduce((sum, { row, feed }) => sum + (feed ? feed.actions.length : (row.needs ?? 0)), 0);
   const agents = rows.reduce((sum, row) => sum + row.working, 0);
   const working = shown.flatMap(({ row, feed }) =>
     feed
@@ -82,7 +82,7 @@ export function AllHome({ rows, feedback, now, onOpen, onAdd }: { rows: ProjectR
     .flatMap(({ row, feed }) => (feed ? doneThisWeek(feed.entries, now).map((entry) => ({ project: feed.tag, entry, open: () => onOpen(row.id, `slice/overview/${entry.slice.specPath}`) })) : []))
     .sort((a, b) => (b.entry.slice.record?.mergedAt ?? b.entry.at ?? 0) - (a.entry.slice.record?.mergedAt ?? a.entry.at ?? 0))
     .slice(0, 8);
-  const asking = shown.filter(({ row, feed }) => (feed ? feed.actions.length : row.needs) > 0).length;
+  const asking = shown.filter(({ row, feed }) => (feed ? feed.actions.length : (row.needs ?? 0)) > 0).length;
   return (
     <div className="k-home">
       {up.map((row) => (
@@ -118,7 +118,8 @@ export function AllHome({ rows, feedback, now, onOpen, onAdd }: { rows: ProjectR
       <div className="k-pcards">
         {shown.map(({ row, feed }) => {
           const current = feed ? milestoneNow(feed.milestones) : undefined;
-          const needs = feed ? feed.actions.length : row.needs;
+          const needs = feed ? feed.actions.length : (row.needs ?? 0);
+          const kinds = feed ? kindsOf(feed.actions) : row.kinds;
           return (
             <button key={row.id} type="button" className="k-pcard" onClick={() => onOpen(row.id)} title={`Open ${row.name}`}>
               <span className="k-pcard-top">
@@ -149,7 +150,7 @@ export function AllHome({ rows, feedback, now, onOpen, onAdd }: { rows: ProjectR
               <span className="k-pcard-counts">
                 {needs ? (
                   <span className="k-pcard-needs">
-                    <span className="k-map-dot k-map-dot-needs" aria-hidden="true" />
+                    <NeedDots kinds={kinds} counts />
                     {needs} need{needs === 1 ? 's' : ''} you
                   </span>
                 ) : (

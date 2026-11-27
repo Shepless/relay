@@ -1,4 +1,4 @@
-import { needsOf, type Need } from '../../shared/needs';
+import { needKinds, needsOf, type Need, type NeedKind } from '../../shared/needs';
 import type { Dashboard } from '../../shared/contracts/dashboard';
 import type { Plan } from '../../shared/contracts/plan';
 import type { ViewHub } from '../../runtime/views/ViewHub';
@@ -38,9 +38,9 @@ export function noticeOf(need: Need, plan: Plan | undefined, project: string): N
  * (`needsOf`), read from the views the engine keeps current. `count` is told each time the number changes; `notify`
  * once for each need that is new since the last look, never for what was already waiting when Relay started.
  */
-export function watchNeeds(views: ViewHub, project: string, out: { count(n: number): void; notify(notice: Notice): void }): () => void {
+export function watchNeeds(views: ViewHub, project: string, out: { count(n: number, kinds: Record<NeedKind, number>): void; notify(notice: Notice): void }): () => void {
   let seen: Set<string> | undefined;
-  let told = -1;
+  let told = '';
   const look = () => {
     const plan = views.current('plan') as Plan | undefined;
     const dashboard = views.current('dashboard') as Dashboard | undefined;
@@ -48,9 +48,12 @@ export function watchNeeds(views: ViewHub, project: string, out: { count(n: numb
       return;
     }
     const needs = needsOf(plan, dashboard);
-    if (needs.length !== told) {
-      told = needs.length;
-      out.count(told);
+    // (told whenever how many, or of which kinds, changes)
+    const kinds = needKinds(needs);
+    const now = JSON.stringify(kinds);
+    if (now !== told) {
+      told = now;
+      out.count(needs.length, kinds);
     }
     const first = !seen;
     const before = seen ?? new Set<string>();

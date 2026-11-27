@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProjectsNow } from '../projects';
-import { ProjectMark } from './Home';
+import type { NeedKind } from '../../../src/shared/needs';
+import { NeedDots, ProjectMark } from './Home';
 
 /**
  * The project switcher (the owner, 2026-11-27): at the top of the sidebar, the project the window shows, or All
@@ -10,9 +11,20 @@ import { ProjectMark } from './Home';
 export function ProjectSwitch({ now, onSwitch, onAdd }: { now: ProjectsNow; onSwitch(to: string): void; onAdd(): void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  // (the sidebar scrolls, so it cuts off anything that pokes out of it: the menu is placed on the window, under the button)
+  const [at, setAt] = useState<{ top: number; left: number } | null>(null);
   const current = now.projects.find((row) => row.id === now.shown);
   const several = now.projects.length > 1;
-  const total = now.projects.reduce((sum, row) => sum + row.needs, 0);
+  // What needs the owner, by kind: in every project (All projects), and in the others (a dot on the button, so a
+  // project that needs them is seen without opening the menu)
+  const sum = (rows: typeof now.projects) => rows.reduce<Partial<Record<NeedKind, number>>>((all, row) => {
+    for (const [kind, n] of Object.entries(row.kinds ?? {}) as [NeedKind, number][]) {
+      all[kind] = (all[kind] ?? 0) + n;
+    }
+    return all;
+  }, {});
+  const every = sum(now.projects);
+  const others = sum(now.projects.filter((row) => row.id !== now.shown && now.shown !== 'all'));
   useEffect(() => {
     if (!open) {
       return;
@@ -31,7 +43,18 @@ export function ProjectSwitch({ now, onSwitch, onAdd }: { now: ProjectsNow; onSw
   };
   return (
     <div className="k-pswitch" ref={box}>
-      <button type="button" className="k-pswitch-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((was) => !was)} title={current?.root ?? 'Every project'}>
+      <button
+        type="button"
+        className="k-pswitch-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(event) => {
+          const edge = event.currentTarget.getBoundingClientRect();
+          setAt({ top: edge.bottom + 4, left: edge.left });
+          setOpen((was) => !was);
+        }}
+        title={current?.root ?? 'Every project'}
+      >
         {current ? (
           <ProjectMark project={current} size="sm" />
         ) : (
@@ -40,10 +63,11 @@ export function ProjectSwitch({ now, onSwitch, onAdd }: { now: ProjectsNow; onSw
           </span>
         )}
         <b>{current?.name ?? 'All projects'}</b>
+        <NeedDots kinds={others} />
         <span className="codicon codicon-chevron-down k-pswitch-chev" aria-hidden="true" />
       </button>
       {open ? (
-        <div className="k-pswitch-menu" role="menu" aria-label="Projects">
+        <div className="k-pswitch-menu" role="menu" aria-label="Projects" style={at ?? undefined}>
           {several ? (
             <>
               <button type="button" role="menuitemradio" aria-checked={now.shown === 'all'} className="k-pswitch-item" onClick={() => go('all')}>
@@ -54,7 +78,7 @@ export function ProjectSwitch({ now, onSwitch, onAdd }: { now: ProjectsNow; onSw
                   All projects
                   <small>Home across every project</small>
                 </span>
-                {total ? <span className="k-pswitch-n">{total}</span> : null}
+                <NeedDots kinds={every} counts />
                 <kbd>⌘0</kbd>
               </button>
               <hr />
@@ -66,9 +90,10 @@ export function ProjectSwitch({ now, onSwitch, onAdd }: { now: ProjectsNow; onSw
               <span className="k-pswitch-name">
                 {row.name}
                 <small className={row.problem ? 'k-pswitch-bad' : undefined}>
-                  {row.problem ? 'Could not start' : !row.up ? 'Starting…' : [row.working ? `${row.working} at work` : '', row.needs ? `${row.needs} need${row.needs === 1 ? 's' : ''} you` : 'nothing needs you'].filter(Boolean).join(' · ')}
+                  {row.problem ? 'Could not start' : !row.up || row.needs === null ? 'Starting…' : [row.working ? `${row.working} at work` : '', row.needs ? `${row.needs} need${row.needs === 1 ? 's' : ''} you` : 'nothing needs you'].filter(Boolean).join(' · ')}
                 </small>
               </span>
+              <NeedDots kinds={row.kinds} counts />
               {index < 9 ? <kbd>⌘{index + 1}</kbd> : null}
             </button>
           ))}

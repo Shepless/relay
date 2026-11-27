@@ -206,6 +206,9 @@ suite('Chat rendering from journal fixtures', () => {
     // A helper that is waiting for the user, then this agent working, then its helpers working
     assert.match(strip({ needing: [helper('Coder', { state: 'waiting', activity: 'Waiting for you: Run npm test?' })] }), /<b>Coder<\/b> is waiting for you: Run npm test\?<\/span>.*Open Coder&#x27;s chat/);
     assert.match(strip({ busy: true, working: [helper('Coder')] }), /<div class="now-strip" role="status">.*<b>Lead<\/b> is working<\/span><\/div>/);
+    // (busy with the message box open: who is working, and no buttons of its own: the box has Stop and Interrupt)
+    assert.doesNotMatch(strip({ busy: true }), /Redirect|Stop/);
+    assert.match(strip({ busy: true, onRedirect: () => undefined, onStopSelf: () => undefined }), /Redirect.*Stop/);
     assert.match(strip({ working: [helper('Reviewer')], tries: 'try 1 of 3' }), /<b>Reviewer<\/b> is working<\/span><span class="hint">try 1 of 3 · 2m 38s · Read a\.ts<\/span>.*Open Reviewer&#x27;s chat<\/button><button type="button" class="k-btn">Stop<\/button>/);
     assert.match(strip({ working: [helper('Coder'), helper('Critic')] }), /<b>Coder and Critic<\/b> are working/);
     // Nothing to say: nothing shown

@@ -3,6 +3,7 @@ import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { AskDialog, Button } from '../kit';
 import type { InboxRow } from '../next/Needs';
+import { NEED_KINDS, type NeedKind } from '../../../src/shared/needs';
 import { hueOf, initialsOf } from '../projects';
 import { ACTION_WORD, actionOf, agoOf, cellOf, detailOf, doneThisWeek, inGroup, milestoneLine, projectLine, standingOf, upNext, type ActionKind, type SliceEntry } from './model';
 import { workingLine } from './Slices';
@@ -85,6 +86,31 @@ export function ProjectMark({ project, size }: { project: ProjectTag; size?: 'sm
     </span>
   );
 }
+
+/**
+ * What needs the owner in a project, as a dot for each kind there is, in that kind's colour (the owner, 2026-11-27):
+ * red for a failure, yellow for a question, teal for something to review, violet for a plan to agree. With
+ * `counts`, how many beside each.
+ */
+export function NeedDots({ kinds, counts }: { kinds?: Partial<Record<NeedKind, number>>; counts?: boolean }) {
+  const present = NEED_KINDS.filter((kind) => (kinds?.[kind] ?? 0) > 0);
+  if (!present.length) {
+    return null;
+  }
+  return (
+    <span className="k-ndots" title={present.map((kind) => `${kinds?.[kind]} ${ACTION_WORD[kind].toLowerCase()}`).join(', ')}>
+      {present.map((kind) => (
+        <span key={kind} className={`k-ndot k-act-${kind}`}>
+          <i aria-hidden="true" />
+          {counts ? kinds?.[kind] : null}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** How many actions there are of each kind. */
+export const kindsOf = (actions: { kind: NeedKind }[]): Partial<Record<NeedKind, number>> => actions.reduce<Partial<Record<NeedKind, number>>>((count, action) => ({ ...count, [action.kind]: (count[action.kind] ?? 0) + 1 }), {});
 
 /** The heading of one of Home's parts, its count beside it, and a link at its end. */
 function Part({ title, count, needs, link, children }: { title: string; count?: number; needs?: boolean; link?: { label: string; run(): void }; children: ReactNode }) {

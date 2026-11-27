@@ -2425,7 +2425,32 @@ button.k-acard-title:hover {
   gap: var(--k-s-1);
 }
 .k-pcard-needs {
-  color: var(--k-needs);
+  color: var(--k-fg);
+}
+/* What needs the owner in a project: a dot for each kind, in that kind's colour, with how many */
+.k-ndots {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  flex: none;
+}
+.k-ndot {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  color: var(--k-ac);
+  font-variant-numeric: tabular-nums;
+}
+.k-ndot > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--k-ac);
+}
+.k-pswitch-btn .k-ndots {
+  gap: 3px;
 }
 
 /* The project switcher, at the top of the sidebar */
@@ -2465,10 +2490,8 @@ button.k-acard-title:hover {
   color: var(--k-faint);
 }
 .k-pswitch-menu {
-  position: absolute;
-  z-index: 30;
-  top: calc(100% + var(--k-s-1));
-  left: 0;
+  position: fixed;
+  z-index: 60;
   width: 290px;
   padding: var(--k-s-1);
   border: 1px solid var(--k-line-strong);
@@ -2514,11 +2537,6 @@ button.k-acard-title:hover {
 }
 .k-pswitch-bad {
   color: var(--k-bad);
-}
-.k-pswitch-n {
-  color: var(--k-needs);
-  font-size: var(--k-t-sm);
-  font-variant-numeric: tabular-nums;
 }
 .k-pswitch-item kbd {
   font-family: var(--k-mono);

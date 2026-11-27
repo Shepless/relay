@@ -364,7 +364,7 @@ async function main(): Promise<void> {
   // What needs the owner: its count for the menu bar, and a notification for each new question, decision, plan to
   // agree or thing agents couldn't settle (A.10), unless they are turned off
   const stopNeeds = watchNeeds(views, path.basename(entry.root), {
-    count: (count) => parent?.postMessage({ type: 'needs', count }),
+    count: (count, kinds) => parent?.postMessage({ type: 'needs', count, kinds }),
     notify: (notice) => prefsNow().notify && parent?.postMessage({ type: 'notify', ...notice }),
   });
   // (how many agents are mid-step: quitting waits for them when asked to)
