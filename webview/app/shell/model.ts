@@ -543,3 +543,147 @@ export function boardMove(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>, 
   }
   return { no: 'That is not something Relay can do.' };
 }
+
+/**
+ * A project's Home (the owner, 2026-11-27): where each milestone stands, the milestone under way, and the one line
+ * that says it, all read from the same entries the Board and the Roadmap draw.
+ */
+export interface MilestoneCount {
+  total: number;
+  done: number;
+  /** Being built, tested, reviewed or merged. */
+  working: number;
+  /** Each kind of thing the owner has to do in it. */
+  question: number;
+  plan: number;
+  review: number;
+  failed: number;
+}
+export function countOf(entries: SliceEntry[]): MilestoneCount {
+  const count: MilestoneCount = { total: entries.length, done: 0, working: 0, question: 0, plan: 0, review: 0, failed: 0 };
+  for (const entry of entries) {
+    const action = actionOf(entry);
+    if (entry.phase === 'done') {
+      count.done += 1;
+    } else if (action) {
+      count[action] += 1;
+    } else if (entry.group === 'active') {
+      count.working += 1;
+    }
+  }
+  return count;
+}
+
+/** The milestone under way: the first, in the roadmap's order, with a slice not done or not planned yet. */
+export function milestoneNow(milestones: PlanMilestone[]): PlanMilestone | undefined {
+  return milestones.find((milestone) => !milestone.slices.length || milestone.slices.some((slice) => phaseOf(slice) !== 'done'));
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** What is going on in a milestone, as a list of short parts: "1 being built", "1 for your review". */
+export function countParts(count: MilestoneCount): string[] {
+  return [
+    count.working ? `${count.working} being built` : '',
+    count.question ? plural(count.question, 'question for you', 'questions for you') : '',
+    count.review ? `${count.review} for your review` : '',
+    count.plan ? plural(count.plan, 'plan to agree', 'plans to agree') : '',
+    count.failed ? `${count.failed} failed` : '',
+  ].filter(Boolean);
+}
+
+/** Where a milestone stands, in a line under its name on Home. */
+export function milestoneLine(milestone: PlanMilestone, entries: SliceEntry[], now: number): string {
+  if (milestone.planning) {
+    return 'Lead is planning it';
+  }
+  if (!milestone.slices.length) {
+    return milestone.canPlan ? 'Not planned yet' : 'No slices yet';
+  }
+  const count = countOf(entries.filter((entry) => entry.milestone.id === milestone.id));
+  if (count.done === count.total) {
+    const at = milestone.record?.mergedAt ?? Math.max(0, ...entries.filter((entry) => entry.milestone.id === milestone.id).map((entry) => entry.at ?? 0));
+    return at ? `Done · ${agoOf(at, now)}` : 'Done';
+  }
+  const parts = countParts(count);
+  return count.done || parts.length ? [`${count.done} of ${count.total} in`, ...parts].join(' · ') : 'Planned · not started';
+}
+
+/** The one line at the top of a project's Home: the milestone under way and how far it is, or that all is in. */
+export function projectLine(milestones: PlanMilestone[], entries: SliceEntry[]): { milestone: PlanMilestone | null; text: string } {
+  if (!milestones.length) {
+    return { milestone: null, text: 'No roadmap yet.' };
+  }
+  const current = milestoneNow(milestones);
+  if (!current) {
+    const working = entries.some((entry) => entry.group === 'active');
+    return { milestone: null, text: `Every planned slice is in: ${entries.length} of ${entries.length} across ${plural(milestones.length, 'milestone', 'milestones')}.${working ? '' : ' Nothing is being built.'}` };
+  }
+  if (current.planning) {
+    return { milestone: current, text: 'is being planned by Lead.' };
+  }
+  if (!current.slices.length) {
+    return { milestone: current, text: 'is next, and not planned yet.' };
+  }
+  const count = countOf(entries.filter((entry) => entry.milestone.id === current.id));
+  const parts = [`${count.done} of ${count.total} slices in`, ...countParts(count)];
+  const said = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+  return { milestone: current, text: `${count.done || count.working || count.review || count.failed ? 'is under way' : 'is next'}: ${said}.` };
+}
+
+/** A slice's square in its milestone's bar on Home: done, at work, the kind of thing the owner has to do, or not yet. */
+export type CellKind = 'done' | 'work' | ActionKind | 'quiet';
+export function cellOf(entry: SliceEntry): CellKind {
+  if (entry.phase === 'done') {
+    return 'done';
+  }
+  return actionOf(entry) ?? (entry.group === 'active' ? 'work' : 'quiet');
+}
+
+/**
+ * What comes next, in the roadmap's order: slices queued to start by themselves, ready to build, stopped, or waiting
+ * for others; a milestone not planned yet. At most `max`.
+ */
+export interface NextRow {
+  key: string;
+  entry?: SliceEntry;
+  milestone?: PlanMilestone;
+  text: string;
+  /** What starts it, when the owner can: build it now, plan the milestone. */
+  can?: 'build' | 'plan';
+}
+export function upNext(milestones: PlanMilestone[], entries: SliceEntry[], max = 6): NextRow[] {
+  const rows: NextRow[] = [];
+  for (const milestone of milestones) {
+    if (milestone.planning) {
+      rows.push({ key: `ms:${milestone.id}`, milestone, text: 'Lead is planning it' });
+      continue;
+    }
+    if (!milestone.slices.length && milestone.canPlan) {
+      rows.push({ key: `ms:${milestone.id}`, milestone, text: 'Not planned yet', can: 'plan' });
+      continue;
+    }
+    for (const entry of entries.filter((one) => one.milestone.id === milestone.id && (one.group === 'next' || one.group === 'later'))) {
+      const { slice } = entry;
+      const text = slice.queued
+        ? standingOf(entry).word
+        : entry.phase === 'stopped'
+          ? 'Stopped · its work is kept'
+          : !slice.hasSpec
+            ? 'Its plan is not written yet'
+            : slice.blockedOn.length
+              ? `Starts when ${slice.blockedOn.join(' and ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in`
+              : entry.group === 'next'
+                ? 'Ready to build'
+                : 'Waits its turn';
+      rows.push({ key: slice.specPath, entry, text, can: !slice.queued && entry.group === 'next' ? 'build' : undefined });
+    }
+  }
+  return rows.slice(0, max);
+}
+
+/** Done in the last seven days (Home, the owner's decision 2026-11-26), merged last first. */
+export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {
+  return inGroup(entries, 'done').filter((entry) => (entry.slice.record?.mergedAt ?? entry.at ?? 0) >= now - WEEK_MS);
+}

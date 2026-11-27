@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Runtime } from '../../runtime/Runtime';
 import { parseJsonc } from './jsonc';
-import { findExtensionStore, forgetExtensionProcesses, lockProject, prepareStore, projectId } from './projects';
+import { addProject, findExtensionStore, forgetExtensionProcesses, listProjects, lockProject, prepareStore, projectId } from './projects';
+import { saveWindowPlace, windowPlace } from '../projectList';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
 
 /** A throwaway Relay home for one test, set as RELAY_HOME while it runs. */
@@ -27,6 +28,28 @@ function freshHome(): { dir: string; done(): void } {
 }
 
 suite('The app engine', () => {
+  test('several projects are kept apart: same-named folders get their own ids, and the window opens where it was left', () => {
+    const home = freshHome();
+    try {
+      const a = addProject(path.join(home.dir, 'one', 'app'), 1);
+      const b = addProject(path.join(home.dir, 'two', 'app'), 2);
+      assert.notStrictEqual(a.id, b.id, 'two folders called "app" are two projects');
+      assert.strictEqual(addProject(path.join(home.dir, 'one', 'app')).id, a.id, 'added again: the same project');
+      assert.deepStrictEqual(listProjects().map((entry) => entry.id), [a.id, b.id]);
+      // Nothing saved: the first project. Then where it was left, all projects too; a project since removed falls back
+      assert.deepStrictEqual(windowPlace(listProjects()), { shown: a.id, project: a.id });
+      saveWindowPlace({ shown: 'all', project: b.id });
+      assert.deepStrictEqual(windowPlace(listProjects()), { shown: 'all', project: b.id });
+      saveWindowPlace({ shown: 'gone', project: 'gone' });
+      assert.deepStrictEqual(windowPlace(listProjects()), { shown: a.id, project: a.id });
+      // (All projects needs more than one)
+      saveWindowPlace({ shown: 'all', project: a.id });
+      assert.deepStrictEqual(windowPlace([listProjects()[0]]), { shown: a.id, project: a.id });
+    } finally {
+      home.done();
+    }
+  });
+
   test('VS Code’s settings file is read with its comments and trailing commas, and a "//" inside a value is kept', () => {
     const value = parseJsonc('{\n  // a comment\n  "relay.permissions": "ask", /* another */\n  "url": "http://localhost:5174",\n  "list": [1, 2,],\n}\n') as Record<string, unknown>;
     assert.deepStrictEqual(value, { 'relay.permissions': 'ask', url: 'http://localhost:5174', list: [1, 2] });

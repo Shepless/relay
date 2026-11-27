@@ -34,6 +34,29 @@ ipcRenderer.on('relay-theme', (_event, theme: string) => {
 // What the main process asks the page to show (a notification was clicked): handed to the page as if the engine had sent it
 ipcRenderer.on('relay-inject', (_event, message: unknown) => handlers.forEach((handler) => handler(message)));
 
+// Every project in Relay, with how many things need the owner and how many agents are at work in each (A.12)
+let projects: unknown = null;
+const projectHandlers = new Set<(value: unknown) => void>();
+ipcRenderer.on('relay-projects', (_event, value: unknown) => {
+  projects = value;
+  projectHandlers.forEach((handler) => handler(value));
+});
+
+// Home across every project: a line of its own to each project's engine, asked for by the page
+const projectPorts = new Map<string, { port?: MessagePort; queued: unknown[]; handlers: Set<(data: unknown) => void> }>();
+ipcRenderer.on('relay-project-port', (event, id: string) => {
+  const line = projectPorts.get(id);
+  const port = event.ports[0];
+  if (!line || !port) {
+    return;
+  }
+  line.port = port;
+  port.onmessage = (message) => line.handlers.forEach((handler) => handler(message.data));
+  for (const message of line.queued.splice(0)) {
+    port.postMessage(message);
+  }
+});
+
 const STATE_KEY = 'relay.state';
 let state: unknown = (() => {
   try {
@@ -53,6 +76,44 @@ contextBridge.exposeInMainWorld('relayApp', {
   },
   onMessage(handler: (data: unknown) => void) {
     handlers.add(handler);
+  },
+  projects: {
+    get: () => projects,
+    on(handler: (value: unknown) => void) {
+      projectHandlers.add(handler);
+      return () => projectHandlers.delete(handler);
+    },
+    /** Shows another project, or every project ('all'); `open` names what to open there ("slice/overview/<path>"). */
+    switchTo(to: string, open?: string) {
+      ipcRenderer.send('relay-switch', to, open);
+    },
+    add() {
+      ipcRenderer.send('relay-add-project');
+    },
+    /** A line to one project's engine, as `relayApp` is to the project shown (messages out, messages in). */
+    line(id: string) {
+      let line = projectPorts.get(id);
+      if (!line) {
+        line = { queued: [], handlers: new Set() };
+        projectPorts.set(id, line);
+        ipcRenderer.send('relay-project-port', id);
+      }
+      const mine = line;
+      return {
+        postMessage(message: unknown) {
+          if (mine.port) {
+            mine.port.postMessage(message);
+          } else {
+            mine.queued.push(message);
+          }
+        },
+        onMessage(handler: (data: unknown) => void) {
+          mine.handlers.add(handler);
+        },
+        getState: () => null,
+        setState: () => undefined,
+      };
+    },
   },
   getState: () => state,
   setState(next: unknown) {

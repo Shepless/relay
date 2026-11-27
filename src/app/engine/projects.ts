@@ -1,54 +1,11 @@
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { relayDir } from '../../utils/RelayHome';
+import { projectHome, type ProjectEntry } from '../projectList';
 
-/**
- * The projects the app works on, and where each one's own things live (docs/plans/relay-app.md, A.2 and A.12).
- * A project's id is a hash of its full folder path, so two folders with the same name never share anything.
- */
-export interface ProjectEntry {
-  id: string;
-  root: string;
-  name: string;
-  addedAt: number;
-}
-
-export function projectId(root: string): string {
-  return crypto.createHash('sha1').update(path.resolve(root)).digest('hex').slice(0, 12);
-}
-
-/** `~/.relay/projects/<id>/`: the project's store, log, lock, backups and records. */
-export function projectHome(id: string): string {
-  return path.join(relayDir(), 'projects', id);
-}
-
-const listPath = () => path.join(relayDir(), 'projects.json');
-
-export function listProjects(): ProjectEntry[] {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(listPath(), 'utf8')) as unknown;
-    return Array.isArray(parsed) ? (parsed as ProjectEntry[]).filter((entry) => typeof entry?.root === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Adds a project (once: adding the same folder again returns the entry it already has). */
-export function addProject(root: string, now = Date.now()): ProjectEntry {
-  const resolved = path.resolve(root);
-  const list = listProjects();
-  const known = list.find((entry) => entry.root === resolved);
-  if (known) {
-    return known;
-  }
-  const entry: ProjectEntry = { id: projectId(resolved), root: resolved, name: path.basename(resolved), addedAt: now };
-  fs.mkdirSync(path.dirname(listPath()), { recursive: true });
-  fs.writeFileSync(listPath(), JSON.stringify([...list, entry], null, 2));
-  return entry;
-}
+// (the list of projects is read by the main process too, before any store is open: it lives where both can use it)
+export { addProject, listProjects, projectHome, projectId, type ProjectEntry } from '../projectList';
 
 /**
  * Only one engine may open a project's store. The lock names the process holding it; a lock whose process is

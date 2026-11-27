@@ -12,7 +12,9 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { mapLayout } from './Roadmap';
-import { homeActions } from './Home';
+import { HomePage, homeActions } from './Home';
+import { switchKey } from './ProjectSwitch';
+import { initialsOf } from '../projects';
 import { AgentList, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { FileRow, splitActions } from '../kit';
@@ -21,7 +23,7 @@ import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent, receiptOf } from './Slices';
-import { actionOf, boardColumnOf, boardMove, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
+import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -1017,5 +1019,78 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     list[2].buttons[0].run?.();
     assert.deepEqual(asked, ['retry .relay/milestones/v1/03-grid.md', 'agree .relay/milestones/v1/05-arcs.md']);
     assert.ok(list[1].buttons.some((button) => button.label === 'Ask for changes' && button.ask), 'asking for changes asks for the words first');
+  });
+});
+
+suite('A project\'s Home, Home across projects, and the switcher (the owner, 2026-11-27)', () => {
+  test('where the milestone under way stands, in one line, from the same entries as the Board', () => {
+    assert.deepEqual(countOf(entries), { total: 8, done: 1, working: 2, question: 0, plan: 2, review: 0, failed: 1 });
+    const line = projectLine([milestone()], entries);
+    assert.equal(line.milestone?.id, 'v1');
+    assert.equal(line.text, 'is under way: 1 of 8 slices in, 2 being built, 2 plans to agree and 1 failed.');
+    assert.equal(milestoneLine(milestone(), entries, NOW), '1 of 8 in · 2 being built · 2 plans to agree · 1 failed');
+    // Every slice in: said so, with how many; no milestone under way
+    const done = milestone({ slices: [slices[0]] });
+    assert.equal(milestoneNow([done]), undefined);
+    assert.equal(projectLine([done], entriesOf(plan(done))).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing is being built.');
+    assert.equal(milestoneLine(done, entriesOf(plan(done)), NOW), 'Done · 2h ago');
+    // A milestone with no slices yet, or being planned
+    assert.equal(milestoneLine(milestone({ slices: [], canPlan: true }), [], NOW), 'Not planned yet');
+    assert.equal(milestoneLine(milestone({ slices: [], planning: 'chat-9' }), [], NOW), 'Lead is planning it');
+    assert.equal(projectLine([milestone({ slices: [], canPlan: true })], []).text, 'is next, and not planned yet.');
+    assert.equal(projectLine([], []).text, 'No roadmap yet.');
+  });
+
+  test('a milestone\'s bar has a square per slice, in the colour of where it stands; Up next is in the roadmap\'s order', () => {
+    assert.deepEqual(entries.map(cellOf), ['done', 'work', 'failed', 'quiet', 'plan', 'quiet', 'work', 'plan']);
+    const next = upNext([milestone(), milestone({ id: 'v2', title: 'Later', slices: [], canPlan: true })], entries);
+    assert.deepEqual(next.map((row) => [row.entry?.n ?? row.milestone?.id, row.text, row.can]), [
+      ['04', 'Ready to build', 'build'],
+      ['06', 'Starts when Prompts is in', undefined],
+      ['v2', 'Not planned yet', 'plan'],
+    ]);
+    // Queued: it starts by itself, so there is nothing to press
+    const queued = entries.map((one) => (one.n === '04' ? { ...one, slice: { ...one.slice, queued: true } } : one));
+    assert.deepEqual(upNext([milestone()], queued)[0].can, undefined);
+    assert.deepEqual(doneThisWeek(entries, NOW).map((one) => one.n), ['01']);
+    assert.deepEqual(doneThisWeek(entries, NOW + 8 * 24 * 60 * MIN), [], 'older than a week: not on Home');
+  });
+
+  test('a project\'s Home: its name and folder, the line on where it is, and its parts', () => {
+    const html = renderToStaticMarkup(
+      <HomePage
+        project={{ id: 'abc', name: 'wan-editor', root: '/Users/someone/Development/wan-editor' }}
+        milestones={[milestone()]}
+        entries={entries}
+        actions={homeActions(entries, [], { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop })}
+        chats={[]}
+        product={{ state: 'running', url: 'http://127.0.0.1:8765/' }}
+        now={NOW}
+        onSlice={noop}
+        onChat={noop}
+        onMilestone={noop}
+        onRoadmap={noop}
+        onBoard={noop}
+        onProduct={noop}
+        onBuild={noop}
+        onPlanMilestone={noop}
+      />,
+    );
+    assert.match(html, /<h1>wan-editor<\/h1>/);
+    assert.match(html, /~\/Development\/wan-editor/);
+    assert.match(html, /Product running<span class="k-hprod-url">127\.0\.0\.1:8765<\/span>/);
+    assert.match(html, /<b>v1 Foundation<\/b> is under way/);
+    for (const part of ['Actions required', 'Working now', 'Up next', 'Milestones', 'Done in the last 7 days']) {
+      assert.ok(html.includes(`aria-label="${part}"`), part);
+    }
+    assert.match(html, /Merged as 3f2a91c/);
+  });
+
+  test('a project\'s square has two letters that tell projects apart; ⌘ and a digit picks a project', () => {
+    assert.deepEqual(['relay-sandbox', 'relay-sandbox-notes', 'relay-sandbox-habits', 'argus', 'wan editor'].map(initialsOf), ['RS', 'RN', 'RH', 'AR', 'WE']);
+    const row = (id: string) => ({ id, name: id, root: `/p/${id}`, up: true, needs: 0, working: 0, problem: null });
+    const now = { shown: 'a', project: 'a', projects: [row('a'), row('b'), row('c')] };
+    assert.deepEqual(['0', '1', '3', '4', 'k'].map((key) => switchKey(key, now)), ['all', 'a', 'c', undefined, undefined]);
+    assert.equal(switchKey('0', { ...now, projects: [row('a')] }), undefined, 'one project: no All projects');
   });
 });

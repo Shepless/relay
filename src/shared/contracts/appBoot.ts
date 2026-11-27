@@ -28,6 +28,9 @@ export const appBootSchema = z.looseObject({
   /** Relay's own version, shown small at the foot of the rail. */
   version: z.string().optional(),
   /** Where Relay opens, for checking a screen without clicking (RELAY_APP_OPEN in development): "product" or "product/how". */
-  open: z.string().max(80).optional(),
+  open: z.string().max(400).optional(),
+  /** The Relay app: the project the window shows (its id), and whether it shows every project together (A.12). */
+  projectId: z.string().optional(),
+  everyProject: z.boolean().optional(),
 });
 export type AppBoot = z.infer<typeof appBootSchema>;

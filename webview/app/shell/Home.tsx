@@ -1,9 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import type { Work } from '../../../src/shared/contracts/dashboard';
-import { AskDialog, Button, Label } from '../kit';
+import type { PlanMilestone } from '../../../src/shared/contracts/plan';
+import { AskDialog, Button } from '../kit';
 import type { InboxRow } from '../next/Needs';
-import { ACTION_WORD, actionOf, inGroup, type ActionKind, type SliceEntry } from './model';
-import { ChatItem, SliceItem } from './Slices';
+import { hueOf, initialsOf } from '../projects';
+import { ACTION_WORD, actionOf, agoOf, cellOf, detailOf, doneThisWeek, inGroup, milestoneLine, projectLine, standingOf, upNext, type ActionKind, type SliceEntry } from './model';
+import { workingLine } from './Slices';
 
 /** One thing the owner has to do: of which kind, about what, why, and the buttons that do it right there. */
 export interface HomeAction {
@@ -68,80 +70,81 @@ export function homeActions(
 
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
 
-/**
- * Home (the owner, 2026-11-27): Actions required as cards, each in its kind's colour with its buttons at its foot,
- * done right there; then what is working now (slices, the queue, plain chats at work) and what was done last.
- * A card's title, or a row, opens it in the panel over the right.
- */
-export function HomePage({ actions, entries, chats, now, onSlice, onChat, onNewChat, empty }: { actions: HomeAction[]; entries: SliceEntry[]; chats: Work[]; now: number; onSlice(specPath: string): void; onChat(sessionId: string): void; onNewChat?(): void; /** Shown when there is no roadmap yet. */ empty?: ReactNode }) {
-  const [asking, setAsking] = useState<NonNullable<HomeAction['buttons'][number]['ask']> | null>(null);
-  const working = [...inGroup(entries, 'active'), ...entries.filter((entry) => entry.slice.queued && entry.group !== 'active')];
-  const done = inGroup(entries, 'done').slice(0, 5);
+/** A project as Home names it: its square, its name, its folder. */
+export interface ProjectTag {
+  id: string;
+  name: string;
+  root?: string;
+}
+
+/** A project's square: its two letters in its own colour, the same everywhere. */
+export function ProjectMark({ project, size }: { project: ProjectTag; size?: 'sm' | 'lg' }) {
   return (
-    <div className="k-home">
-      {onNewChat ? (
-        <div className="k-home-top">
-          <Button icon="add" onClick={onNewChat}>
-            New chat
-          </Button>
-        </div>
-      ) : null}
-      {empty}
-      <Label end={actions.length ? <span className="k-home-count">{actions.length}</span> : undefined}>Actions required</Label>
-      {actions.length ? (
-        <div className="k-acards">
-          {actions.map((action) => (
-            <article key={action.key} className={`k-acard k-act k-act-${action.kind}`} aria-label={`${ACTION_WORD[action.kind]}: ${action.title}`}>
-              <div className="k-acard-head">
-                <span className={`k-actpill k-act-${action.kind}`}>{ACTION_WORD[action.kind]}</span>
-                <span className="k-acard-where">{action.where}</span>
-              </div>
-              {action.open ? (
-                <button type="button" className="k-acard-title" onClick={action.open}>
-                  {action.title}
-                </button>
-              ) : (
-                <b className="k-acard-title">{action.title}</b>
-              )}
-              {action.why ? <p className="k-acard-why">{action.why}</p> : null}
-              {action.buttons.length ? (
-                <div className="k-acard-do">
-                  {action.buttons.map((button) => (
-                    <Button key={button.label} size="sm" variant={button.primary ? 'primary' : 'secondary'} onClick={() => (button.ask ? setAsking(button.ask) : button.run?.())}>
-                      {button.label}
-                    </Button>
-                  ))}
-                </div>
+    <span className={`k-pmark k-pmark-${hueOf(project.id)}${size ? ` k-pmark-${size}` : ''}`} aria-hidden="true">
+      {initialsOf(project.name)}
+    </span>
+  );
+}
+
+/** The heading of one of Home's parts, its count beside it, and a link at its end. */
+function Part({ title, count, needs, link, children }: { title: string; count?: number; needs?: boolean; link?: { label: string; run(): void }; children: ReactNode }) {
+  return (
+    <section className="k-hpart" aria-label={title}>
+      <h2 className="k-hpart-head">
+        {title}
+        {count !== undefined ? <span className={`k-hpart-n${needs && count ? ' k-hpart-needs' : ''}`}>{count}</span> : null}
+        {link ? (
+          <button type="button" className="k-hpart-link" onClick={link.run}>
+            {link.label} →
+          </button>
+        ) : null}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+/** Actions required, as cards: each in its kind's colour, with its buttons at its foot (and its project, on Home across projects). */
+export function ActionCards({ actions, projects }: { actions: (HomeAction & { project?: ProjectTag })[]; projects?: boolean }) {
+  const [asking, setAsking] = useState<NonNullable<HomeAction['buttons'][number]['ask']> | null>(null);
+  if (!actions.length) {
+    return <p className="k-hempty">Nothing needs you. Relay carries on by itself.</p>;
+  }
+  return (
+    <>
+      <div className="k-acards">
+        {actions.map((action) => (
+          <article key={`${action.project?.id ?? ''}:${action.key}`} className={`k-acard k-act k-act-${action.kind}`} aria-label={`${ACTION_WORD[action.kind]}: ${action.title}`}>
+            <div className="k-acard-head">
+              <span className={`k-actpill k-act-${action.kind}`}>{ACTION_WORD[action.kind]}</span>
+              {projects && action.project ? (
+                <span className="k-acard-proj">
+                  <ProjectMark project={action.project} size="sm" />
+                  {action.project.name}
+                </span>
               ) : null}
-            </article>
-          ))}
-        </div>
-      ) : (
-        <p className="k-empty">Nothing needs you. Relay carries on by itself.</p>
-      )}
-      <Label end={<span className="k-home-n">{working.length + chats.length}</span>}>Working now</Label>
-      {working.length || chats.length ? (
-        <div className="k-home-list">
-          {working.map((entry) => (
-            <SliceItem key={entry.slice.specPath} entry={entry} onPick={onSlice} now={now} />
-          ))}
-          {chats.map((work) => (
-            <ChatItem key={work.sessionId} work={work} onPick={onChat} now={now} />
-          ))}
-        </div>
-      ) : (
-        <p className="k-empty">Nothing is being worked on.</p>
-      )}
-      {done.length ? (
-        <>
-          <Label>Recently done</Label>
-          <div className="k-home-list">
-            {done.map((entry) => (
-              <SliceItem key={entry.slice.specPath} entry={entry} onPick={onSlice} now={now} />
-            ))}
-          </div>
-        </>
-      ) : null}
+              <span className="k-acard-where">{action.where}</span>
+            </div>
+            {action.open ? (
+              <button type="button" className="k-acard-title" onClick={action.open}>
+                {action.title}
+              </button>
+            ) : (
+              <b className="k-acard-title">{action.title}</b>
+            )}
+            {action.why ? <p className="k-acard-why">{action.why}</p> : null}
+            {action.buttons.length ? (
+              <div className="k-acard-do">
+                {action.buttons.map((button) => (
+                  <Button key={button.label} size="sm" variant={button.primary ? 'primary' : 'secondary'} onClick={() => (button.ask ? setAsking(button.ask) : button.run?.())}>
+                    {button.label}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+          </article>
+        ))}
+      </div>
       {asking ? (
         <AskDialog
           title={asking.title}
@@ -156,6 +159,229 @@ export function HomePage({ actions, entries, chats, now, onSlice, onChat, onNewC
           }}
         />
       ) : null}
+    </>
+  );
+}
+
+/** One row of Home's lists: a mark, what it is, a line under it, and when (or a button) at its end. */
+function Row({ tone, project, n, title, line, end, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: string; line: string; end?: ReactNode; onOpen?(): void }) {
+  return (
+    <div className="k-hrow" role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={(event) => (onOpen && event.key === 'Enter' ? onOpen() : undefined)}>
+      <span className={`k-map-dot k-map-dot-${tone}`} aria-hidden="true" />
+      <span className="k-hrow-t">
+        {project ? <ProjectMark project={project} size="sm" /> : null}
+        {n ? <span className="k-hrow-n">{n}</span> : null}
+        {title}
+      </span>
+      <span className="k-hrow-end">{end}</span>
+      <span className="k-hrow-s">{line}</span>
+    </div>
+  );
+}
+
+/** What is being worked on now: slices being built, tested, reviewed or merged, and chats with an agent at work. */
+export function WorkingRows({ rows, now, empty }: { rows: { project?: ProjectTag; entry?: SliceEntry; chat?: Work; open(): void }[]; now: number; empty: string }) {
+  if (!rows.length) {
+    return <p className="k-hempty">{empty}</p>;
+  }
+  return (
+    <div className="k-hrows">
+      {rows.map(({ project, entry, chat, open }) =>
+        entry ? (
+          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${entry.milestone.id} · ${entry.n}`} title={entry.slice.title} line={[standingOf(entry).word, detailOf(entry)].filter(Boolean).join(' · ')} end={entry.at ? agoOf(entry.at, now) : null} onOpen={open} />
+        ) : chat ? (
+          <Row key={`${project?.id ?? ''}:${chat.sessionId}`} tone="work" project={project} n="Chat" title={chat.title} line={workingLine(chat.root) ?? `${chat.root.agent}: working`} end={agoOf(chat.startedAt, now)} onOpen={open} />
+        ) : null,
+      )}
+    </div>
+  );
+}
+
+/** Done in the last seven days, merged last first: where it went in. */
+export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: SliceEntry; open(): void }[]; now: number }) {
+  if (!rows.length) {
+    return <p className="k-hempty">Nothing finished in the last 7 days.</p>;
+  }
+  return (
+    <div className="k-hrows">
+      {rows.map(({ project, entry, open }) => {
+        const commit = entry.slice.record?.mergeCommit;
+        return (
+          <Row
+            key={`${project?.id ?? ''}:${entry.slice.specPath}`}
+            tone="done"
+            project={project}
+            n={`${entry.milestone.id} · ${entry.n}`}
+            title={entry.slice.title}
+            line={commit ? `Merged as ${commit.slice(0, 7)}` : 'Done'}
+            end={agoOf(entry.slice.record?.mergedAt ?? entry.at ?? now, now)}
+            onOpen={open}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+/** A milestone's slices as a bar of squares, one per slice, in the colour of where each stands. */
+export function MilestoneBar({ milestone, entries }: { milestone: PlanMilestone; entries: SliceEntry[] }) {
+  const own = entries.filter((entry) => entry.milestone.id === milestone.id);
+  if (!own.length) {
+    return null;
+  }
+  return (
+    <span className="k-mbar" aria-hidden="true">
+      {own.map((entry) => (
+        <i key={entry.slice.specPath} className={`k-mbar-${cellOf(entry)}`} />
+      ))}
+    </span>
+  );
+}
+
+export interface ProjectHomeProps {
+  project: ProjectTag;
+  milestones: PlanMilestone[];
+  entries: SliceEntry[];
+  actions: HomeAction[];
+  /** Plain chats with an agent at work. */
+  chats: Work[];
+  /** The product: running and where, or not. */
+  product?: { state: string; url: string | null };
+  now: number;
+  onSlice(specPath: string): void;
+  onChat(sessionId: string): void;
+  onMilestone(id: string): void;
+  onRoadmap(): void;
+  onBoard(): void;
+  onProduct(): void;
+  onBuild(specPath: string): void;
+  onPlanMilestone(id: string, title: string): void;
+  onNewChat?(): void;
+  /** Shown when there is no roadmap yet. */
+  empty?: ReactNode;
+}
+
+/**
+ * A project's Home (the owner, 2026-11-27, mock-up docs/design/mockups/project-home.html): its name, folder and
+ * product; one line on where it is; then Actions required, Working now and Up next beside its milestones and what
+ * was done this week.
+ */
+export function HomePage(props: ProjectHomeProps) {
+  const { project, milestones, entries, actions, chats, product, now } = props;
+  const working = inGroup(entries, 'active');
+  const line = projectLine(milestones, entries);
+  const next = upNext(milestones, entries);
+  const done = doneThisWeek(entries, now);
+  return (
+    <div className="k-home">
+      <header className="k-hhead">
+        <ProjectMark project={project} size="lg" />
+        <div className="k-hhead-name">
+          <h1>{project.name}</h1>
+          {project.root ? <span className="k-hhead-path">{project.root.replace(/^\/Users\/[^/]+/, '~')}</span> : null}
+        </div>
+        <button type="button" className="k-hprod" onClick={props.onProduct} title="Open Product">
+          <span className={`k-map-dot k-map-dot-${product?.state === 'running' ? 'done' : product?.state === 'failed' ? 'bad' : product?.state === 'starting' || product?.state === 'stopping' ? 'work' : 'quiet'}`} aria-hidden="true" />
+          {product?.state === 'running' ? (
+            <>
+              Product running{product.url ? <span className="k-hprod-url">{product.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}</span> : null}
+            </>
+          ) : product?.state === 'starting' ? (
+            'Product starting'
+          ) : product?.state === 'failed' ? (
+            'Product could not start'
+          ) : (
+            'Product stopped'
+          )}
+        </button>
+        {props.onNewChat ? (
+          <Button variant="primary" icon="add" onClick={props.onNewChat}>
+            New chat
+          </Button>
+        ) : null}
+      </header>
+      {props.empty}
+      {milestones.length ? (
+        <p className="k-hline">
+          {line.milestone ? (
+            <>
+              <b>
+                {line.milestone.id} {line.milestone.title}
+              </b>{' '}
+            </>
+          ) : null}
+          {line.text}
+        </p>
+      ) : null}
+      <div className="k-hgrid">
+        <div className="k-hcol">
+          <Part title="Actions required" count={actions.length} needs>
+            <ActionCards actions={actions} />
+          </Part>
+          <Part title="Working now" count={working.length + chats.length} link={{ label: 'Board', run: props.onBoard }}>
+            <WorkingRows
+              rows={[...working.map((entry) => ({ entry, open: () => props.onSlice(entry.slice.specPath) })), ...chats.map((chat) => ({ chat, open: () => props.onChat(chat.sessionId) }))]}
+              now={now}
+              empty="Nothing is being built or answered right now."
+            />
+          </Part>
+          {next.length ? (
+            <Part title="Up next">
+              <div className="k-hrows">
+                {next.map((row) =>
+                  row.entry ? (
+                    <Row
+                      key={row.key}
+                      tone={row.entry.slice.queued ? 'work' : 'quiet'}
+                      n={`${row.entry.milestone.id} · ${row.entry.n}`}
+                      title={row.entry.slice.title}
+                      line={row.text}
+                      end={row.can === 'build' ? <Button size="sm" onClick={(event) => (event.stopPropagation(), props.onBuild((row.entry as SliceEntry).slice.specPath))}>Build</Button> : null}
+                      onOpen={() => props.onSlice((row.entry as SliceEntry).slice.specPath)}
+                    />
+                  ) : row.milestone ? (
+                    <Row
+                      key={row.key}
+                      tone="quiet"
+                      n={row.milestone.id}
+                      title={row.milestone.title}
+                      line={row.text}
+                      end={row.can === 'plan' ? <Button size="sm" onClick={(event) => (event.stopPropagation(), props.onPlanMilestone((row.milestone as PlanMilestone).id, (row.milestone as PlanMilestone).title))}>Plan it</Button> : null}
+                      onOpen={() => props.onMilestone((row.milestone as PlanMilestone).id)}
+                    />
+                  ) : null,
+                )}
+              </div>
+            </Part>
+          ) : null}
+        </div>
+        <div className="k-hcol">
+          {milestones.length ? (
+            <Part title="Milestones" link={{ label: 'Roadmap', run: props.onRoadmap }}>
+              <div className="k-mlist">
+                {milestones.map((milestone) => (
+                  <button key={milestone.id} type="button" className={`k-mrow${milestone === line.milestone ? ' k-mrow-now' : ''}`} onClick={() => props.onMilestone(milestone.id)}>
+                    <span className="k-mrow-top">
+                      <span className="k-mrow-id">{milestone.id}</span>
+                      <b>{milestone.title}</b>
+                      {milestone.slices.length ? (
+                        <span className="k-mrow-n">
+                          {milestone.slices.filter((slice) => entries.some((entry) => entry.slice === slice && entry.phase === 'done')).length} / {milestone.slices.length}
+                        </span>
+                      ) : null}
+                    </span>
+                    <MilestoneBar milestone={milestone} entries={entries} />
+                    <span className="k-mrow-line">{milestoneLine(milestone, entries, now)}</span>
+                  </button>
+                ))}
+              </div>
+            </Part>
+          ) : null}
+          <Part title="Done in the last 7 days" count={done.length}>
+            <DoneRows rows={done.map((entry) => ({ entry, open: () => props.onSlice(entry.slice.specPath) }))} now={now} />
+          </Part>
+        </div>
+      </div>
     </div>
   );
 }

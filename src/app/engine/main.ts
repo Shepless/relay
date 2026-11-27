@@ -32,7 +32,9 @@ import { readSettings } from '../../shared/settings';
  * an Electron utility process, it holds one Runtime per open project and answers the window directly over a
  * message port, so nothing the engine does can stall the window.
  *
- * Stage 1, step 1: one project at a time (the one named by RELAY_APP_PROJECT, or the first in projects.json).
+ * One engine per project (A.12): the main process starts one for each project, naming it in RELAY_APP_PROJECT, so
+ * nothing of one project (its store, lock, log, agents' tool server, copies) is ever another's. With none named, the
+ * first in projects.json.
  */
 
 interface ParentPort {
@@ -367,9 +369,21 @@ async function main(): Promise<void> {
   });
   // (how many agents are mid-step: quitting waits for them when asked to)
   busyNow = () => runtime.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').length;
+  // (and for the project switcher and Home across projects: how many are at work, told when it changes)
+  let workingTold = -1;
+  const tellWorking = () => {
+    const count = busyNow();
+    if (count !== workingTold) {
+      workingTold = count;
+      parent?.postMessage({ type: 'working', count });
+    }
+  };
+  const working = setInterval(tellWorking, 3000);
+  tellWorking();
 
   quit = async () => {
     clearInterval(usageTimer);
+    clearInterval(working);
     questions.cancelAll();
     stopNeeds();
     views?.dispose();

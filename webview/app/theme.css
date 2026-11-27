@@ -40,6 +40,14 @@
      --r-needs and a failure --r-bad */
   --r-plan: var(--vscode-charts-purple, #b48cf2);
   --r-approve: #2ec4b6;
+  /* Each project's own colour, for its square, and the text on it (A.12) */
+  --r-proj-0: #7fb3d5;
+  --r-proj-1: #e3c07a;
+  --r-proj-2: #8fd4a8;
+  --r-proj-3: #d59fc4;
+  --r-proj-4: #b9a3f0;
+  --r-proj-5: #e59a7f;
+  --r-on-proj: #121417;
   /* Code */
   --r-code-bg: var(--vscode-textCodeBlock-background);
   --r-code-string: var(--vscode-debugTokenExpression-string);

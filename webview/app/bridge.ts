@@ -53,17 +53,18 @@ export interface Bridge {
   failed(facts: { route: string; kind: string; where: string; fingerprint: string; fatal: boolean }): void;
 }
 
-/** What the Relay app's window offers in place of VS Code's API (src/app/main/preload.ts). */
-interface RelayAppApi {
+/** What the Relay app's window offers in place of VS Code's API (src/app/main/preload.ts), or one project's line. */
+export interface RelayAppApi {
   postMessage(message: unknown): void;
   onMessage(handler: (data: unknown) => void): void;
   getState(): unknown;
   setState(state: unknown): void;
 }
 
-export function connect(): Bridge {
+/** The line to the engine: the window's own, or (Home across every project) one project's (webview/app/projects.ts). */
+export function connect(line?: RelayAppApi): Bridge {
   // (in the Relay app there is no VS Code: the window talks to the engine over the port the app gives it)
-  const app = (window as unknown as { relayApp?: RelayAppApi }).relayApp;
+  const app = line ?? (window as unknown as { relayApp?: RelayAppApi }).relayApp;
   const vscode = app ?? acquireVsCodeApi();
   const waiting = new Map<number, (response: unknown) => void>();
   const listeners = new Set<(events: ChangeEvent[]) => void>();

@@ -1169,7 +1169,14 @@ Stage 1 is the largest, so it is broken down:
 7. Theme tokens.
 8. The menu bar, notifications, quit and update with waiting for agents, start at log-in.
 9. Packaging, the release script's build, install and update-with-waiting.
-10. Several projects kept apart (A.12) and its tests.
+10. Several projects kept apart (A.12) and its tests. **Built 2026-11-27** (with the new Home, mock-up
+    `docs/design/mockups/project-home.html`, signed off): one engine process per project, all started with Relay,
+    so a project's store, lock, log, tool server and copies are only its own and no request needs a project id;
+    the window has a line to the project it shows, and Home across every project a line to each. The switcher at
+    the top of the sidebar (⌘0 all, ⌘1–9 a project), "Add a project…", the window reopening where it was left
+    (`window.json`), the menu-bar count and quitting across every engine. With every project shown, the sidebar has
+    Home, Agents and Subscriptions only. Not yet: removing a project, and the total limit on agents at once
+    (`agents.atOnce`); each engine still reads the AI tools' models and usage itself.
 11. App tests, then the owner tries it on the sandbox and on argus.
 
 ---

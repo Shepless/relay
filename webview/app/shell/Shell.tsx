@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import type { Bridge, HostResult } from '../bridge';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import { useView } from '../views';
@@ -17,7 +16,7 @@ import { CommandBar, type Command } from '../next/CommandBar';
 import { ownersOf } from '../next/GitGraph';
 import { gitActions, needsDeciding, useGit } from '../next/GitPanel';
 import type { GitCommit } from '../../../src/shared/contracts/git';
-import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
+import type { InboxActions } from '../next/Needs';
 import type { RoadmapActions } from '../next/Roadmap';
 import { useRunning } from '../next/RunControl';
 import { ProductList, ProductPage, type ProductActions, type ProductPick } from './Product';
@@ -34,8 +33,12 @@ import { PaneBar, SlideOver } from '../kit';
 import { RoadmapMap } from './Roadmap';
 import { Board } from './Board';
 import { HomePage, homeActions } from './Home';
-import { agentsAsking, chatsAtWork, milestoneWaits, needsOf } from '../../../src/shared/needs';
-import { chatRows, deletedSaid, entriesOf, listedKeys, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
+import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
+import { AllHome } from './AllHome';
+import { ProjectSwitch, switchKey } from './ProjectSwitch';
+import { initialsOf, projectsApi, useProjects } from '../projects';
+import { agentsAsking, chatsAtWork, needsOf } from '../../../src/shared/needs';
+import { chatRows, deletedSaid, entriesOf, listedKeys, oldChats, worksOn, type SliceEntry } from './model';
 
 export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
 /** (the first is Home: what needs the owner, what is being worked on, what is next) */
@@ -187,6 +190,9 @@ export interface Place {
   opened: boolean;
 }
 
+/** The sections shown with every project together: Home across them, and what is not one project's. */
+export const EVERY_PROJECT: Section[] = ['slices', 'agents', 'usage'];
+
 export const START: Place = { section: 'slices', picked: {}, over: [], opened: false };
 
 /** Where Relay opens: Home, or a section and a page of it named as "product/how" (for checking a screen in development). */
@@ -199,6 +205,14 @@ export function placeOf(open: string | undefined): Place {
   if ((section === 'roadmap' || section === 'board') && page) {
     // ("roadmap/<its plan's path>": the slice open in the panel over the canvas)
     return { ...START, section, picked: { [section]: { kind: 'slice', specPath: (open ?? '').split('/').slice(1).join('/'), tab: 'overview' } }, opened: true };
+  }
+  if (section === 'chat' && page) {
+    // ("chat/<its id>": a notification about a chat in another project was clicked)
+    return { ...START, section: 'chats', picked: { chats: { kind: 'chat', id: page } }, opened: true };
+  }
+  if (section === 'milestone' && page) {
+    // ("milestone/<its id>": a milestone, opened on the Roadmap)
+    return { ...START, section: 'roadmap', picked: { roadmap: { kind: 'milestone', id: page } }, opened: true };
   }
   if (section === 'slice' && page && name) {
     // ("slice/changes/<its plan's path>")
@@ -232,17 +246,18 @@ export function shown(place: Place): View | undefined {
 }
 
 /** Relay: the rail and the list of a section, the one thing being looked at, and its context. It fills the window, or sits beside the code. */
-/** A project's two letters, for its square: "relay-sandbox" → "RS", "argus" → "AR". */
-export function initialsOf(name: string): string {
-  const words = name.split(/[^a-zA-Z0-9]+/).filter(Boolean);
-  return (words.length > 1 ? `${words[0][0]}${words[1][0]}` : (words[0] ?? '?').slice(0, 2)).toUpperCase();
-}
+// (a project's two letters: named here too for what already imports them from the shell)
+export { initialsOf };
 
 /** Running in the Relay app, not inside VS Code (src/app/main/preload.ts gives the window `relayApp`). */
 const IN_APP = typeof window !== 'undefined' && 'relayApp' in window;
 
-export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string; /** Where it opens ("product/how"), in development. */ open?: string }) {
-  const [place, setPlace] = useState<Place>(() => placeOf(opensAt));
+export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProject }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string; /** Where it opens ("product/how"), in development. */ open?: string; /** The Relay app: the project shown (its id), and whether every project is shown together (A.12). */ projectId?: string; everyProject?: boolean }) {
+  // Every project together (A.12): Home across them, with the sections that are not one project's (agents, AI tools)
+  const every = everyProject === true;
+  const [place, setPlace] = useState<Place>(() => (every ? START : placeOf(opensAt)));
+  const projects = useProjects();
+  const switchTo = (to: string, at?: string) => projectsApi()?.switchTo(to, at);
   // Home's panels: which are closed, remembered while moving around and for the next time Relay is opened
   const panels = usePanels(HOME_CLOSED);
   const [commanding, setCommanding] = useState(false);
@@ -281,6 +296,20 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   const needs = needsOf(plan.plan, dashboard);
   const chats = chatRows(sessions ?? [], planned, dashboard, needs);
 
+  // ⌘0 shows every project, ⌘1 to ⌘9 one of them (the project switcher's keys)
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      const to = event.metaKey && projects ? switchKey(event.key, projects) : undefined;
+      if (to) {
+        event.preventDefault();
+        if (to !== projects?.shown) {
+          switchTo(to);
+        }
+      }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [projects]);
   // ⌘K or Ctrl+K anywhere in Relay opens the command bar
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -318,38 +347,8 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
     }
   }, [setup.setup?.openedAt]);
 
-  const told = (answer: Parameters<typeof feedback.tell>[0], done?: string) => feedback.tell(answer, done);
-  const act: InboxActions = {
-    openChat: showChat,
-    answer: (need, optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => told(answer)),
-    decide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => told(answer)),
-    carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
-    // (a job's work goes in the one safe way: combined with the project as it is now, tested, then added)
-    addCopy: (copy) => {
-      feedback.done('Adding it: combined with your project as it is now, and tested first…');
-      void bridge.request('run.land', { runId: copy.runId }).then((answer) => {
-        const result = answer.ok ? (answer.value as { state?: string; text?: string; files?: string[] }) : undefined;
-        if (result?.state && result.state !== 'added' && result.state !== 'nothing' && 'text' in result) {
-          feedback.fail(addedNot(result));
-          return;
-        }
-        told(answer, result?.state === 'nothing' ? 'There was nothing to add.' : 'Added to your project.');
-      });
-    },
-    // (the host asks first: work thrown away cannot be got back)
-    discardCopy: (copy) => void bridge.host('host.git.removeCopy', { worktreeId: copy.worktreeId }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : told(answer))),
-  };
-  const roadmap: RoadmapActions = {
-    retry: (specPath) => void bridge.host('host.plan.retry', { specPath }).then((answer) => feedback.tell(answer, 'Trying again.')),
-    retryMilestone: (id) => void bridge.host('host.plan.retryMilestone', { id }).then((answer) => feedback.tell(answer, 'Merging it again.')),
-    commitFirst: () => void bridge.host('host.plan.commitFirst', {}).then((answer) => feedback.tell(answer)),
-    deleteMilestone: (id) => void bridge.host('host.plan.deleteMilestone', { id }).then((answer) => feedback.tell(answer)),
-    approveMilestone: (id) => void bridge.host('host.plan.approveMilestone', { id }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
-    milestoneChanges: (id, title, text) => void bridge.host('host.plan.milestoneChanges', { id, title, text }).then((answer) => feedback.tell(answer, 'Sent to Lead, who plans the changes as new slices.')),
-    reviewMilestone: (id) => void bridge.host('host.plan.reviewMilestone', { id }).then((answer) => feedback.tell(answer)),
-    fixMilestone: (id) => void bridge.host('host.plan.fixWithLead', { milestoneId: id }).then((answer) => feedback.tell(answer, 'Given to Lead. It is merged again by itself when Lead has finished.')),
-    settleMilestone: (id, action) => void bridge.host('host.plan.settleFailure', { milestoneId: id, action }).then((answer) => feedback.tell(answer, 'Done. Merging it again.')),
-  };
+  const act: InboxActions = inboxActs(bridge, feedback, showChat);
+  const roadmap: RoadmapActions = roadmapActs(bridge, feedback);
   // (the plan's own actions, with chats and files opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }) };
   // The product's running state, once for the whole app: Home's Run and a slice's review box are both drawn from it
@@ -365,6 +364,7 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
     openSlice: (specPath) => open({ kind: 'slice', specPath, tab: 'overview' }),
   };
   const sliceAct: SliceActions = {
+    ...sliceActs(bridge, feedback),
     run: running,
     // Agreeing a plan only agrees it. Building is started by the owner, from the Roadmap
     // (shown agreed at once, as the Roadmap's Agree does: the one action, src/../cockpit/Plan.tsx)
@@ -374,18 +374,6 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
     openFile: (path) => open({ kind: 'file', path }),
     openAgent: (name) => open({ kind: 'agent', name }),
     openTopic: (name) => open({ kind: 'topic', name }),
-    remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
-    approve: (specPath) => void bridge.host('host.plan.approveSlice', { specPath }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
-    requestChanges: (specPath, text) => void bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent to its builder. It is back in Build.')),
-    fix: (specPath) => void bridge.host('host.plan.fixWithLead', { specPath }).then((answer) => feedback.tell(answer, 'Given to Lead. It is tried again by itself when Lead has finished.')),
-    settle: (specPath, action) => void bridge.host('host.plan.settleFailure', { specPath, action }).then((answer) => feedback.tell(answer, 'Done. Trying again.')),
-    refine: (specPath) => void bridge.host('host.plan.refine', { specPath }).then((answer) => feedback.tell(answer)),
-    notes: (specPath, text) =>
-      bridge.host('host.slice.notes', { specPath, text }).then((answer) => feedback.tell(answer, answer.ok && answer.value.sentTo ? `Your notes went to ${answer.value.sentTo}.` : 'Your notes were sent.')),
-    buildWhenReady: (specPath) => void bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.')),
-    unqueue: (specPath) => void bridge.host('host.plan.unqueue', { specPath }).then((answer) => feedback.tell(answer, 'Taken out of the queue.')),
-    stop: (specPath) => void bridge.host('host.plan.stop', { specPath, ask: true }).then((answer) => feedback.tell(answer)),
-    setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
   };
   const gitAct = gitActions(bridge, feedback.tell, () => setPlace((current) => go.section(current, 'git')));
   const readUsage = (kind?: string) => {
@@ -393,14 +381,8 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
     void bridge.request('usage.refresh', kind ? { runnerKind: kind } : {}).finally(() => setReading(false));
   };
 
-  // What needs the owner that is not a slice: a milestone that could not be merged, and what agents ask
-  const milestoneRows: InboxRow[] = (plan.plan?.milestones ?? [])
-    .filter((milestone) => milestoneWaits(milestone))
-    .map((milestone) => milestoneRow(milestone, roadmap, () => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id: milestone.id }))));
-  // A question asked in a slice's own chat is that slice's: it is shown on the slice, which then waits for the answer.
-  // The rest (a milestone to review or merge, a question of a free chat) are listed by themselves
-  const { entries, rest } = withQuestions(planned, chatNeeds({ dashboard }, act));
-  const others: InboxRow[] = [...milestoneRows, ...rest];
+  // What needs the owner: each slice with what its chat asks, then a milestone to review or merge and what free chats ask
+  const { entries, others } = feedOf(plan.plan, dashboard, act, roadmap, (id) => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id })));
   // (what is drawn is the one list, thing for thing: said out loud in the error log if that is ever not so)
   const drawn = listedKeys(entries, others).sort().join('\n');
   useEffect(() => {
@@ -421,7 +403,7 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
   const counts: Partial<Record<Section, number>> = {
     // (the same number as the list's own "Needs you")
-    slices: needs.length,
+    slices: every ? (projects?.projects ?? []).reduce((sum, row) => sum + row.needs, 0) : needs.length,
     chats: chats.filter((row) => row.state === 'needs').length,
     usage: (subs ?? []).filter((sub) => subStatus(sub) === 'needs' || subStatus(sub) === 'prob').length,
     knowledge: proposals.length,
@@ -614,7 +596,7 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
         );
       }
       case 'suggestions':
-        return <Suggestions proposals={proposals} onResolve={(id, accept) => void bridge.request('proposals.resolve', { id, accept }).then((answer) => told(answer))} />;
+        return <Suggestions proposals={proposals} onResolve={(id, accept) => void bridge.request('proposals.resolve', { id, accept }).then((answer) => feedback.tell(answer))} />;
       case 'topicEdit':
         return (
           <div className="rl-embed">
@@ -683,16 +665,27 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   // what is opened from that (a chat, a file) takes the middle, with Back to them
   const canvased = CANVASED.includes(place.section) && !isOver;
   const panelOf = canvased && (base?.kind === 'slice' || base?.kind === 'milestone') ? base : undefined;
-  const canvas = !canvased ? null : !plan.plan ? (
+  const canvas = !canvased ? null : every && place.section === 'slices' ? (
+    <AllHome rows={projects?.projects ?? []} feedback={feedback} now={now} onOpen={(id, at) => switchTo(id, at)} onAdd={() => projectsApi()?.add()} />
+  ) : !plan.plan ? (
     <p className="rl-muted rl-mid">Loading…</p>
   ) : place.section === 'slices' ? (
     <HomePage
+      project={{ id: projectId ?? projectName ?? 'project', name: projectName ?? 'Your project', root: setup.setup?.root ?? undefined }}
+      milestones={plan.plan.milestones}
       actions={homeActions(entries, others, { ...sliceAct, agree: (specPath) => void plan.actions.agree(specPath), open: (specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'evidence' : 'overview' }) })}
       entries={entries}
       chats={chatsAtWork(dashboard)}
+      product={running.view?.run ? { state: running.now.state, url: running.view.run.url } : { state: running.now.state, url: null }}
       now={now}
       onSlice={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
       onChat={showChat}
+      onMilestone={(id) => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id }))}
+      onRoadmap={() => setPlace((current) => go.section(current, 'roadmap'))}
+      onBoard={() => setPlace((current) => go.section(current, 'board'))}
+      onProduct={() => setPlace((current) => go.section(current, 'product'))}
+      onBuild={(specPath) => sliceAct.buildWhenReady?.(specPath)}
+      onPlanMilestone={(id, title) => plan.actions.planMilestone(id, title)}
       onNewChat={() => open({ kind: 'chat', id: 'new' })}
       empty={!plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
     />
@@ -751,10 +744,10 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   // (each place that can say something; the toast shows the first it has not already let go)
   const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
   const setFull = (full: boolean) => void bridge.host('host.window.full', { full }).then((answer) => feedback.tell(answer));
-  const commands = commandsOf({ entries, chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow });
+  const commands = commandsOf({ entries: every ? [] : entries, chats: every ? [] : chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow, sections: every ? EVERY_PROJECT : undefined });
   const sectionButtons = (
     <>
-      {SECTIONS.map(([id, label]) => (
+      {(every ? SECTIONS.filter(([id]) => EVERY_PROJECT.includes(id)) : SECTIONS).map(([id, label]) => (
         <RailButton key={id} icon={id} label={label} current={place.section === id} count={counts[id]} onClick={() => setPlace((current) => go.section(current, id))} />
       ))}
     </>
@@ -823,8 +816,10 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   return (
     <div className={`rl${hasList ? (beside ? '' : ' rl-noright') : beside ? ' rl-nolist' : ' rl-wide'}`}>
       <nav className="rl-rail" aria-label="Relay sections">
-        {/* (in the app, the sidebar begins with the project it shows; picking another comes with several projects, A.12) */}
-        {IN_APP && projectName ? (
+        {/* (in the app, the sidebar begins with the project it shows, and switches to another or to every project) */}
+        {projects?.projects.length ? (
+          <ProjectSwitch now={projects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} />
+        ) : IN_APP && projectName ? (
           <div className="rl-project" title={setup.setup?.root ?? projectName}>
             <span className="rl-av" aria-hidden="true">
               {initialsOf(projectName)}
@@ -875,9 +870,6 @@ function NoRoadmap({ planning, onPlan, onChat }: { planning: string | null; onPl
   );
 }
 
-const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
-
-/** A milestone whose slices are all done but which could not be merged: why, with the one step (commit first, or retry). */
 /** How long a toast stays: long enough to read it, longer for a problem. */
 export const toastMs = (said: { text: string; bad: boolean }) => Math.min(20_000, (said.bad ? 9000 : 5000) + said.text.length * 40);
 
@@ -917,62 +909,17 @@ function Toast({ said: first, others, onClose }: { said: { text: string; bad: bo
   );
 }
 
-export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst' | 'approveMilestone' | 'fixMilestone' | 'settleMilestone'>, open?: () => void): InboxRow {
-  const commit = milestoneWaits(milestone) === 'commit';
-  const failure = milestone.record?.failure;
-  // Every slice is done and the owner asked to review each milestone: approved here, or opened to ask for changes
-  if (milestone.record?.state === 'awaiting') {
-    return {
-      key: `milestone:${milestone.id}`,
-      status: 'needs',
-      title: `${milestone.title} is ready for your review`,
-      meta: `Every slice is done. Approving merges it into ${milestone.record.baseBranch ?? 'your branch'}. To ask for changes, open the milestone.`,
-      actions: [{ label: 'Approve the milestone', run: () => act.approveMilestone?.(milestone.id) }, ...(open ? [{ label: 'Open the milestone', run: open }] : [])],
-    };
-  }
-  return {
-    key: `milestone:${milestone.id}`,
-    status: commit ? 'needs' : 'prob',
-    title: commit ? `${milestone.title} is ready to merge: commit first` : `${milestone.title} could not be merged`,
-    meta: sentence(milestone.record?.reason ?? 'it could not be merged'),
-    // (never a bare Retry: the one thing only the owner can do, or Lead looks into it; why and what was tried are on its page)
-    actions: commit
-      ? [{ label: 'Commit and carry on', run: act.commitFirst }]
-      : [
-          ...(failure?.owner === 'switch' && failure.branch && act.settleMilestone
-            ? [{ label: `Switch back to ${failure.branch}`, run: () => act.settleMilestone?.(milestone.id, 'switch') }]
-            : failure?.owner === 'allow' && act.settleMilestone
-              ? [{ label: 'Allow the tests and try again', run: () => act.settleMilestone?.(milestone.id, 'allow') }]
-              : act.fixMilestone
-                ? [{ label: 'Fix it with Lead', run: () => act.fixMilestone?.(milestone.id) }]
-                : []),
-          { label: 'Try again', run: () => act.retryMilestone(milestone.id) },
-          ...(open ? [{ label: 'See why', run: open }] : []),
-        ],
-  };
-}
-
 /** What the command bar offers: the slices and chats to open, then where to go. */
-export function commandsOf(input: { entries: SliceEntry[]; chats: { id: string; title: string }[]; go(to: (place: Place) => Place): void; full(): void; narrow: boolean }): Command[] {
+export function commandsOf(input: { entries: SliceEntry[]; chats: { id: string; title: string }[]; go(to: (place: Place) => Place): void; full(): void; narrow: boolean; /** Only these sections (every project together: not one project's). */ sections?: Section[] }): Command[] {
   return [
     { label: 'New chat', hint: 'Chat', icon: 'add', run: () => input.go((place) => go.jump(place, 'chats', { kind: 'chat', id: 'new' })) },
     ...input.entries.filter((entry) => entry.group === 'needs' || entry.group === 'active' || entry.group === 'next').map((entry) => ({ label: `Slice ${entry.n}: ${entry.slice.title}`, hint: entry.slice.line ?? '', icon: 'package', run: () => input.go((place) => go.jump(place, 'slices', { kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })) })),
     ...input.chats.slice(0, 20).map((chat) => ({ label: `Chat: ${chat.title}`, hint: 'Open', icon: 'comment', run: () => input.go((place) => go.jump(place, 'chats', { kind: 'chat', id: chat.id })) })),
-    ...[...SECTIONS, ['settings', 'Settings'] as [Section, string]].map(([id, label]) => ({ label, hint: 'Go to', icon: 'arrow-right', run: () => input.go((place) => go.jump(place, id)) })),
+    ...[...SECTIONS.filter(([id]) => !input.sections || input.sections.includes(id)), ['settings', 'Settings'] as [Section, string]].map(([id, label]) => ({ label, hint: 'Go to', icon: 'arrow-right', run: () => input.go((place) => go.jump(place, id)) })),
     { label: input.narrow ? 'Open full view' : 'Collapse: put Relay beside your code', hint: 'Window', icon: 'window', run: input.full },
   ];
 }
 
-/** Why a job's work was not added, in one message that names the files concerned. */
-export function addedNot(result: { state?: string; text?: string; files?: string[] }): string {
-  const files = (result.files ?? []).join(', ');
-  if (result.state === 'clash') {
-    return `It was not added: it clashes with newer work in ${files || 'files added since'}.`;
-  }
-  if (result.state === 'tests_failed') {
-    return 'It was not added: the tests fail once it is combined with your project.';
-  }
-  return `It was not added${files ? ` because of ${files}` : ''}. ${result.text ?? ''}`.trim();
-}
-
 export { Num };
+// (the shared actions live in ./acts; named here too for what already imports them from the shell)
+export { addedNot, milestoneRow } from './acts';
