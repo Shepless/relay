@@ -11,15 +11,16 @@ import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
+import { mapLayout } from './Roadmap';
 import { AgentList, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
-import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
+import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent, receiptOf } from './Slices';
-import { listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
+import { boardColumnOf, boardMove, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -578,9 +579,12 @@ suite('The plan: outcome, checks and tasks', () => {
 suite('The full layout: getting around', () => {
   const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
 
-  test('the rail has eight sections, Home first, with Settings last; seven of them have a list', () => {
-    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Product', 'Roadmap', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
-    assert.deepEqual(LISTED, ['slices', 'product', 'roadmap', 'chats', 'agents', 'usage', 'knowledge']);
+  test('the rail has nine sections, Home first, with Settings last; six of them have a list, and the Roadmap and the Board are drawn on the whole middle', () => {
+    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Product', 'Roadmap', 'Board', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
+    assert.deepEqual(LISTED, ['slices', 'product', 'chats', 'agents', 'usage', 'knowledge']);
+    assert.deepEqual(CANVASED, ['roadmap', 'board']);
+    // (closing the panel over them puts what was picked there away)
+    assert.equal(shown(go.unpick(go.pick(go.section(START, 'roadmap'), sliceView('a.md')))), undefined);
     assert.deepEqual([START.section, START.over, START.opened, shown(START)], ['slices', [], false, undefined]);
   });
 
@@ -622,7 +626,7 @@ suite('The full layout: getting around', () => {
   test('the command bar: New chat, the slices under way, chats, every section, and the window; each goes straight there', () => {
     const went: string[] = [];
     const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(go.open(go.section(START, 'git'), { kind: 'log' })))), full: () => went.push('full'), narrow: false });
-    assert.deepEqual(commands.map((command) => command.label), ['New chat', 'Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Slice 08: Stitcher', 'Chat: Plan the Foundation milestone', 'Home', 'Product', 'Roadmap', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
+    assert.deepEqual(commands.map((command) => command.label), ['New chat', 'Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Slice 08: Stitcher', 'Chat: Plan the Foundation milestone', 'Home', 'Product', 'Roadmap', 'Board', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
     assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();
     matchCommands(commands, 'collapse')[0].run();
@@ -952,5 +956,42 @@ suite('Product (the approved design)', () => {
     assert.match(html, /Overview.*Running at 127\.0\.0\.1:3000 · since.*Your data.*Backups.*None yet.*Set-up.*How it runs.*docker compose up -d.*Services.*2 of 3 running/);
     assert.equal((html.match(/aria-current="true"/g) ?? []).length, 1);
     assert.match(html, /aria-current="true"[^>]*><span class="rl-dot rl-dot-done"[^>]*><\/span><b class="rl-mono">db<\/b>/);
+  });
+});
+
+suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
+  test('each slice is in one column, read from where it stands', () => {
+    assert.deepEqual(
+      entries.map((one) => [one.n, boardColumnOf(one)]),
+      [['01', 'done'], ['02', 'progress'], ['03', 'progress'], ['04', 'todo'], ['05', 'plan'], ['06', 'todo'], ['07', 'progress'], ['08', 'plan']],
+    );
+    assert.equal(boardColumnOf({ ...entry('07'), phase: 'yours' }), 'review');
+    // (a slice listed before its plan is written needs a plan)
+    assert.equal(boardColumnOf({ ...entry('04'), slice: { ...entry('04').slice, hasSpec: false } }), 'plan');
+  });
+
+  test('a drag is one of the owner\'s own actions, or it is refused and says why', () => {
+    const review = { ...entry('07'), phase: 'yours' as const };
+    assert.deepEqual(boardMove(entry('05'), 'todo'), { do: 'agree' });
+    assert.deepEqual(boardMove(entry('04'), 'progress'), { do: 'build' });
+    assert.deepEqual(boardMove(review, 'done'), { do: 'approve' });
+    assert.deepEqual(boardMove(review, 'progress'), { do: 'changes' });
+    assert.deepEqual(boardMove(entry('06'), 'progress'), { no: 'It waits for Prompts.' });
+    assert.deepEqual(boardMove(entry('04'), 'todo'), { no: null }, 'put back where it was: nothing to say');
+    for (const [n, to] of [['07', 'done'], ['04', 'review'], ['04', 'plan'], ['01', 'todo'], ['07', 'todo'], ['05', 'progress']] as const) {
+      const move = boardMove(entry(n), to);
+      assert.ok('no' in move && move.no, `${n} → ${to} is refused, with why`);
+    }
+  });
+
+  test('the canvas: a milestone a band, its slices left to right by what they wait for', () => {
+    const one = (file: string, needs: string[] = []) => ({ ...slices[3], specPath: file, specFile: file, needs });
+    const m1 = milestone({ id: 'A', slices: [one('a'), one('b', ['a']), one('c', ['a', 'b']), one('d')] });
+    const m2 = milestone({ id: 'B', slices: [one('e')] });
+    const { bands, at } = mapLayout([m1, m2]);
+    assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => (at.get(id) as { x: number }).x), [20, 286, 552, 20]);
+    assert.ok((at.get('a') as { y: number }).y < (at.get('d') as { y: number }).y, 'two that need nothing: one under the other');
+    assert.deepEqual(bands.map((band) => band.id), ['A', 'B']);
+    assert.ok(bands[1].y >= bands[0].y + bands[0].h, 'the next milestone is under the last');
   });
 });

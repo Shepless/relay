@@ -5730,3 +5730,9 @@ body.vscode-high-contrast .gg-l1 {
 .k-facts .rl-dot {
   margin: 0;
 }
+
+/* The Roadmap with no milestones yet: the way to plan one, in the middle of the empty canvas */
+.rl-canvas-empty {
+  padding: 24px;
+  max-width: 620px;
+}

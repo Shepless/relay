@@ -330,6 +330,25 @@ all day (B.2), Relay's own commits would be mixed in with the work.
   rule says (`PlanService.notesGo`): waiting for the owner's review, back to its builder; in the project, to Lead as a
   new linked slice; being built, into its chat. `openDiff`, `showOverlap` and `compare` still use the old route.
 
+#### A.7b Roadmap canvas and Board (signed off by the owner on 2026-11-27)
+
+The mock-up is `docs/design/mockups/roadmap-board.html` (published at
+https://claude.ai/artifact/VCP8wyEGFzjJA2Jf62KB3z).
+
+- **Roadmap is a canvas on the whole middle,** with no list column. Each milestone is a box with its slices inside,
+  left to right by what they wait for, with arrows to what each unlocks. Drag moves it; a pinch or ⌘ and the wheel
+  zoom; − / + / Fit. Nothing on it is selected as text. Built on `@xyflow/react` (`webview/app/shell/Roadmap.tsx`).
+- **The open slice's arrows are lit:** bright to what it unlocks, fainter from what it waits for.
+- **Board, under Roadmap:** five columns, Needs plan, To do, In progress, In review, Done
+  (`webview/app/shell/Board.tsx`). Which column, and what a drag does, are one rule each in
+  `webview/app/shell/model.ts` (`boardColumnOf`, `boardMove`): Needs plan → To do agrees the plan; To do → In
+  progress builds it; In review → Done approves it; In review → In progress asks for changes. Every other drag is
+  refused and says why. A milestone's tag on a card shows that milestone only.
+- **A click opens the slice or milestone in a panel that slides over the right** (kit `SlideOver`), on both. The
+  canvas or board stays where it was; ✕ or Escape closes it. A milestone opened on the canvas is zoomed to.
+- **Not built yet:** "In progress → To do stops it" (a stopped build is a failure today, not a slice back in To do)
+  and reordering To do as the build order (Relay has no build queue for an order to drive). Both need engine work.
+
 #### A.8 Look
 
 - **The screens use VS Code's colour variables** (`--vscode-*`). The app defines Relay's own colour tokens, in

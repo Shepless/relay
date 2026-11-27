@@ -9,6 +9,7 @@ export { Panel, Chevron, usePanels, useHolding } from './Panel';
 export { Button, IconButton } from './Button';
 export { ConfirmDialog, AskDialog, PickDialog, Notices, NOTICE_MS } from './Dialog';
 export { Changes, notesText, noteKey } from './Changes';
+export { SlideOver } from './SlideOver';
 import { Button, IconButton } from './Button';
 
 /** How something stands. The same few everywhere: it needs the owner, is being worked on, is done, went wrong, or none of these. */
