@@ -3382,3 +3382,104 @@ details.k-ev pre {
   align-self: flex-start;
   margin-top: var(--k-s-2);
 }
+
+/* A pick from a list, in the app's own look: a quiet field, and its choices in a themed list (never the system menu) */
+.k-select {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+.k-select-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 var(--k-s-2) 0 10px;
+  border: 1px solid var(--k-field-line);
+  border-radius: var(--k-r-sm);
+  background: var(--k-field);
+  box-shadow: var(--r-hi, none);
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  text-align: left;
+  cursor: pointer;
+}
+.k-select-btn:hover:not(:disabled) {
+  border-color: var(--k-line-strong);
+}
+.k-select-btn[aria-expanded='true'],
+.k-select-btn:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+.k-select-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.k-select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-select-chev {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--k-muted);
+}
+.k-select-list {
+  position: fixed;
+  z-index: 90;
+  max-width: 420px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--k-s-1);
+  list-style: none;
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--r-shadow, black) 55%, transparent);
+}
+.k-select-list[hidden] {
+  display: none;
+}
+.k-select-item {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: var(--k-s-2);
+  align-items: baseline;
+  padding: 6px 10px 6px var(--k-s-2);
+  border-radius: var(--k-r-sm);
+  font-size: var(--k-t-md);
+  color: var(--k-fg);
+  cursor: pointer;
+}
+.k-select-item small {
+  display: block;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-select-active {
+  background: var(--k-hover);
+}
+.k-select-item[aria-selected='true'] {
+  color: var(--k-fg);
+  font-weight: 500;
+}
+.k-select-tick {
+  font-size: var(--k-t-xs);
+  color: var(--accent);
+}
+
+/* A card dropped on the Board, waiting for Relay to move it there: faded and held still until it is there, or goes back */
+.k-bcard-waiting {
+  opacity: 0.5;
+  cursor: progress;
+}

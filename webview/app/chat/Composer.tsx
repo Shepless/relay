@@ -1,4 +1,5 @@
 import { Button, IconButton } from '../Button';
+import { Select } from '../kit';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
@@ -218,6 +219,19 @@ export function Composer(props: {
   const model = props.options.find((option) => option.category === 'model');
   const modelSaid = model ? (model.values.find((choice) => choice.id === model.current)?.label ?? model.current) : undefined;
   const empty = (!value.trim() && !images.length && !files.length) || attached.busy;
+  // (the options close on a click anywhere else, or Escape: the owner, 2026-11-27)
+  const who = useRef<HTMLDetailsElement>(null);
+  const [whoOpen, setWhoOpen] = useState(false);
+  useEffect(() => {
+    if (!whoOpen) {
+      return;
+    }
+    const away = (event: PointerEvent) => (who.current?.contains(event.target as Node) ? undefined : setWhoOpen(false));
+    const key = (event: globalThis.KeyboardEvent) => (event.key === 'Escape' && !document.querySelector('.k-select-list') ? setWhoOpen(false) : undefined);
+    window.addEventListener('pointerdown', away, true);
+    window.addEventListener('keydown', key);
+    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', key));
+  }, [whoOpen]);
   return (
     <div className={`k-cbox${dragging ? ' k-cbox-drop' : ''}`} {...dragHandlers}>
       {dragging ? <div className="k-cbox-dropnote">Drop to attach</div> : null}
@@ -267,7 +281,7 @@ export function Composer(props: {
             <path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
           </svg>
         </button>
-        <details className="who-pick">
+        <details className="who-pick" ref={who} open={whoOpen} onToggle={(event) => setWhoOpen(event.currentTarget.open)}>
           {/* Who answers, on which tool and model: one chip, its switches one click away */}
           <summary className="k-ghost" title="Who answers, on which model, how hard it thinks, and how careful">
             <span className="k-av k-av-sm" aria-hidden="true">
@@ -283,16 +297,10 @@ export function Composer(props: {
               {[...props.options]
                 .sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful'))
                 .map((option) => (
-                  <label key={option.id} className="opt-row" title={option.label}>
+                  <div key={option.id} className="opt-row" title={option.label}>
                     <span>{option.id === 'relay:careful' ? 'How careful' : option.category === 'permission_mode' ? 'Mode' : option.category === 'model' ? 'Model' : option.category === 'thought_level' || option.category === 'effort' ? 'Effort' : option.label}</span>
-                    <select aria-label={option.label} value={option.current ?? ''} onChange={(event) => props.onOption(option.id, event.target.value)}>
-                      {option.values.map((choice) => (
-                        <option key={choice.id} value={choice.id}>
-                          {choice.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                    <Select label={option.label} value={option.current ?? ''} onChange={(value) => props.onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
+                  </div>
                 ))}
             </div>
           ) : null}

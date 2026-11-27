@@ -205,6 +205,19 @@ details.ev pre { margin: 8px 0 2px; white-space: pre-wrap; font-family: var(--mo
 .shown em { font-style: normal; color: var(--accent); font-size: 12px; }
 .ci .dot.shownd { background: var(--accent); }
 .ci .sub.acc { color: var(--accent); }
+.fmodal { position: fixed; inset: 0; z-index: 60; display: flex; padding: 18px; background: rgba(0,0,0,.62); }
+.fbox { flex: 1; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; background: var(--sheet); box-shadow: 0 24px 70px rgba(0,0,0,.6); }
+.fbar { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line); flex: none; }
+.fbar svg { color: var(--accent); }
+.fbar b { font-size: 14px; font-weight: 600; }
+.fpath { color: var(--muted); font-family: var(--mono); font-size: 11.5px; }
+.fbar .sp { flex: 1; }
+.fmenu { position: relative; }
+.fmenu-list { position: absolute; right: 0; top: calc(100% + 6px); min-width: 220px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--raised); box-shadow: 0 14px 36px rgba(0,0,0,.55); display: flex; flex-direction: column; z-index: 5; }
+.fmenu-list button { display: flex; justify-content: space-between; gap: 12px; padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: var(--fg); font-size: 13px; text-align: left; cursor: pointer; }
+.fmenu-list button:hover { background: var(--hover); }
+.fmenu-list small { color: var(--faint); font-size: 12px; }
+.fmenu-list hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
 .viewer { flex: 1; min-height: 0; overflow: auto; background: #0d0d0d; }
 .viewer img { display: block; max-width: 100%; margin: 0 auto; }
 .toast-host { position: fixed; right: 24px; bottom: 24px; z-index: 50; }
@@ -274,6 +287,7 @@ details.ev pre { margin: 8px 0 2px; white-space: pre-wrap; font-family: var(--mo
   <main class="sheet" id="page"></main>
 </div>
 <div class="toast-host" id="toast"></div>
+<div id="modal"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script>
 const DATA = {"mail": "[worker_done] UIDesigner finished: Mock up 3 compact single-scroll layout approaches for Dashboard (HomeView)\nrun: eef42502-628e-4035-87ae-cf274bb3e948\ntask: d40d5c43-711e-4779-bc3d-2b8efbfb4be2\ndispatch: eaf79bbb-c462-412b-b7e5-53fc9744ee08\nmessage: 0da4eb2f-baef-469e-9eae-f22bbace79f5\n\nDesigned and visually audited 3 distinct, compact, single-scroll layout approaches for Dashboard (HomeView), cohesive with /data-coverage Approach 3 (292px left rail, 3px gold active bar, exact Argus tokens and inlined Sansation font + logos):\n- design/dashboard-layout/mockup.html (interactive self-contained HTML with Approach 1/2/3 switcher, Desktop 1440 / Mobile 390 toggle, Today 0-deployment / Active deployments / Loading / Error states, Binance <-> Kraken switching, wallet filters, interactive equity range selector, and expandable Dust disclosure)\n- design/dashboard-layout/spec.md (diagnosis of today's ~446px chrome + 4 stacked layers, comparison table, holdings/dust rules, tokens/primitives/accessibility, and recommendation)\n\nApproaches:\n1. Left KPI & Exchange Rail + Single-Stream Split (Recommended \u2014 direct sibling to /data-coverage Approach 3; reclaims ~314px above first holding row; right workspace is the single desktop scroll container).\n2. Compact Top Summary Strip + Side-by-Side Workspace (traditional single page scroll; asymmetric 2-column command grid showing active deployments and exchange holdings simultaneously above the fold).\n3. Top KPI Strip + Left Exchange Rail + Tabbed Workspace (fixed-viewport app frame with 58px top KPI bar, 292px left rail, and Holdings / Deployments tabs that auto-lead based on active run count).\n\nVisually audited desktop (1440x900) and mobile portrait (390px) Chrome headless renders across all 3 approaches and fixed 5 defects found during audit (mobile PageHeader overflow in Approach 2 Active, dust-table column alignment, rail KPI sub-label truncation & mobile divider border, Approach 2 active account-meta wrap, and mobile tab/chart scaling). Checks skipped because no product code, tests, scripts, or build configs were touched (only design/ files).\n\nFiles changed:\n- design/dashboard-layout/mockup.html\n- design/dashboard-layout/spec.md\n\nThe work is in the job's own copy of the project (/Users/shepless/.relay/worktrees/argus-a9b0c4fc/design-3-compact-cohesiv-2b3173). It reaches the project only when it is added, and Relay does that: a checked build of a slice is merged by itself, and anything written under .relay/ (a plan, knowledge) goes to the project's own .relay/ by itself, which Relay keeps committed. Do not tell the user to add either. Only other code, built outside the roadmap, waits for the user: once this job is at rest it is listed under Needs you on Relay's Home, to add or throw away. Do not copy files from the copy into the project yourself.", "answer": "The interactive 3-approach mock-up for **Dashboard** is open in front of you \u2014 switch between **Approach 1 / 2 / 3**, toggle **Desktop / Mobile portrait**, flip between **Today (0 deployments)**, **Active deployments**, **Loading**, and **Error**, switch **Binance \u2194 Kraken**, and expand the **Dust** disclosure to try each layout live.\n\n### The 3 compact single-scroll Dashboard approaches\n1. **Left KPI & Exchange Rail + Single-Stream Split** *(UIDesigner's recommendation \u2014 direct sibling to `/data-coverage`)* \u2014 reclaims **~314 px** above the first holding row by combining compact KPIs and clickable Exchange selector cards (with Online/Reachable, value, margin health, and open orders \u2014 removing the 4 stacked headers) in a `292px` left rail beside a single-scroll right workspace showing active deployments (when running) and a clean tabular holdings view with foldable dust.\n2. **Compact Top Summary Strip + Side-by-Side Workspace** \u2014 replaces the 4 bulky KPI cards with a tight top strip over a traditional single-page-scroll 2-column command grid showing active deployments and exchange holdings side by side above the fold.\n3. **Top KPI Strip + Left Exchange Rail + Tabbed Workspace** \u2014 fixed-viewport app frame with a `58px` top KPI bar, `292px` left exchange rail, and `Holdings` / `Deployments` tabs that automatically lead with whichever is active.\n\nWhich approach (or combination) do you want me to have `Coder` build?\n\n---", "reason": "Dashboard mockup successfully rendered and verified. Closing out the completed run sequence to finalize the design task.\n\n"};
@@ -368,11 +382,19 @@ function render() {
   const chat = here ? 'plan' : 'run';
   const o = OPTIONS[state.tool];
   const modelLabel = (o.model.values.find(([id]) => id === (state.model[state.tool] ?? o.model.current)) ?? [])[1];
-  document.getElementById('chats').innerHTML = CHATS.map((c) => `<button class="ci" aria-current="${c.id === chat && !state.viewing}" data-go="${c.id}"><span class="dot ${!here && c.id === 'plan' && !state.seen ? 'shownd' : ''}"></span><b>${esc(c.title)}</b><span class="ago">${c.ago}</span>${!here && c.id === 'plan' && !state.seen ? '<span class="sub acc">Lead showed you a file</span>' : ''}</button>`).join('');
+  document.getElementById('chats').innerHTML = CHATS.map((c) => `<button class="ci" aria-current="${c.id === chat}" data-go="${c.id}"><span class="dot ${!here && c.id === 'plan' && !state.seen ? 'shownd' : ''}"></span><b>${esc(c.title)}</b><span class="ago">${c.ago}</span>${!here && c.id === 'plan' && !state.seen ? '<span class="sub acc">Lead showed you a file</span>' : ''}</button>`).join('');
   const page = document.getElementById('page');
-  if (state.viewing) {
-    page.innerHTML = `<header class="pagebar"><button class="btn icon" data-back title="Back">←</button><h1>mockup.html</h1><span class="who">design/dashboard-layout</span><button class="btn icon" title="More">⋯</button></header><div class="viewer"><img alt="design/dashboard-layout/mockup.html" src="${SHOT}"></div>`;
-  } else {
+  // (a file opens over the whole window, as a modal: its ⋯ offers the apps that suit it; Escape, ✕ or a click outside closes it)
+  document.getElementById('modal').innerHTML = state.viewing ? `<div class="fmodal" data-close-modal><div class="fbox" role="dialog" aria-label="mockup.html">
+      <header class="fbar">${FILE}<b>mockup.html</b><span class="fpath">design/dashboard-layout</span><span class="sp"></span>
+        <span class="fmenu"><button class="btn icon" data-fmenu title="Open it elsewhere">⋯</button>${state.fmenu ? `<div class="fmenu-list" role="menu">
+          <button role="menuitem"><span>Open in your browser</span></button>
+          <button role="menuitem"><span>Open in VS Code</span></button>
+          <button role="menuitem"><span>Show in Finder</span></button>
+          <hr><button role="menuitem"><span>Copy its path</span></button></div>` : ''}</span>
+        <button class="btn icon" data-back title="Close (Esc)">✕</button></header>
+      <div class="viewer"><img alt="design/dashboard-layout/mockup.html" src="${SHOT}"></div></div></div>` : '';
+  {
     page.innerHTML = `<header class="pagebar"><h1>${esc(CHATS.find((c) => c.id === chat).title)}</h1><button class="btn icon" title="Rename, delete">⋯</button></header>
       <div class="scroll"><div class="col">${chat === 'plan' ? planChat() : runChat()}</div></div>
       <div class="box"><div class="boxin"><textarea placeholder="Message Lead"></textarea><div class="boxrow">
@@ -397,7 +419,7 @@ document.addEventListener('pointerdown', (e) => {
   if (state.options && !e.target.closest('#opts') && !e.target.closest('#chip') && !e.target.closest('.mockbar')) { state.options = null; state.select = null; render(); }
 }, true);
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if (state.select) state.select = null; else if (state.options) state.options = null; else if (state.viewing) state.viewing = false; render(); }
+  if (e.key === 'Escape') { if (state.fmenu) state.fmenu = false; else if (state.select) state.select = null; else if (state.options) state.options = null; else if (state.viewing) state.viewing = false; render(); }
 });
 document.addEventListener('click', (e) => {
   const t = e.target;
@@ -410,7 +432,10 @@ document.addEventListener('click', (e) => {
     return render();
   }
   if (q('[data-open]')) { state.viewing = true; state.seen = true; return render(); }
-  if (q('[data-back]')) { state.viewing = false; state.where = 'here'; return render(); }
+  if (q('[data-back]')) { state.viewing = false; state.fmenu = false; return render(); }
+  if (q('[data-fmenu]')) { state.fmenu = !state.fmenu; return render(); }
+  if (state.fmenu && !q('.fmenu-list')) { state.fmenu = false; render(); }
+  if (t.matches && t.matches('[data-close-modal]')) { state.viewing = false; state.fmenu = false; return render(); }
   if (q('[data-go]')) { const id = q('[data-go]').dataset.go; state.where = id === 'plan' ? 'here' : 'away'; if (id === 'plan') state.seen = true; state.viewing = false; return render(); }
   if (q('[data-toggle]')) { state.report = !state.report; return render(); }
   if (q('[data-toast]')) { state.toast = false; return render(); }

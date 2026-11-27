@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { MAIN_TARGET, type ProductView } from '../../../src/shared/contracts/product';
 import type { Bridge } from '../bridge';
 import { useView } from '../views';
-import { Box, Button, Field, Hint, Label, Line, Mark, Spinner } from '../kit';
+import { Box, Button, Field, Hint, Label, Line, Mark, Select, Spinner } from '../kit';
 import type { useFeedback } from '../feedback';
 
 /** What the control's buttons do: each one request to the host. */
@@ -147,13 +147,7 @@ export function RunControl({ run, names }: { /** The app's one running state, wi
     <Box tight>
       <Line>
         <Field name="Run" inline>
-          <select className="k-input" aria-label="What to run" value={target} disabled={!!running || !!moving} onChange={(event) => setPicked(event.target.value)}>
-            {offered.map((entry) => (
-              <option key={entry.key} value={entry.key}>
-                {names?.get(entry.key) ?? entry.title}
-              </option>
-            ))}
-          </select>
+          <Select label="What to run" value={target} disabled={!!running || !!moving} onChange={setPicked} options={offered.map((entry) => ({ value: entry.key, label: names?.get(entry.key) ?? entry.title }))} />
         </Field>
         {moving ? (
           <Button disabled>

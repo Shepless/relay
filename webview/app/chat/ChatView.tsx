@@ -1,7 +1,7 @@
 import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { Menu } from '../kit';
+import { Menu, Select } from '../kit';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
@@ -711,32 +711,12 @@ export function StartForm(props: {
         <div className="start-bar">
           {props.attach ? <AttachButton onPick={props.attach.onPick} /> : null}
           {props.folders.length > 1 ? (
-            <select value={props.folder} aria-label="Folder to work in" title="Folder to work in" onChange={(event) => props.onFolder(event.target.value)}>
-              {props.folders.map((candidate) => (
-                <option key={candidate.path} value={candidate.path}>
-                  {candidate.name}
-                </option>
-              ))}
-            </select>
+            <Select value={props.folder} label="Folder to work in" title="Folder to work in" onChange={props.onFolder} options={props.folders.map((candidate) => ({ value: candidate.path, label: candidate.name }))} />
           ) : null}
           {chosen?.plain ? (
             <>
-              <select value={props.model ?? ''} aria-label="Model" title="Model" onChange={(event) => props.onModel?.(event.target.value)}>
-                <option value="">Its usual model</option>
-                {(props.offers?.models ?? []).map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}
-                  </option>
-                ))}
-              </select>
-              <select value={props.effort ?? ''} aria-label="How hard it thinks" title="How hard it thinks" onChange={(event) => props.onEffort?.(event.target.value)}>
-                <option value="">Its usual effort</option>
-                {(props.offers?.efforts ?? []).map((effort) => (
-                  <option key={effort} value={effort}>
-                    {effort}
-                  </option>
-                ))}
-              </select>
+              <Select value={props.model ?? ''} label="Model" title="Model" onChange={(value) => props.onModel?.(value)} options={[{ value: '', label: 'Its usual model' }, ...(props.offers?.models ?? []).map((model) => ({ value: model.id, label: model.label }))]} />
+              <Select value={props.effort ?? ''} label="How hard it thinks" title="How hard it thinks" onChange={(value) => props.onEffort?.(value)} options={[{ value: '', label: 'Its usual effort' }, ...(props.offers?.efforts ?? []).map((effort) => ({ value: effort, label: effort }))]} />
             </>
           ) : (
             <span className="hint">{chosen ? `Starts with ${chosen.name}${chosen.runsOn ? `, on ${chosen.runsOn}` : ''}` : ''}</span>

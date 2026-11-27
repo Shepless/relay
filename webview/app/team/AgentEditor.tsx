@@ -2,7 +2,7 @@ import { Button, IconButton } from '../Button';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Facts, Panel } from '../kit';
+import { About, BarActions, Facts, Panel, Select } from '../kit';
 import { Markdown } from '../Markdown';
 import type { AgentEdit, EditScope, Team } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
@@ -123,11 +123,11 @@ export function YesNo({ value, fallback, inherited, onChange }: { value: string 
   const layered = inherited !== undefined;
   const shown = value === undefined || value === '' ? (layered ? '' : String(fallback)) : /^(true|yes|on)$/i.test(value) ? 'true' : 'false';
   return (
-    <select value={shown} onChange={(event) => onChange(layered || event.target.value !== String(fallback) ? event.target.value : '')}>
-      {layered ? <option value="">Same as the shared agent ({/^(true|yes|on)$/i.test(inherited) ? 'yes' : 'no'})</option> : null}
-      <option value="true">Yes</option>
-      <option value="false">No</option>
-    </select>
+    <Select
+      value={shown}
+      onChange={(picked) => onChange(layered || picked !== String(fallback) ? picked : '')}
+      options={[...(layered ? [{ value: '', label: `Same as the shared agent (${/^(true|yes|on)$/i.test(inherited) ? 'yes' : 'no'})` }] : []), { value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]}
+    />
   );
 }
 
@@ -149,25 +149,22 @@ export function Choice({ value, options, inherited, empty, label, free = true, o
   const known = current === '' || !!match;
   return (
     <span className="field-row">
-      <select
-        aria-label={label}
+      <Select
+        label={label}
         value={typing ? OTHER : (match?.id ?? current)}
-        onChange={(event) => {
-          setTyping(event.target.value === OTHER);
-          if (event.target.value !== OTHER) {
-            onChange(event.target.value);
+        onChange={(picked) => {
+          setTyping(picked === OTHER);
+          if (picked !== OTHER) {
+            onChange(picked);
           }
         }}
-      >
-        <option value="">{inherited !== undefined ? `Same as the shared agent (${inherited || empty})` : empty}</option>
-        {options.map((option) => (
-          <option key={option.id} value={option.id}>
-            {option.label}
-          </option>
-        ))}
-        {!known ? <option value={current}>{current}</option> : null}
-        {free ? <option value={OTHER}>Something else…</option> : null}
-      </select>
+        options={[
+          { value: '', label: inherited !== undefined ? `Same as the shared agent (${inherited || empty})` : empty },
+          ...options.map((option) => ({ value: option.id, label: option.label })),
+          ...(!known ? [{ value: current, label: current }] : []),
+          ...(free ? [{ value: OTHER, label: 'Something else…' }] : []),
+        ]}
+      />
       {typing ? <input type="text" autoFocus value={current} placeholder="Type it as the tool names it" aria-label={`${label}, typed`} onChange={(event) => onChange(event.target.value)} /> : null}
     </span>
   );
@@ -189,14 +186,7 @@ export function Fallbacks({ value, own, team, onChange }: { value: string; own: 
       {rows.map((row, index) => (
         <div key={index} className="fallback-row">
           <span className="node-round">{index + 1}</span>
-          <select aria-label={`Fallback ${index + 1}: AI tool`} value={row.runner} onChange={(event) => set(index, { runner: event.target.value, model: '' })}>
-            {!team.runners.includes(row.runner) ? <option value={row.runner}>{row.runner} (not set up)</option> : null}
-            {team.runners.map((runner) => (
-              <option key={runner} value={runner}>
-                {runner}
-              </option>
-            ))}
-          </select>
+          <Select label={`Fallback ${index + 1}: AI tool`} value={row.runner} onChange={(runner) => set(index, { runner, model: '' })} options={[...(!team.runners.includes(row.runner) ? [{ value: row.runner, label: `${row.runner} (not set up)` }] : []), ...team.runners.map((runner) => ({ value: runner, label: runner }))]} />
           <Choice label={`Fallback ${index + 1}: model`} value={row.model} options={team.catalog[row.runner]?.models ?? []} empty="The tool's own choice" onChange={(model) => set(index, { model })} />
           <IconButton icon="close" label={`Remove fallback ${index + 1}`} title="Remove this fallback" onClick={() => write(rows.filter((_, at) => at !== index))} />
         </div>
@@ -270,15 +260,12 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
       <Panel title="What it runs on" open>
         <div className="form-body">
         <Field label="AI tool" change={changeOf('agent')} hint="One of your subscriptions.">
-          <select value={values.agent ?? ''} onChange={(event) => onValue('agent', event.target.value)}>
-            {layered ? <option value="">Same as the shared agent ({inherited.agent})</option> : <option value="">Choose…</option>}
-            {values.agent && !team.runners.includes(values.agent) ? <option value={values.agent}>{values.agent} (not set up)</option> : null}
-            {team.runners.map((entry) => (
-              <option key={entry} value={entry}>
-                {entry}
-              </option>
-            ))}
-          </select>
+          <Select
+            label="AI tool"
+            value={values.agent ?? ''}
+            onChange={(picked) => onValue('agent', picked)}
+            options={[{ value: '', label: layered ? `Same as the shared agent (${inherited.agent})` : 'Choose…' }, ...(values.agent && !team.runners.includes(values.agent) ? [{ value: values.agent, label: `${values.agent} (not set up)` }] : []), ...team.runners.map((entry) => ({ value: entry, label: entry }))]}
+          />
         </Field>
         <Field label="Model" change={changeOf('model')} hint={catalog.models.length ? undefined : 'Relay has not been able to ask this tool for its models yet. See Subscriptions.'}>
           <Choice label="Model" value={values.model} options={catalog.models} inherited={under('model')} empty="The tool's own choice" onChange={(value) => onValue('model', value)} />
@@ -556,10 +543,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
       {isNew ? (
         <label className="k-field k-field-inline">
           <span className="k-field-name">Where it lives</span>
-          <select className="k-input" value={scope} onChange={(event) => setScope(event.target.value as EditScope)}>
-            <option value="shared">In every project</option>
-            {team.hasProject ? <option value="project">This project only</option> : null}
-          </select>
+          <Select label="Where it lives" value={scope} onChange={(picked) => setScope(picked as EditScope)} options={[{ value: 'shared', label: 'In every project' }, ...(team.hasProject ? [{ value: 'project', label: 'This project only' }] : [])]} />
         </label>
       ) : scope !== 'project' ? (
         <div className="k-tabs" role="tablist" aria-label="Which file you are changing">

@@ -1,16 +1,19 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
-import { AskDialog, ConfirmDialog } from '../kit';
+import { AskDialog, ConfirmDialog, Select } from '../kit';
 import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, type BoardColumn, type SliceEntry } from './model';
+
+/** How a move went: Relay is moving it (the card waits where it was dropped), queued it to start later, or refused. */
+export type BoardOutcome = 'moved' | 'queued' | 'refused';
 
 export interface BoardActions {
   agree(specPath: string): void;
   /** Built now if it can be, else queued to start by itself as soon as it can (Build when ready). */
-  build(specPath: string): void;
-  stop(specPath: string): void;
-  retry(specPath: string): void;
-  approve(specPath: string): void;
-  requestChanges(specPath: string, text: string): void;
+  build(specPath: string): Promise<BoardOutcome>;
+  stop(specPath: string): Promise<BoardOutcome>;
+  retry(specPath: string): Promise<BoardOutcome>;
+  approve(specPath: string): Promise<BoardOutcome>;
+  requestChanges(specPath: string, text: string): Promise<BoardOutcome>;
   /** A move that is not something Relay can do: said, and the card goes back. */
   refuse(why: string): void;
   open(specPath: string): void;
@@ -28,6 +31,32 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
   const [over, setOver] = useState<BoardColumn | null>(null);
   const [asking, setAsking] = useState<SliceEntry | null>(null);
   const [stopping, setStopping] = useState<SliceEntry | null>(null);
+  // Cards dropped and waiting for Relay to move them: shown where they were dropped, faded and not draggable, until
+  // their slice is there or the move was refused or queued (the owner, 2026-11-27)
+  const [moving, setMoving] = useState<Record<string, BoardColumn>>({});
+  const columnOf = (entry: SliceEntry): BoardColumn => moving[entry.slice.specPath] ?? boardColumnOf(entry);
+  const hold = (entry: SliceEntry, to: BoardColumn, run: Promise<BoardOutcome>) => {
+    const { specPath } = entry.slice;
+    setMoving((was) => ({ ...was, [specPath]: to }));
+    const settle = () => setMoving((was) => {
+      const next = { ...was };
+      delete next[specPath];
+      return next;
+    });
+    void run.then((outcome) => (outcome === 'moved' ? undefined : settle()), settle);
+    // (never held for ever: Relay's answer and the plan's change come in seconds)
+    setTimeout(settle, 60_000);
+  };
+  // A card is let go once its slice is where it was dropped
+  useEffect(() => {
+    const arrived = Object.entries(moving).filter(([specPath, to]) => {
+      const entry = entries.find((one) => one.slice.specPath === specPath);
+      return !entry || boardColumnOf(entry) === to;
+    });
+    if (arrived.length) {
+      setMoving((was) => Object.fromEntries(Object.entries(was).filter(([specPath]) => !arrived.some(([done]) => done === specPath))));
+    }
+  }, [entries, moving]);
   const shown = entries.filter((entry) => only === 'all' || entry.milestone.id === only);
   const lifted = dragging ? entries.find((entry) => entry.slice.specPath === dragging) : undefined;
   const drop = (to: BoardColumn) => {
@@ -35,6 +64,10 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
     setDragging(null);
     setOver(null);
     if (!entry) {
+      return;
+    }
+    // (a card waiting for Relay is not moved again)
+    if (moving[entry.slice.specPath]) {
       return;
     }
     const move = boardMove(entry, to);
@@ -46,11 +79,11 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
     }
     const { specPath } = entry.slice;
     if (move.do === 'build') {
-      act.build(specPath);
+      hold(entry, to, act.build(specPath));
     } else if (move.do === 'retry') {
-      act.retry(specPath);
+      hold(entry, to, act.retry(specPath));
     } else if (move.do === 'approve') {
-      act.approve(specPath);
+      hold(entry, to, act.approve(specPath));
     } else if (move.do === 'stop') {
       setStopping(entry);
     } else {
@@ -61,20 +94,13 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
     <div className="k-board-wrap">
       <div className="k-board-bar">
         <label htmlFor="board-milestone">Milestone</label>
-        <select id="board-milestone" className="k-input k-board-pick" value={only} onChange={(event) => setOnly(event.target.value)}>
-          <option value="all">All milestones</option>
-          {milestones.map((milestone) => (
-            <option key={milestone.id} value={milestone.id}>
-              {milestone.id} · {milestone.title}
-            </option>
-          ))}
-        </select>
+        <Select id="board-milestone" className="k-board-pick" label="Milestone" value={only} onChange={setOnly} options={[{ value: 'all', label: 'All milestones' }, ...milestones.map((milestone) => ({ value: milestone.id, label: `${milestone.id} · ${milestone.title}` }))]} />
         <span className="k-grow" />
         <span className="k-board-hint">Drag a card to build, stop, try again, approve or ask for changes. Relay moves the rest.</span>
       </div>
       <div className="k-board">
         {BOARD_COLUMNS.map((column) => {
-          const cards = shown.filter((entry) => boardColumnOf(entry) === column.id);
+          const cards = shown.filter((entry) => columnOf(entry) === column.id);
           // (To do: the plans that wait for the owner first; Done: the latest first)
           const ordered = column.id === 'done' ? [...cards].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)) : column.id === 'todo' ? [...cards.filter((entry) => actionOf(entry) === 'plan'), ...cards.filter((entry) => actionOf(entry) !== 'plan')] : cards;
           const verdict = lifted ? boardMove(lifted, column.id) : undefined;
@@ -107,7 +133,7 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
               </header>
               <div className="k-bcol-cards">
                 {ordered.map((entry) => (
-                  <Card key={entry.slice.specPath} entry={entry} current={selected === entry.slice.specPath} lifted={dragging === entry.slice.specPath} onOpen={() => act.open(entry.slice.specPath)} onAgree={() => act.agree(entry.slice.specPath)} onOnly={() => setOnly(entry.milestone.id)} onLift={() => setDragging(entry.slice.specPath)} onDrop={() => (setDragging(null), setOver(null))} />
+                  <Card key={entry.slice.specPath} entry={entry} waiting={!!moving[entry.slice.specPath]} current={selected === entry.slice.specPath} lifted={dragging === entry.slice.specPath} onOpen={() => act.open(entry.slice.specPath)} onAgree={() => act.agree(entry.slice.specPath)} onOnly={() => setOnly(entry.milestone.id)} onLift={() => setDragging(entry.slice.specPath)} onDrop={() => (setDragging(null), setOver(null))} />
                 ))}
                 {!cards.length ? <p className="k-bcol-empty">{column.empty}</p> : null}
               </div>
@@ -125,7 +151,7 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
             const entry = stopping;
             setStopping(null);
             if (yes) {
-              act.stop(entry.slice.specPath);
+              hold(entry, 'todo', act.stop(entry.slice.specPath));
             }
           }}
         />
@@ -139,7 +165,7 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
             const entry = asking;
             setAsking(null);
             if (text) {
-              act.requestChanges(entry.slice.specPath, text);
+              hold(entry, 'progress', act.requestChanges(entry.slice.specPath, text));
             }
           }}
         />
@@ -148,14 +174,15 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
   );
 }
 
-function Card({ entry, current, lifted, onOpen, onAgree, onOnly, onLift, onDrop }: { entry: SliceEntry; current: boolean; lifted: boolean; onOpen(): void; onAgree(): void; onOnly(): void; onLift(): void; onDrop(): void }) {
+function Card({ entry, waiting, current, lifted, onOpen, onAgree, onOnly, onLift, onDrop }: { entry: SliceEntry; /** Dropped here, waiting for Relay to move it: faded, and not dragged again. */ waiting: boolean; current: boolean; lifted: boolean; onOpen(): void; onAgree(): void; onOnly(): void; onLift(): void; onDrop(): void }) {
   const stands = standingOf(entry);
   const action = actionOf(entry);
   const live = entry.phase === 'build' || entry.phase === 'test' || entry.phase === 'review' || entry.phase === 'merging' ? entry.slice.record?.detail : null;
   return (
     <div
-      className={`k-bcard${action ? ` k-act k-act-${action}` : ''}${current ? ' k-bcard-current' : ''}${lifted ? ' k-bcard-lifted' : ''}`}
-      draggable
+      className={`k-bcard${action ? ` k-act k-act-${action}` : ''}${current ? ' k-bcard-current' : ''}${lifted ? ' k-bcard-lifted' : ''}${waiting ? ' k-bcard-waiting' : ''}`}
+      aria-busy={waiting || undefined}
+      draggable={!waiting}
       tabIndex={0}
       role="button"
       aria-label={`${entry.slice.title}: ${stands.word}`}

@@ -403,7 +403,7 @@ suite('Chat rendering from journal fixtures', () => {
     // An agent brings its own model: nothing to pick. A plain chat with a tool lets the user pick model and effort
     assert.equal(html.includes('aria-label="Model"'), false);
     const plain = draw({ agent: 'Claude Code', offers: { models: [{ id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'high'] }, model: 'opus' });
-    assert.match(plain, /<select aria-label="Model" title="Model"><option value="">Its usual model<\/option><option value="opus" selected="">Opus 5\.5<\/option><\/select><select aria-label="How hard it thinks"[^>]*><option value="" selected="">Its usual effort<\/option><option value="low">low<\/option><option value="high">high<\/option><\/select>/);
+    assert.match(plain, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Model" title="Model">.*?<ul class="k-select-list" role="listbox" aria-label="Model" hidden=""><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Its usual model<\/span><\/li><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Opus 5\.5<\/span><\/li><\/ul><\/span><span class="k-select"><button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="How hard it thinks"[^>]*>.*?<ul class="k-select-list" role="listbox" aria-label="How hard it thinks" hidden=""><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Its usual effort<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>low<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>high<\/span><\/li><\/ul><\/span>/);
     assert.equal(plain.includes('Starts with'), false);
     assert.match(html, /<button type="button" role="radio" aria-checked="true" class="start-agent selected">.*codicon-compass.*<span class="node-agent">Lead<\/span><span class="start-agent-desc">Plans the work<\/span>/);
     assert.match(html, /<button type="button" role="radio" aria-checked="false" class="start-agent">.*codicon-person.*Coder/);
@@ -411,7 +411,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(/start-hint|Or carry on|hist-row/.test(html), false);
     assert.match(html, /<textarea rows="8"/);
     // One folder: nothing to choose. With a message, the button just says Start
-    assert.equal(html.includes('<select'), false);
+    assert.equal(html.includes('k-select'), false);
     assert.match(draw({ text: 'Add a parser', agent: 'Coder' }), /placeholder="Tell Coder what you need\."[^>]*>Add a parser<\/textarea>.*class="k-btn k-btn-primary k-btn-lg">Start<\/button>/);
     assert.match(draw({ folders: [], folder: '' }), /Open a folder first.*<button type="button" class="k-btn k-btn-primary k-btn-lg" disabled="">/);
   });

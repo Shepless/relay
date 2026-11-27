@@ -171,18 +171,18 @@ suite('Run the product', () => {
   test('until the project has a run recipe, the one step is to have Lead work it out', () => {
     const html = renderToStaticMarkup(<RunControl run={runningOf({ recipe: null, problem: null, targets: [], run: null }, actions)} />);
     assert.match(html, /Relay does not know how to start this project yet\..*Have Lead work it out/);
-    assert.equal(/<select/.test(html), false);
+    assert.equal(/k-select/.test(html), false);
     assert.equal(renderToStaticMarkup(<RunControl run={runningOf(undefined, actions)} />), '');
   });
 
   test('pick main or a milestone and start it; while it runs, where it runs and on what content, with Stop', () => {
     const stopped = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: null }, actions)} />);
-    assert.match(stopped, /<option value="main" selected="">main \(what is merged\)<\/option><option value="v1">Foundation \(in progress\)<\/option>/);
+    assert.match(stopped, /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>main \(what is merged\)<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Foundation \(in progress\)<\/span><\/li>/);
     // (one line while nothing runs: what to run, and Start)
-    assert.match(stopped, /<section class="k-box k-box-tight"><div class="k-line"><label class="k-field k-field-inline"><span class="k-field-name">Run<\/span><select class="k-input"[^>]*>.*>Start<\/button>/);
+    assert.match(stopped, /<section class="k-box k-box-tight"><div class="k-line"><label class="k-field k-field-inline"><span class="k-field-name">Run<\/span><span class="k-select">.*>Start<\/button>/);
     assert.doesNotMatch(stopped, /Not running|Show the log/);
     const running = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: run('running') }, actions)} />);
-    assert.match(running, /<select class="k-input" aria-label="What to run" disabled="">.*<option value="v1" selected="">/);
+    assert.match(running, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="What to run" disabled="">.*?<ul class="k-select-list" role="listbox" aria-label="What to run" hidden="">.*<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Foundation/);
     assert.match(running, />Stop<\/button>.*Running at http:\/\/localhost:5173 · on a copy of your content.*Open it.*Show the log/);
     assert.deepEqual(
       [run('running', { target: 'main', copied: false }), run('running', { copied: false }), run('starting'), run('stopping'), run('failed', { reason: 'Error: port 5173 is already allocated' }), run('stopped')].map((state) => runLine({ recipe, problem: null, targets, run: state })),
@@ -198,15 +198,15 @@ suite('Run the product', () => {
     // While its start or stop command runs it says so: a turning ring, the word on a button that cannot be pressed, and nothing else to click
     for (const [state, word] of [['starting', 'Starting'], ['stopping', 'Stopping']] as const) {
       const moving = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: run(state) }, actions)} />);
-      assert.match(moving, new RegExp(`<select class="k-input" aria-label="What to run" disabled="">.*<button type="button" class="k-btn" disabled="">.*${word}…</button>.*${word} Foundation…`));
+      assert.match(moving, new RegExp(`<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="What to run" disabled="">.*?<ul class="k-select-list" role="listbox" aria-label="What to run" hidden="">.*<button type="button" class="k-btn" disabled="">.*${word}…</button>.*${word} Foundation…`));
       assert.doesNotMatch(moving, />Stop<|>Start<|Open it|Show the log/);
     }
     // A milestone that was running and is now merged (no longer offered): main is picked
-    assert.match(renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets: [targets[0]], run: run('stopped') }, actions)} />), /<option value="main" selected="">/);
+    assert.match(renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets: [targets[0]], run: run('stopped') }, actions)} />), /<span class="k-select-value">main \(what is merged\)<\/span>/);
     // A slice that waits for the owner's review can be picked too, by its number and title; running, it says it is not merged
     const sliced = { recipe, problem: null, targets: [targets[0], { key: 'slice:a/10-dark.md', title: '10-dark (your review)', kind: 'slice' as const, specPath: 'a/10-dark.md' }], run: run('running', { target: 'slice:a/10-dark.md', copied: true }) };
     const names = new Map([['slice:a/10-dark.md', 'Slice 10: Dark theme (your review)']]);
-    assert.match(renderToStaticMarkup(<RunControl run={runningOf(sliced, actions)} names={names} />), /<option value="slice:a\/10-dark\.md" selected="">Slice 10: Dark theme \(your review\)<\/option>/);
+    assert.match(renderToStaticMarkup(<RunControl run={runningOf(sliced, actions)} names={names} />), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Slice 10: Dark theme \(your review\)<\/span><\/li>/);
     assert.match(runLine(sliced, names), / · Slice 10: Dark theme, not merged yet · on a copy of your content$/);
   });
 });

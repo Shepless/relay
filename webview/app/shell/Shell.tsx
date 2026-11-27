@@ -31,7 +31,7 @@ import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceList, SlicePage, SliceSide
 import { usePanels } from '../kit/Panel';
 import { PaneBar, SlideOver } from '../kit';
 import { RoadmapMap } from './Roadmap';
-import { Board } from './Board';
+import { Board, type BoardOutcome } from './Board';
 import { HomePage, homeActions } from './Home';
 import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
 import { AllHome } from './AllHome';
@@ -722,11 +722,12 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       selected={panelOf?.kind === 'slice' ? panelOf.specPath : undefined}
       act={{
         agree: (specPath) => void plan.actions.agree(specPath),
-        build: (specPath) => void bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.')),
-        stop: (specPath) => void bridge.host('host.plan.stop', { specPath }).then((answer) => feedback.tell(answer, 'Stopped. Its work is kept; building it again carries on from there.')),
-        retry: roadmap.retry,
-        approve: sliceAct.approve,
-        requestChanges: sliceAct.requestChanges,
+        // (each says how it went, so a dragged card waits where it was dropped until Relay has moved it, or goes back)
+        build: (specPath) => bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => (feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.'), moveOutcome(answer, answer.ok && answer.value.queued))),
+        stop: (specPath) => bridge.host('host.plan.stop', { specPath }).then((answer) => (feedback.tell(answer, 'Stopped. Its work is kept; building it again carries on from there.'), moveOutcome(answer))),
+        retry: (specPath) => bridge.host('host.plan.retry', { specPath }).then((answer) => (feedback.tell(answer, 'Trying again.'), moveOutcome(answer))),
+        approve: (specPath) => bridge.host('host.plan.approveSlice', { specPath }).then((answer) => (feedback.tell(answer, 'Approved. It is being merged.'), moveOutcome(answer))),
+        requestChanges: (specPath, text) => bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => (feedback.tell(answer, 'Sent to its builder. It is back in Build.'), moveOutcome(answer))),
         refuse: (why) => feedback.fail(why),
         open: (specPath) => pick({ kind: 'slice', specPath, tab: 'overview' }),
       }}
@@ -920,6 +921,12 @@ function Toast({ said: first, others, onClose }: { said: { text: string; bad: bo
       <IconButton icon="close" label="Close" onClick={() => close(said)} />
     </div>
   );
+}
+
+/** How a move on the Board went: done (the card waits for Relay to move it), queued (it goes back, queued), or refused. */
+export function moveOutcome(answer: { ok: boolean; value?: unknown }, queued = false): BoardOutcome {
+  const problem = answer.ok && answer.value && typeof answer.value === 'object' ? (answer.value as { problem?: unknown }).problem : undefined;
+  return !answer.ok || problem ? 'refused' : queued ? 'queued' : 'moved';
 }
 
 /** What the command bar offers: the slices and chats to open, then where to go. */
