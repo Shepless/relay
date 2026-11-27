@@ -185,7 +185,6 @@ function Card({ entry, current, lifted, onOpen, onAgree, onOnly, onLift, onDrop 
       </span>
       <span className="k-bcard-title">{entry.slice.title}</span>
       <span className="k-bcard-meta">
-        <span className={`k-map-dot k-map-dot-${stands.tone}`} aria-hidden="true" />
         <span className={action ? `k-actpill k-act-${action}` : `k-chip${stands.tone === 'quiet' || stands.tone === 'agreed' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>
       </span>
       {live && live !== 'starting' ? <span className="k-bcard-live">{live}</span> : null}

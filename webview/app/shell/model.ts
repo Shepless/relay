@@ -438,7 +438,8 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
       }
       // (Build when ready: asked for, and started by itself as soon as it can be)
       if (slice.queued) {
-        return { word: slice.blockedOn.length ? `Queued · starts when ${slice.blockedOn.join(', ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in` : 'Queued · starts when a build slot frees', tone: 'work' };
+        // (one word: what it waits for is on its page, and on the Roadmap's arrows. The owner, 2026-11-27: lean, no repeats)
+        return { word: 'Queued', tone: 'work' };
       }
       // (a plan that is not agreed needs the owner only when they agree plans: the one rule, read from where it is listed)
       if (slice.status === 'drifted' || slice.status === 'draft') {

@@ -1,11 +1,10 @@
 import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { FileRow, Menu } from '../kit';
+import { Menu } from '../kit';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
-import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { LoopStory, Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
@@ -55,7 +54,6 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   const [sessionId, setSessionId] = useState(initial);
   const [data, setData] = useState<Data | undefined>();
   const [missing, setMissing] = useState(false);
-  const [pending, setPending] = useState<{ tracked: boolean; files: FileChange[] }>({ tracked: true, files: [] });
   const [workers, setWorkers] = useState<Map<string, WorkerView>>(new Map());
   const [work, setWork] = useState<Work | undefined>();
   // (how the last thing done here went, shown above the message box)
@@ -95,14 +93,6 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     }
   }, [bridge, sessionId]);
 
-  const loadPending = useCallback(async () => {
-    if (sessionId) {
-      const answer = await bridge.request('session.changes', { sessionId });
-      if (answer.ok) {
-        setPending(answer.value);
-      }
-    }
-  }, [bridge, sessionId]);
 
   const loadWorkers = useCallback(async () => {
     if (sessionId) {
@@ -122,7 +112,6 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
 
   useEffect(() => {
     void load();
-    void loadPending();
     void loadWorkers();
     if (!sessionId) {
       return;
@@ -133,7 +122,6 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     }
     // Many events arrive while an answer streams; one query per frame answers them all
     let frame = 0;
-    let turnChanged = false;
     let workerFrame = 0;
     return bridge.onChanges((events) => {
       // A worker's progress shows in this chat too: its rows carry its run or its own session, not this one
@@ -149,17 +137,12 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
       if (!mine.length) {
         return;
       }
-      turnChanged ||= mine.some((event) => event.table === 'turns' || event.table === 'sessions');
       frame ||= requestAnimationFrame(() => {
         frame = 0;
         void load();
-        if (turnChanged) {
-          turnChanged = false;
-          void loadPending();
-        }
       });
     });
-  }, [bridge, sessionId, load, loadPending, loadWorkers]);
+  }, [bridge, sessionId, load, loadWorkers]);
 
   // Two chats side by side need room: in a narrow window the one beside takes the place of this one
   useEffect(() => {
@@ -417,39 +400,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         ) : null}
         {blocks.length ? latest(blocks, shown).map((block, index) => <TurnView key={block.turn?.id ?? `loose-${block.entries[0]?.itemId ?? block.opening?.itemId ?? index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
       </div>
-      {!pending.tracked ? <div className="pending-note">This folder has too many files for Relay to keep track of, and it is not in git, so Relay cannot show or undo what the agent changes here.</div> : null}
-      {pending.files.length ? (
-        <details className="pending">
-          <summary className="pending-head">
-            <Icon name="chevron-right" />
-            <span className="k-label">
-              {pending.files.length} changed file{pending.files.length === 1 ? '' : 's'} to keep or undo
-            </span>
-            <Button onClick={(event) => (event.preventDefault(), void bridge.request('session.keep', { sessionId }).then((answer) => (say(answer), loadPending())))}>
-              Keep all
-            </Button>
-          </summary>
-          <div className="k-files">
-            {pending.files.map((file) => (
-              <FileRow
-                key={file.path}
-                path={file.path}
-                added={file.added}
-                removed={file.removed}
-                status={file.status}
-                title="Open the diff"
-                onClick={() => actions.openDiff(file.path)}
-                end={
-                  <>
-                    <Button onClick={() => void bridge.request('session.keep', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>Keep</Button>
-                    <Button onClick={() => void bridge.request('session.undo', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>Undo</Button>
-                  </>
-                }
-              />
-            ))}
-          </div>
-        </details>
-      ) : null}
+      {/* (no "changed files to keep or undo": agents' work reaches the project as slices and copies, added by Relay; the owner, 2026-11-27) */}
       <NowStrip
         agent={session.agentName}
         busy={status.busy}
