@@ -689,11 +689,15 @@ function openWindow(): BrowserWindow {
       setTimeout(() => switchTo(switching), 3000);
     }
     window.webContents.once('did-finish-load', () => {
+      // (and RELAY_APP_SHOT_JS=<script>: run in the page first, to open what is checked, a menu or a panel)
+      const first = process.env.RELAY_APP_SHOT_JS;
       setTimeout(() => {
-        void window.webContents.capturePage().then((image) => {
-          fs.writeFileSync(shot, image.toPNG());
-          app.quit();
-        });
+        void (first ? window.webContents.executeJavaScript(first).then(() => (window.webContents.invalidate(), new Promise((done) => setTimeout(done, 2000)))) : Promise.resolve())
+          .then(() => window.webContents.capturePage())
+          .then((image) => {
+            fs.writeFileSync(shot, image.toPNG());
+            app.quit();
+          });
       }, Number(process.env.RELAY_APP_SHOT_WAIT ?? 4000));
     });
   }

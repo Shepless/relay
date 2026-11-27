@@ -160,6 +160,8 @@ export interface Exchange {
   edits: FileChange[];
   /** On which AI tool it answered, when not its usual one. */
   route?: string;
+  /** Files it showed the owner (Relay's "show a file"): a line each in the reply, that opens it. */
+  shown: string[];
 }
 
 /** What Relay's own tools did, when the agent gave no line of its own; read from the tool's input. */
@@ -230,6 +232,11 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
       if (step) {
         target.steps.push(step);
       }
+      // (a file it showed the owner is also said in its reply, where it can be opened again)
+      const shown = shownFile(item);
+      if (shown && !target.shown.includes(shown)) {
+        target.shown.push(shown);
+      }
     } else if (item.kind === 'assistant_message') {
       target.answer.push(item);
     } else if (item.kind === 'question') {
@@ -279,7 +286,7 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
       }
       continue;
     }
-    const exchange: Exchange = { key: block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route };
+    const exchange: Exchange = { key: block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [] };
     route = undefined;
     if (block.opening) {
       exchange.opening = openingOf(block.opening, block.turn, asked);
@@ -352,4 +359,25 @@ export function withoutSummary(text: string): string {
     out.push(lines[index]);
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** The file an agent showed the owner with Relay's "show a file", from that step; or undefined. */
+export function shownFile(item: Item): string | undefined {
+  if (item.kind !== 'tool_call') {
+    return undefined;
+  }
+  const name = String(item.payload.title ?? item.payload.runnerTool ?? '');
+  if (RELAY_TOOL.exec(name)?.[1] !== 'show_file') {
+    return undefined;
+  }
+  const raw = (item.payload.rawInput ?? {}) as Record<string, unknown>;
+  const path = typeof raw.path === 'string' ? raw.path : typeof raw.file === 'string' ? raw.file : undefined;
+  return path?.trim() || undefined;
+}
+
+/** A file's folder as a chat says it: inside the chat's folder, from there; else as it is, home written as ~. */
+export function folderOf(path: string, cwd: string | null): string {
+  const folder = path.replace(/[\\/][^\\/]*$/, '');
+  const base = cwd?.replace(/\/+$/, '');
+  return base && (folder === base || folder.startsWith(`${base}/`)) ? folder.slice(base.length + 1) : folder.replace(/^\/Users\/[^/]+/, '~');
 }

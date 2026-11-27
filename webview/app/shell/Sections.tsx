@@ -24,13 +24,13 @@ import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Sli
 import { Panel } from '../kit/Panel';
 import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar, Select, Setting, Settings, Switch } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
-import { ActionBar, PageTitle } from '../inside';
+import { ActionBar, InsideRelay, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
 
 
 /** Chats: every conversation, slice chats and free ones, newest first. */
-export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void }) {
+export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld, shown = {} }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void; /** Chats whose agent showed a file while the owner was elsewhere, until opened. */ shown?: Record<string, string> }) {
   // (the owner, 2026-11-27, docs/design/mockups/chat.html: one list, newest first; each row its name and when, and a
   // second line only while its agent works or asks something)
   return (
@@ -44,10 +44,10 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
       <div className="k-cl">
         {rows.map((row) => (
           <button type="button" key={row.id} className="k-ci" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
-            <span className={`k-ci-dot${row.state === 'work' ? ' k-ci-work' : row.state === 'needs' ? ' k-ci-needs' : ''}`} aria-hidden="true" />
+            <span className={`k-ci-dot${row.state === 'work' ? ' k-ci-work' : row.state === 'needs' ? ' k-ci-needs' : shown[row.id] ? ' k-ci-shown' : ''}`} aria-hidden="true" />
             <b>{row.title}</b>
             <span className="k-ci-at">{dayOf(row.at, now)}</span>
-            {row.state === 'work' ? <span className="k-ci-sub">{row.agent} is working</span> : row.state === 'needs' ? <span className="k-ci-sub k-ci-sub-needs">{row.agent} asks you</span> : null}
+            {row.state === 'work' ? <span className="k-ci-sub">{row.agent} is working</span> : row.state === 'needs' ? <span className="k-ci-sub k-ci-sub-needs">{row.agent} asks you</span> : shown[row.id] ? <span className="k-ci-sub k-ci-sub-shown">{row.agent} showed you a file</span> : null}
           </button>
         ))}
         {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
@@ -562,6 +562,106 @@ export function FileView({ bridge, path, cwd, sessionId, line, onFile }: { bridg
       <Viewer bridge={bridge} file={found.file} src={found.src} line={line} sessionId={sessionId} pdfWorker={found.pdfWorker} onFile={onFile} />
     </div>
   );
+}
+
+/**
+ * A file opened anywhere in Relay, over the whole window (signed off 2026-11-27, docs/design/mockups/
+ * chat-files-options.html): its name and folder, ⋯ for the apps that suit it (a page in the browser, a picture or a
+ * PDF in Preview, any file in VS Code or Finder, its path copied), and ✕. Escape, ✕ or a click outside it closes it.
+ */
+export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile }: { bridge: Bridge; path: string; cwd?: string; sessionId?: string; line?: number; onClose(): void; onFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void }) {
+  const found = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.viewer.inRelay', { path, ...(cwd ? { cwd } : {}), ...(sessionId ? { sessionId } : {}) });
+    return answer.ok ? answer.value : null;
+  }, { key: [path, cwd, sessionId] }).value;
+  const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        if (menu) {
+          setMenu(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [menu, onClose]);
+  const file = found?.file ?? path;
+  const name = file.split(/[\\/]/).pop() ?? file;
+  const folder = folderOf(file, cwd ?? null);
+  const act = (action: 'edit' | 'open' | 'reveal' | 'browser') => (setMenu(false), void bridge.host('host.viewer.act', { file, action, ...(sessionId ? { sessionId } : {}) }));
+  const page = !!found?.page || /\.html?$/i.test(name);
+  const picture = /\.(png|jpe?g|gif|webp|svg|pdf)$/i.test(name);
+  const offered: ({ label: string; run(): void } | null)[] = [
+    page ? { label: 'Open in your browser', run: () => act('browser') } : null,
+    picture ? { label: 'Open in Preview', run: () => act('open') } : null,
+    { label: 'Open in VS Code', run: () => act('edit') },
+    { label: 'Show in Finder', run: () => act('reveal') },
+  ];
+  const items = offered.filter((item): item is { label: string; run(): void } => !!item);
+  return (
+    <div className="k-fmodal" onClick={(event) => (event.target === event.currentTarget ? onClose() : undefined)}>
+      <div className="k-fbox" role="dialog" aria-label={name}>
+        <header className="k-fbar">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 2.5h5l3 3v8H4z M9 2.5v3h3" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
+          <b>{name}</b>
+          <span className="k-fpath" title={file}>
+            {folder}
+          </span>
+          <span className="k-grow" />
+          <span className="k-fmenu">
+            <button type="button" className="k-ficon" aria-haspopup="menu" aria-expanded={menu} title="Open it elsewhere" onClick={() => setMenu(!menu)}>
+              ⋯
+            </button>
+            {menu ? (
+              <div className="k-fmenu-list" role="menu">
+                {items.map((item) => (
+                  <button key={item.label} type="button" role="menuitem" onClick={item.run}>
+                    {item.label}
+                  </button>
+                ))}
+                <hr />
+                <button type="button" role="menuitem" onClick={() => (setMenu(false), void navigator.clipboard?.writeText(file))}>
+                  Copy its path
+                </button>
+              </div>
+            ) : null}
+          </span>
+          <button type="button" className="k-ficon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+            ✕
+          </button>
+        </header>
+        <div className="k-fbody" onClick={() => (menu ? setMenu(false) : undefined)}>
+          {/* (the file's own page bar is the modal's header: nothing it would put there is drawn twice) */}
+          <InsideRelay.Provider value={{ actions: null, title: null, openFile: (other) => onFile(other, { cwd, sessionId }) }}>
+            {found === undefined ? (
+              <p className="rl-muted rl-mid">Opening {name}…</p>
+            ) : found === null ? (
+              <p className="rl-muted rl-mid">{path} could not be opened.</p>
+            ) : found.page ? (
+              <iframe className="rl-page" title={name} sandbox="allow-scripts allow-modals" src={found.page} />
+            ) : (
+              <div className="rl-embed rl-embed-fill">
+                <Viewer bridge={bridge} file={found.file} src={found.src} line={line} sessionId={sessionId} pdfWorker={found.pdfWorker} onFile={onFile} />
+              </div>
+            )}
+          </InsideRelay.Provider>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A file's folder as Relay says it: inside the project, from there; else as it is, home written as ~. */
+function folderOf(path: string, cwd: string | null): string {
+  const folder = path.replace(/[\\/][^\\/]*$/, '');
+  const base = cwd?.replace(/\/+$/, '');
+  return base && (folder === base || folder.startsWith(`${base}/`)) ? folder.slice(base.length + 1) : folder.replace(/^\/Users\/[^/]+/, '~');
 }
 
 /**

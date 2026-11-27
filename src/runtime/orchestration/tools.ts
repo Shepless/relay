@@ -337,7 +337,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'show_file',
     audience: 'chat',
-    description: 'Open a file in Relay in front of the user, to look at: a mock-up or any web page (shown live), a picture, a PDF, a document, code. Use it whenever you have something for them to see. Never tell them to run a command to open a file, and never give them a path to find.',
+    description: 'Show the user a file in Relay, to look at: a mock-up or any web page (shown live), a picture, a PDF, a document, code. It appears as a line in your reply that opens it, and as a notice if they are elsewhere; it does not open by itself, so say "I\'ve shown you …", not that it is open in front of them. Use it whenever you have something for them to see. Never tell them to run a command to open a file, and never give them a path to find.',
     input: z.object({ path: z.string().min(1).describe('The file, as a full path, or a path from your folder or the project\'s top folder.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.show(who, args)),
   }),

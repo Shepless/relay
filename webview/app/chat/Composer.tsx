@@ -1,5 +1,5 @@
 import { Button, IconButton } from '../Button';
-import { Select } from '../kit';
+import { Select, Switch } from '../kit';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
@@ -8,7 +8,6 @@ import { droppedPaths } from '../links';
 import { useRecall } from './recall';
 
 /** The choices kept in reach beside the message box, with the icon that says what each is. */
-const MAIN_OPTIONS: Record<string, string> = { model: 'sparkle', effort: 'dashboard' };
 
 export interface RunnerOptionView {
   id: string;
@@ -292,18 +291,7 @@ export function Composer(props: {
               <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
             </svg>
           </summary>
-          {props.options.length ? (
-            <div className="k-pop who-pop">
-              {[...props.options]
-                .sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful'))
-                .map((option) => (
-                  <div key={option.id} className="opt-row" title={option.label}>
-                    <span>{option.id === 'relay:careful' ? 'How careful' : option.category === 'permission_mode' ? 'Mode' : option.category === 'model' ? 'Model' : option.category === 'thought_level' || option.category === 'effort' ? 'Effort' : option.label}</span>
-                    <Select label={option.label} value={option.current ?? ''} onChange={(value) => props.onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
-                  </div>
-                ))}
-            </div>
-          ) : null}
+          {props.options.length ? <OptionsPanel agent={agent} tool={props.tool} options={props.options} onOption={props.onOption} /> : null}
         </details>
         <span className="k-grow" />
         {status.busy && props.onInterrupt ? <span className="k-cbox-hint">⌘↵ sends it now</span> : null}
@@ -477,5 +465,74 @@ export function AttachedFiles({ attached }: { attached: Pick<ReturnType<typeof u
 export function AttachButton({ onPick }: { onPick(): void }) {
   return (
     <IconButton icon="attach" label="Attach files" className="composer-attach" title={ATTACH_HINT} onClick={onPick} />
+  );
+}
+
+/** What each level of "How careful" does, said under the choice. */
+const CAREFUL_SAYS: Record<string, string> = { fast: 'Built and tested.', balanced: 'Built, tested and reviewed.', thorough: 'Built, tested, reviewed, and a second opinion from another model family.' };
+
+/**
+ * The chat's options as one panel (signed off 2026-11-27, docs/design/mockups/chat-files-options.html): who and on
+ * which tool at its top; the model as a list to pick from; how hard it thinks and how careful as choices side by side
+ * (how careful says what it does); anything on or off as a switch; anything else as a list.
+ */
+function OptionsPanel({ agent, tool, options, onOption }: { agent: string; tool?: string; options: RunnerOptionView[]; onOption(optionId: string, value: string): void }) {
+  const onOff = (option: RunnerOptionView) => option.values.length === 2 && option.values.every((choice) => /^(on|off|true|false)$/i.test(choice.id));
+  const order = (option: RunnerOptionView) => (option.category === 'model' ? 0 : option.category === 'effort' || option.category === 'thought_level' ? 1 : option.id === 'relay:careful' ? 2 : onOff(option) ? 3 : 4);
+  const name = (option: RunnerOptionView) => (option.id === 'relay:careful' ? 'How careful' : option.category === 'model' ? 'Model' : option.category === 'thought_level' || /thinking/i.test(option.label) ? 'Thinking' : option.category === 'effort' ? 'Effort' : option.label);
+  return (
+    <div className="k-opts" role="dialog" aria-label={`${agent}'s options`}>
+      <div className="k-opts-head">
+        <span className="k-av" aria-hidden="true">
+          {agent.charAt(0).toUpperCase()}
+        </span>
+        <b>{agent}</b>
+        {tool ? <span>on {tool}</span> : null}
+      </div>
+      {[...options].sort((a, b) => order(a) - order(b)).map((option) => {
+        const said = name(option);
+        if (onOff(option)) {
+          const on = /^(on|true)$/i.test(option.current ?? '');
+          const to = option.values.find((choice) => /^(on|true)$/i.test(choice.id) !== on)?.id ?? (on ? 'off' : 'on');
+          return (
+            <div key={option.id} className="k-opt">
+              <span className="k-opt-name">{said}</span>
+              <Switch on={on} label={said} onChange={() => onOption(option.id, to)} />
+            </div>
+          );
+        }
+        if (option.category === 'model' || option.values.length > 6) {
+          return (
+            <div key={option.id} className="k-opt">
+              <span className="k-opt-name">{said}</span>
+              <Select label={said} value={option.current ?? ''} onChange={(value) => onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
+            </div>
+          );
+        }
+        if (option.category === 'effort' || option.category === 'thought_level' || option.id === 'relay:careful') {
+          return (
+            <div key={option.id} className={`k-opt${option.id === 'relay:careful' ? ' k-opt-col' : ''}`}>
+              <span className="k-opt-name">{said}</span>
+              <div>
+                <div className="k-seg" role="radiogroup" aria-label={said}>
+                  {option.values.map((choice) => (
+                    <button key={choice.id} type="button" role="radio" aria-checked={choice.id === option.current} onClick={() => (choice.id === option.current ? undefined : onOption(option.id, choice.id))}>
+                      {choice.label}
+                    </button>
+                  ))}
+                </div>
+                {option.id === 'relay:careful' && option.current && CAREFUL_SAYS[option.current] ? <small>{CAREFUL_SAYS[option.current]}</small> : null}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div key={option.id} className="k-opt">
+            <span className="k-opt-name">{said}</span>
+            <Select label={said} value={option.current ?? ''} onChange={(value) => onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
+          </div>
+        );
+      })}
+    </div>
   );
 }

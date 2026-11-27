@@ -19,6 +19,42 @@ export function Markdown({ text, onLink, imagesFrom, fileLinks = false }: { text
 
 const FileLinks = createContext(false);
 
+/** A file that can be looked at, named with its folder ("design/dashboard-layout/mockup.html"). */
+const VIEWABLE = /(?<![\w/.-])((?:~?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+\.(?:html?|pdf|png|jpe?g|gif|webp|svg|mp4|webm|mov|md|markdown))(?![\w/-])/gi;
+
+/**
+ * Text, where files are links (a chat, signed off 2026-11-27): a file it names that can be looked at becomes a link
+ * by its name, as the agent's own links are. Elsewhere, and in code that is more than a path, it is as written.
+ */
+function Named({ text, onLink, code = false }: { text: string; onLink: LinkHandler; code?: boolean }) {
+  const linking = useContext(FileLinks);
+  if (!linking || !onLink) {
+    return code ? <code>{text}</code> : <>{text}</>;
+  }
+  if (code) {
+    // (a path in code: a link only when the code is just that path)
+    const whole = new RegExp(`^${VIEWABLE.source}$`, 'i').exec(text.trim());
+    return whole ? <MdLink href={whole[1]} onLink={onLink}>{whole[1]}</MdLink> : <code>{text}</code>;
+  }
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(VIEWABLE)) {
+    const at = match.index ?? 0;
+    parts.push(text.slice(last, at));
+    parts.push(
+      <MdLink key={at} href={match[1]} onLink={onLink}>
+        {match[1]}
+      </MdLink>,
+    );
+    last = at + match[0].length;
+  }
+  if (!parts.length) {
+    return <>{text}</>;
+  }
+  parts.push(text.slice(last));
+  return <>{parts}</>;
+}
+
 /** A link: opened by Relay, never by the page. A file's link, where asked for, is its name and lines. */
 function MdLink({ href, onLink, children }: { href: string; onLink: LinkHandler; children: ReactNode }) {
   const short = useContext(FileLinks);
@@ -167,7 +203,7 @@ function inline(tokens: Token[] | undefined, onLink: LinkHandler): ReactNode[] {
     switch (token.type) {
       case 'text': {
         const text = token as Tokens.Text;
-        return text.tokens ? <span key={key}>{inline(text.tokens, onLink)}</span> : unescape(text.text);
+        return text.tokens ? <span key={key}>{inline(text.tokens, onLink)}</span> : <Named key={key} text={unescape(text.text)} onLink={onLink} />;
       }
       case 'escape':
         return (token as Tokens.Escape).text;
@@ -178,14 +214,15 @@ function inline(tokens: Token[] | undefined, onLink: LinkHandler): ReactNode[] {
       case 'del':
         return <del key={key}>{inline((token as Tokens.Del).tokens, onLink)}</del>;
       case 'codespan':
-        return <code key={key}>{unescape((token as Tokens.Codespan).text)}</code>;
+        return <Named key={key} text={unescape((token as Tokens.Codespan).text)} onLink={onLink} code />;
       case 'br':
         return <br key={key} />;
       case 'link': {
         const link = token as Tokens.Link;
         return (
           <MdLink key={key} href={link.href} onLink={onLink}>
-            {inline(link.tokens, onLink)}
+            {/* (its own words as written: a file named in them is not a link inside a link) */}
+            {link.tokens?.every((part) => part.type === 'text' || part.type === 'codespan' || part.type === 'escape') ? unescape(link.text) : inline(link.tokens, undefined)}
           </MdLink>
         );
       }

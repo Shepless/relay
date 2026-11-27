@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Bridge, HostResult } from '../bridge';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import { useView } from '../views';
@@ -26,7 +26,7 @@ import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
-import { AgentList, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicSide, topicLine } from './Sections';
+import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicSide, topicLine } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar, SlideOver } from '../kit';
@@ -294,7 +294,14 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   const now = useNow(true, 20_000);
 
   const pick = (view: View) => setPlace((current) => go.pick(current, view));
-  const open = (view: View) => setPlace((current) => go.open(current, view));
+  // A file opens over the whole window, wherever it is opened from (signed off 2026-11-27); anything else in place
+  const [fileOpen, setFileOpen] = useState<{ path: string; cwd?: string; line?: number; sessionId?: string; at?: number } | null>(null);
+  const open = (view: View) => (view.kind === 'file' ? setFileOpen({ path: view.path, cwd: view.cwd, line: view.line, sessionId: view.sessionId, at: Date.now() }) : setPlace((current) => go.open(current, view)));
+  // A file an agent showed while the owner was elsewhere: never popped up over what they are doing. Its chat's row
+  // says so until that chat is opened, and a notice offers it (the line in the chat's reply opens it too)
+  const [shownIn, setShownIn] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState<{ path: string; sessionId?: string } | null>(null);
+  const onChat = useRef<string | undefined>(undefined);
   const planned = entriesOf(plan.plan);
   const agents = team?.agents ?? [];
   const topics = knowledge?.topics ?? [];
@@ -332,7 +339,15 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   const showChat = (sessionId: string) => open({ kind: 'chat', id: sessionId });
   useEffect(() => {
     // (and a file an agent has for the owner to look at: a mock-up, a picture. Shown here, in the middle, never in a tab)
-    const showFile = (path: string, sessionId?: string) => open({ kind: 'file', path, sessionId, at: Date.now() });
+    const showFile = (path: string, sessionId?: string) => {
+      if (sessionId && onChat.current === sessionId) {
+        return;
+      }
+      if (sessionId) {
+        setShownIn((was) => ({ ...was, [sessionId]: path }));
+      }
+      setNotice({ path, sessionId });
+    };
     void bridge.host('host.window.get', {}).then((answer) => {
       if (answer.ok && answer.value.show) {
         showChat(answer.value.show);
@@ -456,6 +471,15 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
 
   const slice = view?.kind === 'slice' ? entryOf(view.specPath) : undefined;
   const chatRow = view?.kind === 'chat' ? chats.find((row) => row.id === view.id) : undefined;
+  // (the chat shown now: a file shown in it is its reply's line; opening a chat that showed one marks it seen)
+  onChat.current = view?.kind === 'chat' ? view.id : undefined;
+  const shownChat = view?.kind === 'chat' ? view.id : undefined;
+  useEffect(() => {
+    if (shownChat && shownIn[shownChat]) {
+      setShownIn((was) => Object.fromEntries(Object.entries(was).filter(([id]) => id !== shownChat)));
+      setNotice((was) => (was?.sessionId === shownChat ? null : was));
+    }
+  }, [shownChat, shownIn]);
   // (a chat's context is its slice's: the one it was opened from, else the one it builds)
   const under = view?.kind === 'chat' ? [...place.over.slice(0, -1), base].reverse().find((candidate): candidate is Extract<View, { kind: 'slice' }> => candidate?.kind === 'slice') : undefined;
   const sideEntry = slice ?? (view?.kind === 'chat' ? ((under && entryOf(under.specPath)) ?? chatRow?.slice) : undefined);
@@ -509,7 +533,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     ) : place.section === 'product' ? (
       <ProductList running={running} services={productServices ?? []} backups={running.view?.backups ?? []} picked={picked?.kind === 'product' ? picked : { page: 'overview' }} onPick={(chosen) => pick({ kind: 'product', ...chosen })} />
     ) : place.section === 'chats' ? (
-      <ChatList rows={chats} selected={picked?.kind === 'chat' ? picked.id : undefined} onPick={(id) => pick({ kind: 'chat', id })} onNew={() => pick({ kind: 'chat', id: 'new' })} now={now} old={old.length} onDeleteOld={deleteOld} />
+      <ChatList rows={chats} shown={shownIn} selected={picked?.kind === 'chat' ? picked.id : undefined} onPick={(id) => pick({ kind: 'chat', id })} onNew={() => pick({ kind: 'chat', id: 'new' })} now={now} old={old.length} onDeleteOld={deleteOld} />
     ) : place.section === 'usage' ? (
       <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
@@ -767,6 +791,30 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     </>
   );
   const bar = <CommandBar open={commanding} onClose={() => setCommanding(false)} commands={commands} />;
+  // Over everything: a file opened (the whole window), and the notice of one an agent showed elsewhere
+  const noticeChat = notice?.sessionId ? chats.find((row) => row.id === notice.sessionId) : undefined;
+  const overlays = (
+    <>
+      {notice ? (
+        <div className="k-fnote" role="status">
+          <span className="k-fnote-dot" aria-hidden="true" />
+          <span>
+            <b>
+              {noticeChat?.agent ?? 'An agent'} showed you {notice.path.split(/[\\/]/).pop()}
+            </b>
+            {noticeChat ? <small>in “{noticeChat.title}”</small> : null}
+          </span>
+          <a href="#" onClick={(event) => (event.preventDefault(), setFileOpen({ path: notice.path, sessionId: notice.sessionId, at: Date.now() }), setNotice(null), notice.sessionId ? setShownIn((was) => Object.fromEntries(Object.entries(was).filter(([id]) => id !== notice.sessionId))) : undefined)}>
+            Open
+          </a>
+          <button type="button" className="k-fnote-x" aria-label="Dismiss" onClick={() => setNotice(null)}>
+            ✕
+          </button>
+        </div>
+      ) : null}
+      {fileOpen ? <FileModal key={`${fileOpen.path}:${fileOpen.at ?? 0}`} bridge={bridge} path={fileOpen.path} cwd={fileOpen.cwd} line={fileOpen.line} sessionId={fileOpen.sessionId} onClose={() => setFileOpen(null)} onFile={(path, from) => setFileOpen({ path, ...from, at: Date.now() })} /> : null}
+    </>
+  );
   // One way back, at the top of the middle: to what was shown before; narrow, with nothing before it, to the list
   const back = (label: string) => <IconButton icon="arrow-left" label={label} onClick={() => setPlace(go.back)} />;
   const centre = (
@@ -824,6 +872,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
           </section>
         )}
         {bar}
+        {overlays}
       </div>
     );
   }
@@ -862,6 +911,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       </main>
       {sideColumn && beside ? <aside className="rl-right">{sideColumn}</aside> : null}
       {bar}
+      {overlays}
     </div>
   );
 }

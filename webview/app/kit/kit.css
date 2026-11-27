@@ -3483,3 +3483,312 @@ details.k-ev pre {
   opacity: 0.5;
   cursor: progress;
 }
+
+/* A file an agent showed the owner: one line in its reply that opens it (never a pop-up over what they are doing) */
+.k-shown {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: var(--k-s-2);
+  align-items: center;
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--k-line));
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--k-fg);
+  text-decoration: none;
+}
+.k-shown:hover {
+  border-color: var(--accent);
+}
+.k-shown > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+.k-shown b {
+  display: block;
+  font-size: var(--k-t-row);
+  font-weight: 600;
+}
+.k-shown small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-muted);
+}
+.k-shown > em {
+  font-style: normal;
+  font-size: var(--k-t-sm);
+  color: var(--accent);
+}
+
+/* A file, opened anywhere in Relay: over the whole window, its name and folder, ⋯ for the apps that suit it, and ✕ */
+.k-fmodal {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  padding: 18px;
+  background: color-mix(in srgb, var(--r-shadow, black) 62%, transparent);
+}
+.k-fbox {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-lg);
+  background: var(--r-sheet, var(--r-bg));
+  box-shadow: 0 24px 70px color-mix(in srgb, var(--r-shadow, black) 60%, transparent);
+}
+.k-fbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding: 0 10px 0 var(--k-s-4);
+  border-bottom: 1px solid var(--k-line);
+}
+.k-fbar > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+.k-fbar > b {
+  font-size: var(--k-t-md);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.k-fpath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-muted);
+}
+.k-ficon {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--k-field-line);
+  border-radius: var(--k-r-sm);
+  background: var(--k-raised);
+  color: var(--k-fg);
+  font: inherit;
+  cursor: pointer;
+}
+.k-ficon:hover {
+  background: var(--k-hover);
+}
+.k-fmenu {
+  position: relative;
+}
+.k-fmenu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 5;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--k-s-1);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--r-shadow, black) 55%, transparent);
+}
+.k-fmenu-list > button {
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  text-align: left;
+  cursor: pointer;
+}
+.k-fmenu-list > button:hover {
+  background: var(--k-hover);
+}
+.k-fmenu-list > hr {
+  margin: var(--k-s-1) 2px;
+  border: 0;
+  border-top: 1px solid var(--k-line);
+}
+.k-fbody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.k-fbody > .rl-page,
+.k-fbody > .rl-embed-fill {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+}
+/* (white behind a page, as a browser has: one that sets no background of its own expects it) */
+.k-fbody > .rl-page {
+  background: white;
+}
+.k-fbody .viewer-bar {
+  display: none;
+}
+.k-ci-shown {
+  background: var(--accent);
+}
+.k-ci-sub-shown {
+  color: var(--accent);
+}
+
+/* A file an agent showed while the owner was elsewhere: a notice at the window's foot, never a pop-up over their work */
+.k-fnote {
+  position: fixed;
+  right: var(--k-s-5);
+  bottom: var(--k-s-5);
+  z-index: 60;
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto auto;
+  gap: 10px;
+  align-items: center;
+  width: 380px;
+  max-width: calc(100vw - 48px);
+  padding: var(--k-s-3) var(--k-s-3) var(--k-s-3) 14px;
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-lg);
+  background: var(--k-raised);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--r-shadow, black) 50%, transparent);
+}
+.k-fnote-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.k-fnote b {
+  display: block;
+  font-size: var(--k-t-md);
+  font-weight: 600;
+}
+.k-fnote small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-fnote > a {
+  font-size: var(--k-t-row);
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+}
+.k-fnote-x {
+  border: 0;
+  background: none;
+  color: var(--k-faint);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* The chat's options, one panel above its chip: who and on what, the model, how hard it thinks and how careful */
+.who-pick {
+  position: relative;
+}
+.k-opts {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--k-s-2));
+  z-index: 30;
+  width: 440px;
+  max-width: calc(100vw - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--k-s-3);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-lg);
+  background: var(--k-raised);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--r-shadow, black) 55%, transparent);
+}
+.k-opts-head {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding-bottom: var(--k-s-2);
+  border-bottom: 1px solid var(--k-line);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-opts-head > b {
+  font-size: var(--k-t-md);
+  font-weight: 600;
+  color: var(--k-fg);
+}
+.k-opt {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+.k-opt > .k-select,
+.k-opt > .k-select > .k-select-btn {
+  width: 100%;
+}
+.k-opt-col {
+  align-items: start;
+}
+.k-opt-col small {
+  display: block;
+  margin-top: 5px;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-opt-name {
+  font-size: var(--k-t-row);
+  color: var(--k-muted);
+}
+.k-opt-col > .k-opt-name {
+  padding-top: 5px;
+}
+.k-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--k-field-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-field);
+}
+.k-seg > button {
+  flex: 1 1 auto;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-seg > button:hover {
+  color: var(--k-fg);
+}
+.k-seg > button[aria-checked='true'] {
+  background: var(--k-sel);
+  color: var(--k-fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}

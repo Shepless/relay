@@ -12,10 +12,10 @@ import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
-import { buildTranscript, chatStatus, exchangesOf, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts } from './model';
+import { buildTranscript, chatStatus, exchangesOf, folderOf, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts } from './model';
 import { ExchangeView, Lightbox, routeSaid, unsaid } from './Exchange';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
-import { ChatList } from '../shell/Sections';
+import { ChatList, FileModal } from '../shell/Sections';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
 let ordinal = 0;
@@ -598,6 +598,44 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     );
     // A helper's chat is named by the task it was given, not "Untitled chat"
     assert.equal(titleFrom('[dispatch] Four-week grid\nrun: 5a90751e\ntask: a313f5b1'), 'Four-week grid');
+  });
+
+  test('a file an agent shows is a line in its reply, named files are links, and it opens over the window with the apps that suit it', () => {
+    const shownItem = item('tool_call', 'f1', { title: 'mcp__relay__show_file', toolKind: 'other', rawInput: { path: '/work/project/design/dashboard-layout/mockup.html' } });
+    assert.equal(shownFile(shownItem), '/work/project/design/dashboard-layout/mockup.html');
+    assert.equal(shownFile(item('tool_call', 'f1', { title: 'Read', rawInput: { path: '/work/project/a.html' } })), undefined);
+    assert.deepEqual([folderOf('/work/project/design/a.html', '/work/project'), folderOf('/Users/someone/notes/a.md', '/work/project')], ['design', '~/notes']);
+    const built = exchangesOf(buildTranscript([turn('f1', 1, 'user', 'ended')], [item('user_message', 'f1', { text: 'mock it up' }), shownItem, item('assistant_message', 'f1', { text: "I've shown you `design/dashboard-layout/mockup.html`." })]), null, stepTitle);
+    const html = renderToStaticMarkup(<ExchangeView exchange={built[0]} actions={actions} agent="Lead" />);
+    assert.match(html, /<a class="k-shown" href="#" title="Open it">.*<b>Lead showed you mockup\.html<\/b><small>design\/dashboard-layout<\/small><\/span><em>Open<\/em><\/a>/);
+    assert.match(html, /I&#x27;ve shown you <a href="#" title="design\/dashboard-layout\/mockup\.html" class="k-fl">mockup\.html<\/a>\./);
+    // (elsewhere, a named file is as written)
+    assert.doesNotMatch(renderToStaticMarkup(<Markdown text="see design/a.html" onLink={() => undefined} />), /<a /);
+    const now = new Date(2026, 10, 27, 15, 0).getTime();
+    const list = renderToStaticMarkup(<ChatList rows={[{ id: 'a', title: 'Dashboard', agent: 'Lead', at: now, slice: undefined, state: 'open' }]} selected={undefined} onPick={() => undefined} onNew={() => undefined} now={now} old={0} onDeleteOld={() => undefined} shown={{ a: '/work/project/design/a.html' }} />);
+    assert.match(list, /<span class="k-ci-dot k-ci-shown" aria-hidden="true"><\/span>.*<span class="k-ci-sub k-ci-sub-shown">Lead showed you a file<\/span>/);
+    const bridge = { host: () => new Promise(() => undefined) } as unknown as Parameters<typeof FileModal>[0]['bridge'];
+    const modal = renderToStaticMarkup(<FileModal bridge={bridge} path="/work/project/design/dashboard-layout/mockup.html" cwd="/work/project" onClose={() => undefined} onFile={() => undefined} />);
+    assert.match(modal, /<div class="k-fmodal"><div class="k-fbox" role="dialog" aria-label="mockup\.html"><header class="k-fbar">/);
+    assert.match(modal, /<b>mockup\.html<\/b><span class="k-fpath" title="[^"]+">design\/dashboard-layout<\/span>.*title="Open it elsewhere">⋯<\/button>.*title="Close \(Esc\)">✕<\/button><\/header>/);
+  });
+
+  test('the chat options are one panel: who and on what, the model as a list, effort and how careful as choices, on or off as a switch', () => {
+    const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
+    const options = [
+      { id: 'mode', category: 'other', label: 'Agent', current: 'default', values: [{ id: 'default', label: 'Default' }, { id: 'web-fetch', label: 'web-fetch' }] },
+      { id: 'fast', category: 'other', label: 'Fast mode', current: 'off', values: [{ id: 'on', label: 'On' }, { id: 'off', label: 'Off' }] },
+      { id: 'relay:careful', category: 'other', label: 'How careful', current: 'balanced', values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] },
+      { id: 'effort', category: 'effort', label: 'Effort', current: 'medium', values: [{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium' }] },
+      { id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] },
+    ] as Parameters<typeof Composer>[0]['options'];
+    const html = renderToStaticMarkup(<Composer bridge={none} cwd="/work" agent="Lead" tool="Claude Code" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={options} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} />);
+    assert.match(html, /<div class="k-opts" role="dialog" aria-label="Lead&#x27;s options"><div class="k-opts-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span>on Claude Code<\/span><\/div>/);
+    const names = [...html.matchAll(/<span class="k-opt-name">([^<]+)<\/span>/g)].map((match) => match[1]);
+    assert.deepEqual(names, ['Model', 'Effort', 'How careful', 'Fast mode', 'Agent']);
+    assert.match(html, /<button type="button" role="radio" aria-checked="true">Medium<\/button>/);
+    assert.match(html, /<small>Built, tested and reviewed\.<\/small>/);
+    assert.match(html, /role="switch" class="k-switch" aria-checked="false" aria-label="Fast mode"/);
   });
 
   test('the Chats list: newest first, a row its name and when; a line only while it works or asks', () => {

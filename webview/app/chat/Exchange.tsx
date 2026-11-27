@@ -4,7 +4,7 @@ import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
 import { STATE, useNow } from '../ui';
 import { shortIds, type ItemActions } from './Items';
-import { took, withoutSummary, workCounts, type Exchange, type Step, type StepKind } from './model';
+import { folderOf, took, withoutSummary, workCounts, type Exchange, type Step, type StepKind } from './model';
 
 /**
  * One exchange of a chat, drawn as signed off (the owner, 2026-11-27, docs/design/mockups/chat.html): what was sent
@@ -51,7 +51,7 @@ export function ExchangeView({ exchange, actions, agent, loopTitles = [] }: { ex
   const { opening, turn } = exchange;
   const running = turn?.state === 'running';
   const queued = turn?.state === 'queued';
-  const replied = running || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
+  const replied = running || exchange.shown.length > 0 || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
   const quiet = opening?.kind === 'report' || opening?.kind === 'kickoff' || opening?.kind === 'task';
   return (
     <section className="k-ex" data-turn={turn?.id}>
@@ -69,6 +69,20 @@ export function ExchangeView({ exchange, actions, agent, loopTitles = [] }: { ex
           {running ? null : (
             <>
               <Helpers exchange={exchange} actions={actions} />
+              {exchange.shown.map((path) => (
+                <a key={path} className="k-shown" href="#" title="Open it" onClick={(event) => (event.preventDefault(), actions.openFile(path))}>
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M4 2.5h5l3 3v8H4z M9 2.5v3h3" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                  </svg>
+                  <span>
+                    <b>
+                      {agent} showed you {path.split(/[\\/]/).pop()}
+                    </b>
+                    <small>{folderOf(path, actions.cwd)}</small>
+                  </span>
+                  <em>Open</em>
+                </a>
+              ))}
               {exchange.answer.length ? (
                 <div className="k-answer">
                   <Markdown text={shortIds(withoutSummary(exchange.answer.map(text).join('\n\n')))} onLink={actions.openLink} fileLinks />
