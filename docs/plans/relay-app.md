@@ -1152,6 +1152,9 @@ Confirmed by the owner on 2026-11-28, when stage 2 was gone through:
 10. **The Lead never edits, even for a one-word fix** (decision 1, confirmed): it becomes a tiny slice a builder
     makes, tested and shown on the Board.
 11. **A chat request goes in the milestone it belongs to,** and in Side Requests only when none fits.
+12. **The mock-up is signed off** (2026-11-28): `docs/design/mockups/one-kind-of-work.html`. With it: Side
+    Requests' tag on cards is `Side`; a slice waiting for review says so once on its card (not "Ready to approve"
+    and "Ready for your review" both); the step "Merging" keeps its name, and now means going into main.
 
 ### Stage 5 decisions (owner, 2026-11-26)
 
