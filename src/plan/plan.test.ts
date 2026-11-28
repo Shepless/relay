@@ -119,17 +119,4 @@ suite('The plan, wherever Relay runs', () => {
     assert.match(JSON.stringify(shown[1]), /Multiply/);
     assert.equal((await tools.knowledge(who, {})).problem?.includes('not in the Relay app yet'), true, 'knowledge says plainly it comes later');
   });
-
-  test('slices built at once are limited across every project too: more wait their turn, and start when another project finishes one', async () => {
-    const root = path.join(tmp, 'project');
-    roadmapIn(path.join(root, '.relay'));
-    let elsewhere = 2;
-    const planEnv: PlanEnv = { ...env(root), settings: readSettings((key) => (key === 'agents.atOnce' ? 2 : undefined)), buildsElsewhere: () => elsewhere };
-    const plan = createPlan(planEnv, runtime, () => undefined);
-    const full = await plan.build('.relay/milestones/m1/01-a.md', false);
-    assert.deepStrictEqual([full.problem, full.waits], ['2 builds are under way across your projects, which is the most allowed at once (Settings › General). This one starts when one of them finishes.', true]);
-    // With room again, it gets as far as its own project's rules (here: its plan is still to be agreed)
-    elsewhere = 1;
-    assert.strictEqual((await plan.build('.relay/milestones/m1/01-a.md', false)).needsAgreement, 'draft');
-  });
 });

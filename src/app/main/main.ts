@@ -27,8 +27,6 @@ interface Engine {
   needs: number | null;
   kinds: Record<string, number>;
   working: number;
-  /** How many slices it is building, for the limit across every project (`agents.atOnce`). */
-  builds: number;
   /** Why it is not running, when it could not start. */
   problem: string | null;
   /** When it last stopped by itself, for the limit on starting it again. */
@@ -115,7 +113,6 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     needsProject = false;
     showTitle();
     tellProjects();
-    tellBuilds();
     // (what the other projects already read, for this one to show at once; then who reads for all)
     for (const reading of readings.values()) {
       from.child.postMessage({ type: 'reading', reading });
@@ -147,9 +144,6 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     tellProjects();
   } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
     shareReading((message as { reading: { kind?: unknown } }).reading, from);
-  } else if (message?.type === 'builds' && typeof (message as { count?: unknown }).count === 'number') {
-    from.builds = (message as { count: number }).count;
-    tellBuilds();
   } else if (message?.type === 'removeProject' && from.entry) {
     // (the owner agreed in the project's own dialog: it is taken out of Relay)
     void takeOut(from);
@@ -238,18 +232,6 @@ function shareReading(reading: { kind?: unknown; runnerKind?: unknown; name?: un
   }
 }
 
-/**
- * Tells each engine how many slices the others are building, so the limit across every project (`agents.atOnce`)
- * holds; an engine that hears the number go down starts what waits for room.
- */
-function tellBuilds(): void {
-  const total = [...engines.values()].reduce((sum, one) => sum + one.builds, 0);
-  for (const one of engines.values()) {
-    if (one.up) {
-      one.child.postMessage({ type: 'elsewhere', builds: total - one.builds });
-    }
-  }
-}
 
 /**
  * Takes a project out of Relay (A.12): its engine stops as on quitting (agents frozen where they are, carried on if
@@ -281,7 +263,6 @@ async function takeOut(one: Engine): Promise<void> {
   showTitle();
   reloadWindows();
   tellProjects();
-  tellBuilds();
   chooseReader();
 }
 
@@ -295,7 +276,7 @@ function startEngine(entry: ProjectEntry | null): Engine {
     delete env.RELAY_APP_PROJECT;
   }
   const child = utilityProcess.fork(path.join(__dirname, 'app-engine.js'), [], { serviceName: entry ? `Relay engine: ${entry.name}` : 'Relay engine', env: env as Record<string, string>, stdio: 'inherit' });
-  const one: Engine = { entry, child, up: false, needs: null, kinds: {}, working: 0, builds: 0, problem: null, restarts: engines.get(key)?.restarts ?? [] };
+  const one: Engine = { entry, child, up: false, needs: null, kinds: {}, working: 0, problem: null, restarts: engines.get(key)?.restarts ?? [] };
   engines.set(key, one);
   child.on('message', (message: EngineMessage) => doForEngine(message, one));
   // If an engine dies (not on quitting), it is started again: its store recovers as on any start, and the window
@@ -305,8 +286,6 @@ function startEngine(entry: ProjectEntry | null): Engine {
       return;
     }
     one.up = false;
-    one.builds = 0;
-    tellBuilds();
     chooseReader();
     console.error(`Relay engine for ${entry?.name ?? 'no project'} stopped (${code}); starting it again`);
     // (one that keeps stopping is not started over and over: after three in a minute it says why, and waits)

@@ -1178,8 +1178,9 @@ Stage 1 is the largest, so it is broken down:
     the window has a line to the project it shows, and Home across every project a line to each. The switcher at
     the top of the sidebar (⌘0 all, ⌘1–9 a project), "Add a project…", the window reopening where it was left
     (`window.json`), the menu-bar count and quitting across every engine. With every project shown, the sidebar has
-    Home, Agents and Subscriptions only. Not yet: removing a project; each engine still reads the AI tools'
-    models and usage itself. No total limit on agents at once (owner, 2026-11-28).
+    Home, Agents and Subscriptions only. Removing a project is in Settings › General. One engine reads the AI
+    tools' models and usage and shares the reading with the others. No total limit on agents at once (owner,
+    2026-11-28: built, then taken out).
 11. The owner tries it on the sandbox projects. App tests dropped by the owner (too slow). argus waits for v1.0.0.
 
 ---

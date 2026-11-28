@@ -98,10 +98,6 @@ let log: ReturnType<typeof logTo> | undefined;
 let views: ViewHub | undefined;
 /** How many agents are mid-step (a turn under way); none until the engine has started. */
 let busyNow = () => 0;
-/** How many slices Relay's other projects are building, as the main process last said (for `agents.atOnce`). */
-let buildsElsewhere = 0;
-/** Called when that number goes down: what waits for room may start. */
-let roomElsewhere: () => void = () => undefined;
 /**
  * Whether this project reads the AI tools' models and usage on the timers (A.12): one project does, as the main
  * process says, and the others are given its readings. None reads until told, so a start never asks twice.
@@ -219,13 +215,6 @@ parent?.on('message', (event) => {
     }
   } else if (message?.type === 'reading') {
     takeReading((event.data as { reading: SharedReading }).reading);
-  } else if (message?.type === 'elsewhere') {
-    const count = Number((event.data as { builds?: unknown }).builds) || 0;
-    const fewer = count < buildsElsewhere;
-    buildsElsewhere = count;
-    if (fewer) {
-      roomElsewhere();
-    }
   } else if (message?.type === 'quit') {
     // (asked to quit while still starting: the start is let finish, so what it carried on is frozen properly too)
     void starting.then(() => quit()).finally(() => process.exit(0));
@@ -342,9 +331,7 @@ async function main(): Promise<void> {
   const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
   const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
-  env.buildsElsewhere = () => buildsElsewhere;
   const plan = createPlan(env, runtime, () => tell('plan'));
-  roomElsewhere = () => void plan.drain();
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
   const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
   const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
@@ -369,7 +356,7 @@ async function main(): Promise<void> {
   });
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   screenHandlers = {
-    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify, atOnce: settings.read.atOnce() }), set: (key, value) => settings.write(key === 'atOnce' ? 'agents.atOnce' : key, value) }),
+    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }),
     ...screens.handlers,
     ...planRequests(plan, {
       runtime,
@@ -405,18 +392,11 @@ async function main(): Promise<void> {
   busyNow = () => runtime.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').length;
   // (and for the project switcher and Home across projects: how many are at work, told when it changes)
   let workingTold = -1;
-  // (and how many slices it builds, for the limit across every project)
-  let buildsTold = -1;
   const tellWorking = () => {
     const count = busyNow();
     if (count !== workingTold) {
       workingTold = count;
       parent?.postMessage({ type: 'working', count });
-    }
-    const builds = runtime.activeSpecs().length;
-    if (builds !== buildsTold) {
-      buildsTold = builds;
-      parent?.postMessage({ type: 'builds', count: builds });
     }
   };
   const working = setInterval(tellWorking, 3000);

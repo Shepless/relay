@@ -18,8 +18,6 @@ type Handler = (params: any) => Promise<unknown>;
 export interface AppPrefs {
   startAtLogin: boolean;
   notify: boolean;
-  /** How many slices may be built at once across every project (`agents.atOnce`). */
-  atOnce: number;
 }
 
 /**
@@ -27,7 +25,7 @@ export interface AppPrefs {
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
  * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, value: boolean | number): void } = { get: () => ({ startAtLogin: true, notify: true, atOnce: 6 }), set: () => undefined }) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, value: boolean): void } = { get: () => ({ startAtLogin: true, notify: true }), set: () => undefined }) {
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
@@ -88,9 +86,6 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
         if (typeof chosen[key] === 'boolean') {
           prefs.set(key, chosen[key]);
         }
-      }
-      if (typeof chosen.atOnce === 'number') {
-        prefs.set('atOnce', chosen.atOnce);
       }
       return {};
     },
