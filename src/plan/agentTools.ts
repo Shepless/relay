@@ -180,12 +180,10 @@ export function agentTools(
       if (!found) {
         return input.slice ? noSlice(input.slice) : refused('say which slice or which milestone');
       }
-      // (said before it is tried: trying again can start a new build, whose history begins after this)
+      // (in its history only once it is tried, and before the new build's own history begins: one that is refused
+      // asked for nothing, and a slice whose last job is still under way is not built again)
       const failed = found.slice.record?.state === 'failed';
-      if (failed) {
-        runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be tried again`);
-      }
-      const problem = await plan.retry(found.slice.specPath);
+      const problem = await plan.retry(found.slice.specPath, failed ? () => runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be tried again`) : undefined);
       return problem ? refused(problem) : said(`${found.slice.title} is being tried again. Read roadmap_item in a moment to see how it went.`);
     },
     async mark(who, input) {

@@ -27,6 +27,8 @@ export interface ProductRunsDeps {
   slices: () => SliceRecords;
   /** Where a project's backups of its data are kept (`~/.relay/projects/<id>/backups`); none kept without it. */
   backupsOf?: (project: string) => string;
+  /** What program already listens on a port of this computer (src/runtime/product/portOwner.ts); not looked at without it. */
+  portOwner?: (port: number) => Promise<{ pid: string; command: string } | undefined>;
 }
 
 /** How many backups of a project's data are kept. */
@@ -109,6 +111,14 @@ export class ProductRuns {
         return this.view(project);
       }
       await this.stopNow(project, recipe);
+      // Its address taken by another program (one started by hand and forgotten): its start would fail unseen, and
+      // the page shown would be that program's, so it is said instead
+      const holder = await this.portHolder(recipe.url);
+      if (holder) {
+        this.save(project, { target, folder, state: 'failed', url: recipe.url ?? null, reason: `port ${holder.port} is already in use by another program (${holder.command}, process ${holder.pid}). Stop that program, then start this again`, log: null, copied: false });
+        this.deps.log.info('product.port_taken', { port: holder.port });
+        return this.view(project);
+      }
       // A trial run (a milestone's, a slice's): on a copy of the owner's content, never the real thing
       const copied = folder !== project && this.copyContent(project, folder, recipe.content ?? []);
       this.save(project, { target, folder, state: 'starting', url: recipe.url ?? null, reason: null, log: null, copied });
@@ -127,6 +137,17 @@ export class ProductRuns {
       this.deps.log.info('product.started', { ok: !failed, code: result.code, timedOut: result.timedOut });
       return this.view(project);
     });
+  }
+
+  /** What already listens on the port of a product's address on this computer, if anything does. */
+  private async portHolder(url: string | undefined): Promise<{ port: number; pid: string; command: string } | undefined> {
+    const address = url ? /^\w+:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::(\d+))?/i.exec(url) : null;
+    const port = address?.[2] ? Number(address[2]) : undefined;
+    if (!port) {
+      return undefined;
+    }
+    const owner = await this.deps.portOwner?.(port).catch(() => undefined);
+    return owner ? { port, ...owner } : undefined;
   }
 
   /** The backups of the project's data, newest first. */

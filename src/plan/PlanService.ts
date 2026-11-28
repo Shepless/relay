@@ -892,11 +892,15 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       return problem;
     },
     /** Retry of a failed slice: its approved work is merged again; anything else is built again. */
-    async retry(specPath: string): Promise<string | null> {
+    async retry(specPath: string, before?: () => void): Promise<string | null> {
       const root = rootOf();
       if (!root) {
         return 'Open a project folder first.';
       }
+      if (runtime.sliceRecords.get(root, specPath)?.state !== 'failed') {
+        return 'This slice has not failed, so there is nothing to retry.';
+      }
+      before?.();
       const tried = await runtime.request('slice.retry', { project: root, specPath });
       if (!tried.ok || !tried.value.did) {
         return 'This slice has not failed, so there is nothing to retry.';

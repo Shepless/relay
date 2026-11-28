@@ -211,11 +211,14 @@ function Card({ entry, waiting, current, lifted, onOpen, onAgree, onOnly, onLift
         {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : null}
       </span>
       <span className="k-bcard-title">{entry.slice.title}</span>
-      <span className="k-bcard-meta">
-        <span className={action ? `k-actpill k-act-${action}` : `k-chip${stands.tone === 'quiet' || stands.tone === 'agreed' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>
-      </span>
+      {/* (said once: a Failed pill at the top is not said again under the title) */}
+      {action && ACTION_WORD[action] === stands.word ? null : (
+        <span className="k-bcard-meta">
+          <span className={action ? `k-actpill k-act-${action}` : `k-chip${stands.tone === 'quiet' || stands.tone === 'agreed' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>
+        </span>
+      )}
       {live && live !== 'starting' ? <span className="k-bcard-live">{live}</span> : null}
-      {entry.phase === 'failed' && entry.slice.record?.reason ? <span className="k-bcard-live">{entry.slice.record.reason}</span> : null}
+      {(entry.phase === 'failed' || action === 'review') && entry.slice.record?.reason ? <span className="k-bcard-live">{entry.slice.record.reason}</span> : null}
       {action === 'plan' ? (
         <button
           type="button"

@@ -131,6 +131,8 @@ export interface RuntimeDeps {
   worktreesHome?: string;
   /** Where a project's backups of its data are kept (`~/.relay/projects/<id>/backups`). None kept without it. */
   backupsOf?: (project: string) => string;
+  /** What program already listens on a port of this computer: a product is not started over it. */
+  portOwner?: (port: number) => Promise<{ pid: string; command: string } | undefined>;
   /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
   recordsHome?: string;
   /** Runs a project's own commands (worktree setup, the project check). */
@@ -440,7 +442,7 @@ export class Runtime {
         }
       },
     });
-    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf });
+    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf, portOwner: deps.portOwner });
     // (a copy removed by any path, by hand, replaced by a newer build or tidied away, stops the product running from it first)
     if (this.worktrees) {
       this.worktrees.leaving = (folder) => this.product.stopIfFrom(folder);
@@ -1166,7 +1168,14 @@ export class Runtime {
         if (held && this.heldBy(held)) {
           this.mergeAnyway.add(held);
         }
-        return { did: this.sliceRecords.retry(params.project, params.specPath) ?? null };
+        const did = this.sliceRecords.retry(params.project, params.specPath) ?? null;
+        // (built again: its last job, failed and left open by its agent in charge, is closed as failed first, as
+        // that agent would have, so the new build is not taken for the old one still under way)
+        const last = did === 'build' && held ? this.orchestration.getRun(held) : undefined;
+        if (last?.state === 'active' && !this.activity.busy(last.id) && this.orchestration.setRunState(last.id, 'failed').ok) {
+          this.core.log.info('run.closed_for_retry', { runId: last.id });
+        }
+        return { did };
       },
       'milestones.list': (params) =>
         this.milestones.list(params.project).map((record) => ({

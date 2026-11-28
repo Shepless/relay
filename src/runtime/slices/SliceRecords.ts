@@ -216,7 +216,35 @@ export class SliceRecords {
   /** The revision the latest approved build-and-review of a slice put up, if it has put one up. */
   private revisionOf(record: SliceRecord): { n: number; outcome: string | null } | undefined {
     const loop = record.runId ? this.loopOf(record.runId) : undefined;
-    return loop ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND (loop_id = ? OR (loop_id IS NULL AND run_id = ? AND at >= ?)) ORDER BY n DESC LIMIT 1', record.id, loop.id, record.runId, loop.endedAt ?? 0) : undefined;
+    const own = loop ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND (loop_id = ? OR (loop_id IS NULL AND run_id = ? AND at >= ?)) ORDER BY n DESC LIMIT 1', record.id, loop.id, record.runId, loop.endedAt ?? 0) : undefined;
+    // (changes asked for that were not made: the revision the owner reviewed is still the one that stands)
+    return own ?? (loop && this.unchangedRound(record.runId as string) ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND run_id = ? ORDER BY n DESC LIMIT 1', record.id, record.runId) : undefined);
+  }
+
+  /**
+   * The owner asked for changes to an approved revision, and its builder ended that round without making them (it
+   * found nothing in the slice to change, or could not): the revision before it still stands, its work still in its
+   * copy. Undefined otherwise; else what its builder said, in its first sentence.
+   */
+  private unchangedRound(runId: string): string | undefined {
+    const { store } = this.deps;
+    const loops = store.listLoops(runId).filter((loop) => loop.kind === 'review_loop');
+    const last = loops.at(-1);
+    const approvedBefore = loops.slice(0, -1).some((loop) => loop.state === 'approved');
+    if (!last || !approvedBefore || last.state === 'running' || last.state === 'approved' || !this.deps.holdsWork(runId) || store.landingOf(runId)) {
+      return undefined;
+    }
+    if (last.endedReason !== 'builder_failed' && last.endedReason !== 'unchanged') {
+      return undefined;
+    }
+    const result = store.listTasks(runId).filter((task) => task.role === 'build').at(-1)?.result as { summary?: string; files?: unknown[] } | undefined;
+    // (a builder that changed some files and then gave up has left half a change: that is a failure, not the old revision)
+    if (last.endedReason === 'builder_failed' && (!Array.isArray(result?.files) || result.files.length > 0)) {
+      return undefined;
+    }
+    const said = result?.summary ?? '';
+    const first = said.replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';
+    return first ? (first.length > 200 ? `${first.slice(0, 199).trimEnd()}…` : first.replace(/[.]$/, '')) : 'it made no change';
   }
 
   /**
@@ -679,6 +707,12 @@ export class SliceRecords {
       const phase = (loop.config.progress as { phase?: string } | undefined)?.phase;
       // (its tests are run first; then its reviewers read the code, and what done means is ruled on)
       return { state: !phase || phase === 'build' ? 'building' : phase === 'check' ? 'checking' : 'reviewing', reason: null };
+    }
+    // Changes the owner asked for that its builder did not make: back with the owner, the revision they reviewed as it was
+    const unchanged = loop.state !== 'approved' ? this.unchangedRound(runId) : undefined;
+    if (unchanged !== undefined && this.deps.outcomeReview?.(record.project) === 'slice') {
+      // (approved as it is, after all: merged)
+      return this.revisionOf(record)?.outcome === 'approved' ? { state: 'merging', reason: null } : { state: 'awaiting', reason: `the changes you asked for were not made: ${unchanged}` };
     }
     if (loop.state !== 'approved') {
       // (a builder that reported it could not do it: its own first words say why)

@@ -68,6 +68,8 @@ export class TestWorld {
   limits: { maxDepth?: number; maxParallel?: number } = {};
   /** Reviewers a path rule requires for a set of changed files. */
   requiredReviewers: (files: string[]) => { agent: string; reason: string }[] = () => [];
+  /** What listens on each port of "this computer", for a product's start. */
+  ports: Record<number, { pid: string; command: string }> = {};
   roadmap = 'Milestone v1: 2 slices';
   /** Set to script what project commands (setup, the check) do, instead of running them. */
   commands: CommandRunner | undefined;
@@ -101,6 +103,7 @@ export class TestWorld {
       limits: this.limits,
       worktreesHome: path.join(this.dir, 'worktrees'),
       backupsOf: () => path.join(this.dir, 'backups'),
+      portOwner: async (port) => this.ports[port],
       recordsHome: this.records ? path.join(this.dir, 'records') : undefined,
       commands: this.commands,
       commandShell: 'none',

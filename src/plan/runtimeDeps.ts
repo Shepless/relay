@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { getAgentConfigs, variantName } from '../config/AgentConfig';
 import { upkeepHost } from '../host/knowledgeUpkeep';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
+import { portOwner } from '../runtime/product/portOwner';
 import { recordsRoot } from '../runtime/records';
 import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
@@ -128,6 +129,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       worktreesHome: path.join(relayDir(), 'worktrees'),
       // (beside the project's store and log: ~/.relay/projects/<id>/backups, the id as the app names the project)
       backupsOf: (project) => path.join(relayDir(), 'projects', createHash('sha1').update(path.resolve(project)).digest('hex').slice(0, 12), 'backups'),
+      portOwner,
       recordsHome: path.join(relayDir(), 'records'),
       // The agent tools: one small Node program per session, run by this same binary as plain Node
       mcpServer: { script: path.join(options.installRoot, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },

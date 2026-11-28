@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
@@ -966,6 +967,17 @@ suite('Product (the approved design)', () => {
 });
 
 suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
+  test('a card says Failed once, with why; one back with the owner after changes that were not made says why too', () => {
+    const waiting = slice('09-search.md', 'Search as you type', 'Your Review · R1 waits for you', { record: record('awaiting', { reason: 'the changes you asked for were not made: The 404 is not caused by the slice\'s code, so I changed no files' }) as never });
+    const shown = entriesOf({ ...plan(milestone({ slices: [...slices, waiting] })), outcomeReview: 'slice' } as Plan);
+    const html = renderToStaticMarkup(<Board milestones={[milestone()]} entries={shown} act={{} as never} />);
+    const card = (title: string) => html.split('k-bcard-title').find((part) => part.startsWith(`">${title}`)) ?? '';
+    const failed = html.slice(html.lastIndexOf('<', html.indexOf('>Scrapbook grid<') - 400), html.indexOf('>Scrapbook grid<') + 300);
+    assert.equal((failed.match(/>Failed</g) ?? []).length, 1, failed);
+    assert.match(card('Scrapbook grid'), /the tests still fail after 3 tries \(npm test\)/);
+    assert.match(card('Search as you type'), /the changes you asked for were not made: The 404 is not caused by the slice/);
+  });
+
   test('each slice is in one column, read from where it stands; plans to agree and stopped builds are in To do', () => {
     assert.deepEqual(
       entries.map((one) => [one.n, boardColumnOf(one)]),

@@ -996,6 +996,65 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(git('status', '--porcelain').trim().split('\n'), ['A  staged.txt', '?? mine.txt']);
   });
 
+  test('changes the owner asked for that its builder did not make (it found nothing in the slice to change): back with the owner, the revision they reviewed as it was, with why; approving it then merges it', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    world.outcomeReview = 'slice';
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    // The first build writes its work; asked for changes, the builder finds the cause outside the slice and changes nothing
+    const marker = path.join(world.dir, 'built-once');
+    world.agents.Coder.onDispatch = [
+      { first: marker, write: { path: 'a.txt', text: 'built by $dispatch\n' } },
+      { first: marker, ...report({ files: ['a.txt'] }) },
+      { later: marker, ...report({ outcome: 'failed', files: [], summary: "The 404 is not caused by the slice's code, so I changed no files. An old server holds the port." }) },
+    ];
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = start(lead, { specPath: spec });
+    const slice = () => runtime.sliceRecords.get(repo, spec);
+    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
+    assert.deepEqual(value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'I get a 404.' })) as Outcome<{ problem: string | null }>), { problem: null });
+    await waitFor('the change round to end', () => runtime.orchestration.listLoops(runId).at(-1)?.state === 'failed', 20000);
+    runtime.sliceRecords.sync();
+    // Not failed: R1 is still what there is, and it waits for the owner again, with the builder's reason
+    assert.deepEqual([slice()?.state, slice()?.reason], ['awaiting', "the changes you asked for were not made: The 404 is not caused by the slice's code, so I changed no files"]);
+    assert.deepEqual(runtime.sliceRecords.revisions(repo, spec).map((revision) => revision.n), [1]);
+    assert.ok(!runtime.sliceRecords.history(repo, spec).some((entry) => entry.state === 'failed'), 'it never showed as failed');
+    // Approving it as it is merges it
+    assert.deepEqual(value((await runtime.request('slice.approve', { project: repo, specPath: spec })) as Outcome<{ revision: number | null }>), { revision: 1 });
+    await waitFor('the slice to be merged', () => slice()?.state === 'done', 20000);
+    assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
+  });
+
+  test('changes asked for that its builder left half made: the slice failed; trying again closes that job and builds it afresh, and is not refused as already being built', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.outcomeReview = 'slice';
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    const marker = path.join(world.dir, 'built-once');
+    world.agents.Coder.onDispatch = [
+      { first: marker, write: { path: 'a.txt', text: 'built\n' } },
+      { first: marker, ...report({ files: ['a.txt'] }) },
+      { later: marker, write: { path: 'a.txt', text: 'half\n' } },
+      { later: marker, ...report({ outcome: 'failed', files: ['a.txt'], summary: 'I ran out of ideas.' }) },
+    ];
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = start(lead, { specPath: spec });
+    const slice = () => runtime.sliceRecords.get(repo, spec);
+    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
+    value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'Make it better.' })) as Outcome<{ problem: string | null }>);
+    await waitFor('the slice to fail', () => (runtime.sliceRecords.sync(), slice()?.state === 'failed'), 20000);
+    // (its agent in charge left its job open)
+    assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
+    assert.deepEqual(value((await runtime.request('slice.retry', { project: repo, specPath: spec })) as Outcome<{ did: string | null }>), { did: 'build' });
+    assert.equal(runtime.orchestration.getRun(runId)?.state, 'failed', 'the old job is closed, so a new build is not taken for it');
+    await runtime.reviewLoop.quiet();
+  });
+
   test('your review, each slice: an approved slice waits for the owner; changes they ask for go back to its builder and come back as R2; their approval merges it', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
     world.permissions = 'auto';
@@ -1633,6 +1692,15 @@ suite('Review loop, checks and receipts', function () {
     // The trial run changes its copy; the real content is untouched
     fs.writeFileSync(path.join(home, 'data', 'app.db'), 'changed by unfinished work\n');
     assert.equal(fs.readFileSync(path.join(repo, 'data', 'app.db'), 'utf8'), 'the real content\n');
+
+    // Its address taken by a program left running by hand: not started over it, and who holds it is said
+    assert.equal(value((await runtime.request('product.stop', { project: repo })) as Outcome<ProductView>).run?.state, 'stopped');
+    world.ports[5173] = { pid: '695', command: 'Python' };
+    const calls = commands.calls.length;
+    const taken = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
+    assert.deepEqual([taken.run?.state, taken.run?.reason], ['failed', 'port 5173 is already in use by another program (Python, process 695). Stop that program, then start this again']);
+    assert.ok(!commands.calls.slice(calls).some((call) => call.command === 'docker compose up -d'), 'its start command is not run');
+    delete world.ports[5173];
 
     // Stopped; and a start that fails says why in a line, with its output kept to read
     assert.equal(value((await runtime.request('product.stop', { project: repo })) as Outcome<ProductView>).run?.state, 'stopped');
