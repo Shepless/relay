@@ -39,7 +39,7 @@ export function buildTranscript(turns: Turn[], items: Item[]): TurnBlock[] {
     }
     if (item.kind === 'user_message' && !block.opening && block.entries.length === 0) {
       block.opening = item;
-    } else if (item.kind === 'user_message' && item.turnId && block.turn && block.entries.length > 0) {
+    } else if (item.kind === 'user_message' && item.turnId && block.turn && block.opening && block.entries.length > 0) {
       // Sent while it worked, and taken into the reply (steered): the reply goes on under it, as the answer to it.
       // What came before ended there
       const part = (block.part ?? 0) + 1;
