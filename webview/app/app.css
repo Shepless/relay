@@ -4374,54 +4374,12 @@ h2.rl-s {
 .rl-right section:last-child {
   border-bottom: 0;
 }
-.rl-ag {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 2px 10px;
-  align-items: center;
-  border: 0;
-  background: none;
-  text-align: left;
-  padding: 0;
-  width: 100%;
-}
-.rl-ag b {
-  font-weight: 600;
-}
-.rl-ag .rl-sub {
-  grid-column: 2 / 4;
-  font-size: var(--k-t-sm);
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.rl-ag:hover b {
-  text-decoration: underline;
-}
 .rl-task {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   font-size: var(--k-t-sm);
   overflow-wrap: anywhere;
-}
-.rl-tl {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-  gap: 2px 8px;
-  font-size: var(--k-t-sm);
-  align-items: start;
-}
-.rl-tl b {
-  font-weight: 600;
-}
-.rl-tl .rl-d {
-  grid-column: 2 / 4;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.rl-tl .rl-w {
-  color: var(--muted);
-  white-space: nowrap;
 }
 
 /* Stage B: a slice's checks and tasks */
@@ -5602,8 +5560,7 @@ body.vscode-high-contrast .gg-l1 {
   display: none;
 }
 
-/* Inside a panel of the slice's History: a revision's steps, and git's facts */
-.rl-story,
+/* Inside a panel of the slice's Git: git's facts */
 .git-body {
   display: flex;
   flex-direction: column;

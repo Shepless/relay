@@ -16,6 +16,9 @@
   --k-t-md: 13px;
   --k-t-lg: 16px;
   --k-t-xl: 22px;
+  /* (an agent's initial in its chip on a timeline, and the small mark on it) */
+  --k-t-initial: 10px;
+  --k-t-mark: 9px;
   /* Space */
   --k-s-1: 4px;
   --k-s-2: 8px;
@@ -3843,4 +3846,235 @@ details.k-ev pre {
   background: var(--k-sel);
   color: var(--k-fg);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+/* A slice's Activity (stage 3, signed off 2026-11-28 as A2, docs/design/mockups/full-visibility.html): one timeline, one
+   thin line down the left, quiet headings for the slice's steps, one line per entry. Each line has its agents' initials
+   in their own colours, the kind a small badge on the last; what it holds unfolds under it. The steps behind the lines
+   (files read, commands run) are small muted lines on the same timeline. */
+.k-tl {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 4px;
+}
+.k-tl::before {
+  content: '';
+  position: absolute;
+  left: 8.5px;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  background: var(--k-line-strong);
+}
+.k-tl-head {
+  position: relative;
+  margin: var(--k-s-3) 0 2px;
+  padding-left: 36px;
+}
+.k-tl-head:first-child {
+  margin-top: 0;
+}
+.k-tl-ev {
+  position: relative;
+  padding-left: 36px;
+}
+.k-tl-line {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: var(--k-s-2);
+  padding: 3px 0;
+  font-size: var(--k-t-md);
+  line-height: 1.45;
+  list-style: none;
+}
+summary.k-tl-line {
+  cursor: pointer;
+  border-radius: var(--k-r-sm);
+}
+summary.k-tl-line::-webkit-details-marker {
+  display: none;
+}
+summary.k-tl-line:hover .k-chev {
+  color: var(--k-fg);
+}
+.k-tl-line > .k-chev {
+  align-self: center;
+  margin-left: -2px;
+}
+.k-tl-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.k-tl-text code {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+}
+.k-tl-text .k-delta {
+  margin-left: 2px;
+}
+.k-tl-when {
+  margin-left: auto;
+  padding-left: var(--k-s-3);
+  flex: none;
+  font-size: var(--k-t-sm);
+  color: var(--k-faint);
+  white-space: nowrap;
+}
+.k-tl-who {
+  font: inherit;
+  font-weight: 600;
+  color: var(--k-fg);
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+b.k-tl-who {
+  cursor: default;
+}
+button.k-tl-who:hover {
+  text-decoration: underline;
+}
+.k-tl-done {
+  color: var(--k-done);
+}
+.k-tl-work {
+  color: var(--k-work);
+}
+.k-tl-needs {
+  color: var(--k-needs);
+}
+.k-tl-bad {
+  color: var(--k-bad);
+}
+.k-tl-quiet {
+  color: var(--k-muted);
+}
+.k-tl-more {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  margin: 2px 0 var(--k-s-2);
+  padding: var(--k-s-2) var(--k-s-3);
+  border-radius: var(--k-r-md);
+  background: var(--k-quiet-soft);
+  font-size: var(--k-t-sm);
+}
+.k-tl-more:has(> [data-diffs]) {
+  padding: 0;
+  background: none;
+}
+.k-tl-md {
+  max-height: 320px;
+  overflow: auto;
+}
+.k-tl-md h1,
+.k-tl-md h2,
+.k-tl-md h3 {
+  font-size: var(--k-t-md);
+  margin: var(--k-s-2) 0 var(--k-s-1);
+}
+.k-tl-md > :first-child,
+.k-tl-said > :nth-child(2) > :first-child {
+  margin-top: 0;
+}
+.k-tl-said + .k-tl-said {
+  padding-top: var(--k-s-2);
+  border-top: 1px solid var(--k-line);
+}
+.k-tl-step {
+  position: relative;
+  display: flex;
+  padding: 1px 0 1px 36px;
+  font-size: var(--k-t-sm);
+  line-height: 1.4;
+  color: var(--k-muted);
+}
+.k-tl-step .k-tl-who {
+  font-weight: 600;
+  color: var(--k-muted);
+}
+.k-tl-step code {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+}
+.k-tl-dot {
+  position: absolute;
+  left: 6.5px;
+  top: 7px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--k-faint);
+  box-shadow: 0 0 0 2px var(--r-bg);
+}
+.k-tl-chips {
+  position: absolute;
+  left: -36px;
+  top: 3px;
+  display: flex;
+}
+.k-tl-chip {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: var(--k-t-initial);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--k-on-proj);
+  box-shadow: 0 0 0 2px var(--r-bg);
+}
+.k-tl-chip + .k-tl-chip {
+  margin-left: -7px;
+}
+.k-tl-c1 {
+  background: var(--k-proj-1);
+}
+.k-tl-c2 {
+  background: var(--k-proj-2);
+}
+.k-tl-c3 {
+  background: var(--k-proj-3);
+}
+.k-tl-c4 {
+  background: var(--k-proj-4);
+}
+.k-tl-relay {
+  background: var(--k-quiet-soft);
+  color: var(--k-fg);
+}
+.k-tl-you {
+  background: var(--accent);
+  color: var(--r-bg);
+}
+.k-tl-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--r-bg);
+}
+.k-tl-badge .codicon {
+  font-size: var(--k-t-mark);
+}
+
+/* A file's tabs (The file, History) at the top of its body, and its history under them */
+.k-fbody-tabs {
+  padding: var(--k-s-3) var(--k-s-4) 0;
+}
+.k-fbody-list {
+  padding: var(--k-s-3) var(--k-s-4);
+  overflow-y: auto;
+  min-height: 0;
 }

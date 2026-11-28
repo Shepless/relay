@@ -27,7 +27,7 @@ import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
 import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicSide, topicLine } from './Sections';
-import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
+import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar, SlideOver } from '../kit';
 import { RoadmapMap } from './Roadmap';
@@ -51,7 +51,7 @@ export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
 
 /** Below this, Relay is beside the code: one column, the sections as a row, an item opening over its list. */
 export const NARROW_PX = 860;
-/** Below this, a slice's agents, tasks and timeline go under it and not beside it. */
+/** Below this, the context of what is in the middle (a slice's chat's link, an agent, a topic, a commit) goes under it and not beside it. */
 export const SIDE_PX = 1180;
 
 const ICONS: Record<Section | 'collapse', ReactNode> = {
@@ -167,7 +167,7 @@ export type View =
   | { kind: 'topic'; name: string }
   | { kind: 'suggestions' }
   | { kind: 'topicEdit'; name: string }
-  | { kind: 'file'; path: string; cwd?: string; sessionId?: string; line?: number; /** When it was asked to be shown: asked again, it is read again. */ at?: number }
+  | { kind: 'file'; path: string; cwd?: string; sessionId?: string; line?: number; /** When it was asked to be shown: asked again, it is read again. */ at?: number; /** Opened at its history: which slices and agents changed it. */ tab?: 'history' }
   | { kind: 'job'; runId: string }
   | { kind: 'log' }
   /** (a page of Product: its overview, how it runs, the backups of the owner's data, or one of its services) */
@@ -305,8 +305,8 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
 
   const pick = (view: View) => setPlace((current) => go.pick(current, view));
   // A file opens over the whole window, wherever it is opened from (signed off 2026-11-27); anything else in place
-  const [fileOpen, setFileOpen] = useState<{ path: string; cwd?: string; line?: number; sessionId?: string; at?: number } | null>(null);
-  const open = (view: View) => (view.kind === 'file' ? setFileOpen({ path: view.path, cwd: view.cwd, line: view.line, sessionId: view.sessionId, at: Date.now() }) : setPlace((current) => go.open(current, view)));
+  const [fileOpen, setFileOpen] = useState<{ path: string; cwd?: string; line?: number; sessionId?: string; at?: number; tab?: 'history' } | null>(null);
+  const open = (view: View) => (view.kind === 'file' ? setFileOpen({ path: view.path, cwd: view.cwd, line: view.line, sessionId: view.sessionId, at: Date.now(), tab: view.tab }) : setPlace((current) => go.open(current, view)));
   // A file an agent showed while the owner was elsewhere: never popped up over what they are doing. Its chat's row
   // says so until that chat is opened, and a notice offers it (the line in the chat's reply opens it too)
   const [shownIn, setShownIn] = useState<Record<string, string>>({});
@@ -403,7 +403,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     agree: (specPath) => plan.actions.agree(specPath),
     retry: roadmap.retry,
     openChat: showChat,
-    openFile: (path) => open({ kind: 'file', path }),
+    openFile: (path, at) => open({ kind: 'file', path, ...(at ? { tab: at } : {}) }),
     openAgent: (name) => open({ kind: 'agent', name }),
     openTopic: (name) => open({ kind: 'topic', name }),
   };
@@ -493,9 +493,9 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   // (a chat's context is its slice's: the one it was opened from, else the one it builds)
   const under = view?.kind === 'chat' ? [...place.over.slice(0, -1), base].reverse().find((candidate): candidate is Extract<View, { kind: 'slice' }> => candidate?.kind === 'slice') : undefined;
   const sideEntry = slice ?? (view?.kind === 'chat' ? ((under && entryOf(under.specPath)) ?? chatRow?.slice) : undefined);
-  const { history, job } = useSlice(bridge, sideEntry);
-  // (a slice's agents and timeline are beside its Overview only: its other tabs take the width)
-  const sideShown = view?.kind === 'slice' && view.tab !== 'overview' ? undefined : sideEntry;
+  const { history } = useSlice(bridge, sideEntry);
+  // (beside a slice's chat: a link to the slice's Activity, which holds what happened (stage 3 decision 4))
+  const chatSlice = view?.kind === 'chat' ? sideEntry : undefined;
 
   const deleteOld = () =>
     void bridge.host('host.deleteChats', { sessionIds: old }).then((answer) => {
@@ -505,8 +505,6 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       }
     });
   const inside = {
-    // (its job is beside it, on the right, when it is a slice's chat)
-    context: !!sideShown,
     started: (id: string) => setPlace((current) => go.swap(current, { kind: 'chat', id })),
     openChat: showChat,
     openJob: (runId: string) => open({ kind: 'job', runId }),
@@ -593,7 +591,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       case 'product':
         return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => pick({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
       case 'slice':
-        return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} job={job} now={now} /> : null;
+        return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} now={now} /> : null;
       case 'need': {
         const row = others.find((candidate) => candidate.key === view.key);
         return row ? <NeedPage bridge={bridge} row={row} /> : null;
@@ -690,8 +688,12 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   // The right: the context of what is in the middle
   const agentShown = view?.kind === 'agent' ? agents.find((candidate) => candidate.name === view.name) : undefined;
   const topicShown = view?.kind === 'topic' ? topics.find((candidate) => candidate.name === view.name) : undefined;
-  const sideBody = sideShown ? (
-    <SliceSide entry={sideShown} history={history} job={job} now={now} onAgent={(name, sessionId) => (sessionId && !(view?.kind === 'chat' && view.id === sessionId) ? open({ kind: 'chat', id: sessionId }) : sessionId ? undefined : open({ kind: 'agent', name }))} />
+  const sideBody = chatSlice ? (
+    <section>
+      <Button variant="link" title="What happened to it, step by step, and who did what" onClick={() => open({ kind: 'slice', specPath: chatSlice.slice.specPath, tab: 'activity' })}>
+        {chatSlice.slice.title}: its Activity
+      </Button>
+    </section>
   ) : agentShown ? (
     <AgentSide working={worksOn(dashboard, agentShown.name)} />
   ) : topicShown ? (
@@ -702,7 +704,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   // (the context pane has the same bar as the other two, and it says what the pane shows)
   const sideColumn = sideBody ? (
     <>
-      <PaneBar title={sideShown ? 'Agents and timeline' : agentShown ? 'What it is doing now' : topicShown ? 'How it is used' : 'A commit'} />
+      <PaneBar title={chatSlice ? 'The slice it builds' : agentShown ? 'What it is doing now' : topicShown ? 'How it is used' : 'A commit'} />
       {sideBody}
     </>
   ) : null;
@@ -823,7 +825,21 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
           </button>
         </div>
       ) : null}
-      {fileOpen ? <FileModal key={`${fileOpen.path}:${fileOpen.at ?? 0}`} bridge={bridge} path={fileOpen.path} cwd={fileOpen.cwd} line={fileOpen.line} sessionId={fileOpen.sessionId} onClose={() => setFileOpen(null)} onFile={(path, from) => setFileOpen({ path, ...from, at: Date.now() })} /> : null}
+      {fileOpen ? (
+        <FileModal
+          key={`${fileOpen.path}:${fileOpen.at ?? 0}`}
+          bridge={bridge}
+          path={fileOpen.path}
+          cwd={fileOpen.cwd}
+          line={fileOpen.line}
+          sessionId={fileOpen.sessionId}
+          at={fileOpen.tab ?? 'file'}
+          entries={entries}
+          onSlice={(specPath) => (setFileOpen(null), open({ kind: 'slice', specPath, tab: 'activity' }))}
+          onClose={() => setFileOpen(null)}
+          onFile={(path, from) => setFileOpen({ path, ...from, at: Date.now() })}
+        />
+      ) : null}
     </>
   );
   // One way back, at the top of the middle: to what was shown before; narrow, with nothing before it, to the list
@@ -843,8 +859,6 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
           {(slots) => (
             <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: (path) => open({ kind: 'file', path }) }}>
               {middle}
-              {/* (a slice's agents and timeline: under its Overview, as the panel has no column beside it) */}
-              {sideColumn ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
             </InsideRelay.Provider>
           )}
         </SlideOver>

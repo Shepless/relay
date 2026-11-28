@@ -22,10 +22,11 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, BarActions, Chip, Code, Delta, FileRow, Label, Line, PaneBar, Select, Setting, Settings, Switch, Tabs } from '../kit';
+import { About, BarActions, Chip, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Switch, Tabs } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
-import { agoOf, type ChatRow, type SliceEntry } from './model';
+import { agoOf, tagOf, type ChatRow, type SliceEntry } from './model';
+import type { FileHistoryRow } from '../../../src/shared/contracts/slices';
 
 
 
@@ -549,12 +550,16 @@ export function FileView({ bridge, path, cwd, sessionId, line, onFile }: { bridg
  * chat-files-options.html): its name and folder, ⋯ for the apps that suit it (a page in the browser, a picture or a
  * PDF in Preview, any file in VS Code or Finder, its path copied), and ✕. Escape, ✕ or a click outside it closes it.
  */
-export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile }: { bridge: Bridge; path: string; cwd?: string; sessionId?: string; line?: number; onClose(): void; onFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void }) {
+export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile, at = 'file', entries = [], onSlice }: { bridge: Bridge; path: string; cwd?: string; sessionId?: string; line?: number; onClose(): void; onFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void; /** Which of its tabs it opens at: the file, or its history. */ at?: 'file' | 'history'; /** The project's slices, to name the ones in its history. */ entries?: SliceEntry[]; /** A slice in its history is picked. */ onSlice?(specPath: string): void }) {
   const found = useQuery(bridge, async () => {
     const answer = await bridge.host('host.viewer.inRelay', { path, ...(cwd ? { cwd } : {}), ...(sessionId ? { sessionId } : {}) });
     return answer.ok ? answer.value : null;
   }, { key: [path, cwd, sessionId] }).value;
   const [menu, setMenu] = useState(false);
+  // Its history: which slices and agents changed it, when and why (fileHistory, the one rule); a tab only when it has one
+  const history = useView<FileHistoryRow[]>(bridge, `fileHistory:${path}`);
+  const [tab, setTab] = useState<'file' | 'history'>(at);
+  const tabbed = !!history?.length || tab === 'history';
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -617,23 +622,83 @@ export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile 
           </button>
         </header>
         <div className="k-fbody" onClick={() => (menu ? setMenu(false) : undefined)}>
-          {/* (the file's own page bar is the modal's header: nothing it would put there is drawn twice) */}
-          <InsideRelay.Provider value={{ actions: null, title: null, openFile: (other) => onFile(other, { cwd, sessionId }) }}>
-            {found === undefined ? (
-              <p className="rl-muted rl-mid">Opening {name}…</p>
-            ) : found === null ? (
-              <p className="rl-muted rl-mid">{path} could not be opened.</p>
-            ) : found.page ? (
-              <iframe className="rl-page" title={name} sandbox="allow-scripts allow-modals" src={found.page} />
-            ) : (
-              <div className="rl-embed rl-embed-fill">
-                <Viewer bridge={bridge} file={found.file} src={found.src} line={line} sessionId={sessionId} pdfWorker={found.pdfWorker} onFile={onFile} />
-              </div>
-            )}
-          </InsideRelay.Provider>
+          {tabbed ? (
+            <div className="k-stack k-fbody-tabs">
+              <Tabs
+                tabs={[
+                  { id: 'file', label: 'The file' },
+                  { id: 'history', label: 'History', ...(history ? { n: history.length } : {}) },
+                ]}
+                value={tab}
+                onChange={(id) => setTab(id === 'history' ? 'history' : 'file')}
+                label={path}
+              />
+            </div>
+          ) : null}
+          {tab === 'history' ? (
+            <div className="k-stack k-fbody-list">
+              <FileHistory rows={history} entries={entries} onSlice={onSlice} />
+            </div>
+          ) : (
+            // (the file's own page bar is the modal's header: nothing it would put there is drawn twice)
+            <InsideRelay.Provider value={{ actions: null, title: null, openFile: (other) => onFile(other, { cwd, sessionId }) }}>
+              {found === undefined ? (
+                <p className="rl-muted rl-mid">Opening {name}…</p>
+              ) : found === null ? (
+                <p className="rl-muted rl-mid">{path} could not be opened.</p>
+              ) : found.page ? (
+                <iframe className="rl-page" title={name} sandbox="allow-scripts allow-modals" src={found.page} />
+              ) : (
+                <div className="rl-embed rl-embed-fill">
+                  <Viewer bridge={bridge} file={found.file} src={found.src} line={line} sessionId={sessionId} pdfWorker={found.pdfWorker} onFile={onFile} />
+                </div>
+              )}
+            </InsideRelay.Provider>
+          )}
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * A file's history (stage 3, the signed-off mock-up's C): each change an agent made to it for a slice, newest first,
+ * as a row that opens its slice: the slice's number and title, when, and under it where it belongs, who, which try,
+ * its lines and the reason given.
+ */
+export function FileHistory({ rows, entries, onSlice, now = Date.now() }: { rows: FileHistoryRow[] | undefined; entries: SliceEntry[]; onSlice?(specPath: string): void; now?: number }) {
+  if (rows === undefined) {
+    return <p className="k-empty">Reading its history…</p>;
+  }
+  if (!rows.length) {
+    return <p className="k-empty">No agent has changed it in a slice since Relay kept a record of the work.</p>;
+  }
+  const slices = new Set(rows.map((row) => row.specPath ?? row.runId)).size;
+  return (
+    <>
+      <Hint>
+        Changed by {slices} slice{slices === 1 ? '' : 's'}, newest first.{onSlice ? ' Each opens its slice.' : ''}
+      </Hint>
+      {rows.map((row) => {
+        const entry = entries.find((one) => one.slice.specPath === row.specPath);
+        return (
+          <Row
+            key={`${row.runId}:${row.at}`}
+            lead={<Num>{entry?.n ?? '·'}</Num>}
+            title={entry?.slice.title ?? row.specPath ?? 'A job outside the roadmap'}
+            when={dayOf(row.at, now)}
+            onClick={entry && onSlice ? () => onSlice(entry.slice.specPath) : undefined}
+            sub={
+              <>
+                <span>{[entry ? tagOf(entry.milestone.id) : '', row.agent, row.try > 1 ? `try ${row.try}` : ''].filter(Boolean).join(' · ')}</span>
+                <Delta added={row.added} removed={row.removed} />
+                {row.why ? <span>{row.why}</span> : <span className="rl-muted">no reason given</span>}
+              </>
+            }
+          />
+        );
+      })}
+    </>
   );
 }
 

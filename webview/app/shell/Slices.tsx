@@ -1,14 +1,13 @@
 import { sliceTarget } from '../../../src/shared/contracts/product';
 import type { Running } from '../next/RunControl';
-import { useState, type ReactNode } from 'react';
-import type { JobView } from '../../../src/shared/contracts/jobView';
+import { Fragment, useState, type ReactNode } from 'react';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
-import type { Failure, SentBack, SliceEvent, SliceKnowledge } from '../../../src/shared/contracts/slices';
+import type { ActivityEntry, ActivityKind, ActivityPart, Failure, SentBack, SliceEvent, SliceKnowledge } from '../../../src/shared/contracts/slices';
 import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Box, Changes, Code, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner } from '../kit';
+import { About, BarActions, Box, Changes, Code, Delta, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -16,11 +15,12 @@ import { Chevron, Panel, useHolding } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
 import { useQuery } from '../query';
 import { Icon } from '../ui';
-import { PHASE_MEANS, PHASE_NAME, pathFor, tagOf, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry, type Step } from './model';
+import { PHASE_MEANS, PHASE_NAME, pathFor, tagOf, detailOf, agoOf, checksOf, inGroup, lineOf, reachedAt, standingOf, type Phase, type SliceEntry, type Step } from './model';
+import { dayOf } from './Sections';
 
-/** A slice's page has these views: what waits on the owner with its plan, what shows its checks are met, what happened to it, where its work is in git, and the knowledge its agents were given. */
-export type SliceTab = 'overview' | 'evidence' | 'changes' | 'history' | 'git' | 'knowledge';
-export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['history', 'History'], ['git', 'Git'], ['knowledge', 'Knowledge']];
+/** A slice's page has these views: what waits on the owner with its plan, what shows its checks are met, what it changed, what happened to it, where its work is in git, and the knowledge its agents were given. */
+export type SliceTab = 'overview' | 'evidence' | 'changes' | 'activity' | 'git' | 'knowledge';
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['activity', 'Activity'], ['git', 'Git'], ['knowledge', 'Knowledge']];
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {
@@ -28,7 +28,8 @@ export interface SliceActions {
   agree(specPath: string): void;
   retry(specPath: string): void;
   openChat(sessionId: string): void;
-  openFile(path: string): void;
+  /** Opens a file in Relay's viewer; at 'history': which slices and agents changed it, when and why. */
+  openFile(path: string, at?: 'history'): void;
   openAgent(name: string): void;
   /** Opens a knowledge topic's page. */
   openTopic?(name: string): void;
@@ -430,14 +431,12 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
   );
 }
 
-/** What is known of a slice beyond its record: what happened to it, and the job building it. */
-export function useSlice(bridge: Bridge, entry: SliceEntry | undefined): { history: SliceEvent[]; job: JobView | undefined } {
+/** What is known of a slice beyond its record: when it reached each of its steps. */
+export function useSlice(bridge: Bridge, entry: SliceEntry | undefined): { history: SliceEvent[] } {
   const specPath = entry?.slice.specPath;
-  const runId = entry?.slice.record?.runId ?? entry?.slice.runId ?? null;
   // (kept current by the host: see src/plan/views.ts)
   const history = useView<SliceEvent[]>(bridge, specPath ? `history:${specPath}` : 'none');
-  const job = useView<JobView | null>(bridge, runId ? `job:${runId}` : 'none');
-  return { history: history ?? [], job: job ?? undefined };
+  return { history: history ?? [] };
 }
 
 /** A question as it was asked, whole: the lists are given a short form of it. Read from the chat it was asked in. */
@@ -917,58 +916,204 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
   );
 }
 
+/** What each kind of entry was, said by the badge on its agent's initial: a codicon in Relay's status colours (the signed-off mock-up, A2). */
+const ACTIVITY_MARK: Record<ActivityKind, [icon: string, tone: string, label: string]> = {
+  plan: ['checklist', 'quiet', 'Plan agreed'],
+  handover: ['arrow-right', 'quiet', 'Handed over'],
+  built: ['edit', 'work', 'Changes'],
+  passed: ['beaker', 'done', 'Tests passed'],
+  failed: ['error', 'bad', 'Failed'],
+  asked: ['request-changes', 'bad', 'Asked for changes'],
+  sentback: ['reply', 'bad', 'Sent back'],
+  approved: ['check', 'done', 'Approved'],
+  yours: ['eye', 'needs', 'Your review'],
+  youapproved: ['pass-filled', 'done', 'You approved'],
+  youchanges: ['request-changes', 'bad', 'You asked for changes'],
+  added: ['git-merge', 'done', 'Added to the project'],
+  note: ['info', 'quiet', 'Noted'],
+  step: ['circle-small', 'quiet', 'A step'],
+};
+/** The steps a try is said with: what comes after the code review is the slice's, not a try's. */
+const TRIED = new Set(['Build', 'Test', 'Code Review']);
+const ChevronLine = () => (
+  <svg className="k-chev" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+  </svg>
+);
+
+/** A piece of an Activity line: words, an agent's name, code, a commit, or the lines it added and removed. */
+function Part({ part }: { part: ActivityPart }) {
+  return 'words' in part ? <>{part.words}</> : 'name' in part ? <b>{part.name}</b> : 'code' in part ? <code>{part.code}</code> : 'commit' in part ? <code className="k-code">{part.commit}</code> : <Delta added={part.added} removed={part.removed} />;
+}
+
 /**
- * History: the slice's story one revision at a time, newest first. Each is a timeline, oldest step first: built,
- * tested, reviewed, sent back and what for, put up, the owner's review, merged.
+ * Activity (stage 3, the signed-off mock-up's A2): what happened to the slice as one timeline, under the names of its
+ * steps, one line per entry (from `activityOf`, the one rule). Each line has its agents' initials in their own
+ * colours, the kind a small badge on them; what it holds (a brief, the plan, what the reviewers said, the files with
+ * their reasons) unfolds from it. "Show every step" adds the files read and the commands run behind each line.
  */
-function RevisionsTab({ entry, history, now }: { entry: SliceEntry; history: SliceEvent[]; now: number }) {
-  const stories = revisionStories(entry.slice.revisions ?? [], history, entry.slice.record?.sentBack ?? []);
-  if (!stories.length) {
-    return <p className="rl-muted">Nothing has happened to it yet.</p>;
+function ActivityTab({ bridge, entry, act, now }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; now: number }) {
+  const { specPath } = entry.slice;
+  const entries = useView<ActivityEntry[]>(bridge, `activity:${specPath}`);
+  const changes = useView<SliceChanges | null>(bridge, `changes:${specPath}`);
+  if (entries === undefined) {
+    return <p className="k-empty">Reading what happened…</p>;
   }
+  if (!entries.length) {
+    return <p className="k-empty">{entry.phase === 'plan' ? 'Nothing has happened yet: it has not been built.' : 'What happened before Relay kept a record of it is not recorded.'}</p>;
+  }
+  return <Activity entries={entries} files={changes?.files ?? []} act={act} now={now} />;
+}
+
+/** The timeline itself, from the slice's Activity entries; `files` are its change as it stands, to open a file's lines from. */
+export function Activity({ entries, files: changed, act, now, every: everyAtFirst = false }: { entries: ActivityEntry[]; files: SliceChanges['files']; act: SliceActions; now: number; every?: boolean }) {
+  const [every, setEvery] = useState(everyAtFirst);
+  const steps = entries.filter((one) => one.kind === 'step').length;
+  // (each agent its own colour, in the order they first appear; Relay and You their own)
+  const hues = new Map<string, string>();
+  for (const one of entries) {
+    for (const actor of one.actors) {
+      if (actor.name !== 'Relay' && actor.name !== 'You' && !hues.has(actor.name)) {
+        hues.set(actor.name, `k-tl-c${(hues.size % 4) + 1}`);
+      }
+    }
+  }
+  const hue = (name: string) => (name === 'Relay' ? 'k-tl-relay' : name === 'You' ? 'k-tl-you' : (hues.get(name) ?? 'k-tl-c1'));
+  const heading = (one: ActivityEntry) => `${one.step}${one.try > 1 && TRIED.has(one.step) ? ` · try ${one.try}` : ''}`;
+  const shown = entries.filter((one) => every || one.kind !== 'step');
+  const groups: { heading: string; entries: ActivityEntry[] }[] = [];
+  for (const one of shown) {
+    const last = groups.at(-1);
+    if (last && last.heading === heading(one)) {
+      last.entries.push(one);
+    } else {
+      groups.push({ heading: heading(one), entries: [one] });
+    }
+  }
+  const who = (actor: ActivityEntry['actors'][number]) =>
+    actor.sessionId ? (
+      <button type="button" className="k-tl-who" title={`Open ${actor.name}'s chat in this job`} onClick={() => act.openChat(actor.sessionId as string)}>
+        {actor.name}
+      </button>
+    ) : (
+      <b className="k-tl-who">{actor.name}</b>
+    );
+  const whoAll = (one: ActivityEntry) => one.actors.map((actor, at) => <Fragment key={`${actor.name}-${at}`}>{at ? ' and ' : ''}{who(actor)}</Fragment>);
+  /** The files of an entry, as the kit's Changes without its head: each with its reason (the entry says who). */
+  const filesOf = (files: NonNullable<NonNullable<ActivityEntry['detail']>['files']>) => (
+    <div data-diffs="">
+      <Changes
+        head={false}
+        files={files.map((file) => ({ ...(changed.find((one) => one.path === file.path) ?? { from: null, status: 'changed' as const, binary: false, big: false, hunks: [] }), path: file.path, added: file.added, removed: file.removed, who: '', why: file.why }))}
+        notes={{}}
+        onNotes={() => undefined}
+        onOpen={(path) => act.openFile(path)}
+        onHistory={(path) => act.openFile(path, 'history')}
+      />
+    </div>
+  );
+  const more = (one: ActivityEntry): ReactNode => {
+    const detail = one.detail;
+    if (!detail) {
+      return null;
+    }
+    if (detail.files?.length) {
+      return filesOf(detail.files);
+    }
+    if (detail.said?.length) {
+      return detail.said.map((said, at) => (
+        <div key={`${said.agent}-${at}`} className="k-tl-said">
+          <b>{said.agent}</b>
+          <Markdown text={said.text} />
+        </div>
+      ));
+    }
+    return detail.text ? (
+      <div className="k-tl-md">
+        <Markdown text={detail.text} />
+      </div>
+    ) : null;
+  };
+  const line = (one: ActivityEntry, key: string) => {
+    if (one.kind === 'step') {
+      return (
+        <div key={key} className="k-tl-step">
+          <span className="k-tl-dot" aria-hidden="true" />
+          <span className="k-tl-text">
+            {whoAll(one)}{' '}
+            {one.parts.map((part, at) => (
+              <Part key={at} part={part} />
+            ))}
+          </span>
+        </div>
+      );
+    }
+    const [icon, tone, label] = ACTIVITY_MARK[one.kind];
+    // (a failed test run is a beaker, as a passing one is)
+    const mark = one.kind === 'failed' && one.parts.some((part) => 'code' in part) ? 'beaker' : icon;
+    const chips = (
+      <span className="k-tl-chips" role="img" aria-label={label} title={label}>
+        {one.actors.map((actor, at) => (
+          <span key={`${actor.name}-${at}`} className={`k-tl-chip ${hue(actor.name)}`}>
+            {actor.name.charAt(0)}
+            {at === one.actors.length - 1 ? (
+              <span className={`k-tl-badge k-tl-${tone}`}>
+                <span className={`codicon codicon-${mark}`} aria-hidden="true" />
+              </span>
+            ) : null}
+          </span>
+        ))}
+      </span>
+    );
+    const words = (
+      <span className="k-tl-text">
+        {whoAll(one)}{' '}
+        {one.parts.map((part, at) => (
+          <Part key={at} part={part} />
+        ))}
+      </span>
+    );
+    const time = <span className="k-tl-when">{dayOf(one.at, now)}</span>;
+    const inside = more(one);
+    return inside ? (
+      <details key={key} className="k-tl-ev">
+        <summary className="k-tl-line">
+          {chips}
+          {words}
+          <ChevronLine />
+          {time}
+        </summary>
+        <div className="k-tl-more">{inside}</div>
+      </details>
+    ) : (
+      <div key={key} className="k-tl-ev">
+        <div className="k-tl-line">
+          {chips}
+          {words}
+          {time}
+        </div>
+      </div>
+    );
+  };
   return (
     <div className="k-stack">
-      {stories.map((story) => (
-        <Panel
-          key={story.n ?? 'next'}
-          title={story.n === null ? 'Next revision · being worked on, not put up yet' : `R${story.n} · ${story.current ? 'current' : `replaced by R${story.n + 1}`}`}
-          open
-          bar={
-            <>
-              {story.commit ? <code className="k-code">{story.commit}</code> : null}
-              <span className="rl-ago">{agoOf(story.at, now)}</span>
-            </>
-          }
-        >
-          <div className="rl-story">
-          {story.steps.map((step, index) => (
-            <div key={step.key} className="rl-tl">
-              <Dot of={step.tone === 'bad' ? 'bd' : step.tone === 'ok' ? 'ok' : 'num'}>{index + 1}</Dot>
-              <b>{step.title}</b>
-              <span className="rl-w">{agoOf(step.at, now)}</span>
-              {step.detail ? <span className="rl-d">{step.detail}</span> : null}
-              {step.words?.map((reviewer, at) => (
-                <details key={`${reviewer.agent}-${at}`} className="k-fold rl-d">
-                  <summary>
-                    <b>{reviewer.agent}</b>
-                    <span className="rl-muted">{reviewer.said ? 'what it asked for' : 'what it asked for was not kept'}</span>
-                  </summary>
-                  {reviewer.said ? <Markdown text={reviewer.said} /> : <p className="rl-muted">It was reviewed before Relay kept what reviewers say. Its words are in its chat in this job.</p>}
-                </details>
-              ))}
+      {steps ? (
+        <div className="k-line">
+          <Switch on={every} onChange={setEvery} label="Show every step" />
+          <span>Show every step</span>
+          <span className="k-hint">files read and commands run: {steps} more</span>
+        </div>
+      ) : null}
+      <div className="k-tl k-tl-a2">
+        {groups.map((group, at) => (
+          <Fragment key={`${group.heading}-${at}`}>
+            <div className="k-label k-tl-head">
+              <span>{group.heading}</span>
             </div>
-          ))}
-          {/* (put up and waiting for the owner: said as where its story stands now) */}
-          {story.current && entry.phase === 'yours' ? (
-            <div className="rl-tl">
-              <Dot of="no" />
-              <b>Waits for your review</b>
-              <span className="rl-w" />
-            </div>
-          ) : null}
-          </div>
-        </Panel>
-      ))}
+            {group.entries.map((one, index) => line(one, `${at}-${index}`))}
+          </Fragment>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1071,6 +1216,7 @@ function ChangesTab({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry;
         onNotes={keep}
         empty={changes.from === 'copy' ? 'Nothing changed yet: its builder is still reading.' : 'Its merge changed no files.'}
         onOpen={changes.from === 'copy' ? undefined : (file) => act.openFile(file)}
+        onHistory={(file) => act.openFile(file, 'history')}
         send={go && act.notes ? { label: go.label, to: go.to, run: (text) => void act.notes?.(specPath, text).then((sent) => sent && keep({})) } : undefined}
       />
     </>
@@ -1113,7 +1259,7 @@ export function SliceCard({ entry, act, now, onOpen }: { entry: SliceEntry; act:
 }
 
 /** The slice page: where it is, its title and its one line, and its tabs. */
-export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; job: JobView | undefined; now: number }) {
+export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; now: number }) {
   const { slice, milestone, phase } = entry;
   const chat = slice.chatId ?? slice.sessionId;
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
@@ -1160,12 +1306,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
       {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} /> : null}
       {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
       {tab === 'changes' ? <ChangesTab bridge={bridge} entry={entry} act={act} /> : null}
-      {/* (History: its story, one revision at a time, each a panel) */}
-      {tab === 'history' ? (
-        <div className="k-stack">
-          <RevisionsTab entry={entry} history={history} now={now} />
-        </div>
-      ) : null}
+      {/* (Activity: what happened to it, as one timeline under its steps) */}
+      {tab === 'activity' ? <ActivityTab bridge={bridge} entry={entry} act={act} now={now} /> : null}
       {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} entry={entry} act={act} now={now} /> : null}
       {/* (Git: where it merges, then where its work is in git, each part a panel) */}
       {tab === 'git' ? (
@@ -1184,65 +1326,6 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
           {runId ? <JobGit bridge={bridge} runId={runId} now={now} /> : <p className="rl-muted">It has no branch or worktree yet: they are made when it is built.</p>}
         </div>
       ) : null}
-    </>
-  );
-}
-
-/** Beside a slice: the agents on it, what its job handed out, and what happened to it. */
-export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceEntry; history: SliceEvent[]; job: JobView | undefined; now: number; /** An agent of the job is picked: its chat in this job, when it has one. */ onAgent(name: string, sessionId: string | null): void }) {
-  const agents = agentsOf(job);
-  const tasks = tasksFor(entry.slice, job);
-  const timeline = timelineOf(history);
-  return (
-    <>
-      <section>
-        <div className="k-label">
-          <span>Agents</span>
-          <b>{agents.length || ''}</b>
-        </div>
-        {agents.map((agent) => (
-          <button type="button" key={agent.name} className="rl-ag" title={agent.sessionId ? `Open ${agent.name}'s chat in this job` : `Open ${agent.name}`} onClick={() => onAgent(agent.name, agent.sessionId)}>
-            <Num round>{agent.name.charAt(0)}</Num>
-            <b>{agent.name}</b>
-            {agent.working ? <span className="k-spin" aria-label="At work" /> : <span />}
-            <span className="rl-sub">{agent.line}</span>
-          </button>
-        ))}
-        {!agents.length ? <p className="k-empty">{entry.phase === 'plan' ? 'None yet: it has not been started.' : 'Its job is no longer kept.'}</p> : null}
-      </section>
-      {/* (the steps under the title say how far it is; tasks are listed only when its plan has its own) */}
-      {(entry.slice.tasks ?? []).length ? (
-        <section>
-          <div className="k-label">
-            <span>Tasks</span>
-            <b>{tasks.length ? `${tasks.filter((task) => task.state === 'done').length} / ${tasks.length}` : ''}</b>
-          </div>
-          {tasks.map((task) => (
-            <div key={task.key} className="rl-task" title={task.full}>
-              <span>
-                {task.title}
-                {task.who ? <span className="rl-muted"> · {task.who}</span> : null}
-              </span>
-              <Dot of={task.state === 'done' ? 'ok' : task.state === 'work' ? 'wk' : task.state === 'failed' ? 'bd' : 'no'} />
-            </div>
-          ))}
-          {!tasks.length ? <p className="k-empty">Nothing has been handed out yet.</p> : null}
-        </section>
-    ) : null}
-      <section>
-        <div className="k-label">
-          <span>Timeline</span>
-        </div>
-        {timeline.map((item, index) => (
-          <div key={item.key} className="rl-tl">
-            <Dot of={item.tone === 'bad' ? 'bd' : item.tone === 'ok' ? 'ok' : 'num'}>{index + 1}</Dot>
-            <b>{item.title}</b>
-            <span className="rl-w">{agoOf(item.at, now)}</span>
-            {item.detail ? <span className="rl-d">{item.detail}</span> : null}
-          </div>
-        ))}
-        {!timeline.length ? <p className="k-empty">{entry.phase === 'plan' ? 'Nothing has happened yet.' : 'What happened before Relay kept a history is not recorded.'}</p> : null}
-      </section>
     </>
   );
 }

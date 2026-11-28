@@ -1,6 +1,5 @@
 import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Session } from '../../../src/shared/contracts/journal';
-import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { PHASE_WORD, SIDE_REQUESTS, type SliceEvent } from '../../../src/shared/contracts/slices';
 import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, slicePhase, sliceWaits, type Need } from '../../../src/shared/needs';
@@ -124,113 +123,6 @@ export function agoOf(at: number, now: number): string {
 
 const sentence = (text: string) => (text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}` : '');
 
-export interface TimelineEntry {
-  key: number;
-  title: string;
-  detail: string;
-  at: number;
-  tone: 'ok' | 'bad' | 'plain';
-}
-
-/** A slice's history as its timeline, earliest first: each move, each clash, each retry, in plain words. */
-export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
-  return [...events]
-    .sort((a, b) => a.seq - b.seq)
-    .map((event): TimelineEntry => {
-      const entry = { key: event.seq, at: event.at };
-      if (event.kind === 'clash') {
-        const settled = !/could not/.test(event.text);
-        return { ...entry, title: settled ? 'Clash settled' : 'Clash not settled', detail: sentence(event.text), tone: settled ? 'plain' : 'bad' };
-      }
-      if (event.kind === 'retry') {
-        return { ...entry, title: 'Retried', detail: sentence(event.text), tone: 'plain' };
-      }
-      if (event.kind === 'asked') {
-        return { ...entry, title: 'Asked for by an agent', detail: sentence(event.text), tone: 'plain' };
-      }
-      // (the owner's own verdict on a revision: "you approved the outcome of R1", "you asked for changes to R1: …")
-      if (event.kind === 'review') {
-        const approved = /^you approved/.test(event.text);
-        return { ...entry, title: approved ? 'You approved it' : 'You asked for changes', detail: sentence(event.text.replace(/^you (approved the outcome of|asked for changes to) /, '')), tone: approved ? 'ok' : 'plain' };
-      }
-      const phase = event.state ? STATE_PHASE[event.state] : 'build';
-      if (phase === 'failed') {
-        return { ...entry, title: 'Failed', detail: sentence(event.text), tone: 'bad' };
-      }
-      if (phase === 'done') {
-        return { ...entry, title: 'Done', detail: sentence(event.text || 'merged'), tone: 'ok' };
-      }
-      if (phase === 'build' && /^a follow-up\b/.test(event.text)) {
-        return { ...entry, title: 'A follow-up was started', detail: sentence(event.text.replace(/^a follow-up /, '')), tone: 'plain' };
-      }
-      // (back in Build from its tests or its review: "sent back by its review (Reviewer, UIDesigner): try 2 of 3")
-      const back = phase === 'build' ? /^sent back(?: by its (tests|review)(?: \(([^)]*)\))?)?: (.+)$/.exec(event.text) : null;
-      if (back) {
-        const names = (back[2] ?? '').split(', ').filter(Boolean);
-        const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
-        return { ...entry, title: back[1] === 'tests' ? 'The tests failed' : back[1] === 'review' ? 'The review asked for changes' : 'Sent back to be built again', detail: sentence(`${back[1] === 'review' && who ? `${who} sent it back. ` : ''}${back[3].charAt(0).toUpperCase()}${back[3].slice(1)} started`), tone: 'plain' };
-      }
-      // (what each phase means is on its step, under the slice's title: the timeline says only what happened)
-      return { ...entry, title: phase === 'build' && event.text === 'built again' ? 'Build started again' : `Moved to ${PHASE_NAME[phase]}`, detail: '', tone: 'plain' };
-    });
-}
-
-export interface RevisionStory {
-  /** Its number; null for work under way that has not been put up as a revision yet. */
-  n: number | null;
-  current: boolean;
-  commit: string | null;
-  at: number;
-  /** What happened on the way to it and after it was put up, oldest first. */
-  steps: (TimelineEntry & { /** What each reviewer asked for, when this step is a review sending it back. */ words?: { agent: string; said: string | null }[] })[];
-}
-
-/**
- * A slice's history told one revision at a time, newest first: for each, what happened on the way to it (built,
- * tested, reviewed, sent back and why), that it was put up, and what followed (the owner's review, the merge).
- * A build started after a revision was put up belongs to the next one.
- */
-export function revisionStories(revisions: NonNullable<PlanSlice['revisions']>, events: SliceEvent[], sentBack: NonNullable<NonNullable<PlanSlice['record']>['sentBack']> = []): RevisionStory[] {
-  const ordered = [...revisions].sort((a, b) => a.n - b.n);
-  const stories: RevisionStory[] = ordered.map((revision) => ({ n: revision.n, current: revision.current, commit: revision.commit, at: revision.at, steps: [] }));
-  const next: RevisionStory = { n: null, current: false, commit: null, at: 0, steps: [] };
-  let at = 0;
-  let back = 0;
-  for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
-    const startsBuild = event.kind === 'state' && event.state === 'building' && !/^sent back/.test(event.text);
-    while (at < ordered.length && startsBuild && event.at > ordered[at].at) {
-      at += 1;
-    }
-    const story = stories[at] ?? next;
-    const step: RevisionStory['steps'][number] = timelineOf([event])[0];
-    if (event.kind === 'state' && /^sent back by/.test(event.text)) {
-      step.words = sentBack[back]?.why === 'review' ? sentBack[back].by : undefined;
-      back += 1;
-    }
-    story.steps.push(step);
-    next.at = Math.max(next.at, event.at);
-  }
-  // (sent back, with no line in its history to hang it on: an older slice. It is said all the same, where it falls in time)
-  for (const time of sentBack.slice(back)) {
-    const index = ordered.findIndex((revision) => revision.at >= time.at);
-    const names = [...new Set(time.by.map((reviewer) => reviewer.agent))];
-    (stories[index] ?? next).steps.push({ key: -5000 - time.at, at: time.at, title: time.why === 'tests' ? 'The tests failed' : 'The review asked for changes', detail: time.why === 'tests' ? 'It went back to its builder.' : `${names.join(' and ') || 'A reviewer'} sent it back.`, tone: 'plain', words: time.why === 'review' ? time.by : undefined });
-    next.at = Math.max(next.at, time.at);
-  }
-  ordered.forEach((revision, index) => {
-    // (put up the moment its build was approved: said where it happened, among the rest)
-    const put: RevisionStory['steps'][number] = { key: -revision.n, at: revision.at, title: `Put up as R${revision.n}`, detail: revision.total ? `${revision.met} of ${revision.total} checks met. Approved by the reviewers.` : 'Approved by the reviewers. Its plan listed no checks.', tone: 'ok' };
-    const steps = stories[index].steps;
-    const after = steps.findIndex((step) => step.at > revision.at);
-    steps.splice(after < 0 ? steps.length : after, 0, put);
-    // (the owner's own verdict on it, when its history does not already say it)
-    if (revision.outcome && !steps.some((step) => step.title === 'You approved it' || step.title === 'You asked for changes')) {
-      steps.push({ key: -1000 - revision.n, at: revision.outcomeAt ?? revision.at, title: revision.outcome === 'approved' ? 'You approved it' : 'You asked for changes', detail: revision.outcome === 'approved' ? '' : `"${revision.outcomeText ?? ''}"`, tone: revision.outcome === 'approved' ? 'ok' : 'plain' });
-    }
-  });
-  return [...(next.steps.length ? [next] : []), ...stories.reverse()];
-}
-
 /** When a slice last reached each phase. */
 export function reachedAt(events: SliceEvent[]): Partial<Record<Phase, number>> {
   const reached: Partial<Record<Phase, number>> = {};
@@ -262,77 +154,6 @@ export function checksOf(slice: Pick<PlanSlice, 'checks'>): { met: number; total
 }
 
 export const KIND_WORD = { product: 'In the product', tests: 'Tests', hand: 'By hand' } as const;
-
-/**
- * A slice's tasks: its plan's own list, ticked by its builder, when its plan has one; otherwise what its
- * job handed out (build, tests, review).
- */
-export function tasksFor(slice: Pick<PlanSlice, 'tasks'>, job: JobView | undefined): TaskRow[] {
-  const planned = slice.tasks ?? [];
-  return planned.length ? planned.map((task, index) => ({ key: `plan-${index}`, title: task.text, who: '', state: task.done ? 'done' : 'todo' })) : tasksOf(job);
-}
-
-export interface TaskRow {
-  key: string;
-  title: string;
-  /** The task's title as its agent wrote it, when the row shows a shorter name. */
-  full?: string;
-  who: string;
-  state: 'done' | 'work' | 'failed' | 'todo';
-}
-
-const TONE_STATE = { done: 'done', working: 'work', waiting: 'work', failed: 'failed', idle: 'todo' } as const;
-
-/** What a slice's job has handed out, in order: each piece of work, who has it, and how it stands. */
-export function tasksOf(job: JobView | undefined): TaskRow[] {
-  let builds = 0;
-  return (job?.nodes ?? []).filter((node) => node.kind !== 'lead').map((node) => ({ key: node.id, title: taskName(node, node.role === 'build' && node.kind === 'agent' ? ++builds : 0), full: node.title || node.word, who: node.kind === 'tests' ? 'Relay' : node.agent, state: TONE_STATE[node.tone] }));
-}
-
-/**
- * A piece of a job's work in a few plain words. Agents title their tasks after the slice, so every row would
- * repeat its name: what kind of work it is says more. The title as written is kept beside it (`full`).
- */
-function taskName(node: JobView['nodes'][number], build: number): string {
-  const round = Number(/\(round (\d+)\)\s*$/.exec(node.title)?.[1] ?? 1);
-  if (node.kind === 'tests') {
-    return 'Run the tests';
-  }
-  if (node.role === 'build') {
-    return build > 1 ? 'Fix what the review found' : 'Build';
-  }
-  if (node.role === 'review') {
-    return round > 1 ? `Code review, try ${round}` : 'Code review';
-  }
-  if (/^Knowledge:/i.test(node.title)) {
-    return 'Update the knowledge';
-  }
-  if (/^Check the acceptance items/i.test(node.title)) {
-    return 'Confirm the checks';
-  }
-  if (/^Fix a failure/i.test(node.title)) {
-    return 'Fix the failing tests';
-  }
-  if (/^Settle a clash/i.test(node.title)) {
-    return 'Settle a merge clash';
-  }
-  // (anything else an agent asked for: its own title, without the slice's name or number in front, kept short)
-  const own = (node.title || node.word).replace(/^[^:]{0,40}:\s+/, '').trim() || node.word;
-  return own.length > 48 ? `${own.slice(0, 47).trimEnd()}…` : own;
-}
-
-/** The agents on a slice's job, each once, with what it is doing or last did. */
-export function agentsOf(job: JobView | undefined): { name: string; line: string; working: boolean; /** Its chat in this job, when it has one. */ sessionId: string | null }[] {
-  const seen = new Map<string, { name: string; line: string; working: boolean; sessionId: string | null }>();
-  for (const node of job?.nodes ?? []) {
-    if (node.kind === 'tests') {
-      continue;
-    }
-    // (its latest piece of work says where it is)
-    seen.set(node.agent, { name: node.agent, line: node.tone === 'working' && node.activity ? node.activity : node.kind === 'lead' ? (node.tone === 'working' ? 'Running the job' : 'Ran the job') : `${node.word}${node.title ? `: ${node.title}` : ''}`, working: node.tone === 'working', sessionId: node.sessionId ?? seen.get(node.agent)?.sessionId ?? null });
-  }
-  return [...seen.values()];
-}
 
 export interface ChatRow {
   id: string;

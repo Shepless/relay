@@ -35,8 +35,6 @@ export interface ChatInside {
   started(sessionId: string): void;
   openChat(sessionId: string): void;
   openJob(runId: string): void;
-  /** Relay shows this chat's agents, tasks and timeline beside it: the chat does not show its job a second time. */
-  context?: boolean;
   openFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void;
   /** A slice's page, by its plan's path; and the slice a job builds, by the job. */
   openSlice?(specPath: string): void;
