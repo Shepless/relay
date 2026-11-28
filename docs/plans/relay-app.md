@@ -1,6 +1,6 @@
 # Relay as an app: the plan
 
-Status: **stage 1 (part A) built on `feat/app`, 2026-11-28, waiting for the owner's try on the sandbox and argus; parts B to E not started.** It replaces the earlier draft "Making Relay fast"
+Status: **stage 1 (part A) built on `feat/app`, 2026-11-28, being tried by the owner on the sandbox projects; parts B to E not started. Relay is released once, as v1.0.0, when all five parts are built; argus is tried only then (owner, 2026-11-28).** It replaces the earlier draft "Making Relay fast"
 from the same day. When the owner agrees a part, what it decides moves into the three main documents as it is
 built (see [Keeping them true](../README.md#keeping-them-true)), and this plan moves to `docs/history/`.
 
@@ -470,8 +470,8 @@ having more than one.
     - Home's "all projects": built by asking each project's `Runtime` for its own part and labelling each row
       with its project, never by reading one project's store for another;
     - the menu-bar count.
-- **How many slices build at once is limited per project** (`plan.buildAtOnce`, as today) **and in total**
-  (new setting `agents.atOnce`, default 6). Several busy projects then can't overrun the AI tools' limits.
+- **How many slices build at once is limited per project** (`plan.buildAtOnce`, as today). **No limit in total**
+  (owner, 2026-11-28): the AI tools' usage limits are already handled by routing to the next tool.
 - **In the window,** what a screen holds (the selected slice, an open chat, a draft message) is kept per project.
   Switching project never shows the last project's item.
 - **Tests** (engine and app):
@@ -1088,11 +1088,11 @@ more than a few minutes.
 
 | Stage | What | Size | Release | Why here |
 | --- | --- | --- | --- | --- |
-| 1 | **A. The app**, with A.6 (views and instant buttons), running today's screens and engine | ~4 weeks | App 0.1 (beta), beside extension 0.15.x | Everything after it is built once, in the app, not built in VS Code and redone. Instant buttons and agents that survive updates come with it. |
-| 2 | **B. One kind of work** | ~1.5 weeks | App 0.2 | The foundation for C, D and E: one path for every piece of work. |
-| 3 | **C. Full visibility** | ~2 weeks | App 0.3 | Needs B (every change belongs to a slice). D builds on its one-writer rule. |
-| 4 | **D. Proven by tests** | ~2 weeks | App 0.4 | The biggest time saving. Needs B (every build is a slice) and C (one writer per copy, the record findings join). |
-| 5 | **E. Delivered and in progress** | ~1 week | App 1.0 | Needs D's tiers, findings and outcome. The extension is retired here. |
+| 1 | **A. The app**, with A.6 (views and instant buttons), running today's screens and engine | ~4 weeks | none | Everything after it is built once, in the app, not built in VS Code and redone. Instant buttons and agents that survive updates come with it. |
+| 2 | **B. One kind of work** | ~1.5 weeks | none | The foundation for C, D and E: one path for every piece of work. |
+| 3 | **C. Full visibility** | ~2 weeks | none | Needs B (every change belongs to a slice). D builds on its one-writer rule. |
+| 4 | **D. Proven by tests** | ~2 weeks | none | The biggest time saving. Needs B (every build is a slice) and C (one writer per copy, the record findings join). |
+| 5 | **E. Delivered and in progress** | ~1 week | **v1.0.0**, after the owner's try on argus | Needs D's tiers, findings and outcome. The extension is retired here. |
 
 - **About 10–11 weeks in all.**
 - **Each stage:**
@@ -1100,8 +1100,10 @@ more than a few minutes.
     wants (decision 6);
   - starts with a mock-up of what the owner will see, for the owner to agree (design first);
   - is built on its own branch;
-  - is tried in the app's dev build on the sandbox project, then on argus, before release.
-- **The extension stays usable until App 1.0.** Side Requests to it during the move are only for breakages.
+  - is tried by the owner in the app's dev build on the sandbox projects.
+- **One release, v1.0.0, when all five stages are built** (owner, 2026-11-28). Only then is it tried on argus, as
+  the finished product; what that try finds is fixed before the release.
+- **The extension stays usable until v1.0.0.** Side Requests to it during the move are only for breakages.
 
 ### Stage 1 decisions (owner, 2026-11-26)
 
@@ -1176,9 +1178,9 @@ Stage 1 is the largest, so it is broken down:
     the window has a line to the project it shows, and Home across every project a line to each. The switcher at
     the top of the sidebar (⌘0 all, ⌘1–9 a project), "Add a project…", the window reopening where it was left
     (`window.json`), the menu-bar count and quitting across every engine. With every project shown, the sidebar has
-    Home, Agents and Subscriptions only. Not yet: removing a project, and the total limit on agents at once
-    (`agents.atOnce`); each engine still reads the AI tools' models and usage itself.
-11. App tests, then the owner tries it on the sandbox and on argus.
+    Home, Agents and Subscriptions only. Not yet: removing a project; each engine still reads the AI tools'
+    models and usage itself. No total limit on agents at once (owner, 2026-11-28).
+11. The owner tries it on the sandbox projects. App tests dropped by the owner (too slow). argus waits for v1.0.0.
 
 ---
 
