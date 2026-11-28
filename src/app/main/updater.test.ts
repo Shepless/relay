@@ -52,7 +52,11 @@ suite('Updates from GitHub', () => {
     assert.equal(updater.install('/Applications/Relay.app', 1, () => assert.fail('nothing is ready, so nothing quits')), false);
   });
 
-  test('a newer release signed with Relay\'s key is downloaded, unpacked and said to be ready, once', async () => {
+  test('a newer release signed with Relay\'s key is downloaded, unpacked, signed for this Mac and said to be ready, once', async function () {
+    // (unpacked with the Mac's own ditto, as the installed app does)
+    if (process.platform !== 'darwin') {
+      this.skip();
+    }
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
     fs.mkdirSync(path.join(work, 'Relay.app', 'Contents', 'MacOS'), { recursive: true });
     fs.writeFileSync(path.join(work, 'Relay.app', 'Contents', 'MacOS', 'Relay'), '#!/bin/sh\n', { mode: 0o755 });
@@ -66,9 +70,11 @@ suite('Updates from GitHub', () => {
         ? (asked++, new Response(JSON.stringify({ tag_name: 'v1.0.1', assets: [{ name: 'Relay-1.0.1-mac-arm64.zip', url: 'https://api.github.com/zip' }, { name: 'Relay-1.0.1-mac-arm64.zip.sig', url: 'https://api.github.com/sig' }] })))
         : new Response(url.endsWith('/zip') ? zip : sign(zip))) as unknown as typeof globalThis.fetch;
     const folder = path.join(work, 'updates');
-    const updater = new Updater({ version: '1.0.0', folder, token: async () => 'token', fetch, tell: (state) => told.push(state), log: () => undefined, key });
+    const sealed: string[] = [];
+    const updater = new Updater({ version: '1.0.0', folder, token: async () => 'token', fetch, tell: (state) => told.push(state), log: () => undefined, key, seal: async (app) => void sealed.push(app) });
     await updater.check();
     assert.deepEqual([told, updater.state()], [[{ version: '1.0.1' }], { version: '1.0.1' }]);
+    assert.deepEqual(sealed, [path.join(folder, '1.0.1', 'Relay.app')]);
     assert.ok(fs.existsSync(path.join(folder, '1.0.1', 'Relay.app', 'Contents', 'MacOS', 'Relay')));
     // (checked again later: the same release is not downloaded or said twice)
     await updater.check();

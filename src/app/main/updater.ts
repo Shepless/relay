@@ -6,7 +6,8 @@ import * as path from 'node:path';
 /**
  * Relay updating itself from its GitHub releases (docs/plans/relay-app.md, "Updates from GitHub"). GitHub builds,
  * tests and publishes each release with the app as a zip and that zip's signature, made with Relay's own key; the
- * installed app checks now and then, downloads a newer one, keeps it only when the signature is good, and says so.
+ * installed app checks now and then, downloads a newer one, keeps it only when the signature is good, signs it for
+ * this Mac (the releases are built on the owner's Linux home server, which cannot), and says so.
  * The owner presses "Update to x.y.z": Relay waits for its agents to finish the step under way, quits, and a small
  * script swaps the app and opens it again. No Apple account: the key is Relay's own (UPDATE_KEY below).
  */
@@ -79,7 +80,15 @@ export interface UpdaterDeps {
   log(event: string, facts?: Record<string, unknown>): void;
   /** The key a download must be signed with: Relay's own (tests give their own). */
   key?: string;
+  /**
+   * Signs the unpacked app for this Mac, as a build here is signed (`codesign --sign -`): releases are built on the
+   * owner's Linux home server, which cannot, and a Mac with Apple Silicon runs nothing unsigned. Tests give their own.
+   */
+  seal?(app: string): Promise<void>;
 }
+
+/** Signs an app ad hoc, for this Mac only: what `npm run app:build` does after building. */
+const sealHere = (app: string) => new Promise<void>((resolve, reject) => execFile('codesign', ['--force', '--deep', '--sign', '-', app], (error) => (error ? reject(error) : resolve())));
 
 export class Updater {
   private ready: { version: string; app: string } | undefined;
@@ -147,6 +156,8 @@ export class Updater {
     if (!fs.existsSync(path.join(app, 'Contents', 'MacOS', 'Relay'))) {
       throw new Error(`release ${release.tag_name} unpacked without Relay.app`);
     }
+    // (only once it is known to be Relay's own: signed for this Mac, so it can run; one that cannot be is not offered)
+    await (this.deps.seal ?? sealHere)(app);
     this.ready = { version, app };
     this.deps.log('update.ready', { version });
     this.deps.tell(this.state());

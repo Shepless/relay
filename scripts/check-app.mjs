@@ -19,13 +19,20 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** Throws, with what went wrong, when the built app is not fit to install. */
+/**
+ * Throws, with what went wrong, when the built app is not fit to install. On a Mac all of it, with the app's own
+ * program. Elsewhere (GitHub's builds run on the owner's Linux home server) the Mac program cannot run: its code is
+ * checked with this machine's build of the same Electron (the same Node inside), and the window, which needs a Mac,
+ * is checked on a Mac before the first install (npm run app:install) and by the dry run's download.
+ */
 export async function checkBuiltApp(app = path.join(ROOT, 'release-build', 'mac-arm64', 'Relay.app')) {
-  const program = path.join(app, 'Contents', 'MacOS', 'Relay');
+  const mac = process.platform === 'darwin';
+  const own = path.join(app, 'Contents', 'MacOS', 'Relay');
   const resources = path.join(app, 'Contents', 'Resources', 'app');
-  if (!fs.existsSync(program)) {
+  if (!fs.existsSync(own)) {
     throw new Error(`There is no app to check at ${app}.`);
   }
+  const program = mac ? own : (await import('electron')).default;
   const asNode = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
 
   // 1. A store opens, with the Node inside the app
@@ -55,7 +62,10 @@ export async function checkBuiltApp(app = path.join(ROOT, 'release-build', 'mac-
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'check', version: '1' } } })}\n`);
   });
 
-  // 3. The app starts, its engine opens a project's store, and its window is drawn
+  // 3. The app starts, its engine opens a project's store, and its window is drawn (a Mac's program, on a Mac)
+  if (!mac) {
+    return;
+  }
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-check-'));
   try {
     const home = path.join(scratch, 'home');
@@ -90,7 +100,7 @@ export async function checkBuiltApp(app = path.join(ROOT, 'release-build', 'mac-
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   checkBuiltApp(process.argv[2])
-    .then(() => console.log('✓ The built app starts, opens a store, and runs the agents\' tool server.'))
+    .then(() => console.log(process.platform === 'darwin' ? '✓ The built app starts, opens a store, and runs the agents\' tool server.' : '✓ The built app\'s code opens a store and runs the agents\' tool server (its window is checked on a Mac).'))
     .catch((error) => {
       console.error(`✗ ${error?.message ?? String(error)}`);
       process.exit(1);
