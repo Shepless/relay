@@ -28,8 +28,9 @@ import { loadWorkflows, workflowDirs } from '../workflows/WorkflowDefinitions';
  */
 const RELAY_TOOLS_NOTE = `<relay-tools>
 Relay's own tools never wait for another agent. A call returns at once; you end your turn; the result arrives later as a new message that starts your next turn. Never wait in a loop and never poll.
-- A change to build, check and review: review_loop_start. Relay runs the project check itself; do not run the full check yourself when it will.
-- Other work for another agent: run_create, then task_create, then worker_start. Its report arrives as a message.
+- A change to the project, asked for in a chat with the user: write it as a slice with slice_save, in the milestone it belongs to, or in Side Requests when none fits, then start it with slice_build. Relay builds, tests and reviews it, and the user sees it on their Roadmap and Board. However small the change, it is a slice: you never edit the project yourself.
+- Building a slice you were given to build: review_loop_start. Relay runs the project check itself; do not run the full check yourself when it will.
+- Research, a diagnosis or a design question for another agent: run_create, then task_create, then worker_start. Its report arrives as a message. In a chat with the user, those helpers only look and answer; a change they find is needed becomes a slice.
 - A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
 - Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). It is added at once: nothing waits for anyone to accept it.
 - A question for the user: ask_user. A decision that blocks a task: gate_create.
@@ -252,7 +253,9 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       // The agent file decides what a chat runs on, and whether its agent may only look
       settingsFor: (session) => {
         const definition = getAgentConfigs()[session.agentName]?.definition;
-        return definition && { model: definition.model, effort: definition.effort, access: definition.access };
+        // (the team's lead, the agent chats start with, plans and never edits the project: whatever its file says, it
+        // only reads; a change is a slice that a builder makes (stage 2, docs/plans/relay-app.md B.1))
+        return definition && { model: definition.model, effort: definition.effort, access: definition.isDefault ? 'read' : definition.access };
       },
       // Which AI tool and model a new chat starts on: the agent's own, unless its usage is running
       // out (then its fallbacks, in order), or it reviews work built on the same model family

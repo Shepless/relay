@@ -57,6 +57,8 @@ suite('Orchestration', function () {
     world.agents.Critic.onDispatch = [{ wait: 1200 }, report('succeeded', 'did $task')];
     world.agents.Lead.onMail = [{ relay: { tool: 'run_finish', args: { runId: '$run', outcome: 'completed' } } }];
     runtime = await world.start();
+    // (a chat in charge of building a slice: only there are builds started by hand)
+    runtime.tools.buildsSlice = () => true;
     const lead = await open('Lead');
     runtime.sessions.send(lead.id, {
       source: 'user',
@@ -371,18 +373,36 @@ suite('Orchestration', function () {
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_services', { do: 'log', name: 'db' }), { text: 'services: log db', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_backup', { do: 'now' }), { text: 'backups: now', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_build', { slice: 'a.md' }), { text: 'Refused: its plan is the user\'s to agree first', isError: true });
-    // An agent set to read only looks, and changes nothing
+    // An agent set to read only changes no files; in a chat with the user it still keeps the roadmap through Relay
+    // (the Lead plans and never edits: stage 2)
     const usual = runtime.tools.readOnly;
     runtime.tools.readOnly = () => true;
-    assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }), { text: 'Refused: you are set to read only, so you cannot use slice_mark to change anything. Tell the user what you would do; they can do it, or ask an agent that may.', isError: true });
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }), { text: 'Marked.', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_run', { do: 'status' }), { text: 'Refused: not in this test', isError: true });
-    assert.match((await callTool(runtime.tools, lead.id, 'product_run', { do: 'start' })).text, /^Refused: you are set to read only/);
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'roadmap_item', { slice: 'a.md' }), { text: 'Slice: a.md\nStands: Failed', isError: false });
     runtime.tools.readOnly = usual;
-    assert.equal(asked.length, 1);
+    assert.equal(asked.length, 2);
     // A reason is asked for, and an agent given a task by another cannot change the roadmap
     assert.match((await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'ok' })).text, /^Refused: the arguments are not valid/);
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main' }), { text: 'Refused: you have no tool named slice_mark.', isError: true });
+  });
+
+  test('outside a slice\'s build nothing is built by hand: a change is a slice; helpers only look and answer, in the chat\'s own folder', async () => {
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId } = value(runtime.orchestrator.runCreate(lead.id, { objective: 'look into it' })) as { runId: string };
+    const told = /^Refused: here, a change to the project is a slice\. Write it with slice_save .* start it with slice_build/;
+    assert.match((await callTool(runtime.tools, lead.id, 'review_loop_start', { title: 'Fix it', spec: 'fix it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })).text, told);
+    assert.match((await callTool(runtime.tools, lead.id, 'task_create', { runId, title: 'fix', spec: 'fix it', role: 'build' })).text, told);
+    assert.match((await callTool(runtime.tools, lead.id, 'run_create', { objective: 'build it', specPath: '.relay/milestones/m/01-a.md' })).text, told);
+    // A helper for research is given the task, to look and answer only, in the chat's own folder (no copy)
+    const asked = await callTool(runtime.tools, lead.id, 'task_create', { runId, title: 'why', spec: 'find out why', role: 'other' });
+    assert.equal(asked.isError, false, asked.text);
+    const taskId = (JSON.parse(asked.text) as { taskId: string }).taskId;
+    assert.deepEqual(runtime.orchestration.taskOptions(taskId), { lookOnly: true });
+    // In charge of a slice's build, the same calls go through
+    runtime.tools.buildsSlice = () => true;
+    assert.equal((await callTool(runtime.tools, lead.id, 'task_create', { runId, title: 'fix', spec: 'fix it', role: 'build' })).isError, false);
   });
 
   test('pack text reaches a session at most once per content; a second dispatch to the same session carries none', async () => {

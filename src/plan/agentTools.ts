@@ -157,14 +157,18 @@ export function agentTools(
       if (!root || !found) {
         return noSlice(input.slice);
       }
-      const started = await plan.build(found.slice.specPath, false);
+      // Asked for in a chat with the owner: asking was the go-ahead, so its plan counts as agreed (B.3). A slice planned
+      // on the Roadmap is the owner's to agree and build there
+      const chat = runtime.journal.getSession(who.sessionId);
+      const askedInChat = !!chat && chat.dispatchId === null && chat.runner?.byOwner === true;
+      const started = await plan.build(found.slice.specPath, askedInChat);
       if (started.problem) {
         return refused(started.problem);
       }
       if (started.needsAgreement) {
         return refused(started.needsAgreement === 'draft' ? 'its plan is the user\'s to agree first, on their Roadmap. Tell them it is ready to agree; do not build it until they have.' : 'its plan was changed after the user agreed it, so it is theirs to agree again, on their Roadmap.');
       }
-      runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be built`);
+      runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be built${askedInChat ? ', as the user asked in that chat' : ''}`);
       return said(`Building ${found.slice.title} has started, in a chat of its own. Relay builds, tests, reviews and merges it; you do not need to wait for it or watch it.`);
     },
     async tryAgain(who, input) {

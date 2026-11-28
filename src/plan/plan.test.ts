@@ -119,4 +119,20 @@ suite('The plan, wherever Relay runs', () => {
     assert.match(JSON.stringify(shown[1]), /Multiply/);
     assert.equal((await tools.knowledge(who, {})).problem?.includes('not in the Relay app yet'), true, 'knowledge says plainly it comes later');
   });
+
+  test('a slice built because the owner asked for it in a chat counts as agreed by the asking; one built from a helper\'s chat is the owner\'s to agree', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const plan = createPlan(env(root), runtime, () => undefined);
+    const tools = agentTools(runtime, plan, () => root, undefined, undefined, async () => null);
+    const chatOf = (byOwner: boolean) => {
+      const session = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: root });
+      runtime.journal.setRunnerInfo(session.id, { runner: { byOwner } });
+      return { sessionId: session.id, agent: 'Lead', chat: byOwner ? 'Fix it' : 'A job' };
+    };
+    const theirs = await tools.build(chatOf(false), { slice: '.relay/milestones/m1/01-a.md' });
+    assert.match(String(theirs.problem), /the user's to agree first/);
+    const asked = await tools.build(chatOf(true), { slice: '.relay/milestones/m1/01-a.md' });
+    assert.doesNotMatch(String(asked.problem), /to agree/);
+  });
 });

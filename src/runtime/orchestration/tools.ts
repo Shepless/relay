@@ -28,6 +28,11 @@ export interface ToolContext {
   propose(caller: string, input: { kind: 'note' | 'topic'; topic?: string; title?: string; text: string; why?: string }): Outcome<Record<string, unknown>>;
   /** True when the session may coordinate workers of its own (the depth limit). */
   mayCoordinate(session: Session): boolean;
+  /**
+   * True when the session is building a slice: it, or the chat it works for, is in charge of a slice's job. Only
+   * there are builds started by hand; anywhere else a change to the project is a slice (B.1). Without it: anywhere.
+   */
+  buildsSlice?(session: Session): boolean;
   /** The session's agent is set to read only: it may look at the roadmap and the project through Relay, not change them. */
   readOnly?(session: Session): boolean;
   /** What Relay's screens can do with the roadmap, the product and the project (see relayActions.ts). Absent without a host. */
@@ -472,6 +477,8 @@ const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
 const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run', 'knowledge_status']);
+/** Of those, the ones an agent that plans but never edits (the Lead) still uses in its chats: they act through Relay, not on the files. */
+const ROADMAP_KEEPING = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run', 'knowledge_status']);
 /** A call to one of them that only reads: what is running and its log, the knowledge topics as they stand. */
 const relayReads = (name: string, args: Record<string, unknown>): boolean => (name === 'product_run' && (args.do === 'status' || args.do === 'log')) || (name === 'knowledge_status' && args.refresh === undefined);
 
@@ -488,12 +495,23 @@ export async function callTool(context: ToolContext, caller: string, name: strin
   if (!checked.ok) {
     return { text: `Refused: the arguments are not valid (${checked.issues.join('; ')}).`, isError: true };
   }
-  // An agent set to read only looks through Relay's own actions; it changes nothing with them
   const session = context.session(caller);
-  if (session && RELAY_CHANGES.has(name) && context.readOnly?.(session) && !relayReads(name, checked.value)) {
+  // Outside a slice's build, nothing is built by hand: a change to the project is a slice, written and started
+  // with the slice tools; helpers only look and answer
+  const building = !session || !context.buildsSlice || context.buildsSlice(session);
+  const given = checked.value as { role?: unknown; specPath?: unknown };
+  if (!building && (name === 'review_loop_start' || (name === 'task_create' && given.role === 'build') || (name === 'run_create' && given.specPath))) {
+    return { text: `Refused: here, a change to the project is a slice. Write it with slice_save (in the milestone it belongs to, or in Side Requests when none fits) and start it with slice_build: Relay builds, tests and reviews it. Helpers you start with task_create and worker_start only look and answer.`, isError: true };
+  }
+  // An agent set to read only looks through Relay's own actions; it changes nothing with them. In a chat with the
+  // owner (not a helper's) it may still keep the roadmap with them: they change Relay's records, not the project's files
+  if (session && RELAY_CHANGES.has(name) && context.readOnly?.(session) && !relayReads(name, checked.value) && (session.dispatchId !== null || !ROADMAP_KEEPING.has(name))) {
     return { text: `Refused: you are set to read only, so you cannot use ${name} to change anything. Tell the user what you would do; they can do it, or ask an agent that may.`, isError: true };
   }
   const reply = await found.run(context, caller, checked.value);
+  if (!building && name === 'task_create' && reply.ok && typeof reply.value.taskId === 'string') {
+    context.orchestrator.lookOnlyTask(reply.value.taskId);
+  }
   // (an answer that is only words is given as words, not wrapped)
   const words = reply.ok && Object.keys(reply.value).length === 1 && typeof reply.value.text === 'string' ? reply.value.text : undefined;
   return reply.ok ? { text: words ?? JSON.stringify(reply.value), isError: false } : { text: `Refused: ${reply.detail}`, isError: true };

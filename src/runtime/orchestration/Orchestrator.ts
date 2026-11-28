@@ -130,6 +130,17 @@ export class Orchestrator {
     return ok({ taskId, dispatchId: started.value.dispatchId as string, ended });
   }
 
+  /**
+   * A task that only looks and answers (research, a diagnosis, a design question): whoever does it may not change
+   * files, and works in its coordinator's own folder. In a chat that is not building a slice, every task is one: a
+   * change to the project is a slice (stage 2, docs/plans/relay-app.md B.1).
+   */
+  lookOnlyTask(taskId: string): void {
+    const options = { ...((this.deps.store.taskOptions(taskId) as Record<string, unknown> | undefined) ?? {}), lookOnly: true };
+    this.rivals.set(taskId, options);
+    this.deps.store.setTaskOptions(taskId, options);
+  }
+
   /** For a runtime procedure: its one message to the coordinator, when it ends. */
   notifyCoordinator(run: Run, coordinatorSessionId: string, mail: { subject: string; body: string; payload: Record<string, unknown> }): void {
     const copy = this.inItsCopy(run);
@@ -375,7 +386,9 @@ export class Orchestrator {
     }
     store.setTaskState(task.id, 'dispatched');
     this.deps.log.info('dispatch.created', { runId: task.runId, taskId: task.id, dispatchId: created.value.id, attempt: created.value.attempt, agent: input.agent });
-    this.later(this.launch(run.value, task, created.value, input.worktree ?? 'run', reuse));
+    // (a helper that only looks works in its coordinator's own folder: it changes nothing, so it needs no copy)
+    const looks = (store.taskOptions(task.id) as { lookOnly?: boolean } | undefined)?.lookOnly === true;
+    this.later(this.launch(run.value, task, created.value, input.worktree ?? (looks ? 'current' : 'run'), reuse));
     return ok({
       dispatchId: created.value.id,
       taskId: task.id,

@@ -773,6 +773,16 @@ export class Runtime {
           return refuse('conflict', 'the report could not be written');
         },
       },
+      buildsSlice: (session) => {
+        // (it, or a chat it works for, is in charge of a slice's job)
+        const jobs = this.orchestration.listRuns().filter((run) => run.specPath);
+        for (let current: Session | undefined = session; current; current = current.parentSessionId ? this.journal.getSession(current.parentSessionId) : undefined) {
+          if (jobs.some((run) => run.coordinatorSessionId === current?.id)) {
+            return true;
+          }
+        }
+        return false;
+      },
       mayCoordinate: (session) => {
         let depth = 0;
         for (let current: Session | undefined = session; current?.parentSessionId; current = this.journal.getSession(current.parentSessionId)) {
