@@ -23,7 +23,7 @@ import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
-import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent } from './Slices';
+import { Inline, NeedPage, SLICE_TABS, SliceCard, SliceItem, type SliceActions, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent } from './Slices';
 import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
@@ -940,6 +940,15 @@ suite('Product (the approved design)', () => {
 });
 
 suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
+  test('a slice started from a chat is a card in the reply: how it stands, where it belongs, its steps and checks, with Change the plan and Stop while it is built', () => {
+    const calls: string[] = [];
+    const act = { refine: (specPath: string) => calls.push(`refine ${specPath}`), stop: (specPath: string) => calls.push(`stop ${specPath}`) } as unknown as SliceActions;
+    const html = renderToStaticMarkup(<SliceCard entry={entry('07')} act={act} now={NOW} onOpen={() => undefined} />);
+    assert.match(html, /<section class="k-box rl-slicecard" aria-label="Timeline">.*Foundation · slice 07.*<h3><button[^>]*>Timeline<\/button><\/h3>.*rl-steps.*Checks.*>Change the plan<\/button><button[^>]*>Stop<\/button>/);
+    // (not being built: nothing to stop)
+    assert.doesNotMatch(renderToStaticMarkup(<SliceCard entry={entry('04')} act={act} now={NOW} onOpen={() => undefined} />), />Stop</);
+  });
+
   test('Side Requests is shown by the short tag Side; every other milestone by its id', () => {
     assert.deepEqual([tagOf('side-requests'), tagOf('M1')], ['Side', 'M1']);
   });

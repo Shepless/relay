@@ -27,7 +27,7 @@ import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
 import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicSide, topicLine } from './Sections';
-import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
+import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar, SlideOver } from '../kit';
 import { RoadmapMap } from './Roadmap';
@@ -506,6 +506,11 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     openSliceOfRun: (runId: string) => {
       const built = entries.find((entry) => entry.slice.runId === runId || entry.slice.copyRunId === runId || entry.slice.record?.runId === runId);
       open(built ? { kind: 'slice', specPath: built.slice.specPath, tab: 'overview' } : { kind: 'job', runId });
+    },
+    // (a slice the Lead started from the chat: its card in the reply, from the same plan every screen reads)
+    sliceCard: (specPath: string) => {
+      const entry = entries.find((candidate) => candidate.slice.specPath === specPath.replace(/\\/g, '/'));
+      return entry ? <SliceCard entry={entry} act={sliceAct} now={now} onOpen={() => open({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })} /> : null;
     },
   };
 

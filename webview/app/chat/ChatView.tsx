@@ -41,6 +41,8 @@ export interface ChatInside {
   /** A slice's page, by its plan's path; and the slice a job builds, by the job. */
   openSlice?(specPath: string): void;
   openSliceOfRun?(runId: string): void;
+  /** A slice started from a chat, as its card in the reply (stage 2, B.3). */
+  sliceCard?(specPath: string): ReactNode;
 }
 
 /** The AI tools by the names the owner knows them by, for the chip beside the message box. */
@@ -224,6 +226,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   const actions: ExchangeActions = {
     openSlice: inside?.openSlice,
     openSliceOfRun: inside?.openSliceOfRun,
+    sliceCard: inside?.sliceCard,
     cwd: session.cwd,
     openLink: (href) => {
       if (isWebLink(href)) {

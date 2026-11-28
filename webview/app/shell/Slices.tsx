@@ -1077,6 +1077,41 @@ function ChangesTab({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry;
   );
 }
 
+
+/**
+ * A slice started from a chat, as its card in the reply (stage 2, B.3; the signed-off mock-up, screen A): how it
+ * stands, where it belongs, its steps and its checks, with the two things that can be done from there. Change the
+ * plan stops it first when it is being built, and opens the chat with the Lead about its plan.
+ */
+export function SliceCard({ entry, act, now, onOpen }: { entry: SliceEntry; act: SliceActions; now: number; onOpen(): void }) {
+  const { slice, milestone, phase } = entry;
+  const stands = standingOf(entry);
+  const building = phase === 'build' || phase === 'test' || phase === 'review';
+  return (
+    <section className="k-box rl-slicecard" aria-label={slice.title}>
+      <div className="k-line">
+        <span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>
+        <span className="k-hint">
+          {milestone.title} · slice {entry.n}
+        </span>
+      </div>
+      <h3>
+        <Button variant="link" onClick={onOpen}>
+          {slice.title}
+        </Button>
+      </h3>
+      <Steps entry={entry} history={[]} now={now} />
+      <Checks entry={entry} act={act} now={now} />
+      {act.refine || (building && act.stop) ? (
+        <div className="k-line">
+          {act.refine && phase !== 'done' ? <Button onClick={() => (building && act.stop?.(slice.specPath), act.refine?.(slice.specPath))}>Change the plan</Button> : null}
+          {building && act.stop ? <Button onClick={() => act.stop?.(slice.specPath)}>Stop</Button> : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 /** The slice page: where it is, its title and its one line, and its tabs. */
 export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; job: JobView | undefined; now: number }) {
   const { slice, milestone, phase } = entry;

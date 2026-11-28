@@ -172,6 +172,8 @@ export interface Exchange {
   route?: string;
   /** Files it showed the owner (Relay's "show a file"): a line each in the reply, that opens it. */
   shown: string[];
+  /** Slices it started building (Relay's slice_build), by their plans' paths: a card each in the reply (stage 2, B.3). */
+  built: string[];
 }
 
 /** What Relay's own tools did, when the agent gave no line of its own; read from the tool's input. */
@@ -247,6 +249,10 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
       if (shown && !target.shown.includes(shown)) {
         target.shown.push(shown);
       }
+      const built = builtSlice(item);
+      if (built && !target.built.includes(built)) {
+        target.built.push(built);
+      }
     } else if (item.kind === 'assistant_message') {
       target.answer.push(item);
     } else if (item.kind === 'question') {
@@ -296,7 +302,7 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
       }
       continue;
     }
-    const exchange: Exchange = { key: block.part ? `${block.turn?.id}:${block.part}` : block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [] };
+    const exchange: Exchange = { key: block.part ? `${block.turn?.id}:${block.part}` : block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [], built: [] };
     route = undefined;
     if (block.opening) {
       exchange.opening = openingOf(block.opening, block.turn, asked);
@@ -372,6 +378,16 @@ export function withoutSummary(text: string): string {
 }
 
 /** The file an agent showed the owner with Relay's "show a file", from that step; or undefined. */
+/** The slice a call of Relay's slice_build started, by its plan's path: only one that went through (not refused). */
+export function builtSlice(item: Item): string | undefined {
+  if (item.kind !== 'tool_call' || item.payload.state !== 'completed') {
+    return undefined;
+  }
+  const name = String(item.payload.title ?? item.payload.runnerTool ?? '');
+  const raw = (item.payload.rawInput ?? {}) as Record<string, unknown>;
+  return RELAY_TOOL.exec(name)?.[1] === 'slice_build' && typeof raw.slice === 'string' && raw.slice.trim() ? raw.slice.trim() : undefined;
+}
+
 export function shownFile(item: Item): string | undefined {
   if (item.kind !== 'tool_call') {
     return undefined;

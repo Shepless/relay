@@ -5178,6 +5178,16 @@ body.vscode-high-contrast .gg-l1 {
 }
 
 /* The owner's own review of an outcome: what is asked of them, and their words when they ask for changes */
+/* A slice started from a chat, as its card in the reply (stage 2): its title, steps and checks, as on its page */
+.rl-slicecard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+}
+.rl-slicecard h3 {
+  margin: 0;
+  font-size: var(--k-t-md);
+}
 .rl-review {
   border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
 }

@@ -12,7 +12,7 @@ import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
-import { buildTranscript, chatStatus, exchangesOf, folderOf, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts } from './model';
+import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts } from './model';
 import { ExchangeView, Lightbox, routeSaid, unsaid } from './Exchange';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { ChatList, FileModal } from '../shell/Sections';
@@ -250,6 +250,16 @@ suite('Chat rendering from journal fixtures', () => {
     // (an AI tool that can be steered takes the message into the reply it is on: Steer says it does not stop)
     assert.match(box({ agent: 'Lead', steers: true, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined }), /<b>Steer<\/b><kbd>⌘↵<\/kbd><span>Lead reads this now, without stopping<\/span>/);
     assert.match(box({ agent: 'Lead', tool: 'Claude Code', options: [{ id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }] }] }), /<span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code · Fable 5\.2/);
+  });
+
+  test('a slice the agent started from the chat (slice_build) is a card in its reply, drawn by Relay\'s window; one refused is not', () => {
+    const built = (state: string, slice = '.relay/milestones/M1/04-draft.md') => item('tool_call', 'b1', { title: 'mcp__relay__slice_build', state, rawInput: { slice } });
+    assert.equal(builtSlice(built('completed')), '.relay/milestones/M1/04-draft.md');
+    assert.equal(builtSlice(built('failed')), undefined);
+    const [exchange] = exchangesOf(buildTranscript([turn('b1', 1, 'user', 'ended')], [item('user_message', 'b1', { text: 'keep what I type' }), built('completed'), item('assistant_message', 'b1', { text: 'It is being built now.' })]), null, stepTitle);
+    assert.deepEqual(exchange.built, ['.relay/milestones/M1/04-draft.md']);
+    const html = renderToStaticMarkup(<ExchangeView exchange={exchange} actions={{ ...actions, sliceCard: (specPath) => <i className="card">{specPath}</i> }} agent="Lead" />);
+    assert.match(html, /<i class="card">\.relay\/milestones\/M1\/04-draft\.md<\/i>/);
   });
 
   test('a message the owner steered the agent with is where they sent it: the reply goes on under it as its answer, and the part before it has ended', () => {

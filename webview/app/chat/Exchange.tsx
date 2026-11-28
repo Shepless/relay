@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
@@ -15,6 +15,8 @@ import { folderOf, took, withoutSummary, workCounts, type Exchange, type Step, t
 export interface ExchangeActions extends ItemActions {
   /** A slice opened by its plan's path, or by the job building it. */
   openSlice?(specPath: string): void;
+  /** A slice started from this chat, as its card (drawn by Relay's window, which knows the plan); none in a chat's own tab. */
+  sliceCard?(specPath: string): ReactNode;
   openSliceOfRun?(runId: string): void;
 }
 
@@ -51,7 +53,7 @@ export function ExchangeView({ exchange, actions, agent, loopTitles = [] }: { ex
   const { opening, turn } = exchange;
   const running = turn?.state === 'running';
   const queued = turn?.state === 'queued';
-  const replied = running || exchange.shown.length > 0 || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
+  const replied = running || exchange.shown.length > 0 || exchange.built.length > 0 || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
   const quiet = opening?.kind === 'report' || opening?.kind === 'kickoff' || opening?.kind === 'task';
   return (
     <section className="k-ex" data-turn={turn?.id}>
@@ -66,6 +68,8 @@ export function ExchangeView({ exchange, actions, agent, loopTitles = [] }: { ex
             {exchange.route ? <span className="k-rroute">{routeSaid(exchange.route)}</span> : null}
           </div>
           <Work exchange={exchange} />
+          {/* (a slice started here: its card, where it stands, updated in place, while the reply goes on) */}
+          {exchange.built.map((specPath) => <Fragment key={specPath}>{actions.sliceCard?.(specPath)}</Fragment>)}
           {running ? null : (
             <>
               <Helpers exchange={exchange} actions={actions} />
