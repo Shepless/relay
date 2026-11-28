@@ -247,6 +247,8 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(busy, /<button type="button" class="k-stop" aria-label="Stop Lead" title="Stop Lead \(Esc\)"><i aria-hidden="true"><\/i><\/button><span class="k-menu k-split"><button type="button" class="k-btn k-btn-primary" disabled="" title="Sent when Lead finishes">Queue<\/button><button type="button" class="k-btn k-btn-primary k-split-arrow" aria-label="Queue or steer"/);
     assert.match(busy, /<b>Queue<\/b><kbd>↵<\/kbd><span>Sent when Lead finishes<\/span>.*<b>Steer<\/b><kbd>⌘↵<\/kbd><span>Lead stops what it is doing and reads this now<\/span>/);
     assert.ok(!busy.includes('sends it now'), 'the menu says the keys: no hint beside it');
+    // (an AI tool that can be steered takes the message into the reply it is on: Steer says it does not stop)
+    assert.match(box({ agent: 'Lead', steers: true, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined }), /<b>Steer<\/b><kbd>⌘↵<\/kbd><span>Lead reads this now, without stopping<\/span>/);
     assert.match(box({ agent: 'Lead', tool: 'Claude Code', options: [{ id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }] }] }), /<span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code · Fable 5\.2/);
   });
 

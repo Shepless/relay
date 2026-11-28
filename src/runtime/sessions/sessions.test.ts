@@ -52,10 +52,23 @@ suite('Sessions on the fake runner', function () {
   });
   teardown(() => world.shutdown());
 
+  test('a chat given folders outside its own (a knowledge topic in Relay\'s records) has its AI tool told of them', async () => {
+    const records = path.join(world.dir, '..', 'records-elsewhere');
+    const session = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir, folders: [records] }));
+    send(session, script({ folders: true }));
+    await runtime.sessions.settled(session.id);
+    assert.ok(texts(session).some(([kind, text]) => kind === 'assistant_message' && text === `folders: ${JSON.stringify([records])}`), JSON.stringify(texts(session)));
+    // (an ordinary chat is given none)
+    const plain = await open();
+    send(plain, script({ folders: true }));
+    await runtime.sessions.settled(plain.id);
+    assert.ok(texts(plain).some(([kind, text]) => kind === 'assistant_message' && text === 'folders: []'));
+  });
+
   test('a turn runs end to end: the transcript holds one row per message run and per tool call', async () => {
     const session = await open();
     assert.equal(session.state, 'idle');
-    assert.deepEqual(session.runner?.capabilities, { resume: true, load: true, close: true, images: true });
+    assert.deepEqual(session.runner?.capabilities, { resume: true, load: true, close: true, images: true, steer: false, folders: true });
     const prompt = script(
       { think: 'let me ' },
       { think: 'see' },
@@ -276,7 +289,7 @@ suite('Sessions on the fake runner', function () {
     world.fakeArgs = ['--no-resume'];
     world.preamble = 'RULES';
     const session = await open();
-    assert.deepEqual(session.runner?.capabilities, { resume: false, load: false, close: true, images: true });
+    assert.deepEqual(session.runner?.capabilities, { resume: false, load: false, close: true, images: true, steer: false, folders: true });
     send(session, script({ echoPrompt: true }));
     await runtime.sessions.settled(session.id);
     await runtime.sessions.close(session.id);

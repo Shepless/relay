@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
 import type { Run } from '../../shared/contracts/orchestration';
 import type { Changes } from '../changes/Changes';
@@ -55,6 +56,11 @@ export interface UpkeepDeps {
   host: UpkeepHost | undefined;
   /** A knowledge task changed files that are not knowledge: noted in Health (see SessionManagerDeps.guarded). */
   guarded?(sessionId: string): void;
+}
+
+/** A topic kept outside the folder the agent works in (in Relay's records): its AI tool is told it may work there too. */
+function foldersOf(task: UpkeepTask): string[] | undefined {
+  return isAbsolute(task.dir) ? [task.dir] : undefined;
 }
 
 /**
@@ -167,7 +173,7 @@ export class Upkeep {
       }
       const before = await this.deps.changes.snapshot(folder, { runId });
       this.deps.host?.started?.({ task });
-      const started = orchestrator.startTask(run, { title: task.title, spec: task.spec, role: 'other', agent: task.agent, route: task.route, mayChange: true });
+      const started = orchestrator.startTask(run, { title: task.title, spec: task.spec, role: 'other', agent: task.agent, route: task.route, mayChange: true, folders: foldersOf(task) });
       if (!started.ok) {
         await this.finish(folder, task, 'failed');
         continue;
@@ -198,7 +204,7 @@ export class Upkeep {
   async startAlone(task: UpkeepTask, cwd: string): Promise<Session | undefined> {
     const { sessions, journal, log } = this.deps;
     const agent = this.deps.agents().find((candidate) => candidate.name === task.agent);
-    const opened = await sessions.open({ agentName: task.agent, runnerKind: task.route?.runnerKind ?? agent?.runnerKind ?? 'generic', cwd, route: task.route, mayChange: true });
+    const opened = await sessions.open({ agentName: task.agent, runnerKind: task.route?.runnerKind ?? agent?.runnerKind ?? 'generic', cwd, route: task.route, mayChange: true, folders: foldersOf(task) });
     if (!opened.ok) {
       log.warn('upkeep.not_started', { topic: task.topic });
       await this.finish(cwd, task, 'failed');

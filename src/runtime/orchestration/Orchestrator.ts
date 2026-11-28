@@ -63,7 +63,7 @@ export class Orchestrator {
   /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
   /** Jobs whose work is being added to the project now: no new work starts in their copy until it is done. */
   readonly landing = new Set<string>();
-  private readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean }>();
+  private readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] }>();
   /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
   private readonly background = new Set<Promise<unknown>>();
 
@@ -104,7 +104,7 @@ export class Orchestrator {
   }
 
   /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
-  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Folders outside its working folder it may work in too (a knowledge topic kept in Relay's records). */ folders?: string[]; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
     const caller = run.coordinatorSessionId;
     const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
     if (!created.ok) {
@@ -114,8 +114,8 @@ export class Orchestrator {
     // A task that must only look is never given to a chat that may change files: a new chat is opened for it
     const reuse = input.sessionId && input.lookOnly && !this.deps.journal.getSession(input.sessionId)?.runner?.lookOnly ? undefined : input.sessionId;
     const ended = this.observe(taskId);
-    if (input.differFromSession || input.route || input.lookOnly || input.mayChange) {
-      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route, lookOnly: input.lookOnly, mayChange: input.mayChange };
+    if (input.differFromSession || input.route || input.lookOnly || input.mayChange || input.folders?.length) {
+      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route, lookOnly: input.lookOnly, mayChange: input.mayChange, folders: input.folders };
       this.rivals.set(taskId, options);
       // (kept with the task too: one restarted after the window closed is started the same way)
       this.deps.store.setTaskOptions(taskId, JSON.parse(JSON.stringify(options)) as Record<string, unknown>);
@@ -406,7 +406,7 @@ export class Orchestrator {
           worktreeId: folder.worktreeId,
           parentSessionId: coordinator.id,
           dispatchId: dispatch.id,
-          ...(this.rivals.get(task.id) ?? (this.deps.store.taskOptions(task.id) as { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean } | undefined) ?? {}),
+          ...(this.rivals.get(task.id) ?? (this.deps.store.taskOptions(task.id) as { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] } | undefined) ?? {}),
         });
         this.rivals.delete(task.id);
         session = opened.ok ? opened.value : undefined;

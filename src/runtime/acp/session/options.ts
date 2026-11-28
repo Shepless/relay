@@ -80,5 +80,8 @@ export function capabilitiesOf(initialize: unknown): RunnerCapabilities {
     load: agent.loadSession === true,
     close: isObject(session.close),
     images: prompt.image === true,
+    // (steering is advertised in the top-level _meta, the ACP steering extension's place for it)
+    steer: isObject(initialize) && isObject(initialize._meta) && isObject(initialize._meta.steering) && initialize._meta.steering.supported === true,
+    folders: isObject(session.additionalDirectories),
   };
 }

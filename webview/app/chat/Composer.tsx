@@ -50,6 +50,8 @@ export function Composer(props: {
   agent?: string;
   /** The AI tool it answers on ("Claude Code"), for the chip beside the message box. */
   tool?: string;
+  /** Its AI tool takes a message into the reply it is on (steering), so Steer does not stop it. */
+  steers?: boolean;
   waitingOn?: string[];
   onOption(optionId: string, value: string): void;
 }) {
@@ -315,7 +317,7 @@ export function Composer(props: {
             <span className="k-menu-list k-ways" role="menu" hidden={!ways}>
               {[
                 { name: 'Queue', says: `Sent when ${agent} finishes`, keys: '↵', now: false },
-                { name: 'Steer', says: `${agent} stops what it is doing and reads this now`, keys: '⌘↵', now: true },
+                { name: 'Steer', says: props.steers ? `${agent} reads this now, without stopping` : `${agent} stops what it is doing and reads this now`, keys: '⌘↵', now: true },
               ].map((way) => (
                 <button
                   type="button"

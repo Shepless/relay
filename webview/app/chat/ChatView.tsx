@@ -422,6 +422,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         status={status}
         agent={session.agentName}
         tool={TOOL_NAMES[session.runnerKind] ?? session.runnerKind}
+        steers={(session.runner?.capabilities as { steer?: boolean } | undefined)?.steer === true}
         waitingOn={waitingOn}
         options={session.parentSessionId ? shownOptions : [...shownOptions, { id: CAREFUL, category: 'other', label: 'How thoughtful work started from this chat is. Quick: built and tested. Balanced: and reviewed. Thoughtful: and a second opinion from another model family.', current: String(session.runner?.careful ?? 'balanced'), values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] }]}
         initialDraft={data.draft}
