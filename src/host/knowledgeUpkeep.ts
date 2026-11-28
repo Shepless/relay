@@ -64,7 +64,9 @@ export function taskOf(plan: UpkeepPlan, area: KnowledgeArea, folder: string, ch
     return undefined;
   }
   const configs = getAgentConfigs();
-  const dir = path.relative(folder, area.dir).replace(/\\/g, '/');
+  // (inside the folder, as a path from it; kept outside it, as the app keeps a project's records, its whole path)
+  const relative = path.relative(folder, area.dir);
+  const dir = (relative.startsWith('..') || path.isAbsolute(relative) ? area.dir : relative).replace(/\\/g, '/');
   const route: SessionRoute | undefined =
     on && configs[on.runner]
       ? {
