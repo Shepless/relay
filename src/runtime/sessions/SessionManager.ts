@@ -510,8 +510,13 @@ export class SessionManager {
     const turnId = live.turnId;
     if (working && turnId && live.adapter.steer) {
       const payload = { text: input.text, ...(input.images?.length ? { images: input.images } : {}), ...(input.files?.length ? { files: input.files.map((file) => ({ path: file.path, name: file.name })) } : {}) };
-      if (await live.adapter.steer(partsOf(payload))) {
-        this.deps.journal.upsertItem({ sessionId, turnId, kind: 'user_message', payload });
+      // (put in its place in the reply first, unseen, so what the agent says after it comes after it; shown once taken)
+      const placed = this.deps.journal.upsertItem({ sessionId, turnId, kind: 'user_message', payload, hidden: true });
+      const taken = await live.adapter.steer(partsOf(payload));
+      if (placed.ok) {
+        this.deps.journal.upsertItem({ sessionId, itemId: placed.value.itemId, turnId, kind: 'user_message', payload, hidden: !taken });
+      }
+      if (taken) {
         this.answeredInChat(sessionId, input.text);
         return ok(this.deps.journal.getTurn(turnId) as Turn);
       }
@@ -918,7 +923,8 @@ export class SessionManager {
     const session = this.deps.journal.getSession(sessionId) as Session;
     const preamble = live.preambleDue ? this.deps.preambleFor?.(session) : undefined;
     for (const item of this.deps.journal.listTurnItems(turn.id)) {
-      if (item.kind !== 'user_message') {
+      // (a steer the AI tool did not take is kept, unseen, and never sent)
+      if (item.kind !== 'user_message' || item.hidden) {
         continue;
       }
       parts.push(...partsOf(item.payload));

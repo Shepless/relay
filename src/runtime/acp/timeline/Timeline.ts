@@ -37,6 +37,11 @@ export class Timeline {
     this.open = undefined;
   }
 
+  /** What streams from now on starts new items: the owner steered the reply, and what follows answers that. */
+  cut(): void {
+    this.open = undefined;
+  }
+
   handle(update: unknown): void {
     if (this.muted || typeof update !== 'object' || update === null) {
       return;

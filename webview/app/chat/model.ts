@@ -12,6 +12,8 @@ export interface TurnBlock {
   summary: Item | undefined;
   /** The files the turn changed. */
   edits: FileChange[];
+  /** The part of its turn after the owner steered it (1, 2…): opened by the message they sent while it worked. */
+  part?: number;
 }
 
 /**
@@ -37,6 +39,14 @@ export function buildTranscript(turns: Turn[], items: Item[]): TurnBlock[] {
     }
     if (item.kind === 'user_message' && !block.opening && block.entries.length === 0) {
       block.opening = item;
+    } else if (item.kind === 'user_message' && item.turnId && block.turn && block.entries.length > 0) {
+      // Sent while it worked, and taken into the reply (steered): the reply goes on under it, as the answer to it.
+      // What came before ended there
+      const part = (block.part ?? 0) + 1;
+      block.turn = { ...block.turn, state: 'ended', endedAt: item.createdAt };
+      const next: TurnBlock = { turn: byId.get(item.turnId), opening: item, entries: [], summary: undefined, edits: [], part };
+      blocks.push(next);
+      blockOf.set(item.turnId, next);
     } else if (item.kind === 'edits') {
       block.edits = Array.isArray(item.payload.files) ? (item.payload.files as FileChange[]) : [];
     } else if (item.kind === 'summary') {
@@ -286,7 +296,7 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
       }
       continue;
     }
-    const exchange: Exchange = { key: block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [] };
+    const exchange: Exchange = { key: block.part ? `${block.turn?.id}:${block.part}` : block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [] };
     route = undefined;
     if (block.opening) {
       exchange.opening = openingOf(block.opening, block.turn, asked);

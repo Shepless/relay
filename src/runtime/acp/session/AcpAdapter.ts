@@ -218,6 +218,7 @@ export class AcpAdapter implements RunnerAdapter {
     if (!this.capabilities.steer || !this.turnRunning || !this.connection || !this.runnerSessionId || this.gone) {
       return false;
     }
+    this.timeline.cut();
     // (promptRequired: when the turn has just ended the runner takes nothing, and Relay sends it as a new turn itself)
     const answer = await this.connection.extMethod(STEER_METHOD, { sessionId: this.runnerSessionId, prompt: this.promptOf(parts), _meta: { steering: { idleBehavior: 'promptRequired' } } }).catch((error: unknown) => {
       this.deps.log.warn('turn.steer_failed', { ...this.facts, error: String((error as Error)?.message ?? error).slice(0, 200) });

@@ -252,6 +252,27 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(box({ agent: 'Lead', tool: 'Claude Code', options: [{ id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }] }] }), /<span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code · Fable 5\.2/);
   });
 
+  test('a message the owner steered the agent with is where they sent it: the reply goes on under it as its answer, and the part before it has ended', () => {
+    const items = [
+      item('user_message', 't1', { text: 'Tick for 30 seconds' }),
+      item('tool_call', 't1', { callId: 'c1', title: 'Tick once a second for 30 seconds', state: 'running' }),
+      item('user_message', 't1', { text: 'add 2 and 2 together' }, { createdAt: 12000 }),
+      item('assistant_message', 't1', { text: '2 + 2 = 4.' }),
+      item('edits', 't1', { files: [] }),
+      item('user_message', 't1', { text: 'not taken' }, { hidden: true }),
+    ];
+    const blocks = buildTranscript([{ ...turn('t1', 1, 'user', 'running'), startedAt: 1000 }], items);
+    assert.deepEqual(
+      blocks.map((block) => [block.opening?.payload.text, block.entries.map((entry) => entry.kind), block.turn?.state, block.turn?.endedAt ?? null]),
+      [
+        ['Tick for 30 seconds', ['tool_call'], 'ended', 12000],
+        ['add 2 and 2 together', ['assistant_message'], 'running', null],
+      ],
+    );
+    // (each is its own reply in the chat, with a key of its own)
+    assert.deepEqual(exchangesOf(blocks, null, () => '').map((exchange) => exchange.key), ['t1', 't1:1']);
+  });
+
   test('a notice Relay has no wording for is shown as it was written, never by its internal name', () => {
     const [block] = buildTranscript([], [item('notice', null, { noticeKind: 'no_git', text: 'This folder is not in git, so this job works in place.' })]);
     const html = renderToStaticMarkup(<TurnView block={block} actions={actions} />);
