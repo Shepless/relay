@@ -5,7 +5,7 @@ import type { UsageLimit, UsageRow } from '../../shared/contracts/usage';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import { parseAntigravityUsage } from './antigravityUsage';
-import { claudeRateLimitEvent, parseUsageMarkdown } from './claudeUsage';
+import { claudeRateLimitEvent, limitLabel, parseUsageMarkdown } from './claudeUsage';
 import { readCodexRateLimits } from './codexUsage';
 
 export interface UsageDeps {
@@ -43,11 +43,28 @@ export class UsageService {
 
   constructor(private readonly deps: UsageDeps) {}
 
+  /**
+   * Every runner's limits, as they stand now. This is the one place that says so: a limit whose reset time has
+   * passed has reset (it is not still full because it was when last read), and a Claude limit kept under an older
+   * name of it is the same limit, the newest reading of it counting.
+   */
   list(): UsageRow[] {
-    return this.deps.core.all<UsageRow>(
+    const now = this.deps.core.clock.now();
+    const rows = this.deps.core.all<UsageRow>(
       `SELECT runner_kind AS runnerKind, label, used_percent AS usedPercent, resets_at AS resetsAt, status, updated_at AS updatedAt
        FROM usage_limits ORDER BY runner_kind, label`,
     );
+    const newest = new Map<string, UsageRow>();
+    for (const row of rows) {
+      const named = row.runnerKind === 'claude' ? { ...row, label: limitLabel(row.label) } : row;
+      const current = typeof named.resetsAt === 'number' && named.resetsAt <= now ? { ...named, usedPercent: 0, status: null } : named;
+      const key = `${current.runnerKind}\u0000${current.label}`;
+      const kept = newest.get(key);
+      if (!kept || (current.updatedAt ?? 0) > (kept.updatedAt ?? 0)) {
+        newest.set(key, current);
+      }
+    }
+    return [...newest.values()].sort((a, b) => a.runnerKind.localeCompare(b.runnerKind) || a.label.localeCompare(b.label));
   }
 
   /** Records limits for a runner; a newer reading of a window replaces the older one. */
