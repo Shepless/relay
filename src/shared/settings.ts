@@ -23,7 +23,7 @@ export const DEFAULTS = {
 } as const;
 
 /** The AI tools Relay comes with (`relay.agents` when it isn't set). A test keeps it the same as VS Code shows. */
-export const DEFAULT_AGENTS: Record<string, { command: string; args: string[]; env: Record<string, string> }> = {"Claude Code": {"command": "npx", "args": ["@agentclientprotocol/claude-agent-acp@0.108.1"], "env": {}}, "Antigravity": {"command": "agy", "args": ["acp"], "env": {}}};
+export const DEFAULT_AGENTS: Record<string, { command: string; args: string[]; env: Record<string, string> }> = {"Claude Code": {"command": "npx", "args": ["@agentclientprotocol/claude-agent-acp@0.113.0"], "env": {}}, "Antigravity": {"command": "agy", "args": ["acp"], "env": {}}};
 
 export type SettingKey = keyof typeof DEFAULTS;
 type Widen<T> = T extends boolean ? boolean : T extends number ? number : T extends string ? string : T;
