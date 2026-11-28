@@ -463,14 +463,17 @@ export const BOARD_COLUMNS: { id: BoardColumn; name: string; says: string; empty
 /**
  * Which column of the Board a slice is in, read from where it stands (its phase). Planned, agreed or not, and stopped
  * by the owner: To do. Being built, tested, reviewed or merged: In progress. Its outcome waits for the owner: In
- * review. It could not be finished: Failed.
+ * review, and, once they approve it, it stays there while it is merged (the owner, 2026-11-28). It could not be
+ * finished: Failed.
  */
-export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>): BoardColumn {
+export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'reviewed'>): BoardColumn {
   switch (entry.phase) {
     case 'done':
       return 'done';
     case 'yours':
       return 'review';
+    case 'merging':
+      return entry.reviewed ? 'review' : 'progress';
     case 'failed':
       return 'failed';
     case 'plan':
@@ -505,10 +508,13 @@ export type BoardMove = { do: 'build' | 'stop' | 'retry' | 'approve' | 'changes'
  * Failed → In progress tries it again; In review → Done approves it; In review → In progress asks for changes.
  * Relay alone moves a slice into Failed, In review and Done, and Done is never left. A plan is agreed on its card.
  */
-export function boardMove(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>, to: BoardColumn): BoardMove {
+export function boardMove(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'reviewed'>, to: BoardColumn): BoardMove {
   const from = boardColumnOf(entry);
   if (from === to) {
     return { no: null };
+  }
+  if (entry.phase === 'merging') {
+    return { no: 'It is approved and being merged now: it moves to Done when that finishes.' };
   }
   if (from === 'done') {
     return { no: 'It is in your project. To take it back out, ask Lead for a slice that undoes it.' };
@@ -538,7 +544,7 @@ export function boardMove(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>, 
     return { do: 'build' };
   }
   if (from === 'progress' && to === 'todo') {
-    return entry.phase === 'build' || entry.phase === 'test' || entry.phase === 'review' ? { do: 'stop' } : { no: 'It is being merged now, so it cannot be stopped.' };
+    return { do: 'stop' };
   }
   if (from === 'review' && to === 'progress') {
     return { do: 'changes' };

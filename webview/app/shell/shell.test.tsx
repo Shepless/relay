@@ -970,6 +970,9 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     );
     assert.equal(boardColumnOf({ ...entry('07'), phase: 'yours' }), 'review');
     assert.equal(boardColumnOf({ ...entry('07'), phase: 'stopped' }), 'todo');
+    // (approved by the owner, it stays In review while it is merged; merged with no review of theirs, In progress)
+    assert.equal(boardColumnOf({ ...entry('07'), phase: 'merging', reviewed: true }), 'review');
+    assert.equal(boardColumnOf({ ...entry('07'), phase: 'merging' }), 'progress');
   });
 
   test('what the owner has to do, by kind, each in its own colour: a question, a plan to agree, an outcome to approve, a failure', () => {
@@ -991,6 +994,9 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     assert.deepEqual(boardMove(entry('03'), 'progress'), { do: 'retry' });
     assert.deepEqual(boardMove(review, 'done'), { do: 'approve' });
     assert.deepEqual(boardMove(review, 'progress'), { do: 'changes' });
+    for (const to of ['done', 'progress', 'todo'] as const) {
+      assert.deepEqual(boardMove({ ...entry('07'), phase: 'merging', reviewed: true }, to), { no: 'It is approved and being merged now: it moves to Done when that finishes.' });
+    }
     assert.deepEqual(boardMove(entry('05'), 'progress'), { no: 'Agree its plan first: press Agree the plan on its card.' });
     assert.deepEqual(boardMove(entry('04'), 'todo'), { no: null }, 'put back where it was: nothing to say');
     for (const [n, to] of [['07', 'done'], ['04', 'review'], ['04', 'failed'], ['01', 'todo'], ['02', 'todo'], ['03', 'todo']] as const) {
