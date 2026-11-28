@@ -1,6 +1,6 @@
 # Relay as an app: the plan
 
-Status: **proposed, 2026-11-26. Not agreed, nothing built.** It replaces the earlier draft "Making Relay fast"
+Status: **stage 1 (part A) built on `feat/app`, 2026-11-28, waiting for the owner's try on the sandbox and argus; parts B to E not started.** It replaces the earlier draft "Making Relay fast"
 from the same day. When the owner agrees a part, what it decides moves into the three main documents as it is
 built (see [Keeping them true](../README.md#keeping-them-true)), and this plan moves to `docs/history/`.
 
@@ -487,7 +487,8 @@ having more than one.
 - **Engine tests** (339 today) run unchanged. Engine code moved from the VS Code side brings its tests with it:
   most of today's 169 host tests become engine tests run with `node scripts/runtime-test.mjs`. The few that test
   VS Code wiring are retired with it.
-- **App tests** with Playwright's Electron support (`_electron.launch`), on the sandbox project:
+- **App tests** with Playwright's Electron support: *dropped by the owner, 2026-11-28 (too slow). The app is checked by
+  the packaging test below and by hand.* What they would have covered:
   - the app starts;
   - a project is added;
   - Home shows its slices;
