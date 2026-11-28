@@ -1191,8 +1191,13 @@ Confirmed by the owner on 2026-11-28, when stage 2 was gone through:
    measures after every turn) with the agent, the task, the files, their lines and the reasons; Activity and a
    file's history read that. The slice's one commit lists each file's reason in its message.
 3. **The live line shows on Home's Working rows and on Board cards.**
-4. **No right column** (stage 1 decision 7): C's "right column's Timeline" is the slice page's own "Agents and
-   timeline", which reads the same record as Activity.
+4. **No "Agents and timeline" panel** (owner, 2026-11-28): Activity holds its timeline, every agent in Activity
+   opens its chat, and the plan's tasks are on Overview. Beside a slice's build chat it becomes a link to the
+   slice's Activity. (Stage 1 decision 7 already removed the right column C spoke of.)
+5. **The mock-up is signed off** (2026-11-28): `docs/design/mockups/full-visibility.html`, with Activity as
+   variant **A2**: one timeline, an agent initial chip on the line with the kind as a small badge, grouped under the
+   step names, one line per event said once, same-round events merged, details unfolding from the line. Home's
+   working row keeps one time (the live line has no "· 7 min" of its own); every name in Activity has one style.
 
 ### Stage 5 decisions (owner, 2026-11-26)
 
