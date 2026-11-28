@@ -83,6 +83,7 @@ The screens say "slice" and "merged". The code has older words underneath. A rea
 | `slices/Milestones.ts` | One record per milestone: its branch, its worktree, and merging it when its slices are done. |
 | `slices/SliceRuns.ts`, `SliceReceipt.ts` | Starting a slice's job, and the one-line result and receipt it ends with. |
 | `changes/Changes.ts` | Takes tree stamps and compares them, to say what a job changed. |
+| `slices/FileChanges.ts` | The record of the work: each file an agent changed in one of its turns for a job, with the task and the reason it gave in its report. Kept when a chat is deleted. |
 | `git/GitActivity.ts` | A record of everything Relay did with git, for the Git screen. |
 | `product/ProductRuns.ts` | Starts and stops the project's own product for the owner to try: from the project, from a milestone's work so far, or from the copy of a slice that waits for their review (it is merged nowhere yet, so this is how they look at it before deciding). A trial run works on a copy of their content. A slice's run stops when they approve it or ask for changes. |
 | `health/Health.ts` | Relay watching itself. See "Restarts and health". |
@@ -401,6 +402,10 @@ added to a screen.
 | What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | Removing a copy, Library › Git's leftovers, bringing in a job copy left by an older version (`bringInJobCopies`) |
 | `.relay/`: where it lives, who writes and commits it | `keepRelay` and `relayOut` in `src/runtime/worktrees/Worktrees.ts` | Every write of a plan, knowledge, receipt or agent file; a job's commit and merge; making a copy |
 | Which chats are at work, for Home | `chatsAtWork` in `src/shared/needs.ts` (a slice's own chat is shown as its slice) | Home's Active |
+| What happened to a slice, in order, under which step and try, and who did it | `activityOf` in `src/runtime/board/activity.ts`, from the engine's records (the slice's events, its jobs' tasks, goes, reviews, test runs, evidence and `file_changes`) | The slice's Activity tab |
+| Which slices and agents changed a file, when and why | `fileHistory` in `src/runtime/board/activity.ts`, from `file_changes` | The file viewer's History tab |
+| What a slice's agent at work is doing this minute | `liveStep` in `src/runtime/board/activity.ts`, given on the slice's record as `live` | Home's Working rows, the Board's cards |
+| Who changed a file of a slice and why | `FileChanges.reasons` in `src/runtime/slices/FileChanges.ts` | The slice's one commit, its Changes tab |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its
 plan is theirs to agree, it waits for their review, or its own job asks them something), each milestone that

@@ -7,7 +7,7 @@ import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
-import { failureSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceKnowledgeSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
+import { activityEntrySchema, failureSchema, fileHistoryRowSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceKnowledgeSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 import { productServiceSchema, productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
@@ -288,6 +288,13 @@ export const runtimeRequests = {
   'git.preview': { params: z.object({ cwd: z.string().min(1) }), result: z.array(gitPreviewSchema) },
   /** One job's git for its side panel (null when its copy is gone): its copy, work, tests, a dry run of adding it, and what Relay did. */
   'slice.changes': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: sliceChangesSchema.nullable() },
+  /** A slice's Activity (`activityOf`): what happened to it, in order, under the step it happened in, with the plan as the host has it. */
+  'slice.activity': {
+    params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), agreed: z.boolean() }).optional() }),
+    result: z.array(activityEntrySchema),
+  },
+  /** A file's history (`fileHistory`): every recorded change to it by an agent for a slice, newest first. */
+  'file.history': { params: z.object({ project: z.string().min(1), path: z.string().min(1) }), result: z.array(fileHistoryRowSchema) },
   'git.job': { params: z.object({ runId: z.string().min(1) }), result: gitJobSchema.nullable() },
   /** Drops one stash Relay made of the user's changes, as they asked. */
   'git.drop': { params: z.object({ cwd: z.string().min(1), stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },

@@ -117,6 +117,19 @@ export class FileChanges {
    * was recorded (work from before this was kept).
    */
   commitMessage(runId: string, title: string): string {
+    const said = this.reasons(runId);
+    if (!said.size) {
+      return title;
+    }
+    const lines = [...said].map(([file, one]) => `- ${file} (${one.who}): ${one.why ?? 'no reason given'}`);
+    return `${title}\n\n${lines.join('\n')}`;
+  }
+
+  /**
+   * Each file a job changed, once: who changed it, and why (each try's reason after the first headed "Try 2:"; null
+   * when none was given). What the slice's commit and its Changes say of each file.
+   */
+  reasons(runId: string): Map<string, { who: string; why: string | null }> {
     const byPath = new Map<string, { agents: string[]; whys: string[] }>();
     for (const row of this.ofRun(runId)) {
       const file = byPath.get(row.path) ?? { agents: [], whys: [] };
@@ -130,11 +143,7 @@ export class FileChanges {
       }
       byPath.set(row.path, file);
     }
-    if (!byPath.size) {
-      return title;
-    }
-    const lines = [...byPath].map(([file, said]) => `- ${file} (${said.agents.join(', ')}): ${said.whys.join(' ') || 'no reason given'}`);
-    return `${title}\n\n${lines.join('\n')}`;
+    return new Map([...byPath].map(([file, one]) => [file, { who: one.agents.join(', '), why: one.whys.join(' ') || null }]));
   }
 
   /** Which try of a job's build a moment belongs to: one for each time its builder was given the work, the first being 1. */

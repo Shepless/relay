@@ -1,5 +1,6 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
 import type { Failure, OutcomeReview, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
+import { liveStep } from '../board/activity';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -122,6 +123,11 @@ export class SliceRecords {
       core.run('DELETE FROM slices WHERE id = ?', record.id);
     });
     core.emit({ table: 'slices', op: 'update', id: record.id });
+  }
+
+  /** The plan a slice record is for, by the record's id. */
+  specOf(sliceId: string): string | undefined {
+    return this.deps.core.get<{ specPath: string }>('SELECT spec_path AS specPath FROM slices WHERE id = ?', sliceId)?.specPath;
   }
 
   list(project: string): SliceRecord[] {
@@ -592,7 +598,9 @@ export class SliceRecords {
     const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
     // (said after what it is doing, so anything that reads how its line begins still reads the same)
     const mergeWaits = record.state === 'merging' && !(record.runId && store.landingOf(record.runId)?.state === 'adding') && !this.deps.autoMerge();
-    return { ...record, mergeWaits, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
+    // (what its agent at work is doing this minute: the one rule, liveStep)
+    const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: this.deps.journal }, record.runId) : null;
+    return { ...record, mergeWaits, live, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
   }
 
   /**

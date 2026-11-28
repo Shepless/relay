@@ -39,6 +39,7 @@ import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { FileChanges } from './slices/FileChanges';
+import { activityOf, fileHistory } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
 import type { OutcomeReview, SliceRecord } from '../shared/contracts/slices';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
@@ -1299,12 +1300,14 @@ export class Runtime {
           return null;
         }
         const merged = async () => (record.mergeCommit ? this.git.merged(params.project, record.mergeCommit) : null);
-        if (record.state === 'done') {
-          return merged();
-        }
         const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
-        return (run?.worktreeId ? await this.worktrees?.changes(run.worktreeId) : undefined) ?? (await merged());
+        const found = record.state === 'done' ? await merged() : ((run?.worktreeId ? await this.worktrees?.changes(run.worktreeId) : undefined) ?? (await merged()));
+        // (each file headed by who changed it and why, from the record of the work, where it has one: C.3)
+        const said = record.runId ? this.fileChanges.reasons(record.runId) : new Map();
+        return found && said.size ? { ...found, files: found.files.map((file) => ((one) => (one ? { ...file, who: one.who, why: one.why } : file))(said.get(file.path))) } : found;
       },
+      'slice.activity': (params) => activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan),
+      'file.history': (params) => fileHistory({ fileChanges: this.fileChanges, store: this.orchestration, specOf: (sliceId) => this.sliceRecords.specOf(sliceId) }, params.project, params.path),
       'git.job': async (params) => {
         const run = this.orchestration.getRun(params.runId);
         const described = run?.worktreeId ? await this.worktrees?.describe(run.worktreeId) : undefined;
