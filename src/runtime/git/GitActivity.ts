@@ -26,9 +26,9 @@ export interface GitActivityDeps {
 export class GitActivity {
   constructor(private readonly deps: GitActivityDeps) {}
 
-  record(entry: { repoRoot: string; place: GitAction['place']; kind: string; outcome?: GitAction['outcome']; text: string; detail?: string | null; ref?: string | null; runId?: string | null; worktreeId?: string | null }): void {
+  record(entry: { repoRoot: string; place: GitAction['place']; kind: string; outcome?: GitAction['outcome']; text: string; detail?: string | null; ref?: string | null; runId?: string | null; worktreeId?: string | null; /** Who it was done for: an agent's name, 'relay' (the default) or 'owner'. */ actor?: string }): void {
     const inserted = this.deps.core.run(
-      'INSERT INTO git_actions (at, repo_root, place, kind, outcome, text, detail, ref, run_id, worktree_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO git_actions (at, repo_root, place, kind, outcome, text, detail, ref, run_id, worktree_id, actor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       this.deps.core.clock.now(),
       entry.repoRoot,
       entry.place,
@@ -39,6 +39,7 @@ export class GitActivity {
       entry.ref ?? null,
       entry.runId ?? null,
       entry.worktreeId ?? null,
+      entry.actor ?? 'relay',
     );
     // (screens showing git are told at once: a row the user just acted on goes away straight away)
     this.deps.core.emit({ table: 'git_actions', op: 'insert', id: String(inserted.lastInsertRowid), ...(entry.runId ? { runId: entry.runId } : {}) });

@@ -41,6 +41,7 @@ export const STORE_TABLES = [
   'milestones',
   'product_runs',
   'project_state',
+  'file_changes',
 ] as const;
 export type StoreTable = (typeof STORE_TABLES)[number];
 

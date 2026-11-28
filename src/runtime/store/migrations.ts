@@ -559,4 +559,34 @@ CREATE TABLE project_state (
 );
 `,
   },
+  {
+    // The record of the work (stage 3, full visibility): each file an agent changed in one of its turns for a slice's job,
+    // with its lines, the task the turn was for, and the reason the agent gave in its report (null: none given). Kept
+    // when the chat is deleted: it is what a slice's Activity and a file's history read. And who did each thing Relay
+    // records of a slice and with git: an agent's name, 'relay' or 'owner'.
+    version: 25,
+    sql: `
+CREATE TABLE file_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  slice_id TEXT,
+  run_id TEXT NOT NULL,
+  task_id TEXT,
+  turn_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  path TEXT NOT NULL,
+  added INTEGER NOT NULL DEFAULT 0,
+  removed INTEGER NOT NULL DEFAULT 0,
+  why TEXT,
+  at INTEGER NOT NULL,
+  UNIQUE (turn_id, path)
+);
+CREATE INDEX file_changes_slice ON file_changes (slice_id, id);
+CREATE INDEX file_changes_path ON file_changes (project, path);
+CREATE INDEX file_changes_task ON file_changes (task_id);
+ALTER TABLE slice_events ADD COLUMN actor TEXT NOT NULL DEFAULT 'relay';
+ALTER TABLE git_actions ADD COLUMN actor TEXT NOT NULL DEFAULT 'relay';
+`,
+  },
 ];

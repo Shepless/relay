@@ -79,6 +79,8 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   mergeWaits: z.boolean().optional(),
   /** Which try of how many, once it is being built. */
   tries: z.object({ n: z.number(), of: z.number() }).nullable(),
+  /** What its agent at work is doing this minute ("Coder: Edit notes/app.js"): `liveStep`, the one rule. Null when none is at work. */
+  live: z.string().nullable().optional(),
   /** What Retry would do: merge what is already approved again, or build it again. Null when it has not failed. */
   retry: z.enum(['merge', 'build']).nullable(),
   /** Each time its tests or its code review sent it back to its builder, oldest first. */
@@ -103,8 +105,90 @@ export const sliceEventSchema = z.object({
   state: sliceStateSchema.nullable(),
   /** What there is to add, in a line: why it failed, what it was merged into, which files clashed. */
   text: z.string(),
+  /** Who did it: an agent's name, 'relay' or 'owner'. */
+  actor: z.string().optional(),
 });
 export type SliceEvent = z.infer<typeof sliceEventSchema>;
+
+/**
+ * One file an agent changed in one of its turns for a job (stage 3, full visibility), as Relay measured it after the
+ * turn, with the reason the agent gave in its report (null: none given). What a slice's Activity and a file's history
+ * read; kept when the chat is deleted.
+ */
+export const fileChangeRowSchema = z.object({
+  id: z.number(),
+  project: z.string(),
+  sliceId: z.string().nullable(),
+  runId: z.string(),
+  taskId: z.string().nullable(),
+  turnId: z.string(),
+  sessionId: z.string(),
+  agent: z.string(),
+  path: z.string(),
+  added: z.number(),
+  removed: z.number(),
+  why: z.string().nullable(),
+  at: z.number(),
+});
+export type FileChangeRow = z.infer<typeof fileChangeRowSchema>;
+
+/** What an entry of a slice's Activity says it was: its mark on the timeline. */
+export const ACTIVITY_KINDS = ['plan', 'handover', 'built', 'passed', 'failed', 'asked', 'sentback', 'approved', 'yours', 'youapproved', 'youchanges', 'added', 'note', 'step'] as const;
+export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
+
+/** A piece of an Activity line: words, an agent's name, code, a commit, or lines added and removed. */
+export const activityPartSchema = z.union([
+  z.object({ words: z.string() }),
+  z.object({ name: z.string() }),
+  z.object({ code: z.string() }),
+  z.object({ commit: z.string() }),
+  z.object({ added: z.number(), removed: z.number() }),
+]);
+export type ActivityPart = z.infer<typeof activityPartSchema>;
+
+/**
+ * One entry of a slice's Activity (`activityOf` in src/runtime/board/activity.ts, the one rule): when, under which of
+ * the slice's steps and which try, what it was, who did it, what it says, and what unfolds from it. An entry with
+ * kind 'step' is one of the steps behind the others (a file read, a command run), shown only with "Show every step".
+ */
+export const activityEntrySchema = z.object({
+  at: z.number(),
+  /** The step it is under, as the slice's steps are named (Plan, Build, Test, Code Review, Your Review, Merging, Done). */
+  step: z.string(),
+  /** The try it belongs to: 1 for the first build. */
+  try: z.number(),
+  kind: z.enum(ACTIVITY_KINDS),
+  /** Who did it: agents (with their chat in the job while it is kept), Relay, or You. */
+  actors: z.array(z.object({ name: z.string(), sessionId: z.string().nullable() })),
+  /** What it says after the names, in pieces. */
+  parts: z.array(activityPartSchema),
+  /** The same, as plain words. */
+  text: z.string(),
+  /** What unfolds from it: a brief or a plan (markdown), what reviewers said, the files with their reasons. */
+  detail: z
+    .object({
+      text: z.string().optional(),
+      said: z.array(z.object({ agent: z.string(), text: z.string() })).optional(),
+      files: z.array(z.object({ path: z.string(), added: z.number(), removed: z.number(), why: z.string().nullable() })).optional(),
+    })
+    .nullable(),
+  /** What it points at: a file (a step that read one), a commit, a job. */
+  links: z.object({ path: z.string().optional(), commit: z.string().optional(), runId: z.string().optional() }),
+});
+export type ActivityEntry = z.infer<typeof activityEntrySchema>;
+
+/** One change to a file, for its history: which slice and job, which agent, which try, its lines, and why. */
+export const fileHistoryRowSchema = z.object({
+  specPath: z.string().nullable(),
+  runId: z.string(),
+  agent: z.string(),
+  try: z.number(),
+  added: z.number(),
+  removed: z.number(),
+  why: z.string().nullable(),
+  at: z.number(),
+});
+export type FileHistoryRow = z.infer<typeof fileHistoryRowSchema>;
 
 /** Where one check of a slice stands, as last ruled: by its id, with the files that show it. */
 export const sliceCheckSchema = z.object({

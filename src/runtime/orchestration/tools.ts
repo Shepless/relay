@@ -370,13 +370,17 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'report_done',
     audience: 'worker',
-    description: 'Report the end of your task, exactly once, even when you could not do it. Then end your turn.',
+    description: 'Report the end of your task, exactly once, even when you could not do it. Then end your turn. If you changed files, give each one\'s reason in changes: one short line per file, saying what you changed in it and why. The owner reads these beside your changes.',
     input: z.object({
       taskId: id('Your task id.'),
       dispatchId: id('Your dispatch id.'),
       outcome: z.enum(['succeeded', 'failed']),
       summary: z.string().min(1).describe('What you did, or what stopped you. A few lines.'),
       files: z.array(z.string()).optional().describe('The files you changed.'),
+      changes: z
+        .array(z.object({ file: z.string().min(1).describe('The file, as a path from the project\'s top folder.'), why: z.string().min(1).max(300).describe('One short line: what you changed in it and why.') }))
+        .optional()
+        .describe('Each file you changed, with its reason in one short line.'),
       verdict: z.enum(['approved', 'changes_needed']).optional().describe('For a review task only: your verdict. Put what must change in the summary.'),
     }),
     run: (context, caller, args) => context.orchestrator.reportDone(caller, args),

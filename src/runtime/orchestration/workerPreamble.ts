@@ -21,6 +21,7 @@ export function workerPreamble(input: { run: Run; task: Task; dispatch: Dispatch
     '',
     'How to finish:',
     `- When you are done, call the \`report_done\` tool exactly once with task "${task.id}", dispatch "${dispatch.id}", an outcome of "succeeded" or "failed", a short summary, and the files you changed.`,
+    '- If you changed files, give each one in `changes` with its reason: one short line per file, saying what you changed in it and why. The owner reads these beside your changes.',
     '- Report even when you could not do it: outcome "failed" with what stopped you. Never end without reporting.',
     `- To ask ${input.coordinator} something, call \`ask\`. It returns at once; end your turn, and the answer will arrive as a new message.`,
     '- Stay inside the task. If it turns out to need something outside it, say so in your report instead of doing it.',

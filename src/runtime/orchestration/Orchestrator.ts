@@ -401,6 +401,8 @@ export class Orchestrator {
     const { store, journal, sessions } = this.deps;
     const coordinator = journal.getSession(run.coordinatorSessionId) as Session;
     let session = reuse;
+    /** Why its folder was refused, when it was (one writer at a time in a job's copy). */
+    let refused: string | undefined;
     try {
       if (session) {
         // (a chat being reused keeps its own settings: what was meant for opening a new one is dropped)
@@ -424,8 +426,9 @@ export class Orchestrator {
         this.rivals.delete(task.id);
         session = opened.ok ? opened.value : undefined;
       }
-    } catch {
+    } catch (error) {
       session = undefined;
+      refused = error instanceof Error && /^\S+ is already changing files in this job's copy/.test(error.message) ? error.message : undefined;
     }
     // (stopped while its runner was starting)
     if (store.getDispatch(dispatch.id)?.state !== 'starting') {
@@ -439,12 +442,13 @@ export class Orchestrator {
       if (sessions.closing) {
         return;
       }
-      store.setDispatchState(dispatch.id, 'failed', { lastError: 'runner_start_failed' });
-      store.setTaskState(task.id, 'failed', { result: { reason: 'runner_start_failed' } });
-      if (this.notify(task.id, { kind: 'ended', reason: 'runner_start_failed' })) {
+      const reason = refused ? 'copy_in_use' : 'runner_start_failed';
+      store.setDispatchState(dispatch.id, 'failed', { lastError: reason });
+      store.setTaskState(task.id, 'failed', { result: { reason, ...(refused ? { summary: refused } : {}) } });
+      if (this.notify(task.id, { kind: 'ended', reason })) {
         return;
       }
-      this.send({ runId: run.id, from: 'relay', to: coordinator.id, type: 'escalation', subject: `${dispatch.agentName} could not be started`, body: `The runner for ${dispatch.agentName} did not start, so task "${task.title}" was not worked on. Start it again with worker_start (another agent may work), or finish the run as failed.`, payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'runner_start_failed' } });
+      this.send({ runId: run.id, from: 'relay', to: coordinator.id, type: 'escalation', subject: `${dispatch.agentName} could not be started`, body: refused ? `Task "${task.title}" was not started: ${refused}` : `The runner for ${dispatch.agentName} did not start, so task "${task.title}" was not worked on. Start it again with worker_start (another agent may work), or finish the run as failed.`, payload: { taskId: task.id, dispatchId: dispatch.id, reason } });
       return;
     }
     store.setDispatchState(dispatch.id, 'ready', { sessionId: session.id });
@@ -468,7 +472,7 @@ export class Orchestrator {
   }
 
   /** The worker's one report for its dispatch. */
-  reportDone(caller: string, input: { taskId: string; dispatchId: string; outcome: DispatchOutcome; summary: string; files?: string[]; verdict?: 'approved' | 'changes_needed' }): Reply {
+  reportDone(caller: string, input: { taskId: string; dispatchId: string; outcome: DispatchOutcome; summary: string; files?: string[]; /** Each file's reason, one short line: kept with the record of what it changed (FileChanges). */ changes?: { file: string; why: string }[]; verdict?: 'approved' | 'changes_needed' }): Reply {
     const { store } = this.deps;
     const dispatch = store.getDispatch(input.dispatchId);
     if (!dispatch || dispatch.taskId !== input.taskId) {
@@ -488,7 +492,9 @@ export class Orchestrator {
     }
     store.setDispatchState(dispatch.id, input.outcome, { outcome: input.outcome });
     // Only the active dispatch may finish its task, and a reported failure is never a completion
-    const result = { summary: input.summary, files: input.files ?? [], dispatchId: dispatch.id , ...(input.verdict ? { verdict: input.verdict } : {}) };
+    // (a file named with a reason counts as named among its files too)
+    const files = [...new Set([...(input.files ?? []), ...(input.changes ?? []).map((change) => change.file)])];
+    const result = { summary: input.summary, files, dispatchId: dispatch.id, ...(input.changes?.length ? { changes: input.changes } : {}), ...(input.verdict ? { verdict: input.verdict } : {}) };
     if (task.state === 'dispatched' || task.state === 'blocked') {
       if (task.state === 'blocked') {
         store.setTaskState(task.id, 'dispatched');

@@ -38,6 +38,7 @@ import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
 import { SliceRecords } from './slices/SliceRecords';
+import { FileChanges } from './slices/FileChanges';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
 import type { OutcomeReview, SliceRecord } from '../shared/contracts/slices';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
@@ -197,6 +198,8 @@ export class Runtime {
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
   readonly sliceRecords: SliceRecords;
+  /** The record of the work: each file an agent changed for a job, turn by turn, with its reason. */
+  readonly fileChanges: FileChanges;
   /** Milestones as branches: where slices are merged, and merged into the project when all are done. */
   readonly milestones: Milestones;
   /** Running the product for the owner to test: main, or a milestone's work so far. */
@@ -367,6 +370,8 @@ export class Runtime {
     });
     // After every reply, the runner's limits are read again (at most once a minute): routing must not use stale numbers
     this.sessions.onTurnEnded(({ session }) => void this.usage.refresh(session.runnerKind));
+    this.fileChanges = new FileChanges({ core: this.core, store: this.orchestration, journal: this.journal, log });
+    this.sessions.onTurnEnded(({ session, turn }) => this.fileChanges.turnEnded(session, turn));
     this.worktrees = deps.worktreesHome
       ? new Worktrees({ core: this.core, git: deps.git ?? new NodeGitRunner(), changes: this.changes, commands: this.commands, consents: this.consents, log, home: deps.worktreesHome })
       : undefined;
@@ -949,7 +954,8 @@ export class Runtime {
         return { read: opened.ok };
       },
       'session.delete': async (params) => {
-        const ids = journal.getSession(params.sessionId) ? chatTree(this.core, params.sessionId) : [];
+        // (a chat already deleted whose row is kept for the jobs it was in charge of is not there to delete)
+        const ids = journal.getSession(params.sessionId) && !journal.isInternal(params.sessionId) ? chatTree(this.core, params.sessionId) : [];
         if (!ids.length) {
           return undefined;
         }
@@ -1925,7 +1931,9 @@ export class Runtime {
       if (!(await this.worktrees.fromHere(worktree.id))) {
         return { state: 'blocked' as const, files: [], text: 'Your project has a different branch checked out than when this job began, so its work is not added there. Switch back to the branch it was built from, then try again.' };
       }
-      const committed = await this.worktrees.commit(worktree.id, title);
+      // (the slice's one commit says, file by file, who changed it and why: from the record of each turn, C.3)
+      const message = this.fileChanges.commitMessage(runId, title);
+      const committed = await this.worktrees.commit(worktree.id, message);
       if (!committed.ok) {
         return { state: 'blocked' as const, files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
       }
@@ -1977,7 +1985,7 @@ export class Runtime {
             break;
           }
           tried.push({ agent: fixer, said });
-          await this.worktrees.commit(worktree.id, title);
+          await this.worktrees.commit(worktree.id, this.fileChanges.commitMessage(runId, title));
           stamp = (await this.changes.snapshot(worktree.path, { runId })) ?? stamp;
           this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
           checked = await test();
@@ -2005,7 +2013,7 @@ export class Runtime {
           return { state: 'blocked' as const, files: [], text: `${unsafe} So it was not added: try again once the backup works.` };
         }
       }
-      const merged = await this.worktrees.merge(worktree.id, title, { setAside: options.setAside });
+      const merged = await this.worktrees.merge(worktree.id, this.fileChanges.commitMessage(runId, title), { setAside: options.setAside });
       if (!merged.ok) {
         // (said as git said it: the user's own changes in the way, a merge of theirs under way, no branch checked out)
         // (said as git said it: the user's own files in the way, named; a merge of theirs under way; no branch checked out)
