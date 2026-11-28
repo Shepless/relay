@@ -79,8 +79,12 @@ export function taskOf(plan: UpkeepPlan, area: KnowledgeArea, folder: string, ch
   return { topic: plan.topic, kind: plan.kind, agent, dir, route, ...upkeepTask(plan, dir, changed) };
 }
 
-/** The project's own topics as they are in a folder (the project, or a job's copy of it). */
-export const topicsIn = (folder: string) => listAreas(knowledgeDirs([folder])).filter((area) => area.scope === 'project' && area.dir.startsWith(folder));
+/**
+ * The project's own topics as they are in a folder (the project, or a job's copy of it), wherever its records are
+ * kept: in the app that is outside the project, so a topic is never asked to be inside the folder (it was, and every
+ * Quick check said "That topic is not one of this project's own").
+ */
+export const topicsIn = (folder: string) => listAreas(knowledgeDirs([folder])).filter((area) => area.scope === 'project');
 
 /** At most this many topics are checked after one job: more than that says the job was a large one, and health will catch the rest. */
 const PER_JOB = 3;

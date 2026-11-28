@@ -117,6 +117,14 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.strictEqual(fs.existsSync(path.join(root, '.relay')), false, 'nothing written into the project');
   });
 
+  test('a quick check of a topic kept in the records outside the project is not refused as "not one of this project\'s own"', async () => {
+    const { root, records, screens } = inTheApp();
+    const { createArea } = await import('../team/Knowledge');
+    createArea(path.join(records, 'knowledge'), 'Payments', 'how card payments work', 'project', root);
+    const answer = (await screens.handlers['host.knowledge.refresh']({ name: 'payments', kind: 'quick' })) as { problem: string | null };
+    assert.notStrictEqual(answer.problem, "That topic is not one of this project's own.");
+  });
+
   test('opening the setup card tells the screens', () => {
     const { screens } = inTheApp();
     screens.openSetup();
