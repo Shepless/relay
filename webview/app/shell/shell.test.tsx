@@ -815,8 +815,11 @@ suite('The full layout: chats, agents and knowledge', () => {
     const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity' }, { name: 'Coder', description: null, runsOn: 'Claude Code' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity' }] as never;
     const live = dashboard({ now: [work('s1', 'Lead', 'working', [{ agent: 'Coder', state: 'working', children: [] }])] });
     const html = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
-    assert.match(html, /aria-label="Running" data-open="true">.*<span class="k-ph-title">Running<\/span>.*<b>Lead<\/b>.*aria-current="true"><span class="rl-ico rl-round">C<\/span><b>Coder<\/b><span class="rl-ago"><\/span><span class="rl-sub">Claude Code<\/span>.*<span class="k-ph-title">Idle<\/span>.*<b>Critic<\/b>/);
-    assert.doesNotMatch(html, /Needs you/, 'no agent is waiting on the owner');
+    // (one list, the owner 2026-11-28: how each stands on its row, those at work first, then the rest in the team's order)
+    assert.match(html, /<b>Lead<\/b><span class="rl-ago"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"><\/span>Working<\/span><\/span>.*aria-current="true"><span class="rl-ico rl-round">C<\/span><b>Coder<\/b><span class="rl-ago"><span class="k-chip k-chip-work">.*<b>Critic<\/b><span class="rl-ago"><\/span><span class="rl-sub rl-sub-one" title="Reviews">Reviews<\/span>/);
+    assert.doesNotMatch(html, /k-panel|Running|Idle|Asks you/, 'no groups, and no agent is waiting on the owner');
+    const asks = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} asking={new Set(['Critic'])} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />);
+    assert.match(asks, /^.*?<b>Critic<\/b><span class="rl-ago"><span class="k-chip k-chip-needs">Asks you<\/span>.*<b>Lead<\/b>/, 'one that asks the owner comes first');
     assert.deepEqual([worksOn(live, 'Coder'), worksOn(live, 'Critic')], [['Work in s1'], []]);
     const topics = [{ name: 'queue', title: 'Queue and jobs', toCheck: [], upkeep: { state: 'none' }, verified: '2026-11-20' }, { name: 'prompts', title: 'Prompt blocks', toCheck: [{ kind: 'changed-ref', text: 'prompts.ts changed.', file: null }], upkeep: { state: 'none' }, verified: null }] as never;
     const list = renderToStaticMarkup(<TopicList topics={topics} selected="queue" onPick={noop} onNew={noop} suggestions={2} />);

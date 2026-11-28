@@ -3353,6 +3353,22 @@ details.k-ev pre {
   min-height: 0;
   overflow-y: auto;
 }
+/* (the Agents list: one list of rows, as the chat list's, each description on one line) */
+.rl-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.rl-agents .rl-item {
+  align-items: center;
+}
+.rl-agents .rl-sub-one {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .k-ci {
   display: grid;
   grid-template-columns: 8px minmax(0, 1fr) auto;
