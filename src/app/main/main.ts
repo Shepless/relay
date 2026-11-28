@@ -771,6 +771,19 @@ function openWindow(): BrowserWindow {
     // (the page file was written with the theme of its moment: a reload is told the theme as it is now)
     window.webContents.send('relay-theme', theme);
   });
+  // A right click: the Mac's own menu for text, which Electron leaves out (nothing happened). Spelling fixes first,
+  // then Cut, Copy and Paste where they apply; nothing on a part of the page with no text to act on
+  window.webContents.on('context-menu', (_event, at) => {
+    const items: Electron.MenuItemConstructorOptions[] = [
+      ...at.dictionarySuggestions.slice(0, 5).map((word) => ({ label: word, click: () => window.webContents.replaceMisspelling(word) })),
+      ...(at.misspelledWord ? [{ label: 'Learn Spelling', click: () => window.webContents.session.addWordToSpellCheckerDictionary(at.misspelledWord) }, { type: 'separator' as const }] : []),
+      ...(at.isEditable ? [{ role: 'cut' as const, enabled: at.editFlags.canCut }, { role: 'copy' as const, enabled: at.editFlags.canCopy }, { role: 'paste' as const, enabled: at.editFlags.canPaste }, { type: 'separator' as const }, { role: 'selectAll' as const }] : at.selectionText.trim() ? [{ role: 'copy' as const }] : []),
+      ...(at.linkURL && /^https?:/.test(at.linkURL) ? [{ label: 'Copy Link', click: () => clipboard.writeText(at.linkURL) }] : []),
+    ];
+    if (items.length) {
+      Menu.buildFromTemplate(items).popup({ window });
+    }
+  });
   // If the page crashes or is killed, it is loaded again (A.10): the engines never notice, and agents keep working.
   // One that keeps crashing is left as it is after three in a minute, rather than loaded over and over
   let crashes: number[] = [];
