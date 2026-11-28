@@ -545,7 +545,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', needsAgreement: null, waits: true };
       }
       if (inGit && under >= limit) {
-        return { problem: `${under} builds are already under way, which is the most allowed at once (the setting "relay.plan.buildAtOnce").`, needsAgreement: null, waits: true };
+        return { problem: `${under} builds are already under way in this project, the most at once. This one starts when one of them finishes.`, needsAgreement: null, waits: true };
       }
       const clashing = runtime.activeSpecs().map((entry) => findSlice(load(root).roadmap, entry.specPath.replace(/\\/g, '/'))?.slice).find((other) => other && other.specPath !== slice.specPath && lanesOverlap(slice.lanes, other.lanes));
       if (clashing) {

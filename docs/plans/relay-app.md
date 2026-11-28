@@ -470,7 +470,7 @@ having more than one.
     - Home's "all projects": built by asking each project's `Runtime` for its own part and labelling each row
       with its project, never by reading one project's store for another;
     - the menu-bar count.
-- **How many slices build at once is limited per project** (`plan.buildAtOnce`, as today). **No limit in total**
+- **How many slices build at once is limited per project** (`plan.buildAtOnce`, 4 by default: owner, 2026-11-28). **No limit in total**
   (owner, 2026-11-28): the AI tools' usage limits are already handled by routing to the next tool.
 - **In the window,** what a screen holds (the selected slice, an open chat, a draft message) is kept per project.
   Switching project never shows the last project's item.

@@ -7,7 +7,7 @@ export const DEFAULTS = {
   'permissions': 'auto',
   'fallbacks.switchAtPercent': 95,
   'chats.doneAfterDays': 3,
-  'plan.buildAtOnce': 3,
+  'plan.buildAtOnce': 4,
   'plan.review': 'required',
   'review.outcome': 'never',
   'plan.addWhenChecked': true,

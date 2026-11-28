@@ -92,7 +92,7 @@ suite('The app engine', () => {
       const files = new SettingsFiles(path.join(home.dir, 'records', 'settings.json'));
       assert.strictEqual(files.read.permissions(), 'ask');
       assert.strictEqual(files.read.planReview(), 'off');
-      assert.strictEqual(files.read.buildAtOnce(), 3, 'what wasn’t set has its default');
+      assert.strictEqual(files.read.buildAtOnce(), 4, 'what wasn’t set has its default');
     } finally {
       home.done();
     }
