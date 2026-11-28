@@ -45,6 +45,7 @@ export interface ToolContext {
     check(caller: string, input: { runId: string }): Outcome<Record<string, unknown>>;
     roadmapStatus(caller: string): Outcome<Record<string, unknown>>;
     writeReport(caller: string, input: { title: string; content: string }): Outcome<Record<string, unknown>>;
+    saveDesign(caller: string, input: { feature: string; files: { name: string; text: string }[] }): Outcome<Record<string, unknown>>;
     taskDone(caller: string, input: { task: number }): Outcome<Record<string, unknown>>;
     evidence(caller: string, input: { check: number; result: 'passed' | 'failed'; what: string; files?: string[] }): Outcome<Record<string, unknown>>;
   };
@@ -354,6 +355,19 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller, args) => context.procedures.writeReport(caller, args),
   }),
   tool({
+    name: 'save_design',
+    audience: 'any',
+    description: 'Save a design to look at before it is built (a mock-up page and its short spec) in Relay\'s own records for this project, not in the project: nothing in the project changes. Returns each file\'s full path; give those paths in your report. Saving the same feature again replaces its files.',
+    input: z.object({
+      feature: z.string().min(1).max(60).describe('The feature, in a few words ("settings page"): its folder.'),
+      files: z
+        .array(z.object({ name: z.string().regex(/^[\w.-]+\.(html|md|css|js|svg|png|json)$/i).describe('A file name, such as mockup.html or spec.md.'), text: z.string().min(1).describe('The whole file.') }))
+        .min(1)
+        .max(8),
+    }),
+    run: (context, caller, args) => context.procedures.saveDesign(caller, args),
+  }),
+  tool({
     name: 'report_done',
     audience: 'worker',
     description: 'Report the end of your task, exactly once, even when you could not do it. Then end your turn.',
@@ -473,7 +487,7 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'write_report', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run']);
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
 const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run', 'knowledge_status']);

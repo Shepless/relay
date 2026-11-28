@@ -1,11 +1,13 @@
 import * as assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import type { Session } from '../../shared/contracts/journal';
 import { NodeProcessInspector } from '../processes/ProcessSpawner';
 import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
+import { recordsRoot } from '../records';
 import { TestWorld } from '../testing/harness';
 import { callTool, describeTools } from './tools';
 
@@ -327,13 +329,14 @@ suite('Orchestration', function () {
       'relay_health',
       'show_file',
       'write_report',
+      'save_design',
       'consult',
       'ask_user',
       'propose_note',
       'propose_knowledge',
       'knowledge_get',
     ]);
-    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'roadmap_item', 'git_status', 'knowledge_status', 'relay_health', 'write_report', 'report_done', 'consult', 'ask', 'status', 'task_done', 'evidence_record', 'ask_user', 'propose_note', 'propose_knowledge', 'knowledge_get']);
+    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'roadmap_item', 'git_status', 'knowledge_status', 'relay_health', 'write_report', 'save_design', 'report_done', 'consult', 'ask', 'status', 'task_done', 'evidence_record', 'ask_user', 'propose_note', 'propose_knowledge', 'knowledge_get']);
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'run_create', { objective: 'x' }), { text: 'Refused: you have no tool named run_create.', isError: true });
     assert.equal(runtime.orchestrator.runCreate(coder.id, { objective: 'x' }).ok, false);
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'task_create', { runId, title: '' }), {
@@ -400,6 +403,13 @@ suite('Orchestration', function () {
     assert.equal(asked.isError, false, asked.text);
     const taskId = (JSON.parse(asked.text) as { taskId: string }).taskId;
     assert.deepEqual(runtime.orchestration.taskOptions(taskId), { lookOnly: true });
+    // A mock-up asked for in a chat is kept in Relay's records, not the project; an agent that only looks may save one
+    const looking = value(await runtime.sessions.open({ agentName: 'Critic', runnerKind: 'generic', cwd: world.dir, lookOnly: true }));
+    const saved = await callTool(runtime.tools, looking.id, 'save_design', { feature: 'Settings page', files: [{ name: 'mockup.html', text: '<p>hi</p>' }, { name: 'spec.md', text: 'Spacing 8px.' }] });
+    assert.equal(saved.isError, false, saved.text);
+    const paths = (JSON.parse(saved.text) as { paths: string[] }).paths;
+    assert.deepEqual(paths, ['mockup.html', 'spec.md'].map((name) => path.join(recordsRoot(world.dir), 'design', 'settings-page', name)));
+    assert.equal(fs.readFileSync(paths[0], 'utf8'), '<p>hi</p>');
     // In charge of a slice's build, the same calls go through
     runtime.tools.buildsSlice = () => true;
     assert.equal((await callTool(runtime.tools, lead.id, 'task_create', { runId, title: 'fix', spec: 'fix it', role: 'build' })).isError, false);

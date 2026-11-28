@@ -772,6 +772,27 @@ export class Runtime {
           }
           return refuse('conflict', 'the report could not be written');
         },
+        // A design to look at before a build (stage 2, owner's choice 2026-11-28): kept in Relay's records for the
+        // project, never in the project, so asking for one changes nothing there
+        saveDesign: (caller, input) => {
+          const session = this.journal.getSession(caller);
+          if (!session) {
+            return refuse('not_found', 'unknown session');
+          }
+          const folder = input.feature.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'design';
+          const dir = nodePath.join(recordsRoot(projectOf(session)), 'design', folder);
+          try {
+            fs.mkdirSync(dir, { recursive: true });
+            const paths = input.files.map((file) => {
+              const where = nodePath.join(dir, nodePath.basename(file.name));
+              fs.writeFileSync(where, file.text);
+              return where;
+            });
+            return ok({ paths, next: 'Give these paths in your report, so they can be shown to the user.' });
+          } catch {
+            return refuse('conflict', 'the design could not be saved');
+          }
+        },
       },
       buildsSlice: (session) => {
         // (it, or a chat it works for, is in charge of a slice's job)

@@ -30,6 +30,7 @@ const RELAY_TOOLS_NOTE = `<relay-tools>
 Relay's own tools never wait for another agent. A call returns at once; you end your turn; the result arrives later as a new message that starts your next turn. Never wait in a loop and never poll.
 - A change to the project, asked for in a chat with the user: write it as a slice with slice_save, in the milestone it belongs to, or in Side Requests when none fits, then start it with slice_build. Relay builds, tests and reviews it, and the user sees it on their Roadmap and Board. However small the change, it is a slice: you never edit the project yourself.
 - Building a slice you were given to build: review_loop_start. Relay runs the project check itself; do not run the full check yourself when it will.
+- A mock-up to look at before a build: save_design; a written report: write_report. Both are kept in Relay's records for the project, not in the project, so they need no slice.
 - Research, a diagnosis or a design question for another agent: run_create, then task_create, then worker_start. Its report arrives as a message. In a chat with the user, those helpers only look and answer; a change they find is needed becomes a slice.
 - A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
 - Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). It is added at once: nothing waits for anyone to accept it.
