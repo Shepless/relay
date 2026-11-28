@@ -60,6 +60,8 @@ export function Composer(props: {
   const attached = useAttachments(props.bridge, setImages, images.length);
   const { files, setFiles, dragging, dragHandlers } = attached;
   const [suggest, setSuggest] = useState<Suggest | undefined>();
+  // (the arrow beside Queue: queue it, or steer)
+  const [ways, setWays] = useState(false);
   const [agents, setAgents] = useState<string[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
   const searching = useRef(0);
@@ -294,15 +296,49 @@ export function Composer(props: {
           {props.options.length ? <OptionsPanel agent={agent} tool={props.tool} options={props.options} onOption={props.onOption} /> : null}
         </details>
         <span className="k-grow" />
-        {status.busy && props.onInterrupt ? <span className="k-cbox-hint">⌘↵ sends it now</span> : null}
         {status.busy ? (
           <button type="button" className="k-stop" aria-label={`Stop ${agent}`} title={`Stop ${agent} (Esc)`} onClick={props.onStop}>
             <i aria-hidden="true" />
           </button>
         ) : null}
-        <Button variant="primary" onClick={() => send()} disabled={empty} title={status.busy ? `Sent when ${agent} finishes` : undefined}>
-          {status.busy ? 'Queue' : 'Send'}
-        </Button>
+        {status.busy && props.onInterrupt ? (
+          // While it works: Queue, and beside it an arrow with the other way, steering (signed off 2026-11-28)
+          <span className="k-menu k-split" onBlur={(event) => (event.currentTarget.contains(event.relatedTarget as Node | null) ? undefined : setWays(false))}>
+            <Button variant="primary" onClick={() => send()} disabled={empty} title={`Sent when ${agent} finishes`}>
+              Queue
+            </Button>
+            <button type="button" className="k-btn k-btn-primary k-split-arrow" aria-label="Queue or steer" aria-haspopup="menu" aria-expanded={ways} disabled={empty} onClick={() => setWays(!ways)}>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+              </svg>
+            </button>
+            <span className="k-menu-list k-ways" role="menu" hidden={!ways}>
+              {[
+                { name: 'Queue', says: `Sent when ${agent} finishes`, keys: '↵', now: false },
+                { name: 'Steer', says: `${agent} stops what it is doing and reads this now`, keys: '⌘↵', now: true },
+              ].map((way) => (
+                <button
+                  type="button"
+                  key={way.name}
+                  role="menuitem"
+                  className="k-menu-item"
+                  onClick={() => {
+                    setWays(false);
+                    send(way.now);
+                  }}
+                >
+                  <b>{way.name}</b>
+                  <kbd>{way.keys}</kbd>
+                  <span>{way.says}</span>
+                </button>
+              ))}
+            </span>
+          </span>
+        ) : (
+          <Button variant="primary" onClick={() => send()} disabled={empty} title={status.busy ? `Sent when ${agent} finishes` : undefined}>
+            {status.busy ? 'Queue' : 'Send'}
+          </Button>
+        )}
       </div>
     </div>
   );

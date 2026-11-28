@@ -124,6 +124,9 @@ code { font-family: var(--mono); font-size: 12px; background: var(--code-bg); bo
 .hint { color: var(--faint); font-size: 11px; }
 .stop { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--field-line); background: var(--raised); display: inline-grid; place-items: center; cursor: pointer; }
 .stop i { width: 9px; height: 9px; border-radius: 2px; background: var(--fg); }
+.split { display: inline-flex; position: relative; }
+.split > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split .arrow { padding: 0 6px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: color-mix(in srgb, var(--on-accent) 30%, var(--accent)); }
 
 .mocknote { max-width: 760px; margin: 0 auto 4px; color: var(--faint); font-size: 11px; text-align: center; }
 
@@ -234,8 +237,8 @@ details.ev pre { margin: 8px 0 2px; white-space: pre-wrap; font-family: var(--mo
         <div class="boxrow">
           <button class="ghost" title="Attach files"><svg viewBox="0 0 16 16"><path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
           <button class="ghost" id="agent"></button>
-          <span class="sp"></span><span class="hint" id="hint"></span><span id="stopwrap"></span>
-          <button class="btn pri" id="send">Send</button>
+          <span class="sp"></span><span id="stopwrap"></span>
+          <span class="split"><button class="btn pri" id="send">Send</button><span id="arrowwrap"></span></span>
         </div>
       </div>
     </div>
@@ -390,7 +393,8 @@ function render() {
   document.getElementById('agent').innerHTML = `<span class="av" style="width:16px;height:16px;font-size:9px">L</span>${chat.agent}<svg viewBox="0 0 16 16" width="10" height="10"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
   const busy = state.live && state.at === 'stuck';
   document.getElementById('send').textContent = busy ? 'Queue' : 'Send';
-  document.getElementById('hint').textContent = busy ? '⌘↵ sends it now' : '';
+  // (while it works, an arrow beside Queue opens the two ways: Queue ↵, Steer ⌘↵)
+  document.getElementById('arrowwrap').innerHTML = busy ? '<button class="btn pri arrow" title="Queue or steer"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>' : '';
   document.getElementById('stopwrap').innerHTML = busy ? '<button class="stop" title="Stop Lead"><i></i></button>' : '';
   document.getElementById('msg').placeholder = busy ? 'Message Lead: sent when it finishes' : 'Message Lead';
   document.getElementById('chats').innerHTML = LIST.map((c) => `<button class="ci${CHATS[c.id] ? '' : ' dim'}" data-chat="${c.id}" aria-current="${c.id === state.at}"><span class="dot ${busy && c.id === 'stuck' ? 'work' : ''}"></span><b>${esc(c.title)}</b><span class="ago">${c.ago}</span>${busy && c.id === 'stuck' ? '<span class="sub">Lead is working</span>' : state.q === 'open' && c.id === 'pose' ? '<span class="sub" style="color:var(--needs)">Lead asks you</span>' : ''}</button>`).join('');

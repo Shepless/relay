@@ -239,12 +239,14 @@ suite('Chat rendering from journal fixtures', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} {...more} />);
     const idle = box({ commands: [{ command: 'feature', name: 'Feature', description: 'Plan, build, review' }], onInterrupt: () => undefined });
-    // (signed off 2026-11-27: "Message Lead", one Send; while it works, Queue, ⌘↵ to send it now, and a stop square)
+    // (signed off 2026-11-27: "Message Lead", one Send; while it works a stop square, and Queue with an arrow to queue or steer, 2026-11-28)
     assert.match(box({ agent: 'Lead', tool: 'Claude Code' }), /placeholder="Message Lead"/);
     assert.deepEqual([idle.includes('Interrupt'), idle.includes('>Send<')], [false, true]);
     const busy = box({ agent: 'Lead', status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined });
     assert.match(busy, /placeholder="Message Lead: sent when it finishes"/);
-    assert.match(busy, /<span class="k-cbox-hint">⌘↵ sends it now<\/span><button type="button" class="k-stop" aria-label="Stop Lead" title="Stop Lead \(Esc\)"><i aria-hidden="true"><\/i><\/button><button type="button" class="k-btn k-btn-primary" disabled="" title="Sent when Lead finishes">Queue<\/button>/);
+    assert.match(busy, /<button type="button" class="k-stop" aria-label="Stop Lead" title="Stop Lead \(Esc\)"><i aria-hidden="true"><\/i><\/button><span class="k-menu k-split"><button type="button" class="k-btn k-btn-primary" disabled="" title="Sent when Lead finishes">Queue<\/button><button type="button" class="k-btn k-btn-primary k-split-arrow" aria-label="Queue or steer"/);
+    assert.match(busy, /<b>Queue<\/b><kbd>↵<\/kbd><span>Sent when Lead finishes<\/span>.*<b>Steer<\/b><kbd>⌘↵<\/kbd><span>Lead stops what it is doing and reads this now<\/span>/);
+    assert.ok(!busy.includes('sends it now'), 'the menu says the keys: no hint beside it');
     assert.match(box({ agent: 'Lead', tool: 'Claude Code', options: [{ id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }] }] }), /<span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code · Fable 5\.2/);
   });
 

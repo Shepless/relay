@@ -3270,25 +3270,60 @@ details.k-ev pre {
   width: 10px;
   height: 10px;
 }
-.k-cbox-hint {
-  font-size: var(--k-t-xs);
-  color: var(--k-faint);
-}
 .k-stop {
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   border: 1px solid var(--k-field-line);
   border-radius: var(--k-r-sm);
   background: var(--k-raised);
   cursor: pointer;
 }
 .k-stop > i {
+  display: block;
   width: 9px;
   height: 9px;
   border-radius: var(--k-r-xs);
   background: var(--k-fg);
+}
+/* (Queue and its arrow: one button in two parts; the arrow opens the ways to send, upward) */
+.k-split > .k-btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.k-split-arrow {
+  min-width: 0;
+  padding: 0 var(--k-s-2);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left-color: color-mix(in srgb, var(--k-on-accent) 30%, var(--accent));
+}
+.k-split-arrow svg {
+  width: 14px;
+  height: 14px;
+}
+.k-ways {
+  top: auto;
+  bottom: calc(100% + var(--k-s-1));
+  width: 280px;
+}
+.k-ways .k-menu-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--k-s-3);
+  white-space: normal;
+}
+.k-ways .k-menu-item kbd {
+  font: inherit;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-ways .k-menu-item span {
+  grid-column: 1 / -1;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
 }
 .k-cbox-held {
   display: flex;
