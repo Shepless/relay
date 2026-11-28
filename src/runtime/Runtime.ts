@@ -144,6 +144,16 @@ export interface RuntimeDeps {
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
 
+/**
+ * Something read from an AI tool that is the same in every project (A.12: one Claude Code account is one account
+ * everywhere): its usage limits, what it offers, who is signed in. In the app one project reads them and the others
+ * are given the reading, so the tools are not asked once per project.
+ */
+export type SharedReading =
+  | { kind: 'usage'; runnerKind: string; limits: UsageLimit[] }
+  | { kind: 'offered'; name: string; options: unknown[]; at: number }
+  | { kind: 'account'; runnerKind: string; account: { label: string | null; email: string | null; plan: string | null } };
+
 type Answer<T> = T | undefined | Outcome<T> | Outcome<unknown>;
 type Handlers = { [K in RuntimeRequestName]: (params: RuntimeParams<K>) => Answer<RuntimeResult<K>> | Promise<Answer<RuntimeResult<K>>> };
 
@@ -203,6 +213,10 @@ export class Runtime {
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
+  /** What each AI tool offers, as read in another project, and when (newer than this project's own reading wins). */
+  private readonly offeredElsewhere = new Map<string, { options: unknown[]; at: number }>();
+  /** Where a reading this project made is sent to be shared (the app's other projects); nowhere by default. */
+  shareReading: (reading: SharedReading) => void = () => undefined;
   private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
   private readonly core: StoreCore;
   /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
@@ -312,7 +326,9 @@ export class Runtime {
             const status = method === '_auth/status_update' ? (params.authStatus as { label?: unknown; account?: { email?: unknown; plan?: unknown } } | undefined) : undefined;
             if (status) {
               const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
-              this.signedIn.set(session.runnerKind, { label: text(status.label), email: text(status.account?.email), plan: text(status.account?.plan) });
+              const account = { label: text(status.label), email: text(status.account?.email), plan: text(status.account?.plan) };
+              this.signedIn.set(session.runnerKind, account);
+              this.shareReading({ kind: 'account', runnerKind: session.runnerKind, account });
             }
           },
         });
@@ -327,6 +343,7 @@ export class Runtime {
       log,
       commandFor: deps.runnerCommandFor,
       readCodex: deps.readCodexUsage,
+      noted: (runnerKind, limits) => this.shareReading({ kind: 'usage', runnerKind, limits }),
       // A chat of Relay's own on that runner: opened, asked the one command, closed. Never listed anywhere.
       askRunner: async (runnerKind, command, cwd) => {
         const agent = (deps.agents?.() ?? []).find((candidate) => candidate.runnerKind === runnerKind);
@@ -904,6 +921,10 @@ export class Runtime {
           }
         }
         log.info('runner.probed', { runner: params.runnerKind, read: opened.ok });
+        const options = opened.ok ? journal.getSession(opened.value.id)?.runner?.options : undefined;
+        if (Array.isArray(options)) {
+          this.shareReading({ kind: 'offered', name: params.name, options, at: this.now() });
+        }
         return { read: opened.ok };
       },
       'session.delete': async (params) => {
@@ -1951,12 +1972,32 @@ export class Runtime {
     return Object.fromEntries(this.signedIn);
   }
 
-  /** What each AI tool said it offers, the last time Relay asked it (see `runners.probe`). */
+  /** What each AI tool said it offers, the last time Relay asked it (see `runners.probe`), here or in another project. */
   offered(): { name: string; options: unknown[] }[] {
-    return this.journal
+    const own = this.journal
       .listInternalSessions()
       .filter((session) => Array.isArray(session.runner?.options))
-      .map((session) => ({ name: session.agentName, options: session.runner?.options as unknown[] }));
+      .map((session) => ({ name: session.agentName, options: session.runner?.options as unknown[], at: session.updatedAt }));
+    const newest = new Map<string, { options: unknown[]; at: number }>();
+    for (const entry of [...own, ...[...this.offeredElsewhere].map(([name, value]) => ({ name, ...value }))]) {
+      if ((newest.get(entry.name)?.at ?? -Infinity) <= entry.at) {
+        newest.set(entry.name, { options: entry.options, at: entry.at });
+      }
+    }
+    return [...newest].map(([name, value]) => ({ name, options: value.options }));
+  }
+
+  /** A reading another project made (see `SharedReading`): kept as this project's own, and not shared again. */
+  takeReading(reading: SharedReading): void {
+    if (reading.kind === 'usage') {
+      this.usage.note(reading.runnerKind, reading.limits, { shared: true });
+    } else if (reading.kind === 'offered') {
+      this.offeredElsewhere.set(reading.name, { options: reading.options, at: reading.at });
+      this.core.emit({ table: 'sessions', op: 'update', id: `offered:${reading.name}` });
+    } else {
+      this.signedIn.set(reading.runnerKind, reading.account);
+      this.core.emit({ table: 'sessions', op: 'update', id: `account:${reading.runnerKind}` });
+    }
   }
 
   /** An agent changed files it may not, and Relay put them back or moved them: a Health warning, not a line in the chat. */

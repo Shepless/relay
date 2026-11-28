@@ -21,6 +21,8 @@ export interface UsageDeps {
   askRunner?(runnerKind: string, command: string, cwd: string): Promise<string | undefined>;
   /** Reads Codex's own record of its limits. Replaced in tests. */
   readCodex?(): Promise<UsageLimit[] | undefined>;
+  /** Told of every reading made here (not of one given from elsewhere), to share it with Relay's other projects. */
+  noted?(runnerKind: string, limits: UsageLimit[]): void;
   /** The least time between two readings of the same runner. */
   minIntervalMs?: number;
 }
@@ -49,9 +51,12 @@ export class UsageService {
   }
 
   /** Records limits for a runner; a newer reading of a window replaces the older one. */
-  note(runnerKind: string, limits: UsageLimit[]): void {
+  note(runnerKind: string, limits: UsageLimit[], from: { shared?: boolean } = {}): void {
     if (!limits.length) {
       return;
+    }
+    if (!from.shared) {
+      this.deps.noted?.(runnerKind, limits);
     }
     const { core } = this.deps;
     core.transaction(() => {

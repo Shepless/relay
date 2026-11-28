@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { Runtime } from '../../runtime/Runtime';
+import { Runtime, type SharedReading } from '../../runtime/Runtime';
 import { agentTools } from '../../plan/agentTools';
 import { createPlan } from '../../plan/PlanService';
 import { planRequests } from '../../plan/planRequests';
@@ -98,6 +98,17 @@ let log: ReturnType<typeof logTo> | undefined;
 let views: ViewHub | undefined;
 /** How many agents are mid-step (a turn under way); none until the engine has started. */
 let busyNow = () => 0;
+/** How many slices Relay's other projects are building, as the main process last said (for `agents.atOnce`). */
+let buildsElsewhere = 0;
+/** Called when that number goes down: what waits for room may start. */
+let roomElsewhere: () => void = () => undefined;
+/**
+ * Whether this project reads the AI tools' models and usage on the timers (A.12): one project does, as the main
+ * process says, and the others are given its readings. None reads until told, so a start never asks twice.
+ */
+let reader = false;
+let readNow: () => void = () => undefined;
+let takeReading: (reading: SharedReading) => void = () => undefined;
 /** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
 let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
 const watching = new Map<MessagePortLike, Map<string, () => void>>();
@@ -200,6 +211,21 @@ parent?.on('message', (event) => {
     const answer = event.data as { id?: number; value?: unknown };
     mainWaiting.get(answer.id as number)?.(answer.value);
     mainWaiting.delete(answer.id as number);
+  } else if (message?.type === 'reader') {
+    const was = reader;
+    reader = (event.data as { reader?: unknown }).reader === true;
+    if (reader && !was) {
+      readNow();
+    }
+  } else if (message?.type === 'reading') {
+    takeReading((event.data as { reading: SharedReading }).reading);
+  } else if (message?.type === 'elsewhere') {
+    const count = Number((event.data as { builds?: unknown }).builds) || 0;
+    const fewer = count < buildsElsewhere;
+    buildsElsewhere = count;
+    if (fewer) {
+      roomElsewhere();
+    }
   } else if (message?.type === 'quit') {
     // (asked to quit while still starting: the start is let finish, so what it carried on is frozen properly too)
     void starting.then(() => quit()).finally(() => process.exit(0));
@@ -280,9 +306,11 @@ async function main(): Promise<void> {
       () => runtime,
     ),
   );
-  // Usage is read at start and every five minutes, as the extension does
-  const usageTimer = setInterval(() => void runtime.request('usage.refresh', {}), 5 * 60_000);
-  setTimeout(() => void runtime.request('usage.refresh', {}), 10_000);
+  // Usage is read every five minutes, as the extension does, by the project that reads for all (A.12); what any
+  // project reads is shared with the others through the main process
+  const usageTimer = setInterval(() => reader && void runtime.request('usage.refresh', {}), 5 * 60_000);
+  runtime.shareReading = (reading) => parent?.postMessage({ type: 'reading', reading });
+  takeReading = (reading) => runtime.takeReading(reading);
   // (the first time: what the extension remembered for this folder comes across too)
   if (store.copiedFrom) {
     const state = readExtensionState(store.copiedFrom);
@@ -314,16 +342,22 @@ async function main(): Promise<void> {
   const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
   const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
+  env.buildsElsewhere = () => buildsElsewhere;
   const plan = createPlan(env, runtime, () => tell('plan'));
+  roomElsewhere = () => void plan.drain();
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
   const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
   const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
   const health = healthHost(env, runtime, () => tell('health'));
   noteHealth = (finding) => health.note(finding);
-  // What each AI tool offers is read once the engine is up, then every 15 minutes (as in the extension)
-  void subs.readModels();
-  const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
+  // What each AI tool offers is read every 15 minutes (as in the extension), by the project that reads for all; it
+  // and the usage are read at once when this project is made the one
+  const reading = setInterval(() => reader && void subs.readModels(), 15 * 60_000);
   env.onDispose(() => clearInterval(reading));
+  readNow = () => {
+    void subs.readModels();
+    setTimeout(() => void runtime.request('usage.refresh', {}), 10_000);
+  };
   // Relay's own actions, as agents are given them: the same as the extension's
   runtime.relayActions = agentTools(runtime, plan, () => entry.root, knowledge, health, async (file, sessionId) => {
     const full = path.isAbsolute(file) ? file : path.resolve(entry.root, file);
@@ -335,7 +369,7 @@ async function main(): Promise<void> {
   });
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   screenHandlers = {
-    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, on) => settings.write(key, on) }),
+    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify, atOnce: settings.read.atOnce() }), set: (key, value) => settings.write(key === 'atOnce' ? 'agents.atOnce' : key, value) }),
     ...screens.handlers,
     ...planRequests(plan, {
       runtime,
@@ -371,11 +405,18 @@ async function main(): Promise<void> {
   busyNow = () => runtime.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').length;
   // (and for the project switcher and Home across projects: how many are at work, told when it changes)
   let workingTold = -1;
+  // (and how many slices it builds, for the limit across every project)
+  let buildsTold = -1;
   const tellWorking = () => {
     const count = busyNow();
     if (count !== workingTold) {
       workingTold = count;
       parent?.postMessage({ type: 'working', count });
+    }
+    const builds = runtime.activeSpecs().length;
+    if (builds !== buildsTold) {
+      buildsTold = builds;
+      parent?.postMessage({ type: 'builds', count: builds });
     }
   };
   const working = setInterval(tellWorking, 3000);

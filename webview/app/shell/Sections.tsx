@@ -195,6 +195,9 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
 }
 
 /** Settings: what is left to set up in this project and what Relay noticed about itself; when the owner approves; and the worktrees. Agents, knowledge and usage have sections of their own. */
+/** The choices for how many slices are built at once across every project. */
+const AT_ONCE = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20];
+
 export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
   const [review, setReview] = useState<'required' | 'off' | undefined>();
   const [outcome, setOutcome] = useState<'never' | 'slice' | 'milestone' | undefined>();
@@ -211,11 +214,12 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   }, [bridge]);
   const chooseTheme = (value: Theme) => (setTheme(value), bridge.host('host.theme.set', { theme: value }));
   // (the app's own: start at log-in, and notifications for what needs the owner)
-  const [appPrefs, setAppPrefs] = useState<{ startAtLogin: boolean; notify: boolean } | null>(null);
+  const [appPrefs, setAppPrefs] = useState<{ startAtLogin: boolean; notify: boolean; atOnce: number } | null>(null);
   useEffect(() => {
     void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
   }, [bridge]);
   const choosePref = (key: 'startAtLogin' | 'notify', on: boolean) => (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
+  const chooseAtOnce = (atOnce: number) => (setAppPrefs((now) => (now ? { ...now, atOnce } : now)), bridge.host('host.app.set', { atOnce }));
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
   const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
@@ -312,6 +316,16 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
             {appPrefs ? (
               <Setting name="Notifications" help="Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle. Clicking one opens it.">
                 <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => void choosePref('notify', on)} />
+              </Setting>
+            ) : null}
+            {appPrefs ? (
+              <Setting name="Slices built at once" help="Across all your projects, so several busy projects can’t run past your AI tools’ limits. More wait their turn.">
+                <Select label="Slices built at once" value={String(appPrefs.atOnce)} onChange={(value) => void chooseAtOnce(Number(value))} options={[...new Set([...AT_ONCE, appPrefs.atOnce])].sort((a, b) => a - b).map((count) => ({ value: String(count), label: String(count) }))} />
+              </Setting>
+            ) : null}
+            {appPrefs ? (
+              <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
+                <Button onClick={() => void bridge.host('host.project.remove', {})}>Remove…</Button>
               </Setting>
             ) : null}
           </Settings>

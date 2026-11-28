@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
-import { addProject, listProjects, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
+import { addProject, listProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
 
 /**
  * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
@@ -27,6 +27,8 @@ interface Engine {
   needs: number | null;
   kinds: Record<string, number>;
   working: number;
+  /** How many slices it is building, for the limit across every project (`agents.atOnce`). */
+  builds: number;
   /** Why it is not running, when it could not start. */
   problem: string | null;
   /** When it last stopped by itself, for the limit on starting it again. */
@@ -113,6 +115,15 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     needsProject = false;
     showTitle();
     tellProjects();
+    tellBuilds();
+    // (what the other projects already read, for this one to show at once; then who reads for all)
+    for (const reading of readings.values()) {
+      from.child.postMessage({ type: 'reading', reading });
+    }
+    if (reader && reader !== from) {
+      from.child.postMessage({ type: 'reader', reader: false });
+    }
+    chooseReader();
   } else if (message?.type === 'prefs') {
     // The app's own settings: its theme, whether it starts at log-in (the installed app only: a dev run would add Electron itself)
     const prefs = message as { theme?: unknown; startAtLogin?: unknown };
@@ -134,6 +145,14 @@ function doForEngine(message: EngineMessage, from: Engine): void {
   } else if (message?.type === 'working' && typeof (message as { count?: unknown }).count === 'number') {
     from.working = (message as { count: number }).count;
     tellProjects();
+  } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
+    shareReading((message as { reading: { kind?: unknown } }).reading, from);
+  } else if (message?.type === 'builds' && typeof (message as { count?: unknown }).count === 'number') {
+    from.builds = (message as { count: number }).count;
+    tellBuilds();
+  } else if (message?.type === 'removeProject' && from.entry) {
+    // (the owner agreed in the project's own dialog: it is taken out of Relay)
+    void takeOut(from);
   } else if (message?.type === 'notify') {
     notify(message as unknown as { title: string; body: string; open: { kind: string; sessionId?: string; specPath?: string } }, from);
   } else if (message?.type === 'busy' && typeof message.id === 'number') {
@@ -187,6 +206,85 @@ function doForEngine(message: EngineMessage, from: Engine): void {
   }
 }
 
+/**
+ * The AI tools are the same in every project (A.12), so one engine reads their models and usage on the timers: the
+ * first to be up, kept while it runs (so a start never reads twice), then the first in the list that is up. Every reading any engine makes is passed to the others, and the newest of
+ * each is kept here for an engine that starts later.
+ */
+let reader: Engine | undefined;
+const readings = new Map<string, unknown>();
+function chooseReader(): void {
+  const first = reader?.up && [...engines.values()].includes(reader)
+    ? reader
+    : listProjects()
+        .map((entry) => engines.get(entry.id))
+        .find((one) => one?.up);
+  if (first === reader) {
+    return;
+  }
+  reader = first;
+  for (const one of engines.values()) {
+    if (one.up) {
+      one.child.postMessage({ type: 'reader', reader: one === reader });
+    }
+  }
+}
+function shareReading(reading: { kind?: unknown; runnerKind?: unknown; name?: unknown }, from: Engine): void {
+  readings.set(`${String(reading.kind)}:${String(reading.runnerKind ?? reading.name)}`, reading);
+  for (const one of engines.values()) {
+    if (one !== from && one.up) {
+      one.child.postMessage({ type: 'reading', reading });
+    }
+  }
+}
+
+/**
+ * Tells each engine how many slices the others are building, so the limit across every project (`agents.atOnce`)
+ * holds; an engine that hears the number go down starts what waits for room.
+ */
+function tellBuilds(): void {
+  const total = [...engines.values()].reduce((sum, one) => sum + one.builds, 0);
+  for (const one of engines.values()) {
+    if (one.up) {
+      one.child.postMessage({ type: 'elsewhere', builds: total - one.builds });
+    }
+  }
+}
+
+/**
+ * Takes a project out of Relay (A.12): its engine stops as on quitting (agents frozen where they are, carried on if
+ * the folder is added again), then it leaves the list. Its folder and records are kept; no other project is touched.
+ * The window moves to another project, or, with none left, asks for one.
+ */
+async function takeOut(one: Engine): Promise<void> {
+  const entry = one.entry;
+  if (!entry || engines.get(entry.id) !== one) {
+    return;
+  }
+  // (out of the map first: its exit is not taken for a crash to restart)
+  engines.delete(entry.id);
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => (one.child.kill(), resolve()), 10_000);
+    one.child.once('exit', () => (clearTimeout(timer), resolve()));
+    one.child.postMessage({ type: 'quit' });
+  });
+  removeProject(entry.id);
+  const left = listProjects().filter((candidate) => engines.has(candidate.id));
+  if (!left.length) {
+    place = { shown: 'all', project: null };
+    saveWindowPlace(place);
+    startEngine(null);
+  } else {
+    place = windowPlace(left);
+    saveWindowPlace(place);
+  }
+  showTitle();
+  reloadWindows();
+  tellProjects();
+  tellBuilds();
+  chooseReader();
+}
+
 /** Starts a project's engine (or, with none, the one that asks for a project), in place of any it had. */
 function startEngine(entry: ProjectEntry | null): Engine {
   const key = entry?.id ?? '';
@@ -197,7 +295,7 @@ function startEngine(entry: ProjectEntry | null): Engine {
     delete env.RELAY_APP_PROJECT;
   }
   const child = utilityProcess.fork(path.join(__dirname, 'app-engine.js'), [], { serviceName: entry ? `Relay engine: ${entry.name}` : 'Relay engine', env: env as Record<string, string>, stdio: 'inherit' });
-  const one: Engine = { entry, child, up: false, needs: null, kinds: {}, working: 0, problem: null, restarts: engines.get(key)?.restarts ?? [] };
+  const one: Engine = { entry, child, up: false, needs: null, kinds: {}, working: 0, builds: 0, problem: null, restarts: engines.get(key)?.restarts ?? [] };
   engines.set(key, one);
   child.on('message', (message: EngineMessage) => doForEngine(message, one));
   // If an engine dies (not on quitting), it is started again: its store recovers as on any start, and the window
@@ -207,6 +305,9 @@ function startEngine(entry: ProjectEntry | null): Engine {
       return;
     }
     one.up = false;
+    one.builds = 0;
+    tellBuilds();
+    chooseReader();
     console.error(`Relay engine for ${entry?.name ?? 'no project'} stopped (${code}); starting it again`);
     // (one that keeps stopping is not started over and over: after three in a minute it says why, and waits)
     one.restarts = [...one.restarts.filter((at) => Date.now() - at < 60_000), Date.now()];
@@ -670,6 +771,19 @@ function openWindow(): BrowserWindow {
     // (the page file was written with the theme of its moment: a reload is told the theme as it is now)
     window.webContents.send('relay-theme', theme);
   });
+  // If the page crashes or is killed, it is loaded again (A.10): the engines never notice, and agents keep working.
+  // One that keeps crashing is left as it is after three in a minute, rather than loaded over and over
+  let crashes: number[] = [];
+  window.webContents.on('render-process-gone', (_event, details) => {
+    if (quitting || details.reason === 'clean-exit') {
+      return;
+    }
+    crashes = [...crashes.filter((at) => Date.now() - at < 60_000), Date.now()];
+    console.error(`Relay window stopped (${details.reason}); ${crashes.length > 3 ? 'it keeps stopping, so it is not loaded again' : 'loading it again'}`);
+    if (crashes.length <= 3 && !window.isDestroyed()) {
+      void window.loadFile(writePage());
+    }
+  });
   // Closing the window hides it: Relay keeps running in the menu bar, and agents keep working (A.10)
   window.on('close', (event) => {
     if (!quitting && !process.env.RELAY_APP_SHOT) {
@@ -692,7 +806,7 @@ function openWindow(): BrowserWindow {
       // (and RELAY_APP_SHOT_JS=<script>: run in the page first, to open what is checked, a menu or a panel)
       const first = process.env.RELAY_APP_SHOT_JS;
       setTimeout(() => {
-        void (first ? window.webContents.executeJavaScript(first).then(() => (window.webContents.invalidate(), new Promise((done) => setTimeout(done, 2000)))) : Promise.resolve())
+        void (first ? window.webContents.executeJavaScript(first).catch(() => undefined).then(() => (window.webContents.invalidate(), new Promise((done) => setTimeout(done, 2000)))) : Promise.resolve())
           .then(() => window.webContents.capturePage())
           .then((image) => {
             fs.writeFileSync(shot, image.toPNG());

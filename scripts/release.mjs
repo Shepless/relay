@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkBuiltApp } from './check-app.mjs';
 import { installApp } from './install-app.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,6 +54,14 @@ try {
 
   step('Building Relay.app');
   show('npm', ['run', '-s', 'app:build']);
+  // (the packaging test: a built app that does not start, open a store and run the tool server is never released)
+  try {
+    await checkBuiltApp();
+  } catch (error) {
+    run('git', ['checkout', '--', 'package.json', 'package-lock.json']);
+    fail(`The built app failed its check, so nothing was released: ${error?.message ?? String(error)}`);
+  }
+  ok('the built app starts, opens a store and runs the agents\' tool server');
   const zip = path.join(ROOT, 'release-build', `Relay-${pkg.version}-mac-arm64.zip`);
   fs.rmSync(zip, { force: true });
   run('ditto', ['-c', '-k', '--keepParent', path.join(ROOT, 'release-build', 'mac-arm64', 'Relay.app'), zip]);

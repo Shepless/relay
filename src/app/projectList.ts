@@ -50,6 +50,20 @@ export function addProject(root: string, now = Date.now()): ProjectEntry {
 }
 
 /**
+ * Takes a project out of Relay's list (A.12). Only the list changes: its folder is never touched, and its store,
+ * chats and records stay in `~/.relay/projects/<id>/`, so adding the same folder again brings it all back.
+ */
+export function removeProject(id: string): ProjectEntry | undefined {
+  const list = listProjects();
+  const gone = list.find((entry) => entry.id === id);
+  if (!gone) {
+    return undefined;
+  }
+  fs.writeFileSync(listPath(), JSON.stringify(list.filter((entry) => entry.id !== id), null, 2));
+  return gone;
+}
+
+/**
  * What the window showed last: one project, or every project together ('all'), and the project it shows when that
  * is all of them (its chats, agents and settings). Kept in Relay's own folder so Relay opens where it was left.
  */

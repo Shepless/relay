@@ -139,6 +139,21 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.deepStrictEqual(Object.keys(hostRequests).filter((name) => !answered.has(name)).sort(), []);
   });
 
+  test('taking a project out of Relay is asked first, in the app\'s own dialog; only then is the main process told', async () => {
+    const { env } = inTheApp();
+    const asked: { message: string; detail?: string }[] = [];
+    let answer = false;
+    const window = windowOut();
+    const h = windowRequests({ ...env, confirm: async (question) => (asked.push(question), answer) }, runtime, window.out, tmp);
+    assert.deepStrictEqual(await h['host.project.remove'](), { removed: false });
+    assert.deepStrictEqual(window.sent.main, [], 'not agreed: nothing happens');
+    assert.match(asked[0].message, /^Remove .+ from Relay\?$/);
+    assert.match(asked[0].detail ?? '', /Nothing in its folder is touched, and its chats, roadmap and records are kept/);
+    answer = true;
+    assert.deepStrictEqual(await h['host.project.remove'](), { removed: true });
+    assert.deepStrictEqual(window.sent.main, [{ type: 'removeProject' }]);
+  });
+
   test('the app shows a file in its own viewer, and says where it looked for one that is nowhere', async () => {
     const { root, env } = inTheApp();
     fs.mkdirSync(path.join(root, 'docs'), { recursive: true });

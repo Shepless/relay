@@ -297,6 +297,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.theme.get': async () => ({ theme: null }),
     'host.theme.set': async () => ({}),
     'host.app.get': async () => null,
+    'host.project.remove': async () => ({ removed: false }),
     'host.app.set': async () => ({}),
     'host.team.map': async ({ name }: { name?: string }) => (openPage('teammap', name ? { agentName: name } : {}, 'Team (map)'), {}),
     'host.openTopic': async ({ name }: { name: string }) => {

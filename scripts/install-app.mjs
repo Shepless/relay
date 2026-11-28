@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkBuiltApp } from './check-app.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -47,6 +48,15 @@ export async function installApp({ build = true, open = true } = {}) {
     fail(`There is no built app at ${path.relative(ROOT, BUILT)}: run without --no-build.`);
   }
   ok(path.relative(ROOT, BUILT));
+
+  // The packaging test (A.13): an app that does not start, open a store and run the tool server is never installed
+  step('Checking the built app');
+  try {
+    await checkBuiltApp(BUILT);
+  } catch (error) {
+    fail(`The built app failed its check, so nothing was installed: ${error?.message ?? String(error)}`);
+  }
+  ok('it starts, opens a store and runs the agents\' tool server');
 
   if (running()) {
     step('Asking the running Relay to make way');

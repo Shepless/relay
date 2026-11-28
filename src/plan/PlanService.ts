@@ -42,6 +42,8 @@ export interface PlanEnv {
   showText(content: string, language: string): Promise<void>;
   /** Something to stop when the plan is no longer needed. */
   onDispose(dispose: () => void): void;
+  /** How many slices are being built in Relay's other projects (the app; none elsewhere), for the limit across them. */
+  buildsElsewhere?(): number;
 }
 
 /** How a project's records are named to an agent: `.relay/…` while they are in the project, their real folder otherwise. */
@@ -547,6 +549,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       if (inGit && under >= limit) {
         return { problem: `${under} builds are already under way, which is the most allowed at once (the setting "relay.plan.buildAtOnce").`, needsAgreement: null, waits: true };
       }
+      // (and across every project, so several busy projects can't run past the AI tools' limits)
+      const elsewhere = env.buildsElsewhere?.() ?? 0;
+      if (elsewhere && under + elsewhere >= settings.atOnce()) {
+        return { problem: `${under + elsewhere} builds are under way across your projects, which is the most allowed at once (Settings › General). This one starts when one of them finishes.`, needsAgreement: null, waits: true };
+      }
       const clashing = runtime.activeSpecs().map((entry) => findSlice(load(root).roadmap, entry.specPath.replace(/\\/g, '/'))?.slice).find((other) => other && other.specPath !== slice.specPath && lanesOverlap(slice.lanes, other.lanes));
       if (clashing) {
         return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, needsAgreement: null, waits: true };
@@ -607,7 +614,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return { problem: 'That milestone is no longer in the plan.', said: null };
       }
       const limit = settings.buildAtOnce();
-      const room = Math.max(0, limit - runtime.activeSpecs().length);
+      const under = runtime.activeSpecs().length;
+      const room = Math.max(0, Math.min(limit - under, settings.atOnce() - under - (env.buildsElsewhere?.() ?? 0)));
       const wanted = milestone.ready.slice(0, room);
       let started = 0;
       let problem: string | null = null;

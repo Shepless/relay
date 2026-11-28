@@ -18,6 +18,8 @@ type Handler = (params: any) => Promise<unknown>;
 export interface AppPrefs {
   startAtLogin: boolean;
   notify: boolean;
+  /** How many slices may be built at once across every project (`agents.atOnce`). */
+  atOnce: number;
 }
 
 /**
@@ -25,7 +27,7 @@ export interface AppPrefs {
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
  * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, on: boolean): void } = { get: () => ({ startAtLogin: true, notify: true }), set: () => undefined }) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, value: boolean | number): void } = { get: () => ({ startAtLogin: true, notify: true, atOnce: 6 }), set: () => undefined }) {
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
@@ -87,7 +89,20 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
           prefs.set(key, chosen[key]);
         }
       }
+      if (typeof chosen.atOnce === 'number') {
+        prefs.set('atOnce', chosen.atOnce);
+      }
       return {};
+    },
+    // Taking this project out of Relay (A.12): asked in the app's own dialog, then the main process stops this engine
+    'host.project.remove': async () => {
+      const busy = runtime.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').length;
+      const at = busy === 1 ? 'An agent is at work in it: it stops where it is, and carries on if you add the project again. ' : busy ? `${busy} agents are at work in it: they stop where they are, and carry on if you add the project again. ` : '';
+      const sure = await env.confirm({ message: `Remove ${path.basename(env.root() ?? '') || 'this project'} from Relay?`, detail: `${at}Nothing in its folder is touched, and its chats, roadmap and records are kept: adding the folder again brings them back.`, action: 'Remove' });
+      if (sure) {
+        out.toMain({ type: 'removeProject' });
+      }
+      return { removed: sure };
     },
     'host.openChat': async ({ sessionId }: { sessionId: string }) => (toWindows({ type: 'show', sessionId }), {}),
     'host.openFile': async ({ path: target, cwd }: { path: string; cwd?: string }) => (toWindows({ type: 'showFile', path: path.resolve(cwd ?? env.root() ?? '', target) }), {}),

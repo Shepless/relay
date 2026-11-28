@@ -59,6 +59,15 @@ suite('Layer boundaries (lint)', function () {
     ]);
   });
 
+  test('only the app\'s main process may use Electron: not its engine, the runtime, shared code or the screens', async () => {
+    const code = "import { app } from 'electron';\nexport const a = app;\n";
+    assert.deepEqual(await layerErrors('src/app/engine/x.ts', code), ["The engine layer may not import 'electron'."]);
+    assert.deepEqual(await layerErrors('src/runtime/x.ts', code), ["The runtime layer may not import 'electron'."]);
+    assert.deepEqual(await layerErrors('src/shared/x.ts', code), ["The shared layer may not import 'electron'."]);
+    assert.deepEqual(await layerErrors('webview/app/x.ts', code), ["The app layer may not import 'electron'."]);
+    assert.deepEqual(await layerErrors('src/app/main/x.ts', code), []);
+  });
+
   test('the host is not restricted', async () => {
     assert.deepEqual(await layerErrors('src/host/x.ts', "import * as vscode from 'vscode';\nexport const v = vscode;\n"), []);
   });

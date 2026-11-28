@@ -8,6 +8,7 @@ export const DEFAULTS = {
   'fallbacks.switchAtPercent': 95,
   'chats.doneAfterDays': 3,
   'plan.buildAtOnce': 3,
+  'agents.atOnce': 6,
   'plan.review': 'required',
   'review.outcome': 'never',
   'plan.addWhenChecked': true,
@@ -48,6 +49,8 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     chatsDoneAfterMs: () => clamp(Number(setting('chats.doneAfterDays')), 0, 3650, DEFAULTS['chats.doneAfterDays']) * DAY,
     /** How many slices may be built at once: 1 to 8. */
     buildAtOnce: () => Math.round(clamp(Number(setting('plan.buildAtOnce')), 1, 8, DEFAULTS['plan.buildAtOnce'])),
+    /** How many slices may be built at once across every project (A.12): 1 to 20. */
+    atOnce: () => Math.round(clamp(Number(setting('agents.atOnce')), 1, 20, DEFAULTS['agents.atOnce'])),
     addWhenChecked: () => setting('plan.addWhenChecked'),
     /** A slice's plan must be agreed by the owner before it is built ('required'), or is taken as written ('off'). */
     planReview: (): 'required' | 'off' => (setting('plan.review') === 'off' ? 'off' : 'required'),

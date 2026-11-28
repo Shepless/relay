@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Runtime } from '../../runtime/Runtime';
 import { parseJsonc } from './jsonc';
 import { addProject, findExtensionStore, forgetExtensionProcesses, listProjects, lockProject, prepareStore, projectId } from './projects';
-import { saveWindowPlace, windowPlace } from '../projectList';
+import { projectHome, removeProject, saveWindowPlace, windowPlace } from '../projectList';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
 
 /** A throwaway Relay home for one test, set as RELAY_HOME while it runs. */
@@ -45,6 +45,31 @@ suite('The app engine', () => {
       // (All projects needs more than one)
       saveWindowPlace({ shown: 'all', project: a.id });
       assert.deepStrictEqual(windowPlace([listProjects()[0]]), { shown: a.id, project: a.id });
+    } finally {
+      home.done();
+    }
+  });
+
+  test('a project taken out of Relay leaves the list only: the other projects, its folder and its records are untouched', () => {
+    const home = freshHome();
+    try {
+      const a = addProject(path.join(home.dir, 'one', 'app'), 1);
+      const b = addProject(path.join(home.dir, 'two', 'app'), 2);
+      fs.mkdirSync(a.root, { recursive: true });
+      fs.writeFileSync(path.join(a.root, 'index.js'), 'kept');
+      fs.mkdirSync(projectHome(a.id), { recursive: true });
+      fs.writeFileSync(path.join(projectHome(a.id), 'relay.db'), 'kept');
+      assert.strictEqual(removeProject(a.id)?.id, a.id);
+      assert.deepStrictEqual(listProjects().map((entry) => entry.id), [b.id]);
+      assert.strictEqual(fs.readFileSync(path.join(a.root, 'index.js'), 'utf8'), 'kept', 'its folder is not touched');
+      assert.strictEqual(fs.existsSync(path.join(projectHome(a.id), 'relay.db')), true, 'its records are kept');
+      assert.strictEqual(removeProject('not-a-project'), undefined);
+      // Added again, it is the same project, with its records
+      assert.strictEqual(addProject(a.root).id, a.id);
+      // (the window was on it: it opens on a project still there)
+      saveWindowPlace({ shown: b.id, project: b.id });
+      removeProject(b.id);
+      assert.deepStrictEqual(windowPlace(listProjects()), { shown: a.id, project: a.id });
     } finally {
       home.done();
     }
