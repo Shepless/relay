@@ -1183,6 +1183,17 @@ Confirmed by the owner on 2026-11-28, when stage 2 was gone through:
 14. **The workflows that build outside the roadmap go** (owner, 2026-11-28): `/feature`, `/bugfix` and `/pr`.
     Asking Lead in a chat does the same through a slice. `/research` and `/plan-milestone` stay.
 
+### Stage 3 decisions (owner, 2026-11-28)
+
+1. **Activity replaces the History tab** on a slice's page: one record, not two lists of the same events.
+2. **One commit per slice, not one per step** (this replaces C.2's step commits). The project's history stays
+   short. Each agent turn that changed files is recorded by Relay (`file_changes`, from the change Relay already
+   measures after every turn) with the agent, the task, the files, their lines and the reasons; Activity and a
+   file's history read that. The slice's one commit lists each file's reason in its message.
+3. **The live line shows on Home's Working rows and on Board cards.**
+4. **No right column** (stage 1 decision 7): C's "right column's Timeline" is the slice page's own "Agents and
+   timeline", which reads the same record as Activity.
+
 ### Stage 5 decisions (owner, 2026-11-26)
 
 1. **No "usually takes" estimate** on working slices; elapsed time only.
