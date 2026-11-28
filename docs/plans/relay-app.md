@@ -1263,6 +1263,52 @@ Measured on argus, before and after each stage, from the project's store.
 | More commits in the project's history | A commit per agent step. | They are what makes history readable without Relay. Merged with a merge commit, so the owner's branch still reads one merge per slice. |
 | Installing over a running app | The release script replaces Relay while it is working. | The script asks Relay to wait for agents and quit first, and only replaces it once it has quit. |
 
+## Ideas for later
+
+### From Mainplane (parked by the owner, 2026-11-28)
+
+[Mainplane](https://github.com/mainplane-ai/mainplane) is an open-source agent harness: it runs the model loop
+itself, on computers joined into one network, with a web and phone interface. It answers a nearby problem (any
+agent work, on any machine), not Relay's (software built slice by slice, reviewed with evidence, merged). It has no
+worktrees, merges or review, and its project state is text the lead agent writes. Relay keeps its own architecture:
+the vendors' CLIs do the work, and the store decides every status. These ideas are worth taking later, most useful
+first. None is started.
+
+1. **Every agent reads the owner's own words.** A read-only agent tool gives the owner's messages to Lead, word for
+   word, newest first. Builders and reviewers read it before starting and before asking anything. Today a build
+   knows only its spec and what the coordinator passes on (`src/runtime/slices/SliceRuns.ts`). Example: the owner
+   says "the export button is grey until there is something to export", the spec says only "add an export
+   button", and today the builder and reviewer both miss it.
+2. **"Waiting", with a reason.** A third state beside "needs you" and "working": stuck on something outside the
+   project, with one line saying what ("waiting · the App Store review"). Projects sort: needs you, stopped,
+   waiting, working. A new status in the store, decided in one place (`docs/how-relay-works.md`).
+3. **A handoff note.** Before a session runs out of room, or when it cannot be resumed, the agent saves a short
+   note (goal, the owner's latest asks, state, next step, files), and a new session starts from it. Today a session
+   that cannot be resumed shows "context not restored" and starts knowing nothing
+   (`src/runtime/sessions/SessionManager.ts`).
+4. **Timers an agent sets.** "Message me in 30 minutes", or on a cron, delivered to whichever session is live,
+   across restarts. Goes with 2: a waiting project checks back by itself.
+5. **Ask on the side.** A third choice on the Queue arrow, beside Queue and Steer: the question goes to a copy of
+   the chat, and the agent carries on undisturbed. Claude Code can copy a session (`--fork-session`). Codex and
+   Antigravity are not checked.
+6. **A gallery of the kit.** One dev page with every component in `webview/app/kit`, light and dark.
+
+Not taken: dashboards written by agents (against one rule per fact), a prompt-cache warmth mark (matters for API
+billing, not subscriptions).
+
+**Reaching Relay from a phone, through the owner's home server.** The work stays on the Mac: the owner does not
+want code worked on the server. Relay runs on the Mac as it does now and keeps a connection out to the server. The
+server, which is always on, keeps a copy of what the screens show, holds answers and messages while the Mac sleeps
+and hands them over when it wakes, keeps timers, and sends phone notifications. Phone and browser reach it over
+Tailscale, each device signed in by QR code and revocable. The phone can answer, approve, chat and stop, but not
+change settings or access. The phone has three screens: Needs you, Projects (status and line), Chat. Relay can keep
+the Mac from sleeping while agents work; with the lid closed it can only stay awake through a setting the owner
+switches on. It is feasible because the screens already talk to the engine over one message line
+(`webview/app/bridge.ts`), and the engine does not import Electron. Rejected: the code on the server (the owner's
+call), and Mainplane's split of a brain on the server with the Mac as a worker (most of the engine would be cut in
+two, and work still stops when the Mac sleeps). Needed from the owner first: what the server runs, and whether
+Tailscale is fine.
+
 ## Noted while writing this
 
 - **The documents disagree with the code about who starts a slice's build.** `what-relay-is.md` says the owner
