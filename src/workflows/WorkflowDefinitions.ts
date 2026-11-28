@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { relayDir } from '../utils/RelayHome';
+import { recordsRoot } from '../runtime/records';
 
 /**
  * Workflows: named stages that Relay runs in order, each by one agent, with a gate that
@@ -153,7 +154,7 @@ export function parseWorkflow(text: string, file: string, scope: Workflow['scope
 export function workflowDirs(workspaceFolders: string[], home = os.homedir()): Array<{ dir: string; scope: Workflow['scope'] }> {
   return [
     { dir: nodePath.join(relayDir(home), 'workflows'), scope: 'shared' },
-    ...workspaceFolders.map(ws => ({ dir: nodePath.join(ws, '.relay', 'workflows'), scope: 'project' as const })),
+    ...workspaceFolders.map(ws => ({ dir: nodePath.join(recordsRoot(ws), 'workflows'), scope: 'project' as const })),
   ];
 }
 

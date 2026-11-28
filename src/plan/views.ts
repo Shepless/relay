@@ -1,0 +1,78 @@
+import type { Runtime } from '../runtime/Runtime';
+import { ViewHub, type ViewDef } from '../runtime/views/ViewHub';
+import type { HostRequestName } from '../shared/contracts/webviewProtocol';
+
+/**
+ * The views Relay's screens are kept current with (docs/plans/relay-app.md, A.6), the same in VS Code and in the app.
+ * Each is made by the very handler that answers the screen's request for it, so nothing about what a screen says
+ * moves here: only how often it is made (once, for every window) and how much of it is sent (what changed).
+ */
+export function screenViews(parts: { runtime: Runtime; handler(name: HostRequestName): ((params: object) => Promise<unknown>) | undefined }, log?: { warn(event: string, facts?: unknown): void }): ViewHub {
+  const { runtime } = parts;
+  const runtimeValue = async (name: 'dashboard.get' | 'proposals.list' | 'sessions.list') => {
+    const answer = await runtime.request(name, {});
+    return answer.ok ? answer.value : undefined;
+  };
+  const host = (name: HostRequestName) => () => parts.handler(name)?.({});
+  /** A view of one thing: its handler, given what follows the colon of the view's name as `key`. */
+  const hostOf = (name: HostRequestName, key: string) => (of?: string) => (of ? parts.handler(name)?.({ [key]: of }) : undefined);
+  const defs: Record<string, ViewDef> = {
+    // (a job starting or ending changes where its slice stands; a question asked in a chat is an item, so every table counts)
+    plan: { build: host('host.plan.get'), tables: 'all', topics: ['plan', 'team'], everyMs: 250 },
+    dashboard: { build: () => runtimeValue('dashboard.get'), tables: 'all', everyMs: 250 },
+    proposals: { build: () => runtimeValue('proposals.list'), tables: ['proposals'] },
+    sessions: { build: () => runtimeValue('sessions.list'), tables: ['sessions'], everyMs: 250 },
+    subs: { build: host('host.subs.get'), tables: ['usage_limits', 'sessions'], topics: ['subs', 'team'], everyMs: 500 },
+    // (its figures of use, how often each topic was given to agents, come from the store as agents are given topics)
+    knowledge: { build: host('host.knowledge.get'), tables: ['knowledge_deliveries'], topics: ['knowledge', 'team'], everyMs: 1000 },
+    team: { build: host('host.team.get'), topics: ['team', 'subs'] },
+    // (what it checks is kept for 20 s; and some of it, the owner's uncommitted changes and branch, changes with no
+    // word to Relay: looked at again every 25 s while shown)
+    setup: { build: host('host.setup.get'), topics: ['setup', 'team', 'plan'], refreshMs: 25_000 },
+    health: { build: host('host.health.get'), topics: ['health'] },
+    // (Settings' table: the standing answers)
+    settingsTables: {
+      build: async () => {
+        const answers = await runtime.request('answers.list', {});
+        return { answers: answers.ok ? answers.value : [] };
+      },
+      tables: ['standing_answers'],
+      everyMs: 1000,
+    },
+    // (the Git page's Worktrees tab: the jobs' copies still kept)
+    worktrees: {
+      build: async () => {
+        const worktrees = await runtime.request('worktrees.list', {});
+        return worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [];
+      },
+      tables: ['worktrees'],
+      everyMs: 1000,
+    },
+    product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'] },
+    // (the product's services change by themselves, a container stopping: looked at again every few seconds while shown)
+    productServices: { build: host('host.run.services'), tables: ['product_runs'], everyMs: 1000, refreshMs: 5000 },
+    // (a service's log, followed while shown)
+    'serviceLog:': { build: hostOf('host.run.serviceLog', 'name'), everyMs: 1000, refreshMs: 2000 },
+    // (git changes outside Relay too, a stash made in a terminal: looked at again every few seconds while shown)
+    git: { build: host('host.git.get'), tables: ['git_actions', 'worktrees'], refreshMs: 5000 },
+    gitGraph: { build: host('host.git.graph'), tables: ['git_actions', 'worktrees', 'runs'], everyMs: 1000, refreshMs: 5000 },
+    // Views of one thing, by what follows the colon: a slice by its plan's path, a job by its id
+    'history:': { build: hostOf('host.plan.history', 'specPath'), tables: ['slices'], topics: ['plan'] },
+    'given:': { build: hostOf('host.plan.knowledge', 'specPath'), tables: ['knowledge_deliveries', 'slices'], topics: ['plan', 'knowledge'] },
+    'job:': {
+      build: async (runId?: string) => {
+        if (!runId) {
+          return undefined;
+        }
+        const answer = await runtime.request('job.view', { runId });
+        return answer.ok ? answer.value : null;
+      },
+      tables: 'all',
+      everyMs: 500,
+    },
+    // (a slice's changes, line by line: while it is built its copy changes with no word to Relay, so looked at again every few seconds)
+    'changes:': { build: hostOf('host.slice.changes', 'specPath'), tables: ['slices', 'worktrees', 'git_actions'], topics: ['plan'], everyMs: 1500, refreshMs: 5000 },
+    'gitJob:': { build: hostOf('host.git.job', 'runId'), tables: ['git_actions', 'worktrees', 'checks'], everyMs: 1000, refreshMs: 4000 },
+  };
+  return new ViewHub(defs, log);
+}

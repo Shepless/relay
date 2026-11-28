@@ -14,6 +14,7 @@
  *   {"exit": code}                         the process exits
  *   {"stop": "max_tokens"}                 ends the turn with that stop reason
  *   {"echoPrompt": true}                   says back the whole prompt text it received
+ *   {"folders": true}                      says the folders outside its working folder it was given
  *   {"unknown": true}                      sends an update of a kind Relay does not know
  *   {"context": {"used", "size"}}        reports how full the model's context is
  *   {"notify": {"method", "params"}}      sends a notification outside the protocol proper (usage limits)
@@ -31,7 +32,8 @@
  * Arguments: --no-resume (cannot resume or load), --load-only (loads by replaying, cannot resume),
  * --options (offers a model option), --fail-start (exits before answering initialize),
  * --needs-auth (refuses new sessions until signed in),
- * --resume-busy=N (refuses the first N resumes as Codex does while its service still holds the session).
+ * --resume-busy=N (refuses the first N resumes as Codex does while its service still holds the session),
+ * --steers (takes `_session/steering` into a running turn: a wait ends, and it says `steered: <text>`).
  */
 import { AgentSideConnection, PROTOCOL_VERSION, RequestError, ndJsonStream } from '@agentclientprotocol/sdk';
 import type { Agent, PromptRequest, PromptResponse } from '@agentclientprotocol/sdk';
@@ -49,6 +51,8 @@ type Step = Record<string, any>;
 
 class FakeAgent implements Agent {
   private cancels = new Map<string, () => void>();
+  /** The running prompt of each session, for a steer to reach. */
+  private steers = new Map<string, (text: string) => void>();
   private model = 'fake-smart';
   private effort = 'medium';
   private mode = 'default';
@@ -62,12 +66,13 @@ class FakeAgent implements Agent {
     return {
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: 'fake-agent', version: '1.0.0' },
+      ...(flag('--steers') ? { _meta: { steering: { supported: true } } } : {}),
       // --needs-auth: like a runner that is not signed in, until `authenticate` is called
       authMethods: flag('--needs-auth') ? [{ id: 'login', name: 'Log in with your account', description: 'Opens the sign-in page' }] : [],
       agentCapabilities: {
         loadSession: !flag('--no-resume'),
         promptCapabilities: { image: true },
-        sessionCapabilities: { ...(flag('--no-resume') || flag('--load-only') ? {} : { resume: {} }), close: {} },
+        sessionCapabilities: { ...(flag('--no-resume') || flag('--load-only') ? {} : { resume: {} }), close: {}, additionalDirectories: {} },
       },
     };
   }
@@ -94,7 +99,11 @@ class FakeAgent implements Agent {
   /** Where each session's Relay tools are served, read from the MCP server it was told to start. */
   private relayOf = new Map<string, Record<string, string>>();
 
-  private remember(sessionId: string, params: { mcpServers?: unknown }): void {
+  /** The folders outside its working folder each session was given (said by the step `{"folders": true}`). */
+  private folders = new Map<string, unknown>();
+
+  private remember(sessionId: string, params: { mcpServers?: unknown; additionalDirectories?: unknown }): void {
+    this.folders.set(sessionId, params.additionalDirectories ?? []);
     const servers = Array.isArray(params.mcpServers) ? (params.mcpServers as { name?: string; env?: { name: string; value: string }[] }[]) : [];
     const relay = servers.find((server) => server.name === 'relay');
     if (relay?.env) {
@@ -112,7 +121,7 @@ class FakeAgent implements Agent {
     return (await response.json()) as { text: string; isError: boolean };
   }
 
-  async newSession(params: { mcpServers?: unknown }) {
+  async newSession(params: { mcpServers?: unknown; additionalDirectories?: unknown }) {
     if (!this.signedIn) {
       throw new RequestError(-32000, 'Authentication required');
     }
@@ -163,6 +172,18 @@ class FakeAgent implements Agent {
     return {};
   }
 
+  async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (method !== '_session/steering' || !flag('--steers')) {
+      throw RequestError.methodNotFound(method);
+    }
+    const steer = this.steers.get(String(params.sessionId));
+    if (!steer) {
+      return { outcome: 'promptRequired', reason: 'noRunningTurn' };
+    }
+    steer((params.prompt as { type: string; text?: string }[]).map((block) => block.text ?? '').join('\n'));
+    return { outcome: 'injected' };
+  }
+
   async cancel(params: { sessionId: string }) {
     this.cancels.get(params.sessionId)?.();
   }
@@ -177,6 +198,11 @@ class FakeAgent implements Agent {
     let wake: (() => void) | undefined;
     this.cancels.set(sessionId, () => {
       cancelled = true;
+      wake?.();
+    });
+    const steered: string[] = [];
+    this.steers.set(sessionId, (words) => {
+      steered.push(words);
       wake?.();
     });
 
@@ -259,6 +285,10 @@ class FakeAgent implements Agent {
           wake = resolve;
           setTimeout(resolve, step.wait);
         });
+        // (a steer ends the wait: the turn reads it and carries on)
+        for (const words of steered.splice(0)) {
+          await say(`steered: ${words}`);
+        }
       } else if (step.hang) {
         await new Promise(() => undefined);
       } else if (step.helper) {
@@ -269,6 +299,8 @@ class FakeAgent implements Agent {
         process.exit(step.exit);
       } else if (step.stop) {
         stopReason = step.stop;
+      } else if (step.folders) {
+        await say(`folders: ${JSON.stringify(this.folders.get(sessionId) ?? [])}`);
       } else if (step.echoPrompt) {
         await say(text);
       } else if (step.relay) {
@@ -295,6 +327,7 @@ class FakeAgent implements Agent {
       }
     }
     this.cancels.delete(sessionId);
+    this.steers.delete(sessionId);
     return { stopReason: cancelled ? 'cancelled' : stopReason };
   }
 }

@@ -71,8 +71,6 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
   const [files, setFiles] = useState<FileChange[] | undefined>();
   const feedback = useFeedback();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  // (bumped after adding or discarding, so the list of changed files is read again)
-  const [version, setVersion] = useState(0);
   const worktreeId = data?.worktree?.id;
   const worktreeState = data?.worktree?.state;
 
@@ -80,7 +78,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
     if (worktreeId && worktreeState === 'ready') {
       void bridge.request('worktree.changes', { worktreeId }).then((answer) => answer.ok && setFiles(answer.value.files));
     }
-  }, [bridge, worktreeId, worktreeState, data?.checks.length, data?.dispatches.length, version]);
+  }, [bridge, worktreeId, worktreeState, data?.checks.length, data?.dispatches.length]);
 
   if (!data) {
     return <p className="empty">Loading…</p>;
@@ -133,7 +131,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
         <>
           <h2>Changes</h2>
           <p className="hint">
-            This job works in a separate copy of your project, so your own files are untouched until you add its changes.
+            This job works in a separate copy of your project, so your own files are untouched until its slice is added.
             {data.worktree.state === 'creating' ? ` Setting the copy up: ${data.worktree.step}.` : data.worktree.state === 'ready' ? '' : ` (${data.worktree.state})`}
           </p>
           {files?.length ? (
@@ -147,9 +145,6 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
           )}
           {data.worktree.state === 'ready' ? (
             <div className="question-actions">
-              <Button variant="primary" size="lg" disabled={!files?.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: data.worktree!.id, message: run.objective }).then((answer) => (setVersion((n) => n + 1), say(answer, answer.ok && answer.value.merged === false ? 'There was nothing new to add.' : 'Added to your project.')))}>
-                Add to my project
-              </Button>
               {confirmDiscard ? (
                 <>
                   <span className="hint">This throws the job's changes away.</span>

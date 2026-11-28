@@ -61,6 +61,39 @@ suite('Carrying on after a restart', function () {
   });
   teardown(() => world.shutdown());
 
+  test('a slice whose agent cannot be picked up again after a restart has failed, cut off: its job is stopped and its record says why, never left "being built"', async () => {
+    world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
+    const first = await world.start();
+    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const spec = '.relay/milestones/v1/parser.md';
+    const { runId } = value(first.orchestrator.runCreate(lead.id, { objective: 'build the parser', specPath: spec })) as { runId: string };
+    const { taskId } = value(first.orchestrator.taskCreate(lead.id, { runId, title: 'long work', spec: 'do it' })) as { taskId: string };
+    const { dispatchId } = value(first.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' })) as { dispatchId: string };
+    await waitFor('the worker to be mid-reply', () => first.orchestration.getDispatch(dispatchId)?.state === 'ready' && first.journal.listItems(first.orchestration.getDispatch(dispatchId)?.sessionId as string).length >= 2);
+    first.sliceRecords.sync();
+    await waitFor('its slice record', () => first.sliceRecords.forRun(runId)?.state === 'building');
+    const worker = first.orchestration.getDispatch(dispatchId)?.sessionId as string;
+    await first.shutdown();
+    const raw = new StoreCore({ path: world.storePath });
+    raw.run(`UPDATE sessions SET state = 'working' WHERE id = ?`, worker);
+    raw.run(`UPDATE turns SET state = 'running', ended_at = NULL, stop_reason = NULL WHERE session_id = ?`, worker);
+    raw.run(`UPDATE dispatches SET state = 'ready', ended_at = NULL WHERE id = ?`, dispatchId);
+    raw.run(`UPDATE tasks SET state = 'dispatched', result_json = NULL WHERE id = ?`, taskId);
+    raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
+    raw.close();
+    // (its runner cannot even start again, so its conversation cannot be picked up)
+    world.fakeArgs = ['--fail-start'];
+    world.continueAfterRestart = true;
+    const runtime: Runtime = await world.start();
+    const record = runtime.sliceRecords.forRun(runId);
+    assert.equal(record?.state, 'failed');
+    assert.match(record?.reason ?? '', /^Relay restarted part-way through its build, and could not pick it up again\. Its work so far is kept$/);
+    assert.equal(runtime.orchestration.getRun(runId)?.state, 'stopped');
+    assert.equal(runtime.sliceRecords.wasCutOff(world.dir, spec), true);
+    assert.match(runtime.sliceRecords.view(record as NonNullable<typeof record>).failure?.again ?? '', /carries its build on from the work it kept/);
+    world.fakeArgs = [];
+  });
+
   test('a worker that was cut off is continued with its memory, told to pick up where it left off, and the job goes on', async () => {
     const { lead, worker, runId, taskId, dispatchId } = await cutOff(false);
     world.continueAfterRestart = true;

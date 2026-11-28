@@ -102,14 +102,15 @@ suite('Runtime', () => {
   });
 
   test('the store is created at the current schema version in WAL mode and is not rebuilt on reopen', () => {
+    const latest = MIGRATIONS[MIGRATIONS.length - 1].version;
     const first = world.open();
-    assert.equal(first.schemaVersion, 23);
+    assert.equal(first.schemaVersion, latest);
     first.journal.createSession({ id: 'keep', agentName: 'Lead', runnerKind: 'fake' });
     first.close();
     const second = world.open();
-    assert.equal(second.schemaVersion, 23);
+    assert.equal(second.schemaVersion, latest);
     assert.equal(second.journal.getSession('keep')?.agentName, 'Lead');
-    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 23);
+    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, MIGRATIONS.length);
     assert.equal(fs.existsSync(`${world.storePath}-wal`), true);
   });
 
@@ -119,7 +120,7 @@ suite('Runtime', () => {
     new StoreCore({ path: world.storePath, migrations: early }).close();
     const store = new StoreCore({ path: world.storePath });
     const columns = (table: string) => store.all<{ name: string }>(`PRAGMA table_info(${table})`).map((row) => row.name);
-    assert.equal(store.schemaVersion, 23);
+    assert.equal(store.schemaVersion, MIGRATIONS[MIGRATIONS.length - 1].version);
     assert.equal(columns('checks').includes('tail'), true);
     assert.equal(columns('milestones').includes('detail_json'), true);
     assert.equal(columns('milestones').filter((name) => name === 'detail_json').length, 1);
@@ -177,6 +178,19 @@ suite('Runtime', () => {
     stop();
     runtime.journal.createSession({ agentName: 'Other', runnerKind: 'fake' });
     assert.equal(events.length, 4);
+  });
+
+  test('a slice whose chat a quit cut off, and that was not carried on, is not also "being built": its record says it failed', () => {
+    const runtime = world.open();
+    const { journal, orchestration } = runtime;
+    const lead = journal.createSession({ id: 'lead-cut', agentName: 'Lead', runnerKind: 'fake' });
+    orchestration.createRun({ id: 'run-cut', objective: 'o', coordinatorSessionId: lead.id, specPath: '.relay/milestones/m/01-a.md' });
+    // (getting going: its chat is open, with nothing under way yet)
+    value(journal.setSessionState(lead.id, 'idle'));
+    assert.deepEqual(runtime.activeSpecs().map((entry) => entry.specPath), ['.relay/milestones/m/01-a.md']);
+    value(journal.setSessionState(lead.id, 'working'));
+    value(journal.setSessionState(lead.id, 'interrupted'));
+    assert.deepEqual(runtime.activeSpecs(), [], 'cut off and not carried on: it can be built again');
   });
 
   test('requests check their parameters and answer with rows that match the published contract', async () => {

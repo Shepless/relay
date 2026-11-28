@@ -1,0 +1,198 @@
+import * as assert from 'assert';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { loadWorkspaceRoadmap } from '../roadmap/Roadmap';
+import { useRecordsRoot } from '../runtime/records';
+
+const loadIds = (root: string) => loadWorkspaceRoadmap(root).milestones.map((m) => m.id);
+import { Runtime } from '../runtime/Runtime';
+import { readSettings } from '../shared/settings';
+import { createPlan, type PlanEnv } from './PlanService';
+import { planRequests } from './planRequests';
+import { agentTools } from './agentTools';
+
+function write(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+/** A roadmap with one milestone and one slice, written into `records`. */
+function roadmapIn(records: string): void {
+  write(path.join(records, 'roadmap.md'), '# Roadmap\n\n## m1: First\n- Status: active\n- Purpose: try it\n');
+  write(path.join(records, 'milestones', 'm1', 'roadmap.md'), '---\ntitle: First\nmilestone: m1\n---\n\n- [ ] 01-a.md — Add numbers\n');
+  write(path.join(records, 'milestones', 'm1', '01-a.md'), '---\ntitle: Add numbers\nmilestone: m1\nslice: 1\n---\n\n## Outcome\nIt adds.\n\n## Acceptance\n- [ ] 2 + 3 shows 5 (proof: tests)\n\n## Tasks\n- [ ] Add it\n');
+}
+
+/** What each plan made in a test said to stop when it is done with. */
+const stops: (() => void)[] = [];
+
+function env(root: string, answers: { confirm?: boolean } = {}): PlanEnv & { asked: string[] } {
+  const state = new Map<string, unknown>();
+  const asked: string[] = [];
+  return {
+    asked,
+    root: () => root,
+    watchRecords: () => () => undefined,
+    state: { get: (key) => state.get(key) as never, set: (key, value) => void state.set(key, value) },
+    settings: readSettings(() => undefined),
+    leadAgent: () => 'Lead',
+    openChat: () => undefined,
+    openToRead: async () => undefined,
+    ask: async () => undefined,
+    confirm: async (question) => (asked.push(question.message), answers.confirm ?? false),
+    openExternal: async () => undefined,
+    showText: async () => undefined,
+    onDispose: (stop) => void stops.push(stop),
+  };
+}
+
+suite('The plan, wherever Relay runs', () => {
+  let tmp: string;
+  let runtime: Runtime;
+  setup(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-plan-')));
+    execFileSync('git', ['init', '-q', '-b', 'main', path.join(tmp, 'project')]);
+    runtime = new Runtime({ storePath: path.join(tmp, 'relay.db') });
+  });
+  teardown(async () => {
+    stops.splice(0).forEach((stop) => stop());
+    useRecordsRoot((project) => path.join(project, '.relay'));
+    await runtime.shutdown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const milestonesOf = async (root: string, planEnv: PlanEnv) => {
+    const handlers = planRequests(createPlan(planEnv, runtime, () => undefined), { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    const plan = (await handlers['host.plan.get']()) as { milestones?: { id: string; slices: { specPath: string; title: string }[] }[] };
+    return (plan.milestones ?? []).map((m) => [m.id, m.slices.map((s) => [s.specPath, s.title])]);
+  };
+
+  test('in the extension the plan is read from the project’s own .relay/', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    assert.deepStrictEqual(await milestonesOf(root, env(root)), [['m1', [['.relay/milestones/m1/01-a.md', 'Add numbers']]]]);
+  });
+
+  test('in the app the same plan is read from the records outside the project, with the same names', async () => {
+    const root = path.join(tmp, 'project');
+    const records = path.join(tmp, 'records');
+    roadmapIn(records);
+    useRecordsRoot((project) => (project === root ? records : path.join(project, '.relay')));
+    assert.deepStrictEqual(await milestonesOf(root, env(root)), [['m1', [['.relay/milestones/m1/01-a.md', 'Add numbers']]]]);
+  });
+
+  test('deleting a slice asks the owner through wherever Relay runs, and does nothing unless they say so', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const spec = path.join(root, '.relay', 'milestones', 'm1', '01-a.md');
+    const no = env(root, { confirm: false });
+    const handlers = planRequests(createPlan(no, runtime, () => undefined), { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    assert.deepStrictEqual(await handlers['host.plan.deleteSlice']({ specPath: '.relay/milestones/m1/01-a.md' }), { problem: null });
+    assert.deepStrictEqual(no.asked, ['Delete the slice "Add numbers"?']);
+    assert.strictEqual(fs.existsSync(spec), true, 'not confirmed: kept');
+    const yes = env(root, { confirm: true });
+    const again = planRequests(createPlan(yes, runtime, () => undefined), { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    assert.deepStrictEqual(await again['host.plan.deleteSlice']({ specPath: '.relay/milestones/m1/01-a.md' }), { problem: null });
+    assert.strictEqual(fs.existsSync(spec), false, 'confirmed: its plan file is gone');
+  });
+
+  test('in the app an agent’s new milestone and slice are written to the records outside the project, and the plan shows them', async () => {
+    const root = path.join(tmp, 'project');
+    const records = path.join(tmp, 'records');
+    roadmapIn(records);
+    useRecordsRoot((project) => (project === root ? records : path.join(project, '.relay')));
+    const planEnv = env(root);
+    const plan = createPlan(planEnv, runtime, () => undefined);
+    const tools = agentTools(runtime, plan, () => root, undefined, undefined, async () => null);
+    const who = { sessionId: 's1', agent: 'Lead', chat: 'Plan' };
+    const milestone = await tools.saveMilestone(who, { title: 'Second', purpose: 'more' });
+    assert.strictEqual(milestone.problem, null, String(milestone.problem));
+    const id = loadIds(root).find((candidate) => candidate !== 'm1') as string;
+    const slice = await tools.saveSlice(who, { milestone: id, title: 'Multiply', plan: '## Outcome\n2 × 3 shows 6.\n\n## Acceptance\n- [ ] 2 × 3 shows 6 (proof: tests)\n\n## Tasks\n- [ ] Multiply\n' });
+    assert.strictEqual(slice.problem, null, String(slice.problem));
+    assert.strictEqual(fs.existsSync(path.join(root, '.relay')), false, 'nothing written into the project');
+    assert.ok(fs.readdirSync(path.join(records, 'milestones', id)).some((file) => /multiply/i.test(file)));
+    const shown = await milestonesOf(root, env(root));
+    assert.deepStrictEqual(shown.map(([shownId]) => shownId), ['m1', id]);
+    assert.match(JSON.stringify(shown[1]), /Multiply/);
+    assert.equal((await tools.knowledge(who, {})).problem?.includes('not in the Relay app yet'), true, 'knowledge says plainly it comes later');
+  });
+
+  test('a chat request that fits no milestone goes in Side Requests, made the first time and first on the roadmap; the agent is told to build what the owner asked for', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const plan = createPlan(env(root), runtime, () => undefined);
+    const tools = agentTools(runtime, plan, () => root, undefined, undefined, async () => null);
+    const session = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: root });
+    runtime.journal.setRunnerInfo(session.id, { runner: { byOwner: true } });
+    const who = { sessionId: session.id, agent: 'Lead', chat: 'Fix it' };
+    const plan1 = '## Outcome\nThe button says Add note.\n\n## Acceptance\n- [ ] The button reads "Add note" (proof: tests)\n\n## Tasks\n- [ ] Rename it\n';
+    const saved = await tools.saveSlice(who, { milestone: 'Side Requests', title: 'Name the button Add note', plan: plan1 });
+    assert.strictEqual(saved.problem, null, String(saved.problem));
+    assert.match(String(saved.said), /The user asked for it in this chat, so start it now with slice_build/);
+    const shown = await milestonesOf(root, env(root));
+    assert.deepStrictEqual(shown.map(([id]) => id), ['side-requests', 'm1'], 'first on the roadmap');
+    assert.match(JSON.stringify(shown[0]), /Name the button Add note/);
+    // A second one goes in the same milestone; none is made twice
+    assert.strictEqual((await tools.saveSlice(who, { milestone: 'side-requests', title: 'Fix the footer', plan: plan1.replace('Add note', 'the footer') })).problem, null);
+    assert.deepStrictEqual((await milestonesOf(root, env(root))).map(([id]) => id), ['side-requests', 'm1']);
+  });
+
+  test('on the first start, work an older version left in a plain chat\'s job copy becomes a plan in Side Requests, "Bring in: …", saved as any slice is; an empty copy is removed; nothing twice', async () => {
+    const root = path.join(tmp, 'project');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+    git('config', 'user.email', 'test@localhost');
+    git('config', 'user.name', 'Test');
+    roadmapIn(path.join(root, '.relay'));
+    write(path.join(root, 'a.txt'), 'original\n');
+    git('add', '-A');
+    git('commit', '-qm', 'start');
+    // (a runtime that makes copies of the project, as the app's does)
+    await runtime.shutdown();
+    runtime = new Runtime({ storePath: path.join(tmp, 'relay2.db'), worktreesHome: path.join(tmp, 'copies') });
+    const chat = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: root });
+    // (the old version's chat, at rest)
+    runtime.journal.setSessionState(chat.id, 'idle');
+    const copyFor = async (objective: string) => {
+      const run = runtime.orchestration.createRun({ objective, coordinatorSessionId: chat.id });
+      const made = await runtime.worktrees?.create({ folder: root, label: 'lead', runId: run.id });
+      assert.ok(made?.ok);
+      return { run, copy: made.value };
+    };
+    const full = await copyFor('Tidy the parser\nAnd say why.');
+    write(path.join(full.copy.path, 'a.txt'), 'tidied\n');
+    const empty = await copyFor('Look around');
+    const plan = createPlan(env(root), runtime, () => undefined);
+    assert.strictEqual(await plan.bringInJobCopies(), 1);
+    const side = loadWorkspaceRoadmap(root).milestones.find((milestone) => milestone.id === 'side-requests');
+    assert.deepStrictEqual(side?.slices.map((slice) => [slice.title, slice.checked, slice.status]), [['Bring in: Tidy the parser', false, 'draft']]);
+    const spec = fs.readFileSync(path.join(root, side?.slices[0].specPath as string), 'utf8');
+    assert.match(spec, new RegExp(`The work of the earlier chat job "Tidy the parser", kept on the branch \`${full.copy.branch}\`, is in the project\\.`));
+    assert.match(spec, /- \[ \] The project's tests pass with this change \(proof: tests\)/);
+    // Its work is on its branch, which is kept; the empty copy is gone; both jobs are closed
+    assert.strictEqual(git('show', `${full.copy.branch}:a.txt`), 'tidied\n');
+    assert.deepStrictEqual([runtime.worktrees?.get(full.copy.id)?.state, runtime.worktrees?.get(empty.copy.id)?.state], ['ready', 'removed']);
+    assert.deepStrictEqual([full.run.id, empty.run.id].map((id) => runtime.orchestration.getRun(id)?.state), ['completed', 'completed']);
+    // The next start finds nothing to do
+    assert.strictEqual(await createPlan(env(root), runtime, () => undefined).bringInJobCopies(), 0);
+    assert.strictEqual(loadWorkspaceRoadmap(root).milestones.find((milestone) => milestone.id === 'side-requests')?.slices.length, 1);
+  });
+
+  test('a slice built because the owner asked for it in a chat counts as agreed by the asking; one built from a helper\'s chat is the owner\'s to agree', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const plan = createPlan(env(root), runtime, () => undefined);
+    const tools = agentTools(runtime, plan, () => root, undefined, undefined, async () => null);
+    const chatOf = (byOwner: boolean) => {
+      const session = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: root });
+      runtime.journal.setRunnerInfo(session.id, { runner: { byOwner } });
+      return { sessionId: session.id, agent: 'Lead', chat: byOwner ? 'Fix it' : 'A job' };
+    };
+    const theirs = await tools.build(chatOf(false), { slice: '.relay/milestones/m1/01-a.md' });
+    assert.match(String(theirs.problem), /the user's to agree first/);
+    const asked = await tools.build(chatOf(true), { slice: '.relay/milestones/m1/01-a.md' });
+    assert.doesNotMatch(String(asked.problem), /to agree/);
+  });
+});

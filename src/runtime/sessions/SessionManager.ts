@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
 import { dialectFor } from '../acp/dialects';
 import { decide, modeFor, type Access } from './access';
-import { titleFrom } from '../../shared/title';
+import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
 import { splitSummary } from '../../shared/summary';
@@ -15,6 +15,11 @@ import { ok, refuse, type Clock, type Outcome, type RuntimeLog } from '../store/
 
 export interface SessionManagerDeps {
   journal: JournalStore;
+  /**
+   * An agent changed files it may not (read only, or outside its copy) and Relay put them back or moved them: noted in
+   * Health, not said in the chat, where there is nothing for the owner to do about it (the owner, 2026-11-27).
+   */
+  guarded?(sessionId: string): void;
   registry: ProcessRegistry;
   clock: Clock;
   log: RuntimeLog;
@@ -114,6 +119,25 @@ const delay = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() 
  * queues what arrives mid-turn, passes questions and answers, and closes what it opened. Everything
  * it knows is in the journal; what it holds in memory is only the live connection to each runner.
  */
+/** What one message is, as the AI tool is sent it: its text (with who it is from), pictures and attached files. */
+function partsOf(payload: Record<string, unknown>): PromptPart[] {
+  const parts: PromptPart[] = [];
+  const from = typeof payload.from === 'string' ? `[Message from ${payload.from}]\n` : '';
+  parts.push({ type: 'text', text: `${from}${String(payload.text ?? '')}` });
+  for (const image of Array.isArray(payload.images) ? (payload.images as { mimeType: string; data: string }[]) : []) {
+    parts.push({ type: 'image', mimeType: image.mimeType, data: image.data });
+  }
+  // Attached files: named in words too, for a tool that does not open links it is given
+  const files = Array.isArray(payload.files) ? (payload.files as { path: string; name: string }[]) : [];
+  if (files.length) {
+    parts.push({ type: 'text', text: `Attached file${files.length === 1 ? '' : 's'} (read ${files.length === 1 ? 'it' : 'them'} from disk):\n${files.map((file) => `- ${file.path}`).join('\n')}` });
+    for (const file of files) {
+      parts.push({ type: 'file', path: file.path, name: file.name });
+    }
+  }
+  return parts;
+}
+
 export class SessionManager {
   private readonly live = new Map<string, Live>();
   private readonly turnListeners = new Set<(ended: TurnEnded) => void>();
@@ -184,11 +208,11 @@ export class SessionManager {
   }
 
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
-  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean }): Promise<Outcome<Session>> {
+  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; /** Folders outside `cwd` it may work in too, told to its AI tool each time it starts. */ folders?: string[] }): Promise<Outcome<Session>> {
     // Decided once, when the chat is made: a chat that is continued later stays where it started
     // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
     const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion }));
-    const { differFromSession: _unused, secondOpinion: _second, route: _route, lookOnly, mayChange, ...row } = input;
+    const { differFromSession: _unused, secondOpinion: _second, route: _route, lookOnly, mayChange, folders, ...row } = input;
     const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
     if (route) {
       this.deps.journal.setRunnerInfo(session.id, { runner: { route } });
@@ -201,6 +225,9 @@ export class SessionManager {
     } else if (mayChange) {
       // Given work that changes files, such as knowledge upkeep by an agent that otherwise only looks: not read only in this chat
       this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), mayChange: true } });
+    }
+    if (folders?.length) {
+      this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), folders } });
     }
     return this.start(this.deps.journal.getSession(session.id) as Session, undefined);
   }
@@ -270,6 +297,7 @@ export class SessionManager {
         resume: earlierRunnerSessionId ? { runnerSessionId: earlierRunnerSessionId } : undefined,
         mcpServers: internal ? [] : this.deps.mcpServersFor?.(session),
         authenticate,
+        folders: Array.isArray(session.runner?.folders) ? (session.runner.folders as string[]) : undefined,
       });
       if (this.frozen) {
         // The host began to go away while this runner was starting: it is ended at once, and nothing
@@ -429,6 +457,16 @@ export class SessionManager {
         ...(input.files?.length ? { files: input.files.map((file) => ({ path: file.path, name: file.name })) } : {}),
       },
     });
+    // (who began the chat: the owner, or Relay itself (a slice's build, knowledge upkeep). The Chats list is the owner's)
+    const begun = journal.getSession(sessionId);
+    if (begun && typeof begun.runner?.byOwner !== 'boolean') {
+      journal.setRunnerInfo(sessionId, { runner: { ...(begun.runner ?? {}), byOwner: input.source === 'user' } }, true);
+    }
+    // A helper's chat is named by the task it was given ("Four-week grid"), not left untitled (the owner, 2026-11-27)
+    if (begun?.parentSessionId && typeof begun.runner?.autoTitle !== 'string' && titleFrom(input.text)) {
+      const helper = journal.getSession(sessionId) ?? begun;
+      journal.setRunnerInfo(sessionId, { runner: { ...(helper.runner ?? {}), autoTitle: titleFrom(input.text) } }, true);
+    }
     if (input.source === 'user') {
       // What the user first asked names the chat, until they name it themselves
       const session = journal.getSession(sessionId);
@@ -455,7 +493,8 @@ export class SessionManager {
   }
 
   /**
-   * Interrupts a working agent with a message: its reply is stopped where it is, and the message is
+   * Interrupts a working agent with a message (Steer). An AI tool that can be steered takes the message into the
+   * reply it is on, which carries on. Otherwise its reply is stopped where it is, and the message is
    * the next thing it reads, ahead of nothing else. The agent keeps its chat and whatever task it
    * was on: this redirects its work, it does not end it. An agent that is not working is simply sent
    * the message.
@@ -467,14 +506,31 @@ export class SessionManager {
     }
     const working = !!live.turnId && !!live.pumping;
     const onTask = input.onTask ?? !!this.deps.journal.getSession(sessionId)?.dispatchId;
-    if (working) {
+    // An AI tool that can be steered reads the message in the turn it is on, which carries on: nothing is stopped
+    const turnId = live.turnId;
+    if (working && turnId && live.adapter.steer) {
+      const payload = { text: input.text, ...(input.images?.length ? { images: input.images } : {}), ...(input.files?.length ? { files: input.files.map((file) => ({ path: file.path, name: file.name })) } : {}) };
+      // (put in its place in the reply first, unseen, so what the agent says after it comes after it; shown once taken)
+      const placed = this.deps.journal.upsertItem({ sessionId, turnId, kind: 'user_message', payload, hidden: true });
+      const taken = await live.adapter.steer(partsOf(payload));
+      if (placed.ok) {
+        this.deps.journal.upsertItem({ sessionId, itemId: placed.value.itemId, turnId, kind: 'user_message', payload, hidden: !taken });
+      }
+      if (taken) {
+        this.answeredInChat(sessionId, input.text);
+        return ok(this.deps.journal.getTurn(turnId) as Turn);
+      }
+    }
+    // Otherwise its reply is stopped where it is, and the message is the next thing it reads
+    const interrupted = working && this.live.get(sessionId) === live && !!live.turnId;
+    if (interrupted) {
       live.steering = true;
       const stopped = await this.stop(sessionId);
       if (!stopped.ok || !this.live.has(sessionId)) {
         return refuse('conflict', 'the agent could not be interrupted; its AI tool had to be closed');
       }
     }
-    const text = working && onTask ? `${input.text}\n\n(From Relay: the user interrupted your work with the message above. Take it into account and carry on with the task you were given; report as you were asked to when it is done.)` : input.text;
+    const text = interrupted && onTask ? `${input.text}\n\n(From Relay: the user interrupted your work with the message above. Take it into account and carry on with the task you were given; report as you were asked to when it is done.)` : input.text;
     const sent = this.send(sessionId, { source: 'user', text, images: input.images, files: input.files });
     if (sent.ok) {
       this.continueQueue(sessionId);
@@ -739,6 +795,7 @@ export class SessionManager {
             }
             journal.setTurnTree(next.id, 'after', (await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id })) ?? after);
             journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_put_back', files: files.map((file) => file.path) } });
+            this.deps.guarded?.(sessionId);
             log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length, putBack: true });
           } else if (files.length) {
             // In the user's own folder Relay cannot tell the agent's change from one the user made in
@@ -746,6 +803,7 @@ export class SessionManager {
             journal.upsertItem({ sessionId, itemId: `${next.id}:edits`, turnId: next.id, kind: 'edits', payload: { files, ...(live.readOnly ? { readOnlyBroken: true } : {}) } });
             if (live.readOnly) {
               journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_broken', files: files.map((file) => file.path) } });
+              this.deps.guarded?.(sessionId);
               log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length });
             } else if (live.access === 'ask' && !journal.getSession(sessionId)?.worktreeId && !journal.listTurnItems(next.id).some((item) => item.kind === 'question' && item.payload.questionKind === 'permission' && item.payload.state === 'answered' && !item.payload.automatic)) {
               // An agent that asks first, on a tool that changed files without asking (measured: Claude Code
@@ -856,6 +914,7 @@ export class SessionManager {
     }
     live.wroteOutside = { project, files: moved };
     journal.upsertItem({ sessionId, itemId: `${turnId}:outside-copy`, turnId, kind: 'notice', payload: { noticeKind: 'outside_copy', files: moved } });
+    this.deps.guarded?.(sessionId);
     log.warn('session.wrote_outside_copy', { sessionId, turnId, files: moved.length });
   }
 
@@ -864,22 +923,11 @@ export class SessionManager {
     const session = this.deps.journal.getSession(sessionId) as Session;
     const preamble = live.preambleDue ? this.deps.preambleFor?.(session) : undefined;
     for (const item of this.deps.journal.listTurnItems(turn.id)) {
-      if (item.kind !== 'user_message') {
+      // (a steer the AI tool did not take is kept, unseen, and never sent)
+      if (item.kind !== 'user_message' || item.hidden) {
         continue;
       }
-      const from = typeof item.payload.from === 'string' ? `[Message from ${item.payload.from}]\n` : '';
-      parts.push({ type: 'text', text: `${from}${String(item.payload.text ?? '')}` });
-      for (const image of Array.isArray(item.payload.images) ? (item.payload.images as { mimeType: string; data: string }[]) : []) {
-        parts.push({ type: 'image', mimeType: image.mimeType, data: image.data });
-      }
-      // Attached files: named in words too, for a tool that does not open links it is given
-      const files = Array.isArray(item.payload.files) ? (item.payload.files as { path: string; name: string }[]) : [];
-      if (files.length) {
-        parts.push({ type: 'text', text: `Attached file${files.length === 1 ? '' : 's'} (read ${files.length === 1 ? 'it' : 'them'} from disk):\n${files.map((file) => `- ${file.path}`).join('\n')}` });
-        for (const file of files) {
-          parts.push({ type: 'file', path: file.path, name: file.name });
-        }
-      }
+      parts.push(...partsOf(item.payload));
     }
     if (preamble) {
       parts.unshift({ type: 'text', text: preamble });
@@ -955,6 +1003,12 @@ export class SessionManager {
     }
     journal.upsertItem({ sessionId, itemId: last.itemId, kind: 'assistant_message', mode: 'merge', payload: { text: split.before }, hidden: split.before === '' });
     journal.upsertItem({ sessionId, itemId: `${turnId}:summary`, turnId, kind: 'summary', payload: { text: split.summary } });
+    // The chat is named by its first summary: the agent's own line for what was asked (once; a name the owner gave wins)
+    const session = journal.getSession(sessionId);
+    const named = titleFromSummary(split.summary);
+    if (session && !session.parentSessionId && session.runner?.namedBySummary !== true && named) {
+      journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoTitle: named, namedBySummary: true } }, true);
+    }
   }
 
   /** The runner's process ended. Unless the session was being closed, that is a failure. */

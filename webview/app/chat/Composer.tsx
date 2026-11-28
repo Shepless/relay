@@ -1,4 +1,5 @@
 import { Button, IconButton } from '../Button';
+import { Select, Switch } from '../kit';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
@@ -7,7 +8,6 @@ import { droppedPaths } from '../links';
 import { useRecall } from './recall';
 
 /** The choices kept in reach beside the message box, with the icon that says what each is. */
-const MAIN_OPTIONS: Record<string, string> = { model: 'sparkle', effort: 'dashboard' };
 
 export interface RunnerOptionView {
   id: string;
@@ -48,6 +48,10 @@ export function Composer(props: {
   onResume(): void;
   /** The chat's agent, and the helpers it is waiting for: a closed chat with helpers at work wakes by itself. */
   agent?: string;
+  /** The AI tool it answers on ("Claude Code"), for the chip beside the message box. */
+  tool?: string;
+  /** Its AI tool takes a message into the reply it is on (steering), so Steer does not stop it. */
+  steers?: boolean;
   waitingOn?: string[];
   onOption(optionId: string, value: string): void;
 }) {
@@ -58,6 +62,8 @@ export function Composer(props: {
   const attached = useAttachments(props.bridge, setImages, images.length);
   const { files, setFiles, dragging, dragHandlers } = attached;
   const [suggest, setSuggest] = useState<Suggest | undefined>();
+  // (the arrow beside Queue: queue it, or steer)
+  const [ways, setWays] = useState(false);
   const [agents, setAgents] = useState<string[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
   const searching = useRef(0);
@@ -179,7 +185,8 @@ export function Composer(props: {
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      send();
+      // (Enter sends, or queues while the agent works; ⌘ or Ctrl and Enter gives it the message now)
+      send(status.busy && (event.metaKey || event.ctrlKey));
     } else if (event.key === 'Escape' && status.busy) {
       props.onStop();
     }
@@ -189,7 +196,7 @@ export function Composer(props: {
 
   if (status.needsResume || (status.closed && props.waitingOn?.length)) {
     return (
-      <div className="composer composer-resume">
+      <div className="k-cbox k-cbox-held">
         {props.waitingOn?.length ? (
           <>
             <span>
@@ -211,15 +218,32 @@ export function Composer(props: {
     );
   }
 
+  const agent = props.agent ?? 'the agent';
+  const model = props.options.find((option) => option.category === 'model');
+  const modelSaid = model ? (model.values.find((choice) => choice.id === model.current)?.label ?? model.current) : undefined;
+  const empty = (!value.trim() && !images.length && !files.length) || attached.busy;
+  // (the options close on a click anywhere else, or Escape: the owner, 2026-11-27)
+  const who = useRef<HTMLDetailsElement>(null);
+  const [whoOpen, setWhoOpen] = useState(false);
+  useEffect(() => {
+    if (!whoOpen) {
+      return;
+    }
+    const away = (event: PointerEvent) => (who.current?.contains(event.target as Node) ? undefined : setWhoOpen(false));
+    const key = (event: globalThis.KeyboardEvent) => (event.key === 'Escape' && !document.querySelector('.k-select-list') ? setWhoOpen(false) : undefined);
+    window.addEventListener('pointerdown', away, true);
+    window.addEventListener('keydown', key);
+    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', key));
+  }, [whoOpen]);
   return (
-    <div className={`composer${dragging ? ' dragging' : ''}`} {...dragHandlers}>
-      {dragging ? <div className="composer-drop">Drop to attach</div> : null}
+    <div className={`k-cbox${dragging ? ' k-cbox-drop' : ''}`} {...dragHandlers}>
+      {dragging ? <div className="k-cbox-dropnote">Drop to attach</div> : null}
       {status.held ? (
-        <div className="composer-held">
+        <div className="k-cbox-note">
           <span>
             {status.queued} queued message{status.queued === 1 ? ' is' : 's are'} waiting.
           </span>
-          <Button size="lg" onClick={props.onContinue}>
+          <Button size="sm" onClick={props.onContinue}>
             Continue
           </Button>
         </div>
@@ -248,52 +272,75 @@ export function Composer(props: {
         ref={input}
         rows={1}
         value={value}
-        placeholder={status.busy ? 'Type your next message: sent when this reply ends, or interrupt to send it now…' : props.commands?.length ? 'Message the agent (@ for agents, # for files, / for workflows)' : 'Message the agent (@ for agents, # for files)'}
+        placeholder={status.busy ? `Message ${agent}: sent when it finishes` : `Message ${agent}`}
         aria-label="Message"
         onChange={(event) => change(event.target.value, event.target.selectionStart ?? event.target.value.length)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
       />
-      <div className="composer-bar">
-        <IconButton icon="attach" label="Attach files" className="composer-attach" title={ATTACH_HINT} onClick={attached.pick} />
-        {props.options.length ? (
-          <details className="who-pick">
-            {/* Who answers, on which model, how hard it thinks and how careful it is: one chip, its switches one click away */}
-            <summary title="Who answers, on which model, how hard it thinks, and how careful">
-              <span className="codicon codicon-account" aria-hidden="true" />
-              {[props.agent, ...[...props.options].sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful')).filter((option) => MAIN_OPTIONS[option.category] || option.id === 'relay:careful').map((option) => option.values.find((choice) => choice.id === option.current)?.label ?? option.current)].filter(Boolean).join(' · ')}
-            </summary>
-            <div className="k-pop who-pop">
-              {[...props.options]
-                .sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful'))
-                .map((option) => (
-                  <label key={option.id} className="opt-row" title={option.label}>
-                    <span>{option.id === 'relay:careful' ? 'How careful' : option.category === 'permission_mode' ? 'Mode' : option.category === 'model' ? 'Model' : option.category === 'thought_level' || option.category === 'effort' ? 'Effort' : option.label}</span>
-                    <select aria-label={option.label} value={option.current ?? ''} onChange={(event) => props.onOption(option.id, event.target.value)}>
-                      {option.values.map((choice) => (
-                        <option key={choice.id} value={choice.id}>
-                          {choice.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-            </div>
-          </details>
-        ) : <span />}
+      <div className="k-cbox-row">
+        <button type="button" className="k-ghost" aria-label="Attach files" title={ATTACH_HINT} onClick={attached.pick}>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
+        </button>
+        <details className="who-pick" ref={who} open={whoOpen} onToggle={(event) => setWhoOpen(event.currentTarget.open)}>
+          {/* Who answers, on which tool and model: one chip, its switches one click away */}
+          <summary className="k-ghost" title="Who answers, on which model, how hard it thinks, and how careful">
+            <span className="k-av k-av-sm" aria-hidden="true">
+              {agent.charAt(0).toUpperCase()}
+            </span>
+            {[props.agent, props.tool, modelSaid].filter(Boolean).join(' · ')}
+            <svg className="k-cbox-down" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          </summary>
+          {props.options.length ? <OptionsPanel agent={agent} tool={props.tool} options={props.options} onOption={props.onOption} /> : null}
+        </details>
+        <span className="k-grow" />
         {status.busy ? (
-          <Button size="lg" onClick={props.onStop} title="Stop the running turn (Esc)">
-            Stop
-          </Button>
+          <button type="button" className="k-stop" aria-label={`Stop ${agent}`} title={`Stop ${agent} (Esc)`} onClick={props.onStop}>
+            <i aria-hidden="true" />
+          </button>
         ) : null}
         {status.busy && props.onInterrupt ? (
-          <Button size="lg" disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
-            Interrupt
+          // While it works: Queue, and beside it an arrow with the other way, steering (signed off 2026-11-28)
+          <span className="k-menu k-split" onBlur={(event) => (event.currentTarget.contains(event.relatedTarget as Node | null) ? undefined : setWays(false))}>
+            <Button variant="primary" onClick={() => send()} disabled={empty} title={`Sent when ${agent} finishes`}>
+              Queue
+            </Button>
+            <button type="button" className="k-btn k-btn-primary k-split-arrow" aria-label="Queue or steer" aria-haspopup="menu" aria-expanded={ways} disabled={empty} onClick={() => setWays(!ways)}>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+              </svg>
+            </button>
+            <span className="k-menu-list k-ways" role="menu" hidden={!ways}>
+              {[
+                { name: 'Queue', says: `Sent when ${agent} finishes`, keys: '↵', now: false },
+                { name: 'Steer', says: props.steers ? `${agent} reads this now, without stopping` : `${agent} stops what it is doing and reads this now`, keys: '⌘↵', now: true },
+              ].map((way) => (
+                <button
+                  type="button"
+                  key={way.name}
+                  role="menuitem"
+                  className="k-menu-item"
+                  onClick={() => {
+                    setWays(false);
+                    send(way.now);
+                  }}
+                >
+                  <b>{way.name}</b>
+                  <kbd>{way.keys}</kbd>
+                  <span>{way.says}</span>
+                </button>
+              ))}
+            </span>
+          </span>
+        ) : (
+          <Button variant="primary" onClick={() => send()} disabled={empty} title={status.busy ? `Sent when ${agent} finishes` : undefined}>
+            {status.busy ? 'Queue' : 'Send'}
           </Button>
-        ) : null}
-        <Button variant="primary" size="lg" onClick={() => send()} disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
-          {status.busy ? 'Send next' : 'Send'}
-        </Button>
+        )}
       </div>
     </div>
   );
@@ -456,5 +503,74 @@ export function AttachedFiles({ attached }: { attached: Pick<ReturnType<typeof u
 export function AttachButton({ onPick }: { onPick(): void }) {
   return (
     <IconButton icon="attach" label="Attach files" className="composer-attach" title={ATTACH_HINT} onClick={onPick} />
+  );
+}
+
+/** What each level of "How careful" does, said under the choice. */
+const CAREFUL_SAYS: Record<string, string> = { fast: 'Built and tested.', balanced: 'Built, tested and reviewed.', thorough: 'Built, tested, reviewed, and a second opinion from another model family.' };
+
+/**
+ * The chat's options as one panel (signed off 2026-11-27, docs/design/mockups/chat-files-options.html): who and on
+ * which tool at its top; the model as a list to pick from; how hard it thinks and how careful as choices side by side
+ * (how careful says what it does); anything on or off as a switch; anything else as a list.
+ */
+function OptionsPanel({ agent, tool, options, onOption }: { agent: string; tool?: string; options: RunnerOptionView[]; onOption(optionId: string, value: string): void }) {
+  const onOff = (option: RunnerOptionView) => option.values.length === 2 && option.values.every((choice) => /^(on|off|true|false)$/i.test(choice.id));
+  const order = (option: RunnerOptionView) => (option.category === 'model' ? 0 : option.category === 'effort' || option.category === 'thought_level' ? 1 : option.id === 'relay:careful' ? 2 : onOff(option) ? 3 : 4);
+  const name = (option: RunnerOptionView) => (option.id === 'relay:careful' ? 'How careful' : option.category === 'model' ? 'Model' : option.category === 'thought_level' || /thinking/i.test(option.label) ? 'Thinking' : option.category === 'effort' ? 'Effort' : option.label);
+  return (
+    <div className="k-opts" role="dialog" aria-label={`${agent}'s options`}>
+      <div className="k-opts-head">
+        <span className="k-av" aria-hidden="true">
+          {agent.charAt(0).toUpperCase()}
+        </span>
+        <b>{agent}</b>
+        {tool ? <span>on {tool}</span> : null}
+      </div>
+      {[...options].sort((a, b) => order(a) - order(b)).map((option) => {
+        const said = name(option);
+        if (onOff(option)) {
+          const on = /^(on|true)$/i.test(option.current ?? '');
+          const to = option.values.find((choice) => /^(on|true)$/i.test(choice.id) !== on)?.id ?? (on ? 'off' : 'on');
+          return (
+            <div key={option.id} className="k-opt">
+              <span className="k-opt-name">{said}</span>
+              <Switch on={on} label={said} onChange={() => onOption(option.id, to)} />
+            </div>
+          );
+        }
+        if (option.category === 'model' || option.values.length > 6) {
+          return (
+            <div key={option.id} className="k-opt">
+              <span className="k-opt-name">{said}</span>
+              <Select label={said} value={option.current ?? ''} onChange={(value) => onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
+            </div>
+          );
+        }
+        if (option.category === 'effort' || option.category === 'thought_level' || option.id === 'relay:careful') {
+          return (
+            <div key={option.id} className={`k-opt${option.id === 'relay:careful' ? ' k-opt-col' : ''}`}>
+              <span className="k-opt-name">{said}</span>
+              <div>
+                <div className="k-seg" role="radiogroup" aria-label={said}>
+                  {option.values.map((choice) => (
+                    <button key={choice.id} type="button" role="radio" aria-checked={choice.id === option.current} onClick={() => (choice.id === option.current ? undefined : onOption(option.id, choice.id))}>
+                      {choice.label}
+                    </button>
+                  ))}
+                </div>
+                {option.id === 'relay:careful' && option.current && CAREFUL_SAYS[option.current] ? <small>{CAREFUL_SAYS[option.current]}</small> : null}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div key={option.id} className="k-opt">
+            <span className="k-opt-name">{said}</span>
+            <Select label={said} value={option.current ?? ''} onChange={(value) => onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
+          </div>
+        );
+      })}
+    </div>
   );
 }

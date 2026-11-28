@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { EDIT_KEYS, type AgentEdit, type AgentSave, type AgentSource, type EditScope, type Team, type TeamAgent } from '../shared/contracts/team';
 import { AGENT_FILE_KEYS, agentFileText, loadAgentDefinitions, parseList, readRaw, unquote, type AgentDefinition, type RawAgentFile } from './AgentDefinitions';
+import { recordsRoot } from '../runtime/records';
 
 /**
  * The team behind the Team tab and the agent editor: read from the agent files, written back to
@@ -27,7 +28,7 @@ const SUFFIX = '.agent.md';
 const ACCESS_FILE = { read: 'read-only', auto: 'auto', ask: 'asks' } as const;
 const MANY_TOPICS = 6;
 const sharedDir = (places: TeamPlaces) => nodePath.join(places.relay, 'agents');
-const projectDir = (places: TeamPlaces) => (places.project ? nodePath.join(places.project, '.relay', 'agents') : undefined);
+const projectDir = (places: TeamPlaces) => (places.project ? nodePath.join(recordsRoot(places.project), 'agents') : undefined);
 const load = (places: TeamPlaces) => loadAgentDefinitions([{ dir: sharedDir(places), scope: 'shared' }, ...(places.project ? [{ dir: projectDir(places) as string, scope: 'project' as const }] : [])]);
 const inside = (dir: string | undefined, file: string) => !!dir && nodePath.dirname(file) === dir;
 

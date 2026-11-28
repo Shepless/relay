@@ -1,0 +1,100 @@
+import type { Runtime } from '../runtime/Runtime';
+import type { HostRequestName } from '../shared/contracts/webviewProtocol';
+import type { createPlan } from './PlanService';
+
+type Plan = ReturnType<typeof createPlan>;
+type Handler = (params: any) => Promise<unknown>;
+
+/** What answering the plan's requests needs besides the plan itself, from wherever Relay runs. */
+export interface PlanRequestDeps {
+  runtime: Runtime;
+  /** The project's main folder. */
+  root(): string | undefined;
+  /** Tells the screens the plan changed. */
+  changed(): void;
+  /** Saves a setting the owner chose on a screen. */
+  writeSetting(key: 'plan.review' | 'review.outcome', value: string): Promise<void>;
+  /** The knowledge topics' names as the Knowledge screen shows them. */
+  topicTitles(): Map<string, string>;
+}
+
+/**
+ * The screens' plan and run requests (`host.plan.*`, `host.run.*`), answered the same way wherever Relay runs: the
+ * VS Code extension (src/host/chatPanels.ts) and the app (src/app/engine). The contracts are in webviewProtocol.ts.
+ */
+export function planRequests(plan: Plan, deps: PlanRequestDeps) {
+  const { runtime } = deps;
+  return {
+    'host.plan.get': async () => plan.get(),
+    'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
+    'host.plan.reviewMilestone': async ({ id }: { id: string }) => ({ problem: await plan.reviewMilestone(id) }),
+    'host.plan.refine': async ({ specPath }: { specPath: string }) => ({ problem: await plan.refine(specPath) }),
+    'host.plan.review': async ({ specPath }: { specPath: string }) => ({ problem: await plan.review(specPath) }),
+    'host.plan.buildReady': async ({ id }: { id: string }) => plan.buildReady(id),
+    'host.plan.land': async ({ specPath }: { specPath: string }) => ({ problem: await plan.land(specPath) }),
+    'host.plan.fixLanding': async ({ specPath }: { specPath: string }) => ({ problem: await plan.fixLanding(specPath) }),
+    'host.run.get': async () => plan.runGet(),
+    'host.run.start': async ({ target }: { target: string }) => ({ problem: await plan.runStart(target) }),
+    'host.run.stop': async () => ({ problem: await plan.runStop() }),
+    'host.run.open': async () => (await plan.runOpen(), {}),
+    'host.run.log': async () => (await plan.runLog(), {}),
+    'host.run.logText': async () => ({ log: await plan.runLogText() }),
+    'host.run.setup': async () => ({ problem: await plan.runSetup() }),
+    'host.run.services': async () => plan.runServices(),
+    'host.run.serviceLog': async ({ name }: { name: string }) => ({ log: await plan.runServiceLog(name) }),
+    'host.run.restart': async () => ({ problem: await plan.runRestart() }),
+    'host.run.backup': async () => ({ problem: await plan.runBackup() }),
+    'host.run.restore': async ({ id }: { id: string }) => ({ problem: await plan.runRestore(id) }),
+    'host.run.restartService': async ({ name }: { name: string }) => ({ problem: await plan.runRestartService(name) }),
+    'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
+    'host.plan.knowledge': async ({ specPath }: { specPath: string }) => {
+      const root = deps.root();
+      const given = root ? await runtime.request('slice.knowledge', { project: root, specPath }) : undefined;
+      // (named as the Knowledge screen names it; one since removed keeps its own name and cannot be opened)
+      const titles = deps.topicTitles();
+      return given?.ok ? given.value.map((row) => ({ ...row, title: titles.get(row.topic) ?? row.topic, known: titles.has(row.topic) })) : [];
+    },
+    'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
+      await deps.writeSetting('plan.review', review);
+      deps.changed();
+      return {};
+    },
+    'host.plan.deleteSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.deleteSlice(specPath) }),
+    'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
+    'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
+    'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
+    'host.plan.approveSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.approveSlice(specPath) }),
+    'host.plan.stop': async ({ specPath, ask }: { specPath: string; ask?: boolean }) => ({ problem: await plan.stopSlice(specPath, ask) }),
+    'host.plan.buildWhenReady': async ({ specPath }: { specPath: string }) => plan.buildWhenReady(specPath),
+    'host.plan.unqueue': async ({ specPath }: { specPath: string }) => (plan.unqueue(specPath), {}),
+    'host.plan.requestChanges': async ({ specPath, text }: { specPath: string; text: string }) => ({ problem: await plan.requestSliceChanges(specPath, text) }),
+    'host.slice.notes': async ({ specPath, text }: { specPath: string; text: string }) => plan.sliceNotes(specPath, text),
+    'host.slice.changes': async ({ specPath }: { specPath: string }) => {
+      const root = deps.root();
+      const changes = root ? await runtime.request('slice.changes', { project: root, specPath }) : undefined;
+      const go = plan.notesGo(specPath);
+      return changes?.ok && changes.value ? { ...changes.value, notes: go ? { label: go.label, to: go.to } : null } : null;
+    },
+    'host.plan.approveMilestone': async ({ id }: { id: string }) => ({ problem: await plan.approveMilestone(id) }),
+    'host.plan.milestoneChanges': async ({ id, title, text }: { id: string; title: string; text: string }) => ({ problem: await plan.milestoneChanges(id, title, text) }),
+    'host.plan.setOutcomeReview': async ({ review }: { review: 'never' | 'slice' | 'milestone' }) => {
+      await deps.writeSetting('review.outcome', review);
+      // (a slice or a milestone that waited, or would now wait, is looked at again at once)
+      runtime.sliceRecords.sync();
+      void runtime.milestones.sync();
+      deps.changed();
+      return {};
+    },
+    'host.plan.fixWithLead': async (target: { milestoneId?: string; specPath?: string }) => ({ problem: await plan.fixWithLead(target) }),
+    'host.plan.settleFailure': async (target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }) => ({ problem: await plan.settleFailure(target) }),
+    'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
+    'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),
+    'host.plan.dismiss': async ({ specPath }: { specPath: string }) => (plan.dismiss(specPath), {}),
+    'host.plan.agree': async ({ specPath }: { specPath: string }) => ({ problem: plan.agree(specPath) }),
+    'host.plan.tick': async ({ specPath, checked }: { specPath: string; checked: boolean }) => ({ problem: plan.tick(specPath, checked) }),
+    'host.plan.milestone': async ({ id, title }: { id: string; title: string }) => ({ problem: await plan.planMilestone(id, title) }),
+    'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),
+    'host.plan.open': async ({ path: target }: { path: string }) => (await plan.open(target), {}),
+    'host.plan.spec': async ({ path: target }: { path: string }) => ({ text: plan.spec(target) }),
+  } satisfies Partial<Record<HostRequestName, Handler>>;
+}

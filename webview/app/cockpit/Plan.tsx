@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import { useFeedback, type Said } from '../feedback';
 import type { Plan } from '../../../src/shared/contracts/plan';
-import { useQuery } from '../query';
+import { useView } from '../views';
+import { hasRecord, layered, starting, withSlice } from '../actions';
 import type { Bridge } from '../bridge';
 
 export interface PlanActions {
-  build(specPath: string, agree: boolean): void;
-  review(specPath: string): void;
+  /** Each gives back a promise, settled once Relay has answered: its button shows it is working until then. */
+  build(specPath: string, agree: boolean): Promise<void> | void;
+  review(specPath: string): Promise<void> | void;
   /** Agrees a spec as it stands, without building it. */
-  agree(specPath: string): void;
-  tick(specPath: string, checked: boolean): void;
+  agree(specPath: string): Promise<void> | void;
+  tick(specPath: string, checked: boolean): Promise<void> | void;
   open(path: string): void;
   openChat(sessionId: string): void;
   planMilestone(id: string, title: string): void;
@@ -34,32 +36,38 @@ export type Asking = 'draft' | 'drifted';
 /** The plan, kept up to date, with everything that can be done to it. */
 export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; said: Said; actions: PlanActions } {
   // (a job starting or ending changes where its slice stands)
-  const plan = useQuery(bridge, async () => {
-    const answer = await bridge.host('host.plan.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, { topics: ['plan', 'team'], tables: 'all', everyMs: 1000 }).value;
+  const plan = useView<Plan>(bridge, 'plan');
   const [asking, setAsking] = useState<{ specPath: string; why: Asking } | undefined>();
   // (how the last action went: shown where it was done, on the Plan tab and in the Dashboard's Next)
   const feedback = useFeedback();
   const said = (answer: Parameters<typeof feedback.tell>[0], fallback: string) => feedback.tell(answer, undefined, fallback);
   const actions: PlanActions = {
-    build: (specPath, agree) => {
-      void bridge.host('host.plan.build', { specPath, agree }).then((answer) => {
+    // (the slice shows it is starting the moment Build is pressed; the engine's own record replaces that)
+    build: (specPath, agree) =>
+      layered<Plan>(bridge, 'plan', (now) => withSlice(now, specPath, (slice) => starting(slice)), async () => {
+        const answer = await bridge.host('host.plan.build', { specPath, agree });
         said(answer, 'It could not be started.');
         setAsking(answer.ok && answer.value.needsAgreement ? { specPath, why: answer.value.needsAgreement } : undefined);
-      });
+        return answer.ok && !answer.value.problem && !answer.value.needsAgreement;
+      }, (now) => hasRecord(now, specPath)),
+    review: async (specPath) => {
+      const answer = await bridge.host('host.plan.review', { specPath });
+      said(answer, 'The review could not be started.');
+      setAsking(undefined);
     },
-    review: (specPath) =>
-      void bridge.host('host.plan.review', { specPath }).then((answer) => {
-        said(answer, 'The review could not be started.');
-        setAsking(undefined);
-      }),
     agree: (specPath) =>
-      void bridge.host('host.plan.agree', { specPath }).then((answer) => {
-        said(answer, 'It could not be marked as agreed.');
+      layered<Plan>(bridge, 'plan', (now) => withSlice(now, specPath, (slice) => ({ ...slice, status: 'agreed' })), async () => {
+        const answer = await bridge.host('host.plan.agree', { specPath });
+        feedback.tell(answer, 'Plan agreed. Nothing is built until you start it from the Roadmap.', 'It could not be marked as agreed.');
         setAsking(undefined);
+        return answer.ok && !answer.value.problem;
       }),
-    tick: (specPath, checked) => void bridge.host('host.plan.tick', { specPath, checked }).then((answer) => said(answer, 'It could not be ticked.')),
+    tick: (specPath, checked) =>
+      layered<Plan>(bridge, 'plan', (now) => withSlice(now, specPath, (slice) => ({ ...slice, checked })), async () => {
+        const answer = await bridge.host('host.plan.tick', { specPath, checked });
+        said(answer, 'It could not be ticked.');
+        return answer.ok && !answer.value.problem;
+      }),
     open: (target) => void bridge.host('host.plan.open', { path: target }),
     openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }),
     planMilestone: (id, title) => void bridge.host('host.plan.milestone', { id, title }).then((answer) => said(answer, 'It could not be started.')),

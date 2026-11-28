@@ -1,11 +1,27 @@
-import * as vscode from 'vscode';
+import type * as vscodeTypes from 'vscode';
 import { createHash } from 'node:crypto';
 
-let _outputChannel: vscode.OutputChannel | undefined;
+/** Where lines are written: VS Code's "Relay" output channel in the extension; elsewhere (the app's engine, tests), standard error. */
+interface Channel {
+  appendLine(line: string): void;
+  dispose(): void;
+}
 
-export function getOutputChannel(): vscode.OutputChannel {
+let _outputChannel: Channel | undefined;
+
+function vscodeApi(): typeof vscodeTypes | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('vscode') as typeof vscodeTypes;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getOutputChannel(): Channel {
   if (!_outputChannel) {
-    _outputChannel = vscode.window.createOutputChannel('Relay');
+    const vscode = vscodeApi();
+    _outputChannel = vscode ? vscode.window.createOutputChannel('Relay') : { appendLine: (line) => process.stderr.write(`${line}\n`), dispose: () => undefined };
   }
   return _outputChannel;
 }

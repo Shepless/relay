@@ -338,10 +338,14 @@ contracts):
 
 ## Restarts and health
 
-- Work in flight when the window closes is marked as such when the store is next opened. With
-  `relay.continueAfterRestart` on (the default), chats that were working are continued, and a review loop is
-  picked up from the step it saved, with the same builder and reviewers. A reviewer that already gave its
-  verdict is not asked twice.
+- Work in flight when Relay quits, is updated or crashes is marked as such when the store is next opened, and is
+  always carried on (the setting that turned this off was removed on 2026-11-27): chats that were working are
+  continued, and a review loop is picked up from the step it saved, with the same builder and reviewers. A
+  reviewer that already gave its verdict is not asked twice.
+- A slice whose agent cannot be picked up again (its conversation will not resume) has failed, cut off: its job is
+  stopped where it stands, its work stays in its copy, and Relay carries it on once by itself in that copy. Cut off
+  a second time, it stays failed for the owner, whose Try again also carries on in the copy. Only the owner's own
+  Stop makes a slice "stopped" (`SliceRecords.cutOff`, `stopBuild`).
 - `health/Health.ts` reads the store for signs of trouble: work stuck in a running state, an agent silent
   mid-reply, jobs never closed, worktrees or processes left behind, warnings that keep coming back. What it
   finds is ids, counts and times only. `relay.health.watch` turns it off.
@@ -393,18 +397,16 @@ added to a screen.
 | Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
 | How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
 | Whether a test run counts as a verdict (passed, failed) or never started | `couldNotStart` in `src/runtime/checks/Checks.ts` | The check's record, the review's verdict, adding work, the job's graph |
-| How adding a job stands: waiting its turn, being added, or why it was not | The run's `landing`, set by `Runtime.land` (`waiting` at once; one go per job) | The job's card in Needs you (`chatNeeds`), `needsOf` |
-| A plain chat's job copy: at work, or holding work not in the project | `chatCopies` in `src/runtime/board/chatCopies.ts` (the dashboard's `copies`) | `workToAdd` (Needs you), the Git picture's branches |
-| What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | `chatCopies`, removing a copy, closing a plain chat's job whose work is all in (`keepRelayFolder`) |
+| How adding a slice's work stands: waiting its turn, being added, or why it was not | The run's `landing`, set by `Runtime.land` (`waiting` at once; one go per job) | The slice's record (`SliceRecords`) |
+| What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | Removing a copy, Library › Git's leftovers, bringing in a job copy left by an older version (`bringInJobCopies`) |
 | `.relay/`: where it lives, who writes and commits it | `keepRelay` and `relayOut` in `src/runtime/worktrees/Worktrees.ts` | Every write of a plan, knowledge, receipt or agent file; a job's commit and merge; making a copy |
 | Which chats are at work, for Home | `chatsAtWork` in `src/shared/needs.ts` (a slice's own chat is shown as its slice) | Home's Active |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its
 plan is theirs to agree, it waits for their review, or its own job asks them something), each milestone that
-waits on them, what agents ask that belongs to no slice, and work a plain chat's job finished in its own copy,
-for the owner to add or throw away (`workToAdd`), except one they already asked to add that is waiting its
-turn or on its way in (`beingAdded`: the job's `landing` is `waiting` or `adding`, set by `Runtime.land` the
-moment it is asked). Home still shows that one, saying so, with nothing to press. Each thing is in it once. Facts the rules lean on
+waits on them, and what agents ask that belongs to no slice. Work reaches the project only as a slice: there is
+nothing in a job's copy for the owner to add or throw away (a copy left by an older version is made a slice
+in Side Requests when Relay starts, `bringInJobCopies`). Each thing is in it once. Facts the rules lean on
 are fields the engine sets (`mergeWaits` on a slice, `failure.owner` on a milestone), never the wording of a
 line of text.
 

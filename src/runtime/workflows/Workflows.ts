@@ -231,7 +231,8 @@ export class Workflows {
       const rested = this.settled(progress.waiting.id);
       ended = rested ? Promise.resolve(rested) : this.deps.orchestrator.observe(progress.waiting.id);
     } else {
-      const started = this.deps.orchestrator.startTask(run, { title: input.title, spec: input.spec, role: input.role ?? 'other', agent: input.agent, lookOnly: input.lookOnly });
+      // (a workflow's stage only looks and reports, in the project's own folder: a change to the project is a slice (stage 2))
+      const started = this.deps.orchestrator.startTask(run, { title: input.title, spec: input.spec, role: input.role ?? 'other', agent: input.agent, lookOnly: true });
       if (!started.ok) {
         return { kind: 'ended', reason: `not started: ${started.detail}` };
       }

@@ -1,0 +1,431 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { Runtime, type SharedReading } from '../../runtime/Runtime';
+import { agentTools } from '../../plan/agentTools';
+import { createPlan } from '../../plan/PlanService';
+import { planRequests } from '../../plan/planRequests';
+import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
+import { hostRequests, THEMES, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
+import { validate } from '../../shared/validate';
+import { engineHostEnv, type MainMessage } from './hostEnv';
+import { windowRequests } from './windowRequests';
+import { Questions } from './questions';
+import { watchNeeds } from './needsWatch';
+import { screenViews } from '../../plan/views';
+import type { ViewHub } from '../../runtime/views/ViewHub';
+import { healthHost, slowPress, slowRequest } from '../../plan/health';
+import { knowledgeHost } from '../../plan/knowledge';
+import { screenRequests } from '../../plan/screenRequests';
+import { subscriptionsHost } from '../../plan/subscriptions';
+import { teamHost } from '../../plan/team';
+import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
+import { installBuiltins } from '../../config/Builtins';
+import { runtimeDeps } from '../../plan/runtimeDeps';
+import { useRecordsRoot } from '../../runtime/records';
+import { useWorkspace } from '../../utils/Workspace';
+import { moveRecordsOutOfProject, recordsImported, RecordsCommitter } from './records';
+import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
+import { readSettings } from '../../shared/settings';
+
+/**
+ * Relay's engine as its own process (docs/plans/relay-app.md, A.1 and A.2): started by the app's main process as
+ * an Electron utility process, it holds one Runtime per open project and answers the window directly over a
+ * message port, so nothing the engine does can stall the window.
+ *
+ * One engine per project (A.12): the main process starts one for each project, naming it in RELAY_APP_PROJECT, so
+ * nothing of one project (its store, lock, log, agents' tool server, copies) is ever another's. With none named, the
+ * first in projects.json.
+ */
+
+interface ParentPort {
+  on(event: 'message', listener: (event: { data: unknown; ports: MessagePortLike[] }) => void): void;
+  postMessage(message: unknown): void;
+}
+interface MessagePortLike {
+  on(event: 'message', listener: (event: { data: unknown }) => void): void;
+  on(event: 'close', listener: () => void): void;
+  postMessage(message: unknown): void;
+  start(): void;
+}
+
+const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
+
+/**
+ * Whether the project's records move out of it into Relay's own folder (A.4b): on (owner, 2026-11-26), unless
+ * RELAY_APP_TAKE_OVER=0. The move is safe to make at any start (see moveRecordsOutOfProject); with it off, the app
+ * reads the project's `.relay/` where it is. Either way the app does all its own work: resuming chats cut off by a quit,
+ * adding approved work, keeping knowledge up to date (owner, 2026-11-26: Relay is the app now, not the VS Code
+ * extension; the two must not be run on the same project at once).
+ */
+const TAKEN_OVER = process.env.RELAY_APP_TAKE_OVER !== '0';
+
+/** The log is kept to 5 MB: past that it is moved to `relay.log.1` (one older log kept) and a new one begun. */
+const LOG_LIMIT = 5 * 1024 * 1024;
+
+function logTo(file: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const write = (level: string) => (event: string, facts?: unknown) => {
+    try {
+      if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_LIMIT) {
+        fs.renameSync(file, `${file}.1`);
+      }
+      fs.appendFileSync(file, `${new Date().toISOString()} ${level} ${event}${facts ? ' ' + JSON.stringify(facts) : ''}\n`);
+    } catch {
+      // (a log that can't be written never stops the engine)
+    }
+  };
+  return { info: write('info'), warn: write('warn') };
+}
+
+function pickProject(): ProjectEntry | undefined {
+  const named = process.env.RELAY_APP_PROJECT;
+  if (named) {
+    return addProject(named);
+  }
+  return listProjects()[0];
+}
+
+// Windows can connect before the engine has started: their ports are taken at once, and answered once it has
+const ports: MessagePortLike[] = [];
+let ready: (runtime: Runtime) => void = () => undefined;
+const started = new Promise<Runtime>((resolve) => (ready = resolve));
+/** The screens' own requests (`host.*`) the engine answers so far: the plan and the product run (stage 1, step 3). */
+let screenHandlers: Partial<Record<HostRequestName, (params: any) => Promise<unknown>>> = {};
+let quit: () => Promise<void> = async () => undefined;
+let log: ReturnType<typeof logTo> | undefined;
+/** What the engine has asked the owner and not yet had answered (the app's dialogs). */
+/** The views the screens are kept current with (A.6), and what each window watches. */
+let views: ViewHub | undefined;
+/** How many agents are mid-step (a turn under way); none until the engine has started. */
+let busyNow = () => 0;
+/**
+ * Whether this project reads the AI tools' models and usage on the timers (A.12): one project does, as the main
+ * process says, and the others are given its readings. None reads until told, so a start never asks twice.
+ */
+let reader = false;
+let readNow: () => void = () => undefined;
+let takeReading: (reading: SharedReading) => void = () => undefined;
+/** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
+let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
+const watching = new Map<MessagePortLike, Map<string, () => void>>();
+const questions = new Questions(() => ports, { info: (event, facts) => log?.info(event, facts) });
+
+async function answer(port: MessagePortLike, data: unknown): Promise<void> {
+  const message = data as { type?: string; id?: number; name?: string; params?: unknown; value?: unknown };
+  if (message?.type === 'answer' && typeof message.id === 'number') {
+    questions.answer(message.id, message.value);
+    return;
+  }
+  const watch = data as { type?: string; view?: unknown };
+  const slow = data as { type?: string; route?: unknown; ms?: unknown };
+  if (slow?.type === 'slow' && typeof slow.route === 'string' && typeof slow.ms === 'number') {
+    noteHealth(slowPress(slow.route.slice(0, 40), slow.ms));
+    return;
+  }
+  if ((watch?.type === 'watch' || watch?.type === 'unwatch') && typeof watch.view === 'string') {
+    await started;
+    // (a window closed or reloaded while the engine was starting: nothing is watched for it)
+    if (!ports.includes(port)) {
+      return;
+    }
+    const mine = watching.get(port) ?? new Map<string, () => void>();
+    watching.set(port, mine);
+    mine.get(watch.view)?.();
+    mine.delete(watch.view);
+    if (watch.type === 'watch' && views) {
+      mine.set(watch.view, views.watch(watch.view, (sent) => port.postMessage(sent)));
+    }
+    return;
+  }
+  if (message?.type !== 'request' || typeof message.id !== 'number' || typeof message.name !== 'string') {
+    return;
+  }
+  const runtime = await started;
+  const began = Date.now();
+  const response = await respond(runtime, message.name, message.params);
+  port.postMessage({ type: 'response', id: message.id, response });
+  const took = Date.now() - began;
+  if (slowRequest(message.name, took)) {
+    noteHealth({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${message.name}.`, count: 1, ids: [message.name] });
+  }
+}
+
+/** Answered as the extension answers (src/host/chatPanels.ts): checked against the contract, never thrown. */
+async function respond(runtime: Runtime, name: string, params: unknown): Promise<unknown> {
+  const handler = Object.hasOwn(screenHandlers, name) ? screenHandlers[name as HostRequestName] : undefined;
+  if (handler) {
+    const checked = validate(hostRequests[name as HostRequestName].params, params);
+    if (!checked.ok) {
+      return { ok: false, error: { code: 'invalid_params', issues: checked.issues } };
+    }
+    try {
+      const value = await handler(checked.value);
+      return value === undefined ? { ok: false, error: { code: 'not_found', issues: [] } } : { ok: true, value };
+    } catch (error) {
+      log?.warn('app.request_failed', { name, message: error instanceof Error ? error.message : String(error) });
+      return { ok: false, error: { code: 'failed', issues: [] } };
+    }
+  }
+  if ((RUNTIME_REQUEST_NAMES as string[]).includes(name)) {
+    return runtime.request(name as RuntimeRequestName, params);
+  }
+  // (what the VS Code side answered moves into the engine in stage 1, steps 3 and 4)
+  return { ok: false, error: { code: 'unknown_request', issues: [] } };
+}
+
+/** Questions to the main process that wait for its answer (a file dialog), by id. */
+const mainWaiting = new Map<number, (value: unknown) => void>();
+let nextMain = 1;
+const pickFiles = (cwd: string | undefined) =>
+  new Promise<string[]>((resolve) => {
+    if (!parent) {
+      return resolve([]);
+    }
+    const id = nextMain++;
+    mainWaiting.set(id, (value) => resolve(Array.isArray(value) ? value.filter((file): file is string => typeof file === 'string' && path.isAbsolute(file)) : []));
+    parent.postMessage({ type: 'pickFiles', id, cwd });
+  });
+
+parent?.on('message', (event) => {
+  const message = event.data as { type?: string };
+  if (message?.type === 'port' && event.ports[0]) {
+    const port = event.ports[0];
+    ports.push(port);
+    port.on('message', (incoming) => void answer(port, incoming.data));
+    // (a window closed or reloaded: what it watched stops, and it is sent nothing more)
+    port.on('close', () => {
+      watching.get(port)?.forEach((stop) => stop());
+      watching.delete(port);
+      ports.splice(ports.indexOf(port), 1);
+    });
+    port.start();
+    questions.joined(port);
+  } else if (message?.type === 'busy?') {
+    // (the main process asks before quitting: how many agents are mid-step)
+    parent?.postMessage({ type: 'busy', id: (event.data as { id?: unknown }).id, count: busyNow() });
+  } else if (message?.type === 'mainAnswer') {
+    const answer = event.data as { id?: number; value?: unknown };
+    mainWaiting.get(answer.id as number)?.(answer.value);
+    mainWaiting.delete(answer.id as number);
+  } else if (message?.type === 'reader') {
+    const was = reader;
+    reader = (event.data as { reader?: unknown }).reader === true;
+    if (reader && !was) {
+      readNow();
+    }
+  } else if (message?.type === 'reading') {
+    takeReading((event.data as { reading: SharedReading }).reading);
+  } else if (message?.type === 'quit') {
+    // (asked to quit while still starting: the start is let finish, so what it carried on is frozen properly too)
+    void starting.then(() => quit()).finally(() => process.exit(0));
+  }
+});
+
+async function main(): Promise<void> {
+  const entry = pickProject();
+  if (!entry) {
+    parent?.postMessage({ type: 'engine', state: 'no_project' });
+    return;
+  }
+  const lock = lockProject(entry.id);
+  if (!lock.ok) {
+    parent?.postMessage({ type: 'engine', state: 'locked', heldBy: lock.heldBy });
+    return;
+  }
+  const home = projectHome(entry.id);
+  const projectLog = logTo(path.join(home, 'relay.log'));
+  log = projectLog;
+  const imported = importVsCodeSettings();
+  if (imported) {
+    projectLog.info('app.settings_imported', { keys: imported.length });
+  }
+  const recordsDir = path.join(home, 'records');
+  let records: RecordsCommitter | undefined;
+  // (Relay's own folder is used once the records are in it, or when the project has none to bring: a move that failed
+  // part-way leaves the project's .relay/ in use, and is tried again on the next start)
+  let ownRecords = false;
+  if (TAKEN_OVER) {
+    try {
+      projectLog.info('app.records', moveRecordsOutOfProject(entry.root, recordsDir));
+    } catch (error) {
+      projectLog.warn('app.records_move_failed', { message: error instanceof Error ? error.message : String(error) });
+    }
+    ownRecords = recordsImported(recordsDir) || !fs.existsSync(path.join(entry.root, '.relay'));
+  }
+  if (ownRecords) {
+    // (the same folder however its path is written: git gives the real path, /private/tmp where the project was opened as /tmp)
+    const real = (folder: string) => {
+      try {
+        return fs.realpathSync(folder);
+      } catch {
+        return path.resolve(folder);
+      }
+    };
+    const rootReal = real(entry.root);
+    useRecordsRoot((project) => (real(project) === rootReal ? recordsDir : path.join(project, '.relay')));
+    records = new RecordsCommitter(recordsDir, projectLog);
+    records.start();
+  }
+  const settings = new SettingsFiles(path.join(recordsDir, 'settings.json'), () => projectLog.info('app.settings_changed'));
+  settings.watch();
+  const store = prepareStore(entry);
+  if (store.copiedFrom) {
+    projectLog.info('app.store_copied', { from: store.copiedFrom });
+  }
+  /** The app's theme, from the global settings: Original when it is not set, or not one of the four. */
+  const prefsNow = () => ({ theme: themeNow(), startAtLogin: settings.value('startAtLogin') !== false, notify: settings.value('notify') !== false });
+  const themeNow = (): Theme => ((THEMES as readonly unknown[]).includes(settings.value('theme')) ? (settings.value('theme') as Theme) : 'original');
+  const installRoot = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
+  // The folder and settings the shared code reads (agents, knowledge, workflows): this project, and Relay's own files
+  const appSetting = (key: string) => settings.value(key);
+  useWorkspace({ folders: () => [entry.root], setting: appSetting, onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
+  // The built-in agents, workflows and house rules, as the extension installs them
+  installBuiltins(installRoot);
+  const runtime: Runtime = new Runtime(
+    runtimeDeps(
+      {
+        storePath: store.path,
+        log: projectLog,
+        version: process.env.RELAY_APP_VERSION ?? '0.0.0',
+        installRoot,
+        settings: readSettings((key) => appSetting(key)),
+        // (work cut off by a quit or a crash is always carried on when Relay starts again; approved work is added by itself)
+        autoMerge: () => settings.read.addWhenChecked(),
+      },
+      () => runtime,
+    ),
+  );
+  // Usage is read every five minutes, as the extension does, by the project that reads for all (A.12); what any
+  // project reads is shared with the others through the main process
+  const usageTimer = setInterval(() => reader && void runtime.request('usage.refresh', {}), 5 * 60_000);
+  runtime.shareReading = (reading) => parent?.postMessage({ type: 'reading', reading });
+  takeReading = (reading) => runtime.takeReading(reading);
+  // (the first time: what the extension remembered for this folder comes across too)
+  if (store.copiedFrom) {
+    const state = readExtensionState(store.copiedFrom);
+    for (const [key, value] of Object.entries(state)) {
+      runtime.projectState.set(key, value);
+    }
+    projectLog.info('app.state_imported', { keys: Object.keys(state).length });
+  }
+  await runtime.start();
+  projectLog.info('app.engine_started', { project: entry.root });
+
+  // Store changes go to every window, gathered for 30 ms (as the extension's host does)
+  let pending: ChangeEvent[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  runtime.onChange((event) => {
+    pending.push(event);
+    timer ??= setTimeout(() => {
+      const events = pending;
+      pending = [];
+      timer = undefined;
+      for (const port of ports) {
+        port.postMessage({ type: 'changes', events });
+      }
+    }, 30);
+  });
+
+  // The screens' parts, as in the extension: the plan, knowledge, team, AI tools and health, on the app's environment
+  const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
+  const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
+  const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
+  const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
+  const plan = createPlan(env, runtime, () => tell('plan'));
+  // Work an older version left in a plain chat's job copy becomes a slice in Side Requests (B.5): once each, at start
+  void plan.bringInJobCopies().catch((error: unknown) => projectLog.warn('app.job_copies_failed', { message: error instanceof Error ? error.message : String(error) }));
+  const subs = subscriptionsHost(env, runtime, () => tell('subs'));
+  const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
+  const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
+  const health = healthHost(env, runtime, () => tell('health'));
+  noteHealth = (finding) => health.note(finding);
+  // What each AI tool offers is read every 15 minutes (as in the extension), by the project that reads for all; it
+  // and the usage are read at once when this project is made the one
+  const reading = setInterval(() => reader && void subs.readModels(), 15 * 60_000);
+  env.onDispose(() => clearInterval(reading));
+  readNow = () => {
+    void subs.readModels();
+    setTimeout(() => void runtime.request('usage.refresh', {}), 10_000);
+  };
+  // Relay's own actions, as agents are given them: the same as the extension's
+  runtime.relayActions = agentTools(runtime, plan, () => entry.root, knowledge, health, async (file, sessionId) => {
+    const full = path.isAbsolute(file) ? file : path.resolve(entry.root, file);
+    if (!fs.existsSync(full)) {
+      return `There is no file at ${file}.`;
+    }
+    toWindows({ type: 'showFile', path: full, sessionId });
+    return null;
+  });
+  const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
+  screenHandlers = {
+    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }),
+    ...screens.handlers,
+    ...planRequests(plan, {
+      runtime,
+      root: () => entry.root,
+      changed: () => tell('plan'),
+      writeSetting: async (key, value) => settings.write(key, value),
+      topicTitles: () => new Map(knowledge.get().topics.map((topic) => [topic.name, topic.title])),
+    }),
+  };
+
+  // The app's own settings (Settings › General) go to the main process, which does what they say: the theme, start at
+  // log-in, notifications. Told at start, and again whenever one changes (there, or in the file itself)
+  const prefs = () => JSON.stringify(prefsNow());
+  let told = prefs();
+  parent?.postMessage({ type: 'prefs', ...prefsNow() });
+  settings.onChange(() => {
+    if (prefs() !== told) {
+      told = prefs();
+      parent?.postMessage({ type: 'prefs', ...prefsNow() });
+    }
+  });
+
+  // The screens' views, made once here for every window and kept current (A.6)
+  views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
+  runtime.onChange((event) => views?.changed(event));
+  // What needs the owner: its count for the menu bar, and a notification for each new question, decision, plan to
+  // agree or thing agents couldn't settle (A.10), unless they are turned off
+  const stopNeeds = watchNeeds(views, path.basename(entry.root), {
+    count: (count, kinds) => parent?.postMessage({ type: 'needs', count, kinds }),
+    notify: (notice) => prefsNow().notify && parent?.postMessage({ type: 'notify', ...notice }),
+  });
+  // (how many agents are mid-step: quitting waits for them when asked to)
+  busyNow = () => runtime.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').length;
+  // (and for the project switcher and Home across projects: how many are at work, told when it changes)
+  let workingTold = -1;
+  const tellWorking = () => {
+    const count = busyNow();
+    if (count !== workingTold) {
+      workingTold = count;
+      parent?.postMessage({ type: 'working', count });
+    }
+  };
+  const working = setInterval(tellWorking, 3000);
+  tellWorking();
+
+  quit = async () => {
+    clearInterval(usageTimer);
+    clearInterval(working);
+    questions.cancelAll();
+    stopNeeds();
+    views?.dispose();
+    env.dispose();
+    settings.close();
+    records?.stop();
+    await runtime.shutdown();
+    lock.release();
+  };
+  ready(runtime);
+  // (for checking the viewer without a person: RELAY_APP_SHOW_FILE=<file> shows it once the window is up)
+  if (process.env.RELAY_APP_SHOW_FILE) {
+    const shown = process.env.RELAY_APP_SHOW_FILE;
+    setTimeout(() => toWindows({ type: 'showFile', path: shown }), 1500);
+  }
+  parent?.postMessage({ type: 'engine', state: 'ready', project: entry });
+}
+
+/** Settles once the engine's start has ended, however it ended (up, no project, locked, failed). */
+const starting = main().catch((error: unknown) => {
+  parent?.postMessage({ type: 'engine', state: 'failed', message: error instanceof Error ? error.message : String(error) });
+});

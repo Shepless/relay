@@ -1,6 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SLICE_PLAN_FORMAT, outsideRelayReason, parseMilestoneRoadmap, parseSliceSpec, type WorkspaceRoadmap } from './Roadmap';
+import { recordPath, recordsRoot } from '../runtime/records';
+import { SIDE_REQUESTS } from '../shared/contracts/slices';
 
 /**
  * Changes to the roadmap's own files, made as text: a milestone added to or changed in `.relay/roadmap.md`,
@@ -215,8 +217,36 @@ type Saved<T> = ({ touched: string[] } & T) | { problem: string };
  * Writes a milestone added to the project's roadmap, or changed in it. A new one gets its own empty list, so
  * slices can be added to it. `touched` is what was written, as paths from the project's top folder.
  */
+/**
+ * Side Requests, made if the project has none yet: first on the roadmap, so it stays at the top whatever is planned
+ * after it. A request in a chat that belongs to no planned milestone goes there.
+ */
+export function ensureSideRequests(root: string): Saved<{ added: boolean }> {
+  const file = path.join(recordsRoot(root), 'roadmap.md');
+  try {
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : `# ${path.basename(root)} roadmap\n`;
+    if (text.split('\n').some((line) => idOfHeading(line) === SIDE_REQUESTS.id)) {
+      return { touched: [], added: false };
+    }
+    const lines = text.split('\n');
+    const first = lines.findIndex((line) => /^##\s/.test(line));
+    const section = [`## ${SIDE_REQUESTS.id}: ${SIDE_REQUESTS.title}`, '', '- Status: active', '- Purpose: Changes asked for in a chat that belong to no planned milestone.', ''];
+    lines.splice(first < 0 ? lines.length : first, 0, ...(first < 0 ? ['', ...section] : section));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, tidy(lines));
+    const list = `.relay/milestones/${SIDE_REQUESTS.id}/roadmap.md`;
+    if (!fs.existsSync(recordPath(root, list))) {
+      fs.mkdirSync(path.dirname(recordPath(root, list)), { recursive: true });
+      fs.writeFileSync(recordPath(root, list), newMilestoneList(SIDE_REQUESTS.id, SIDE_REQUESTS.title));
+    }
+    return { touched: ['.relay/roadmap.md', list], added: true };
+  } catch {
+    return { problem: 'Side Requests could not be added to the roadmap' };
+  }
+}
+
 export function saveMilestoneFiles(root: string, input: MilestoneEdit & { id?: string }): Saved<{ id: string; added: boolean }> {
-  const file = path.join(root, '.relay', 'roadmap.md');
+  const file = path.join(recordsRoot(root), 'roadmap.md');
   let made: ReturnType<typeof withMilestone>;
   try {
     made = withMilestone(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined, input.id, input, path.basename(root));
@@ -232,8 +262,8 @@ export function saveMilestoneFiles(root: string, input: MilestoneEdit & { id?: s
     fs.writeFileSync(file, made.text);
     const list = `.relay/milestones/${made.id}/roadmap.md`;
     if (made.added && /^[\w.-]+$/.test(made.id) && !fs.existsSync(path.join(root, list))) {
-      fs.mkdirSync(path.dirname(path.join(root, list)), { recursive: true });
-      fs.writeFileSync(path.join(root, list), newMilestoneList(made.id, input.title ?? made.id));
+      fs.mkdirSync(path.dirname(recordPath(root, list)), { recursive: true });
+      fs.writeFileSync(recordPath(root, list), newMilestoneList(made.id, input.title ?? made.id));
       touched.push(list);
     }
   } catch {
@@ -270,13 +300,13 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
   }
   let listText: string;
   try {
-    listText = fs.existsSync(path.join(root, listPath)) ? fs.readFileSync(path.join(root, listPath), 'utf8') : newMilestoneList(milestone.id, milestone.title);
+    listText = fs.existsSync(recordPath(root, listPath)) ? fs.readFileSync(recordPath(root, listPath), 'utf8') : newMilestoneList(milestone.id, milestone.title);
   } catch {
     return { problem: 'the milestone\'s list could not be read' };
   }
   const specFile = existing?.specFile ?? newSliceFile(listText, input.title as string);
   const specPath = existing?.specPath ?? path.posix.join(path.posix.dirname(listPath), specFile);
-  const specAbs = path.resolve(root, specPath);
+  const specAbs = recordPath(root, specPath);
   const outside = outsideRelayReason(root, specAbs);
   if (outside) {
     return { problem: `${specPath} ${outside}` };
@@ -306,8 +336,8 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
   }
   try {
     fs.mkdirSync(path.dirname(specAbs), { recursive: true });
-    fs.mkdirSync(path.dirname(path.join(root, listPath)), { recursive: true });
-    fs.writeFileSync(path.join(root, listPath), line.text);
+    fs.mkdirSync(path.dirname(recordPath(root, listPath)), { recursive: true });
+    fs.writeFileSync(recordPath(root, listPath), line.text);
     if (planText !== undefined) {
       fs.writeFileSync(specAbs, planText);
     }

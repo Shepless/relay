@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 /**
  * Relay's kit: the one set of pieces every screen is built from. Each has one look, set in kit.css from one set
@@ -7,6 +7,9 @@ import { useState, type ReactNode } from 'react';
  */
 export { Panel, Chevron, usePanels, useHolding } from './Panel';
 export { Button, IconButton } from './Button';
+export { ConfirmDialog, AskDialog, PickDialog, Notices, NOTICE_MS } from './Dialog';
+export { Changes, notesText, noteKey } from './Changes';
+export { SlideOver } from './SlideOver';
 import { Button, IconButton } from './Button';
 
 /** How something stands. The same few everywhere: it needs the owner, is being worked on, is done, went wrong, or none of these. */
@@ -104,16 +107,136 @@ export function Field({ name, help, inline, children }: { name: string; help?: s
   );
 }
 
-/** A pick from a list. */
-export function Select({ value, options, onChange, label }: { value: string; options: { value: string; label: string }[]; onChange(value: string): void; label?: string }) {
+/**
+ * A pick from a list, in the app's own look (the owner, 2026-11-27): a quiet field with its choice and a chevron;
+ * opened, its choices in a list of the theme's colours (never the system's grey menu), the current one ticked. Up and
+ * Down move, Enter picks, Escape or a click anywhere else closes it. The list sits on the window, so nothing it is
+ * inside cuts it off, and opens upwards when there is no room below.
+ */
+export interface SelectOption {
+  value: string;
+  label: string;
+  /** A word or two under it, smaller. */
+  hint?: string;
+}
+export function Select({ value, options, onChange, label, disabled, id, className, title }: { value: string; options: SelectOption[]; onChange(value: string): void; label?: string; disabled?: boolean; id?: string; className?: string; title?: string }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [at, setAt] = useState<{ left: number; top?: number; bottom?: number; minWidth: number } | null>(null);
+  const box = useRef<HTMLSpanElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const current = options.find((option) => option.value === value);
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const away = (event: PointerEvent) => (box.current?.contains(event.target as Node) || list.current?.contains(event.target as Node) ? undefined : setOpen(false));
+    // (the page moving under it would leave it floating where the field was)
+    const moved = (event: Event) => (list.current?.contains(event.target as Node) ? undefined : setOpen(false));
+    window.addEventListener('pointerdown', away, true);
+    window.addEventListener('scroll', moved, true);
+    window.addEventListener('resize', moved);
+    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('scroll', moved, true), window.removeEventListener('resize', moved));
+  }, [open]);
+  useEffect(() => {
+    if (open) {
+      list.current?.querySelector<HTMLElement>(`[data-i="${active}"]`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open, active]);
+  const show = () => {
+    const edge = box.current?.getBoundingClientRect();
+    if (!edge) {
+      return;
+    }
+    const below = window.innerHeight - edge.bottom;
+    const up = below < 260 && edge.top > below;
+    setAt(up ? { left: edge.left, bottom: window.innerHeight - edge.top + 4, minWidth: edge.width } : { left: edge.left, top: edge.bottom + 4, minWidth: edge.width });
+    setActive(Math.max(0, options.findIndex((option) => option.value === value)));
+    setOpen(true);
+  };
+  const pick = (index: number) => {
+    const option = options[index];
+    setOpen(false);
+    if (option && option.value !== value) {
+      onChange(option.value);
+    }
+  };
+  const onKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!open) {
+        return show();
+      }
+      setActive((was) => Math.min(options.length - 1, Math.max(0, was + (event.key === 'ArrowDown' ? 1 : -1))));
+    } else if ((event.key === 'Enter' || event.key === ' ') && open) {
+      event.preventDefault();
+      pick(active);
+    } else if (event.key === 'Escape' && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    } else if (event.key === 'Tab') {
+      setOpen(false);
+    }
+  };
   return (
-    <select className="k-input" value={value} aria-label={label} onChange={(event) => onChange(event.target.value)}>
-      {options.map((option) => (
-        <option key={option.value} value={option.value}>
-          {option.label}
-        </option>
-      ))}
-    </select>
+    <span className={`k-select${className ? ` ${className}` : ''}`} ref={box}>
+      <button type="button" id={id} className="k-select-btn" aria-haspopup="listbox" aria-expanded={open} aria-label={label} title={title} disabled={disabled} onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKey}>
+        <span className="k-select-value">{current?.label ?? value}</span>
+        <svg className="k-select-chev" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+        </svg>
+      </button>
+      {/* (its choices are always there, hidden until it opens: what it offers can be read by anything that reads the page) */}
+      {
+        <ul className="k-select-list" role="listbox" aria-label={label} ref={list} hidden={!open || !at} style={open && at ? { left: at.left, top: at.top, bottom: at.bottom, minWidth: at.minWidth } : undefined}>
+          {options.map((option, index) => (
+            <li
+              key={option.value}
+              data-i={index}
+              role="option"
+              aria-selected={option.value === value}
+              className={`k-select-item${index === active ? ' k-select-active' : ''}`}
+              onMouseEnter={() => setActive(index)}
+              onMouseDown={(event) => (event.preventDefault(), pick(index))}
+            >
+              <span className="k-select-tick" aria-hidden="true">
+                {option.value === value ? '✓' : ''}
+              </span>
+              <span>
+                {option.label}
+                {option.hint ? <small>{option.hint}</small> : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      }
+    </span>
+  );
+}
+
+/** On or off, for a setting: a switch, never a pair of choices (the approved design). */
+export function Switch({ on, onChange, label }: { on: boolean; onChange(on: boolean): void; label: string }) {
+  return <button type="button" role="switch" className="k-switch" aria-checked={on} aria-label={label} title={label} onClick={() => onChange(!on)} />;
+}
+
+/**
+ * Settings, as the approved design draws them: one bordered group, each setting a row with its name and a line of
+ * help on the left and its one control on the right (a Switch, a Select, a button). Each setting is its own row,
+ * so different settings never run together as one list.
+ */
+export function Settings({ children }: { children: ReactNode }) {
+  return <div className="k-settings">{children}</div>;
+}
+export function Setting({ name, help, children }: { name: string; help?: string; children: ReactNode }) {
+  return (
+    <div className="k-setting">
+      <div className="k-setting-says">
+        <b>{name}</b>
+        {help ? <span>{help}</span> : null}
+      </div>
+      {children}
+    </div>
   );
 }
 
@@ -225,7 +348,8 @@ export const ListHead = PaneBar;
 /** Something a page can do, for its bar. */
 export interface BarAction {
   label: string;
-  run(): void;
+  /** What it does. A promise given back shows the button as working until it settles. */
+  run(): unknown;
   /** The one main thing: filled, and last. */
   primary?: boolean;
   /** It cannot be undone. Never beside the main button: under More, unless it is all there is. */
@@ -367,15 +491,18 @@ export function PageBar({ onBack, title, actions, onMore }: { onBack?(): void; t
  * The first thing on a page, under its bar: how it stands and where it belongs on one quiet line, then what it
  * is for in a sentence. It scrolls away with the rest.
  */
-export function About({ chip, where, children }: { chip?: ReactNode; where?: ReactNode; children?: ReactNode }) {
+export function About({ chip, where, heading, children }: { chip?: ReactNode; where?: ReactNode; /** The page's own name, large, under where it belongs (the approved design). */ heading?: string; children?: ReactNode }) {
   return (
     <div className="k-about">
       {chip || where ? (
         <div className="k-line">
-          {chip}
+          {/* (under a large name, where it belongs reads first and how it stands follows; else how it stands leads) */}
+          {heading ? null : chip}
           {where ? <span className="k-hint">{where}</span> : null}
+          {heading ? chip : null}
         </div>
       ) : null}
+      {heading ? <h1 className="k-heading">{heading}</h1> : null}
       {children ? <p className="k-lede">{children}</p> : null}
     </div>
   );

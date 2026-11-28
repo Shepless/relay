@@ -803,6 +803,366 @@
 .codicon-person-voice-filled-compact:before { content: "\ece7" }
 </style>
 <style>/*
+ * Relay's colours (docs/plans/relay-app.md, A.8): every screen and every kit piece takes its colours, fonts and
+ * shadows from these tokens, and from nothing else.
+ *
+ * In VS Code they are the editor's own (its theme decides, light or dark). In the Relay app the window picks one of
+ * Relay's four dark themes (Settings › General; owner, 2026-11-26), set on the page as data-relay-theme. The values are the
+ * approved mock-up's (docs/design/relay-app.html, .app[data-skin]).
+ */
+:root {
+  /* The page, the panes beside it, the menu, and what floats over them (a menu, a dialog) */
+  --r-bg: var(--vscode-editor-background);
+  --r-pane: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --r-rail: var(--vscode-activityBar-background, var(--vscode-sideBar-background, var(--vscode-editor-background)));
+  --r-raised: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  --r-hover: var(--vscode-list-hoverBackground);
+  --r-sel: var(--vscode-list-activeSelectionBackground);
+  /* Words: the main colour, quieter, quietest; a link */
+  --r-fg: var(--vscode-foreground);
+  --r-muted: var(--vscode-descriptionForeground);
+  --r-faint: var(--vscode-editorLineNumber-foreground, var(--vscode-descriptionForeground));
+  --r-link: var(--vscode-textLink-foreground);
+  /* Lines: between things, and round a field */
+  --r-line: var(--vscode-widget-border, var(--vscode-panel-border));
+  --r-field: var(--vscode-input-background);
+  --r-field-fg: var(--vscode-input-foreground, var(--vscode-foreground));
+  --r-field-line: var(--vscode-input-border, var(--vscode-dropdown-border));
+  --r-focus: var(--vscode-focusBorder);
+  --r-shadow: var(--vscode-widget-shadow, black);
+  /* Relay's own colour, and the words on it */
+  --r-on-accent: var(--vscode-button-foreground, #ffffff);
+  /* How something stands: needs you, at work, done, failed; and handing work over */
+  --r-needs: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow, #cca700));
+  --r-needs-chart: var(--vscode-charts-yellow, #cca700);
+  --r-work: var(--vscode-charts-blue, #3794ff);
+  --r-done: var(--vscode-charts-green, #89d185);
+  --r-passed: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #89d185));
+  --r-bad: var(--vscode-errorForeground);
+  --r-handing: var(--vscode-charts-purple, #b180d7);
+  /* Code */
+  --r-code-bg: var(--vscode-textCodeBlock-background);
+  --r-code-string: var(--vscode-debugTokenExpression-string);
+  --r-code-number: var(--vscode-debugTokenExpression-number);
+  --r-code-name: var(--vscode-symbolIcon-propertyForeground);
+  /* Type */
+  --r-font: var(--vscode-font-family);
+  --r-mono: var(--vscode-editor-font-family);
+  --r-mono-size: var(--vscode-editor-font-size);
+}
+
+/* The Relay app's four dark themes. Each sets every token above, and Relay's own colour. */
+:root[data-relay-theme] {
+  color-scheme: dark;
+  --r-shadow: black;
+  --r-handing: #b180d7;
+  --r-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --r-mono-size: 12px;
+}
+:root[data-relay-theme='original'] {
+  --r-bg: #1f1f1f;
+  --r-pane: #181818;
+  --r-rail: #181818;
+  --r-raised: #262626;
+  --r-hover: #2a2a2a;
+  --r-sel: rgba(143, 143, 255, 0.15);
+  --r-fg: #cccccc;
+  --r-muted: #9d9d9d;
+  --r-faint: #707070;
+  --r-link: #8f8fff;
+  --r-line: #2b2b2b;
+  --r-field: #1f1f1f;
+  --r-field-fg: #cccccc;
+  --r-field-line: #3c3c3c;
+  --r-focus: #8f8fff;
+  --r-on-accent: #ffffff;
+  --r-needs: #cca700;
+  --r-needs-chart: #cca700;
+  --r-work: #3794ff;
+  --r-done: #89d185;
+  --r-passed: #89d185;
+  --r-bad: #f85149;
+  --r-code-bg: #202020;
+  --r-code-string: #ce9178;
+  --r-code-number: #b5cea8;
+  --r-code-name: #9cdcfe;
+  --r-font: -apple-system, "Segoe UI", system-ui, sans-serif;
+  --accent: #8f8fff;
+  --accent-hover: #a6a6ff;
+}
+:root[data-relay-theme='graphite'] {
+  --r-bg: #1b1a19;
+  --r-pane: #171615;
+  --r-rail: #141312;
+  --r-raised: #242220;
+  --r-hover: #2a2826;
+  --r-sel: rgba(239, 143, 180, 0.13);
+  --r-fg: #ebe6e0;
+  --r-muted: #a39c93;
+  --r-faint: #766f68;
+  --r-link: #ef8fb4;
+  --r-line: #2f2c29;
+  --r-field: #1b1a19;
+  --r-field-fg: #ebe6e0;
+  --r-field-line: #433f3b;
+  --r-focus: #ef8fb4;
+  --r-on-accent: #1b1a19;
+  --r-needs: #e3b450;
+  --r-needs-chart: #e3b450;
+  --r-work: #72a9ff;
+  --r-done: #93d18c;
+  --r-passed: #93d18c;
+  --r-bad: #f2776c;
+  --r-code-bg: #1e1d1b;
+  --r-code-string: #e0a47a;
+  --r-code-number: #b8cfa0;
+  --r-code-name: #a9c7e8;
+  --r-font: "Inter", -apple-system, system-ui, sans-serif;
+  --accent: #ef8fb4;
+  --accent-hover: #f4a9c6;
+}
+:root[data-relay-theme='midnight'] {
+  --r-bg: #0f1521;
+  --r-pane: #0d131d;
+  --r-rail: #0a0f18;
+  --r-raised: #162033;
+  --r-hover: #1a2539;
+  --r-sel: rgba(63, 208, 201, 0.13);
+  --r-fg: #d8e0ec;
+  --r-muted: #8b98ad;
+  --r-faint: #5f6c82;
+  --r-link: #3fd0c9;
+  --r-line: #1e2a3e;
+  --r-field: #0f1521;
+  --r-field-fg: #d8e0ec;
+  --r-field-line: #2c3b55;
+  --r-focus: #3fd0c9;
+  --r-on-accent: #05211f;
+  --r-needs: #f2c14e;
+  --r-needs-chart: #f2c14e;
+  --r-work: #6e9dff;
+  --r-done: #7fd690;
+  --r-passed: #7fd690;
+  --r-bad: #ff6f6f;
+  --r-code-bg: #111927;
+  --r-code-string: #e6a57e;
+  --r-code-number: #a8d6b0;
+  --r-code-name: #8fc4ff;
+  --r-font: "IBM Plex Sans", -apple-system, system-ui, sans-serif;
+  --accent: #3fd0c9;
+  --accent-hover: #63dcd6;
+}
+:root[data-relay-theme='carbon'] {
+  --r-bg: #0b0b0c;
+  --r-pane: #060607;
+  --r-rail: #000000;
+  --r-raised: #141416;
+  --r-hover: #18181b;
+  --r-sel: rgba(185, 166, 255, 0.13);
+  --r-fg: #f3f3f4;
+  --r-muted: #8f8f98;
+  --r-faint: #5e5e67;
+  --r-link: #b9a6ff;
+  --r-line: #212125;
+  --r-field: #0b0b0c;
+  --r-field-fg: #f3f3f4;
+  --r-field-line: #33333a;
+  --r-focus: #b9a6ff;
+  --r-on-accent: #120d24;
+  --r-needs: #ffcc4d;
+  --r-needs-chart: #ffcc4d;
+  --r-work: #5ca2ff;
+  --r-done: #6fdc8c;
+  --r-passed: #6fdc8c;
+  --r-bad: #ff5d5d;
+  --r-code-bg: #0e0e10;
+  --r-code-string: #e8a37c;
+  --r-code-number: #a6dcb4;
+  --r-code-name: #9cc8ff;
+  --r-font: "Geist", -apple-system, system-ui, sans-serif;
+  --accent: #b9a6ff;
+  --accent-hover: #cdbfff;
+}
+:root[data-relay-theme] {
+  --accent-fg: var(--r-on-accent);
+}
+
+/* (in VS Code a dark theme lightens Relay's indigo for words and signs; in the app they take the theme's own colour) */
+:root[data-relay-theme] .rl-ico,
+:root[data-relay-theme] .rl-link,
+:root[data-relay-theme] .rl-linkish,
+:root[data-relay-theme] .rl .tl-mark.say,
+:root[data-relay-theme] .gg-l1 {
+  color: var(--accent);
+}
+
+/*
+ * Subtle layering, not flat (owner, 2026-11-26, stage 1 decision 8; the mock-up's "layering" rules): in the app the
+ * menu and the list share one darker base; the open page is a slightly lighter panel floating on it, with rounded
+ * corners and a soft shadow; the selected row and menu item lift a little; cards and buttons have a faint top
+ * highlight. Nothing looks 3D. A narrow window stays flat.
+ */
+:root[data-relay-theme] {
+  --r-lift: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 18px rgba(0, 0, 0, 0.18);
+  --r-lift-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --r-hi: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --r-sheet: color-mix(in srgb, var(--r-bg) 98%, #ffffff 2%);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) {
+  background: var(--r-rail);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail,
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
+  background: transparent;
+  border-right: 0;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre {
+  margin: 8px 8px 8px 0;
+  border-radius: 12px;
+  background: var(--r-sheet);
+  border: 1px solid var(--r-line);
+  box-shadow: var(--r-lift), var(--r-hi);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow).rl-wide > .rl-centre {
+  margin-left: 0;
+}
+:root[data-relay-theme] .rl-rb[aria-current='page'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift-sm), var(--r-hi);
+}
+:root[data-relay-theme] .rl-item[aria-current='true'],
+:root[data-relay-theme] .k-row[aria-current='true'],
+:root[data-relay-theme] .k-pb > .rl-item[aria-current='true'],
+:root[data-relay-theme] .k-pb > .k-row[aria-current='true'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift-sm), var(--r-hi), inset 2px 0 0 var(--accent);
+}
+:root[data-relay-theme] .k-panel:not(.k-panel-plain),
+:root[data-relay-theme] .k-box {
+  box-shadow: var(--r-lift-sm), var(--r-hi);
+}
+:root[data-relay-theme] .k-btn {
+  box-shadow: var(--r-hi);
+}
+:root[data-relay-theme] .k-btn-primary {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+:root[data-relay-theme] .k-btn-quiet {
+  box-shadow: none;
+}
+
+/*
+ * The app's frame (the approved design): a sidebar of 220px with each section as its icon and its name, the
+ * project at its top and Settings and the version at its foot; the list beside it; then the page, floating. Each
+ * pane keeps its own space: 8px round the page, the list's rows inset from its edges.
+ */
+:root[data-relay-theme] .rl:not(.rl-narrow) {
+  grid-template-columns: 220px 320px minmax(0, 1fr) 320px;
+}
+/* (the window's own title bar is above: Relay fills what is under it, not the whole window) */
+:root[data-relay-theme] .rl {
+  height: 100%;
+}
+:root[data-relay-theme] .rl.rl-noright:not(.rl-narrow) {
+  grid-template-columns: 220px 320px minmax(0, 1fr);
+}
+:root[data-relay-theme] .rl.rl-wide:not(.rl-narrow),
+:root[data-relay-theme] .rl.rl-nolist:not(.rl-narrow) {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail {
+  align-items: stretch;
+  gap: 2px;
+  padding: 10px 8px 10px 10px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb {
+  flex-direction: row;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb:hover {
+  background: var(--r-hover);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb .rl-n {
+  position: static;
+  margin-left: auto;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--r-needs);
+  font-size: 11px;
+  font-weight: 600;
+}
+:root[data-relay-theme] .rl-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  border: 1px solid var(--r-line);
+  border-radius: 8px;
+  background: var(--r-raised);
+  box-shadow: var(--r-hi);
+  font-weight: 600;
+  min-width: 0;
+}
+:root[data-relay-theme] .rl-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-relay-theme] .rl-av {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--r-fg);
+  font-size: 8.5px;
+  font-weight: 700;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-ver {
+  align-self: flex-start;
+  padding: 6px 9px 2px;
+  color: var(--r-faint);
+  font-size: 11px;
+}
+/* The list: its bar, then its groups, inset from the edges so each pane has space round it */
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
+  padding: 0 8px 10px;
+  gap: 2px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list > .k-pagebar {
+  background: transparent;
+  border-bottom: 0;
+  margin: 0 -8px 2px;
+  padding-left: 14px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list .k-panel-plain > .k-pb > .rl-item[aria-current='true'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift), var(--r-hi);
+}
+/* (the page's content reads as a column, centred in the floating page; its bar spans it; a chat, a file or a map fill it) */
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre:not(.rl-centre-fill) > :not(.k-pagebar) {
+  width: 100%;
+  max-width: 860px;
+  align-self: center;
+}
+
+/*
  * Relay's webview application. Colour comes from VS Code's theme variables only. Sizes come from
  * the two small scales below; nothing else sets a font size or a gap.
  */
@@ -816,10 +1176,10 @@
   --s-4: 16px;
   --s-5: 24px;
   --radius: 6px;
-  --line: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
-  --muted: var(--vscode-descriptionForeground);
-  --code-font: var(--vscode-editor-font-family, monospace);
-  --code-size: var(--vscode-editor-font-size, 12px);
+  --line: var(--r-line, var(--r-line, rgba(128, 128, 128, 0.35)));
+  --muted: var(--r-muted);
+  --code-font: var(--r-mono, monospace);
+  --code-size: var(--r-mono-size, 12px);
 }
 
 html,
@@ -831,11 +1191,11 @@ body,
 body {
   margin: 0;
   padding: 0;
-  font-family: var(--vscode-font-family);
+  font-family: var(--r-font);
   font-size: var(--k-t-md);
   line-height: 1.5;
-  color: var(--vscode-foreground);
-  background: var(--vscode-editor-background);
+  color: var(--r-fg);
+  background: var(--r-bg);
 }
 
 button,
@@ -860,14 +1220,14 @@ button:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
+  outline: 1px solid var(--r-focus);
   outline-offset: 1px;
 }
 
 select {
-  background: var(--vscode-dropdown-background);
-  color: var(--vscode-dropdown-foreground);
-  border: 1px solid var(--vscode-dropdown-border, var(--line));
+  background: var(--r-field);
+  color: var(--r-field-fg);
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
   padding: 2px var(--s-1);
   max-width: 180px;
@@ -925,15 +1285,15 @@ select {
   max-width: 85%;
   padding: var(--s-2) var(--s-3);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--line));
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
 }
 .opening-mail,
 .opening-dispatch,
 .opening-system {
   align-self: stretch;
   max-width: none;
-  border-left: 3px solid var(--vscode-textLink-foreground);
+  border-left: 3px solid var(--r-link);
 }
 .opening-text {
   white-space: pre-wrap;
@@ -951,7 +1311,7 @@ select {
   color: var(--muted);
 }
 .turn-end-failed {
-  color: var(--vscode-errorForeground);
+  color: var(--r-bad);
 }
 
 /* Markdown */
@@ -991,12 +1351,12 @@ select {
   font-size: var(--code-size);
 }
 .md code {
-  background: var(--vscode-textCodeBlock-background);
+  background: var(--r-code-bg);
   border-radius: var(--k-r-sm);
   padding: 0 3px;
 }
 .md pre {
-  background: var(--vscode-textCodeBlock-background);
+  background: var(--r-code-bg);
   border-radius: var(--k-r-sm);
   padding: var(--s-2) var(--s-3);
   overflow-x: auto;
@@ -1018,7 +1378,7 @@ select {
   top: 4px;
   right: 4px;
   opacity: 0;
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   border: 1px solid var(--line);
 }
 .md-code:hover .md-copy,
@@ -1031,7 +1391,7 @@ select {
   color: var(--muted);
 }
 .md a {
-  color: var(--vscode-textLink-foreground);
+  color: var(--r-link);
 }
 .md-table {
   overflow-x: auto;
@@ -1097,13 +1457,13 @@ select {
   background: var(--muted);
 }
 .dot-running {
-  background: var(--vscode-progressBar-background);
+  background: var(--r-work);
 }
 .dot-completed {
-  background: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
+  background: var(--r-passed, var(--r-done));
 }
 .dot-failed {
-  background: var(--vscode-errorForeground);
+  background: var(--r-bad);
 }
 .tool-files {
   display: flex;
@@ -1122,7 +1482,7 @@ select {
 }
 .file-ref {
   padding: 0;
-  color: var(--vscode-textLink-foreground);
+  color: var(--r-link);
   text-align: left;
   overflow-wrap: anywhere;
 }
@@ -1141,8 +1501,8 @@ button.file-ref:hover {
 .notice-turn_failed,
 .notice-runner_exited,
 .notice-runner_start_failed {
-  color: var(--vscode-errorForeground);
-  border-left-color: var(--vscode-errorForeground);
+  color: var(--r-bad);
+  border-left-color: var(--r-bad);
 }
 .plan {
   margin: 0;
@@ -1153,12 +1513,12 @@ button.file-ref:hover {
   text-decoration: line-through;
 }
 .plan-in_progress {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 
 /* Questions */
 .question {
-  border: 1px solid var(--vscode-editorWarning-foreground);
+  border: 1px solid var(--r-needs);
   border-radius: var(--k-r-sm);
   padding: var(--s-2) var(--s-3);
 }
@@ -1184,7 +1544,7 @@ button.file-ref:hover {
 /* Summary: always whole */
 .summary {
   border: 1px solid var(--line);
-  border-left: 3px solid var(--vscode-textLink-foreground);
+  border-left: 3px solid var(--r-link);
   border-radius: var(--k-r-sm);
   padding: var(--s-2) var(--s-3);
 }
@@ -1217,7 +1577,7 @@ button.file-ref:hover {
   color: var(--muted);
 }
 .problem {
-  color: var(--vscode-errorForeground);
+  color: var(--r-bad);
 }
 
 /* Composer */
@@ -1235,12 +1595,12 @@ button.file-ref:hover {
   box-sizing: border-box;
   padding: var(--s-2);
   border-radius: var(--k-r-sm);
-  border: 1px solid var(--vscode-input-border, var(--line));
-  background: var(--vscode-input-background);
-  color: var(--vscode-input-foreground);
+  border: 1px solid var(--r-field-line, var(--line));
+  background: var(--r-field);
+  color: var(--r-field-fg);
 }
 .composer textarea::placeholder {
-  color: var(--vscode-input-placeholderForeground);
+  color: var(--r-faint);
 }
 .composer-bar {
   display: flex;
@@ -1280,8 +1640,8 @@ button.file-ref:hover {
   list-style: none;
   min-width: 240px;
   max-width: 80%;
-  background: var(--vscode-editorSuggestWidget-background);
-  border: 1px solid var(--vscode-editorSuggestWidget-border, var(--line));
+  background: var(--r-raised);
+  border: 1px solid var(--r-line, var(--line));
   border-radius: var(--k-r-sm);
   z-index: 1;
 }
@@ -1295,8 +1655,8 @@ button.file-ref:hover {
   white-space: nowrap;
 }
 .suggest li.active {
-  background: var(--vscode-editorSuggestWidget-selectedBackground);
-  color: var(--vscode-editorSuggestWidget-selectedForeground, inherit);
+  background: var(--r-sel);
+  color: var(--r-fg, inherit);
 }
 
 /* New chat: say what you want, pick who starts */
@@ -1353,7 +1713,7 @@ button.file-ref:hover {
   outline: none;
   padding: var(--s-3) var(--s-3) var(--s-2);
   background: transparent;
-  color: var(--vscode-input-foreground);
+  color: var(--r-field-fg);
   font-size: var(--k-t-md);
   line-height: 1.5;
 }
@@ -1382,7 +1742,7 @@ button.file-ref:hover {
   background: var(--card-hover);
 }
 .start-agent.selected {
-  border-color: var(--vscode-focusBorder);
+  border-color: var(--r-focus);
   background: color-mix(in srgb, var(--working) 10%, transparent);
 }
 .start-agent-text {
@@ -1421,7 +1781,7 @@ button.file-ref:hover {
   white-space: nowrap;
 }
 .worker-needs-user {
-  border-color: var(--vscode-editorWarning-foreground);
+  border-color: var(--r-needs);
 }
 .worker-body {
   padding: var(--s-2) var(--s-3);
@@ -1470,7 +1830,7 @@ button.file-ref:hover {
   color: var(--muted);
 }
 .run-state-failed {
-  color: var(--vscode-errorForeground);
+  color: var(--r-bad);
 }
 .run-table {
   width: 100%;
@@ -1494,7 +1854,7 @@ button.file-ref:hover {
 }
 
 .check-failed .state {
-  color: var(--vscode-errorForeground);
+  color: var(--r-bad);
 }
 .attempt {
   display: block;
@@ -1506,15 +1866,15 @@ button.file-ref:hover {
  * rounded, hairlines are quiet, and nothing below sets a size outside the scale at the top.
  */
 :root {
-  --line-strong: color-mix(in srgb, var(--vscode-foreground) 35%, transparent);
-  --card: var(--vscode-sideBar-background, var(--vscode-editor-background));
-  --card-hover: var(--vscode-list-hoverBackground);
-  --working: var(--vscode-charts-blue, #3794ff);
-  --waiting: var(--vscode-charts-yellow, #cca700);
-  --handing: var(--vscode-charts-purple, #b180d7);
-  --idle: var(--vscode-descriptionForeground);
-  --done: var(--vscode-charts-green, #89d185);
-  --failed: var(--vscode-errorForeground);
+  --line-strong: color-mix(in srgb, var(--r-fg) 35%, transparent);
+  --card: var(--r-pane, var(--r-bg));
+  --card-hover: var(--r-hover);
+  --working: var(--r-work, #3794ff);
+  --waiting: var(--r-needs-chart, #cca700);
+  --handing: var(--r-handing, #b180d7);
+  --idle: var(--r-muted);
+  --done: var(--r-done, #89d185);
+  --failed: var(--r-bad);
   /* Relay's own colour: its main buttons and focus rings (indigo, as in the approved design) */
   --accent: #5b5bd6;
   --accent-hover: #4a4ac4;
@@ -1648,7 +2008,7 @@ body.vscode-high-contrast {
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .empty-card-head .codicon {
   color: var(--done);
@@ -1659,7 +2019,7 @@ body.vscode-high-contrast {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
 }
 .cockpit h2 {
   margin: 0;
@@ -1721,7 +2081,7 @@ body.vscode-high-contrast {
   border-radius: var(--k-r-sm);
   font-family: var(--code-font);
   font-size: var(--k-t-xs);
-  background: var(--vscode-textCodeBlock-background, color-mix(in srgb, var(--muted) 12%, transparent));
+  background: var(--r-code-bg, color-mix(in srgb, var(--muted) 12%, transparent));
   overflow-wrap: anywhere;
 }
 .sub-actions {
@@ -1736,9 +2096,9 @@ body.vscode-high-contrast {
   padding: 3px 8px;
   font: inherit;
   font-size: var(--k-t-sm);
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--line));
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
 }
 
@@ -1850,9 +2210,9 @@ body.vscode-high-contrast {
   flex: 1 1 100%;
   resize: vertical;
   padding: var(--s-1) var(--s-2);
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--line));
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
 }
 
@@ -1923,9 +2283,9 @@ body.vscode-high-contrast {
 .agent-editor textarea {
   font: inherit;
   padding: 4px 8px;
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--line));
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
   min-width: 0;
 }
@@ -1979,7 +2339,7 @@ body.vscode-high-contrast {
   align-items: center;
   gap: var(--s-2);
   padding: var(--s-2) 0;
-  background: var(--vscode-editor-background);
+  background: var(--r-bg);
   border-top: 1px solid var(--line);
 }
 
@@ -2045,9 +2405,9 @@ body.vscode-high-contrast {
   font: inherit;
   font-weight: 600;
   padding: 1px 6px;
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-focusBorder);
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-focus);
   border-radius: var(--k-r-sm);
 }
 .hist-row {
@@ -2205,7 +2565,7 @@ body.vscode-high-contrast {
 .opening-user,
 .opening:not(.opening-system) {
   border-radius: 12px 12px 2px 12px;
-  background: color-mix(in srgb, var(--working) 12%, var(--vscode-input-background));
+  background: color-mix(in srgb, var(--working) 12%, var(--r-field));
   border-color: color-mix(in srgb, var(--working) 35%, transparent);
 }
 /* Steps: one quiet line, opened for the detail */
@@ -2224,7 +2584,7 @@ body.vscode-high-contrast {
   display: none;
 }
 .steps > summary:hover {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .steps > summary > .codicon {
   font-size: var(--k-t-md);
@@ -2234,7 +2594,7 @@ body.vscode-high-contrast {
   color: var(--waiting);
 }
 .steps.running > summary {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .steps-now {
   white-space: nowrap;
@@ -2340,9 +2700,9 @@ body.vscode-high-contrast {
   align-items: center;
   gap: 2px;
   padding-left: 6px;
-  border: 1px solid var(--vscode-dropdown-border, var(--line));
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
-  background: var(--vscode-dropdown-background);
+  background: var(--r-field);
 }
 .opt .codicon {
   font-size: var(--k-t-sm);
@@ -2486,7 +2846,7 @@ body.vscode-high-contrast {
 .said {
   padding: var(--s-1) var(--s-4);
   font-size: var(--k-t-xs);
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
 }
 .map-node.locked {
   opacity: 0.55;
@@ -2511,11 +2871,11 @@ body.vscode-high-contrast {
   position: relative;
   overflow: hidden;
   height: clamp(260px, 52vh, 640px);
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.25));
   border-radius: var(--k-r-sm);
-  background-color: var(--vscode-editor-background);
+  background-color: var(--r-bg);
   /* a dotted floor, so moving and zooming can be felt */
-  background-image: radial-gradient(var(--vscode-widget-border, rgba(128, 128, 128, 0.35)) 1px, transparent 1px);
+  background-image: radial-gradient(var(--r-line, rgba(128, 128, 128, 0.35)) 1px, transparent 1px);
   background-size: 18px 18px;
   cursor: grab;
   touch-action: none;
@@ -2542,12 +2902,12 @@ body.vscode-high-contrast {
   gap: 2px;
   padding: 2px 6px;
   border-radius: var(--k-r-sm);
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
+  background: var(--r-raised, var(--r-bg));
 }
 .graph-zoom {
   font-size: var(--k-t-xs);
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   min-width: 34px;
   text-align: right;
 }
@@ -2558,29 +2918,29 @@ body.vscode-high-contrast {
 }
 .graph-line {
   fill: none;
-  stroke: var(--vscode-descriptionForeground);
+  stroke: var(--r-muted);
   stroke-width: 1.5;
   opacity: 0.7;
 }
 .graph-line.kind-back {
-  stroke: var(--vscode-editorWarning-foreground);
+  stroke: var(--r-needs);
   stroke-dasharray: 5 4;
 }
 .graph-line.kind-gave {
-  stroke: var(--vscode-focusBorder);
+  stroke: var(--r-focus);
 }
 .graph-line.picked {
   opacity: 1;
   stroke-width: 2.5;
 }
 .graph-arrow path {
-  fill: var(--vscode-descriptionForeground);
+  fill: var(--r-muted);
 }
 .graph-arrow.kind-back path {
-  fill: var(--vscode-editorWarning-foreground);
+  fill: var(--r-needs);
 }
 .graph-arrow.kind-gave path {
-  fill: var(--vscode-focusBorder);
+  fill: var(--r-focus);
 }
 .graph-node {
   position: absolute;
@@ -2594,7 +2954,7 @@ body.vscode-high-contrast {
   border-radius: var(--k-r-sm);
 }
 .graph-node.picked > * {
-  outline: 2px solid var(--vscode-focusBorder);
+  outline: 2px solid var(--r-focus);
 }
 .job-node,
 .map-node {
@@ -2606,22 +2966,22 @@ body.vscode-high-contrast {
   height: 100%;
   padding: 6px 8px;
   border-radius: var(--k-r-sm);
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
   border-left-width: 3px;
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
   overflow: hidden;
 }
 .tone-edge-done {
-  border-left-color: var(--vscode-testing-iconPassed, #3fb950);
+  border-left-color: var(--r-passed, #3fb950);
 }
 .tone-edge-working {
-  border-left-color: var(--vscode-focusBorder);
+  border-left-color: var(--r-focus);
 }
 .tone-edge-waiting {
-  border-left-color: var(--vscode-editorWarning-foreground);
+  border-left-color: var(--r-needs);
 }
 .tone-edge-failed {
-  border-left-color: var(--vscode-errorForeground);
+  border-left-color: var(--r-bad);
 }
 .job-node-top {
   display: flex;
@@ -2633,11 +2993,11 @@ body.vscode-high-contrast {
   font-weight: 600;
 }
 .job-node-time {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-size: var(--k-t-xs);
 }
 .job-node-title {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2668,20 +3028,20 @@ body.vscode-high-contrast {
 .job-key {
   display: inline-block;
   width: 16px;
-  border-top: 2px solid var(--vscode-descriptionForeground);
+  border-top: 2px solid var(--r-muted);
   vertical-align: middle;
 }
 .job-key.kind-gave {
-  border-top-color: var(--vscode-focusBorder);
+  border-top-color: var(--r-focus);
 }
 .job-key.kind-back {
-  border-top: 2px dashed var(--vscode-editorWarning-foreground);
+  border-top: 2px dashed var(--r-needs);
 }
 .job-inspector {
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
   border-radius: var(--k-r-sm);
   padding: 10px 12px;
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
 }
 .job.wide .job-inspector {
   width: 340px;
@@ -2701,7 +3061,7 @@ body.vscode-high-contrast {
   overflow: auto;
 }
 .job-file {
-  font-family: var(--vscode-editor-font-family, monospace);
+  font-family: var(--r-mono, monospace);
   font-size: var(--k-t-sm);
   overflow-wrap: anywhere;
 }
@@ -2714,25 +3074,25 @@ body.vscode-high-contrast {
   display: flex;
   gap: 8px;
   padding: 2px 0 2px 12px;
-  border-left: 2px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border-left: 2px solid var(--r-line, rgba(128, 128, 128, 0.35));
 }
 .job-timeline li.tone-dot-done {
-  border-left-color: var(--vscode-testing-iconPassed, #3fb950);
+  border-left-color: var(--r-passed, #3fb950);
 }
 .job-timeline li.tone-dot-failed {
-  border-left-color: var(--vscode-errorForeground);
+  border-left-color: var(--r-bad);
 }
 .job-timeline li.tone-dot-waiting {
-  border-left-color: var(--vscode-editorWarning-foreground);
+  border-left-color: var(--r-needs);
 }
 .job-timeline li.tone-dot-working {
-  border-left-color: var(--vscode-focusBorder);
+  border-left-color: var(--r-focus);
 }
 .job-timeline li.picked {
-  background: var(--vscode-list-hoverBackground);
+  background: var(--r-hover);
 }
 .job-time {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-size: var(--k-t-xs);
   flex: none;
   width: 44px;
@@ -2740,7 +3100,7 @@ body.vscode-high-contrast {
 }
 .job-line {
   text-align: left;
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .map-node-title {
   font-weight: 600;
@@ -2749,21 +3109,21 @@ body.vscode-high-contrast {
   text-overflow: ellipsis;
 }
 .map-node.finished .map-node-title {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-weight: normal;
 }
 .plan-map-picked {
   margin-top: 10px;
   padding: 4px 10px;
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
   border-radius: var(--k-r-sm);
 }
 .graph-group {
   position: absolute;
   padding: 0;
-  border: 1px dashed var(--vscode-widget-border, rgba(128, 128, 128, 0.45));
+  border: 1px dashed var(--r-line, rgba(128, 128, 128, 0.45));
   border-radius: var(--k-r-md);
-  background: color-mix(in srgb, var(--vscode-sideBar-background, #000) 55%, transparent);
+  background: color-mix(in srgb, var(--r-pane, #000) 55%, transparent);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -2773,15 +3133,15 @@ body.vscode-high-contrast {
 }
 .graph-group.picked {
   border-style: solid;
-  border-color: var(--vscode-focusBorder);
+  border-color: var(--r-focus);
 }
 .graph-line.kind-next {
-  stroke: var(--vscode-foreground);
+  stroke: var(--r-fg);
   stroke-width: 2;
   opacity: 0.6;
 }
 .graph-arrow.kind-next path {
-  fill: var(--vscode-foreground);
+  fill: var(--r-fg);
 }
 
 /*
@@ -2808,7 +3168,7 @@ body.vscode-high-contrast {
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--line);
-  background: color-mix(in srgb, var(--vscode-sideBar-background, transparent) 55%, transparent);
+  background: color-mix(in srgb, var(--r-pane, transparent) 55%, transparent);
 }
 .chat-split > .chat[hidden] + .chat-pane {
   width: 100%;
@@ -2862,8 +3222,8 @@ body.vscode-high-contrast {
   padding: 1px 9px 1px 4px;
   border: 1px solid var(--line);
   border-radius: var(--k-r-pill);
-  background: var(--vscode-input-background);
-  color: var(--vscode-foreground);
+  background: var(--r-field);
+  color: var(--r-fg);
   font-size: var(--k-t-sm);
   cursor: pointer;
 }
@@ -2878,7 +3238,7 @@ body.vscode-high-contrast {
   opacity: 1;
   border-color: var(--working);
   box-shadow: inset 0 0 0 1px var(--working);
-  background: color-mix(in srgb, var(--working) 14%, var(--vscode-input-background));
+  background: color-mix(in srgb, var(--working) 14%, var(--r-field));
 }
 /* A narrow window: the title and the strip stay at the top, the chosen chat (or the job) fills the rest */
 .chat-split.tabbed {
@@ -2935,7 +3295,7 @@ body.vscode-high-contrast {
   border-radius: 12px 12px 3px 12px;
   border: 1px solid color-mix(in srgb, var(--waiting) 30%, var(--line));
   border-left-width: 1px;
-  background: color-mix(in srgb, var(--waiting) 11%, var(--vscode-input-background));
+  background: color-mix(in srgb, var(--waiting) 11%, var(--r-field));
 }
 .opening.alert {
   border-color: var(--failed);
@@ -2948,7 +3308,7 @@ body.vscode-high-contrast {
 }
 .in-name {
   font-weight: 600;
-  color: color-mix(in srgb, var(--waiting) 75%, var(--vscode-foreground));
+  color: color-mix(in srgb, var(--waiting) 75%, var(--r-fg));
 }
 .in-what {
   color: var(--muted);
@@ -3021,9 +3381,9 @@ body.vscode-high-contrast {
   display: grid;
   place-items: center;
   background: var(--idle);
-  color: var(--vscode-editor-background);
+  color: var(--r-bg);
   /* (a ring of the page's own colour, so the line stops short of the mark) */
-  box-shadow: 0 0 0 3px var(--vscode-editor-background);
+  box-shadow: 0 0 0 3px var(--r-bg);
   box-sizing: border-box;
 }
 .tl-mark.say {
@@ -3051,7 +3411,7 @@ body.vscode-high-contrast {
   content: '';
   width: 4px;
   height: 8px;
-  border: solid var(--vscode-editor-background);
+  border: solid var(--r-bg);
   border-width: 0 2px 2px 0;
   transform: translateY(-1px) rotate(45deg);
 }
@@ -3063,7 +3423,7 @@ body.vscode-high-contrast {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  border: 2px solid var(--vscode-editor-background);
+  border: 2px solid var(--r-bg);
   border-right-color: transparent;
   box-sizing: border-box;
   animation: tl-turn 0.9s linear infinite;
@@ -3119,7 +3479,7 @@ body.vscode-high-contrast {
   display: none;
 }
 .tl-row.ev > summary:hover {
-  background: var(--vscode-list-hoverBackground);
+  background: var(--r-hover);
 }
 .ev-what {
   color: var(--muted);
@@ -3276,8 +3636,8 @@ details.pending[open] > summary > .codicon {
   align-items: center;
   justify-content: center;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--working) 18%, var(--vscode-editor-background));
-  color: var(--vscode-foreground);
+  background: color-mix(in srgb, var(--working) 18%, var(--r-bg));
+  color: var(--r-fg);
   font-weight: 600;
   pointer-events: none;
 }
@@ -3296,8 +3656,8 @@ details.pending[open] > summary > .codicon {
   padding: 2px 4px 2px 8px;
   border: 1px solid var(--line);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-input-background);
-  color: var(--vscode-foreground);
+  background: var(--r-field);
+  color: var(--r-fg);
   font-size: var(--k-t-sm);
 }
 button.composer-file {
@@ -3311,7 +3671,7 @@ button.composer-file {
 }
 
 .composer-note {
-  color: var(--vscode-editorWarning-foreground, var(--waiting));
+  color: var(--r-needs, var(--waiting));
   font-size: var(--k-t-sm);
   margin: 2px 0;
 }
@@ -3344,7 +3704,7 @@ button.composer-file {
 }
 .health > .hint {
   margin: 4px 0 0;
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-size: var(--k-t-sm);
 }
 
@@ -3353,8 +3713,8 @@ button.composer-file {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  background: var(--vscode-editor-background);
-  color: var(--vscode-foreground);
+  background: var(--r-bg);
+  color: var(--r-fg);
 }
 .viewer-bar {
   display: flex;
@@ -3368,7 +3728,7 @@ button.composer-file {
   font-weight: 600;
 }
 .viewer-path {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-size: var(--k-t-sm);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3433,8 +3793,8 @@ button.composer-file {
   margin: 32px auto;
 }
 .viewer-code {
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: var(--vscode-editor-font-size, 13px);
+  font-family: var(--r-mono, monospace);
+  font-size: var(--r-mono-size, 13px);
   padding: 8px 0;
   white-space: pre;
 }
@@ -3449,7 +3809,7 @@ button.composer-file {
   width: 4.5em;
   padding-right: 1em;
   text-align: right;
-  color: var(--vscode-editorLineNumber-foreground, var(--vscode-descriptionForeground));
+  color: var(--r-faint, var(--r-muted));
   user-select: none;
 }
 .code-t {
@@ -3473,11 +3833,11 @@ button.composer-file {
 .viewer-table th {
   position: sticky;
   top: 0;
-  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
 }
 .viewer-json {
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: var(--vscode-editor-font-size, 13px);
+  font-family: var(--r-mono, monospace);
+  font-size: var(--r-mono-size, 13px);
   padding: 12px 16px;
 }
 .json-children {
@@ -3487,28 +3847,28 @@ button.composer-file {
   cursor: pointer;
 }
 .json-count {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   margin: 0 6px;
   font-size: 0.9em;
 }
 .json-key {
-  color: var(--vscode-symbolIcon-propertyForeground, var(--vscode-foreground));
+  color: var(--r-code-name, var(--r-fg));
 }
 .json-string {
-  color: var(--vscode-debugTokenExpression-string, #ce9178);
+  color: var(--r-code-string, #ce9178);
 }
 .json-number,
 .json-boolean {
-  color: var(--vscode-debugTokenExpression-number, #b5cea8);
+  color: var(--r-code-number, #b5cea8);
 }
 .json-null {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
 }
 .viewer-pdf {
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  background: var(--vscode-sideBar-background, #333);
+  background: var(--r-pane, #333);
 }
 .pdf-tools {
   position: sticky;
@@ -3518,7 +3878,7 @@ button.composer-file {
   align-items: center;
   gap: 8px;
   padding: 4px 12px;
-  background: var(--vscode-editor-background);
+  background: var(--r-bg);
   border-bottom: 1px solid var(--line);
 }
 .pdf-pages {
@@ -3544,7 +3904,7 @@ button.composer-file {
 }
 .viewer-note > .codicon {
   font-size: var(--k-t-xl);
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
 }
 .viewer-note ul {
   margin: 4px 0 0;
@@ -3574,11 +3934,11 @@ button.composer-file {
 }
 .mk-done {
   background: var(--done);
-  color: var(--vscode-editor-background, #1e1e1e);
+  color: var(--r-bg, #1e1e1e);
 }
 .mk-prob {
   background: var(--failed);
-  color: var(--vscode-editor-background, #1e1e1e);
+  color: var(--r-bg, #1e1e1e);
 }
 .mk-skip {
   background: color-mix(in srgb, var(--muted) 24%, transparent);
@@ -3692,8 +4052,8 @@ button.composer-file {
   font-weight: 500;
 }
 .rn-places button[aria-selected="true"] {
-  color: var(--vscode-foreground);
-  background: var(--vscode-list-inactiveSelectionBackground, rgba(128, 128, 128, 0.15));
+  color: var(--r-fg);
+  background: var(--r-sel, rgba(128, 128, 128, 0.15));
 }
 .rn-count {
   min-width: 18px;
@@ -3701,7 +4061,7 @@ button.composer-file {
   border-radius: var(--k-r-md);
   padding: 0 5px;
   background: var(--waiting);
-  color: var(--vscode-editor-background, #1e1e1e);
+  color: var(--r-bg, #1e1e1e);
   font-size: var(--k-t-xs);
   font-weight: 700;
   display: inline-grid;
@@ -3770,7 +4130,7 @@ button.composer-file {
 }
 .rn-shelves button[aria-selected="true"] {
   border-color: var(--working);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 
 .lane-empty {
@@ -3786,7 +4146,7 @@ button.composer-file {
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-editor-background);
+  background: var(--r-bg);
 }
 .in-row.in-needs {
   border-left: 3px solid var(--waiting);
@@ -3836,7 +4196,7 @@ button.composer-file {
 .jc {
   border: 1px solid var(--line);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-editor-background);
+  background: var(--r-bg);
   margin: 6px 0;
 }
 .jc.jc-work {
@@ -3928,7 +4288,7 @@ button.composer-file {
   padding: 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
 }
 .chat-outline {
@@ -3961,7 +4321,7 @@ button.composer-file {
   padding: 6px;
   border: 1px solid var(--line-strong);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
 }
 .outline-pop button {
@@ -3977,7 +4337,7 @@ button.composer-file {
   cursor: pointer;
 }
 .outline-pop button:hover {
-  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
+  background: var(--r-hover, rgba(128, 128, 128, 0.15));
 }
 
 /* ---- The redesign: the Plan board ---- */
@@ -4028,14 +4388,14 @@ button.composer-file {
   display: flex;
   justify-content: center;
   padding-top: 48px;
-  background: color-mix(in srgb, var(--vscode-editor-background, #1e1e1e) 50%, transparent);
+  background: color-mix(in srgb, var(--r-bg, #1e1e1e) 50%, transparent);
 }
 .cmd-palette {
   width: min(520px, 94%);
   align-self: flex-start;
   border: 1px solid var(--line-strong);
   border-radius: var(--k-r-md);
-  background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  background: var(--r-raised, var(--r-raised, var(--r-bg)));
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   overflow: hidden;
 }
@@ -4070,7 +4430,7 @@ button.composer-file {
   cursor: pointer;
 }
 .cmd-palette li button.hl {
-  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground, rgba(128, 128, 128, 0.2)));
+  background: var(--r-sel, var(--r-sel, rgba(128, 128, 128, 0.2)));
 }
 .cmd-name {
   flex: 1;
@@ -4095,7 +4455,7 @@ button.composer-file {
   gap: 6px;
   padding: 6px 10px;
   border-top: 1px solid var(--line);
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
 }
 .rn-said > .problem,
 .rn-said > .said {
@@ -4260,7 +4620,7 @@ button.composer-file {
   opacity: 0.6;
 }
 .job-key.kind-fallback {
-  border-top: 2px dotted var(--vscode-descriptionForeground);
+  border-top: 2px dotted var(--r-muted);
 }
 
 /* Library › Git: what Relay did with git, and what it left behind */
@@ -4506,7 +4866,7 @@ button.composer-file {
 .rm-build .rm-slice-line,
 .rm-test .rm-slice-line,
 .rm-merging .rm-slice-line {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rm-foot {
   display: flex;
@@ -4548,7 +4908,7 @@ button.composer-file {
   text-align: center;
 }
 .slice-path li.here {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
   font-weight: 600;
 }
 .slice-now {
@@ -4602,13 +4962,13 @@ button.composer-file {
  * marks what is selected.
  */
 .rl {
-  --rl-side: color-mix(in srgb, var(--vscode-foreground) 3%, transparent);
-  --rl-panel: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
-  --rl-card: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+  --rl-side: color-mix(in srgb, var(--r-fg) 3%, transparent);
+  --rl-panel: color-mix(in srgb, var(--r-fg) 4%, transparent);
+  --rl-card: color-mix(in srgb, var(--r-fg) 7%, transparent);
   --rl-sel: color-mix(in srgb, var(--accent) 18%, transparent);
   --rl-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
-  --rl-line-strong: color-mix(in srgb, var(--vscode-foreground) 26%, transparent);
-  --rl-soft: color-mix(in srgb, var(--vscode-foreground) 84%, transparent);
+  --rl-line-strong: color-mix(in srgb, var(--r-fg) 26%, transparent);
+  --rl-soft: color-mix(in srgb, var(--r-fg) 84%, transparent);
   --rl-prob-bg: color-mix(in srgb, var(--failed) 16%, transparent);
   display: grid;
   grid-template-columns: 86px 330px minmax(0, 1fr) 320px;
@@ -4717,10 +5077,10 @@ button.composer-file {
 }
 .rl-rb[aria-current='page'] {
   background: var(--rl-sel);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rl-rb:hover {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rl-rb .rl-n {
   position: absolute;
@@ -5013,14 +5373,14 @@ h2.rl-s {
 }
 .rl-st-ok {
   background: var(--done);
-  color: var(--vscode-editor-background, #13301f);
+  color: var(--r-bg, #13301f);
 }
 .rl-st-no {
   box-shadow: inset 0 0 0 1.5px var(--muted);
 }
 .rl-st-num {
   background: var(--rl-sel);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 /* (under way and failed are drawn as the Roadmap's marks are: a turning ring, a cross on red) */
 .rl-st-wk {
@@ -5029,7 +5389,7 @@ h2.rl-s {
 }
 .rl-st-bd {
   background: var(--failed);
-  color: var(--vscode-editor-background, #1e1e1e);
+  color: var(--r-bg, #1e1e1e);
 }
 .rl-st .codicon {
   font-size: var(--k-t-xs);
@@ -5086,7 +5446,7 @@ h2.rl-s {
   align-items: flex-start;
   gap: 6px;
   max-width: min(420px, calc(100vw - 32px));
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   border: 1px solid var(--rl-accent-line);
   border-left-width: 4px;
   border-radius: var(--k-r-md);
@@ -5099,11 +5459,11 @@ h2.rl-s {
 }
 .rl-toast-ok {
   border-color: var(--done);
-  background: color-mix(in srgb, var(--done) 14%, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  background: color-mix(in srgb, var(--done) 14%, var(--r-raised, var(--r-bg)));
 }
 .rl-toast-bad {
   border-color: var(--failed);
-  background: color-mix(in srgb, var(--failed) 16%, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  background: color-mix(in srgb, var(--failed) 16%, var(--r-raised, var(--r-bg)));
 }
 .rl-toast-icon {
   font-size: var(--k-t-lg);
@@ -5445,7 +5805,7 @@ body.vscode-high-contrast .rl-linkish {
   align-self: center;
 }
 .rm-toggle:hover {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rm-milestone:not(:has(.rm-slice, .rm-foot)) .rm-ms-head {
   border-bottom: 0;
@@ -5454,13 +5814,43 @@ body.vscode-high-contrast .rl-linkish {
   margin: 0;
 }
 
-/* A slice as an item: how it stands is one coloured word, the same on every list */
+/* A slice as an item: a coloured dot for how it stands, its title, how long ago; then one quiet line */
 .rl-item-slice .rl-sub {
-  grid-column: 2;
+  grid-column: 2 / 4;
 }
 .rl-item-slice .rl-ago {
   grid-column: 3;
   text-align: right;
+  line-height: 20px;
+}
+.rl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin: 6px 2px 0;
+  background: var(--muted);
+  flex: none;
+}
+.rl-dot.k-spin {
+  width: 10px;
+  height: 10px;
+  margin: 5px 1px 0;
+  background: none;
+}
+.rl-dot-needs {
+  background: var(--waiting);
+}
+.rl-dot-done {
+  background: var(--done);
+}
+.rl-dot-bad {
+  background: var(--failed);
+}
+.rl-dot-accent {
+  background: var(--accent);
+}
+.rl-item-need .rl-sub {
+  grid-column: 2 / 4;
 }
 .rl-item-slice .rl-sub:empty {
   display: none;
@@ -5574,7 +5964,7 @@ body.vscode-high-contrast .rl .tl-mark.say {
   font-size: var(--k-t-md);
 }
 .rl .tl-mark:not(.say) {
-  box-shadow: 0 0 0 3px var(--vscode-sideBar-background, var(--vscode-editor-background));
+  box-shadow: 0 0 0 3px var(--r-pane, var(--r-bg));
 }
 /* The work it did: one line that opens */
 /* Its summary, the files it changed, how it ended: cards */
@@ -5725,7 +6115,7 @@ body.vscode-high-contrast .rl .tl-mark.say {
   box-shadow: inset 0 0 0 2px var(--muted);
 }
 .gg-l0 {
-  color: color-mix(in srgb, var(--vscode-foreground) 62%, transparent);
+  color: color-mix(in srgb, var(--r-fg) 62%, transparent);
 }
 .gg-l1 {
   color: var(--accent);
@@ -5756,11 +6146,11 @@ body.vscode-high-contrast .gg-l1 {
 }
 .gg-node {
   fill: currentColor;
-  stroke: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  stroke: var(--r-pane, var(--r-bg));
   stroke-width: 2;
 }
 .gg-node.gg-merge {
-  fill: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  fill: var(--r-pane, var(--r-bg));
   stroke: currentColor;
   stroke-width: 2.2;
 }
@@ -5821,14 +6211,14 @@ body.vscode-high-contrast .gg-l1 {
   cursor: pointer;
 }
 .gg-row.gg-pick:hover {
-  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+  background: var(--r-hover, rgba(128, 128, 128, 0.12));
 }
 .gg-row.gg-current {
   background: var(--rl-sel, var(--accent-soft));
   box-shadow: inset -2px 0 0 var(--accent);
 }
 .gg-row.gg-pick:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
+  outline: 1px solid var(--r-focus);
   outline-offset: -1px;
 }
 .gg-rows {
@@ -5921,7 +6311,7 @@ body.vscode-high-contrast .gg-l1 {
   font-weight: 400;
   padding: 0 4px;
   border-radius: var(--k-r-sm);
-  background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+  background: color-mix(in srgb, var(--r-fg) 9%, transparent);
 }
 .rl-evl {
   display: grid;
@@ -5974,13 +6364,13 @@ body.vscode-high-contrast .gg-l1 {
   resize: vertical;
   padding: 8px 10px;
   border-radius: var(--k-r-md);
-  border: 1px solid var(--vscode-input-border, var(--line));
-  background: var(--vscode-input-background, transparent);
-  color: var(--vscode-input-foreground, inherit);
+  border: 1px solid var(--r-field-line, var(--line));
+  background: var(--r-field, transparent);
+  color: var(--r-field-fg, inherit);
   font: inherit;
 }
 .rl-review-text:focus {
-  outline: 1px solid var(--vscode-focusBorder, var(--accent));
+  outline: 1px solid var(--r-focus, var(--accent));
   outline-offset: -1px;
 }
 
@@ -6082,62 +6472,54 @@ body.vscode-high-contrast .gg-l1 {
 /* Where a slice is: a row of steps under its title */
 .rl-steps {
   list-style: none;
-  margin: 0;
+  margin: 2px 0 0;
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 4px 8px;
 }
+/* (the approved design: a thin line of steps, each a small dot and its name, joined by short rules) */
 .rl-step {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
-  border-radius: var(--k-r-pill);
-  border: 1px solid var(--line);
-  font-size: var(--k-t-xs);
-  font-weight: 600;
+  font-size: var(--k-t-sm);
   color: var(--muted);
+}
+.rl-step + .rl-step::before {
+  content: '';
+  width: 20px;
+  border-top: 1px solid var(--line);
+  margin-right: 2px;
+}
+.rl-step > .rl-dot {
+  margin: 0;
 }
 .rl-step .codicon {
   font-size: var(--k-t-xs);
 }
-.rl-step .k-spin {
-  width: 9px;
-  height: 9px;
-  border-width: 1.5px;
-}
 .rl-step-past {
-  color: var(--done);
-  border-color: color-mix(in srgb, var(--done) 35%, transparent);
+  color: var(--muted);
 }
-.rl-step-now {
-  color: var(--vscode-foreground);
-  background: var(--rl-sel);
-  border-color: var(--rl-accent-line);
-}
-.rl-step-you {
-  color: var(--waiting);
-  background: color-mix(in srgb, var(--waiting) 12%, transparent);
-  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
-}
+.rl-step-now,
+.rl-step-you,
 .rl-step-bad {
-  color: var(--failed);
-  background: var(--rl-prob-bg);
-  border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+  color: var(--r-fg);
+  font-weight: 600;
+}
+.rl-step-ahead {
+  color: var(--r-faint);
 }
 .rl-step-back {
-  color: var(--vscode-foreground);
-  border-style: dashed;
+  color: var(--r-fg);
 }
 .rl-step-note {
   font-weight: 400;
   color: var(--muted);
 }
 .rl-step-try {
-  border-color: transparent;
-  background: var(--rl-sel);
-  color: var(--vscode-foreground);
+  color: var(--muted);
 }
 
 /* Sent back by its tests or its review: who asked, and what for, each reviewer's words folded under its name */
@@ -6235,7 +6617,7 @@ body.vscode-high-contrast .gg-l1 {
 .rl .opening-user {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 /* (the same panel as the owner's, in a quieter colour of its own: Relay's and other agents' messages) */
 .rl .opening-mail,
@@ -6243,13 +6625,13 @@ body.vscode-high-contrast .gg-l1 {
 .rl .opening-system {
   background: color-mix(in srgb, var(--working) 11%, transparent);
   border: 1px solid color-mix(in srgb, var(--working) 26%, transparent);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rl .opening-mail.alert {
   border-color: var(--failed);
 }
 .rl .opening .in-name {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rl .opening-mail .opening-text,
 .rl .opening-dispatch .opening-text,
@@ -6328,7 +6710,7 @@ body.vscode-high-contrast .gg-l1 {
 .md-ticked {
   border-color: var(--done);
   background: var(--done);
-  box-shadow: inset 0 0 0 2px var(--vscode-editor-background);
+  box-shadow: inset 0 0 0 2px var(--r-bg);
 }
 .md li:has(> .md-tick) {
   list-style: none;
@@ -6385,6 +6767,62 @@ body.vscode-high-contrast .gg-l1 {
   grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
 }
 
+/* A slice's plan as lists (the approved design): rows in one bordered group, each a mark, its words, and one quiet line */
+.rl-plist {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  overflow: hidden;
+  margin-bottom: var(--s-3);
+}
+.rl-pitem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: start;
+  padding: 9px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+}
+.rl-pitem + .rl-pitem {
+  border-top: 1px solid var(--line);
+}
+.rl-pitem .rl-sub {
+  display: block;
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+}
+.rl-pitem > .codicon {
+  margin-top: 2px;
+  color: var(--muted);
+}
+.rl-pmore {
+  grid-template-columns: 1fr;
+  color: var(--accent);
+  cursor: pointer;
+}
+.rl-pgo {
+  cursor: pointer;
+}
+.rl-pgo:hover,
+.rl-pmore:hover {
+  background: var(--r-hover);
+}
+.rl-dot-open {
+  background: none;
+  border: 1.5px solid var(--r-faint);
+  width: 10px;
+  height: 10px;
+  margin: 4px 1px 0;
+}
+
 /*
  * Relay's kit: the one set of pieces every screen is built from (webview/app/kit). Each piece has one look.
  * Everything here is sized and coloured from the tokens below, and nothing else: a test (kit.test.ts) fails the
@@ -6409,12 +6847,15 @@ body.vscode-high-contrast .gg-l1 {
   --k-s-4: 16px;
   --k-s-5: 24px;
   /* Surfaces: the editor theme's own, tinted; never a colour of Relay's */
-  --k-fg: var(--vscode-foreground);
-  --k-muted: var(--vscode-descriptionForeground);
-  --k-line: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
-  --k-line-strong: color-mix(in srgb, var(--vscode-foreground) 26%, transparent);
-  --k-head: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
-  --k-card: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+  --k-fg: var(--r-fg);
+  --k-muted: var(--r-muted);
+  --k-line: var(--r-line, var(--r-line, rgba(128, 128, 128, 0.35)));
+  --k-line-strong: color-mix(in srgb, var(--r-fg) 26%, transparent);
+  --k-head: color-mix(in srgb, var(--r-fg) 4%, transparent);
+  --k-card: color-mix(in srgb, var(--r-fg) 7%, transparent);
+  --k-faint: var(--r-faint);
+  --k-hover: var(--r-hover);
+  --k-raised: var(--r-raised);
   --k-sel: color-mix(in srgb, var(--accent) 18%, transparent);
   --k-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
   /* How something stands: the same four colours everywhere, with a soft ground for each */
@@ -6426,9 +6867,9 @@ body.vscode-high-contrast .gg-l1 {
   --k-work-soft: color-mix(in srgb, var(--working) 18%, transparent);
   --k-done-soft: color-mix(in srgb, var(--done) 18%, transparent);
   --k-bad-soft: color-mix(in srgb, var(--failed) 16%, transparent);
-  --k-quiet-soft: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
-  --k-on-accent: var(--vscode-button-foreground, #ffffff);
-  --k-mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace);
+  --k-quiet-soft: color-mix(in srgb, var(--r-fg) 9%, transparent);
+  --k-on-accent: var(--r-on-accent, #ffffff);
+  --k-mono: var(--r-mono, ui-monospace, Menlo, monospace);
 }
 
 /* Panel: a group that opens and closes. A quiet heading as its top edge, chevron on the left, rows inside. */
@@ -6438,9 +6879,6 @@ body.vscode-high-contrast .gg-l1 {
   background: var(--k-card);
   overflow: hidden;
   flex: none;
-}
-.k-panel.k-panel-current {
-  border-color: var(--k-accent-line);
 }
 .k-ph {
   display: flex;
@@ -6589,6 +7027,50 @@ body.vscode-high-contrast .gg-l1 {
 .k-pb > .rl-none,
 .k-pb > .k-empty {
   padding: var(--k-s-2) var(--k-s-3);
+}
+
+/* A plain group, in a list pane: no box; a quiet heading with what is inside on its right, and its rows straight on the base, each lifting when picked. */
+.k-panel-plain {
+  border: 0;
+  background: none;
+  overflow: visible;
+}
+.k-panel-plain > .k-ph {
+  background: none;
+  min-height: 30px;
+  padding: 0 var(--k-s-2);
+}
+.k-panel-plain[data-open='true'] > .k-ph {
+  border-bottom: 0;
+}
+.k-panel-plain .k-ph-hint {
+  font-weight: 400;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-panel-plain > .k-pb > * + .rl-item,
+.k-panel-plain > .k-pb > * + .k-row {
+  border-top: 0;
+}
+.k-panel-plain > .k-pb > .rl-item,
+.k-panel-plain > .k-pb > .k-row {
+  border-radius: var(--k-r-md);
+  margin: 1px 0;
+}
+.k-panel-plain > .k-pb > .rl-item:hover,
+.k-panel-plain > .k-pb > .k-row:hover {
+  background: var(--k-hover);
+}
+.k-panel-plain > .k-pb > .rl-item[aria-current='true'],
+.k-panel-plain > .k-pb > .k-row[aria-current='true'] {
+  background: var(--k-raised);
+  box-shadow: none;
+}
+.k-panel-plain > .k-pb > .rl-none,
+.k-panel-plain > .k-pb > .k-empty {
+  padding: var(--k-s-1) var(--k-s-3) var(--k-s-2) 30px;
+  color: var(--k-faint);
+  font-size: var(--k-t-sm);
 }
 
 /* Box: one thing set apart. Plain, waiting on the owner, or a problem. */
@@ -6795,28 +7277,32 @@ button.k-row {
 }
 
 /* Tabs: the views of one thing. */
+/* (underlined, the approved design: the views of one thing, on one rule, the one shown marked in the accent) */
 .k-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--k-s-2);
+  gap: var(--k-s-1);
+  border-bottom: 1px solid var(--k-line);
 }
 .k-tab {
-  border: 1px solid var(--k-line);
-  border-radius: var(--k-r-sm);
-  background: var(--k-card);
-  color: inherit;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  border-radius: 0;
+  background: none;
+  color: var(--k-muted);
   font: inherit;
   font-size: var(--k-t-md);
-  padding: var(--k-s-1) var(--k-s-3);
-  min-height: 30px;
+  padding: var(--k-s-2) var(--k-s-3);
   cursor: pointer;
 }
 .k-tab:hover {
-  border-color: var(--k-line-strong);
+  color: var(--k-fg);
 }
 .k-tab[aria-selected='true'] {
-  background: var(--k-sel);
-  border-color: var(--k-accent-line);
+  color: var(--k-fg);
+  font-weight: 500;
+  border-bottom-color: var(--accent);
 }
 .k-tab-n {
   margin-left: var(--k-s-1);
@@ -6870,8 +7356,8 @@ button.k-row {
 .k-input {
   font: inherit;
   font-size: var(--k-t-md);
-  color: var(--vscode-input-foreground, var(--k-fg));
-  background: var(--vscode-input-background, var(--k-card));
+  color: var(--r-field-fg, var(--k-fg));
+  background: var(--r-field, var(--k-card));
   border: 1px solid var(--k-line-strong);
   border-radius: var(--k-r-sm);
   padding: var(--k-s-1) var(--k-s-2);
@@ -7251,7 +7737,7 @@ button.k-file:hover {
   height: 46px;
   box-sizing: border-box;
   padding: 0 var(--k-s-4);
-  background: linear-gradient(var(--k-head), var(--k-head)), var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: linear-gradient(var(--k-head), var(--k-head)), var(--r-pane, var(--r-bg));
   border-bottom: 1px solid var(--k-line);
 }
 .k-pagebar h1,
@@ -7280,8 +7766,15 @@ button.k-file:hover {
 .k-lede {
   margin: 0;
   font-size: var(--k-t-md);
-  color: var(--k-muted);
+  color: var(--k-fg);
   max-width: 76ch;
+}
+.k-heading {
+  margin: var(--k-s-1) 0 0;
+  font-size: var(--k-t-xl);
+  font-weight: 600;
+  line-height: 1.25;
+  text-wrap: balance;
 }
 .k-btn-icon-danger:hover {
   color: var(--k-bad);
@@ -7316,8 +7809,8 @@ button.k-file:hover {
   padding: var(--k-s-1);
   border: 1px solid var(--k-line-strong);
   border-radius: var(--k-r-md);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
+  background: var(--r-raised, var(--r-bg));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--r-shadow, black) 35%, transparent);
 }
 .k-menu-item {
   border: 0;
@@ -7420,8 +7913,8 @@ button.k-file:hover {
   color: var(--k-fg);
 }
 .k-tab.active {
-  background: var(--k-sel);
-  border-color: var(--k-accent-line);
+  color: var(--k-fg);
+  border-bottom-color: var(--accent);
 }
 
 /* Card: a bordered surface with no padding of its own, for a thing with parts (a job in a chat, an agent). A box is a card with room inside. */
@@ -7437,20 +7930,216 @@ button.k-file:hover {
 .k-menu-list {
   border: 1px solid var(--k-line-strong);
   border-radius: var(--k-r-md);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
+  background: var(--r-raised, var(--r-bg));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--r-shadow, black) 35%, transparent);
 }
 
 /* Compose: where a message is written. */
 .k-compose {
   position: relative;
-  border: 1px solid var(--vscode-input-border, var(--k-line-strong));
+  border: 1px solid var(--r-field-line, var(--k-line-strong));
   border-radius: var(--k-r-md);
-  background: var(--vscode-input-background, var(--k-card));
+  background: var(--r-field, var(--k-card));
   overflow: hidden;
 }
 .k-compose:focus-within {
   border-color: var(--k-accent-line);
+}
+
+/* Dialog: Relay's own, in the app. A card over a dimmed window; the question on top, the buttons at the bottom right. */
+.k-dialog-back {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh var(--k-s-4) var(--k-s-4);
+  background: color-mix(in srgb, var(--r-bg) 55%, transparent);
+}
+.k-dialog {
+  width: min(440px, 100%);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+  padding: var(--k-s-4);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--r-raised, var(--r-bg));
+  color: var(--k-fg);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--r-shadow, black) 45%, transparent);
+}
+.k-dialog-wide {
+  width: min(560px, 100%);
+}
+.k-dialog-title {
+  margin: 0;
+  font-size: var(--k-t-lg);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.k-dialog-text {
+  margin: 0;
+  font-size: var(--k-t-md);
+  color: var(--k-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.k-dialog .k-input {
+  flex: none;
+}
+.k-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--k-s-2);
+}
+.k-dialog-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0 calc(-1 * var(--k-s-2));
+}
+.k-dialog-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  text-align: left;
+  padding: var(--k-s-2);
+  cursor: pointer;
+}
+.k-dialog-item-current {
+  background: var(--k-sel);
+}
+.k-dialog-item-top {
+  display: flex;
+  gap: var(--k-s-2);
+  align-items: baseline;
+  min-width: 0;
+}
+.k-dialog-item-label {
+  font-size: var(--k-t-md);
+}
+.k-dialog-item-desc,
+.k-dialog-item-detail {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  overflow-wrap: anywhere;
+}
+
+/* Notices: short messages at the bottom right that go by themselves. */
+.k-notices {
+  position: fixed;
+  right: var(--k-s-4);
+  bottom: var(--k-s-4);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--k-s-2);
+  max-width: min(380px, calc(100vw - 2 * var(--k-s-4)));
+}
+.k-notice {
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--r-raised, var(--r-bg));
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  text-align: left;
+  padding: var(--k-s-2) var(--k-s-3);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--r-shadow, black) 35%, transparent);
+  cursor: pointer;
+}
+
+/* A button at work: its spinner in the button's own colour. */
+.k-btn .k-spin {
+  border-color: currentColor;
+  border-right-color: transparent;
+}
+.k-btn[aria-busy='true'] {
+  cursor: progress;
+}
+
+/* Settings: one bordered group; each setting a row, its name and help on the left, its control on the right. */
+.k-settings {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+}
+.k-setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-3);
+  padding: var(--k-s-3) var(--k-s-4);
+}
+.k-setting + .k-setting {
+  border-top: 1px solid var(--k-line);
+}
+.k-setting-says {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.k-setting-says b {
+  font-weight: 500;
+  font-size: var(--k-t-md);
+}
+.k-setting-says span {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-setting > .k-input {
+  flex: none;
+  width: auto;
+  min-width: 140px;
+}
+
+/* Switch: on or off. */
+.k-switch {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--k-r-pill);
+  background: var(--k-line-strong);
+  cursor: pointer;
+}
+.k-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--k-fg);
+  transition: left 0.15s;
+}
+.k-switch[aria-checked='true'] {
+  background: var(--accent);
+}
+.k-switch[aria-checked='true']::after {
+  left: 15px;
+  background: var(--k-on-accent);
+}
+.k-switch:focus-visible {
+  outline: 1px solid var(--k-accent-line);
+  outline-offset: 2px;
 }
 </style>
 <style>
@@ -7475,7 +8164,10 @@ body{background:var(--kg-page);color:var(--vscode-foreground);font-family:var(--
 .kg-cap{font-size:11px;color:var(--vscode-descriptionForeground)}
 .kg-frame{height:330px;overflow-y:auto;border:1px solid var(--vscode-widget-border);border-radius:9px;background:var(--vscode-editor-background)}
 .kg-frame-short{height:auto}
+.kg-frame-dialog{position:relative;transform:translateZ(0);overflow:hidden}
+.kg-frame-dialog.kg-frame-short{height:80px}
+.kg-frame-dialog .k-dialog-back{padding-top:28px}
 .kg-scroll{display:flex;flex-direction:column;gap:12px;padding:16px}
 @media (max-width:760px){.kg-piece{grid-template-columns:minmax(0,1fr)}.kg-case.kg-narrow{flex-basis:100%}}
 </style>
-<div class="kg"><header class="kg-top"><span class="kg-eyebrow">Relay · the kit</span><h1>Every piece, once</h1><p>These are the only pieces a Relay screen is built from. Names are real, from <b>a sample calculator</b>: 2 milestones, 7 slices, 4 agents. Every slice there is done at the moment, so the other states are shown on its own slices as examples.</p><nav class="kg-nav"><a href="#panel">Panel</a><a href="#row">Row</a><a href="#chip">Chip</a><a href="#mark">Mark</a><a href="#tile">Tile</a><a href="#box">Box</a><a href="#button">Button</a><a href="#git">Git</a><a href="#tabs">Tabs</a><a href="#field">Field</a><a href="#label">Label</a><a href="#fold">Fold</a><a href="#table">Table</a><a href="#facts">Facts</a><a href="#page-bar">Page bar</a><a href="#bar">Bar</a><a href="#empty">Empty</a></nav></header><section class="kg-piece" id="panel"><div class="kg-say"><h2>Panel</h2><p>A group that opens and closes: Home&#x27;s groups, a milestone, a group of agents. Chevron on the left, a quiet heading, rows inside, no count. Closed, it says what is in it.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Home, as it would be</span><div class="k-stack"><header class="k-pagebar"><h2>Home</h2><button type="button" class="k-btn k-btn-primary">New chat</button></header><section class="k-panel" aria-label="Needs you" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="true" title="Hide what is in it"><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"></span><span class="k-mark k-mark-needs" aria-hidden="true"></span><span class="k-ph-title">Needs you</span></button></div><div class="k-pb"><button type="button" class="k-row" aria-current="true"><span class="k-tile k-tile-needs">07</span><span class="k-row-title">History export</span><span class="k-row-when">4m ago</span><span class="k-row-sub"><span class="k-chip k-chip-needs">Your Review</span>R1 waits for you</span></button><button type="button" class="k-row"><span class="k-tile k-tile-bad">06</span><span class="k-row-title">Memory keys</span><span class="k-row-when">40m ago</span><span class="k-row-sub"><span class="k-chip k-chip-bad">Failed</span>The tests fail once it is combined with what was merged before it</span></button></div></section><section class="k-panel" aria-label="Active" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="true" title="Hide what is in it"><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"></span><span class="k-mark k-mark-work" aria-hidden="true"></span><span class="k-ph-title">Active</span></button></div><div class="k-pb"><button type="button" class="k-row"><span class="k-tile">05</span><span class="k-row-title">Tape panel</span><span class="k-row-when">2h ago</span><span class="k-row-sub"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Building</span>Try 2 of 3, fixing what the review asked for</span></button><button type="button" class="k-row"><span class="k-tile">04</span><span class="k-row-title">Percent key</span><span class="k-row-when">5h ago</span><span class="k-row-sub"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Testing</span>Tests running</span></button></div></section><section class="k-panel" aria-label="Up next" data-open="false"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="false" title="Show what is in it"><span class="codicon codicon-chevron-right k-chev" aria-hidden="true"></span><span class="k-mark k-mark-next" aria-hidden="true"></span><span class="k-ph-title">Up next</span><span class="k-ph-hint">2 ready to build</span></button></div></section><section class="k-panel" aria-label="Done" data-open="false"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="false" title="Show what is in it"><span class="codicon codicon-chevron-right k-chev" aria-hidden="true"></span><span class="k-mark k-mark-done" aria-hidden="true"></span><span class="k-ph-title">Done</span><span class="k-ph-hint">last one 4m ago</span></button></div></section></div></div><div class="kg-case kg-narrow"><span class="kg-cap">The Roadmap: each milestone is the same panel</span><div class="k-stack"><header class="k-pagebar"><h2>Roadmap</h2></header><section class="k-panel" aria-label="M1 Basic arithmetic" data-open="false"><div class="k-ph"><button type="button" class="k-ph-toggle" aria-expanded="false" aria-label="Open M1 Basic arithmetic" title="Show what is in it"><span class="codicon codicon-chevron-right k-chev" aria-hidden="true"></span><span class="k-mark k-mark-done" aria-hidden="true"></span></button><div class="k-ph-main"><button type="button" class="k-ph-title k-ph-link k-ph-name" title="Open M1 Basic arithmetic">M1 Basic arithmetic</button><div class="k-ph-meta"><span class="k-bar" role="img" aria-label="3 of 3 slices done" title="3 of 3 slices done"><i style="width:100%"></i></span><span class="k-ph-hint">merged</span></div></div></div></section><section class="k-panel k-panel-current" aria-label="M2 Memory and tape" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle" aria-expanded="true" aria-label="Close M2 Memory and tape" title="Hide what is in it"><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"></span><span class="k-mark k-mark-work" aria-hidden="true"></span></button><div class="k-ph-main"><button type="button" class="k-ph-title k-ph-link k-ph-name" aria-current="true" title="Open M2 Memory and tape">M2 Memory and tape</button><div class="k-ph-meta"><span class="k-bar" role="img" aria-label="4 of 4 slices done" title="4 of 4 slices done"><i style="width:100%"></i></span></div></div></div><div class="k-pb"><button type="button" class="k-row"><span class="k-tile k-tile-done">04</span><span class="k-row-title">Percent key</span><span class="k-row-when">5h ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/memory as bb1f989</span></button><button type="button" class="k-row"><span class="k-tile k-tile-done">05</span><span class="k-row-title">Tape panel</span><span class="k-row-when">2h ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/memory as 71b584e</span></button><button type="button" class="k-row"><span class="k-tile k-tile-done">06</span><span class="k-row-title">Memory keys</span><span class="k-row-when">40m ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/memory as 17f073b</span></button><button type="button" class="k-row"><span class="k-tile k-tile-done">07</span><span class="k-row-title">History export</span><span class="k-row-when">4m ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/memory as e1b103c</span></button></div></section><section class="k-panel" aria-label="A milestone still to plan" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle" aria-expanded="true" aria-label="Close A milestone still to plan" title="Hide what is in it"><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"></span><span class="k-mark k-mark-next" aria-hidden="true"></span></button><div class="k-ph-main"><button type="button" class="k-ph-title k-ph-link k-ph-name" title="Open A milestone still to plan">A milestone still to plan</button></div></div><div class="k-pb"><p class="k-empty">Not broken into slices yet.</p></div></section></div></div></div></section><section class="kg-piece" id="row"><div class="kg-say"><h2>Row</h2><p>One thing in a list: what names it, its name, when it last moved, and one line under it. At most one button. The same row for a slice, a chat, an agent or a topic.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Slices, in each state</span><div class="k-stack"><button type="button" class="k-row"><span class="k-tile k-tile-done">01</span><span class="k-row-title">Keypad</span><span class="k-row-when">2d ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/basics as 3f2a91c</span></button><button type="button" class="k-row"><span class="k-tile">02</span><span class="k-row-title">Add and subtract</span><span class="k-row-when">1d ago</span><span class="k-row-sub"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Building</span>Try 2 of 3, fixing what Reviewer asked for</span></button><button type="button" class="k-row"><span class="k-tile k-tile-needs">03</span><span class="k-row-title">Clear button</span><span class="k-row-when">1d ago</span><span class="k-row-sub"><span class="k-chip k-chip-needs">Your Review</span>R1 waits for you</span></button><button type="button" class="k-row"><span class="k-tile k-tile-bad">04</span><span class="k-row-title">Percent key</span><span class="k-row-when">5h ago</span><span class="k-row-sub"><span class="k-chip k-chip-bad">Failed</span>The tests still fail after 3 tries</span></button><button type="button" class="k-row" aria-current="true"><span class="k-tile">05</span><span class="k-row-title">Tape panel</span><span class="k-row-when">2h ago</span><span class="k-row-sub"><span class="k-chip">Planned</span>Ready to build</span></button></div></div><div class="kg-case kg-narrow"><span class="kg-cap">Chats, agents and knowledge use it too</span><div class="k-stack"><button type="button" class="k-row"><span class="k-tile k-tile-round">L</span><span class="k-row-title">Build: Tape panel</span><span class="k-row-when">1m ago</span><span class="k-row-sub"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Working</span>Lead</span></button><button type="button" class="k-row"><span class="k-tile k-tile-round">L</span><span class="k-row-title">Plan the Memory milestone</span><span class="k-row-when">6h ago</span><span class="k-row-sub"><span class="k-chip">Chat</span>Lead</span></button><button type="button" class="k-row"><span class="k-tile k-tile-round">C</span><span class="k-row-title">Coder</span><span class="k-row-when"></span><span class="k-row-sub">Idle</span></button><button type="button" class="k-row"><span class="k-tile k-tile-round">L</span><span class="k-row-title">Lead</span><span class="k-row-when"></span><span class="k-row-sub">Idle</span></button><div class="k-row"><span class="k-tile">K</span><span class="k-row-title">frontend</span><span class="k-row-end"><button type="button" class="k-btn k-btn-sm">Open</button></span><span class="k-row-sub">Knowledge topic</span></div></div></div></div></section><section class="kg-piece" id="chip"><div class="kg-say"><h2>Chip</h2><p>How something stands, as one coloured word. It replaces every badge, pill and tag. Five colours, each with one meaning.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">In a list</span><div class="k-line"><span class="k-chip k-chip-needs">Your Review</span><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Building</span><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Testing</span><span class="k-chip k-chip-done">Done</span><span class="k-chip k-chip-bad">Failed</span><span class="k-chip">Planned</span><span class="k-chip k-chip-accent">R2</span></div></div><div class="kg-case"><span class="kg-cap">At the top of a page</span><div class="k-line"><span class="k-chip k-chip-needs k-chip-lg">Needs you</span><span class="k-chip k-chip-work k-chip-lg"><span class="k-spin" aria-hidden="true"></span>Merging</span><span class="k-chip k-chip-done k-chip-lg">Merged</span><span class="k-chip k-chip-bad k-chip-lg">Not merged</span><span class="k-chip k-chip-lg">In progress</span></div></div></div></section><section class="kg-piece" id="mark"><div class="kg-say"><h2>Mark</h2><p>How something stands, as a small round sign: beside a panel&#x27;s title, in a legend. And the one spinner, for work under way.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">The five, and the spinner</span><div class="k-line"><span class="k-mark k-mark-needs" aria-hidden="true"></span> needs you<span class="k-mark k-mark-work" aria-hidden="true"></span> being worked on<span class="k-mark k-mark-done" aria-hidden="true"></span> done<span class="k-mark k-mark-bad" aria-hidden="true"></span> went wrong<span class="k-mark k-mark-next" aria-hidden="true"></span> still to come<span class="k-spin" role="img" aria-label="Working"></span> working now</div></div></div></section><section class="kg-piece" id="tile"><div class="kg-say"><h2>Tile</h2><p>The square that names a thing: a slice&#x27;s number, an agent&#x27;s initial (round), a milestone&#x27;s letters (large).</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">Sizes and states</span><div class="k-line"><span class="k-tile">04</span><span class="k-tile k-tile-done">01</span><span class="k-tile k-tile-needs">07</span><span class="k-tile k-tile-bad">!</span><span class="k-tile k-tile-round">C</span><span class="k-tile k-tile-round">L</span><span class="k-tile k-tile-round">R</span><span class="k-tile k-tile-big">MEM</span></div></div></div></section><section class="kg-piece" id="box"><div class="kg-say"><h2>Box</h2><p>One thing set apart: plain, waiting on you, or a problem. The Run panel on Home becomes a tight box with a field and a button.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Run the product, rebuilt from the kit</span><section class="k-box k-box-tight"><div class="k-line"><label class="k-field k-field-inline"><span class="k-field-name">Run</span><select class="k-input" aria-label="What to run"><option value="basics">M1 Basic arithmetic</option><option value="memory" selected="">M2 Memory and tape</option></select></label><button type="button" class="k-btn k-btn-primary">Start</button></div><div class="k-line"><button type="button" class="k-btn k-btn-quiet"><span class="codicon codicon-output" aria-hidden="true"></span>Show the log</button></div></section></div><div class="kg-case"><span class="kg-cap">Waiting on you</span><section class="k-box k-box-needs"><h3>Does it do what you asked?</h3><p>History export is built, tested and reviewed. Approving merges it into milestone/memory.</p><div class="k-line"><button type="button" class="k-btn k-btn-primary">Approve R1</button><button type="button" class="k-btn">Ask for changes</button></div></section></div><div class="kg-case"><span class="kg-cap">A problem, with what was tried</span><section class="k-box k-box-bad"><h3>The tests fail on the whole milestone.</h3><p>Every slice is done, but the milestone is not merged into main yet.</p><div class="k-label"><span>What Relay tried first</span></div><dl class="k-facts"><div style="display:contents"><dt>Coder</dt><dd>The frontend build cannot start: a package is missing in this folder. I put back the link to the project’s packages.</dd></div></dl><details class="k-fold"><summary><b>The output</b><span>the end of what failed</span></summary><p class="k-hint">npm test: Error: Cannot find module @rollup/rollup-darwin-arm64</p></details><div class="k-line"><button type="button" class="k-btn k-btn-primary">Fix it with Lead</button><button type="button" class="k-btn">Try again</button></div><p class="k-hint">Trying again brings the milestone up to date, runs the tests on all of it, and merges it.</p></section></div></div></section><section class="kg-piece" id="button"><div class="kg-say"><h2>Button</h2><p>One button, the height of a tab or a field. Primary for the one thing a page is for, plain for the rest, danger for what cannot be undone, quiet for what is minor. A button that goes somewhere is quiet with an arrow. There is no link that looks like text.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">The kinds</span><div class="k-line"><button type="button" class="k-btn k-btn-primary">Approve</button><button type="button" class="k-btn">Open its chat</button><button type="button" class="k-btn k-btn-danger">Delete</button><button type="button" class="k-btn k-btn-quiet">Show the log</button><button type="button" class="k-btn k-btn-quiet">Its receipt<span class="codicon codicon-arrow-right" aria-hidden="true"></span></button><button type="button" class="k-btn" disabled="">Not now</button></div></div><div class="kg-case"><span class="kg-cap">With an icon; small, inside a row; large, for an answer</span><div class="k-line"><button type="button" class="k-btn"><span class="codicon codicon-refresh" aria-hidden="true"></span>Read usage again</button><button type="button" class="k-btn"><span class="codicon codicon-add" aria-hidden="true"></span>Add an AI tool</button><button type="button" class="k-btn k-btn-sm">Build</button><button type="button" class="k-btn k-btn-quiet k-btn-sm">See why<span class="codicon codicon-arrow-right" aria-hidden="true"></span></button><button type="button" class="k-btn k-btn-primary k-btn-lg">Approve as written</button><button type="button" class="k-btn k-btn-lg">I want to change it first</button></div></div></div></section><section class="kg-piece" id="git"><div class="kg-say"><h2>Git</h2><p>A commit and what it changed, from the same pieces: a label, the commit&#x27;s name in code letters, and one row per file. A file&#x27;s name comes first and its folder quietly under it, so a path never wraps. Lines added and removed are always green and red.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">A commit, beside the list</span><section class="k-panel" aria-label="A commit" data-open="true"><div class="k-ph"><span class="k-ph-title">A commit</span></div><div class="k-pb"><div class="k-file"><span class="codicon codicon-git-commit" aria-hidden="true"></span><span class="k-file-name">Milestone: M2 Memory and tape</span><code class="k-code">e1b103c</code><span class="k-file-dir">merged into main · 7m ago</span></div></div></section><div class="k-label"><span>What it changed · 8 files</span><span><span class="k-delta" role="img" aria-label="271 lines added, 540 removed"><span class="k-delta-add">+271</span><span class="k-delta-del">−540</span></span></span></div><section class="k-panel" aria-label="Files" data-open="true"><div class="k-ph"><span class="k-ph-title">Files</span></div><div class="k-pb"><button type="button" class="k-file"><span class="codicon codicon-file" aria-hidden="true"></span><span class="k-file-name" title=".relay/agents/Coder.agent.md">Coder.agent.md</span><span class="k-delta" role="img" aria-label="1 lines added, 1 removed"><span class="k-delta-add">+1</span><span class="k-delta-del">−1</span></span><span class="k-file-dir">.relay/agents</span></button><button type="button" class="k-file"><span class="codicon codicon-trash" aria-hidden="true"></span><span class="k-file-name" title=".relay/agents/LTX-Trainer.agent.md">LTX-Trainer.agent.md</span><span class="k-delta" role="img" aria-label="0 lines added, 44 removed"><span class="k-delta-add k-delta-none">+0</span><span class="k-delta-del">−44</span></span><span class="k-file-dir">.relay/agents</span></button><button type="button" class="k-file"><span class="codicon codicon-file" aria-hidden="true"></span><span class="k-file-name" title=".relay/knowledge/backend/backend.md">backend.md</span><span class="k-delta" role="img" aria-label="47 lines added, 39 removed"><span class="k-delta-add">+47</span><span class="k-delta-del">−39</span></span><span class="k-file-dir">.relay/knowledge/backend</span></button><button type="button" class="k-file"><span class="codicon codicon-arrow-right" aria-hidden="true"></span><span class="k-file-name" title=".relay/knowledge/blender-scripts/conventions.md">conventions.md</span><span class="k-delta" role="img" aria-label="7 lines added, 14 removed"><span class="k-delta-add">+7</span><span class="k-delta-del">−14</span></span><span class="k-file-dir">moved from .relay/agents/Blender-Expert.agent.md</span></button><button type="button" class="k-file"><span class="codicon codicon-file-add" aria-hidden="true"></span><span class="k-file-name" title=".relay/knowledge/ltx-2-5/dataset-design.md">dataset-design.md</span><span class="k-delta" role="img" aria-label="88 lines added, 0 removed"><span class="k-delta-add">+88</span><span class="k-delta-del k-delta-none">−0</span></span><span class="k-file-dir">.relay/knowledge/ltx-2-5</span></button><button type="button" class="k-file"><span class="codicon codicon-trash" aria-hidden="true"></span><span class="k-file-name" title=".relay/knowledge/ltx-2-5/03-run3-plan.md">03-run3-plan.md</span><span class="k-delta" role="img" aria-label="0 lines added, 130 removed"><span class="k-delta-add k-delta-none">+0</span><span class="k-delta-del">−130</span></span><span class="k-file-dir">.relay/knowledge/ltx-2-5</span></button></div></section></div><div class="kg-case"><span class="kg-cap">In a chat: what an agent changed in one reply, and what is left to keep or undo (deleted is struck through; a picture is binary)</span><div class="k-files"><button type="button" class="k-file"><span class="codicon codicon-file" aria-hidden="true"></span><span class="k-file-name" title="frontend/src/components/characters/characterSliderDna.config.ts">characterSliderDna.config.ts</span><span class="k-delta" role="img" aria-label="82 lines added, 4 removed"><span class="k-delta-add">+82</span><span class="k-delta-del">−4</span></span><span class="k-file-dir">frontend/src/components/characters</span></button><button type="button" class="k-file"><span class="codicon codicon-trash" aria-hidden="true"></span><span class="k-file-name k-file-gone" title="frontend/src/components/characters/old.config.ts">old.config.ts</span><span class="k-delta" role="img" aria-label="0 lines added, 40 removed"><span class="k-delta-add k-delta-none">+0</span><span class="k-delta-del">−40</span></span><span class="k-file-dir">frontend/src/components/characters</span></button><button type="button" class="k-file"><span class="codicon codicon-file-add" aria-hidden="true"></span><span class="k-file-name" title="frontend/public/plate.png">plate.png</span><span class="k-delta k-delta-none">binary</span><span class="k-file-dir">frontend/public</span></button><div class="k-file-with"><button type="button" class="k-file"><span class="codicon codicon-file-add" aria-hidden="true"></span><span class="k-file-name" title="frontend/scripts/body-stop.test.ts">body-stop.test.ts</span><span class="k-delta" role="img" aria-label="76 lines added, 0 removed"><span class="k-delta-add">+76</span><span class="k-delta-del k-delta-none">−0</span></span><span class="k-file-dir">frontend/scripts</span></button><span class="k-file-end"><button type="button" class="k-btn">Keep</button><button type="button" class="k-btn">Undo</button></span></div></div></div><div class="kg-case"><span class="kg-cap">Counts on their own, wherever they appear</span><div class="k-line"><span class="k-delta" role="img" aria-label="47 lines added, 39 removed"><span class="k-delta-add">+47</span><span class="k-delta-del">−39</span></span><span class="k-delta" role="img" aria-label="88 lines added, 0 removed"><span class="k-delta-add">+88</span><span class="k-delta-del k-delta-none">−0</span></span><span class="k-delta" role="img" aria-label="0 lines added, 130 removed"><span class="k-delta-add k-delta-none">+0</span><span class="k-delta-del">−130</span></span><code class="k-code">milestone/memory</code><code class="k-code">e1b103c</code></div></div></div></section><section class="kg-piece" id="tabs"><div class="kg-say"><h2>Tabs</h2><p>The views of one thing: a slice&#x27;s Overview, Plan and History; the sections of Settings.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">A slice</span><div class="k-tabs" role="tablist"><button type="button" role="tab" class="k-tab" aria-selected="true">Overview</button><button type="button" role="tab" class="k-tab" aria-selected="false">Evidence</button><button type="button" role="tab" class="k-tab" aria-selected="false">History<span class="k-tab-n">2</span></button></div></div><div class="kg-case"><span class="kg-cap">Settings</span><div class="k-tabs" role="tablist"><button type="button" role="tab" class="k-tab" aria-selected="false">General</button><button type="button" role="tab" class="k-tab" aria-selected="true">Approvals</button><button type="button" role="tab" class="k-tab" aria-selected="false">Usage</button><button type="button" role="tab" class="k-tab" aria-selected="false">Agents</button><button type="button" role="tab" class="k-tab" aria-selected="false">Knowledge</button><button type="button" role="tab" class="k-tab" aria-selected="false">Worktrees</button></div></div></div></section><section class="kg-piece" id="field"><div class="kg-say"><h2>Field</h2><p>A setting or a choice, with its name and a line of help. A pick from a list, a line to type, or one of a few choices that each say what they mean.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Pick and type</span><div class="k-stack"><label class="k-field"><span class="k-field-name">Runs on</span><select class="k-input"><option value="claude" selected="">Claude Code</option><option value="antigravity">Antigravity</option></select><span class="k-field-help">The AI tool this agent uses.</span></label><label class="k-field"><span class="k-field-name">Test command</span><input class="k-input" type="text" value="npm test"/><span class="k-field-help">Relay runs this before anything is merged.</span></label></div></div><div class="kg-case"><span class="kg-cap">One of a few</span><div class="k-stack" role="radiogroup" aria-label="When do you approve?"><button type="button" role="radio" class="k-choice" aria-checked="false"><span class="k-choice-dot" aria-hidden="true"></span><b>Auto</b><span>Everything is merged by itself once it is tested and reviewed.</span></button><button type="button" role="radio" class="k-choice" aria-checked="false"><span class="k-choice-dot" aria-hidden="true"></span><b>Each slice and each milestone</b><span>Each waits for you before it is merged.</span></button><button type="button" role="radio" class="k-choice" aria-checked="true"><span class="k-choice-dot" aria-hidden="true"></span><b>Each milestone</b><span>Slices merge by themselves; a finished milestone waits for you.</span></button></div></div></div></section><section class="kg-piece" id="label"><div class="kg-say"><h2>Label</h2><p>The quiet heading over a run of things. The only small heading there is.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Plain, and with something at its right</span><div class="k-stack"><div class="k-label"><span>Timeline</span></div><div class="k-label"><span>Slices done</span><span>7 / 7</span></div><div class="k-label"><span>Checks</span><span><button type="button" class="k-btn k-btn-quiet k-btn-sm">See the checks<span class="codicon codicon-arrow-right" aria-hidden="true"></span></button></span></div></div></div></div></section><section class="kg-piece" id="fold"><div class="kg-say"><h2>Fold</h2><p>Detail kept out of the way inside a page: a check&#x27;s evidence, the plan as written, the output, a reviewer&#x27;s words. Chevron on the left, as on a panel.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">Closed and open</span><div class="k-stack"><details class="k-fold"><summary><b>The plan as written</b><span>its spec file</span></summary><p class="k-hint">The plan&#x27;s text.</p></details><details class="k-fold" open=""><summary><b>Reviewer</b><span>what it asked for</span></summary><p class="k-hint">Two findings: the job list reads the queue on every render, and a failed job has no empty state.</p></details></div></div></div></section><section class="kg-piece" id="table"><div class="kg-say"><h2>Table</h2><p>Things with the same few facts each. Numbers are set to the right.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">M2 Memory and tape: its slices</span><div class="k-table-wrap"><table class="k-table"><thead><tr><th>Slice</th><th>Stands</th><th>Sent back by</th><th class="k-num">Tries</th><th class="k-num">Last moved</th></tr></thead><tbody><tr><td>04 Percent key</td><td><span class="k-chip k-chip-done">Done</span></td><td>nobody</td><td class="k-num">1</td><td class="k-num">5h ago</td></tr><tr><td>05 Tape panel</td><td><span class="k-chip k-chip-done">Done</span></td><td>Reviewer, UIDesigner</td><td class="k-num">2</td><td class="k-num">2h ago</td></tr><tr><td>06 Memory keys</td><td><span class="k-chip k-chip-done">Done</span></td><td>nobody</td><td class="k-num">1</td><td class="k-num">40m ago</td></tr><tr><td>07 History export</td><td><span class="k-chip k-chip-done">Done</span></td><td>nobody</td><td class="k-num">1</td><td class="k-num">4m ago</td></tr></tbody></table></div></div></div></section><section class="kg-piece" id="facts"><div class="kg-say"><h2>Facts</h2><p>A name and its value, down a page: a slice&#x27;s git details, a revision.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">A slice&#x27;s place in git</span><dl class="k-facts"><div style="display:contents"><dt>Merges into</dt><dd>milestone/memory</dd></div><div style="display:contents"><dt>Then into</dt><dd>main</dd></div><div style="display:contents"><dt>Merged</dt><dd>as e1b103c</dd></div><div style="display:contents"><dt>Code review</dt><dd>Approved</dd></div></dl></div></div></section><section class="kg-piece" id="page-bar"><div class="kg-say"><h2>Page bar</h2><p>The top of whatever is open in the middle, the same on every page. It stays put while the page scrolls. Three things only: Back, the name on one line, and what can be done. At most two buttons have words, the main one last; anything else is under More. How it stands, where it belongs and the tabs open the page under it. Try scrolling the first example.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">A slice whose plan is to agree</span><div class="kg-frame"><header class="k-pagebar"><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="Back" title="Back"><span class="codicon codicon-arrow-left" aria-hidden="true"></span></button><h1 title="Add and subtract">Add and subtract</h1><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="More" title="More"><span class="codicon codicon-ellipsis" aria-hidden="true"></span></button><button type="button" class="k-btn">Open the file</button><button type="button" class="k-btn k-btn-primary">Agree the plan</button></header><div class="kg-scroll"><div class="k-about"><div class="k-line"><span class="k-chip k-chip-needs">Plan · to agree</span><span class="k-hint">Slice 02 of M2 Memory and tape</span></div><p class="k-lede">What this slice is for, in a sentence. It scrolls away with the rest; the name and the buttons stay.</p></div><div class="k-tabs" role="tablist"><button type="button" role="tab" class="k-tab" aria-selected="false">Overview</button><button type="button" role="tab" class="k-tab" aria-selected="true">Evidence</button><button type="button" role="tab" class="k-tab" aria-selected="false">History</button><button type="button" role="tab" class="k-tab" aria-selected="false">Git</button></div><section class="k-box k-box-needs"><h3>Are these the right checks?</h3><p>Agreeing does not start anything: you start the build from the Roadmap.</p></section><section class="k-box"><h3>Outcome</h3><p>Scroll: the bar above does not move.</p></section><section class="k-box"><h3>Checks</h3><p>More of the page.</p></section><section class="k-box"><h3>Tasks</h3><p>And more.</p></section></div></div></div><div class="kg-case"><span class="kg-cap">A slice being built: nothing to do, so no buttons</span><div class="kg-frame kg-frame-short"><header class="k-pagebar"><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="Back" title="Back"><span class="codicon codicon-arrow-left" aria-hidden="true"></span></button><h1 title="Clear button">Clear button</h1><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="More" title="More"><span class="codicon codicon-ellipsis" aria-hidden="true"></span></button></header><div class="kg-scroll"><div class="k-about"><div class="k-line"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Building</span><span class="k-hint">Slice 03 of M2 Memory and tape · try 2 of 3</span></div><p class="k-lede">Nothing is waiting on you.</p></div></div></div></div><div class="kg-case"><span class="kg-cap">A section: no Back, its own actions</span><div class="kg-frame kg-frame-short"><header class="k-pagebar"><h1 title="Usage">Usage</h1><button type="button" class="k-btn"><span class="codicon codicon-add" aria-hidden="true"></span>Add an AI tool</button><button type="button" class="k-btn k-btn-primary"><span class="codicon codicon-refresh" aria-hidden="true"></span>Read usage again</button></header><div class="kg-scroll"><div class="k-about"><p class="k-lede">The AI tools Relay runs agents on, and how much of each allowance is used.</p></div></div></div></div><div class="kg-case"><span class="kg-cap">A milestone that is merged</span><div class="kg-frame kg-frame-short"><header class="k-pagebar"><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="Back" title="Back"><span class="codicon codicon-arrow-left" aria-hidden="true"></span></button><h1 title="M2 Memory and tape">M2 Memory and tape</h1><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="More" title="More"><span class="codicon codicon-ellipsis" aria-hidden="true"></span></button></header><div class="kg-scroll"><div class="k-about"><div class="k-line"><span class="k-chip k-chip-done">Merged</span><span class="k-hint">milestone/memory</span></div><p class="k-lede">4 slices, merged into main.</p></div></div></div></div></div></section><section class="kg-piece" id="bar"><div class="kg-say"><h2>Bar</h2><p>How far something is. Green as it fills; amber or red when the amount itself is the warning.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Progress, and an allowance</span><div class="k-stack"><div class="k-meter">7 / 7<span class="k-bar" role="img" aria-label="7 of 7 slices done" title="7 of 7 slices done"><i style="width:100%"></i></span></div><div class="k-meter">82%<span class="k-bar k-bar-needs" role="img" aria-label="82% of the allowance used" title="82% of the allowance used"><i style="width:82%"></i></span></div><div class="k-meter">100%<span class="k-bar k-bar-bad" role="img" aria-label="All of the allowance used" title="All of the allowance used"><i style="width:100%"></i></span></div></div></div></div></section><section class="kg-piece" id="empty"><div class="kg-say"><h2>Empty</h2><p>There is nothing here, said in one plain line. And the one style of small print.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Nothing here, and a hint</span><div class="k-stack"><p class="k-empty">Nothing needs you.</p><p class="k-hint">Its build waits on this question, and carries on with your answer.</p></div></div></div></section></div>
+<div class="kg"><header class="kg-top"><span class="kg-eyebrow">Relay · the kit</span><h1>Every piece, once</h1><p>These are the only pieces a Relay screen is built from. Names are real, from <b>a sample calculator</b>: 2 milestones, 7 slices, 4 agents. Every slice there is done at the moment, so the other states are shown on its own slices as examples.</p><nav class="kg-nav"><a href="#panel">Panel</a><a href="#row">Row</a><a href="#chip">Chip</a><a href="#mark">Mark</a><a href="#tile">Tile</a><a href="#box">Box</a><a href="#button">Button</a><a href="#git">Git</a><a href="#tabs">Tabs</a><a href="#field">Field</a><a href="#label">Label</a><a href="#fold">Fold</a><a href="#table">Table</a><a href="#facts">Facts</a><a href="#page-bar">Page bar</a><a href="#bar">Bar</a><a href="#dialog">Dialog</a><a href="#settings">Settings</a><a href="#empty">Empty</a></nav></header><section class="kg-piece" id="panel"><div class="kg-say"><h2>Panel</h2><p>A group that opens and closes: Home&#x27;s groups, a milestone, a group of agents. Chevron on the left, a quiet heading, rows inside, no count. Closed, it says what is in it.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Home, as it would be</span><div class="k-stack"><header class="k-pagebar"><h2>Home</h2><button type="button" class="k-btn k-btn-primary">New chat</button></header><section class="k-panel" aria-label="Needs you" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="true" title="Hide what is in it"><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"></span><span class="k-mark k-mark-needs" aria-hidden="true"></span><span class="k-ph-title">Needs you</span></button></div><div class="k-pb"><button type="button" class="k-row" aria-current="true"><span class="k-tile k-tile-needs">07</span><span class="k-row-title">History export</span><span class="k-row-when">4m ago</span><span class="k-row-sub"><span class="k-chip k-chip-needs">Your Review</span>R1 waits for you</span></button><button type="button" class="k-row"><span class="k-tile k-tile-bad">06</span><span class="k-row-title">Memory keys</span><span class="k-row-when">40m ago</span><span class="k-row-sub"><span class="k-chip k-chip-bad">Failed</span>The tests fail once it is combined with what was merged before it</span></button></div></section><section class="k-panel" aria-label="Active" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="true" title="Hide what is in it"><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"></span><span class="k-mark k-mark-work" aria-hidden="true"></span><span class="k-ph-title">Active</span></button></div><div class="k-pb"><button type="button" class="k-row"><span class="k-tile">05</span><span class="k-row-title">Tape panel</span><span class="k-row-when">2h ago</span><span class="k-row-sub"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Building</span>Try 2 of 3, fixing what the review asked for</span></button><button type="button" class="k-row"><span class="k-tile">04</span><span class="k-row-title">Percent key</span><span class="k-row-when">5h ago</span><span class="k-row-sub"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Testing</span>Tests running</span></button></div></section><section class="k-panel" aria-label="Up next" data-open="false"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="false" title="Show what is in it"><span class="codicon codicon-chevron-right k-chev" aria-hidden="true"></span><span class="k-mark k-mark-next" aria-hidden="true"></span><span class="k-ph-title">Up next</span><span class="k-ph-hint">2 ready to build</span></button></div></section><section class="k-panel" aria-label="Done" data-open="false"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="false" title="Show what is in it"><span class="codicon codicon-chevron-right k-chev" aria-hidden="true"></span><span class="k-mark k-mark-done" aria-hidden="true"></span><span class="k-ph-title">Done</span><span class="k-ph-hint">last one 4m ago</span></button></div></section></div></div><div class="kg-case kg-narrow"><span class="kg-cap">The Roadmap: each milestone is the same panel</span><div class="k-stack"><header class="k-pagebar"><h2>Roadmap</h2></header><section class="k-panel" aria-label="M1 Basic arithmetic" data-open="false"><div class="k-ph"><button type="button" class="k-ph-toggle" aria-expanded="false" aria-label="Open M1 Basic arithmetic" title="Show what is in it"><span class="codicon codicon-chevron-right k-chev" aria-hidden="true"></span><span class="k-mark k-mark-done" aria-hidden="true"></span></button><div class="k-ph-main"><button type="button" class="k-ph-title k-ph-link k-ph-name" title="Open M1 Basic arithmetic">M1 Basic arithmetic</button><div class="k-ph-meta"><span class="k-bar" role="img" aria-label="3 of 3 slices done" title="3 of 3 slices done"><i style="width:100%"></i></span><span class="k-ph-hint">merged</span></div></div></div></section><section class="k-panel k-panel-current" aria-label="M2 Memory and tape" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle" aria-expanded="true" aria-label="Close M2 Memory and tape" title="Hide what is in it"><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"></span><span class="k-mark k-mark-work" aria-hidden="true"></span></button><div class="k-ph-main"><button type="button" class="k-ph-title k-ph-link k-ph-name" aria-current="true" title="Open M2 Memory and tape">M2 Memory and tape</button><div class="k-ph-meta"><span class="k-bar" role="img" aria-label="4 of 4 slices done" title="4 of 4 slices done"><i style="width:100%"></i></span></div></div></div><div class="k-pb"><button type="button" class="k-row"><span class="k-tile k-tile-done">04</span><span class="k-row-title">Percent key</span><span class="k-row-when">5h ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/memory as bb1f989</span></button><button type="button" class="k-row"><span class="k-tile k-tile-done">05</span><span class="k-row-title">Tape panel</span><span class="k-row-when">2h ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/memory as 71b584e</span></button><button type="button" class="k-row"><span class="k-tile k-tile-done">06</span><span class="k-row-title">Memory keys</span><span class="k-row-when">40m ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/memory as 17f073b</span></button><button type="button" class="k-row"><span class="k-tile k-tile-done">07</span><span class="k-row-title">History export</span><span class="k-row-when">4m ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/memory as e1b103c</span></button></div></section><section class="k-panel" aria-label="A milestone still to plan" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle" aria-expanded="true" aria-label="Close A milestone still to plan" title="Hide what is in it"><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"></span><span class="k-mark k-mark-next" aria-hidden="true"></span></button><div class="k-ph-main"><button type="button" class="k-ph-title k-ph-link k-ph-name" title="Open A milestone still to plan">A milestone still to plan</button></div></div><div class="k-pb"><p class="k-empty">Not broken into slices yet.</p></div></section></div></div></div></section><section class="kg-piece" id="row"><div class="kg-say"><h2>Row</h2><p>One thing in a list: what names it, its name, when it last moved, and one line under it. At most one button. The same row for a slice, a chat, an agent or a topic.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Slices, in each state</span><div class="k-stack"><button type="button" class="k-row"><span class="k-tile k-tile-done">01</span><span class="k-row-title">Keypad</span><span class="k-row-when">2d ago</span><span class="k-row-sub"><span class="k-chip k-chip-done">Done</span>Merged into milestone/basics as 3f2a91c</span></button><button type="button" class="k-row"><span class="k-tile">02</span><span class="k-row-title">Add and subtract</span><span class="k-row-when">1d ago</span><span class="k-row-sub"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Building</span>Try 2 of 3, fixing what Reviewer asked for</span></button><button type="button" class="k-row"><span class="k-tile k-tile-needs">03</span><span class="k-row-title">Clear button</span><span class="k-row-when">1d ago</span><span class="k-row-sub"><span class="k-chip k-chip-needs">Your Review</span>R1 waits for you</span></button><button type="button" class="k-row"><span class="k-tile k-tile-bad">04</span><span class="k-row-title">Percent key</span><span class="k-row-when">5h ago</span><span class="k-row-sub"><span class="k-chip k-chip-bad">Failed</span>The tests still fail after 3 tries</span></button><button type="button" class="k-row" aria-current="true"><span class="k-tile">05</span><span class="k-row-title">Tape panel</span><span class="k-row-when">2h ago</span><span class="k-row-sub"><span class="k-chip">Planned</span>Ready to build</span></button></div></div><div class="kg-case kg-narrow"><span class="kg-cap">Chats, agents and knowledge use it too</span><div class="k-stack"><button type="button" class="k-row"><span class="k-tile k-tile-round">L</span><span class="k-row-title">Build: Tape panel</span><span class="k-row-when">1m ago</span><span class="k-row-sub"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Working</span>Lead</span></button><button type="button" class="k-row"><span class="k-tile k-tile-round">L</span><span class="k-row-title">Plan the Memory milestone</span><span class="k-row-when">6h ago</span><span class="k-row-sub"><span class="k-chip">Chat</span>Lead</span></button><button type="button" class="k-row"><span class="k-tile k-tile-round">C</span><span class="k-row-title">Coder</span><span class="k-row-when"></span><span class="k-row-sub">Idle</span></button><button type="button" class="k-row"><span class="k-tile k-tile-round">L</span><span class="k-row-title">Lead</span><span class="k-row-when"></span><span class="k-row-sub">Idle</span></button><div class="k-row"><span class="k-tile">K</span><span class="k-row-title">frontend</span><span class="k-row-end"><button type="button" class="k-btn k-btn-sm">Open</button></span><span class="k-row-sub">Knowledge topic</span></div></div></div></div></section><section class="kg-piece" id="chip"><div class="kg-say"><h2>Chip</h2><p>How something stands, as one coloured word. It replaces every badge, pill and tag. Five colours, each with one meaning.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">In a list</span><div class="k-line"><span class="k-chip k-chip-needs">Your Review</span><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Building</span><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Testing</span><span class="k-chip k-chip-done">Done</span><span class="k-chip k-chip-bad">Failed</span><span class="k-chip">Planned</span><span class="k-chip k-chip-accent">R2</span></div></div><div class="kg-case"><span class="kg-cap">At the top of a page</span><div class="k-line"><span class="k-chip k-chip-needs k-chip-lg">Needs you</span><span class="k-chip k-chip-work k-chip-lg"><span class="k-spin" aria-hidden="true"></span>Merging</span><span class="k-chip k-chip-done k-chip-lg">Merged</span><span class="k-chip k-chip-bad k-chip-lg">Not merged</span><span class="k-chip k-chip-lg">In progress</span></div></div></div></section><section class="kg-piece" id="mark"><div class="kg-say"><h2>Mark</h2><p>How something stands, as a small round sign: beside a panel&#x27;s title, in a legend. And the one spinner, for work under way.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">The five, and the spinner</span><div class="k-line"><span class="k-mark k-mark-needs" aria-hidden="true"></span> needs you<span class="k-mark k-mark-work" aria-hidden="true"></span> being worked on<span class="k-mark k-mark-done" aria-hidden="true"></span> done<span class="k-mark k-mark-bad" aria-hidden="true"></span> went wrong<span class="k-mark k-mark-next" aria-hidden="true"></span> still to come<span class="k-spin" role="img" aria-label="Working"></span> working now</div></div></div></section><section class="kg-piece" id="tile"><div class="kg-say"><h2>Tile</h2><p>The square that names a thing: a slice&#x27;s number, an agent&#x27;s initial (round), a milestone&#x27;s letters (large).</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">Sizes and states</span><div class="k-line"><span class="k-tile">04</span><span class="k-tile k-tile-done">01</span><span class="k-tile k-tile-needs">07</span><span class="k-tile k-tile-bad">!</span><span class="k-tile k-tile-round">C</span><span class="k-tile k-tile-round">L</span><span class="k-tile k-tile-round">R</span><span class="k-tile k-tile-big">MEM</span></div></div></div></section><section class="kg-piece" id="box"><div class="kg-say"><h2>Box</h2><p>One thing set apart: plain, waiting on you, or a problem. The Run panel on Home becomes a tight box with a field and a button.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Run the product, rebuilt from the kit</span><section class="k-box k-box-tight"><div class="k-line"><label class="k-field k-field-inline"><span class="k-field-name">Run</span><select class="k-input" aria-label="What to run"><option value="basics">M1 Basic arithmetic</option><option value="memory" selected="">M2 Memory and tape</option></select></label><button type="button" class="k-btn k-btn-primary">Start</button></div><div class="k-line"><button type="button" class="k-btn k-btn-quiet"><span class="codicon codicon-output" aria-hidden="true"></span>Show the log</button></div></section></div><div class="kg-case"><span class="kg-cap">Waiting on you</span><section class="k-box k-box-needs"><h3>Does it do what you asked?</h3><p>History export is built, tested and reviewed. Approving merges it into milestone/memory.</p><div class="k-line"><button type="button" class="k-btn k-btn-primary">Approve R1</button><button type="button" class="k-btn">Ask for changes</button></div></section></div><div class="kg-case"><span class="kg-cap">A problem, with what was tried</span><section class="k-box k-box-bad"><h3>The tests fail on the whole milestone.</h3><p>Every slice is done, but the milestone is not merged into main yet.</p><div class="k-label"><span>What Relay tried first</span></div><dl class="k-facts"><div style="display:contents"><dt>Coder</dt><dd>The frontend build cannot start: a package is missing in this folder. I put back the link to the project’s packages.</dd></div></dl><details class="k-fold"><summary><b>The output</b><span>the end of what failed</span></summary><p class="k-hint">npm test: Error: Cannot find module @rollup/rollup-darwin-arm64</p></details><div class="k-line"><button type="button" class="k-btn k-btn-primary">Fix it with Lead</button><button type="button" class="k-btn">Try again</button></div><p class="k-hint">Trying again brings the milestone up to date, runs the tests on all of it, and merges it.</p></section></div></div></section><section class="kg-piece" id="button"><div class="kg-say"><h2>Button</h2><p>One button, the height of a tab or a field. Primary for the one thing a page is for, plain for the rest, danger for what cannot be undone, quiet for what is minor. A button that goes somewhere is quiet with an arrow. There is no link that looks like text.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">The kinds</span><div class="k-line"><button type="button" class="k-btn k-btn-primary">Approve</button><button type="button" class="k-btn">Open its chat</button><button type="button" class="k-btn k-btn-danger">Delete</button><button type="button" class="k-btn k-btn-quiet">Show the log</button><button type="button" class="k-btn k-btn-quiet">Its receipt<span class="codicon codicon-arrow-right" aria-hidden="true"></span></button><button type="button" class="k-btn" disabled="">Not now</button></div></div><div class="kg-case"><span class="kg-cap">With an icon; small, inside a row; large, for an answer</span><div class="k-line"><button type="button" class="k-btn"><span class="codicon codicon-refresh" aria-hidden="true"></span>Read usage again</button><button type="button" class="k-btn"><span class="codicon codicon-add" aria-hidden="true"></span>Add an AI tool</button><button type="button" class="k-btn k-btn-sm">Build</button><button type="button" class="k-btn k-btn-quiet k-btn-sm">See why<span class="codicon codicon-arrow-right" aria-hidden="true"></span></button><button type="button" class="k-btn k-btn-primary k-btn-lg">Approve as written</button><button type="button" class="k-btn k-btn-lg">I want to change it first</button></div></div></div></section><section class="kg-piece" id="git"><div class="kg-say"><h2>Git</h2><p>A commit and what it changed, from the same pieces: a label, the commit&#x27;s name in code letters, and one row per file. A file&#x27;s name comes first and its folder quietly under it, so a path never wraps. Lines added and removed are always green and red.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">A commit, beside the list</span><section class="k-panel" aria-label="A commit" data-open="true"><div class="k-ph"><span class="k-ph-title">A commit</span></div><div class="k-pb"><div class="k-file"><span class="codicon codicon-git-commit" aria-hidden="true"></span><span class="k-file-name">Milestone: M2 Memory and tape</span><code class="k-code">e1b103c</code><span class="k-file-dir">merged into main · 7m ago</span></div></div></section><div class="k-label"><span>What it changed · 8 files</span><span><span class="k-delta" role="img" aria-label="271 lines added, 540 removed"><span class="k-delta-add">+271</span><span class="k-delta-del">−540</span></span></span></div><section class="k-panel" aria-label="Files" data-open="true"><div class="k-ph"><span class="k-ph-title">Files</span></div><div class="k-pb"><button type="button" class="k-file"><span class="codicon codicon-file" aria-hidden="true"></span><span class="k-file-name" title=".relay/agents/Coder.agent.md">Coder.agent.md</span><span class="k-delta" role="img" aria-label="1 lines added, 1 removed"><span class="k-delta-add">+1</span><span class="k-delta-del">−1</span></span><span class="k-file-dir">.relay/agents</span></button><button type="button" class="k-file"><span class="codicon codicon-trash" aria-hidden="true"></span><span class="k-file-name" title=".relay/agents/LTX-Trainer.agent.md">LTX-Trainer.agent.md</span><span class="k-delta" role="img" aria-label="0 lines added, 44 removed"><span class="k-delta-add k-delta-none">+0</span><span class="k-delta-del">−44</span></span><span class="k-file-dir">.relay/agents</span></button><button type="button" class="k-file"><span class="codicon codicon-file" aria-hidden="true"></span><span class="k-file-name" title=".relay/knowledge/backend/backend.md">backend.md</span><span class="k-delta" role="img" aria-label="47 lines added, 39 removed"><span class="k-delta-add">+47</span><span class="k-delta-del">−39</span></span><span class="k-file-dir">.relay/knowledge/backend</span></button><button type="button" class="k-file"><span class="codicon codicon-arrow-right" aria-hidden="true"></span><span class="k-file-name" title=".relay/knowledge/blender-scripts/conventions.md">conventions.md</span><span class="k-delta" role="img" aria-label="7 lines added, 14 removed"><span class="k-delta-add">+7</span><span class="k-delta-del">−14</span></span><span class="k-file-dir">moved from .relay/agents/Blender-Expert.agent.md</span></button><button type="button" class="k-file"><span class="codicon codicon-file-add" aria-hidden="true"></span><span class="k-file-name" title=".relay/knowledge/ltx-2-5/dataset-design.md">dataset-design.md</span><span class="k-delta" role="img" aria-label="88 lines added, 0 removed"><span class="k-delta-add">+88</span><span class="k-delta-del k-delta-none">−0</span></span><span class="k-file-dir">.relay/knowledge/ltx-2-5</span></button><button type="button" class="k-file"><span class="codicon codicon-trash" aria-hidden="true"></span><span class="k-file-name" title=".relay/knowledge/ltx-2-5/03-run3-plan.md">03-run3-plan.md</span><span class="k-delta" role="img" aria-label="0 lines added, 130 removed"><span class="k-delta-add k-delta-none">+0</span><span class="k-delta-del">−130</span></span><span class="k-file-dir">.relay/knowledge/ltx-2-5</span></button></div></section></div><div class="kg-case"><span class="kg-cap">In a chat: what an agent changed in one reply, and what is left to keep or undo (deleted is struck through; a picture is binary)</span><div class="k-files"><button type="button" class="k-file"><span class="codicon codicon-file" aria-hidden="true"></span><span class="k-file-name" title="frontend/src/components/characters/characterSliderDna.config.ts">characterSliderDna.config.ts</span><span class="k-delta" role="img" aria-label="82 lines added, 4 removed"><span class="k-delta-add">+82</span><span class="k-delta-del">−4</span></span><span class="k-file-dir">frontend/src/components/characters</span></button><button type="button" class="k-file"><span class="codicon codicon-trash" aria-hidden="true"></span><span class="k-file-name k-file-gone" title="frontend/src/components/characters/old.config.ts">old.config.ts</span><span class="k-delta" role="img" aria-label="0 lines added, 40 removed"><span class="k-delta-add k-delta-none">+0</span><span class="k-delta-del">−40</span></span><span class="k-file-dir">frontend/src/components/characters</span></button><button type="button" class="k-file"><span class="codicon codicon-file-add" aria-hidden="true"></span><span class="k-file-name" title="frontend/public/plate.png">plate.png</span><span class="k-delta k-delta-none">binary</span><span class="k-file-dir">frontend/public</span></button><div class="k-file-with"><button type="button" class="k-file"><span class="codicon codicon-file-add" aria-hidden="true"></span><span class="k-file-name" title="frontend/scripts/body-stop.test.ts">body-stop.test.ts</span><span class="k-delta" role="img" aria-label="76 lines added, 0 removed"><span class="k-delta-add">+76</span><span class="k-delta-del k-delta-none">−0</span></span><span class="k-file-dir">frontend/scripts</span></button><span class="k-file-end"><button type="button" class="k-btn">Keep</button><button type="button" class="k-btn">Undo</button></span></div></div></div><div class="kg-case"><span class="kg-cap">Counts on their own, wherever they appear</span><div class="k-line"><span class="k-delta" role="img" aria-label="47 lines added, 39 removed"><span class="k-delta-add">+47</span><span class="k-delta-del">−39</span></span><span class="k-delta" role="img" aria-label="88 lines added, 0 removed"><span class="k-delta-add">+88</span><span class="k-delta-del k-delta-none">−0</span></span><span class="k-delta" role="img" aria-label="0 lines added, 130 removed"><span class="k-delta-add k-delta-none">+0</span><span class="k-delta-del">−130</span></span><code class="k-code">milestone/memory</code><code class="k-code">e1b103c</code></div></div></div></section><section class="kg-piece" id="tabs"><div class="kg-say"><h2>Tabs</h2><p>The views of one thing: a slice&#x27;s Overview, Plan and History; the sections of Settings.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">A slice</span><div class="k-tabs" role="tablist"><button type="button" role="tab" class="k-tab" aria-selected="true">Overview</button><button type="button" role="tab" class="k-tab" aria-selected="false">Evidence</button><button type="button" role="tab" class="k-tab" aria-selected="false">History<span class="k-tab-n">2</span></button></div></div><div class="kg-case"><span class="kg-cap">Settings</span><div class="k-tabs" role="tablist"><button type="button" role="tab" class="k-tab" aria-selected="false">General</button><button type="button" role="tab" class="k-tab" aria-selected="true">Approvals</button><button type="button" role="tab" class="k-tab" aria-selected="false">Usage</button><button type="button" role="tab" class="k-tab" aria-selected="false">Agents</button><button type="button" role="tab" class="k-tab" aria-selected="false">Knowledge</button><button type="button" role="tab" class="k-tab" aria-selected="false">Worktrees</button></div></div></div></section><section class="kg-piece" id="field"><div class="kg-say"><h2>Field</h2><p>A setting or a choice, with its name and a line of help. A pick from a list, a line to type, or one of a few choices that each say what they mean.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Pick and type</span><div class="k-stack"><label class="k-field"><span class="k-field-name">Runs on</span><select class="k-input"><option value="claude" selected="">Claude Code</option><option value="antigravity">Antigravity</option></select><span class="k-field-help">The AI tool this agent uses.</span></label><label class="k-field"><span class="k-field-name">Test command</span><input class="k-input" type="text" value="npm test"/><span class="k-field-help">Relay runs this before anything is merged.</span></label></div></div><div class="kg-case"><span class="kg-cap">One of a few</span><div class="k-stack" role="radiogroup" aria-label="When do you approve?"><button type="button" role="radio" class="k-choice" aria-checked="false"><span class="k-choice-dot" aria-hidden="true"></span><b>Auto</b><span>Everything is merged by itself once it is tested and reviewed.</span></button><button type="button" role="radio" class="k-choice" aria-checked="false"><span class="k-choice-dot" aria-hidden="true"></span><b>Each slice and each milestone</b><span>Each waits for you before it is merged.</span></button><button type="button" role="radio" class="k-choice" aria-checked="true"><span class="k-choice-dot" aria-hidden="true"></span><b>Each milestone</b><span>Slices merge by themselves; a finished milestone waits for you.</span></button></div></div></div></section><section class="kg-piece" id="label"><div class="kg-say"><h2>Label</h2><p>The quiet heading over a run of things. The only small heading there is.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Plain, and with something at its right</span><div class="k-stack"><div class="k-label"><span>Timeline</span></div><div class="k-label"><span>Slices done</span><span>7 / 7</span></div><div class="k-label"><span>Checks</span><span><button type="button" class="k-btn k-btn-quiet k-btn-sm">See the checks<span class="codicon codicon-arrow-right" aria-hidden="true"></span></button></span></div></div></div></div></section><section class="kg-piece" id="fold"><div class="kg-say"><h2>Fold</h2><p>Detail kept out of the way inside a page: a check&#x27;s evidence, the plan as written, the output, a reviewer&#x27;s words. Chevron on the left, as on a panel.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">Closed and open</span><div class="k-stack"><details class="k-fold"><summary><b>The plan as written</b><span>its spec file</span></summary><p class="k-hint">The plan&#x27;s text.</p></details><details class="k-fold" open=""><summary><b>Reviewer</b><span>what it asked for</span></summary><p class="k-hint">Two findings: the job list reads the queue on every render, and a failed job has no empty state.</p></details></div></div></div></section><section class="kg-piece" id="table"><div class="kg-say"><h2>Table</h2><p>Things with the same few facts each. Numbers are set to the right.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">M2 Memory and tape: its slices</span><div class="k-table-wrap"><table class="k-table"><thead><tr><th>Slice</th><th>Stands</th><th>Sent back by</th><th class="k-num">Tries</th><th class="k-num">Last moved</th></tr></thead><tbody><tr><td>04 Percent key</td><td><span class="k-chip k-chip-done">Done</span></td><td>nobody</td><td class="k-num">1</td><td class="k-num">5h ago</td></tr><tr><td>05 Tape panel</td><td><span class="k-chip k-chip-done">Done</span></td><td>Reviewer, UIDesigner</td><td class="k-num">2</td><td class="k-num">2h ago</td></tr><tr><td>06 Memory keys</td><td><span class="k-chip k-chip-done">Done</span></td><td>nobody</td><td class="k-num">1</td><td class="k-num">40m ago</td></tr><tr><td>07 History export</td><td><span class="k-chip k-chip-done">Done</span></td><td>nobody</td><td class="k-num">1</td><td class="k-num">4m ago</td></tr></tbody></table></div></div></div></section><section class="kg-piece" id="facts"><div class="kg-say"><h2>Facts</h2><p>A name and its value, down a page: a slice&#x27;s git details, a revision.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">A slice&#x27;s place in git</span><dl class="k-facts"><div style="display:contents"><dt>Merges into</dt><dd>milestone/memory</dd></div><div style="display:contents"><dt>Then into</dt><dd>main</dd></div><div style="display:contents"><dt>Merged</dt><dd>as e1b103c</dd></div><div style="display:contents"><dt>Code review</dt><dd>Approved</dd></div></dl></div></div></section><section class="kg-piece" id="page-bar"><div class="kg-say"><h2>Page bar</h2><p>The top of whatever is open in the middle, the same on every page. It stays put while the page scrolls. Three things only: Back, the name on one line, and what can be done. At most two buttons have words, the main one last; anything else is under More. How it stands, where it belongs and the tabs open the page under it. Try scrolling the first example.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">A slice whose plan is to agree</span><div class="kg-frame"><header class="k-pagebar"><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="Back" title="Back"><span class="codicon codicon-arrow-left" aria-hidden="true"></span></button><h1 title="Add and subtract">Add and subtract</h1><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="More" title="More"><span class="codicon codicon-ellipsis" aria-hidden="true"></span></button><button type="button" class="k-btn">Open the file</button><button type="button" class="k-btn k-btn-primary">Agree the plan</button></header><div class="kg-scroll"><div class="k-about"><div class="k-line"><span class="k-chip k-chip-needs">Plan · to agree</span><span class="k-hint">Slice 02 of M2 Memory and tape</span></div><p class="k-lede">What this slice is for, in a sentence. It scrolls away with the rest; the name and the buttons stay.</p></div><div class="k-tabs" role="tablist"><button type="button" role="tab" class="k-tab" aria-selected="false">Overview</button><button type="button" role="tab" class="k-tab" aria-selected="true">Evidence</button><button type="button" role="tab" class="k-tab" aria-selected="false">History</button><button type="button" role="tab" class="k-tab" aria-selected="false">Git</button></div><section class="k-box k-box-needs"><h3>Are these the right checks?</h3><p>Agreeing does not start anything: you start the build from the Roadmap.</p></section><section class="k-box"><h3>Outcome</h3><p>Scroll: the bar above does not move.</p></section><section class="k-box"><h3>Checks</h3><p>More of the page.</p></section><section class="k-box"><h3>Tasks</h3><p>And more.</p></section></div></div></div><div class="kg-case"><span class="kg-cap">A slice being built: nothing to do, so no buttons</span><div class="kg-frame kg-frame-short"><header class="k-pagebar"><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="Back" title="Back"><span class="codicon codicon-arrow-left" aria-hidden="true"></span></button><h1 title="Clear button">Clear button</h1><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="More" title="More"><span class="codicon codicon-ellipsis" aria-hidden="true"></span></button></header><div class="kg-scroll"><div class="k-about"><div class="k-line"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"></span>Building</span><span class="k-hint">Slice 03 of M2 Memory and tape · try 2 of 3</span></div><p class="k-lede">Nothing is waiting on you.</p></div></div></div></div><div class="kg-case"><span class="kg-cap">A section: no Back, its own actions</span><div class="kg-frame kg-frame-short"><header class="k-pagebar"><h1 title="Usage">Usage</h1><button type="button" class="k-btn"><span class="codicon codicon-add" aria-hidden="true"></span>Add an AI tool</button><button type="button" class="k-btn k-btn-primary"><span class="codicon codicon-refresh" aria-hidden="true"></span>Read usage again</button></header><div class="kg-scroll"><div class="k-about"><p class="k-lede">The AI tools Relay runs agents on, and how much of each allowance is used.</p></div></div></div></div><div class="kg-case"><span class="kg-cap">A milestone that is merged</span><div class="kg-frame kg-frame-short"><header class="k-pagebar"><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="Back" title="Back"><span class="codicon codicon-arrow-left" aria-hidden="true"></span></button><h1 title="M2 Memory and tape">M2 Memory and tape</h1><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="More" title="More"><span class="codicon codicon-ellipsis" aria-hidden="true"></span></button></header><div class="kg-scroll"><div class="k-about"><div class="k-line"><span class="k-chip k-chip-done">Merged</span><span class="k-hint">milestone/memory</span></div><p class="k-lede">4 slices, merged into main.</p></div></div></div></div></div></section><section class="kg-piece" id="bar"><div class="kg-say"><h2>Bar</h2><p>How far something is. Green as it fills; amber or red when the amount itself is the warning.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Progress, and an allowance</span><div class="k-stack"><div class="k-meter">7 / 7<span class="k-bar" role="img" aria-label="7 of 7 slices done" title="7 of 7 slices done"><i style="width:100%"></i></span></div><div class="k-meter">82%<span class="k-bar k-bar-needs" role="img" aria-label="82% of the allowance used" title="82% of the allowance used"><i style="width:82%"></i></span></div><div class="k-meter">100%<span class="k-bar k-bar-bad" role="img" aria-label="All of the allowance used" title="All of the allowance used"><i style="width:100%"></i></span></div></div></div></div></section><section class="kg-piece" id="dialog"><div class="kg-say"><h2>Dialog</h2><p>The app&#x27;s own questions: agree to one thing, type a line, pick one of a list. A card over the dimmed window; the main button last, red when it throws something away. Escape cancels. Notices go by themselves.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">Agree to one thing</span><div class="kg-frame kg-frame-dialog"><div class="k-dialog-back"><div class="k-dialog" role="dialog" aria-modal="true" aria-label="Delete the slice &quot;Keypad&quot;?"><h2 class="k-dialog-title">Delete the slice &quot;Keypad&quot;?</h2><p class="k-dialog-text">Its plan file and its line in M1 Basic arithmetic are removed. The work it merged stays in your project.</p><div class="k-dialog-actions"><button type="button" class="k-btn" data-focus="">Cancel</button><button type="button" class="k-btn k-btn-danger">Delete</button></div></div></div></div></div><div class="kg-case"><span class="kg-cap">Type a line</span><div class="kg-frame kg-frame-dialog"><div class="k-dialog-back"><div class="k-dialog" role="dialog" aria-modal="true" aria-label="How does this project run its tests?"><h2 class="k-dialog-title">How does this project run its tests?</h2><p class="k-dialog-text">The command, as you would type it in a terminal from the project folder.</p><input class="k-input" type="text" placeholder="npm test" aria-label="How does this project run its tests?" value=""/><div class="k-dialog-actions"><button type="button" class="k-btn">Cancel</button><button type="button" class="k-btn k-btn-primary" disabled="">OK</button></div></div></div></div></div><div class="kg-case"><span class="kg-cap">Pick one of a list</span><div class="kg-frame kg-frame-dialog"><div class="k-dialog-back"><div class="k-dialog k-dialog-wide" role="dialog" aria-modal="true" aria-label="Which agent?"><h2 class="k-dialog-title">Which agent?</h2><input class="k-input" type="text" placeholder="Type to narrow the list" aria-label="Which agent?" value=""/><div class="k-dialog-list" role="listbox" aria-label="Which agent?"><button type="button" role="option" aria-selected="true" class="k-dialog-item k-dialog-item-current"><span class="k-dialog-item-top"><span class="k-dialog-item-label">Coder</span><span class="k-dialog-item-desc">leads</span></span></button><button type="button" role="option" aria-selected="false" class="k-dialog-item"><span class="k-dialog-item-top"><span class="k-dialog-item-label">Lead</span></span></button><button type="button" role="option" aria-selected="false" class="k-dialog-item"><span class="k-dialog-item-top"><span class="k-dialog-item-label">Reviewer</span></span></button><button type="button" role="option" aria-selected="false" class="k-dialog-item"><span class="k-dialog-item-top"><span class="k-dialog-item-label">UIDesigner</span></span></button></div></div></div></div></div><div class="kg-case"><span class="kg-cap">A notice</span><div class="kg-frame kg-frame-dialog kg-frame-short"><div class="k-notices" role="status" aria-live="polite"><button type="button" class="k-notice" title="Close">The run recipe is saved.</button></div></div></div></div></section><section class="kg-piece" id="settings"><div class="kg-say"><h2>Settings</h2><p>Settings: one bordered group; each setting is a row, its name and a line of help on the left and its one control on the right. On or off is a Switch; a pick from a few is a Select.</p></div><div class="kg-show"><div class="kg-case"><span class="kg-cap">Settings › General, in the app</span><div class="k-settings"><div class="k-setting"><div class="k-setting-says"><b>Start Relay when you log in</b><span>Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.</span></div><button type="button" role="switch" class="k-switch" aria-checked="true" aria-label="Start at log-in" title="Start at log-in"></button></div><div class="k-setting"><div class="k-setting-says"><b>Theme</b><span>All four are dark. It can be changed any time.</span></div><select class="k-input" aria-label="Theme"><option value="original" selected="">Original</option><option value="graphite">Graphite</option></select></div><div class="k-setting"><div class="k-setting-says"><b>Notifications</b><span>Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle.</span></div><button type="button" role="switch" class="k-switch" aria-checked="false" aria-label="Notifications" title="Notifications"></button></div></div></div></div></section><section class="kg-piece" id="empty"><div class="kg-say"><h2>Empty</h2><p>There is nothing here, said in one plain line. And the one style of small print.</p></div><div class="kg-show"><div class="kg-case kg-narrow"><span class="kg-cap">Nothing here, and a hint</span><div class="k-stack"><p class="k-empty">Nothing needs you.</p><p class="k-hint">Its build waits on this question, and carries on with your answer.</p></div></div></div></section></div>

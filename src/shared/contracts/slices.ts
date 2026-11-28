@@ -6,7 +6,8 @@ import { z } from 'zod';
  */
 /** building → checking (Relay runs the tests) → reviewing (the reviewers read the code) → merging → done; any of them → failed. */
 /** `awaiting`: approved by the reviewers, and waiting for the owner's own review of the outcome (only when the owner asked to be asked). */
-export const SLICE_STATES = ['building', 'checking', 'reviewing', 'awaiting', 'merging', 'done', 'failed'] as const;
+/** `stopped`: the owner stopped its build; its work is kept in its copy, and building it again carries on from there. */
+export const SLICE_STATES = ['building', 'checking', 'reviewing', 'awaiting', 'merging', 'done', 'failed', 'stopped'] as const;
 export const sliceStateSchema = z.enum(SLICE_STATES);
 export type SliceState = z.infer<typeof sliceStateSchema>;
 
@@ -161,14 +162,21 @@ export const sliceRevisionSchema = z.object({
 export type SliceRevision = z.infer<typeof sliceRevisionSchema>;
 
 /**
- * When the owner reviews an outcome before it is merged: 'never' (auto, the default); 'slice' (each slice, and each
- * milestone once all its slices are done); 'milestone' (each milestone only).
+ * The standing milestone for changes asked for in a chat that belong to no planned one (stage 2 decision 2): made
+ * the first time it is needed, first on the roadmap. Shown with the tag "Side".
+ */
+export const SIDE_REQUESTS = { id: 'side-requests', title: 'Side Requests', tag: 'Side' } as const;
+
+/**
+ * When the owner reviews an outcome before it goes into the project: 'never' (auto, the default) or 'slice' (each
+ * slice). 'milestone' is an older value, read as 'slice': since stage 2 a milestone is a group of slices, with no
+ * merge of its own to review (decision 7).
  */
 export const OUTCOME_REVIEWS = ['never', 'slice', 'milestone'] as const;
 export type OutcomeReview = (typeof OUTCOME_REVIEWS)[number];
 
 /** The phases of a slice, and the only words for where it is. A slice with no record is in Plan. */
-export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', reviewing: 'Code Review', awaiting: 'Your Review', merging: 'Merging', done: 'Done', failed: 'Failed' };
+export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', reviewing: 'Code Review', awaiting: 'Your Review', merging: 'Merging', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 
 /** The one status line of a slice, the same wherever it is shown: "Failed · the tests still fail after 3 tries". */
 export function sliceLine(view: Pick<SliceView, 'state' | 'detail' | 'reason'> | null | undefined): string {

@@ -1,5 +1,5 @@
 import type { Running } from '../next/RunControl';
-import { CHAT_WORD, milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
+import { milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
 import { useEffect, useState } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { HealthReport } from '../../../src/shared/contracts/health';
@@ -9,6 +9,8 @@ import type { ProjectSetup } from '../../../src/shared/contracts/projectSetup';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
 import type { TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
+import { useView } from '../views';
+import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import { GitGraph } from '../next/GitGraph';
@@ -19,71 +21,39 @@ import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
-import { Panel, useHolding } from '../kit/Panel';
-import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar } from '../kit';
-import { ActionBar, PageTitle } from '../inside';
+import { Panel } from '../kit/Panel';
+import { About, BarActions, Chip, Code, Delta, FileRow, Label, Line, PaneBar, Select, Setting, Settings, Switch, Tabs } from '../kit';
+import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
+import { ActionBar, InsideRelay, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
-/** How many chats are "Recent" in the Chats list. */
-export const RECENT_CHATS = 10;
 
 
 /** Chats: every conversation, slice chats and free ones, newest first. */
-export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void }) {
-  // The ten that moved last are "Recent"; the rest are "Older", closed until asked for
-  const recent = rows.slice(0, RECENT_CHATS);
-  const older = rows.slice(RECENT_CHATS);
-  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set(['older']));
-  const toggle = (id: string) => setShut((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id]));
-  // (Older is opened for the chat that is open beside the list; it can still be closed)
-  const holding = useHolding(selected);
-  const said = (list: ChatRow[]) => {
-    const needs = list.filter((row) => row.state === 'needs').length;
-    const work = list.filter((row) => row.state === 'work').length;
-    return [needs ? `${needs} need${needs === 1 ? 's' : ''} you` : '', work ? `${work} working` : ''].filter(Boolean).join(' · ') || `${list.length} chat${list.length === 1 ? '' : 's'}`;
-  };
-  const item = (row: ChatRow) => (
-    <button type="button" key={row.id} className="rl-item" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
-      <Num round>{row.agent.charAt(0)}</Num>
-      <b>{row.title}</b>
-      <span className="rl-ago">{agoOf(row.at, now)}</span>
-      {/* (how it stands is a chip, the same word and colour as everywhere else) */}
-      <span className="rl-sub rl-sub-line">
-        {row.state !== 'open' ? (
-          <span className={`k-chip k-chip-${row.state === 'needs' ? 'needs' : row.state === 'work' ? 'work' : 'done'}`}>
-            {row.state === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
-            {CHAT_WORD[row.state]}
-          </span>
-        ) : null}
-        {[row.slice ? `Slice ${row.slice.n}` : 'Chat', row.agent].join(' · ')}
-      </span>
-    </button>
-  );
+export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld, shown = {} }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void; /** Chats whose agent showed a file while the owner was elsewhere, until opened. */ shown?: Record<string, string> }) {
+  // (the owner, 2026-11-27, docs/design/mockups/chat.html: one list, newest first; each row its name and when, and a
+  // second line only while its agent works or asks something)
   return (
     <>
-      <PaneBar
-        title="Chats"
-        action={
-          <Button variant="primary" onClick={onNew}>
-            New chat
-          </Button>
-        }
-      />
-      {/* (the last ten, then the rest folded away; the same panels as Home) */}
-      {rows.length ? (
-        <Panel title="Recent" mark={<span className={`k-mark k-mark-${recent.some((row) => row.state === 'needs') ? 'needs' : recent.some((row) => row.state === 'work') ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has('recent')} onToggle={() => toggle('recent')} hint={said(recent)}>
-          {recent.map(item)}
-        </Panel>
-      ) : null}
-      {older.length ? (
-        <Panel title="Older" mark={<span className="k-mark k-mark-next" aria-hidden="true" />} open={holding.isOpen('older', shut.has('older'), older.some((row) => row.id === selected))} onToggle={() => holding.toggle('older', shut.has('older'), older.some((row) => row.id === selected), () => toggle('older'))} hint={`${older.length} more`}>
-          {older.map(item)}
-        </Panel>
-      ) : null}
-      {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
-      <span className="k-grow" />
+      <div className="k-clhead">
+        <b>Chats</b>
+        <Button size="sm" icon="add" onClick={onNew}>
+          New chat
+        </Button>
+      </div>
+      <div className="k-chatlist">
+        {rows.map((row) => (
+          <button type="button" key={row.id} className="k-ci" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
+            <span className={`k-ci-dot${row.state === 'work' ? ' k-ci-work' : row.state === 'needs' ? ' k-ci-needs' : shown[row.id] ? ' k-ci-shown' : ''}`} aria-hidden="true" />
+            <b>{row.title}</b>
+            <span className="k-ci-at">{dayOf(row.at, now)}</span>
+            {row.state === 'work' ? <span className="k-ci-sub">{row.agent} is working</span> : row.state === 'needs' ? <span className="k-ci-sub k-ci-sub-needs">{row.agent} asks you</span> : shown[row.id] ? <span className="k-ci-sub k-ci-sub-shown">{row.agent} showed you a file</span> : null}
+          </button>
+        ))}
+        {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
+      </div>
       {old ? (
-        <button type="button" className="k-btn" onClick={onDeleteOld}>
+        <button type="button" className="k-ghost k-cl-old" onClick={onDeleteOld}>
           Delete chats older than a week · {old}
         </button>
       ) : null}
@@ -91,34 +61,37 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
   );
 }
 
-/** Agents, by what they are doing now. */
+/** When, as a chat list says it: the time today, else the day ("24 Nov"). */
+export function dayOf(at: number, now: number): string {
+  const when = new Date(at);
+  return new Date(now).toDateString() === when.toDateString() ? when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+/**
+ * Agents: one list (the owner, 2026-11-28), no groups. How each stands is on its row, the words the chat list uses:
+ * one that asks the owner something first, then those at work, then the rest, each in the team's own order.
+ */
 export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
   const live = liveStates(dashboard);
-  // (its groups open and close like every other panel; all start open)
-  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
-  const groups: [string, TeamAgent[]][] = [
-    ['Needs you', agents.filter((agent) => asking.has(agent.name))],
-    ['Running', agents.filter((agent) => !asking.has(agent.name) && (live.get(agent.name) === 'working' || live.get(agent.name) === 'starting'))],
-    ['Idle', agents.filter((agent) => !asking.has(agent.name) && live.get(agent.name) !== 'working' && live.get(agent.name) !== 'starting')],
-  ];
+  const standing = (agent: TeamAgent): 'needs' | 'work' | null => (asking.has(agent.name) ? 'needs' : live.get(agent.name) === 'working' || live.get(agent.name) === 'starting' ? 'work' : null);
+  const rank = { needs: 0, work: 1 } as const;
+  const ordered = agents.map((agent, index) => ({ agent, index, now: standing(agent) })).sort((a, b) => (a.now ? rank[a.now] : 2) - (b.now ? rank[b.now] : 2) || a.index - b.index);
   return (
     <>
       <PaneBar title="Agents" action={<Button onClick={onNew}>New agent</Button>} />
-      {groups.map(([name, list]) =>
-        list.length || name !== 'Needs you' ? (
-          <Panel key={name} title={name} mark={<span className={`k-mark k-mark-${name === 'Needs you' ? 'needs' : name === 'Running' ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has(name)} onToggle={() => setShut((current) => new Set(current.has(name) ? [...current].filter((other) => other !== name) : [...current, name]))} hint={list.length ? list.slice(0, 3).map((agent) => agent.name).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '') : 'none'}>
-            {list.map((agent) => (
-              <button type="button" key={agent.name} className="rl-item" aria-current={selected === agent.name ? 'true' : undefined} onClick={() => onPick(agent.name)}>
-                <Num round>{agent.name.charAt(0)}</Num>
-                <b>{agent.name}</b>
-                <span className="rl-ago" />
-                <span className="rl-sub">{agent.description ?? agent.runsOn}</span>
-              </button>
-            ))}
-            {!list.length ? <p className="k-empty">None.</p> : null}
-          </Panel>
-        ) : null,
-      )}
+      <div className="rl-agents">
+        {ordered.map(({ agent, now }) => (
+          <button type="button" key={agent.name} className="rl-item" aria-current={selected === agent.name ? 'true' : undefined} onClick={() => onPick(agent.name)}>
+            <Num round>{agent.name.charAt(0)}</Num>
+            <b>{agent.name}</b>
+            <span className="rl-ago">{now === 'needs' ? <Chip tone="needs">Asks you</Chip> : now === 'work' ? <Chip tone="work" spin>Working</Chip> : null}</span>
+            <span className="rl-sub rl-sub-one" title={agent.description ?? agent.runsOn}>
+              {agent.description ?? agent.runsOn}
+            </span>
+          </button>
+        ))}
+        {!agents.length ? <p className="k-empty">No agents yet. New agent makes one.</p> : null}
+      </div>
       <span className="k-grow" />
       <button type="button" className="k-btn" onClick={onMap}>
         Team map: who hands work to whom
@@ -218,7 +191,7 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
   );
 }
 
-/** Settings: what is left to set up in this project and what Relay noticed about itself; when the owner approves; and the worktrees. Agents, knowledge and usage have sections of their own. */
+/** Settings: what is left to set up in this project and what Relay noticed about itself, and when the owner approves. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
 export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
   const [review, setReview] = useState<'required' | 'off' | undefined>();
   const [outcome, setOutcome] = useState<'never' | 'slice' | 'milestone' | undefined>();
@@ -228,16 +201,22 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   const chooseReview = (value: 'required' | 'off') => (setReview(value), void bridge.host('host.plan.setReview', { review: value }));
   const chooseOutcome = (value: 'never' | 'slice' | 'milestone') => (setOutcome(value), void bridge.host('host.plan.setOutcomeReview', { review: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
-  const [tab, setTab] = useState<SettingsTab>('approvals');
+  // The app's theme (null inside VS Code, whose own theme decides): General is shown only when there is one to pick
+  const [theme, setTheme] = useState<Theme | null>(null);
+  useEffect(() => {
+    void bridge.host('host.theme.get', {}).then((answer) => answer.ok && setTheme(answer.value.theme));
+  }, [bridge]);
+  const chooseTheme = (value: Theme) => (setTheme(value), bridge.host('host.theme.set', { theme: value }));
+  // (the app's own: start at log-in, and notifications for what needs the owner)
+  const [appPrefs, setAppPrefs] = useState<{ startAtLogin: boolean; notify: boolean } | null>(null);
+  useEffect(() => {
+    void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
+  }, [bridge]);
+  const choosePref = (key: 'startAtLogin' | 'notify', on: boolean) => (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
+  const [chosenTab, setTab] = useState<SettingsTab | undefined>();
+  const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
-  const data = useQuery(
-    bridge,
-    async () => {
-      const [answers, worktrees] = await Promise.all([bridge.request('answers.list', {}), bridge.request('worktrees.list', {})]);
-      return { answers: answers.ok ? answers.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [] };
-    },
-    { tables: 'all' },
-  ).value;
+  const data = useView<{ answers: RuntimeResult<'answers.list'> }>(bridge, 'settingsTables');
   const noted = todo.length + (health?.now.length ?? 0);
   return (
     <>
@@ -299,49 +278,73 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
         </div>
       ) : null}
       <div className="k-tabs" role="tablist">
-        {SETTINGS_TABS.map(([id, label]) => (
+        {SETTINGS_TABS.filter(([id]) => id !== 'general' || theme).map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
             {label}
           </button>
         ))}
       </div>
-      {tab === 'approvals' ? (
+      {tab === 'general' && theme ? (
+        // (the approved design: each setting one row, its name and help on the left and its control on the right)
+        <div className="rl-narrowcol">
+          <Settings>
+            {appPrefs ? (
+              <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
+                <Switch label="Start at log-in" on={appPrefs.startAtLogin} onChange={(on) => void choosePref('startAtLogin', on)} />
+              </Setting>
+            ) : null}
+            <Setting name="Theme" help="All four are dark. It can be changed any time.">
+              <Select
+                label="Theme"
+                value={theme}
+                onChange={(value) => void chooseTheme(value as Theme)}
+                options={[
+                  { value: 'original', label: 'Original' },
+                  { value: 'graphite', label: 'Graphite' },
+                  { value: 'midnight', label: 'Midnight' },
+                  { value: 'carbon', label: 'Carbon' },
+                ]}
+              />
+            </Setting>
+            {appPrefs ? (
+              <Setting name="Notifications" help="Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle. Clicking one opens it.">
+                <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => void choosePref('notify', on)} />
+              </Setting>
+            ) : null}
+            {appPrefs ? (
+              <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
+                <Button onClick={() => void bridge.host('host.project.remove', {})}>Remove…</Button>
+              </Setting>
+            ) : null}
+          </Settings>
+        </div>
+      ) : tab === 'approvals' ? (
         <div className="k-stack rl-narrowcol">
-          <div className="k-label">
-            <span>Do you agree each plan?</span>
-          </div>
-          <div role="radiogroup" aria-label="Whether you agree each slice's plan before it is built" className="k-stack">
-            {(
-              [
-                ['required', 'Yes, before it is built', "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap."],
-                ['off', 'No', 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.'],
-              ] as const
-            ).map(([value, title, detail]) => (
-              <button type="button" key={value} className="rl-opt" role="radio" aria-checked={review === value} onClick={() => chooseReview(value)}>
-                <span className="rl-radio" aria-hidden="true" />
-                <b>{title}</b>
-                <span className="rl-d">{detail}</span>
-              </button>
-            ))}
-          </div>
-          <div className="k-label">
-            <span>When do you approve?</span>
-          </div>
-          <div role="radiogroup" aria-label="When you review an outcome yourself before it is merged" className="k-stack">
-            {(
-              [
-                ['never', 'Auto', "Nothing waits for you. A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged into your branch by itself."],
-                ['slice', 'Each slice and each milestone', 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, or ask for changes. The finished milestone then waits for you again before it is merged into your branch. You are not asked to read code.'],
-                ['milestone', 'Each milestone', 'Slices are merged into their milestone by themselves. Only the finished milestone waits for you, before it is merged into your branch.'],
-              ] as const
-            ).map(([value, title, detail]) => (
-              <button type="button" key={value} className="rl-opt" role="radio" aria-checked={outcome === value} onClick={() => chooseOutcome(value)}>
-                <span className="rl-radio" aria-hidden="true" />
-                <b>{title}</b>
-                <span className="rl-d">{detail}</span>
-              </button>
-            ))}
-          </div>
+          {/* (each setting one row, as in General: the help says what the chosen option means) */}
+          <Settings>
+            <Setting name="Agree each plan before it is built" help={REVIEW_MEANS[review ?? 'required']}>
+              <Select
+                label="Agree each plan before it is built"
+                value={review ?? 'required'}
+                onChange={(value) => chooseReview(value as 'required' | 'off')}
+                options={[
+                  { value: 'required', label: 'Yes' },
+                  { value: 'off', label: 'No' },
+                ]}
+              />
+            </Setting>
+            <Setting name="Approve the work yourself" help={OUTCOME_MEANS[outcome ?? 'never']}>
+              <Select
+                label="Approve the work yourself"
+                value={outcome === 'milestone' ? 'slice' : (outcome ?? 'never')}
+                onChange={(value) => chooseOutcome(value as 'never' | 'slice' | 'milestone')}
+                options={[
+                  { value: 'never', label: 'Never: added by itself' },
+                  { value: 'slice', label: 'Each slice' },
+                ]}
+              />
+            </Setting>
+          </Settings>
           <div className="k-label">
             <span>Things you have allowed</span>
             <b>{data?.answers.length || ''}</b>
@@ -364,34 +367,24 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
           )}
         </div>
       ) : null}
-      {tab === 'worktrees' ? (
-        <div className="k-stack rl-narrowcol">
-          <p className="rl-muted">Each slice and each milestone is built in a folder of its own, on its own branch, so nothing touches your project until it is merged. They are removed by themselves once merged; what is left over is on the Git page.</p>
-          {data?.worktrees.length ? (
-            <div className="rl-rows">
-              {data.worktrees.map((worktree) => (
-                <div key={worktree.id} className="rl-rowline rl-rowline-top">
-                  <span className="k-grow rl-rowtext">
-                    <b>
-                      <code>{worktree.branch}</code>
-                    </b>
-                    <span className="rl-muted rl-path">{worktree.path}</span>
-                  </span>
-                  <span className={`k-chip ${worktree.state === 'ready' ? 'k-chip-work' : 'k-chip-quiet'}`}>{worktree.state === 'ready' ? 'In use' : worktree.state}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="k-empty">None: nothing is being built.</p>
-          )}
-        </div>
-      ) : null}
     </>
   );
 }
 
-type SettingsTab = 'approvals' | 'worktrees';
-const SETTINGS_TABS: [SettingsTab, string][] = [['approvals', 'Approvals'], ['worktrees', 'Worktrees']];
+/** What each choice of the two approvals settings means, said under the setting. */
+const REVIEW_MEANS: Record<'required' | 'off', string> = {
+  required: "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap.",
+  off: 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.',
+};
+const OUTCOME_MEANS: Record<'never' | 'slice' | 'milestone', string> = {
+  never: "Nothing waits for you. A slice goes into your project by itself once Relay's reviewers approve it.",
+  slice: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, which puts it into your project, or ask for changes. You are not asked to read code.',
+  // (an older value, read as each slice)
+  milestone: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, which puts it into your project, or ask for changes. You are not asked to read code.',
+};
+
+type SettingsTab = 'general' | 'approvals';
+const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals']];
 
 
 /**
@@ -552,6 +545,106 @@ export function FileView({ bridge, path, cwd, sessionId, line, onFile }: { bridg
 }
 
 /**
+ * A file opened anywhere in Relay, over the whole window (signed off 2026-11-27, docs/design/mockups/
+ * chat-files-options.html): its name and folder, ⋯ for the apps that suit it (a page in the browser, a picture or a
+ * PDF in Preview, any file in VS Code or Finder, its path copied), and ✕. Escape, ✕ or a click outside it closes it.
+ */
+export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile }: { bridge: Bridge; path: string; cwd?: string; sessionId?: string; line?: number; onClose(): void; onFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void }) {
+  const found = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.viewer.inRelay', { path, ...(cwd ? { cwd } : {}), ...(sessionId ? { sessionId } : {}) });
+    return answer.ok ? answer.value : null;
+  }, { key: [path, cwd, sessionId] }).value;
+  const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        if (menu) {
+          setMenu(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [menu, onClose]);
+  const file = found?.file ?? path;
+  const name = file.split(/[\\/]/).pop() ?? file;
+  const folder = folderOf(file, cwd ?? null);
+  const act = (action: 'edit' | 'open' | 'reveal' | 'browser') => (setMenu(false), void bridge.host('host.viewer.act', { file, action, ...(sessionId ? { sessionId } : {}) }));
+  const page = !!found?.page || /\.html?$/i.test(name);
+  const picture = /\.(png|jpe?g|gif|webp|svg|pdf)$/i.test(name);
+  const offered: ({ label: string; run(): void } | null)[] = [
+    page ? { label: 'Open in your browser', run: () => act('browser') } : null,
+    picture ? { label: 'Open in Preview', run: () => act('open') } : null,
+    { label: 'Open in VS Code', run: () => act('edit') },
+    { label: 'Show in Finder', run: () => act('reveal') },
+  ];
+  const items = offered.filter((item): item is { label: string; run(): void } => !!item);
+  return (
+    <div className="k-fmodal" onClick={(event) => (event.target === event.currentTarget ? onClose() : undefined)}>
+      <div className="k-fbox" role="dialog" aria-label={name}>
+        <header className="k-fbar">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 2.5h5l3 3v8H4z M9 2.5v3h3" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
+          <b>{name}</b>
+          <span className="k-fpath" title={file}>
+            {folder}
+          </span>
+          <span className="k-grow" />
+          <span className="k-fmenu">
+            <button type="button" className="k-ficon" aria-haspopup="menu" aria-expanded={menu} title="Open it elsewhere" onClick={() => setMenu(!menu)}>
+              ⋯
+            </button>
+            {menu ? (
+              <div className="k-fmenu-list" role="menu">
+                {items.map((item) => (
+                  <button key={item.label} type="button" role="menuitem" onClick={item.run}>
+                    {item.label}
+                  </button>
+                ))}
+                <hr />
+                <button type="button" role="menuitem" onClick={() => (setMenu(false), void navigator.clipboard?.writeText(file))}>
+                  Copy its path
+                </button>
+              </div>
+            ) : null}
+          </span>
+          <button type="button" className="k-ficon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+            ✕
+          </button>
+        </header>
+        <div className="k-fbody" onClick={() => (menu ? setMenu(false) : undefined)}>
+          {/* (the file's own page bar is the modal's header: nothing it would put there is drawn twice) */}
+          <InsideRelay.Provider value={{ actions: null, title: null, openFile: (other) => onFile(other, { cwd, sessionId }) }}>
+            {found === undefined ? (
+              <p className="rl-muted rl-mid">Opening {name}…</p>
+            ) : found === null ? (
+              <p className="rl-muted rl-mid">{path} could not be opened.</p>
+            ) : found.page ? (
+              <iframe className="rl-page" title={name} sandbox="allow-scripts allow-modals" src={found.page} />
+            ) : (
+              <div className="rl-embed rl-embed-fill">
+                <Viewer bridge={bridge} file={found.file} src={found.src} line={line} sessionId={sessionId} pdfWorker={found.pdfWorker} onFile={onFile} />
+              </div>
+            )}
+          </InsideRelay.Provider>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A file's folder as Relay says it: inside the project, from there; else as it is, home written as ~. */
+function folderOf(path: string, cwd: string | null): string {
+  const folder = path.replace(/[\\/][^\\/]*$/, '');
+  const base = cwd?.replace(/\/+$/, '');
+  return base && (folder === base || folder.startsWith(`${base}/`)) ? folder.slice(base.length + 1) : folder.replace(/^\/Users\/[^/]+/, '~');
+}
+
+/**
  * A web page an agent made (a mock-up), shown live in the middle of Relay: in a sealed frame, its own scripts
  * running, with nothing from the network. Reload reads it again as it is now.
  */
@@ -592,7 +685,9 @@ export function LogView({ bridge }: { bridge: Bridge }) {
  * Git: the project's branches as a picture (main, each milestone's branch, each slice's, and where they
  * merged), what was left behind for the owner to decide, then everything Relay did, folded.
  */
-export function GitSection({ bridge, git, act, now, selected, onPick, onCommits, names }: { /** Plain chats' job branches, by the chat each belongs to. */ names?: ReadonlyMap<string, string>;  bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
+export function GitSection({ bridge, git, act, now, selected, onPick, onCommits }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
+  const [tab, setTab] = useState<'branches' | 'worktrees'>('branches');
+  const worktrees = useView<RuntimeResult<'worktrees.list'>>(bridge, 'worktrees');
   return (
     <>
       <PageTitle>Git</PageTitle>
@@ -604,16 +699,49 @@ export function GitSection({ bridge, git, act, now, selected, onPick, onCommits,
       ) : (
         <>
           {git.leftovers.length ? <div className="rl-subject">{leftBehind(git, act)}</div> : null}
-          <h2 className="rl-s">Branches</h2>
-          <p className="rl-muted">Click a commit to see what it changed.</p>
-          <GitGraph bridge={bridge} now={now} selected={selected} onPick={onPick} onCommits={onCommits} names={names} />
-          <details className="k-fold">
-            <summary>Everything Relay did with git, step by step</summary>
-            <div className="rl-subject">{gitLog(git, now)}</div>
-          </details>
+          {/* (two tabs: the branches as a picture, and the folders the work is built in, moved here from Settings: the owner, 2026-11-28) */}
+          <Tabs<'branches' | 'worktrees'> label="Git" tabs={[{ id: 'branches', label: 'Branches' }, { id: 'worktrees', label: 'Worktrees', n: worktrees?.length || undefined }]} value={tab} onChange={setTab} />
+          {tab === 'branches' ? (
+            <>
+              <p className="rl-muted">Click a commit to see what it changed.</p>
+              <GitGraph bridge={bridge} now={now} selected={selected} onPick={onPick} onCommits={onCommits} />
+              <details className="k-fold">
+                <summary>Everything Relay did with git, step by step</summary>
+                <div className="rl-subject">{gitLog(git, now)}</div>
+              </details>
+            </>
+          ) : (
+            <Worktrees worktrees={worktrees} />
+          )}
         </>
       )}
     </>
+  );
+}
+
+/** The folders each slice and milestone is built in, while they are kept: the Git page's second tab. */
+function Worktrees({ worktrees }: { worktrees: RuntimeResult<'worktrees.list'> | undefined }) {
+  return (
+    <div className="k-stack rl-narrowcol">
+      <p className="rl-muted">Each slice and each milestone is built in a folder of its own, on its own branch, so nothing touches your project until it is merged. They are removed by themselves once merged.</p>
+      {worktrees?.length ? (
+        <div className="rl-rows">
+          {worktrees.map((worktree) => (
+            <div key={worktree.id} className="rl-rowline rl-rowline-top">
+              <span className="k-grow rl-rowtext">
+                <b>
+                  <code>{worktree.branch}</code>
+                </b>
+                <span className="rl-muted rl-path">{worktree.path}</span>
+              </span>
+              <span className={`k-chip ${worktree.state === 'ready' ? 'k-chip-work' : 'k-chip-quiet'}`}>{worktree.state === 'ready' ? 'In use' : worktree.state}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="k-empty">None: nothing is being built.</p>
+      )}
+    </div>
   );
 }
 

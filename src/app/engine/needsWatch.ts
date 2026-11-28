@@ -1,0 +1,73 @@
+import { needKinds, needsOf, type Need, type NeedKind } from '../../shared/needs';
+import type { Dashboard } from '../../shared/contracts/dashboard';
+import type { Plan } from '../../shared/contracts/plan';
+import type { ViewHub } from '../../runtime/views/ViewHub';
+
+/** A notification: what it says, and what clicking it opens. */
+export interface Notice {
+  title: string;
+  body: string;
+  open: { kind: 'chat'; sessionId: string } | { kind: 'slice'; specPath: string } | { kind: 'home' };
+}
+
+/** The kinds of need a notification is shown for (owner, 2026-11-26): a question, a decision, a plan to agree, something agents couldn't settle. */
+const NOTIFIED = new Set<Need['why']>(['answer', 'decision', 'agree', 'failed']);
+
+/** What a notification says about a need, or nothing when it is not one that notifies. */
+export function noticeOf(need: Need, plan: Plan | undefined, project: string): Notice | undefined {
+  if (!NOTIFIED.has(need.why)) {
+    return undefined;
+  }
+  const slice = need.specPath ? plan?.milestones.flatMap((milestone) => milestone.slices).find((one) => one.specPath === need.specPath) : undefined;
+  const title = `Relay · ${project}`;
+  if (need.ask && (need.why === 'answer' || need.why === 'decision')) {
+    const said = need.ask.text.split('\n')[0].slice(0, 160);
+    return { title, body: `${need.ask.agent} ${need.why === 'answer' ? 'asks' : 'needs a decision'}: ${said}`, open: slice ? { kind: 'slice', specPath: slice.specPath } : { kind: 'chat', sessionId: need.ask.chatId } };
+  }
+  if (need.why === 'agree' && slice) {
+    return { title, body: `Plan to agree: ${slice.title}`, open: { kind: 'slice', specPath: slice.specPath } };
+  }
+  if (need.why === 'failed') {
+    return slice ? { title, body: `Agents couldn't finish: ${slice.title}`, open: { kind: 'slice', specPath: slice.specPath } } : need.ask ? { title, body: `${need.ask.agent} couldn't finish: ${need.ask.text.split('\n')[0].slice(0, 160)}`, open: { kind: 'chat', sessionId: need.ask.chatId } } : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * What needs the owner, for the menu bar and notifications (docs/plans/relay-app.md, A.10): the one list Home draws
+ * (`needsOf`), read from the views the engine keeps current. `count` is told each time the number changes; `notify`
+ * once for each need that is new since the last look, never for what was already waiting when Relay started.
+ */
+export function watchNeeds(views: ViewHub, project: string, out: { count(n: number, kinds: Record<NeedKind, number>): void; notify(notice: Notice): void }): () => void {
+  let seen: Set<string> | undefined;
+  let told = '';
+  const look = () => {
+    const plan = views.current('plan') as Plan | undefined;
+    const dashboard = views.current('dashboard') as Dashboard | undefined;
+    if (!plan || !dashboard) {
+      return;
+    }
+    const needs = needsOf(plan, dashboard);
+    // (told whenever how many, or of which kinds, changes)
+    const kinds = needKinds(needs);
+    const now = JSON.stringify(kinds);
+    if (now !== told) {
+      told = now;
+      out.count(needs.length, kinds);
+    }
+    const first = !seen;
+    const before = seen ?? new Set<string>();
+    seen = new Set(needs.map((need) => need.key));
+    if (first) {
+      return;
+    }
+    for (const need of needs.filter((one) => !before.has(one.key))) {
+      const notice = noticeOf(need, plan, project);
+      if (notice) {
+        out.notify(notice);
+      }
+    }
+  };
+  const stops = [views.watch('plan', look), views.watch('dashboard', look)];
+  return () => stops.forEach((stop) => stop());
+}

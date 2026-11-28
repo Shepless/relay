@@ -30,6 +30,8 @@ export interface OpenRequest {
   mcpServers?: McpServerSpec[];
   /** Sign in first, with this method of the runner's (the user chose it on the sign-in card). */
   authenticate?: string;
+  /** Folders outside `cwd` the agent may also work in (absolute), when the runner can be told of them. */
+  folders?: string[];
 }
 
 /** The runner will not open a session until the user has signed in to it. */
@@ -50,6 +52,10 @@ export interface RunnerCapabilities {
   close: boolean;
   /** Accepts images in prompts. */
   images: boolean;
+  /** Takes a message into the turn that is running, without stopping it (steering). */
+  steer?: boolean;
+  /** Can be given folders outside its working folder to work in too. */
+  folders?: boolean;
 }
 
 export interface RunnerOption {
@@ -104,6 +110,11 @@ export interface RunnerAdapter {
   sendTurn(turn: TurnRequest): Promise<TurnEnd>;
   /** Asks the runner to stop the running turn. The turn's own promise reports the end. */
   stopTurn(): Promise<void>;
+  /**
+   * Gives the running turn a message to read now, without stopping it. True when the runner took it into that turn;
+   * false when it could not (no turn running, or the runner cannot steer), and nothing was sent.
+   */
+  steer?(parts: PromptPart[]): Promise<boolean>;
   /** Passes the user's answer to a waiting question. False when the runner is not waiting on it. */
   answerQuestion(questionId: string, answer: QuestionAnswer): boolean;
   setOption(optionId: string, value: string): Promise<RunnerOption[]>;

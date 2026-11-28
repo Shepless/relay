@@ -1,16 +1,79 @@
 import { createContext, useContext, useState } from 'react';
 import { marked, type Token, type Tokens } from 'marked';
 import type { ReactNode } from 'react';
+import { fileLink } from './links';
 
 /**
  * Markdown drawn as React elements from marked's tokens. No HTML string is ever injected: raw HTML
  * in an agent's answer is shown as the text it is. Links are handed to `onLink`; nothing navigates.
  */
-export function Markdown({ text, onLink, imagesFrom }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string }) {
+export function Markdown({ text, onLink, imagesFrom, fileLinks = false }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string; /** A link to a file in the project is shown as its name and lines ("siray.service.ts:347–350"), not its whole path (a chat). */ fileLinks?: boolean }) {
   return (
     <ImagesFrom.Provider value={imagesFrom}>
-      <div className="md">{blocks(marked.lexer(text), onLink)}</div>
+      <FileLinks.Provider value={fileLinks}>
+        <div className="md">{blocks(marked.lexer(text), onLink)}</div>
+      </FileLinks.Provider>
     </ImagesFrom.Provider>
+  );
+}
+
+const FileLinks = createContext(false);
+
+/** A file that can be looked at, named with its folder ("design/dashboard-layout/mockup.html"). */
+const VIEWABLE = /(?<![\w/.-])((?:~?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+\.(?:html?|pdf|png|jpe?g|gif|webp|svg|mp4|webm|mov|md|markdown))(?![\w/-])/gi;
+
+/**
+ * Text, where files are links (a chat, signed off 2026-11-27): a file it names that can be looked at becomes a link
+ * by its name, as the agent's own links are. Elsewhere, and in code that is more than a path, it is as written.
+ */
+function Named({ text, onLink, code = false }: { text: string; onLink: LinkHandler; code?: boolean }) {
+  const linking = useContext(FileLinks);
+  if (!linking || !onLink) {
+    return code ? <code>{text}</code> : <>{text}</>;
+  }
+  if (code) {
+    // (a path in code: a link only when the code is just that path)
+    const whole = new RegExp(`^${VIEWABLE.source}$`, 'i').exec(text.trim());
+    return whole ? <MdLink href={whole[1]} onLink={onLink}>{whole[1]}</MdLink> : <code>{text}</code>;
+  }
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(VIEWABLE)) {
+    const at = match.index ?? 0;
+    parts.push(text.slice(last, at));
+    parts.push(
+      <MdLink key={at} href={match[1]} onLink={onLink}>
+        {match[1]}
+      </MdLink>,
+    );
+    last = at + match[0].length;
+  }
+  if (!parts.length) {
+    return <>{text}</>;
+  }
+  parts.push(text.slice(last));
+  return <>{parts}</>;
+}
+
+/** A link: opened by Relay, never by the page. A file's link, where asked for, is its name and lines. */
+function MdLink({ href, onLink, children }: { href: string; onLink: LinkHandler; children: ReactNode }) {
+  const short = useContext(FileLinks);
+  const file = short ? fileLink(href) : undefined;
+  const lines = /#L(\d+)(?:-L?(\d+))?$/.exec(href);
+  // (only where the link's own words are a path or a file name: words chosen for it are kept)
+  const named = file && /^[\w./~-]+$/.test(typeof children === 'string' ? children : '') || (file && Array.isArray(children) && children.length === 1 && typeof children[0] === 'string' && /^[\w./~-]+$/.test(children[0]));
+  return (
+    <a
+      href="#"
+      title={href}
+      className={file ? 'k-fl' : undefined}
+      onClick={(event) => {
+        event.preventDefault();
+        onLink?.(href);
+      }}
+    >
+      {file && named ? `${file.path.split('/').pop()}${lines ? `:${lines[1]}${lines[2] ? `–${lines[2]}` : ''}` : ''}` : children}
+    </a>
   );
 }
 
@@ -140,7 +203,7 @@ function inline(tokens: Token[] | undefined, onLink: LinkHandler): ReactNode[] {
     switch (token.type) {
       case 'text': {
         const text = token as Tokens.Text;
-        return text.tokens ? <span key={key}>{inline(text.tokens, onLink)}</span> : unescape(text.text);
+        return text.tokens ? <span key={key}>{inline(text.tokens, onLink)}</span> : <Named key={key} text={unescape(text.text)} onLink={onLink} />;
       }
       case 'escape':
         return (token as Tokens.Escape).text;
@@ -151,23 +214,16 @@ function inline(tokens: Token[] | undefined, onLink: LinkHandler): ReactNode[] {
       case 'del':
         return <del key={key}>{inline((token as Tokens.Del).tokens, onLink)}</del>;
       case 'codespan':
-        return <code key={key}>{unescape((token as Tokens.Codespan).text)}</code>;
+        return <Named key={key} text={unescape((token as Tokens.Codespan).text)} onLink={onLink} code />;
       case 'br':
         return <br key={key} />;
       case 'link': {
         const link = token as Tokens.Link;
         return (
-          <a
-            key={key}
-            href="#"
-            title={link.href}
-            onClick={(event) => {
-              event.preventDefault();
-              onLink?.(link.href);
-            }}
-          >
-            {inline(link.tokens, onLink)}
-          </a>
+          <MdLink key={key} href={link.href} onLink={onLink}>
+            {/* (its own words as written: a file named in them is not a link inside a link) */}
+            {link.tokens?.every((part) => part.type === 'text' || part.type === 'codespan' || part.type === 'escape') ? unescape(link.text) : inline(link.tokens, undefined)}
+          </MdLink>
         );
       }
       case 'image':

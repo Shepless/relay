@@ -1,11 +1,20 @@
-import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
 import type { RelayActions, Said, Who } from '../runtime/orchestration/relayActions';
 import type { PlanMilestone, PlanSlice } from '../shared/contracts/plan';
 import { MAIN_TARGET } from '../shared/contracts/product';
-import type { healthHost } from './health';
-import type { knowledgeHost } from './knowledge';
-import type { planHost } from './plan';
+import type { HealthReport } from '../shared/contracts/health';
+import type { KnowledgeMap } from '../shared/contracts/knowledge';
+import type { createPlan } from './PlanService';
+
+/** The knowledge topics, as the Knowledge screen has them (the extension's knowledge part; the app's in stage 1 step 4). */
+export interface AgentKnowledge {
+  get(): KnowledgeMap;
+  refresh(name: string, depth: 'quick'): Promise<{ problem: string | null }>;
+}
+/** What Relay has noticed about itself (the extension's health part; the app's in stage 1 step 4). */
+export interface AgentHealth {
+  get(): HealthReport;
+}
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ');
 const said = (text: string): Said => ({ problem: null, said: text });
@@ -20,13 +29,14 @@ const section = (title: string, lines: string[]) => (lines.length ? ['', `${titl
  */
 export function agentTools(
   runtime: Runtime,
-  plan: ReturnType<typeof planHost>,
-  knowledge: ReturnType<typeof knowledgeHost>,
-  health: ReturnType<typeof healthHost>,
+  plan: ReturnType<typeof createPlan>,
+  /** The project's main folder. */
+  rootOf: () => string | undefined,
+  knowledge: AgentKnowledge | undefined,
+  health: AgentHealth | undefined,
   /** Opens a file in Relay's viewer for a chat; says why not when the file is nowhere. */
   showFile: (file: string, sessionId: string) => Promise<string | null>,
 ): RelayActions {
-  const rootOf = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const norm = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
   const find = (slice: string): { milestone: PlanMilestone; slice: PlanSlice } | undefined => {
     const want = norm(slice);
@@ -128,7 +138,11 @@ export function agentTools(
       if (root && !saved.added && saved.specPath) {
         runtime.sliceRecords.asked(root, saved.specPath, `${by(who)}, changed its ${input.plan ? 'plan' : 'line in its milestone'}`);
       }
-      return said(`${saved.added ? 'Added' : 'Saved'} the slice ${saved.specPath}. It shows on the user's Roadmap now. ${saved.toAgree ? 'Its plan is the user\'s to agree there: do not ask them in the chat whether to go ahead, and do not build it until they have.' : 'It can be built when its turn comes (slice_build).'}`);
+      // (asked for in a chat with the owner: building it is the next step, as asking was the go-ahead)
+      const chat = runtime.journal.getSession(who.sessionId);
+      const askedInChat = !!chat && chat.dispatchId === null && chat.runner?.byOwner === true;
+      const next = askedInChat ? 'The user asked for it in this chat, so start it now with slice_build.' : saved.toAgree ? 'Its plan is the user\'s to agree there: do not ask them in the chat whether to go ahead, and do not build it until they have.' : 'It can be built when its turn comes (slice_build).';
+      return said(`${saved.added ? 'Added' : 'Saved'} the slice ${saved.specPath}. It shows on the user's Roadmap now. ${next}`);
     },
     async removeSlice(who, input) {
       const found = find(input.slice);
@@ -147,14 +161,18 @@ export function agentTools(
       if (!root || !found) {
         return noSlice(input.slice);
       }
-      const started = await plan.build(found.slice.specPath, false);
+      // Asked for in a chat with the owner: asking was the go-ahead, so its plan counts as agreed (B.3). A slice planned
+      // on the Roadmap is the owner's to agree and build there
+      const chat = runtime.journal.getSession(who.sessionId);
+      const askedInChat = !!chat && chat.dispatchId === null && chat.runner?.byOwner === true;
+      const started = await plan.build(found.slice.specPath, askedInChat);
       if (started.problem) {
         return refused(started.problem);
       }
       if (started.needsAgreement) {
         return refused(started.needsAgreement === 'draft' ? 'its plan is the user\'s to agree first, on their Roadmap. Tell them it is ready to agree; do not build it until they have.' : 'its plan was changed after the user agreed it, so it is theirs to agree again, on their Roadmap.');
       }
-      runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be built`);
+      runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be built${askedInChat ? ', as the user asked in that chat' : ''}`);
       return said(`Building ${found.slice.title} has started, in a chat of its own. Relay builds, tests, reviews and merges it; you do not need to wait for it or watch it.`);
     },
     async tryAgain(who, input) {
@@ -170,12 +188,10 @@ export function agentTools(
       if (!found) {
         return input.slice ? noSlice(input.slice) : refused('say which slice or which milestone');
       }
-      // (said before it is tried: trying again can start a new build, whose history begins after this)
+      // (in its history only once it is tried, and before the new build's own history begins: one that is refused
+      // asked for nothing, and a slice whose last job is still under way is not built again)
       const failed = found.slice.record?.state === 'failed';
-      if (failed) {
-        runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be tried again`);
-      }
-      const problem = await plan.retry(found.slice.specPath);
+      const problem = await plan.retry(found.slice.specPath, failed ? () => runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be tried again`) : undefined);
       return problem ? refused(problem) : said(`${found.slice.title} is being tried again. Read roadmap_item in a moment to see how it went.`);
     },
     async mark(who, input) {
@@ -198,6 +214,41 @@ export function agentTools(
       runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, sent it back with changes for the user`);
       const problem = await plan.requestSliceChanges(found.slice.specPath, input.changes);
       return problem ? refused(problem) : said(`${found.slice.title} is back with its builder, with the changes to make.`);
+    },
+    async services(_who, input) {
+      const services = await plan.runServices();
+      if (!services.length) {
+        return refused('the product has no services Relay can see: Relay does not know how to run it yet, or it has never been started');
+      }
+      if (input.do === 'list') {
+        return said(services.map((service) => `- ${service.name}: ${service.state}${service.port ? `, port ${service.port}` : ''}${service.exitCode !== null ? `, exit code ${service.exitCode}` : ''}`).join('\n'));
+      }
+      const service = services.find((candidate) => candidate.name === input.name);
+      if (!service) {
+        return refused(`there is no service "${input.name ?? ''}". The services: ${services.map((candidate) => candidate.name).join(', ')}`);
+      }
+      if (input.do === 'log') {
+        const log = await plan.runServiceLog(service.name);
+        return said(log.trim() ? `${service.name}'s log, newest last:\n${log.slice(-8000)}` : `${service.name} has printed nothing.`);
+      }
+      const problem = await plan.runRestartService(service.name);
+      return problem ? refused(problem) : said(`${service.name} is restarted. Tell the user.`);
+    },
+    async backups(_who, input) {
+      const view = await plan.runGet();
+      if (input.do === 'now') {
+        const problem = await plan.runBackup();
+        return problem ? refused(problem) : said("The user's data is backed up. They can restore it from Product › Your data.");
+      }
+      const backups = view.backups ?? [];
+      const where = view.recipe?.content?.length ? view.recipe.content.join(', ') : view.recipe?.backup ? 'its database, with its own backup command' : '';
+      return said(
+        [
+          where ? `What is backed up: ${where}. A backup is taken before any work goes into the project.` : 'Relay does not know where the product keeps its data yet, so nothing is backed up. Lead can add it to .relay/run.json ("content", or "backup" and "restore").',
+          backups.length ? `The last ${backups.length}, newest first (only the user can restore one, from Product › Your data):` : 'No backups yet.',
+          ...backups.map((backup) => `- ${new Date(backup.at).toISOString().slice(0, 16).replace('T', ' ')}: ${backup.why}`),
+        ].join('\n'),
+      );
     },
     async product(_who, input) {
       const view = await plan.runGet();
@@ -299,6 +350,9 @@ export function agentTools(
       );
     },
     async knowledge(_who, input) {
+      if (!knowledge) {
+        return refused('knowledge is not in the Relay app yet; it comes with its next step');
+      }
       const topics = knowledge.get().topics;
       if (input.refresh) {
         const topic = topics.find((candidate) => candidate.name === input.refresh || candidate.title === input.refresh);
@@ -324,6 +378,9 @@ export function agentTools(
       return problem ? refused(problem) : said('It is open in Relay in front of the user. Tell them in a line what they are looking at and what you want to know from them.');
     },
     async health() {
+      if (!health) {
+        return refused('Relay’s health check is not in the Relay app yet; it comes with its next step');
+      }
       const report = health.get();
       const line = (finding: (typeof report.now)[number]) => `- ${day(finding.at)} [${finding.severity}] ${finding.what} (${finding.count} time${finding.count === 1 ? '' : 's'})`;
       return said(report.now.length + report.earlier.length ? [...section('Wrong now', report.now.map(line)), ...section('Seen earlier in this window', report.earlier.slice(0, 20).map(line))].join('\n').trim() : 'Relay has noticed nothing wrong with itself.');

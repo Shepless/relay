@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
 import type { Run } from '../../shared/contracts/orchestration';
 import type { Changes } from '../changes/Changes';
@@ -53,6 +54,13 @@ export interface UpkeepDeps {
   log: RuntimeLog;
   agents(): { name: string; runnerKind: string }[];
   host: UpkeepHost | undefined;
+  /** A knowledge task changed files that are not knowledge: noted in Health (see SessionManagerDeps.guarded). */
+  guarded?(sessionId: string): void;
+}
+
+/** A topic kept outside the folder the agent works in (in Relay's records): its AI tool is told it may work there too. */
+function foldersOf(task: UpkeepTask): string[] | undefined {
+  return isAbsolute(task.dir) ? [task.dir] : undefined;
 }
 
 /**
@@ -165,7 +173,7 @@ export class Upkeep {
       }
       const before = await this.deps.changes.snapshot(folder, { runId });
       this.deps.host?.started?.({ task });
-      const started = orchestrator.startTask(run, { title: task.title, spec: task.spec, role: 'other', agent: task.agent, route: task.route, mayChange: true });
+      const started = orchestrator.startTask(run, { title: task.title, spec: task.spec, role: 'other', agent: task.agent, route: task.route, mayChange: true, folders: foldersOf(task) });
       if (!started.ok) {
         await this.finish(folder, task, 'failed');
         continue;
@@ -196,7 +204,7 @@ export class Upkeep {
   async startAlone(task: UpkeepTask, cwd: string): Promise<Session | undefined> {
     const { sessions, journal, log } = this.deps;
     const agent = this.deps.agents().find((candidate) => candidate.name === task.agent);
-    const opened = await sessions.open({ agentName: task.agent, runnerKind: task.route?.runnerKind ?? agent?.runnerKind ?? 'generic', cwd, route: task.route, mayChange: true });
+    const opened = await sessions.open({ agentName: task.agent, runnerKind: task.route?.runnerKind ?? agent?.runnerKind ?? 'generic', cwd, route: task.route, mayChange: true, folders: foldersOf(task) });
     if (!opened.ok) {
       log.warn('upkeep.not_started', { topic: task.topic });
       await this.finish(cwd, task, 'failed');
@@ -264,6 +272,7 @@ export class Upkeep {
         ? `This task may only change knowledge files. It also changed ${named}; Relay put ${one ? 'that file' : 'those files'} back.`
         : `This task may only change knowledge files. While it worked, ${named} also changed. Relay cannot tell whether it or you changed ${one ? 'it' : 'them'}, so ${one ? 'it is' : 'they are'} left as ${one ? 'it is' : 'they are'}; undo ${one ? 'it' : 'them'} from this chat's changes if the task did it.`;
       this.deps.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'knowledge_outside', text } });
+      this.deps.guarded?.(sessionId);
       this.deps.log.warn('upkeep.outside_knowledge', { sessionId, files: outside.length, putBack: ownCopy });
     }
   }

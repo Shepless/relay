@@ -28,6 +28,11 @@ export interface ToolContext {
   propose(caller: string, input: { kind: 'note' | 'topic'; topic?: string; title?: string; text: string; why?: string }): Outcome<Record<string, unknown>>;
   /** True when the session may coordinate workers of its own (the depth limit). */
   mayCoordinate(session: Session): boolean;
+  /**
+   * True when the session is building a slice: it, or the chat it works for, is in charge of a slice's job. Only
+   * there are builds started by hand; anywhere else a change to the project is a slice (B.1). Without it: anywhere.
+   */
+  buildsSlice?(session: Session): boolean;
   /** The session's agent is set to read only: it may look at the roadmap and the project through Relay, not change them. */
   readOnly?(session: Session): boolean;
   /** What Relay's screens can do with the roadmap, the product and the project (see relayActions.ts). Absent without a host. */
@@ -40,6 +45,7 @@ export interface ToolContext {
     check(caller: string, input: { runId: string }): Outcome<Record<string, unknown>>;
     roadmapStatus(caller: string): Outcome<Record<string, unknown>>;
     writeReport(caller: string, input: { title: string; content: string }): Outcome<Record<string, unknown>>;
+    saveDesign(caller: string, input: { feature: string; files: { name: string; text: string }[] }): Outcome<Record<string, unknown>>;
     taskDone(caller: string, input: { task: number }): Outcome<Record<string, unknown>>;
     evidence(caller: string, input: { check: number; result: 'passed' | 'failed'; what: string; files?: string[] }): Outcome<Record<string, unknown>>;
   };
@@ -240,7 +246,7 @@ export const TOOLS: readonly Tool[] = [
     audience: 'chat',
     description: 'Add a slice to a milestone, or change one: its title, its plan, what it needs first, the files it changes, its place in the list. It is saved at once and shows on the user\'s Roadmap. A plan changed after the user agreed it is theirs to agree again. Use this, not an edit of the files by hand.',
     input: z.object({
-      milestone: id(MILESTONE),
+      milestone: id(`${MILESTONE} A change asked for in a chat that belongs to no planned milestone goes in "side-requests" (Side Requests), made the first time it is needed.`),
       slice: z.string().min(1).optional().describe('The slice to change, by its plan file. Leave out to add a new one: Relay names its file.'),
       title: z.string().min(2).max(120).optional().describe('Its title. Needed for a new one.'),
       plan: z.string().min(40).optional().describe('Its whole plan, in markdown, with "## Outcome", "## Acceptance" and "## Tasks" as roadmap_status describes. Needed for a new one; for an existing one it replaces the plan.'),
@@ -293,6 +299,20 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.product(who, args)),
   }),
   tool({
+    name: 'product_services',
+    audience: 'chat',
+    description: 'The running product\'s services, as Product › Services has them (each container of a Docker Compose product, or the product itself as "app"): list them with their state and port, read one\'s log (newest last), or restart one. Read a stopped service\'s log to tell the user why it stopped; tell them when you restart one.',
+    input: z.object({ do: z.enum(['list', 'log', 'restart']), name: z.string().min(1).optional().describe('For log and restart: the service, as list names it.') }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.services(who, args)),
+  }),
+  tool({
+    name: 'product_backup',
+    audience: 'chat',
+    description: 'The backups of the user\'s data, as Product › Your data has them: list them (and what is backed up), or take one now. One is taken by itself before any work goes into the project. Restoring is the user\'s alone, from that page.',
+    input: z.object({ do: z.enum(['list', 'now']) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.backups(who, args)),
+  }),
+  tool({
     name: 'tests_run',
     audience: 'chat',
     description: 'Have Relay run the project\'s tests: on a slice\'s work as it is now (slice), on a milestone\'s combined work so far (milestone), or, with neither, on the project as it is in the user\'s own folder. Returns at once; the result arrives as a message.',
@@ -323,7 +343,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'show_file',
     audience: 'chat',
-    description: 'Open a file in Relay in front of the user, to look at: a mock-up or any web page (shown live), a picture, a PDF, a document, code. Use it whenever you have something for them to see. Never tell them to run a command to open a file, and never give them a path to find.',
+    description: 'Show the user a file in Relay, to look at: a mock-up or any web page (shown live), a picture, a PDF, a document, code. It appears as a line in your reply that opens it, and as a notice if they are elsewhere; it does not open by itself, so say "I\'ve shown you …", not that it is open in front of them. Use it whenever you have something for them to see. Never tell them to run a command to open a file, and never give them a path to find.',
     input: z.object({ path: z.string().min(1).describe('The file, as a full path, or a path from your folder or the project\'s top folder.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.show(who, args)),
   }),
@@ -333,6 +353,19 @@ export const TOOLS: readonly Tool[] = [
     description: 'Save a report (markdown) in the project\'s .relay/reports folder, where the user and later runs can find it. Returns its path.',
     input: z.object({ title: z.string().min(1), content: z.string().min(1) }),
     run: (context, caller, args) => context.procedures.writeReport(caller, args),
+  }),
+  tool({
+    name: 'save_design',
+    audience: 'any',
+    description: 'Save a design to look at before it is built (a mock-up page and its short spec) in Relay\'s own records for this project, not in the project: nothing in the project changes. Returns each file\'s full path; give those paths in your report. Saving the same feature again replaces its files.',
+    input: z.object({
+      feature: z.string().min(1).max(60).describe('The feature, in a few words ("settings page"): its folder.'),
+      files: z
+        .array(z.object({ name: z.string().regex(/^[\w.-]+\.(html|md|css|js|svg|png|json)$/i).describe('A file name, such as mockup.html or spec.md.'), text: z.string().min(1).describe('The whole file.') }))
+        .min(1)
+        .max(8),
+    }),
+    run: (context, caller, args) => context.procedures.saveDesign(caller, args),
   }),
   tool({
     name: 'report_done',
@@ -454,10 +487,12 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'write_report', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run']);
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
 const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run', 'knowledge_status']);
+/** Of those, the ones an agent that plans but never edits (the Lead) still uses in its chats: they act through Relay, not on the files. */
+const ROADMAP_KEEPING = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run', 'knowledge_status']);
 /** A call to one of them that only reads: what is running and its log, the knowledge topics as they stand. */
 const relayReads = (name: string, args: Record<string, unknown>): boolean => (name === 'product_run' && (args.do === 'status' || args.do === 'log')) || (name === 'knowledge_status' && args.refresh === undefined);
 
@@ -474,12 +509,23 @@ export async function callTool(context: ToolContext, caller: string, name: strin
   if (!checked.ok) {
     return { text: `Refused: the arguments are not valid (${checked.issues.join('; ')}).`, isError: true };
   }
-  // An agent set to read only looks through Relay's own actions; it changes nothing with them
   const session = context.session(caller);
-  if (session && RELAY_CHANGES.has(name) && context.readOnly?.(session) && !relayReads(name, checked.value)) {
+  // Outside a slice's build, nothing is built by hand: a change to the project is a slice, written and started
+  // with the slice tools; helpers only look and answer
+  const building = !session || !context.buildsSlice || context.buildsSlice(session);
+  const given = checked.value as { role?: unknown; specPath?: unknown };
+  if (!building && (name === 'review_loop_start' || (name === 'task_create' && given.role === 'build') || (name === 'run_create' && given.specPath))) {
+    return { text: `Refused: here, a change to the project is a slice. Write it with slice_save (in the milestone it belongs to, or in Side Requests when none fits) and start it with slice_build: Relay builds, tests and reviews it. Helpers you start with task_create and worker_start only look and answer.`, isError: true };
+  }
+  // An agent set to read only looks through Relay's own actions; it changes nothing with them. In a chat with the
+  // owner (not a helper's) it may still keep the roadmap with them: they change Relay's records, not the project's files
+  if (session && RELAY_CHANGES.has(name) && context.readOnly?.(session) && !relayReads(name, checked.value) && (session.dispatchId !== null || !ROADMAP_KEEPING.has(name))) {
     return { text: `Refused: you are set to read only, so you cannot use ${name} to change anything. Tell the user what you would do; they can do it, or ask an agent that may.`, isError: true };
   }
   const reply = await found.run(context, caller, checked.value);
+  if (!building && name === 'task_create' && reply.ok && typeof reply.value.taskId === 'string') {
+    context.orchestrator.lookOnlyTask(reply.value.taskId);
+  }
   // (an answer that is only words is given as words, not wrapped)
   const words = reply.ok && Object.keys(reply.value).length === 1 && typeof reply.value.text === 'string' ? reply.value.text : undefined;
   return reply.ok ? { text: words ?? JSON.stringify(reply.value), isError: false } : { text: `Refused: ${reply.detail}`, isError: true };

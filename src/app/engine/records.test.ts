@@ -1,0 +1,148 @@
+import * as assert from 'assert';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { loadWorkspaceRoadmap, readSliceSpec } from '../../roadmap/Roadmap';
+import { projectRelative, recordPath, recordsInProject, recordsRoot, useRecordsRoot } from '../../runtime/records';
+import { moveRecordsOutOfProject, RecordsCommitter } from './records';
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+const IN_PROJECT = (project: string) => path.join(project, '.relay');
+
+function repo(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.name', 'Owner');
+  git(dir, 'config', 'user.email', 'owner@example.com');
+  git(dir, 'config', 'commit.gpgsign', 'false');
+  return dir;
+}
+
+function write(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+suite('The app: records kept outside the project', () => {
+  let tmp: string;
+  setup(() => (tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-records-')))));
+  teardown(() => {
+    useRecordsRoot(IN_PROJECT);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test('in the extension a project’s records are its own .relay/, exactly as before', () => {
+    useRecordsRoot(IN_PROJECT);
+    assert.strictEqual(recordsRoot('/p'), '/p/.relay');
+    assert.strictEqual(recordPath('/p', '.relay/milestones/m1/01-a.md'), '/p/.relay/milestones/m1/01-a.md');
+    assert.strictEqual(recordPath('/p', 'src/a.ts'), '/p/src/a.ts');
+    assert.strictEqual(recordsInProject('/p'), true);
+  });
+
+  test('in the app .relay/… names a file in the records outside the project, and a file there is named .relay/… again', () => {
+    useRecordsRoot(() => '/home/.relay/projects/abc/records');
+    assert.strictEqual(recordPath('/p', '.relay/milestones/m1/01-a.md'), '/home/.relay/projects/abc/records/milestones/m1/01-a.md');
+    assert.strictEqual(projectRelative('/p', '/home/.relay/projects/abc/records/milestones/m1/01-a.md'), '.relay/milestones/m1/01-a.md');
+    assert.strictEqual(projectRelative('/p', '/p/src/a.ts'), 'src/a.ts');
+    assert.strictEqual(recordsInProject('/p'), false);
+  });
+
+  test('a roadmap kept outside the project is read as before, its slices still named .relay/… as the store names them', () => {
+    const project = repo(path.join(tmp, 'project'));
+    const records = path.join(tmp, 'records');
+    write(path.join(records, 'roadmap.md'), '# Roadmap\n\n## m1: First\n- Status: active\n- Purpose: try it\n');
+    write(path.join(records, 'milestones', 'm1', 'roadmap.md'), '---\ntitle: First\nmilestone: m1\n---\n\n- [ ] 01-a.md — Add numbers\n');
+    write(path.join(records, 'milestones', 'm1', '01-a.md'), '---\ntitle: Add numbers\nmilestone: m1\nslice: 1\n---\n\n## Outcome\nIt adds.\n\n## Acceptance\n- [ ] 2 + 3 shows 5 (proof: tests)\n\n## Tasks\n- [ ] Add it\n');
+    useRecordsRoot((p) => (path.resolve(p) === project ? records : IN_PROJECT(p)));
+    const roadmap = loadWorkspaceRoadmap(project);
+    const slice = roadmap.milestones.find((m) => m.id === 'm1')?.slices[0];
+    assert.strictEqual(slice?.specPath, '.relay/milestones/m1/01-a.md');
+    const spec = readSliceSpec(project, '.relay/milestones/m1/01-a.md');
+    assert.notStrictEqual(typeof spec, 'string', String(spec));
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay')), false, 'nothing of Relay’s is in the project');
+  });
+
+  test('a project’s .relay/ moves out once: its files are kept in the records, and the project gets one commit that removes and ignores it, leaving what the owner staged alone', () => {
+    const project = repo(path.join(tmp, 'project'));
+    write(path.join(project, 'app.txt'), 'the product\n');
+    write(path.join(project, '.relay', 'roadmap.md'), '# Roadmap\n');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'start');
+    write(path.join(project, '.relay', 'knowledge', 'notes.md'), 'not committed yet\n');
+    write(path.join(project, 'app.txt'), 'the product, changed\n');
+    git(project, 'add', 'app.txt');
+    const records = path.join(tmp, 'records');
+
+    const moved = moveRecordsOutOfProject(project, records);
+    assert.deepStrictEqual(moved, { moved: true, files: 2 });
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay')), false);
+    assert.match(fs.readFileSync(path.join(project, '.gitignore'), 'utf8'), /^\.relay\/$/m);
+    assert.strictEqual(git(project, 'log', '-1', '--format=%s %an').trim(), 'Relay: moved its records out of the project Relay');
+    assert.deepStrictEqual(git(project, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort(), ['.gitignore', '.relay/roadmap.md']);
+    assert.strictEqual(git(project, 'diff', '--cached', '--name-only').trim(), 'app.txt', 'the owner’s staged change is still staged, and not in Relay’s commit');
+    assert.strictEqual(fs.readFileSync(path.join(records, 'knowledge', 'notes.md'), 'utf8'), 'not committed yet\n', 'what wasn’t committed came across too');
+    assert.match(git(records, 'log', '-1', '--format=%s').trim(), /^Imported from the project at [0-9a-f]+$/);
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, records), { moved: false, reason: 'moved already' });
+  });
+
+  test('the move commits nothing of the owner’s: their own .gitignore edits, staged or not, stay theirs; and no hook of the project runs', () => {
+    const project = repo(path.join(tmp, 'project'));
+    write(path.join(project, '.gitignore'), 'node_modules/\n');
+    write(path.join(project, '.relay', 'roadmap.md'), '# Roadmap\n');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'start');
+    // (a hook that refuses every commit: Relay's is not made through it)
+    write(path.join(project, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n');
+    fs.chmodSync(path.join(project, '.git', 'hooks', 'pre-commit'), 0o755);
+    write(path.join(project, '.gitignore'), 'node_modules/\ndist/\n');
+    git(project, 'add', '.gitignore');
+    write(path.join(project, '.gitignore'), 'node_modules/\ndist/\n*.log\n');
+
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, path.join(tmp, 'records')), { moved: true, files: 1 });
+    assert.strictEqual(git(project, 'show', 'HEAD:.gitignore'), 'node_modules/\n# Relay keeps its records outside the project\n.relay/\n', 'Relay’s commit has only its own line');
+    assert.strictEqual(git(project, 'show', ':.gitignore'), 'node_modules/\ndist/\n# Relay keeps its records outside the project\n.relay/\n', 'what the owner staged is still staged');
+    assert.strictEqual(fs.readFileSync(path.join(project, '.gitignore'), 'utf8'), 'node_modules/\ndist/\n*.log\n# Relay keeps its records outside the project\n.relay/\n', 'and what they had not staged is still there');
+    assert.strictEqual(git(project, 'status', '--porcelain', '--', '.relay').trim(), '', 'nothing of .relay is left staged or showing');
+  });
+
+  test('with a merge under way in the project, the move waits: Relay uses its own copy, and the project is left exactly as it is until the next start', () => {
+    const project = repo(path.join(tmp, 'project'));
+    write(path.join(project, 'a.txt'), 'one\n');
+    write(path.join(project, '.relay', 'roadmap.md'), '# Roadmap\n');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'start');
+    git(project, 'checkout', '-q', '-b', 'side');
+    write(path.join(project, 'a.txt'), 'side\n');
+    git(project, 'commit', '-q', '-am', 'side');
+    git(project, 'checkout', '-q', 'main');
+    write(path.join(project, 'a.txt'), 'main\n');
+    git(project, 'commit', '-q', '-am', 'main');
+    try {
+      git(project, 'merge', '-q', 'side');
+    } catch {
+      // (a clash: the merge is under way)
+    }
+    const before = git(project, 'rev-parse', 'HEAD');
+    const records = path.join(tmp, 'records');
+    const waited = moveRecordsOutOfProject(project, records);
+    assert.strictEqual(waited.moved, false);
+    assert.match((waited as { reason: string }).reason, /merge or rebase is under way/);
+    assert.strictEqual(git(project, 'rev-parse', 'HEAD'), before);
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay', 'roadmap.md')), true);
+    assert.strictEqual(fs.readFileSync(path.join(records, 'roadmap.md'), 'utf8'), '# Roadmap\n', 'Relay’s own copy is made, and used');
+    git(project, 'merge', '--abort');
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, records), { moved: true, files: 1 }, 'the next start finishes it');
+  });
+
+  test('the records keep their own history: a change is committed by Relay a moment later, with the file named', () => {
+    const records = path.join(tmp, 'records');
+    const committer = new RecordsCommitter(records, undefined, 10);
+    committer.start();
+    write(path.join(records, 'roadmap.md'), '# Roadmap\n');
+    assert.strictEqual(committer.commitNow(), true);
+    assert.strictEqual(git(records, 'log', '-1', '--format=%s|%an').trim(), 'Relay: updated roadmap.md|Relay');
+    assert.strictEqual(committer.commitNow(), false, 'nothing new, nothing committed');
+    committer.stop();
+  });
+});

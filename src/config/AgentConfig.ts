@@ -1,8 +1,8 @@
-import * as vscode from 'vscode';
 
 import { AgentDefinition, agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
 import { logError } from '../utils/Logger';
 import { stripInstance } from './AgentNames';
+import { onRelaySettingsChange, onWorkspaceFoldersChange, relayAgentsSetting, workspaceFolders } from '../utils/Workspace';
 
 /**
  * Configuration for a single agent.
@@ -45,7 +45,7 @@ export function invalidateAgentConfigs(): void {
 
 /** Agent files of `~/.relay/agents` and each workspace's `.relay/agents`. */
 export function getAgentDefinitions(): Map<string, AgentDefinition> {
-  const folders = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
+  const folders = workspaceFolders();
   const key = folders.join('\n');
   if (defsCache && defsCache.key === key && Date.now() - defsCache.at < MAX_AGE_MS) { return defsCache.defs; }
   const { definitions, errors } = loadAgentDefinitions(agentDefinitionLayers(folders));
@@ -62,8 +62,8 @@ export function getAgentDefinitions(): Map<string, AgentDefinition> {
 export function getAgentConfigs(): Record<string, AgentConfigEntry> {
   if (!watchingSettings) {
     watchingSettings = true;
-    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('relay.agents')) { invalidateAgentConfigs(); } });
-    vscode.workspace.onDidChangeWorkspaceFolders(() => invalidateAgentConfigs());
+    onRelaySettingsChange(() => invalidateAgentConfigs());
+    onWorkspaceFoldersChange(() => invalidateAgentConfigs());
   }
   const defs = getAgentDefinitions();
   if (configsCache && defsCache && configsCache.at >= defsCache.at && Date.now() - configsCache.at < MAX_AGE_MS) { return { ...configsCache.configs }; }
@@ -73,8 +73,7 @@ export function getAgentConfigs(): Record<string, AgentConfigEntry> {
 }
 
 function buildAgentConfigs(definitions: Map<string, AgentDefinition>): Record<string, AgentConfigEntry> {
-  const config = vscode.workspace.getConfiguration('relay');
-  const agents = { ...config.get<Record<string, AgentConfigEntry>>('agents', {}) };
+  const agents = relayAgentsSetting<AgentConfigEntry>();
   for (const def of definitions.values()) {
     const base = agents[def.agent];
     if (!base || base.definition) {
@@ -194,4 +193,10 @@ export function getAgentNames(): string[] {
  */
 export function getAgentConfig(name: string): AgentConfigEntry | undefined {
   return getAgentConfigs()[name];
+}
+
+/** The agent in charge, which plans and starts work: the one marked default in its file, else Lead, else the first. */
+export function leadAgentName(): string | undefined {
+  const agents = Object.entries(getAgentConfigs()).filter(([, config]) => config.definition && !config.definition.variantOf);
+  return agents.find(([, config]) => config.definition?.isDefault)?.[0] ?? agents.find(([name]) => name === 'Lead')?.[0] ?? agents[0]?.[0];
 }

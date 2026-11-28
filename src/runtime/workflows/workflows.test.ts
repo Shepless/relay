@@ -283,6 +283,23 @@ suite('Workflows and steering', function () {
     assert.deepEqual(runtime.journal.listTurns(chat.id).map((turn) => turn.state), ['stopped', 'ended', 'ended', 'ended']);
   });
 
+  test('an AI tool that can be steered takes the message into the reply it is on: nothing is stopped, and the message shows in that reply', async () => {
+    world.fakeArgs = ['--steers'];
+    runtime = await world.start();
+    const chat = await open('Coder');
+    value(runtime.sessions.send(chat.id, { source: 'user', text: JSON.stringify({ steps: [{ say: 'working' }, { wait: 30000 }, { say: 'done' }] }) }));
+    await waitFor('the reply to be under way', () => runtime.journal.listTurns(chat.id)[0]?.state === 'running' && runtime.journal.listItems(chat.id).length >= 2);
+    value(await runtime.request('session.interrupt', { sessionId: chat.id, text: 'Use the other file.' }) as Outcome<unknown>);
+    await runtime.sessions.settled(chat.id);
+    const turns = runtime.journal.listTurns(chat.id);
+    assert.deepEqual(turns.map((turn) => [turn.state, turn.stopReason]), [['ended', 'end_turn']], 'one reply, never stopped');
+    const said = runtime.journal.listItems(chat.id).filter((item) => item.kind === 'user_message' && item.turnId === turns[0].id).map((item) => item.payload.text);
+    assert.deepEqual(said.slice(1), ['Use the other file.'], 'the message is in the reply it steered');
+    assert.match(JSON.stringify(runtime.journal.listItems(chat.id).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text)), /steered: Use the other file\..*done/s);
+    // Steering only when the tool says it can: the capability is recorded with the chat
+    assert.equal((runtime.journal.getSession(chat.id)?.runner?.capabilities as { steer?: boolean } | undefined)?.steer, true);
+  });
+
   test('a helper interrupted mid-task keeps its task: the job is not told it was stopped', async () => {
     world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
     runtime = await world.start();

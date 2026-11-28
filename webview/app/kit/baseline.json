@@ -7,7 +7,7 @@
     "12px 12px 3px 12px": 1
   },
   "text": {
-    "var(--vscode-editor-font-size, 13px)": 2,
+    "var(--r-mono-size, 13px)": 2,
     "0.9em": 1
   }
 }

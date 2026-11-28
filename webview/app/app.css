@@ -12,10 +12,10 @@
   --s-4: 16px;
   --s-5: 24px;
   --radius: 6px;
-  --line: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
-  --muted: var(--vscode-descriptionForeground);
-  --code-font: var(--vscode-editor-font-family, monospace);
-  --code-size: var(--vscode-editor-font-size, 12px);
+  --line: var(--r-line, var(--r-line, rgba(128, 128, 128, 0.35)));
+  --muted: var(--r-muted);
+  --code-font: var(--r-mono, monospace);
+  --code-size: var(--r-mono-size, 12px);
 }
 
 html,
@@ -27,11 +27,11 @@ body,
 body {
   margin: 0;
   padding: 0;
-  font-family: var(--vscode-font-family);
+  font-family: var(--r-font);
   font-size: var(--k-t-md);
   line-height: 1.5;
-  color: var(--vscode-foreground);
-  background: var(--vscode-editor-background);
+  color: var(--r-fg);
+  background: var(--r-bg);
 }
 
 button,
@@ -56,14 +56,14 @@ button:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
+  outline: 1px solid var(--r-focus);
   outline-offset: 1px;
 }
 
 select {
-  background: var(--vscode-dropdown-background);
-  color: var(--vscode-dropdown-foreground);
-  border: 1px solid var(--vscode-dropdown-border, var(--line));
+  background: var(--r-field);
+  color: var(--r-field-fg);
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
   padding: 2px var(--s-1);
   max-width: 180px;
@@ -121,15 +121,15 @@ select {
   max-width: 85%;
   padding: var(--s-2) var(--s-3);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--line));
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
 }
 .opening-mail,
 .opening-dispatch,
 .opening-system {
   align-self: stretch;
   max-width: none;
-  border-left: 3px solid var(--vscode-textLink-foreground);
+  border-left: 3px solid var(--r-link);
 }
 .opening-text {
   white-space: pre-wrap;
@@ -147,7 +147,7 @@ select {
   color: var(--muted);
 }
 .turn-end-failed {
-  color: var(--vscode-errorForeground);
+  color: var(--r-bad);
 }
 
 /* Markdown */
@@ -187,12 +187,12 @@ select {
   font-size: var(--code-size);
 }
 .md code {
-  background: var(--vscode-textCodeBlock-background);
+  background: var(--r-code-bg);
   border-radius: var(--k-r-sm);
   padding: 0 3px;
 }
 .md pre {
-  background: var(--vscode-textCodeBlock-background);
+  background: var(--r-code-bg);
   border-radius: var(--k-r-sm);
   padding: var(--s-2) var(--s-3);
   overflow-x: auto;
@@ -214,7 +214,7 @@ select {
   top: 4px;
   right: 4px;
   opacity: 0;
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   border: 1px solid var(--line);
 }
 .md-code:hover .md-copy,
@@ -227,7 +227,7 @@ select {
   color: var(--muted);
 }
 .md a {
-  color: var(--vscode-textLink-foreground);
+  color: var(--r-link);
 }
 .md-table {
   overflow-x: auto;
@@ -293,13 +293,13 @@ select {
   background: var(--muted);
 }
 .dot-running {
-  background: var(--vscode-progressBar-background);
+  background: var(--r-work);
 }
 .dot-completed {
-  background: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
+  background: var(--r-passed, var(--r-done));
 }
 .dot-failed {
-  background: var(--vscode-errorForeground);
+  background: var(--r-bad);
 }
 .tool-files {
   display: flex;
@@ -318,7 +318,7 @@ select {
 }
 .file-ref {
   padding: 0;
-  color: var(--vscode-textLink-foreground);
+  color: var(--r-link);
   text-align: left;
   overflow-wrap: anywhere;
 }
@@ -337,8 +337,8 @@ button.file-ref:hover {
 .notice-turn_failed,
 .notice-runner_exited,
 .notice-runner_start_failed {
-  color: var(--vscode-errorForeground);
-  border-left-color: var(--vscode-errorForeground);
+  color: var(--r-bad);
+  border-left-color: var(--r-bad);
 }
 .plan {
   margin: 0;
@@ -349,12 +349,12 @@ button.file-ref:hover {
   text-decoration: line-through;
 }
 .plan-in_progress {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 
 /* Questions */
 .question {
-  border: 1px solid var(--vscode-editorWarning-foreground);
+  border: 1px solid var(--r-needs);
   border-radius: var(--k-r-sm);
   padding: var(--s-2) var(--s-3);
 }
@@ -380,7 +380,7 @@ button.file-ref:hover {
 /* Summary: always whole */
 .summary {
   border: 1px solid var(--line);
-  border-left: 3px solid var(--vscode-textLink-foreground);
+  border-left: 3px solid var(--r-link);
   border-radius: var(--k-r-sm);
   padding: var(--s-2) var(--s-3);
 }
@@ -413,7 +413,7 @@ button.file-ref:hover {
   color: var(--muted);
 }
 .problem {
-  color: var(--vscode-errorForeground);
+  color: var(--r-bad);
 }
 
 /* Composer */
@@ -431,12 +431,12 @@ button.file-ref:hover {
   box-sizing: border-box;
   padding: var(--s-2);
   border-radius: var(--k-r-sm);
-  border: 1px solid var(--vscode-input-border, var(--line));
-  background: var(--vscode-input-background);
-  color: var(--vscode-input-foreground);
+  border: 1px solid var(--r-field-line, var(--line));
+  background: var(--r-field);
+  color: var(--r-field-fg);
 }
 .composer textarea::placeholder {
-  color: var(--vscode-input-placeholderForeground);
+  color: var(--r-faint);
 }
 .composer-bar {
   display: flex;
@@ -476,8 +476,8 @@ button.file-ref:hover {
   list-style: none;
   min-width: 240px;
   max-width: 80%;
-  background: var(--vscode-editorSuggestWidget-background);
-  border: 1px solid var(--vscode-editorSuggestWidget-border, var(--line));
+  background: var(--r-raised);
+  border: 1px solid var(--r-line, var(--line));
   border-radius: var(--k-r-sm);
   z-index: 1;
 }
@@ -491,8 +491,8 @@ button.file-ref:hover {
   white-space: nowrap;
 }
 .suggest li.active {
-  background: var(--vscode-editorSuggestWidget-selectedBackground);
-  color: var(--vscode-editorSuggestWidget-selectedForeground, inherit);
+  background: var(--r-sel);
+  color: var(--r-fg, inherit);
 }
 
 /* New chat: say what you want, pick who starts */
@@ -549,7 +549,7 @@ button.file-ref:hover {
   outline: none;
   padding: var(--s-3) var(--s-3) var(--s-2);
   background: transparent;
-  color: var(--vscode-input-foreground);
+  color: var(--r-field-fg);
   font-size: var(--k-t-md);
   line-height: 1.5;
 }
@@ -578,7 +578,7 @@ button.file-ref:hover {
   background: var(--card-hover);
 }
 .start-agent.selected {
-  border-color: var(--vscode-focusBorder);
+  border-color: var(--r-focus);
   background: color-mix(in srgb, var(--working) 10%, transparent);
 }
 .start-agent-text {
@@ -617,7 +617,7 @@ button.file-ref:hover {
   white-space: nowrap;
 }
 .worker-needs-user {
-  border-color: var(--vscode-editorWarning-foreground);
+  border-color: var(--r-needs);
 }
 .worker-body {
   padding: var(--s-2) var(--s-3);
@@ -666,7 +666,7 @@ button.file-ref:hover {
   color: var(--muted);
 }
 .run-state-failed {
-  color: var(--vscode-errorForeground);
+  color: var(--r-bad);
 }
 .run-table {
   width: 100%;
@@ -690,7 +690,7 @@ button.file-ref:hover {
 }
 
 .check-failed .state {
-  color: var(--vscode-errorForeground);
+  color: var(--r-bad);
 }
 .attempt {
   display: block;
@@ -702,15 +702,15 @@ button.file-ref:hover {
  * rounded, hairlines are quiet, and nothing below sets a size outside the scale at the top.
  */
 :root {
-  --line-strong: color-mix(in srgb, var(--vscode-foreground) 35%, transparent);
-  --card: var(--vscode-sideBar-background, var(--vscode-editor-background));
-  --card-hover: var(--vscode-list-hoverBackground);
-  --working: var(--vscode-charts-blue, #3794ff);
-  --waiting: var(--vscode-charts-yellow, #cca700);
-  --handing: var(--vscode-charts-purple, #b180d7);
-  --idle: var(--vscode-descriptionForeground);
-  --done: var(--vscode-charts-green, #89d185);
-  --failed: var(--vscode-errorForeground);
+  --line-strong: color-mix(in srgb, var(--r-fg) 35%, transparent);
+  --card: var(--r-pane, var(--r-bg));
+  --card-hover: var(--r-hover);
+  --working: var(--r-work, #3794ff);
+  --waiting: var(--r-needs-chart, #cca700);
+  --handing: var(--r-handing, #b180d7);
+  --idle: var(--r-muted);
+  --done: var(--r-done, #89d185);
+  --failed: var(--r-bad);
   /* Relay's own colour: its main buttons and focus rings (indigo, as in the approved design) */
   --accent: #5b5bd6;
   --accent-hover: #4a4ac4;
@@ -844,7 +844,7 @@ body.vscode-high-contrast {
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .empty-card-head .codicon {
   color: var(--done);
@@ -855,7 +855,7 @@ body.vscode-high-contrast {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
 }
 .cockpit h2 {
   margin: 0;
@@ -917,7 +917,7 @@ body.vscode-high-contrast {
   border-radius: var(--k-r-sm);
   font-family: var(--code-font);
   font-size: var(--k-t-xs);
-  background: var(--vscode-textCodeBlock-background, color-mix(in srgb, var(--muted) 12%, transparent));
+  background: var(--r-code-bg, color-mix(in srgb, var(--muted) 12%, transparent));
   overflow-wrap: anywhere;
 }
 .sub-actions {
@@ -932,9 +932,9 @@ body.vscode-high-contrast {
   padding: 3px 8px;
   font: inherit;
   font-size: var(--k-t-sm);
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--line));
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
 }
 
@@ -1046,9 +1046,9 @@ body.vscode-high-contrast {
   flex: 1 1 100%;
   resize: vertical;
   padding: var(--s-1) var(--s-2);
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--line));
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
 }
 
@@ -1119,9 +1119,9 @@ body.vscode-high-contrast {
 .agent-editor textarea {
   font: inherit;
   padding: 4px 8px;
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--line));
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
   min-width: 0;
 }
@@ -1175,7 +1175,7 @@ body.vscode-high-contrast {
   align-items: center;
   gap: var(--s-2);
   padding: var(--s-2) 0;
-  background: var(--vscode-editor-background);
+  background: var(--r-bg);
   border-top: 1px solid var(--line);
 }
 
@@ -1241,9 +1241,9 @@ body.vscode-high-contrast {
   font: inherit;
   font-weight: 600;
   padding: 1px 6px;
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-focusBorder);
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-focus);
   border-radius: var(--k-r-sm);
 }
 .hist-row {
@@ -1401,7 +1401,7 @@ body.vscode-high-contrast {
 .opening-user,
 .opening:not(.opening-system) {
   border-radius: 12px 12px 2px 12px;
-  background: color-mix(in srgb, var(--working) 12%, var(--vscode-input-background));
+  background: color-mix(in srgb, var(--working) 12%, var(--r-field));
   border-color: color-mix(in srgb, var(--working) 35%, transparent);
 }
 /* Steps: one quiet line, opened for the detail */
@@ -1420,7 +1420,7 @@ body.vscode-high-contrast {
   display: none;
 }
 .steps > summary:hover {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .steps > summary > .codicon {
   font-size: var(--k-t-md);
@@ -1430,7 +1430,7 @@ body.vscode-high-contrast {
   color: var(--waiting);
 }
 .steps.running > summary {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .steps-now {
   white-space: nowrap;
@@ -1536,9 +1536,9 @@ body.vscode-high-contrast {
   align-items: center;
   gap: 2px;
   padding-left: 6px;
-  border: 1px solid var(--vscode-dropdown-border, var(--line));
+  border: 1px solid var(--r-field-line, var(--line));
   border-radius: var(--k-r-sm);
-  background: var(--vscode-dropdown-background);
+  background: var(--r-field);
 }
 .opt .codicon {
   font-size: var(--k-t-sm);
@@ -1682,7 +1682,7 @@ body.vscode-high-contrast {
 .said {
   padding: var(--s-1) var(--s-4);
   font-size: var(--k-t-xs);
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
 }
 .map-node.locked {
   opacity: 0.55;
@@ -1707,11 +1707,11 @@ body.vscode-high-contrast {
   position: relative;
   overflow: hidden;
   height: clamp(260px, 52vh, 640px);
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.25));
   border-radius: var(--k-r-sm);
-  background-color: var(--vscode-editor-background);
+  background-color: var(--r-bg);
   /* a dotted floor, so moving and zooming can be felt */
-  background-image: radial-gradient(var(--vscode-widget-border, rgba(128, 128, 128, 0.35)) 1px, transparent 1px);
+  background-image: radial-gradient(var(--r-line, rgba(128, 128, 128, 0.35)) 1px, transparent 1px);
   background-size: 18px 18px;
   cursor: grab;
   touch-action: none;
@@ -1738,12 +1738,12 @@ body.vscode-high-contrast {
   gap: 2px;
   padding: 2px 6px;
   border-radius: var(--k-r-sm);
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
+  background: var(--r-raised, var(--r-bg));
 }
 .graph-zoom {
   font-size: var(--k-t-xs);
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   min-width: 34px;
   text-align: right;
 }
@@ -1754,29 +1754,29 @@ body.vscode-high-contrast {
 }
 .graph-line {
   fill: none;
-  stroke: var(--vscode-descriptionForeground);
+  stroke: var(--r-muted);
   stroke-width: 1.5;
   opacity: 0.7;
 }
 .graph-line.kind-back {
-  stroke: var(--vscode-editorWarning-foreground);
+  stroke: var(--r-needs);
   stroke-dasharray: 5 4;
 }
 .graph-line.kind-gave {
-  stroke: var(--vscode-focusBorder);
+  stroke: var(--r-focus);
 }
 .graph-line.picked {
   opacity: 1;
   stroke-width: 2.5;
 }
 .graph-arrow path {
-  fill: var(--vscode-descriptionForeground);
+  fill: var(--r-muted);
 }
 .graph-arrow.kind-back path {
-  fill: var(--vscode-editorWarning-foreground);
+  fill: var(--r-needs);
 }
 .graph-arrow.kind-gave path {
-  fill: var(--vscode-focusBorder);
+  fill: var(--r-focus);
 }
 .graph-node {
   position: absolute;
@@ -1790,7 +1790,7 @@ body.vscode-high-contrast {
   border-radius: var(--k-r-sm);
 }
 .graph-node.picked > * {
-  outline: 2px solid var(--vscode-focusBorder);
+  outline: 2px solid var(--r-focus);
 }
 .job-node,
 .map-node {
@@ -1802,22 +1802,22 @@ body.vscode-high-contrast {
   height: 100%;
   padding: 6px 8px;
   border-radius: var(--k-r-sm);
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
   border-left-width: 3px;
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
   overflow: hidden;
 }
 .tone-edge-done {
-  border-left-color: var(--vscode-testing-iconPassed, #3fb950);
+  border-left-color: var(--r-passed, #3fb950);
 }
 .tone-edge-working {
-  border-left-color: var(--vscode-focusBorder);
+  border-left-color: var(--r-focus);
 }
 .tone-edge-waiting {
-  border-left-color: var(--vscode-editorWarning-foreground);
+  border-left-color: var(--r-needs);
 }
 .tone-edge-failed {
-  border-left-color: var(--vscode-errorForeground);
+  border-left-color: var(--r-bad);
 }
 .job-node-top {
   display: flex;
@@ -1829,11 +1829,11 @@ body.vscode-high-contrast {
   font-weight: 600;
 }
 .job-node-time {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-size: var(--k-t-xs);
 }
 .job-node-title {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1864,20 +1864,20 @@ body.vscode-high-contrast {
 .job-key {
   display: inline-block;
   width: 16px;
-  border-top: 2px solid var(--vscode-descriptionForeground);
+  border-top: 2px solid var(--r-muted);
   vertical-align: middle;
 }
 .job-key.kind-gave {
-  border-top-color: var(--vscode-focusBorder);
+  border-top-color: var(--r-focus);
 }
 .job-key.kind-back {
-  border-top: 2px dashed var(--vscode-editorWarning-foreground);
+  border-top: 2px dashed var(--r-needs);
 }
 .job-inspector {
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
   border-radius: var(--k-r-sm);
   padding: 10px 12px;
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
 }
 .job.wide .job-inspector {
   width: 340px;
@@ -1897,7 +1897,7 @@ body.vscode-high-contrast {
   overflow: auto;
 }
 .job-file {
-  font-family: var(--vscode-editor-font-family, monospace);
+  font-family: var(--r-mono, monospace);
   font-size: var(--k-t-sm);
   overflow-wrap: anywhere;
 }
@@ -1910,25 +1910,25 @@ body.vscode-high-contrast {
   display: flex;
   gap: 8px;
   padding: 2px 0 2px 12px;
-  border-left: 2px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border-left: 2px solid var(--r-line, rgba(128, 128, 128, 0.35));
 }
 .job-timeline li.tone-dot-done {
-  border-left-color: var(--vscode-testing-iconPassed, #3fb950);
+  border-left-color: var(--r-passed, #3fb950);
 }
 .job-timeline li.tone-dot-failed {
-  border-left-color: var(--vscode-errorForeground);
+  border-left-color: var(--r-bad);
 }
 .job-timeline li.tone-dot-waiting {
-  border-left-color: var(--vscode-editorWarning-foreground);
+  border-left-color: var(--r-needs);
 }
 .job-timeline li.tone-dot-working {
-  border-left-color: var(--vscode-focusBorder);
+  border-left-color: var(--r-focus);
 }
 .job-timeline li.picked {
-  background: var(--vscode-list-hoverBackground);
+  background: var(--r-hover);
 }
 .job-time {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-size: var(--k-t-xs);
   flex: none;
   width: 44px;
@@ -1936,7 +1936,7 @@ body.vscode-high-contrast {
 }
 .job-line {
   text-align: left;
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .map-node-title {
   font-weight: 600;
@@ -1945,21 +1945,21 @@ body.vscode-high-contrast {
   text-overflow: ellipsis;
 }
 .map-node.finished .map-node-title {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-weight: normal;
 }
 .plan-map-picked {
   margin-top: 10px;
   padding: 4px 10px;
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
   border-radius: var(--k-r-sm);
 }
 .graph-group {
   position: absolute;
   padding: 0;
-  border: 1px dashed var(--vscode-widget-border, rgba(128, 128, 128, 0.45));
+  border: 1px dashed var(--r-line, rgba(128, 128, 128, 0.45));
   border-radius: var(--k-r-md);
-  background: color-mix(in srgb, var(--vscode-sideBar-background, #000) 55%, transparent);
+  background: color-mix(in srgb, var(--r-pane, #000) 55%, transparent);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -1969,15 +1969,15 @@ body.vscode-high-contrast {
 }
 .graph-group.picked {
   border-style: solid;
-  border-color: var(--vscode-focusBorder);
+  border-color: var(--r-focus);
 }
 .graph-line.kind-next {
-  stroke: var(--vscode-foreground);
+  stroke: var(--r-fg);
   stroke-width: 2;
   opacity: 0.6;
 }
 .graph-arrow.kind-next path {
-  fill: var(--vscode-foreground);
+  fill: var(--r-fg);
 }
 
 /*
@@ -2004,7 +2004,7 @@ body.vscode-high-contrast {
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--line);
-  background: color-mix(in srgb, var(--vscode-sideBar-background, transparent) 55%, transparent);
+  background: color-mix(in srgb, var(--r-pane, transparent) 55%, transparent);
 }
 .chat-split > .chat[hidden] + .chat-pane {
   width: 100%;
@@ -2058,8 +2058,8 @@ body.vscode-high-contrast {
   padding: 1px 9px 1px 4px;
   border: 1px solid var(--line);
   border-radius: var(--k-r-pill);
-  background: var(--vscode-input-background);
-  color: var(--vscode-foreground);
+  background: var(--r-field);
+  color: var(--r-fg);
   font-size: var(--k-t-sm);
   cursor: pointer;
 }
@@ -2074,7 +2074,7 @@ body.vscode-high-contrast {
   opacity: 1;
   border-color: var(--working);
   box-shadow: inset 0 0 0 1px var(--working);
-  background: color-mix(in srgb, var(--working) 14%, var(--vscode-input-background));
+  background: color-mix(in srgb, var(--working) 14%, var(--r-field));
 }
 /* A narrow window: the title and the strip stay at the top, the chosen chat (or the job) fills the rest */
 .chat-split.tabbed {
@@ -2131,7 +2131,7 @@ body.vscode-high-contrast {
   border-radius: 12px 12px 3px 12px;
   border: 1px solid color-mix(in srgb, var(--waiting) 30%, var(--line));
   border-left-width: 1px;
-  background: color-mix(in srgb, var(--waiting) 11%, var(--vscode-input-background));
+  background: color-mix(in srgb, var(--waiting) 11%, var(--r-field));
 }
 .opening.alert {
   border-color: var(--failed);
@@ -2144,7 +2144,7 @@ body.vscode-high-contrast {
 }
 .in-name {
   font-weight: 600;
-  color: color-mix(in srgb, var(--waiting) 75%, var(--vscode-foreground));
+  color: color-mix(in srgb, var(--waiting) 75%, var(--r-fg));
 }
 .in-what {
   color: var(--muted);
@@ -2217,9 +2217,9 @@ body.vscode-high-contrast {
   display: grid;
   place-items: center;
   background: var(--idle);
-  color: var(--vscode-editor-background);
+  color: var(--r-bg);
   /* (a ring of the page's own colour, so the line stops short of the mark) */
-  box-shadow: 0 0 0 3px var(--vscode-editor-background);
+  box-shadow: 0 0 0 3px var(--r-bg);
   box-sizing: border-box;
 }
 .tl-mark.say {
@@ -2247,7 +2247,7 @@ body.vscode-high-contrast {
   content: '';
   width: 4px;
   height: 8px;
-  border: solid var(--vscode-editor-background);
+  border: solid var(--r-bg);
   border-width: 0 2px 2px 0;
   transform: translateY(-1px) rotate(45deg);
 }
@@ -2259,7 +2259,7 @@ body.vscode-high-contrast {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  border: 2px solid var(--vscode-editor-background);
+  border: 2px solid var(--r-bg);
   border-right-color: transparent;
   box-sizing: border-box;
   animation: tl-turn 0.9s linear infinite;
@@ -2315,7 +2315,7 @@ body.vscode-high-contrast {
   display: none;
 }
 .tl-row.ev > summary:hover {
-  background: var(--vscode-list-hoverBackground);
+  background: var(--r-hover);
 }
 .ev-what {
   color: var(--muted);
@@ -2472,8 +2472,8 @@ details.pending[open] > summary > .codicon {
   align-items: center;
   justify-content: center;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--working) 18%, var(--vscode-editor-background));
-  color: var(--vscode-foreground);
+  background: color-mix(in srgb, var(--working) 18%, var(--r-bg));
+  color: var(--r-fg);
   font-weight: 600;
   pointer-events: none;
 }
@@ -2492,8 +2492,8 @@ details.pending[open] > summary > .codicon {
   padding: 2px 4px 2px 8px;
   border: 1px solid var(--line);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-input-background);
-  color: var(--vscode-foreground);
+  background: var(--r-field);
+  color: var(--r-fg);
   font-size: var(--k-t-sm);
 }
 button.composer-file {
@@ -2507,7 +2507,7 @@ button.composer-file {
 }
 
 .composer-note {
-  color: var(--vscode-editorWarning-foreground, var(--waiting));
+  color: var(--r-needs, var(--waiting));
   font-size: var(--k-t-sm);
   margin: 2px 0;
 }
@@ -2540,7 +2540,7 @@ button.composer-file {
 }
 .health > .hint {
   margin: 4px 0 0;
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-size: var(--k-t-sm);
 }
 
@@ -2549,8 +2549,8 @@ button.composer-file {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  background: var(--vscode-editor-background);
-  color: var(--vscode-foreground);
+  background: var(--r-bg);
+  color: var(--r-fg);
 }
 .viewer-bar {
   display: flex;
@@ -2564,7 +2564,7 @@ button.composer-file {
   font-weight: 600;
 }
 .viewer-path {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   font-size: var(--k-t-sm);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2629,8 +2629,8 @@ button.composer-file {
   margin: 32px auto;
 }
 .viewer-code {
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: var(--vscode-editor-font-size, 13px);
+  font-family: var(--r-mono, monospace);
+  font-size: var(--r-mono-size, 13px);
   padding: 8px 0;
   white-space: pre;
 }
@@ -2645,7 +2645,7 @@ button.composer-file {
   width: 4.5em;
   padding-right: 1em;
   text-align: right;
-  color: var(--vscode-editorLineNumber-foreground, var(--vscode-descriptionForeground));
+  color: var(--r-faint, var(--r-muted));
   user-select: none;
 }
 .code-t {
@@ -2669,11 +2669,11 @@ button.composer-file {
 .viewer-table th {
   position: sticky;
   top: 0;
-  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
 }
 .viewer-json {
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: var(--vscode-editor-font-size, 13px);
+  font-family: var(--r-mono, monospace);
+  font-size: var(--r-mono-size, 13px);
   padding: 12px 16px;
 }
 .json-children {
@@ -2683,28 +2683,28 @@ button.composer-file {
   cursor: pointer;
 }
 .json-count {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
   margin: 0 6px;
   font-size: 0.9em;
 }
 .json-key {
-  color: var(--vscode-symbolIcon-propertyForeground, var(--vscode-foreground));
+  color: var(--r-code-name, var(--r-fg));
 }
 .json-string {
-  color: var(--vscode-debugTokenExpression-string, #ce9178);
+  color: var(--r-code-string, #ce9178);
 }
 .json-number,
 .json-boolean {
-  color: var(--vscode-debugTokenExpression-number, #b5cea8);
+  color: var(--r-code-number, #b5cea8);
 }
 .json-null {
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
 }
 .viewer-pdf {
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  background: var(--vscode-sideBar-background, #333);
+  background: var(--r-pane, #333);
 }
 .pdf-tools {
   position: sticky;
@@ -2714,7 +2714,7 @@ button.composer-file {
   align-items: center;
   gap: 8px;
   padding: 4px 12px;
-  background: var(--vscode-editor-background);
+  background: var(--r-bg);
   border-bottom: 1px solid var(--line);
 }
 .pdf-pages {
@@ -2740,7 +2740,7 @@ button.composer-file {
 }
 .viewer-note > .codicon {
   font-size: var(--k-t-xl);
-  color: var(--vscode-descriptionForeground);
+  color: var(--r-muted);
 }
 .viewer-note ul {
   margin: 4px 0 0;
@@ -2770,11 +2770,11 @@ button.composer-file {
 }
 .mk-done {
   background: var(--done);
-  color: var(--vscode-editor-background, #1e1e1e);
+  color: var(--r-bg, #1e1e1e);
 }
 .mk-prob {
   background: var(--failed);
-  color: var(--vscode-editor-background, #1e1e1e);
+  color: var(--r-bg, #1e1e1e);
 }
 .mk-skip {
   background: color-mix(in srgb, var(--muted) 24%, transparent);
@@ -2888,8 +2888,8 @@ button.composer-file {
   font-weight: 500;
 }
 .rn-places button[aria-selected="true"] {
-  color: var(--vscode-foreground);
-  background: var(--vscode-list-inactiveSelectionBackground, rgba(128, 128, 128, 0.15));
+  color: var(--r-fg);
+  background: var(--r-sel, rgba(128, 128, 128, 0.15));
 }
 .rn-count {
   min-width: 18px;
@@ -2897,7 +2897,7 @@ button.composer-file {
   border-radius: var(--k-r-md);
   padding: 0 5px;
   background: var(--waiting);
-  color: var(--vscode-editor-background, #1e1e1e);
+  color: var(--r-bg, #1e1e1e);
   font-size: var(--k-t-xs);
   font-weight: 700;
   display: inline-grid;
@@ -2966,7 +2966,7 @@ button.composer-file {
 }
 .rn-shelves button[aria-selected="true"] {
   border-color: var(--working);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 
 .lane-empty {
@@ -2982,7 +2982,7 @@ button.composer-file {
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-editor-background);
+  background: var(--r-bg);
 }
 .in-row.in-needs {
   border-left: 3px solid var(--waiting);
@@ -3032,7 +3032,7 @@ button.composer-file {
 .jc {
   border: 1px solid var(--line);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-editor-background);
+  background: var(--r-bg);
   margin: 6px 0;
 }
 .jc.jc-work {
@@ -3096,15 +3096,6 @@ button.composer-file {
   position: relative;
 }
 .who-pick > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: var(--k-r-pill);
-  border: 1px solid var(--line);
-  cursor: pointer;
-  list-style: none;
-  font-size: var(--k-t-sm);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3124,7 +3115,7 @@ button.composer-file {
   padding: 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
 }
 .chat-outline {
@@ -3157,7 +3148,7 @@ button.composer-file {
   padding: 6px;
   border: 1px solid var(--line-strong);
   border-radius: var(--k-r-sm);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
 }
 .outline-pop button {
@@ -3173,7 +3164,7 @@ button.composer-file {
   cursor: pointer;
 }
 .outline-pop button:hover {
-  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
+  background: var(--r-hover, rgba(128, 128, 128, 0.15));
 }
 
 /* ---- The redesign: the Plan board ---- */
@@ -3224,14 +3215,14 @@ button.composer-file {
   display: flex;
   justify-content: center;
   padding-top: 48px;
-  background: color-mix(in srgb, var(--vscode-editor-background, #1e1e1e) 50%, transparent);
+  background: color-mix(in srgb, var(--r-bg, #1e1e1e) 50%, transparent);
 }
 .cmd-palette {
   width: min(520px, 94%);
   align-self: flex-start;
   border: 1px solid var(--line-strong);
   border-radius: var(--k-r-md);
-  background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  background: var(--r-raised, var(--r-raised, var(--r-bg)));
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   overflow: hidden;
 }
@@ -3266,7 +3257,7 @@ button.composer-file {
   cursor: pointer;
 }
 .cmd-palette li button.hl {
-  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground, rgba(128, 128, 128, 0.2)));
+  background: var(--r-sel, var(--r-sel, rgba(128, 128, 128, 0.2)));
 }
 .cmd-name {
   flex: 1;
@@ -3291,7 +3282,7 @@ button.composer-file {
   gap: 6px;
   padding: 6px 10px;
   border-top: 1px solid var(--line);
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: var(--r-pane, var(--r-bg));
 }
 .rn-said > .problem,
 .rn-said > .said {
@@ -3456,7 +3447,7 @@ button.composer-file {
   opacity: 0.6;
 }
 .job-key.kind-fallback {
-  border-top: 2px dotted var(--vscode-descriptionForeground);
+  border-top: 2px dotted var(--r-muted);
 }
 
 /* Library › Git: what Relay did with git, and what it left behind */
@@ -3702,7 +3693,7 @@ button.composer-file {
 .rm-build .rm-slice-line,
 .rm-test .rm-slice-line,
 .rm-merging .rm-slice-line {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rm-foot {
   display: flex;
@@ -3744,7 +3735,7 @@ button.composer-file {
   text-align: center;
 }
 .slice-path li.here {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
   font-weight: 600;
 }
 .slice-now {
@@ -3798,13 +3789,13 @@ button.composer-file {
  * marks what is selected.
  */
 .rl {
-  --rl-side: color-mix(in srgb, var(--vscode-foreground) 3%, transparent);
-  --rl-panel: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
-  --rl-card: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+  --rl-side: color-mix(in srgb, var(--r-fg) 3%, transparent);
+  --rl-panel: color-mix(in srgb, var(--r-fg) 4%, transparent);
+  --rl-card: color-mix(in srgb, var(--r-fg) 7%, transparent);
   --rl-sel: color-mix(in srgb, var(--accent) 18%, transparent);
   --rl-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
-  --rl-line-strong: color-mix(in srgb, var(--vscode-foreground) 26%, transparent);
-  --rl-soft: color-mix(in srgb, var(--vscode-foreground) 84%, transparent);
+  --rl-line-strong: color-mix(in srgb, var(--r-fg) 26%, transparent);
+  --rl-soft: color-mix(in srgb, var(--r-fg) 84%, transparent);
   --rl-prob-bg: color-mix(in srgb, var(--failed) 16%, transparent);
   display: grid;
   grid-template-columns: 86px 330px minmax(0, 1fr) 320px;
@@ -3913,10 +3904,10 @@ button.composer-file {
 }
 .rl-rb[aria-current='page'] {
   background: var(--rl-sel);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rl-rb:hover {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rl-rb .rl-n {
   position: absolute;
@@ -4209,14 +4200,14 @@ h2.rl-s {
 }
 .rl-st-ok {
   background: var(--done);
-  color: var(--vscode-editor-background, #13301f);
+  color: var(--r-bg, #13301f);
 }
 .rl-st-no {
   box-shadow: inset 0 0 0 1.5px var(--muted);
 }
 .rl-st-num {
   background: var(--rl-sel);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 /* (under way and failed are drawn as the Roadmap's marks are: a turning ring, a cross on red) */
 .rl-st-wk {
@@ -4225,7 +4216,7 @@ h2.rl-s {
 }
 .rl-st-bd {
   background: var(--failed);
-  color: var(--vscode-editor-background, #1e1e1e);
+  color: var(--r-bg, #1e1e1e);
 }
 .rl-st .codicon {
   font-size: var(--k-t-xs);
@@ -4282,7 +4273,7 @@ h2.rl-s {
   align-items: flex-start;
   gap: 6px;
   max-width: min(420px, calc(100vw - 32px));
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   border: 1px solid var(--rl-accent-line);
   border-left-width: 4px;
   border-radius: var(--k-r-md);
@@ -4295,11 +4286,11 @@ h2.rl-s {
 }
 .rl-toast-ok {
   border-color: var(--done);
-  background: color-mix(in srgb, var(--done) 14%, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  background: color-mix(in srgb, var(--done) 14%, var(--r-raised, var(--r-bg)));
 }
 .rl-toast-bad {
   border-color: var(--failed);
-  background: color-mix(in srgb, var(--failed) 16%, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  background: color-mix(in srgb, var(--failed) 16%, var(--r-raised, var(--r-bg)));
 }
 .rl-toast-icon {
   font-size: var(--k-t-lg);
@@ -4641,7 +4632,7 @@ body.vscode-high-contrast .rl-linkish {
   align-self: center;
 }
 .rm-toggle:hover {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rm-milestone:not(:has(.rm-slice, .rm-foot)) .rm-ms-head {
   border-bottom: 0;
@@ -4650,13 +4641,43 @@ body.vscode-high-contrast .rl-linkish {
   margin: 0;
 }
 
-/* A slice as an item: how it stands is one coloured word, the same on every list */
+/* A slice as an item: a coloured dot for how it stands, its title, how long ago; then one quiet line */
 .rl-item-slice .rl-sub {
-  grid-column: 2;
+  grid-column: 2 / 4;
 }
 .rl-item-slice .rl-ago {
   grid-column: 3;
   text-align: right;
+  line-height: 20px;
+}
+.rl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin: 6px 2px 0;
+  background: var(--muted);
+  flex: none;
+}
+.rl-dot.k-spin {
+  width: 10px;
+  height: 10px;
+  margin: 5px 1px 0;
+  background: none;
+}
+.rl-dot-needs {
+  background: var(--waiting);
+}
+.rl-dot-done {
+  background: var(--done);
+}
+.rl-dot-bad {
+  background: var(--failed);
+}
+.rl-dot-accent {
+  background: var(--accent);
+}
+.rl-item-need .rl-sub {
+  grid-column: 2 / 4;
 }
 .rl-item-slice .rl-sub:empty {
   display: none;
@@ -4770,7 +4791,7 @@ body.vscode-high-contrast .rl .tl-mark.say {
   font-size: var(--k-t-md);
 }
 .rl .tl-mark:not(.say) {
-  box-shadow: 0 0 0 3px var(--vscode-sideBar-background, var(--vscode-editor-background));
+  box-shadow: 0 0 0 3px var(--r-pane, var(--r-bg));
 }
 /* The work it did: one line that opens */
 /* Its summary, the files it changed, how it ended: cards */
@@ -4921,7 +4942,7 @@ body.vscode-high-contrast .rl .tl-mark.say {
   box-shadow: inset 0 0 0 2px var(--muted);
 }
 .gg-l0 {
-  color: color-mix(in srgb, var(--vscode-foreground) 62%, transparent);
+  color: color-mix(in srgb, var(--r-fg) 62%, transparent);
 }
 .gg-l1 {
   color: var(--accent);
@@ -4952,11 +4973,11 @@ body.vscode-high-contrast .gg-l1 {
 }
 .gg-node {
   fill: currentColor;
-  stroke: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  stroke: var(--r-pane, var(--r-bg));
   stroke-width: 2;
 }
 .gg-node.gg-merge {
-  fill: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  fill: var(--r-pane, var(--r-bg));
   stroke: currentColor;
   stroke-width: 2.2;
 }
@@ -5017,14 +5038,14 @@ body.vscode-high-contrast .gg-l1 {
   cursor: pointer;
 }
 .gg-row.gg-pick:hover {
-  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+  background: var(--r-hover, rgba(128, 128, 128, 0.12));
 }
 .gg-row.gg-current {
   background: var(--rl-sel, var(--accent-soft));
   box-shadow: inset -2px 0 0 var(--accent);
 }
 .gg-row.gg-pick:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
+  outline: 1px solid var(--r-focus);
   outline-offset: -1px;
 }
 .gg-rows {
@@ -5117,7 +5138,7 @@ body.vscode-high-contrast .gg-l1 {
   font-weight: 400;
   padding: 0 4px;
   border-radius: var(--k-r-sm);
-  background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+  background: color-mix(in srgb, var(--r-fg) 9%, transparent);
 }
 .rl-evl {
   display: grid;
@@ -5157,6 +5178,16 @@ body.vscode-high-contrast .gg-l1 {
 }
 
 /* The owner's own review of an outcome: what is asked of them, and their words when they ask for changes */
+/* A slice started from a chat, as its card in the reply (stage 2): its title, steps and checks, as on its page */
+.rl-slicecard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+}
+.rl-slicecard h3 {
+  margin: 0;
+  font-size: var(--k-t-md);
+}
 .rl-review {
   border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
 }
@@ -5170,13 +5201,13 @@ body.vscode-high-contrast .gg-l1 {
   resize: vertical;
   padding: 8px 10px;
   border-radius: var(--k-r-md);
-  border: 1px solid var(--vscode-input-border, var(--line));
-  background: var(--vscode-input-background, transparent);
-  color: var(--vscode-input-foreground, inherit);
+  border: 1px solid var(--r-field-line, var(--line));
+  background: var(--r-field, transparent);
+  color: var(--r-field-fg, inherit);
   font: inherit;
 }
 .rl-review-text:focus {
-  outline: 1px solid var(--vscode-focusBorder, var(--accent));
+  outline: 1px solid var(--r-focus, var(--accent));
   outline-offset: -1px;
 }
 
@@ -5278,62 +5309,59 @@ body.vscode-high-contrast .gg-l1 {
 /* Where a slice is: a row of steps under its title */
 .rl-steps {
   list-style: none;
-  margin: 0;
-  padding: 0;
+  margin: 2px 0 0;
+  padding: 8px 14px;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  align-self: flex-start;
 }
+/* (the approved design: a thin line of steps, each a small dot and its name, joined by short rules) */
 .rl-step {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
-  border-radius: var(--k-r-pill);
-  border: 1px solid var(--line);
-  font-size: var(--k-t-xs);
-  font-weight: 600;
+  font-size: var(--k-t-sm);
   color: var(--muted);
+}
+/* (between two steps an arrow, pointing the way the slice goes) */
+.rl-step + .rl-step::before {
+  content: '\2192';
+  margin-right: 4px;
+  color: var(--muted);
+  font-size: var(--k-t-md);
+}
+.rl-step > .rl-dot {
+  margin: 0;
 }
 .rl-step .codicon {
   font-size: var(--k-t-xs);
 }
-.rl-step .k-spin {
-  width: 9px;
-  height: 9px;
-  border-width: 1.5px;
-}
 .rl-step-past {
-  color: var(--done);
-  border-color: color-mix(in srgb, var(--done) 35%, transparent);
+  color: var(--muted);
 }
-.rl-step-now {
-  color: var(--vscode-foreground);
-  background: var(--rl-sel);
-  border-color: var(--rl-accent-line);
-}
-.rl-step-you {
-  color: var(--waiting);
-  background: color-mix(in srgb, var(--waiting) 12%, transparent);
-  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
-}
+.rl-step-now,
+.rl-step-you,
 .rl-step-bad {
-  color: var(--failed);
-  background: var(--rl-prob-bg);
-  border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+  color: var(--r-fg);
+  font-weight: 600;
+}
+.rl-step-ahead {
+  color: var(--r-faint);
 }
 .rl-step-back {
-  color: var(--vscode-foreground);
-  border-style: dashed;
+  color: var(--r-fg);
 }
 .rl-step-note {
   font-weight: 400;
   color: var(--muted);
 }
 .rl-step-try {
-  border-color: transparent;
-  background: var(--rl-sel);
-  color: var(--vscode-foreground);
+  color: var(--muted);
 }
 
 /* Sent back by its tests or its review: who asked, and what for, each reviewer's words folded under its name */
@@ -5431,7 +5459,7 @@ body.vscode-high-contrast .gg-l1 {
 .rl .opening-user {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 /* (the same panel as the owner's, in a quieter colour of its own: Relay's and other agents' messages) */
 .rl .opening-mail,
@@ -5439,13 +5467,13 @@ body.vscode-high-contrast .gg-l1 {
 .rl .opening-system {
   background: color-mix(in srgb, var(--working) 11%, transparent);
   border: 1px solid color-mix(in srgb, var(--working) 26%, transparent);
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rl .opening-mail.alert {
   border-color: var(--failed);
 }
 .rl .opening .in-name {
-  color: var(--vscode-foreground);
+  color: var(--r-fg);
 }
 .rl .opening-mail .opening-text,
 .rl .opening-dispatch .opening-text,
@@ -5524,7 +5552,7 @@ body.vscode-high-contrast .gg-l1 {
 .md-ticked {
   border-color: var(--done);
   background: var(--done);
-  box-shadow: inset 0 0 0 2px var(--vscode-editor-background);
+  box-shadow: inset 0 0 0 2px var(--r-bg);
 }
 .md li:has(> .md-tick) {
   list-style: none;
@@ -5579,4 +5607,133 @@ body.vscode-high-contrast .gg-l1 {
 /* (its settings line up down the page: one column of names across all five panels) */
 .agent-editor .form-body > .k-facts {
   grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
+}
+
+/* A slice's plan as lists (the approved design): rows in one bordered group, each a mark, its words, and one quiet line */
+.rl-plist {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  overflow: hidden;
+  margin-bottom: var(--s-3);
+}
+.rl-pitem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: start;
+  padding: 9px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+}
+.rl-pitem + .rl-pitem {
+  border-top: 1px solid var(--line);
+}
+.rl-pitem .rl-sub {
+  display: block;
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+}
+.rl-pitem > .codicon {
+  margin-top: 2px;
+  color: var(--muted);
+}
+.rl-pmore {
+  grid-template-columns: 1fr;
+  color: var(--accent);
+  cursor: pointer;
+}
+.rl-pgo {
+  cursor: pointer;
+}
+.rl-pgo:hover,
+.rl-pmore:hover {
+  background: var(--r-hover);
+}
+.rl-dot-open {
+  background: none;
+  border: 1.5px solid var(--r-faint);
+  width: 10px;
+  height: 10px;
+  margin: 4px 1px 0;
+}
+
+/* Product (the approved design): names of services and commands in the code face; its services as tiles; a log */
+.rl-mono {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+}
+.rl-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+.rl-tile {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.rl-tile:hover {
+  background: var(--r-hover);
+}
+.rl-tile .rl-dot {
+  margin: 0;
+}
+.rl-tile > .rl-muted {
+  margin-left: auto;
+}
+.rl-svclog {
+  margin: 0;
+  max-height: 460px;
+  overflow: auto;
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--r-code-bg, var(--k-raised));
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+}
+.rl-empty > b {
+  font-size: var(--k-t-lg);
+}
+
+.rl-oneline {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-facts .rl-dot {
+  margin: 0;
+}
+
+/* The Roadmap with no milestones yet: the way to plan one, in the middle of the empty canvas */
+.rl-canvas-empty {
+  padding: 24px;
+  max-width: 620px;
 }

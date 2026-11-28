@@ -1,0 +1,389 @@
+<title>Relay Project Home</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Home for one project, Home across all projects, and the project switcher. Relay's Original dark theme; the same
+   kit, status colours and action-card colours as the signed-off Roadmap/Board and Actions required mock-ups. */
+:root {
+  color-scheme: dark;
+  --bg: #1f1f1f; --pane: #181818; --raised: #262626; --card: #242424; --hover: #2a2a2a;
+  --fg: #cccccc; --strong: #e6e6e6; --muted: #9d9d9d; --faint: #707070;
+  --line: #2b2b2b; --line2: #3a3a3a;
+  --accent: #8f8fff; --sel: rgba(143,143,255,.15);
+  --needs: #cca700; --work: #3794ff; --done: #89d185; --bad: #f85149;
+  --plan: #b48cf2; --appr: #2ec4b6;
+  --needs-soft: rgba(204,167,0,.16); --work-soft: rgba(55,148,255,.16); --done-soft: rgba(137,209,133,.14); --bad-soft: rgba(248,81,73,.15); --quiet-soft: rgba(204,204,204,.08);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --r-sm: 6px; --r-md: 9px;
+}
+html, body { height: 100%; }
+body { background: var(--pane); color: var(--fg); font: 13px/1.45 var(--font); margin: 0; overflow: hidden; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.app { display: grid; grid-template-rows: 36px 1fr; height: 100%; }
+.title { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); background: #141414; position: relative; padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px)); }
+.title .tag { position: absolute; right: max(16px, env(safe-area-inset-right, 0px)); font-size: 11px; color: var(--faint); }
+.body { display: grid; grid-template-columns: 220px 1fr; min-height: 0; }
+
+/* Rail, with the project switcher at its top */
+.rail { display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; padding-left: max(10px, env(safe-area-inset-left, 0px)); border-right: 1px solid var(--line); min-width: 0; position: relative; }
+.proj { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 8px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); margin-bottom: 10px; color: var(--strong); cursor: pointer; text-align: left; width: 100%; }
+.proj:hover { border-color: var(--line2); background: var(--hover); }
+.proj[aria-expanded="true"] { border-color: var(--accent); }
+.proj b { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj .chev { color: var(--faint); font-size: 10px; }
+.ini { font-style: normal; font-size: 10px; font-weight: 700; border-radius: 5px; padding: 2px 0; width: 22px; text-align: center; flex: none; color: #0e1512; }
+.ini.all { background: #3a3a3a; color: var(--strong); }
+.nav { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: var(--r-sm); border: 0; background: none; text-align: left; cursor: pointer; color: var(--muted); width: 100%; }
+.nav:hover { background: var(--hover); color: var(--fg); }
+.nav[aria-current="page"] { background: var(--sel); color: var(--strong); }
+.nav svg { width: 16px; height: 16px; flex: none; }
+.nav .n { margin-left: auto; color: var(--needs); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rail .gap { flex: 1; }
+.rail .note { color: var(--faint); font-size: 11px; padding: 6px 10px; }
+
+.menu { position: absolute; left: 10px; top: 52px; width: 290px; background: #222; border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 14px 36px rgba(0,0,0,.55); padding: 6px; z-index: 10; }
+.menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 8px; border: 0; background: none; border-radius: var(--r-sm); cursor: pointer; text-align: left; }
+.menu button:hover, .menu button[aria-current="true"] { background: var(--hover); }
+.menu button[aria-current="true"] .mn::after { content: "✓"; color: var(--accent); margin-left: 6px; }
+.menu .mn { flex: 1; min-width: 0; color: var(--strong); }
+.menu .mn small { display: block; color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu .kbd { color: var(--faint); font-size: 11px; font-family: var(--mono); }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 2px; }
+.menu .add { color: var(--muted); }
+
+/* Main pane */
+.main { position: relative; min-width: 0; min-height: 0; background: var(--bg); margin: 10px; margin-right: max(10px, env(safe-area-inset-right, 0px)); border: 1px solid var(--line); border-radius: 12px; overflow: auto; }
+.page { padding: 22px 26px 40px; max-width: 1240px; box-sizing: border-box; }
+.head { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+.head .ini { width: 34px; font-size: 13px; padding: 7px 0; border-radius: 8px; }
+.head h1 { margin: 0; font-size: 20px; color: var(--strong); font-weight: 650; line-height: 1.2; }
+.head .path { color: var(--faint); font-family: var(--mono); font-size: 11px; margin-top: 3px; }
+.head .sp { flex: 1; }
+.head .tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.say { margin: 14px 0 0; color: var(--fg); font-size: 14px; max-width: 80ch; }
+.say b { color: var(--strong); font-weight: 600; }
+
+.btn { height: 28px; padding: 0 10px; border-radius: var(--r-sm); border: 1px solid var(--line2); background: var(--raised); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.btn:hover { background: var(--hover); }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.sm { height: 24px; padding: 0 8px; font-size: 12px; }
+.btn.quiet { background: none; border-color: transparent; color: var(--muted); }
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line2); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pill a { color: var(--accent); text-decoration: none; font-family: var(--mono); font-size: 11px; }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
+.dot.needs { background: var(--needs); } .dot.work { background: var(--work); } .dot.done { background: var(--done); } .dot.bad { background: var(--bad); }
+.dot.spin { background: none; border: 2px solid var(--work); border-right-color: transparent; width: 6px; height: 6px; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .dot.spin { animation: none; } }
+
+.grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 22px; margin-top: 22px; align-items: start; }
+@media (max-width: 1100px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.col { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.sec h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); font-weight: 650; }
+.sec h2 .c { color: var(--faint); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.sec h2 .c.needs { color: var(--needs); }
+.sec h2 .lk { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--muted); border: 0; background: none; cursor: pointer; font-size: 12px; }
+.sec h2 .lk:hover { color: var(--strong); }
+.empty { color: var(--faint); margin: 0; padding: 12px 14px; border: 1px dashed var(--line2); border-radius: 10px; }
+
+/* Action cards: one colour per kind (signed off) */
+.k-q { --ac: var(--needs); } .k-p { --ac: var(--plan); } .k-r { --ac: var(--appr); } .k-f { --ac: var(--bad); }
+.acards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.acard { border: 1px solid color-mix(in srgb, var(--ac) 45%, var(--line2)); border-top: 3px solid var(--ac); border-radius: 10px; background: color-mix(in srgb, var(--ac) 5%, var(--card)); padding: 11px 12px; display: flex; flex-direction: column; gap: 6px; min-height: 128px; box-sizing: border-box; }
+.acard .top { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+.apill { font-size: 10.5px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--ac); background: color-mix(in srgb, var(--ac) 16%, transparent); border-radius: 999px; padding: 1px 7px; }
+.ptag { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+.ptag .ini { width: 16px; font-size: 8.5px; padding: 1px 0; border-radius: 4px; }
+.acard .t { color: var(--strong); font-size: 13.5px; font-weight: 600; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; }
+.acard .t:hover { text-decoration: underline; }
+.acard .why { color: var(--muted); margin: 0; font-size: 12.5px; flex: 1; }
+.acard .do { display: flex; gap: 6px; flex-wrap: nowrap; }
+.acard .do .btn.pri { background: var(--ac); border-color: var(--ac); color: #111; }
+
+/* Rows: working now, up next, recently done */
+.rows { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card); }
+.row { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); cursor: pointer; }
+.row:first-child { border-top: 0; }
+.row:hover { background: var(--hover); }
+.row .t { color: var(--strong); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .t .num { font-family: var(--mono); color: var(--faint); font-size: 11px; margin-right: 6px; }
+.row .s { grid-column: 2; color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .s code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.row .when { grid-row: 1 / span 2; grid-column: 3; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.row .unseen { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: inline-block; margin-left: 6px; vertical-align: middle; }
+.bar2 { height: 3px; background: #333; border-radius: 2px; overflow: hidden; width: 70px; }
+.bar2 i { display: block; height: 100%; background: var(--work); }
+
+/* Milestones */
+.mss { display: flex; flex-direction: column; gap: 8px; }
+.msr { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; text-align: left; }
+.msr:hover { border-color: var(--line2); background: var(--hover); }
+.msr.now { border-color: color-mix(in srgb, var(--work) 45%, var(--line2)); }
+.msr .l1 { display: flex; align-items: center; gap: 8px; }
+.msr .id { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.msr b { color: var(--strong); font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msr .n { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.seg { display: flex; gap: 2px; height: 6px; }
+.seg i { flex: 1; border-radius: 2px; background: #333; }
+.seg i.done { background: var(--done); } .seg i.work { background: var(--work); } .seg i.needs { background: var(--needs); } .seg i.appr { background: var(--appr); } .seg i.plan { background: var(--plan); } .seg i.bad { background: var(--bad); }
+.msr .l3 { color: var(--muted); font-size: 12px; }
+
+/* Product */
+.prod { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.prod .l1 { display: flex; align-items: center; gap: 8px; color: var(--strong); }
+.prod .l1 .sp { flex: 1; }
+.prod .s { color: var(--muted); font-size: 12px; }
+.prod .s a { color: var(--accent); font-family: var(--mono); font-size: 11px; text-decoration: none; }
+
+/* All projects: one card per project */
+.pcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; margin-top: 18px; }
+.pcard { border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 14px; cursor: pointer; text-align: left; display: flex; flex-direction: column; gap: 10px; }
+.pcard:hover { border-color: var(--line2); background: var(--hover); }
+.pcard .l1 { display: flex; align-items: center; gap: 9px; }
+.pcard .l1 .ini { width: 26px; padding: 4px 0; font-size: 11px; border-radius: 6px; }
+.pcard .l1 b { color: var(--strong); font-size: 14px; font-weight: 600; flex: 1; min-width: 0; }
+.pcard .ms { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
+.pcard .counts { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.pcard .counts span { display: inline-flex; align-items: center; gap: 5px; }
+.pcard .counts .needs { color: var(--needs); }
+
+.mocknote { margin-top: 30px; padding: 12px 14px; border: 1px dashed var(--line2); border-radius: 10px; color: var(--muted); font-size: 12px; max-width: 90ch; }
+.mocknote b { color: var(--strong); }
+
+@media (max-width: 720px) {
+  .body { grid-template-columns: 1fr; }
+  .rail { display: none; }
+  .page { padding: 16px max(16px, env(safe-area-inset-right, 0px)) 30px max(16px, env(safe-area-inset-left, 0px)); }
+}
+</style>
+
+<div class="app">
+  <div class="title"><span>Relay</span><span class="tag">Mock-up · Project Home and switching · 2026-11-27</span></div>
+  <div class="body">
+    <nav class="rail" id="rail" aria-label="Relay"></nav>
+    <main class="main"><div class="page" id="page"></div></main>
+  </div>
+</div>
+
+<script>
+const ICON = {
+  home: '<path d="M3 7.5 8 3l5 4.5V13H3z" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+  product: '<rect x="2.5" y="3" width="11" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 13.5h4" stroke="currentColor" stroke-width="1.3"/>',
+  roadmap: '<circle cx="4" cy="4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="12" cy="8" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="4" cy="12" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 4.5 10.5 7.5M5.5 11.5l5-3" stroke="currentColor" stroke-width="1.2"/>',
+  board: '<rect x="2.5" y="3" width="3" height="10" rx=".8" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="6.5" y="3" width="3" height="7" rx=".8" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="10.5" y="3" width="3" height="5" rx=".8" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+  chats: '<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+  knowledge: '<path d="M3 3h4.5v10H3zM8.5 3H13v10H8.5z" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+  git: '<circle cx="5" cy="4" r="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="5" cy="12" r="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="11" cy="6" r="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M5 5.5v5M11 7.5c0 2-6 1.5-6 3" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+  agents: '<circle cx="8" cy="5.5" r="2.3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M3.5 13c.6-2.4 2.4-3.6 4.5-3.6s3.9 1.2 4.5 3.6" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+  usage: '<path d="M3 13V8M6.5 13V4M10 13V9M13 13V6" stroke="currentColor" stroke-width="1.4"/>',
+  settings: '<circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2M3.8 3.8l1.4 1.4M10.8 10.8l1.4 1.4M3.8 12.2l1.4-1.4M10.8 5.2l1.4-1.4" stroke="currentColor" stroke-width="1.2"/>',
+};
+
+// The three sandbox projects. Calculator's roadmap is real (every slice in); Pocket Notes and Habit Tracker are the
+// two new sandbox projects with their real roadmaps, and Habit Tracker is shown part-way through M1 to fill every section.
+const PROJECTS = [
+  {
+    id: 'calc', name: 'relay-sandbox', ini: 'RS', colour: '#7fb3d5', path: '~/Development/relay-sandbox',
+    say: 'Every planned slice is in: <b>30 of 30</b> across four milestones. Nothing is being built.',
+    product: { running: true, url: '127.0.0.1:8765', since: 'up 3h' },
+    actions: [],
+    working: [],
+    next: [{ kind: 'plan', t: 'Plan the next milestone', s: 'All four milestones are done. Tell Lead what to build next.', btn: 'New chat' }],
+    milestones: [
+      { id: 'M4', t: 'History tape and Ans', cells: 'ddddd', state: 'Done · 11h ago' },
+      { id: 'M3', t: 'Parallel test', cells: 'ddd', state: 'Done · 2d ago' },
+      { id: 'M2', t: 'Graph plotting mode', cells: 'ddddddddddd', state: 'Done · 3d ago' },
+      { id: 'M1', t: 'Full scientific calculator', cells: 'ddddddddddd', state: 'Done · 4d ago' },
+    ],
+    done: [
+      { n: 'M4 · 05', t: 'Ans key, Copy and Paste on screen', sha: '9ccf7d2', when: '11h ago', unseen: true },
+      { n: 'M4 · 04', t: 'Tape panel', sha: 'b71e0a4', when: '11h ago', unseen: true },
+      { n: 'M4 · 03', t: 'Ans key logic and value entry', sha: '2dfbef1', when: '12h ago' },
+      { n: 'M4 · 02', t: 'Clipboard number text', sha: '4e09c1b', when: '13h ago' },
+      { n: 'M4 · 01', t: 'Tape model', sha: 'a3f5d20', when: '13h ago' },
+    ],
+  },
+  {
+    id: 'notes', name: 'Pocket Notes', ini: 'PN', colour: '#e3c07a', path: '~/Development/relay-sandbox-notes',
+    say: '<b>M1 Notes that last</b> is planned: three slices wait for you to agree their plans before anything is built.',
+    product: { running: false },
+    actions: [
+      { k: 'p', n: 'M1 · 01', t: 'Keep notes between visits', why: 'Are its checks the right ones? Agreeing does not start a build.', btns: ['Agree the plan', 'Review plan'] },
+      { k: 'p', n: 'M1 · 02', t: 'Edit a note in place', why: 'Are its checks the right ones? Agreeing does not start a build.', btns: ['Agree the plan', 'Review plan'] },
+      { k: 'p', n: 'M1 · 03', t: 'Pin a note to the top', why: 'Are its checks the right ones? Agreeing does not start a build.', btns: ['Agree the plan', 'Review plan'] },
+    ],
+    working: [],
+    next: [{ kind: 'wait', t: 'M2 · Find things', s: 'Two slices, after M1. Their plans are written.' }],
+    milestones: [
+      { id: 'M1', t: 'Notes that last', cells: 'nnn', state: '3 plans to agree', now: true },
+      { id: 'M2', t: 'Find things', cells: '..', state: 'Planned · not started' },
+    ],
+    done: [],
+  },
+  {
+    id: 'habits', name: 'Habit Tracker', ini: 'HT', colour: '#8fd4a8', path: '~/Development/relay-sandbox-habits',
+    say: '<b>M1 Streaks</b> is under way: <b>1 of 4</b> slices in, 1 being built, and 1 waits for your review.',
+    product: { running: true, url: '127.0.0.1:8767', since: 'up 40m' },
+    actions: [
+      { k: 'r', n: 'M1 · 02', t: 'Current streak', why: 'Its checks are proven and its tests pass on this code.', btns: ['Approve', 'Ask for changes'] },
+      { k: 'q', n: 'Chat', t: 'Reminder times', why: 'Lead asks: should a reminder repeat if it is ignored, or show once a day?', btns: ['Answer'] },
+    ],
+    working: [
+      { spin: true, n: 'M1 · 03', t: 'Four-week grid', s: 'Coder · writing the grid’s tests', when: '14m' },
+      { spin: true, n: 'Chat', t: 'Plan M2 Reminders', s: 'Lead · reading the M1 specs', when: '2m' },
+    ],
+    next: [
+      { kind: 'wait', n: 'M1 · 04', t: 'Streak badge on each habit', s: 'Starts by itself when 02 and 03 are in' },
+      { kind: 'wait', n: 'M3', t: 'Export', s: 'Not planned yet', btn: 'Plan it' },
+    ],
+    milestones: [
+      { id: 'M1', t: 'Streaks', cells: 'drw.', state: '1 of 4 in · 1 building · 1 for review', now: true },
+      { id: 'M2', t: 'Reminders', cells: '', state: 'Lead is planning it' },
+      { id: 'M3', t: 'Export', cells: '', state: 'Not planned yet' },
+    ],
+    done: [{ n: 'M1 · 01', t: 'Keep habits between visits', sha: 'a41c2e9', when: '2h ago', unseen: true }],
+  },
+];
+
+let at = 'habits';
+let menuOpen = false;
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const ini = (p, cls = '') => `<i class="ini ${cls}" style="background:${p.colour}">${p.ini}</i>`;
+const needsOf = (p) => p.actions.length;
+const workOf = (p) => p.working.length;
+const KIND = { q: 'Question', p: 'Plan to agree', r: 'Review', f: 'Failed' };
+
+function rail() {
+  const p = PROJECTS.find((one) => one.id === at);
+  const total = PROJECTS.reduce((n, one) => n + needsOf(one), 0);
+  const nav = (key, label, opts = {}) => `<button class="nav" ${opts.cur ? 'aria-current="page"' : ''}><svg viewBox="0 0 16 16">${ICON[key]}</svg>${label}${opts.n ? `<span class="n">${opts.n}</span>` : ''}</button>`;
+  const head = p
+    ? `<button class="proj" id="switch" aria-haspopup="menu" aria-expanded="${menuOpen}">${ini(p)}<b>${esc(p.name)}</b><span class="chev">▾</span></button>`
+    : `<button class="proj" id="switch" aria-haspopup="menu" aria-expanded="${menuOpen}"><i class="ini all">ALL</i><b>All projects</b><span class="chev">▾</span></button>`;
+  const items = p
+    ? nav('home', 'Home', { cur: true, n: needsOf(p) || '' }) + nav('product', 'Product') + nav('roadmap', 'Roadmap') + nav('board', 'Board') + nav('chats', 'Chats') + nav('knowledge', 'Knowledge') + nav('git', 'Git')
+    : nav('home', 'Home', { cur: true, n: total || '' }) + nav('chats', 'Chats') + `<div class="note">Roadmap, Board, Product, Knowledge and Git belong to one project: pick it above.</div>`;
+  const menu = menuOpen
+    ? `<div class="menu" role="menu">
+        <button role="menuitem" data-go="all" aria-current="${!p}"><i class="ini all">ALL</i><span class="mn">All projects<small>Home across every project</small></span>${total ? `<span class="nav n" style="padding:0;width:auto;color:var(--needs)">${total}</span>` : ''}<span class="kbd">⌘0</span></button>
+        <hr>
+        ${PROJECTS.map((one, i) => `<button role="menuitem" data-go="${one.id}" aria-current="${one.id === at}">${ini(one)}<span class="mn">${esc(one.name)}<small>${workOf(one) ? `<span class="dot spin" style="margin-right:5px"></span>${workOf(one)} working · ` : ''}${needsOf(one) ? `${needsOf(one)} need${needsOf(one) === 1 ? 's' : ''} you` : 'nothing needs you'}</small></span><span class="kbd">⌘${i + 1}</span></button>`).join('')}
+        <hr>
+        <button role="menuitem" class="add"><span class="ini all">+</span><span class="mn" style="color:var(--muted)">Add a project…</span></button>
+      </div>`
+    : '';
+  return head + items + `<div class="gap"></div>` + nav('agents', 'Agents') + nav('usage', 'Subscriptions') + nav('settings', 'Settings') + menu;
+}
+
+function actionCard(a, p) {
+  return `<article class="acard k-${a.k}">
+    <div class="top"><span class="apill">${KIND[a.k]}</span>${p ? `<span class="ptag">${ini(p)}${esc(p.name)}</span> · ` : ''}<span>${esc(a.n)}</span></div>
+    <button class="t">${esc(a.t)}</button>
+    <p class="why">${esc(a.why)}</p>
+    <div class="do">${a.btns.map((b, i) => `<button class="btn sm ${i === 0 ? 'pri' : ''}">${esc(b)}</button>`).join('')}</div>
+  </article>`;
+}
+
+function rowWorking(w, p) {
+  return `<div class="row"><span class="dot ${w.spin ? 'spin' : 'work'}"></span>
+    <span class="t">${p ? `<span class="ptag" style="margin-right:6px">${ini(p)}</span>` : ''}<span class="num">${esc(w.n)}</span>${esc(w.t)}</span>
+    <span class="when">${esc(w.when)}${w.prog ? `<span class="bar2"><i style="width:${w.prog}%"></i></span>` : ''}</span>
+    <span class="s">${esc(w.s)}</span></div>`;
+}
+
+function rowDone(d, p) {
+  return `<div class="row"><span class="dot done"></span>
+    <span class="t">${p ? `<span class="ptag" style="margin-right:6px">${ini(p)}</span>` : ''}<span class="num">${esc(d.n)}</span>${esc(d.t)}${d.unseen ? '<span class="unseen" title="Not opened yet"></span>' : ''}</span>
+    <span class="when">${esc(d.when)}</span>
+    <span class="s">Merged as <code>${esc(d.sha)}</code></span></div>`;
+}
+
+function rowNext(x) {
+  return `<div class="row"><span class="dot ${x.kind === 'plan' ? '' : ''}"></span>
+    <span class="t">${x.n ? `<span class="num">${esc(x.n)}</span>` : ''}${esc(x.t)}</span>
+    <span class="when">${x.btn ? `<button class="btn sm">${esc(x.btn)}</button>` : ''}</span>
+    <span class="s">${esc(x.s)}</span></div>`;
+}
+
+function milestone(m) {
+  const cells = [...m.cells].map((c) => `<i class="${{ d: 'done', w: 'work', r: 'appr', n: 'plan', b: 'bad' }[c] ?? ''}"></i>`).join('');
+  const done = [...m.cells].filter((c) => c === 'd').length;
+  return `<button class="msr ${m.now ? 'now' : ''}"><span class="l1"><span class="id">${m.id}</span><b>${esc(m.t)}</b><span class="n">${m.cells ? `${done} / ${m.cells.length}` : ''}</span></span>${m.cells ? `<span class="seg">${cells}</span>` : ''}<span class="l3">${esc(m.state)}</span></button>`;
+}
+
+function projectPage(p) {
+  return `
+  <div class="head">${ini(p)}<div><h1>${esc(p.name)}</h1><div class="path">${esc(p.path)}</div></div><span class="sp"></span>
+    <div class="tools">${p.product.running ? `<span class="pill"><span class="dot done"></span>Product running · <a href="#">${p.product.url}</a></span>` : `<span class="pill"><span class="dot"></span>Product stopped</span>`}<button class="btn pri">＋ New chat</button></div></div>
+  <p class="say">${p.say}</p>
+  <div class="grid">
+    <div class="col">
+      <section class="sec"><h2>Actions required <span class="c ${needsOf(p) ? 'needs' : ''}">${needsOf(p)}</span></h2>
+        ${needsOf(p) ? `<div class="acards">${p.actions.map((a) => actionCard(a)).join('')}</div>` : `<p class="empty">Nothing needs you. Relay carries on by itself.</p>`}</section>
+      <section class="sec"><h2>Working now <span class="c">${workOf(p)}</span><button class="lk">Board →</button></h2>
+        ${workOf(p) ? `<div class="rows">${p.working.map((w) => rowWorking(w)).join('')}</div>` : `<p class="empty">Nothing is being built or answered right now.</p>`}</section>
+      <section class="sec"><h2>Up next</h2><div class="rows">${p.next.map(rowNext).join('')}</div></section>
+    </div>
+    <div class="col">
+      <section class="sec"><h2>Milestones<button class="lk">Roadmap →</button></h2><div class="mss">${p.milestones.map(milestone).join('')}</div></section>
+      <section class="sec"><h2>Done in the last 7 days <span class="c">${p.done.length}</span></h2>
+        ${p.done.length ? `<div class="rows">${p.done.map((d) => rowDone(d)).join('')}</div>` : `<p class="empty">Nothing finished this week.</p>`}</section>
+    </div>
+  </div>
+  ${note()}`;
+}
+
+function allPage() {
+  const total = PROJECTS.reduce((n, one) => n + needsOf(one), 0);
+  const working = PROJECTS.reduce((n, one) => n + workOf(one), 0);
+  const now = (p) => p.milestones.find((m) => m.now) ?? p.milestones[0];
+  return `
+  <div class="head"><i class="ini all" style="width:34px;padding:7px 0;border-radius:8px;font-size:11px">ALL</i><div><h1>All projects</h1><div class="path">${PROJECTS.length} projects in Relay</div></div><span class="sp"></span><div class="tools"><button class="btn">＋ Add a project</button></div></div>
+  <p class="say"><b>${total} things</b> need you across ${PROJECTS.filter((p) => needsOf(p)).length} projects; <b>${working}</b> agents are working.</p>
+  <div class="pcards">${PROJECTS.map((p) => {
+    const m = now(p);
+    const done = [...m.cells].filter((c) => c === 'd').length;
+    return `<button class="pcard" data-go="${p.id}"><span class="l1">${ini(p)}<b>${esc(p.name)}</b>${p.product.running ? '<span class="dot done" title="Product running"></span>' : ''}</span>
+      <span class="ms"><span>${m.id} · ${esc(m.t)}</span><span>${m.cells ? `${done} / ${m.cells.length}` : ''}</span></span>
+      ${m.cells ? `<span class="seg">${[...m.cells].map((c) => `<i class="${{ d: 'done', w: 'work', r: 'appr', n: 'plan', b: 'bad' }[c] ?? ''}"></i>`).join('')}</span>` : ''}
+      <span class="counts">${needsOf(p) ? `<span class="needs"><span class="dot needs"></span>${needsOf(p)} need${needsOf(p) === 1 ? 's' : ''} you</span>` : '<span>Nothing needs you</span>'}${workOf(p) ? `<span><span class="dot spin"></span>${workOf(p)} working</span>` : ''}</span></button>`;
+  }).join('')}</div>
+  <div class="grid">
+    <div class="col">
+      <section class="sec"><h2>Actions required <span class="c needs">${total}</span></h2><div class="acards">${PROJECTS.flatMap((p) => p.actions.map((a) => actionCard(a, p))).join('')}</div></section>
+      <section class="sec"><h2>Working now <span class="c">${working}</span></h2><div class="rows">${PROJECTS.flatMap((p) => p.working.map((w) => rowWorking(w, p))).join('')}</div></section>
+    </div>
+    <div class="col">
+      <section class="sec"><h2>Done in the last 7 days</h2><div class="rows">${PROJECTS.flatMap((p) => p.done.map((d) => rowDone(d, p))).slice(0, 6).join('')}</div></section>
+    </div>
+  </div>
+  ${note()}`;
+}
+
+function note() {
+  return `<div class="mocknote"><b>Mock-up.</b> Click the project at the top left to switch (⌘0 all, ⌘1–3 a project); click a project card on All projects to narrow to it.
+    Calculator's milestones and done slices are its real ones; Pocket Notes and Habit Tracker are the two new sandbox projects, with Habit Tracker shown part-way through M1 so every section has something in it.</div>`;
+}
+
+function render() {
+  document.getElementById('rail').innerHTML = rail();
+  const p = PROJECTS.find((one) => one.id === at);
+  document.getElementById('page').innerHTML = p ? projectPage(p) : allPage();
+}
+
+document.addEventListener('click', (event) => {
+  const go = event.target.closest('[data-go]');
+  if (go) { at = go.dataset.go; menuOpen = false; render(); return; }
+  if (event.target.closest('#switch')) { menuOpen = !menuOpen; render(); return; }
+  if (menuOpen && !event.target.closest('.menu')) { menuOpen = false; render(); }
+});
+document.addEventListener('keydown', (event) => {
+  if (event.metaKey && /^[0-3]$/.test(event.key)) { event.preventDefault(); at = event.key === '0' ? 'all' : PROJECTS[Number(event.key) - 1].id; menuOpen = false; render(); }
+  if (event.key === 'Escape' && menuOpen) { menuOpen = false; render(); }
+});
+render();
+</script>

@@ -31,7 +31,7 @@ suite('Team tab and agent editor', () => {
     const shared: AgentEdit = { name: 'Lead', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'fable', effort: 'medium', icon: 'compass', description: 'Plans the work', default: 'true', handoffs: 'Coder, Loner', fallbacks: 'Antigravity/gemini-4-argon, opus' }, inherited: {}, instructions: '# Lead\n\nPlan first.', baseInstructions: null, source: 'builtin', canReset: false, hasProjectChange: false } as never;
     const html = renderToStaticMarkup(<AgentRead edit={shared} team={team} name="Lead" values={shared.own} instructions={shared.instructions} />);
     assert.deepEqual([...html.matchAll(/<section class="k-panel" aria-label="([^"]+)" data-open="true">/g)].map((m) => m[1]), ['Who it is', 'What it runs on', 'Its place in the team', 'What it knows', 'Its instructions']);
-    assert.doesNotMatch(html, /<input|<select|<textarea|<button type="button" class="k-btn/, 'nothing to change while it is read');
+    assert.doesNotMatch(html, /<input|k-select-btn|<textarea|<button type="button" class="k-btn/, 'nothing to change while it is read');
     const fact = (label: string) => new RegExp(`<dt>${label}</dt><dd>(.*?)</dd>`).exec(html)?.[1];
     assert.deepEqual(
       ['Name', 'What it is for', 'New chats start with this agent', 'AI tool', 'Model', 'How hard it thinks', "May use its AI tool&#x27;s own helpers", 'May give work to', 'Tries for a build, check and review', 'What it may do', 'Knowledge topics it is given', 'Every agent is given'].map(fact),
@@ -51,10 +51,10 @@ suite('Team tab and agent editor', () => {
     const edit: AgentEdit = { name: 'Lead', scope: 'project_change', exists: false, own: {}, inherited: { agent: 'Claude Code', model: 'fable', effort: 'medium', icon: 'compass', handoffs: 'Coder', fallbacks: 'Antigravity/gemini-4-argon', 'read-only': 'false', default: 'true', 'native-subagents': 'false' }, instructions: '', baseInstructions: 'You lead.', source: 'builtin', canReset: false, hasProjectChange: false };
     const html = renderToStaticMarkup(<AgentForm edit={edit} team={team} isNew={false} name="Lead" values={{ handoffs: 'Loner', knowledge: 'parser, gone' }} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
     assert.match(html, /<input type="text" disabled="" value="Lead"\/>/);
-    assert.match(html, /<option value="" selected="">Same as the shared agent \(Claude Code\)<\/option>/);
+    assert.match(html, /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Same as the shared agent \(Claude Code\)<\/span><\/li>/);
     // The model is a choice from what the shared agent's tool offers
-    assert.match(html, /<select aria-label="Model"><option value="" selected="">Same as the shared agent \(fable\)<\/option><option value="fable">Fable 5\.2<\/option><option value="opus">Opus 5\.5<\/option><option value="\u0000other">Something else…<\/option><\/select>/);
-    assert.match(html, /<select aria-label="Icon"><option value="" selected="">Same as the shared agent \(compass\)<\/option><option value="person">person<\/option>/);
+    assert.match(html, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Model">.*?<ul class="k-select-list" role="listbox" aria-label="Model" hidden=""><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Same as the shared agent \(fable\)<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Fable 5\.2<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Opus 5\.5<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Something else…<\/span><\/li><\/ul><\/span>/);
+    assert.match(html, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Icon">.*?<ul class="k-select-list" role="listbox" aria-label="Icon" hidden=""><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Same as the shared agent \(compass\)<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>person<\/span><\/li>/);
     assert.match(html, /<input type="checkbox" disabled="" checked=""\/>.*Coder<\/label>/);
     assert.match(html, /<input type="checkbox" checked=""\/>.*Loner<\/label>/);
     assert.match(html, /Same as the shared agent: Antigravity\/gemini-4-argon\. Adding one here replaces that list\./);
@@ -64,7 +64,7 @@ suite('Team tab and agent editor', () => {
     assert.match(html, /<summary>The shared agent&#x27;s instructions \(these come first\)<\/summary><pre>You lead\.<\/pre>/);
     // A new shared agent: plain choices, nothing underneath
     const fresh = renderToStaticMarkup(<AgentForm edit={undefined} team={team} isNew name="" values={{}} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
-    assert.match(fresh, /<option value="" selected="">Choose…<\/option><option value="Claude Code">Claude Code<\/option>/);
+    assert.match(fresh, /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Choose…<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Claude Code<\/span><\/li>/);
     assert.equal(fresh.includes('Same as the shared agent'), false);
     assert.match(fresh, /Relay has not been able to ask this tool for its models yet\./);
   });
@@ -90,7 +90,7 @@ suite('Team tab and agent editor', () => {
     const form = renderToStaticMarkup(<AgentForm edit={edit} team={team} isNew={false} name="Lead" values={values} instructions="Use tabs here." onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
     assert.match(form, /<label class="field changed"><span class="k-field-name">Model<\/span>.*?<span class="k-chip k-chip-accent">Changed for this project<\/span><span class="hint">The shared agent has: fable<\/span><button type="button" class="k-btn k-btn-quiet">Use the shared agent&#x27;s<\/button>/);
     assert.match(form, /<label class="field"><span class="k-field-name">How hard it thinks<\/span>/);
-    assert.match(form, /<label class="field changed"><span class="k-field-name">What it may do<\/span>.*?<option value="read-only" selected="">Read only: looks, runs commands and reports back; cannot change files<\/option>.*?The shared agent has: auto/);
+    assert.match(form, /<label class="field changed"><span class="k-field-name">What it may do<\/span>.*?<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Read only: looks, runs commands and reports back; cannot change files<\/span><\/li>.*?The shared agent has: auto/);
     // The AI tool's own mode is not something to choose any more
     assert.equal(/aria-label="Mode"/.test(form), false);
     assert.match(form, /<div class="field changed"><span class="k-field-name">May give work to<\/span><span class="changed-line">/);
@@ -104,9 +104,9 @@ suite('Team tab and agent editor', () => {
   test('a choice keeps a value that is not in its list, and matches a model by the name the tool shows', () => {
     const models = team.catalog['Claude Code'].models;
     const draw = (value: string | undefined) => renderToStaticMarkup(<Choice label="Model" value={value} options={models} empty="The tool's own choice" onChange={() => undefined} />);
-    assert.match(draw(undefined), /<option value="" selected="">The tool&#x27;s own choice<\/option>/);
-    assert.match(draw('Opus 5.5'), /<option value="opus" selected="">Opus 5\.5<\/option>/);
-    assert.match(draw('sonnet'), /<option value="sonnet" selected="">sonnet<\/option><option value="\u0000other">Something else…<\/option>/);
+    assert.match(draw(undefined), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>The tool&#x27;s own choice<\/span><\/li>/);
+    assert.match(draw('Opus 5.5'), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Opus 5\.5<\/span><\/li>/);
+    assert.match(draw('sonnet'), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>sonnet<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Something else…<\/span><\/li>/);
     assert.equal(draw('fable').includes('<input'), false);
   });
 
@@ -117,19 +117,19 @@ suite('Team tab and agent editor', () => {
       { runner: 'Antigravity', model: '' },
     ]);
     const html = renderToStaticMarkup(<Fallbacks value="Antigravity/gemini-4-argon, opus, Cursor/x" own="Claude Code" team={{ ...team, runners: [...team.runners] }} onChange={() => undefined} />);
-    assert.match(html, /<span class="node-round">1<\/span><select aria-label="Fallback 1: AI tool"><option value="Claude Code">Claude Code<\/option><option value="Antigravity" selected="">Antigravity<\/option><\/select>.*<option value="gemini-4-argon" selected="">gemini-4-argon<\/option>/);
-    assert.match(html, /<select aria-label="Fallback 2: AI tool"><option value="Claude Code" selected="">Claude Code<\/option>.*<option value="opus" selected="">Opus 5\.5<\/option>/);
+    assert.match(html, /<span class="node-round">1<\/span><span class="k-select"><button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Fallback 1: AI tool">.*?<ul class="k-select-list" role="listbox" aria-label="Fallback 1: AI tool" hidden=""><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Claude Code<\/span><\/li><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Antigravity<\/span><\/li><\/ul><\/span>.*<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>gemini-4-argon<\/span><\/li>/);
+    assert.match(html, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Fallback 2: AI tool">.*?<ul class="k-select-list" role="listbox" aria-label="Fallback 2: AI tool" hidden=""><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Claude Code<\/span><\/li>.*<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Opus 5\.5<\/span><\/li>/);
     // A fallback written by hand that names something unknown is kept as it is
-    assert.match(html, /<select aria-label="Fallback 3: model">.*<option value="Cursor\/x" selected="">Cursor\/x<\/option>/);
+    assert.match(html, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Fallback 3: model">.*?<ul class="k-select-list" role="listbox" aria-label="Fallback 3: model" hidden="">.*<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Cursor\/x<\/span><\/li>/);
     assert.match(html, /Add a fallback<\/button>/);
   });
 
   test('a yes/no setting writes nothing when it is left at its default', () => {
     const picked: string[] = [];
     const render = (value: string | undefined, fallback: boolean, inherited?: string) => renderToStaticMarkup(<YesNo value={value} fallback={fallback} inherited={inherited} onChange={(next) => picked.push(next)} />);
-    assert.match(render(undefined, true), /<option value="true" selected="">Yes<\/option>/);
-    assert.match(render('false', true), /<option value="false" selected="">No<\/option>/);
-    assert.match(render(undefined, false, 'true'), /<option value="" selected="">Same as the shared agent \(yes\)<\/option>/);
+    assert.match(render(undefined, true), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Yes<\/span><\/li>/);
+    assert.match(render('false', true), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>No<\/span><\/li>/);
+    assert.match(render(undefined, false, 'true'), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Same as the shared agent \(yes\)<\/span><\/li>/);
   });
 });
 

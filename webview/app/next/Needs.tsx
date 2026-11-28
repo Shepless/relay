@@ -1,6 +1,6 @@
-import { askKey, workToAdd } from '../../../src/shared/needs';
+import { askKey } from '../../../src/shared/needs';
 import { Button } from '../Button';
-import type { ChatCopy, Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
+import type { Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
 import { Mark, Pip, type Status, type Step } from './status';
 
 /** One thing that needs the owner, as a row: what it is, how it stands, and what can be done about it right there. */
@@ -16,8 +16,6 @@ export interface InboxRow {
   open?(): void;
   /** Waits on something else first. */
   locked?: boolean;
-  /** Work in a job's own copy to add or throw away: the job, so its changes can be shown where it is decided. */
-  job?: string;
   /** A question: the chat it was asked in and its id there, so it can be shown whole (the list has a short form). */
   chat?: { sessionId: string; questionId: string | null; /** The chat the question belongs to (the owner's own chat with the agent in charge). */ chatId?: string; /** The job it was asked in, when it was asked in one. */ runId?: string | null; /** A question or a decision to answer (not a chat that was cut off or failed). */ asks?: boolean };
 }
@@ -28,19 +26,13 @@ export interface InboxActions {
   answer(need: NeedsYou, optionId: string): void;
   decide(need: NeedsYou, option: string): void;
   carryOn(need: NeedsYou): void;
-  /** Adds a plain chat's work, from its job's own copy, to the project: combined with it as it is now and tested first. */
-  addCopy(copy: ChatCopy): void;
-  /** Throws that work away, with its copy and branch (asked first). */
-  discardCopy(copy: ChatCopy): void;
 }
 
 const NEEDS_LEAD: Record<NeedsYou['kind'], string> = { answer: 'asks', decision: 'needs your decision', cut_off: 'was cut off', failed: 'has a problem' };
 
 /**
  * What needs the owner besides slices: what an agent asks (a question, a decision, a chat that was cut off or has
- * a problem), and work a plain chat's job finished in its own copy, for the owner to add to the project or throw
- * away (which copies those are is the one rule workToAdd). A slice's work is merged by Relay, and what a job writes
- * under .relay/ is added by itself. Problems first.
+ * a problem). Work reaches the project only as a slice, merged by Relay. Problems first.
  */
 export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): InboxRow[] {
   const rows: InboxRow[] = [];
@@ -61,50 +53,7 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
       chat: { sessionId: need.sessionId, questionId: need.questionId, chatId: need.chatId, runId: need.runId, asks: need.kind === 'answer' || need.kind === 'decision' },
     });
   }
-  for (const copy of workToAdd(dashboard)) {
-    const landing = copy.landing ?? null;
-    const under = landing?.state === 'waiting' || landing?.state === 'adding';
-    const from = copy.job && copy.job !== copy.title ? `, from the chat ${copy.title}` : '';
-    rows.push({
-      key: `add:${copy.runId}`,
-      status: landing?.state === 'waiting' ? 'idle' : landing?.state === 'adding' ? 'work' : landing ? 'prob' : 'needs',
-      title: copy.job || copy.title,
-      meta: landing?.state === 'waiting'
-        ? 'Waiting its turn to be added: jobs go in one at a time, each tested with what went in before it.'
-        : landing?.state === 'adding'
-          ? 'Being added: combined with your project as it is now, with its tests running. This takes a minute or two.'
-          : landing
-            ? notAdded(landing)
-            : `${copy.files} changed file${copy.files === 1 ? '' : 's'} not in your project yet${from}`,
-      // (nothing to press while it is on its way in)
-      actions: under
-        ? []
-        : [
-            { label: landing ? 'Test and add again' : 'Add to project', run: () => act.addCopy(copy) },
-            { label: 'Throw away', run: () => act.discardCopy(copy) },
-          ],
-      open: () => act.openChat(copy.chatId),
-      job: copy.runId,
-    });
-  }
   return [...rows.filter((row) => row.status === 'prob'), ...rows.filter((row) => row.status !== 'prob')];
-}
-
-/** Why a job's work was not added, in a line, from the engine's record of it. */
-function notAdded(landing: NonNullable<ChatCopy['landing']>): string {
-  const files = `${landing.files.slice(0, 3).join(', ')}${landing.files.length > 3 ? ` and ${landing.files.length - 3} more` : ''}`;
-  switch (landing.state) {
-    case 'clash':
-      return `Not added: it clashes with newer work in your project${files ? `, in ${files}` : ''}.`;
-    case 'tests_failed':
-      return "Not added: your project's tests fail once it is combined with it. Open the chat to see their output.";
-    case 'refused':
-      return 'Not added: the tests were not allowed to run.';
-    case 'in_the_way':
-      return `Not added: your own uncommitted changes${files ? ` to ${files}` : ''} are in the way. Commit them first.`;
-    default:
-      return `Not added: ${landing.text || 'something went wrong.'}`;
-  }
 }
 
 /** One row: its mark, title, what it is about, and its buttons right there. */

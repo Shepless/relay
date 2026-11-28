@@ -33,6 +33,19 @@ suite('Usage, sign-in and what a job costs', function () {
   });
   teardown(() => world.shutdown());
 
+  test('a limit is as it stands now: one name for each, whichever way /usage worded it, and one whose reset has passed has reset (the owner, 2026-11-28)', async () => {
+    runtime = await world.start();
+    // (yesterday: "Current week (Fable)" at 100%, reset since; today: "Weekly · Fable" at 2%)
+    world.time = 1_000_000;
+    runtime.usage.note('claude', [{ label: 'Weekly Fable limit', usedPercent: 100, resetsAt: 1_500_000 }]);
+    world.time = 2_000_000;
+    runtime.usage.note('claude', [{ label: 'Weekly · Fable', usedPercent: 2, resetsAt: 9_000_000 }]);
+    assert.deepEqual(limits(), [['claude', 'Weekly Fable limit', 2, 9_000_000, null]]);
+    // (alone, a reading whose reset has passed is not still full)
+    runtime.usage.note('codex', [{ label: 'Weekly limit', usedPercent: 100, resetsAt: 1_900_000, status: 'rejected' }]);
+    assert.deepEqual(limits().find((row) => row[0] === 'codex'), ['codex', 'Weekly limit', 0, 1_900_000, null]);
+  });
+
   test('each runner\'s limits are kept current from its own source, without a model call and without being asked', async () => {
     const commands = (world.commands = new ScriptedCommands([{ code: 0, tail: 'Gemini Models\tWeekly Limit Remaining\t95%\t2026-11-20T22:47:13Z\nGemini Models\tFive Hour Limit Remaining\t40%\t2026-11-19T12:00:00Z\n' }]));
     world.codexUsage = [{ label: 'Weekly limit', usedPercent: 12, resetsAt: 1_795_000_000_000 }];

@@ -49,7 +49,8 @@ export class NodeGitRunner implements GitRunner {
         {
           cwd,
           env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(options.env ?? {}) },
-          timeout: options.timeoutMs ?? 60_000,
+          // (a command that runs the project's own hooks, a pre-commit that runs its tests, may take minutes)
+          timeout: options.timeoutMs ?? (HOOKED.has(args[0] ?? '') ? 15 * 60_000 : 60_000),
           maxBuffer: 64 * 1024 * 1024,
           encoding: 'utf8',
         },
@@ -66,6 +67,9 @@ export class NodeGitRunner implements GitRunner {
 export const git: GitRunner = new NodeGitRunner();
 
 /** What a git command printed, or undefined when it failed or took too long. */
+/** Git commands that run the project's own hooks. */
+const HOOKED = new Set(['commit', 'merge', 'rebase', 'cherry-pick', 'am', 'push', 'pull', 'revert']);
+
 export async function gitText(cwd: string, args: string[], timeoutMs = 10_000): Promise<string | undefined> {
   const result = await git.run(cwd, args, { timeoutMs });
   return result.code === 0 ? result.stdout : undefined;

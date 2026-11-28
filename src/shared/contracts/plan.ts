@@ -35,6 +35,8 @@ export const planSliceSchema = z.object({
   noTests: z.boolean(),
   /** The job and the chat building it now. */
   runId: z.string().nullable(),
+  /** Build when ready: the owner asked for it to be built, and it starts by itself as soon as it can. */
+  queued: z.boolean().optional(),
   sessionId: z.string().nullable(),
   /** The engine's record of the slice: the only truth about where it is. Null: planned (never started). */
   record: sliceViewSchema.nullable().optional(),

@@ -1,6 +1,6 @@
 # Relay as an app: the plan
 
-Status: **proposed, 2026-11-26. Not agreed, nothing built.** It replaces the earlier draft "Making Relay fast"
+Status: **stage 1 (part A) built on `feat/app`, being tried by the owner on the sandbox projects; stage 2 (part B) built on `feat/one-kind-of-work`, 2026-11-28, to be tried; parts C to E not started. Relay is released once, as v1.0.0, when all five parts are built; argus is tried only then (owner, 2026-11-28).** It replaces the earlier draft "Making Relay fast"
 from the same day. When the owner agrees a part, what it decides moves into the three main documents as it is
 built (see [Keeping them true](../README.md#keeping-them-true)), and this plan moves to `docs/history/`.
 
@@ -323,6 +323,42 @@ all day (B.2), Relay's own commits would be mixed in with the work.
   as a message in the slice's chat. This replaces VS Code's gutter comments (`src/host/diffNotes.ts`), which
   only exist inside an editor.
 - **It replaces** `openDiff`, `git.showOverlap` and `git.compare`.
+- **Built (2026-11-26):** the kit piece `Changes` (`webview/app/kit/Changes.tsx`) and a slice's **Changes** tab. The
+  engine reads `git diff --patch` (`src/runtime/git/changes.ts`, parsed in `src/shared/diff.ts`): in the slice's copy
+  as it is now, new files included, while it is built; from its merge commit once it is in. Each file is headed by its
+  commits' authors and its last commit's subject until Part C records the agent and its reason. Notes go where one
+  rule says (`PlanService.notesGo`): waiting for the owner's review, back to its builder; in the project, to Lead as a
+  new linked slice; being built, into its chat. `openDiff`, `showOverlap` and `compare` still use the old route.
+
+#### A.7b Roadmap canvas and Board (signed off by the owner on 2026-11-27)
+
+The mock-up is `docs/design/mockups/roadmap-board.html` (published at
+https://claude.ai/artifact/VCP8wyEGFzjJA2Jf62KB3z).
+
+- **Roadmap is a canvas on the whole middle,** with no list column. Each milestone is a box with its slices inside,
+  left to right by what they wait for, with arrows to what each unlocks. Drag moves it; a pinch or ⌘ and the wheel
+  zoom; − / + / Fit. Nothing on it is selected as text. Built on `@xyflow/react` (`webview/app/shell/Roadmap.tsx`).
+- **The open slice's arrows are lit:** bright to what it unlocks, fainter from what it waits for.
+- **Board, under Roadmap:** five columns, Needs plan, To do, In progress, In review, Done
+  (`webview/app/shell/Board.tsx`). Which column, and what a drag does, are one rule each in
+  `webview/app/shell/model.ts` (`boardColumnOf`, `boardMove`): Needs plan → To do agrees the plan; To do → In
+  progress builds it; In review → Done approves it; In review → In progress asks for changes. Every other drag is
+  refused and says why. A milestone's tag on a card shows that milestone only.
+- **A click opens the slice or milestone in a panel that slides over the right** (kit `SlideOver`), on both. The
+  canvas or board stays where it was; ✕ or Escape closes it. A milestone opened on the canvas is zoomed to.
+- **Then (signed off 2026-11-27, mock-up `docs/design/mockups/actions-required.html`, published at
+  https://claude.ai/artifact/72HzWr1AZG2ruscGK2e1my):**
+  - **Stopped** is a slice state of its own (`stopped`, not failed): In progress → To do stops a build after asking;
+    its work stays in its copy, and the next build carries on in that copy (`SliceRuns.start`, `Worktrees.handOver`).
+  - **Build when ready:** To do → In progress builds it now if it can be, else queues it to start by itself as soon
+    as it can (`PlanService.buildWhenReady`, the queue drained on every change). Reordering was left out: with no
+    more ready slices than build slots, an order changes nothing.
+  - **Failed** is its own column; dragging back to In progress tries again. Needs plan was folded into To do, a plan
+    to agree at the top with Agree on its card, so the five columns always fit.
+  - **"Needs you" became "Actions required"** on Home: one card for each, in its kind's colour (a question yellow, a
+    plan to agree violet, an outcome to approve teal, a failure red), its buttons at its foot, done right there.
+    The same badge and colour mark the slice on the Board and the Roadmap. Home fills the middle, with Working now
+    and Recently done under the cards. The counts are still the one list (`needsOf`).
 
 #### A.8 Look
 
@@ -371,6 +407,15 @@ all day (B.2), Relay's own commits would be mixed in with the work.
 - **Development:** `npm run app:dev` starts the app from source with `RELAY_HOME=~/.relay-dev` and the sandbox
   project, as `scripts/dev-window.sh` does for the extension today.
 - **Other computers:** not planned. If Relay is ever shared, signing and an update server are added then.
+- **As built (stage 1, step 9):**
+  - `npm run app:build` makes `release-build/mac-arm64/Relay.app` (electron-builder, no asar, `node_modules` left
+    out as everything is bundled; the VS Code bundle is left out), then signs it ad hoc with `codesign --sign -`.
+    The icon is `resources/app/icon.svg`, made into `icon.icns`.
+  - `npm run app:install` builds it and installs it with the wait (`scripts/install-app.mjs`); the control file is
+    `~/.relay/control/update`. The release script attaches the app as a zip and installs it the same way; it no
+    longer builds a `.vsix` (owner, 2026-11-26: Relay is built for the app only).
+  - An installed app reads the interactive login shell's environment (`$SHELL -i -l`), as nvm and the AI tools are
+    usually set up in `~/.zshrc`. One Relay runs at a time. With no project yet, it asks for a folder.
 
 #### A.10 Lifetime and updates
 
@@ -425,8 +470,8 @@ having more than one.
     - Home's "all projects": built by asking each project's `Runtime` for its own part and labelling each row
       with its project, never by reading one project's store for another;
     - the menu-bar count.
-- **How many slices build at once is limited per project** (`plan.buildAtOnce`, as today) **and in total**
-  (new setting `agents.atOnce`, default 6). Several busy projects then can't overrun the AI tools' limits.
+- **How many slices build at once is limited per project** (`plan.buildAtOnce`, 4 by default: owner, 2026-11-28). **No limit in total**
+  (owner, 2026-11-28): the AI tools' usage limits are already handled by routing to the next tool.
 - **In the window,** what a screen holds (the selected slice, an open chat, a draft message) is kept per project.
   Switching project never shows the last project's item.
 - **Tests** (engine and app):
@@ -442,7 +487,8 @@ having more than one.
 - **Engine tests** (339 today) run unchanged. Engine code moved from the VS Code side brings its tests with it:
   most of today's 169 host tests become engine tests run with `node scripts/runtime-test.mjs`. The few that test
   VS Code wiring are retired with it.
-- **App tests** with Playwright's Electron support (`_electron.launch`), on the sandbox project:
+- **App tests** with Playwright's Electron support: *dropped by the owner, 2026-11-28 (too slow). The app is checked by
+  the packaging test below and by hand.* What they would have covered:
   - the app starts;
   - a project is added;
   - Home shows its slices;
@@ -507,9 +553,8 @@ Decided by the owner on 2026-11-26. This reverses the 2026-11-20 branch model (`
   before it, with clashes settled by its builder.
 - **A milestone is a group of slices on the Roadmap.** It has no branch, no copy and no merge of its own.
   - It is **done when all its slices are in**: a fact shown, not a step that can fail.
-  - An optional **"Review the milestone"** (the owner's outcome review setting, "each milestone") asks the owner
-    to run the product and approve, or ask for changes, which become new slices. It never holds work back,
-    because the work is already in.
+  - There is no "Review the milestone" (stage 2 decision 7). The outcome review setting keeps two values:
+    "never" and "each slice".
 - **Slices that depend on others** wait until those are in the project, then are cut from it. As today they wait
   for "done"; done now simply means "in the project".
 - **What goes from the code:**
@@ -555,8 +600,8 @@ lost when Relay switched which copy it ran from.
   - **Product › Your data** lists them with **Restore**, which stops the product, puts the files back and
     starts it again;
   - **Revert** (Part E) offers to restore the data from before the slice it reverts.
-- **The only run on a copy** is checking a slice before it goes in. That happens only with outcome review "each
-  slice", which is off for the owner. It runs on a copy of the data, and the screen says so plainly: "This runs
+- **The only run on a copy** is checking a slice before it goes in. That happens with outcome review "each
+  slice", which the owner uses (decision 9). It runs on a copy of the data, and the screen says so plainly: "This runs
   on a copy of your data. What you enter here won't be kept."
 - **Agents' copies never use the owner's data.** Their tests use their own.
 - **Tests:**
@@ -1042,11 +1087,11 @@ more than a few minutes.
 
 | Stage | What | Size | Release | Why here |
 | --- | --- | --- | --- | --- |
-| 1 | **A. The app**, with A.6 (views and instant buttons), running today's screens and engine | ~4 weeks | App 0.1 (beta), beside extension 0.15.x | Everything after it is built once, in the app, not built in VS Code and redone. Instant buttons and agents that survive updates come with it. |
-| 2 | **B. One kind of work** | ~1.5 weeks | App 0.2 | The foundation for C, D and E: one path for every piece of work. |
-| 3 | **C. Full visibility** | ~2 weeks | App 0.3 | Needs B (every change belongs to a slice). D builds on its one-writer rule. |
-| 4 | **D. Proven by tests** | ~2 weeks | App 0.4 | The biggest time saving. Needs B (every build is a slice) and C (one writer per copy, the record findings join). |
-| 5 | **E. Delivered and in progress** | ~1 week | App 1.0 | Needs D's tiers, findings and outcome. The extension is retired here. |
+| 1 | **A. The app**, with A.6 (views and instant buttons), running today's screens and engine | ~4 weeks | none | Everything after it is built once, in the app, not built in VS Code and redone. Instant buttons and agents that survive updates come with it. |
+| 2 | **B. One kind of work** | ~1.5 weeks | none | The foundation for C, D and E: one path for every piece of work. |
+| 3 | **C. Full visibility** | ~2 weeks | none | Needs B (every change belongs to a slice). D builds on its one-writer rule. |
+| 4 | **D. Proven by tests** | ~2 weeks | none | The biggest time saving. Needs B (every build is a slice) and C (one writer per copy, the record findings join). |
+| 5 | **E. Delivered and in progress** | ~1 week | **v1.0.0**, after the owner's try on argus | Needs D's tiers, findings and outcome. The extension is retired here. |
 
 - **About 10–11 weeks in all.**
 - **Each stage:**
@@ -1054,8 +1099,10 @@ more than a few minutes.
     wants (decision 6);
   - starts with a mock-up of what the owner will see, for the owner to agree (design first);
   - is built on its own branch;
-  - is tried in the app's dev build on the sandbox project, then on argus, before release.
-- **The extension stays usable until App 1.0.** Side Requests to it during the move are only for breakages.
+  - is tried by the owner in the app's dev build on the sandbox projects.
+- **One release, v1.0.0, when all five stages are built** (owner, 2026-11-28). Only then is it tried on argus, as
+  the finished product; what that try finds is fixed before the release.
+- **The extension stays usable until v1.0.0.** Side Requests to it during the move are only for breakages.
 
 ### Stage 1 decisions (owner, 2026-11-26)
 
@@ -1098,6 +1145,22 @@ more than a few minutes.
 7. **No "Review the milestone":** a milestone is done when all its slices are in.
 8. **Every slice goes into the project as soon as it is proven; milestones are groups, not branches** (B.2).
 
+Confirmed by the owner on 2026-11-28, when stage 2 was gone through:
+
+9. **The owner reviews each slice** (outcome review "each slice"). A proven slice waits in In review; the owner
+   can run it on a copy of their data, then approves it, which puts it into the project, or asks for changes.
+10. **The Lead never edits, even for a one-word fix** (decision 1, confirmed): it becomes a tiny slice a builder
+    makes, tested and shown on the Board.
+11. **A chat request goes in the milestone it belongs to,** and in Side Requests only when none fits.
+12. **The mock-up is signed off** (2026-11-28): `docs/design/mockups/one-kind-of-work.html`. With it: Side
+    Requests' tag on cards is `Side`; a slice waiting for review says so once on its card (not "Ready to approve"
+    and "Ready for your review" both); the step "Merging" keeps its name, and now means going into main.
+13. **Mock-ups and reports asked for in a chat are kept in Relay's records for the project, not in the project**
+    (owner, 2026-11-28). Helpers in a chat only look; UIDesigner saves with `save_design`, Writer with
+    `write_report`. A mock-up the owner wants built is named in the slice's tasks.
+14. **The workflows that build outside the roadmap go** (owner, 2026-11-28): `/feature`, `/bugfix` and `/pr`.
+    Asking Lead in a chat does the same through a slice. `/research` and `/plan-milestone` stay.
+
 ### Stage 5 decisions (owner, 2026-11-26)
 
 1. **No "usually takes" estimate** on working slices; elapsed time only.
@@ -1124,8 +1187,16 @@ Stage 1 is the largest, so it is broken down:
 7. Theme tokens.
 8. The menu bar, notifications, quit and update with waiting for agents, start at log-in.
 9. Packaging, the release script's build, install and update-with-waiting.
-10. Several projects kept apart (A.12) and its tests.
-11. App tests, then the owner tries it on the sandbox and on argus.
+10. Several projects kept apart (A.12) and its tests. **Built 2026-11-27** (with the new Home, mock-up
+    `docs/design/mockups/project-home.html`, signed off): one engine process per project, all started with Relay,
+    so a project's store, lock, log, tool server and copies are only its own and no request needs a project id;
+    the window has a line to the project it shows, and Home across every project a line to each. The switcher at
+    the top of the sidebar (⌘0 all, ⌘1–9 a project), "Add a project…", the window reopening where it was left
+    (`window.json`), the menu-bar count and quitting across every engine. With every project shown, the sidebar has
+    Home, Agents and Subscriptions only. Removing a project is in Settings › General. One engine reads the AI
+    tools' models and usage and shares the reading with the others. No total limit on agents at once (owner,
+    2026-11-28: built, then taken out).
+11. The owner tries it on the sandbox projects. App tests dropped by the owner (too slow). argus waits for v1.0.0.
 
 ---
 
@@ -1209,6 +1280,52 @@ Measured on argus, before and after each stage, from the project's store.
 | Losing editor features | Gutter notes, language-server lookups. | Notes move to Relay's diff viewer; the knowledge loss is measured. "Open in VS Code" stays for anything else. |
 | More commits in the project's history | A commit per agent step. | They are what makes history readable without Relay. Merged with a merge commit, so the owner's branch still reads one merge per slice. |
 | Installing over a running app | The release script replaces Relay while it is working. | The script asks Relay to wait for agents and quit first, and only replaces it once it has quit. |
+
+## Ideas for later
+
+### From Mainplane (parked by the owner, 2026-11-28)
+
+[Mainplane](https://github.com/mainplane-ai/mainplane) is an open-source agent harness: it runs the model loop
+itself, on computers joined into one network, with a web and phone interface. It answers a nearby problem (any
+agent work, on any machine), not Relay's (software built slice by slice, reviewed with evidence, merged). It has no
+worktrees, merges or review, and its project state is text the lead agent writes. Relay keeps its own architecture:
+the vendors' CLIs do the work, and the store decides every status. These ideas are worth taking later, most useful
+first. None is started.
+
+1. **Every agent reads the owner's own words.** A read-only agent tool gives the owner's messages to Lead, word for
+   word, newest first. Builders and reviewers read it before starting and before asking anything. Today a build
+   knows only its spec and what the coordinator passes on (`src/runtime/slices/SliceRuns.ts`). Example: the owner
+   says "the export button is grey until there is something to export", the spec says only "add an export
+   button", and today the builder and reviewer both miss it.
+2. **"Waiting", with a reason.** A third state beside "needs you" and "working": stuck on something outside the
+   project, with one line saying what ("waiting · the App Store review"). Projects sort: needs you, stopped,
+   waiting, working. A new status in the store, decided in one place (`docs/how-relay-works.md`).
+3. **A handoff note.** Before a session runs out of room, or when it cannot be resumed, the agent saves a short
+   note (goal, the owner's latest asks, state, next step, files), and a new session starts from it. Today a session
+   that cannot be resumed shows "context not restored" and starts knowing nothing
+   (`src/runtime/sessions/SessionManager.ts`).
+4. **Timers an agent sets.** "Message me in 30 minutes", or on a cron, delivered to whichever session is live,
+   across restarts. Goes with 2: a waiting project checks back by itself.
+5. **Ask on the side.** A third choice on the Queue arrow, beside Queue and Steer: the question goes to a copy of
+   the chat, and the agent carries on undisturbed. Claude Code can copy a session (`--fork-session`). Codex and
+   Antigravity are not checked.
+6. **A gallery of the kit.** One dev page with every component in `webview/app/kit`, light and dark.
+
+Not taken: dashboards written by agents (against one rule per fact), a prompt-cache warmth mark (matters for API
+billing, not subscriptions).
+
+**Reaching Relay from a phone, through the owner's home server.** The work stays on the Mac: the owner does not
+want code worked on the server. Relay runs on the Mac as it does now and keeps a connection out to the server. The
+server, which is always on, keeps a copy of what the screens show, holds answers and messages while the Mac sleeps
+and hands them over when it wakes, keeps timers, and sends phone notifications. Phone and browser reach it over
+Tailscale, each device signed in by QR code and revocable. The phone can answer, approve, chat and stop, but not
+change settings or access. The phone has three screens: Needs you, Projects (status and line), Chat. Relay can keep
+the Mac from sleeping while agents work; with the lid closed it can only stay awake through a setting the owner
+switches on. It is feasible because the screens already talk to the engine over one message line
+(`webview/app/bridge.ts`), and the engine does not import Electron. Rejected: the code on the server (the owner's
+call), and Mainplane's split of a brain on the server with the Mac as a worker (most of the engine would be cut in
+two, and work still stops when the Mac sleeps). Needed from the owner first: what the server runs, and whether
+Tailscale is fine.
 
 ## Noted while writing this
 

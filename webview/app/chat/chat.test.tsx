@@ -12,7 +12,10 @@ import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
-import { buildTranscript, chatStatus, withOpenQuestionsLast } from './model';
+import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts } from './model';
+import { ExchangeView, Lightbox, routeSaid, unsaid } from './Exchange';
+import { titleFrom, titleFromSummary } from '../../../src/shared/title';
+import { ChatList, FileModal } from '../shell/Sections';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
 let ordinal = 0;
@@ -121,7 +124,7 @@ suite('Chat rendering from journal fixtures', () => {
   test('attaching: a button on the message box, the files on the message that carried them, and paths read from a drop', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const html = renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} />);
-    assert.match(html, /<button type="button" class="k-btn k-btn-quiet k-btn-icon composer-attach" aria-label="Attach files" title="Attach files or pictures[^"]*"[^>]*><span class="codicon codicon-attach"/);
+    assert.match(html, /<button type="button" class="k-ghost" aria-label="Attach files" title="Attach files or pictures[^"]*"><svg/);
     const [block] = buildTranscript([turn('t1', 1, 'user', 'ended')], [item('user_message', 't1', { text: 'Read this', files: [{ path: '/work/brief.pdf', name: 'brief.pdf' }] })]);
     assert.match(renderToStaticMarkup(<TurnView block={block} actions={actions} />), /<div class="opening-files"><button type="button" class="composer-file" title="\/work\/brief\.pdf"><span class="codicon codicon-file" aria-hidden="true"><\/span><span class="name">brief\.pdf<\/span><\/button><\/div>/);
     assert.deepEqual(droppedPaths('file:///Users/me/a%20b.pdf\r\nhttps://example.com/x\nfile:///c:/w/x.md\n'), ['/Users/me/a b.pdf', 'c:/w/x.md']);
@@ -206,6 +209,9 @@ suite('Chat rendering from journal fixtures', () => {
     // A helper that is waiting for the user, then this agent working, then its helpers working
     assert.match(strip({ needing: [helper('Coder', { state: 'waiting', activity: 'Waiting for you: Run npm test?' })] }), /<b>Coder<\/b> is waiting for you: Run npm test\?<\/span>.*Open Coder&#x27;s chat/);
     assert.match(strip({ busy: true, working: [helper('Coder')] }), /<div class="now-strip" role="status">.*<b>Lead<\/b> is working<\/span><\/div>/);
+    // (busy with the message box open: who is working, and no buttons of its own: the box has Stop and Interrupt)
+    assert.doesNotMatch(strip({ busy: true }), /Redirect|Stop/);
+    assert.match(strip({ busy: true, onRedirect: () => undefined, onStopSelf: () => undefined }), /Redirect.*Stop/);
     assert.match(strip({ working: [helper('Reviewer')], tries: 'try 1 of 3' }), /<b>Reviewer<\/b> is working<\/span><span class="hint">try 1 of 3 · 2m 38s · Read a\.ts<\/span>.*Open Reviewer&#x27;s chat<\/button><button type="button" class="k-btn">Stop<\/button>/);
     assert.match(strip({ working: [helper('Coder'), helper('Critic')] }), /<b>Coder and Critic<\/b> are working/);
     // Nothing to say: nothing shown
@@ -233,12 +239,48 @@ suite('Chat rendering from journal fixtures', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} {...more} />);
     const idle = box({ commands: [{ command: 'feature', name: 'Feature', description: 'Plan, build, review' }], onInterrupt: () => undefined });
-    assert.match(idle, /placeholder="Message the agent \(@ for agents, # for files, \/ for workflows\)"/);
+    // (signed off 2026-11-27: "Message Lead", one Send; while it works a stop square, and Queue with an arrow to queue or steer, 2026-11-28)
+    assert.match(box({ agent: 'Lead', tool: 'Claude Code' }), /placeholder="Message Lead"/);
     assert.deepEqual([idle.includes('Interrupt'), idle.includes('>Send<')], [false, true]);
-    // While a reply is under way: stop it, interrupt it with this message, or have the message sent when it ends
-    const busy = box({ status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined });
-    assert.match(busy, />\s*Stop\s*<\/button><button type="button" class="k-btn k-btn-lg" disabled="" title="Stops the reply where it is and gives the agent this message now\. It keeps its work and carries on from there\.">Interrupt<\/button><button type="button" class="k-btn k-btn-primary k-btn-lg" disabled="" title="Sent when the reply under way ends">Send next<\/button>/);
-    assert.match(box({}), /placeholder="Message the agent \(@ for agents, # for files\)"/);
+    const busy = box({ agent: 'Lead', status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined });
+    assert.match(busy, /placeholder="Message Lead: sent when it finishes"/);
+    assert.match(busy, /<button type="button" class="k-stop" aria-label="Stop Lead" title="Stop Lead \(Esc\)"><i aria-hidden="true"><\/i><\/button><span class="k-menu k-split"><button type="button" class="k-btn k-btn-primary" disabled="" title="Sent when Lead finishes">Queue<\/button><button type="button" class="k-btn k-btn-primary k-split-arrow" aria-label="Queue or steer"/);
+    assert.match(busy, /<b>Queue<\/b><kbd>↵<\/kbd><span>Sent when Lead finishes<\/span>.*<b>Steer<\/b><kbd>⌘↵<\/kbd><span>Lead stops what it is doing and reads this now<\/span>/);
+    assert.ok(!busy.includes('sends it now'), 'the menu says the keys: no hint beside it');
+    // (an AI tool that can be steered takes the message into the reply it is on: Steer says it does not stop)
+    assert.match(box({ agent: 'Lead', steers: true, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined }), /<b>Steer<\/b><kbd>⌘↵<\/kbd><span>Lead reads this now, without stopping<\/span>/);
+    assert.match(box({ agent: 'Lead', tool: 'Claude Code', options: [{ id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }] }] }), /<span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code · Fable 5\.2/);
+  });
+
+  test('a slice the agent started from the chat (slice_build) is a card in its reply, drawn by Relay\'s window; one refused is not', () => {
+    const built = (state: string, slice = '.relay/milestones/M1/04-draft.md') => item('tool_call', 'b1', { title: 'mcp__relay__slice_build', state, rawInput: { slice } });
+    assert.equal(builtSlice(built('completed')), '.relay/milestones/M1/04-draft.md');
+    assert.equal(builtSlice(built('failed')), undefined);
+    const [exchange] = exchangesOf(buildTranscript([turn('b1', 1, 'user', 'ended')], [item('user_message', 'b1', { text: 'keep what I type' }), built('completed'), item('assistant_message', 'b1', { text: 'It is being built now.' })]), null, stepTitle);
+    assert.deepEqual(exchange.built, ['.relay/milestones/M1/04-draft.md']);
+    const html = renderToStaticMarkup(<ExchangeView exchange={exchange} actions={{ ...actions, sliceCard: (specPath) => <i className="card">{specPath}</i> }} agent="Lead" />);
+    assert.match(html, /<i class="card">\.relay\/milestones\/M1\/04-draft\.md<\/i>/);
+  });
+
+  test('a message the owner steered the agent with is where they sent it: the reply goes on under it as its answer, and the part before it has ended', () => {
+    const items = [
+      item('user_message', 't1', { text: 'Tick for 30 seconds' }),
+      item('tool_call', 't1', { callId: 'c1', title: 'Tick once a second for 30 seconds', state: 'running' }),
+      item('user_message', 't1', { text: 'add 2 and 2 together' }, { createdAt: 12000 }),
+      item('assistant_message', 't1', { text: '2 + 2 = 4.' }),
+      item('edits', 't1', { files: [] }),
+      item('user_message', 't1', { text: 'not taken' }, { hidden: true }),
+    ];
+    const blocks = buildTranscript([{ ...turn('t1', 1, 'user', 'running'), startedAt: 1000 }], items);
+    assert.deepEqual(
+      blocks.map((block) => [block.opening?.payload.text, block.entries.map((entry) => entry.kind), block.turn?.state, block.turn?.endedAt ?? null]),
+      [
+        ['Tick for 30 seconds', ['tool_call'], 'ended', 12000],
+        ['add 2 and 2 together', ['assistant_message'], 'running', null],
+      ],
+    );
+    // (each is its own reply in the chat, with a key of its own)
+    assert.deepEqual(exchangesOf(blocks, null, () => '').map((exchange) => exchange.key), ['t1', 't1:1']);
   });
 
   test('a notice Relay has no wording for is shown as it was written, never by its internal name', () => {
@@ -396,7 +438,7 @@ suite('Chat rendering from journal fixtures', () => {
     // An agent brings its own model: nothing to pick. A plain chat with a tool lets the user pick model and effort
     assert.equal(html.includes('aria-label="Model"'), false);
     const plain = draw({ agent: 'Claude Code', offers: { models: [{ id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'high'] }, model: 'opus' });
-    assert.match(plain, /<select aria-label="Model" title="Model"><option value="">Its usual model<\/option><option value="opus" selected="">Opus 5\.5<\/option><\/select><select aria-label="How hard it thinks"[^>]*><option value="" selected="">Its usual effort<\/option><option value="low">low<\/option><option value="high">high<\/option><\/select>/);
+    assert.match(plain, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Model" title="Model">.*?<ul class="k-select-list" role="listbox" aria-label="Model" hidden=""><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Its usual model<\/span><\/li><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Opus 5\.5<\/span><\/li><\/ul><\/span><span class="k-select"><button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="How hard it thinks"[^>]*>.*?<ul class="k-select-list" role="listbox" aria-label="How hard it thinks" hidden=""><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Its usual effort<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>low<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>high<\/span><\/li><\/ul><\/span>/);
     assert.equal(plain.includes('Starts with'), false);
     assert.match(html, /<button type="button" role="radio" aria-checked="true" class="start-agent selected">.*codicon-compass.*<span class="node-agent">Lead<\/span><span class="start-agent-desc">Plans the work<\/span>/);
     assert.match(html, /<button type="button" role="radio" aria-checked="false" class="start-agent">.*codicon-person.*Coder/);
@@ -404,7 +446,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(/start-hint|Or carry on|hist-row/.test(html), false);
     assert.match(html, /<textarea rows="8"/);
     // One folder: nothing to choose. With a message, the button just says Start
-    assert.equal(html.includes('<select'), false);
+    assert.equal(html.includes('k-select'), false);
     assert.match(draw({ text: 'Add a parser', agent: 'Coder' }), /placeholder="Tell Coder what you need\."[^>]*>Add a parser<\/textarea>.*class="k-btn k-btn-primary k-btn-lg">Start<\/button>/);
     assert.match(draw({ folders: [], folder: '' }), /Open a folder first.*<button type="button" class="k-btn k-btn-primary k-btn-lg" disabled="">/);
   });
@@ -469,5 +511,174 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'answered', answer: 'reject', refused: 'read_only' })} actions={actions} />), /Refused by Relay: this agent is read only/);
     assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'open' })} actions={actions} />), /Permission needed.*git status.*>Yes<\/button>/);
     assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'answered', answer: 'allow-once' })} actions={actions} />), /Permission needed/, 'answered by the user: kept');
+  });
+});
+
+suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.html)', () => {
+  // (real items from wan-editor's "front plate generations … stalled at 50%" chat, cut down)
+  const t1 = { ...turn('t1', 1, 'user', 'ended'), startedAt: 1_000, endedAt: 165_000 };
+  const step = (payload: Record<string, unknown>) => item('tool_call', 't1', { state: 'completed', ...payload });
+  const items = [
+    item('notice', null, { noticeKind: 'route', text: 'Claude Code · fable is at 100% of its usage (Weekly Fable limit), so Lead runs on Antigravity · gemini-4-neon here.' }),
+    item('user_message', 't1', { text: 'why have all my current front plate generations for Muscle Russian Beast character stalled at 50%?' }),
+    item('reasoning', 't1', { text: 'Initial hypothesis: the generation process is encountering a bottleneck.' }),
+    step({ title: 'Run mcp_relay_knowledge_get', toolKind: 'other', rawInput: { pack: 'project-overview', toolSummary: 'Read project-overview knowledge pack' } }),
+    step({ title: 'Run mcp_relay_knowledge_get', toolKind: 'other', rawInput: { pack: 'backend' } }),
+    step({ title: 'ls -la; docker compose ps 2>&1 || true', toolKind: 'execute', rawInput: { toolSummary: 'Check workspace and docker containers' } }),
+    step({ title: 'File backend/src/services/siray.service.ts', toolKind: 'read', locations: [{ path: '/work/project/backend/src/services/siray.service.ts' }] }),
+    step({ title: 'ToolSearch', toolKind: 'other' }),
+    item('assistant_message', 't1', { text: 'All 6 front plate jobs stalled because **Siray AI held them in its upstream queue**. In [siray.service.ts](file:///work/project/backend/src/services/siray.service.ts#L347-L350) the backend falls back to 50%.\n\n### Requested → Done\n- **Diagnose why front plate generations stalled:** checked the database.\n- **Files changed:** None.\n\nWatch the 20-minute timeout.' }),
+  ];
+  const [one] = exchangesOf(buildTranscript([t1], items), '/work/project', stepTitle);
+
+  test('a reply is its work in one line, in plain words: the agent\'s own line for a step, files read, Relay\'s tools by what they did', () => {
+    assert.deepEqual(one.steps.map((entry) => [entry.kind, entry.text, entry.path ?? '']), [
+      ['think', 'Initial hypothesis: the generation process is encountering a bottleneck.', ''],
+      ['know', 'Read project-overview knowledge pack', ''],
+      ['know', 'Read backend knowledge', ''],
+      ['run', 'Check workspace and docker containers', ''],
+      ['read', 'Read', 'backend/src/services/siray.service.ts'],
+    ]);
+    assert.equal(workCounts(one.steps), '1 command · 1 file read · 2 knowledge');
+    assert.deepEqual([took(164_000), took(50_000)], ['2m 44s', '50s']);
+    assert.equal(stepOf(item('tool_call', 't1', { title: 'Run update_steps', toolKind: 'other' }), null, stepTitle), undefined, "an agent ticking its own plan is not a step");
+  });
+
+  test('the tool it moved to says why, in one line; its answer is drawn without the summary it wrote in it', () => {
+    assert.equal(routeSaid(one.route ?? ''), 'on Antigravity · gemini-4-neon: Claude Code is at its weekly Fable limit');
+    const html = renderToStaticMarkup(<ExchangeView exchange={one} actions={actions} agent="Lead" />);
+    assert.match(html, /class="k-you">why have all my current/);
+    assert.match(html, /Worked 2m 44s · 1 command · 1 file read · 2 knowledge/);
+    assert.match(html, /<a href="#" title="file:\/\/\/work\/project\/backend\/src\/services\/siray.service.ts#L347-L350" class="k-fl">siray.service.ts:347–350<\/a>/);
+    assert.doesNotMatch(html, /Requested/);
+    assert.match(html, /Watch the 20-minute timeout/);
+    assert.match(html, /class="k-foot">Nothing changed/);
+    assert.equal(withoutSummary('Done.\n\n**Requested → Done**\n- a → b\n  - more\n- Checks: none\n\nAfter.'), 'Done.\n\nAfter.');
+  });
+
+  test('a question waits at the end of the reply, its answers the only buttons; answered, the answer says which question it answers', () => {
+    const t2 = turn('t2', 2, 'user', 'ended');
+    const t3 = turn('t3', 3, 'user', 'ended');
+    const ask = (state: string, more: Record<string, unknown> = {}) => item('question', 't2', { questionKind: 'choice', title: 'How would you like to proceed with these 5 Pose Studio fix slices?', options: [{ id: 'a', label: 'Build Slice 1 first' }, { id: 'b', label: 'Build Slice 2 first' }], state, origin: 'runtime', questionId: 'q1', ...more });
+    const open = exchangesOf(buildTranscript([t2], [item('user_message', 't2', { text: 'go' }), ask('open'), item('assistant_message', 't2', { text: 'All three investigations finished.' })]), null, stepTitle);
+    const html = renderToStaticMarkup(<ExchangeView exchange={open[0]} actions={actions} agent="Lead" />);
+    assert.ok(html.indexOf('All three investigations') < html.indexOf('k-ask'), 'the question comes after the answer');
+    assert.match(html, /<div class="k-ask-head">Lead asks<\/div>/);
+    assert.equal(count(html, 'class="k-ask-opt"'), 2);
+    assert.equal(count(html, '<button'), 2, 'the only buttons are its answers');
+    // Answered in the chat: the card goes, and the next thing the owner says answers it
+    const answered = exchangesOf(buildTranscript([t2, t3], [item('user_message', 't2', { text: 'go' }), ask('cancelled', { inChat: true }), item('user_message', 't3', { text: 'Lets build these out as a milestone' })]), null, stepTitle);
+    assert.deepEqual([answered[0].questions.length, answered[1].opening?.kind === 'you' && answered[1].opening.answering], [0, 'How would you like to proceed with these 5 Pose Studio fix slices?']);
+    assert.match(renderToStaticMarkup(<ExchangeView exchange={answered[1]} actions={actions} agent="Lead" />), /<span class="k-you-re" title="[^"]+">↩ Answering Lead: How would you like/);
+    // Answered on the card: the agent is told "The user answered …", and the owner sees their answer and its question
+    const card = exchangesOf(buildTranscript([t3], [item('user_message', 't3', { text: 'The user answered "Which approach do you want?":\n\nTest a few prompt styles first' })]), null, stepTitle);
+    assert.deepEqual(card[0].opening?.kind === 'you' && [card[0].opening.text, card[0].opening.answering], ['Test a few prompt styles first', 'Which approach do you want?']);
+  });
+
+  test('a failed reply is one line, its usage limit in it; its error is not said again as its message', () => {
+    const limit = "You've hit your Fable limit · resets Nov 27 at 5pm (Europe/London). Switch to another model, or manage usage credits at https://claude.ai/settings/usage, to continue.";
+    const t4 = turn('t4', 4, 'user', 'ended');
+    const failed = exchangesOf(buildTranscript([t4], [item('user_message', 't4', { text: 'move the pose dropdown' }), item('assistant_message', 't4', { text: limit }), item('notice', 't4', { noticeKind: 'turn_failed', text: `Internal error: ${limit}` }), item('notice', null, { noticeKind: 'usage_limit', text: "Lead ran out of usage. Its next option is Antigravity · gemini-4-argon, on another AI tool, which cannot pick up this chat's memory. Start a new chat to carry on there, or wait until its usage starts again." })]), null, stepTitle)[0];
+    assert.deepEqual([failed.answer.length, failed.failure?.cause, failed.failure?.next], [0, "You've hit your Fable limit · resets Nov 27 at 5pm (Europe/London)", 'Antigravity · gemini-4-argon']);
+    const html = renderToStaticMarkup(<ExchangeView exchange={failed} actions={actions} agent="Lead" />);
+    assert.match(html, /This reply failed: You&#x27;ve hit your Fable limit · resets Nov 27 at 5pm \(Europe\/London\)\. Lead&#x27;s next option is Antigravity · gemini-4-argon, which can&#x27;t pick up this chat&#x27;s memory\./);
+    assert.doesNotMatch(html, /Nothing changed/);
+  });
+
+  test("a slice being built names it once; reports and Relay's own request are one line; files Relay put back are not in the chat", () => {
+    const k = turn('k1', 1, 'system', 'ended');
+    const m = turn('m1', 2, 'mail', 'ended');
+    const title = 'Slice 03: Five-plate turnaround requests, baseline contract & per-slot versions';
+    const built = exchangesOf(
+      buildTranscript([k, m], [
+        item('user_message', 'k1', { text: 'Build the roadmap slice specified in .relay/milestones/character-studio-3d/03-turnaround-plate-generation.md. Read the spec first.', source: 'system' }),
+        item('notice', null, { noticeKind: 'loop', loopId: 'l1', title }),
+        item('notice', null, { noticeKind: 'worker', dispatchId: 'd1', agent: 'Coder', title }),
+        item('notice', null, { noticeKind: 'worker', dispatchId: 'd2', agent: 'Reviewer', title: `Review: ${title} (round 1)` }),
+        item('notice', null, { noticeKind: 'outside_copy', files: ['a.md'] }),
+        item('user_message', 'm1', { text: `[worker_done] Review loop approved: ${title}\nrun: 36b23993`, source: 'mail' }),
+        item('assistant_message', 'm1', { text: 'Slice 03 is approved after one round.' }),
+        item('notice', null, { noticeKind: 'slice_result', state: 'done', text: 'Done. Merged into milestone/character-studio-3d as 32059a9.', specPath: '.relay/milestones/character-studio-3d/03-turnaround-plate-generation.md' }),
+      ]),
+      null,
+      stepTitle,
+    );
+    assert.deepEqual([built[0].opening?.kind, built[0].opening?.kind === 'kickoff' && built[0].opening.specPath, built[0].helpers.length, built[0].notes.length, built[1].opening?.kind, built[1].results.length], ['kickoff', '.relay/milestones/character-studio-3d/03-turnaround-plate-generation.md', 2, 0, 'report', 1]);
+    assert.deepEqual([unsaid(title, [title]), unsaid(`Review: ${title} (round 1)`, [title]), unsaid(`Review loop approved: ${title}`, [title])], ['', 'Review, round 1', 'Review loop approved']);
+    const first = renderToStaticMarkup(<ExchangeView exchange={built[0]} actions={actions} agent="Lead" />);
+    assert.match(first, /Relay asked Lead to build 03-turnaround-plate-generation/);
+    assert.equal(count(first, 'Five-plate turnaround'), 1, 'the slice is named once');
+    assert.match(renderToStaticMarkup(<ExchangeView exchange={built[1]} actions={actions} agent="Lead" />), /class="k-ev k-ev-done"[^>]*><i aria-hidden="true"><\/i><span>Done\. Merged into milestone\/character-studio-3d as 32059a9\.<\/span>/);
+  });
+
+  test('a picture the owner sent is a thumbnail on their message; clicked, it opens full size over the window', () => {
+    const picture = { mimeType: 'image/png', data: 'AAAA' };
+    const sent = exchangesOf(buildTranscript([turn('p1', 1, 'user', 'ended')], [item('user_message', 'p1', { text: 'see attached', images: [picture, picture] })]), null, stepTitle);
+    const html = renderToStaticMarkup(<ExchangeView exchange={sent[0]} actions={actions} agent="Lead" />);
+    assert.equal(count(html, '<button type="button" title="See it full size"><img alt="Picture'), 2);
+    const box = renderToStaticMarkup(<Lightbox images={[picture, picture]} at={1} onAt={() => undefined} />);
+    assert.match(box, /<div class="k-lightbox" role="dialog" aria-label="Picture 2 of 2">/);
+    assert.match(box, /<span class="k-lightbox-n">2 \/ 2<\/span>/);
+  });
+
+  test("a chat is named by the agent's own line for what was asked, from its first summary", () => {
+    assert.deepEqual(
+      [
+        titleFromSummary('### Requested → Done\n- **Diagnose why front plate generations for Russian Muscle Beast stalled at 50%:** Checked the database.'),
+        titleFromSummary('**Requested → Done**\n- Are the two active slice builds stuck? → Slice 14 no, slice 15 yes.'),
+        titleFromSummary('### Requested → Done\n- **Requested**: Propose the fastest interactive 3D review setup.'),
+        titleFromSummary('Nothing to list.'),
+      ],
+      ['Diagnose why front plate generations for Russian Muscle Beast stalled at 50%', 'Are the two active slice builds stuck?', 'Propose the fastest interactive 3D review setup', undefined],
+    );
+    // A helper's chat is named by the task it was given, not "Untitled chat"
+    assert.equal(titleFrom('[dispatch] Four-week grid\nrun: 5a90751e\ntask: a313f5b1'), 'Four-week grid');
+  });
+
+  test('a file an agent shows is a line in its reply, named files are links, and it opens over the window with the apps that suit it', () => {
+    const shownItem = item('tool_call', 'f1', { title: 'mcp__relay__show_file', toolKind: 'other', rawInput: { path: '/work/project/design/dashboard-layout/mockup.html' } });
+    assert.equal(shownFile(shownItem), '/work/project/design/dashboard-layout/mockup.html');
+    assert.equal(shownFile(item('tool_call', 'f1', { title: 'Read', rawInput: { path: '/work/project/a.html' } })), undefined);
+    assert.deepEqual([folderOf('/work/project/design/a.html', '/work/project'), folderOf('/Users/someone/notes/a.md', '/work/project')], ['design', '~/notes']);
+    const built = exchangesOf(buildTranscript([turn('f1', 1, 'user', 'ended')], [item('user_message', 'f1', { text: 'mock it up' }), shownItem, item('assistant_message', 'f1', { text: "I've shown you `design/dashboard-layout/mockup.html`." })]), null, stepTitle);
+    const html = renderToStaticMarkup(<ExchangeView exchange={built[0]} actions={actions} agent="Lead" />);
+    assert.match(html, /<a class="k-shown" href="#" title="Open it">.*<b>Lead showed you mockup\.html<\/b><small>design\/dashboard-layout<\/small><\/span><em>Open<\/em><\/a>/);
+    assert.match(html, /I&#x27;ve shown you <a href="#" title="design\/dashboard-layout\/mockup\.html" class="k-fl">mockup\.html<\/a>\./);
+    // (elsewhere, a named file is as written)
+    assert.doesNotMatch(renderToStaticMarkup(<Markdown text="see design/a.html" onLink={() => undefined} />), /<a /);
+    const now = new Date(2026, 10, 27, 15, 0).getTime();
+    const list = renderToStaticMarkup(<ChatList rows={[{ id: 'a', title: 'Dashboard', agent: 'Lead', at: now, slice: undefined, state: 'open' }]} selected={undefined} onPick={() => undefined} onNew={() => undefined} now={now} old={0} onDeleteOld={() => undefined} shown={{ a: '/work/project/design/a.html' }} />);
+    assert.match(list, /<span class="k-ci-dot k-ci-shown" aria-hidden="true"><\/span>.*<span class="k-ci-sub k-ci-sub-shown">Lead showed you a file<\/span>/);
+    const bridge = { host: () => new Promise(() => undefined) } as unknown as Parameters<typeof FileModal>[0]['bridge'];
+    const modal = renderToStaticMarkup(<FileModal bridge={bridge} path="/work/project/design/dashboard-layout/mockup.html" cwd="/work/project" onClose={() => undefined} onFile={() => undefined} />);
+    assert.match(modal, /<div class="k-fmodal"><div class="k-fbox" role="dialog" aria-label="mockup\.html"><header class="k-fbar">/);
+    assert.match(modal, /<b>mockup\.html<\/b><span class="k-fpath" title="[^"]+">design\/dashboard-layout<\/span>.*title="Open it elsewhere">⋯<\/button>.*title="Close \(Esc\)">✕<\/button><\/header>/);
+  });
+
+  test('the chat options are one panel: who and on what, the model as a list, effort and how careful as choices, on or off as a switch', () => {
+    const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
+    const options = [
+      { id: 'mode', category: 'other', label: 'Agent', current: 'default', values: [{ id: 'default', label: 'Default' }, { id: 'web-fetch', label: 'web-fetch' }] },
+      { id: 'fast', category: 'other', label: 'Fast mode', current: 'off', values: [{ id: 'on', label: 'On' }, { id: 'off', label: 'Off' }] },
+      { id: 'relay:careful', category: 'other', label: 'How careful', current: 'balanced', values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] },
+      { id: 'effort', category: 'effort', label: 'Effort', current: 'medium', values: [{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium' }] },
+      { id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] },
+    ] as Parameters<typeof Composer>[0]['options'];
+    const html = renderToStaticMarkup(<Composer bridge={none} cwd="/work" agent="Lead" tool="Claude Code" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={options} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} />);
+    assert.match(html, /<div class="k-opts" role="dialog" aria-label="Lead&#x27;s options"><div class="k-opts-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span>on Claude Code<\/span><\/div>/);
+    const names = [...html.matchAll(/<span class="k-opt-name">([^<]+)<\/span>/g)].map((match) => match[1]);
+    assert.deepEqual(names, ['Model', 'Effort', 'How careful', 'Fast mode', 'Agent']);
+    assert.match(html, /<button type="button" role="radio" aria-checked="true">Medium<\/button>/);
+    assert.match(html, /<small>Built, tested and reviewed\.<\/small>/);
+    assert.match(html, /role="switch" class="k-switch" aria-checked="false" aria-label="Fast mode"/);
+  });
+
+  test('the Chats list: newest first, a row its name and when; a line only while it works or asks', () => {
+    const now = new Date(2026, 10, 27, 15, 0).getTime();
+    const row = (id: string, title: string, at: number, state: 'needs' | 'work' | 'done' | 'open') => ({ id, title, agent: 'Lead', at, slice: undefined, state });
+    const html = renderToStaticMarkup(<ChatList rows={[row('a', 'Pose Editor Issues', now - 60_000, 'needs'), row('b', 'Are the two active slice builds stuck?', new Date(2026, 10, 22, 18, 54).getTime(), 'open'), row('c', 'Diagnose the frontend', now - 120_000, 'work')]} selected="b" onPick={() => undefined} onNew={() => undefined} now={now} old={0} onDeleteOld={() => undefined} />);
+    assert.match(html, /<b>Are the two active slice builds stuck\?<\/b><span class="k-ci-at">22 Nov<\/span><\/button>/);
+    assert.match(html, /<span class="k-ci-sub k-ci-sub-needs">Lead asks you<\/span>/);
+    assert.match(html, /<span class="k-ci-sub">Lead is working<\/span>/);
   });
 });

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import type { QuestionAnswer } from '../../../shared/contracts/items';
 import type { ProcessRegistry } from '../../processes/ProcessRegistry';
 import type { ProcessSpawner } from '../../processes/ProcessSpawner';
-import { SignInNeededError, type OpenRequest, type OpenResult, type RunnerAdapter, type RunnerCapabilities, type RunnerLaunch, type RunnerOption, type SessionSink, type TurnEnd, type TurnRequest } from '../../runners/RunnerAdapter';
+import { SignInNeededError, type OpenRequest, type OpenResult, type PromptPart, type RunnerAdapter, type RunnerCapabilities, type RunnerLaunch, type RunnerOption, type SessionSink, type TurnEnd, type TurnRequest } from '../../runners/RunnerAdapter';
 import type { LogFacts, RuntimeLog } from '../../store/StoreCore';
 import type { AcpDialect } from '../dialects';
 import { AcpClient } from '../protocol/AcpClient';
@@ -45,6 +45,8 @@ export class SessionBusyError extends Error {
 }
 
 const GONE = Symbol('runner gone');
+/** The ACP steering extension's request: a message into the turn that is running (claude-agent-acp 0.113, codex-acp 2.8). */
+const STEER_METHOD = '_session/steering';
 const timeout = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms).unref());
 
 /** One session on one runner process, over the agent client protocol (brief, section 8.2). */
@@ -57,6 +59,8 @@ export class AcpAdapter implements RunnerAdapter {
   private capabilities: RunnerCapabilities = { resume: false, load: false, close: false, images: false };
   private options: RunnerOption[] = [];
   private stopRequested = false;
+  /** A prompt is out and its answer not back: the turn a steer would join. */
+  private turnRunning = false;
   private readonly facts: LogFacts;
   private readonly timeline: Timeline;
   private readonly permissions: PermissionRequests;
@@ -128,6 +132,7 @@ export class AcpAdapter implements RunnerAdapter {
         env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
       })),
       ...(meta ? { _meta: meta } : {}),
+      ...(request.folders?.length && this.capabilities.folders ? { additionalDirectories: request.folders } : {}),
     };
 
     let resumed = false;
@@ -190,9 +195,9 @@ export class AcpAdapter implements RunnerAdapter {
     }
     this.stopRequested = false;
     this.timeline.beginTurn(turn.turnId);
-    // (a file is a link to it: every ACP agent takes those)
-    const prompt: ContentBlock[] = turn.parts.map((part) => (part.type === 'text' ? { type: 'text', text: part.text } : part.type === 'file' ? { type: 'resource_link', uri: pathToFileURL(part.path).href, name: part.name } : { type: 'image', mimeType: part.mimeType, data: part.data }));
+    const prompt = this.promptOf(turn.parts);
     this.deps.log.info('turn.sent', { ...facts, parts: prompt.length });
+    this.turnRunning = true;
     let end: TurnEnd;
     try {
       const response = await this.orGone(this.connection.prompt({ sessionId: this.runnerSessionId, prompt }));
@@ -202,10 +207,26 @@ export class AcpAdapter implements RunnerAdapter {
       await Promise.race([this.exited, timeout(300)]);
       end = turnEndFromError(error, this.stopRequested, this.gone);
     }
+    this.turnRunning = false;
     // Whatever was still being asked belongs to a turn that is over
     this.permissions.cancelAll();
     this.deps.log.info('turn.returned', { ...facts, state: end.state, stopReason: end.stopReason });
     return end;
+  }
+
+  async steer(parts: PromptPart[]): Promise<boolean> {
+    if (!this.capabilities.steer || !this.turnRunning || !this.connection || !this.runnerSessionId || this.gone) {
+      return false;
+    }
+    this.timeline.cut();
+    // (promptRequired: when the turn has just ended the runner takes nothing, and Relay sends it as a new turn itself)
+    const answer = await this.connection.extMethod(STEER_METHOD, { sessionId: this.runnerSessionId, prompt: this.promptOf(parts), _meta: { steering: { idleBehavior: 'promptRequired' } } }).catch((error: unknown) => {
+      this.deps.log.warn('turn.steer_failed', { ...this.facts, error: String((error as Error)?.message ?? error).slice(0, 200) });
+      return undefined;
+    });
+    const injected = answer?.outcome === 'injected';
+    this.deps.log.info('turn.steered', { ...this.facts, injected });
+    return injected;
   }
 
   async stopTurn(): Promise<void> {
@@ -289,5 +310,10 @@ export class AcpAdapter implements RunnerAdapter {
       throw new Error('The runner stopped: its process ended.');
     }
     return result as T;
+  }
+
+  /** What is sent for a turn's or a steer's parts. A file is a link to it: every ACP agent takes those. */
+  private promptOf(parts: PromptPart[]): ContentBlock[] {
+    return parts.map((part) => (part.type === 'text' ? { type: 'text', text: part.text } : part.type === 'file' ? { type: 'resource_link', uri: pathToFileURL(part.path).href, name: part.name } : { type: 'image', mimeType: part.mimeType, data: part.data }));
   }
 }

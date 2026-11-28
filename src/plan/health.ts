@@ -1,11 +1,11 @@
 import * as fs from 'node:fs';
-import { settings } from './settings';
+import { settings } from '../host/settings';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
 import type { HealthFinding, HealthReport } from '../shared/contracts/health';
 import { log } from '../utils/Logger';
+import type { HostEnv } from './hostEnv';
 
 /** How often Relay looks at itself. */
 const EVERY_MS = 3 * 60_000;
@@ -15,19 +15,32 @@ const FIRST_MS = 4 * 60_000;
 export const SLOW_MS = 1500;
 
 /**
+ * Whether a screen's request was slow, to be noted. A request that waits on the owner (a file dialog, a question) or
+ * on an agent being started is not slow however long it takes.
+ */
+export function slowRequest(name: string, took: number): boolean {
+  return took > SLOW_MS && !/^host\.(attach|setup\.fix|run\.|plan\.(setCheck|build|buildReady|land|fixLanding|review|retry|retryMilestone|commitFirst|deleteSlice|deleteMilestone|refine|milestone|roadmap|reviewMilestone|requestChanges|approve)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview|deleteChats?)/.test(name);
+}
+
+/** What is noted about a slow press: where, and how long; never what the button said. */
+export function slowPress(route: string, ms: number): Omit<HealthFinding, 'at'> {
+  return { kind: 'slow_screen', severity: 'warning', what: `A press on the ${route} screen took ${Math.round(ms)} ms to show what it did.`, count: 1, ids: [`press:${route}`] };
+}
+
+/**
  * The host's side of Relay watching itself (see the runtime's `Health`): it looks every few minutes,
  * keeps what it found for the Dashboard, writes it to a file on this machine (ids, counts and times,
  * never content) and says it in Relay's log. Nothing is sent anywhere: a report is copied only when
  * the user asks, to paste where they choose.
  */
-export function healthHost(context: vscode.ExtensionContext, runtime: Runtime, changed: () => void) {
+export function healthHost(env: HostEnv, runtime: Runtime, changed: () => void) {
   const enabled = () => settings.healthWatch();
-  const folder = path.join(context.globalStorageUri.fsPath, 'health');
+  const folder = path.join(env.storageDir, 'health');
   const file = path.join(folder, `health-${new Date().toISOString().slice(0, 7)}.jsonl`);
   let current: HealthFinding[] = [];
   const earlier: HealthFinding[] = [];
   let checkedAt: number | null = null;
-  const version = String((context.extension.packageJSON as { version?: string }).version ?? '');
+  const version = env.version;
 
   const look = () => {
     if (!enabled()) {
@@ -62,7 +75,7 @@ export function healthHost(context: vscode.ExtensionContext, runtime: Runtime, c
   };
   const first = setTimeout(look, FIRST_MS);
   const every = setInterval(look, EVERY_MS);
-  context.subscriptions.push({ dispose: () => (clearTimeout(first), clearInterval(every)) });
+  env.onDispose(() => (clearTimeout(first), clearInterval(every)));
 
   return {
     /** Something the host saw for itself: shown with the next look. */
@@ -79,16 +92,16 @@ export function healthHost(context: vscode.ExtensionContext, runtime: Runtime, c
       look();
       return this.get();
     },
-    /** A report to paste into an issue: what was found, Relay's and VS Code's versions, the platform. No paths, no names, no content. */
+    /** A report to paste into an issue: what was found, Relay's version, where it runs, the platform. No paths, no names, no content. */
     async copy(): Promise<void> {
       const lines = [
-        `Relay ${version} · VS Code ${vscode.version} · ${os.platform()} ${os.release()}`,
+        `Relay ${version} · ${env.runningIn} · ${os.platform()} ${os.release()}`,
         `Checked ${checkedAt ? new Date(checkedAt).toISOString() : 'not yet'}`,
         '',
         ...[...current, ...earlier.filter((finding) => !current.includes(finding))].slice(0, 30).map((finding) => `- [${finding.severity}] ${finding.kind} ×${finding.count} at ${new Date(finding.at).toISOString()}: ${finding.what} (${finding.ids.join(', ')})`),
       ];
-      await vscode.env.clipboard.writeText(lines.join('\n'));
-      void vscode.window.showInformationMessage('Relay\'s health report is copied. It has ids, counts and times only: nothing you or an agent wrote.');
+      await env.copy(lines.join('\n'));
+      env.notify('Relay\'s health report is copied. It has ids, counts and times only: nothing you or an agent wrote.');
     },
     /** Puts what was found away until something is found again. */
     clear(): void {

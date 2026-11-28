@@ -2,7 +2,7 @@ import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Session } from '../../../src/shared/contracts/journal';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { PHASE_WORD, type SliceEvent } from '../../../src/shared/contracts/slices';
+import { PHASE_WORD, SIDE_REQUESTS, type SliceEvent } from '../../../src/shared/contracts/slices';
 import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, slicePhase, sliceWaits, type Need } from '../../../src/shared/needs';
 import { chatTitle } from '../../../src/shared/title';
 
@@ -11,19 +11,21 @@ import { chatTitle } from '../../../src/shared/title';
  * is the agents' reading of the code. "Your Review" is the owner's own look at the outcome, between Code Review
  * and Merging: a slice goes through it only when the owner asked to review each slice (`pathFor`).
  */
-export type Phase = 'plan' | 'build' | 'test' | 'review' | 'yours' | 'merging' | 'done' | 'failed';
-export const PHASES: Exclude<Phase, 'failed'>[] = ['plan', 'build', 'test', 'review', 'merging', 'done'];
+export type Phase = 'plan' | 'build' | 'test' | 'review' | 'yours' | 'merging' | 'done' | 'failed' | 'stopped';
+/** The steps of a slice's way, in order: failing and being stopped are not steps of it. */
+export type Step = Exclude<Phase, 'failed' | 'stopped'>;
+export const PHASES: Step[] = ['plan', 'build', 'test', 'review', 'merging', 'done'];
 /** The phases a slice goes through: with the owner's own review in its place when they review each slice. */
-export const pathFor = (reviewed: boolean): Exclude<Phase, 'failed'>[] => (reviewed ? ['plan', 'build', 'test', 'review', 'yours', 'merging', 'done'] : PHASES);
+export const pathFor = (reviewed: boolean): Step[] => (reviewed ? ['plan', 'build', 'test', 'review', 'yours', 'merging', 'done'] : PHASES);
 /** (the words themselves are the engine's, said once: PHASE_WORD in src/shared/contracts/slices.ts) */
-export const PHASE_NAME: Record<Phase, string> = { plan: PHASE_WORD.planned, build: PHASE_WORD.building, test: PHASE_WORD.checking, review: PHASE_WORD.reviewing, yours: PHASE_WORD.awaiting, merging: PHASE_WORD.merging, done: PHASE_WORD.done, failed: PHASE_WORD.failed };
-export const PHASE_MEANS: Record<Exclude<Phase, 'failed'>, string> = {
+export const PHASE_NAME: Record<Phase, string> = { plan: PHASE_WORD.planned, build: PHASE_WORD.building, test: PHASE_WORD.checking, review: PHASE_WORD.reviewing, yours: PHASE_WORD.awaiting, merging: PHASE_WORD.merging, done: PHASE_WORD.done, failed: PHASE_WORD.failed, stopped: PHASE_WORD.stopped };
+export const PHASE_MEANS: Record<Step, string> = {
   plan: 'What it is for and what done means, written before any code',
   build: 'Built on its own branch, in its own worktree',
   test: "Relay runs the project's tests on exactly what was built",
   review: 'The reviewers read the code and rule on each check; what they find goes back to Build',
   yours: 'You judge whether it does what you asked, from the evidence, and approve it or ask for changes; you are not asked to read code',
-  merging: "Merged into its milestone's branch by Relay; a clash is settled by its builder",
+  merging: 'Added into your project by Relay once it is proven; a clash is settled by its builder',
   done: 'Merged. Done means merged, nothing else',
 };
 
@@ -81,6 +83,10 @@ export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'
   if (sliceWaits(slice, review)) {
     return 'needs';
   }
+  // (stopped by the owner: not at work, and ready to be built again from its kept work)
+  if (phase === 'stopped') {
+    return 'next';
+  }
   if (phase !== 'plan') {
     return 'active';
   }
@@ -126,10 +132,10 @@ export interface TimelineEntry {
   tone: 'ok' | 'bad' | 'plain';
 }
 
-/** A slice's history as its timeline, newest first: each move, each clash, each retry, in plain words. */
+/** A slice's history as its timeline, earliest first: each move, each clash, each retry, in plain words. */
 export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
   return [...events]
-    .sort((a, b) => b.seq - a.seq)
+    .sort((a, b) => a.seq - b.seq)
     .map((event): TimelineEntry => {
       const entry = { key: event.seq, at: event.at };
       if (event.kind === 'clash') {
@@ -338,14 +344,15 @@ export interface ChatRow {
   state: 'needs' | 'work' | 'done' | 'open';
 }
 
-/** Every conversation the owner started, newest first: slice chats and free ones. */
+/** Every conversation the owner started, newest first. */
 export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: Dashboard | undefined, /** What needs the owner (src/shared/needs.ts): a chat "needs you" when, and only when, something in that list is asked in it. */ needs: Need[]): ChatRow[] {
   // (a chat stands one way, here and at the top of its own page: src/shared/needs.ts. A slice's own question is
   // asked in its chat, so the list of what needs the owner is read too)
   const asks = chatsAsking(needs);
   const works = new Map([...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? []), ...(dashboard?.recent ?? [])].map((work) => [work.sessionId, work]));
   return sessions
-    .filter((session) => !session.parentSessionId)
+    // (the owner's own chats: one Relay began (a slice's build, knowledge upkeep) opens from its slice or topic)
+    .filter((session) => !session.parentSessionId && session.runner?.byOwner !== false)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 300)
     .map((session) => ({
@@ -414,6 +421,8 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
       return { word: 'Done', tone: 'done' };
     case 'failed':
       return { word: 'Failed', tone: 'bad' };
+    case 'stopped':
+      return { word: 'Stopped · its work is kept', tone: 'quiet' };
     case 'build':
       return { word: 'Building', tone: 'work' };
     case 'test':
@@ -428,10 +437,264 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
       if (!slice.hasSpec) {
         return { word: 'No plan yet', tone: 'quiet' };
       }
+      // (Build when ready: asked for, and started by itself as soon as it can be)
+      if (slice.queued) {
+        // (one word: what it waits for is on its page, and on the Roadmap's arrows. The owner, 2026-11-27: lean, no repeats)
+        return { word: 'Queued', tone: 'work' };
+      }
       // (a plan that is not agreed needs the owner only when they agree plans: the one rule, read from where it is listed)
       if (slice.status === 'drifted' || slice.status === 'draft') {
         return entry.group === 'needs' ? { word: slice.status === 'drifted' ? 'Planned · changed since agreed' : 'Planned · not agreed', tone: 'needs' } : { word: 'Planned', tone: 'quiet' };
       }
       return { word: 'Planned · agreed', tone: 'agreed' };
   }
+}
+
+/** The Board's columns (the owner, 2026-11-27): where a slice is, from agreed to merged. Plans to agree are at the top of To do. */
+export type BoardColumn = 'todo' | 'progress' | 'failed' | 'review' | 'done';
+export const BOARD_COLUMNS: { id: BoardColumn; name: string; says: string; empty: string }[] = [
+  { id: 'todo', name: 'To do', says: 'plans to agree first', empty: 'Nothing waiting to be built, and every plan is agreed.' },
+  { id: 'progress', name: 'In progress', says: 'Relay moves these', empty: 'Nothing is being worked on.' },
+  { id: 'failed', name: 'Failed', says: 'Relay could not finish', empty: 'Nothing failed.' },
+  { id: 'review', name: 'In review', says: 'waits for you', empty: 'Nothing waits for your approval.' },
+  { id: 'done', name: 'Done', says: 'merged', empty: 'Nothing merged yet.' },
+];
+
+/**
+ * Which column of the Board a slice is in, read from where it stands (its phase). Planned, agreed or not, and stopped
+ * by the owner: To do. Being built, tested, reviewed or merged: In progress. Its outcome waits for the owner: In
+ * review, and, once they approve it, it stays there while it is merged (the owner, 2026-11-28). It could not be
+ * finished: Failed.
+ */
+export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'reviewed'>): BoardColumn {
+  switch (entry.phase) {
+    case 'done':
+      return 'done';
+    case 'yours':
+      return 'review';
+    case 'merging':
+      return entry.reviewed ? 'review' : 'progress';
+    case 'failed':
+      return 'failed';
+    case 'plan':
+    case 'stopped':
+      return 'todo';
+    default:
+      return 'progress';
+  }
+}
+
+/** What the owner has to do about a slice, by kind, each with its own colour wherever it is shown. Null: nothing. */
+export type ActionKind = 'question' | 'plan' | 'review' | 'failed';
+/** A milestone's short name as the screens show it: its id, and "Side" for Side Requests (stage 2). */
+export const tagOf = (id: string): string => (id === SIDE_REQUESTS.id ? SIDE_REQUESTS.tag : id);
+
+export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', plan: 'Plan to agree', review: 'Ready to approve', failed: 'Failed' };
+
+/** Which kind of action a slice needs, read from the one rule of what waits for the owner (its group). */
+export function actionOf(entry: Pick<SliceEntry, 'phase' | 'group' | 'question'>): ActionKind | null {
+  if (entry.question && entry.phase !== 'done') {
+    return 'question';
+  }
+  if (entry.group !== 'needs') {
+    return null;
+  }
+  return entry.phase === 'plan' ? 'plan' : entry.phase === 'failed' ? 'failed' : 'review';
+}
+
+/** What dropping a slice's card on a column does: one of the owner's own actions, or nothing, with why. */
+export type BoardMove = { do: 'build' | 'stop' | 'retry' | 'approve' | 'changes' } | { no: string | null };
+
+/**
+ * A drag on the Board is a real action or it is refused, said once here (the owner, 2026-11-27): To do → In progress
+ * builds it (now, or by itself as soon as it can: Build when ready); In progress → To do stops it, keeping its work;
+ * Failed → In progress tries it again; In review → Done approves it; In review → In progress asks for changes.
+ * Relay alone moves a slice into Failed, In review and Done, and Done is never left. A plan is agreed on its card.
+ */
+export function boardMove(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'reviewed'>, to: BoardColumn): BoardMove {
+  const from = boardColumnOf(entry);
+  if (from === to) {
+    return { no: null };
+  }
+  if (entry.phase === 'merging') {
+    return { no: 'It is approved and being merged now: it moves to Done when that finishes.' };
+  }
+  if (from === 'done') {
+    return { no: 'It is in your project. To take it back out, ask Lead for a slice that undoes it.' };
+  }
+  if (to === 'done') {
+    return from === 'review' ? { do: 'approve' } : { no: 'Done means merged: Relay moves a slice there once it is in your project.' };
+  }
+  if (to === 'review') {
+    return { no: 'Relay puts a slice there when its outcome waits for your approval.' };
+  }
+  if (to === 'failed') {
+    return { no: 'Relay puts a slice there when it could not finish it.' };
+  }
+  if (from === 'failed') {
+    return to === 'progress' ? { do: 'retry' } : { no: 'Drag it to In progress to try again, or open it to fix it with Lead.' };
+  }
+  if (from === 'todo' && to === 'progress') {
+    if (!entry.slice.hasSpec) {
+      return { no: 'Its plan is not written yet. Lead writes it; then it can be agreed and built.' };
+    }
+    if (entry.phase === 'plan' && entry.group === 'needs') {
+      return { no: 'Agree its plan first: press Agree the plan on its card.' };
+    }
+    if (entry.slice.queued) {
+      return { no: entry.slice.blockedOn.length ? `Already queued: it starts by itself when ${entry.slice.blockedOn.join(' and ')} ${entry.slice.blockedOn.length > 1 ? 'are' : 'is'} in.` : 'Already queued: it starts by itself when a build slot frees.' };
+    }
+    return { do: 'build' };
+  }
+  if (from === 'progress' && to === 'todo') {
+    return { do: 'stop' };
+  }
+  if (from === 'review' && to === 'progress') {
+    return { do: 'changes' };
+  }
+  return { no: 'That is not something Relay can do.' };
+}
+
+/**
+ * A project's Home (the owner, 2026-11-27): where each milestone stands, the milestone under way, and the one line
+ * that says it, all read from the same entries the Board and the Roadmap draw.
+ */
+export interface MilestoneCount {
+  total: number;
+  done: number;
+  /** Being built, tested, reviewed or merged. */
+  working: number;
+  /** Each kind of thing the owner has to do in it. */
+  question: number;
+  plan: number;
+  review: number;
+  failed: number;
+}
+export function countOf(entries: SliceEntry[]): MilestoneCount {
+  const count: MilestoneCount = { total: entries.length, done: 0, working: 0, question: 0, plan: 0, review: 0, failed: 0 };
+  for (const entry of entries) {
+    const action = actionOf(entry);
+    if (entry.phase === 'done') {
+      count.done += 1;
+    } else if (action) {
+      count[action] += 1;
+    } else if (entry.group === 'active') {
+      count.working += 1;
+    }
+  }
+  return count;
+}
+
+/** The milestone under way: the first, in the roadmap's order, with a slice not done or not planned yet. */
+export function milestoneNow(milestones: PlanMilestone[]): PlanMilestone | undefined {
+  return milestones.find((milestone) => !milestone.slices.length || milestone.slices.some((slice) => phaseOf(slice) !== 'done'));
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** What is going on in a milestone, as a list of short parts: "1 being built", "1 for your review". */
+export function countParts(count: MilestoneCount): string[] {
+  return [
+    count.working ? `${count.working} being built` : '',
+    count.question ? plural(count.question, 'question for you', 'questions for you') : '',
+    count.review ? `${count.review} for your review` : '',
+    count.plan ? plural(count.plan, 'plan to agree', 'plans to agree') : '',
+    count.failed ? `${count.failed} failed` : '',
+  ].filter(Boolean);
+}
+
+/** Where a milestone stands, in a line under its name on Home. */
+export function milestoneLine(milestone: PlanMilestone, entries: SliceEntry[], now: number): string {
+  if (milestone.planning) {
+    return 'Lead is planning it';
+  }
+  if (!milestone.slices.length) {
+    return milestone.canPlan ? 'Not planned yet' : 'No slices yet';
+  }
+  const count = countOf(entries.filter((entry) => entry.milestone.id === milestone.id));
+  if (count.done === count.total) {
+    const at = milestone.record?.mergedAt ?? Math.max(0, ...entries.filter((entry) => entry.milestone.id === milestone.id).map((entry) => entry.at ?? 0));
+    return at ? `Done · ${agoOf(at, now)}` : 'Done';
+  }
+  const parts = countParts(count);
+  return count.done || parts.length ? [`${count.done} of ${count.total} in`, ...parts].join(' · ') : 'Planned · not started';
+}
+
+/** The one line at the top of a project's Home: the milestone under way and how far it is, or that all is in. */
+export function projectLine(milestones: PlanMilestone[], entries: SliceEntry[]): { milestone: PlanMilestone | null; text: string } {
+  if (!milestones.length) {
+    return { milestone: null, text: 'No roadmap yet.' };
+  }
+  const current = milestoneNow(milestones);
+  if (!current) {
+    const working = entries.some((entry) => entry.group === 'active');
+    return { milestone: null, text: `Every planned slice is in: ${entries.length} of ${entries.length} across ${plural(milestones.length, 'milestone', 'milestones')}.${working ? '' : ' Nothing is being built.'}` };
+  }
+  if (current.planning) {
+    return { milestone: current, text: 'is being planned by Lead.' };
+  }
+  if (!current.slices.length) {
+    return { milestone: current, text: 'is next, and not planned yet.' };
+  }
+  const count = countOf(entries.filter((entry) => entry.milestone.id === current.id));
+  const parts = [`${count.done} of ${count.total} slices in`, ...countParts(count)];
+  const said = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+  return { milestone: current, text: `${count.done || count.working || count.review || count.failed ? 'is under way' : 'is next'}: ${said}.` };
+}
+
+/** A slice's square in its milestone's bar on Home: done, at work, the kind of thing the owner has to do, or not yet. */
+export type CellKind = 'done' | 'work' | ActionKind | 'quiet';
+export function cellOf(entry: SliceEntry): CellKind {
+  if (entry.phase === 'done') {
+    return 'done';
+  }
+  return actionOf(entry) ?? (entry.group === 'active' ? 'work' : 'quiet');
+}
+
+/**
+ * What comes next, in the roadmap's order: slices queued to start by themselves, ready to build, stopped, or waiting
+ * for others; a milestone not planned yet. At most `max`.
+ */
+export interface NextRow {
+  key: string;
+  entry?: SliceEntry;
+  milestone?: PlanMilestone;
+  text: string;
+  /** What starts it, when the owner can: build it now, plan the milestone. */
+  can?: 'build' | 'plan';
+}
+export function upNext(milestones: PlanMilestone[], entries: SliceEntry[], max = 6): NextRow[] {
+  const rows: NextRow[] = [];
+  for (const milestone of milestones) {
+    if (milestone.planning) {
+      rows.push({ key: `ms:${milestone.id}`, milestone, text: 'Lead is planning it' });
+      continue;
+    }
+    if (!milestone.slices.length && milestone.canPlan) {
+      rows.push({ key: `ms:${milestone.id}`, milestone, text: 'Not planned yet', can: 'plan' });
+      continue;
+    }
+    for (const entry of entries.filter((one) => one.milestone.id === milestone.id && (one.group === 'next' || one.group === 'later'))) {
+      const { slice } = entry;
+      const text = slice.queued
+        ? standingOf(entry).word
+        : entry.phase === 'stopped'
+          ? 'Stopped · its work is kept'
+          : !slice.hasSpec
+            ? 'Its plan is not written yet'
+            : slice.blockedOn.length
+              ? `Starts when ${slice.blockedOn.join(' and ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in`
+              : entry.group === 'next'
+                ? 'Ready to build'
+                : 'Waits its turn';
+      rows.push({ key: slice.specPath, entry, text, can: !slice.queued && entry.group === 'next' ? 'build' : undefined });
+    }
+  }
+  return rows.slice(0, max);
+}
+
+/** Done in the last seven days (Home, the owner's decision 2026-11-26), merged last first. */
+export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {
+  return inGroup(entries, 'done').filter((entry) => (entry.slice.record?.mergedAt ?? entry.at ?? 0) >= now - WEEK_MS);
 }

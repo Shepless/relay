@@ -68,11 +68,16 @@ const appConfig = {
         const source = path.resolve(__dirname, "webview", "app", "app.css");
         // (the kit's own stylesheet, the one look of every piece, goes out as part of it, after the screens' styles)
         const kit = path.resolve(__dirname, "webview", "app", "kit", "kit.css");
+        // (Relay's colour tokens come first: every other rule takes its colours from them)
+        const theme = path.resolve(__dirname, "webview", "app", "theme.css");
+        // (the Roadmap canvas's library needs its own few rules for panning and zooming; its look is the kit's)
+        const flow = path.resolve(__dirname, "node_modules", "@xyflow", "react", "dist", "base.css");
         compiler.hooks.thisCompilation.tap("RelayAppCss", (compilation) => {
           compilation.fileDependencies.add(source);
           compilation.fileDependencies.add(kit);
+          compilation.fileDependencies.add(theme);
           compilation.hooks.processAssets.tap({ name: "RelayAppCss", stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL }, () => {
-            compilation.emitAsset("app.css", new compiler.webpack.sources.RawSource(Buffer.concat([require("fs").readFileSync(source), Buffer.from("\n"), require("fs").readFileSync(kit)])));
+            compilation.emitAsset("app.css", new compiler.webpack.sources.RawSource(Buffer.concat([require("fs").readFileSync(theme), Buffer.from("\n"), require("fs").readFileSync(flow), Buffer.from("\n"), require("fs").readFileSync(source), Buffer.from("\n"), require("fs").readFileSync(kit)])));
             // (the Viewer's PDF reader does its work in this file, loaded beside the bundle)
             const worker = path.resolve(__dirname, "node_modules", "pdfjs-dist", "build", "pdf.worker.min.mjs");
             compilation.emitAsset("pdf.worker.min.mjs", new compiler.webpack.sources.RawSource(require("fs").readFileSync(worker)));
@@ -101,4 +106,15 @@ const mcpConfig = {
   },
 };
 
-module.exports = [extensionConfig, appConfig, mcpConfig];
+/**
+ * The Relay app (docs/plans/relay-app.md, A.9): its main process, the window's preload, and the engine process.
+ * The window itself loads today's app bundle (`dist/app/app.js`).
+ * @type {import('webpack').Configuration[]}
+ */
+const appProcessConfigs = [
+  { ...extensionConfig, target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, target: "electron-preload", entry: "./src/app/main/preload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-preload.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
+];
+
+module.exports = [extensionConfig, appConfig, mcpConfig, ...appProcessConfigs];

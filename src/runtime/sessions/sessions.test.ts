@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import { NodeProcessInspector } from '../processes/ProcessSpawner';
-import type { Runtime } from '../Runtime';
+import type { Runtime, SharedReading } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 
@@ -52,10 +52,23 @@ suite('Sessions on the fake runner', function () {
   });
   teardown(() => world.shutdown());
 
+  test('a chat given folders outside its own (a knowledge topic in Relay\'s records) has its AI tool told of them', async () => {
+    const records = path.join(world.dir, '..', 'records-elsewhere');
+    const session = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir, folders: [records] }));
+    send(session, script({ folders: true }));
+    await runtime.sessions.settled(session.id);
+    assert.ok(texts(session).some(([kind, text]) => kind === 'assistant_message' && text === `folders: ${JSON.stringify([records])}`), JSON.stringify(texts(session)));
+    // (an ordinary chat is given none)
+    const plain = await open();
+    send(plain, script({ folders: true }));
+    await runtime.sessions.settled(plain.id);
+    assert.ok(texts(plain).some(([kind, text]) => kind === 'assistant_message' && text === 'folders: []'));
+  });
+
   test('a turn runs end to end: the transcript holds one row per message run and per tool call', async () => {
     const session = await open();
     assert.equal(session.state, 'idle');
-    assert.deepEqual(session.runner?.capabilities, { resume: true, load: true, close: true, images: true });
+    assert.deepEqual(session.runner?.capabilities, { resume: true, load: true, close: true, images: true, steer: false, folders: true });
     const prompt = script(
       { think: 'let me ' },
       { think: 'see' },
@@ -276,7 +289,7 @@ suite('Sessions on the fake runner', function () {
     world.fakeArgs = ['--no-resume'];
     world.preamble = 'RULES';
     const session = await open();
-    assert.deepEqual(session.runner?.capabilities, { resume: false, load: false, close: true, images: true });
+    assert.deepEqual(session.runner?.capabilities, { resume: false, load: false, close: true, images: true, steer: false, folders: true });
     send(session, script({ echoPrompt: true }));
     await runtime.sessions.settled(session.id);
     await runtime.sessions.close(session.id);
@@ -431,6 +444,29 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual(await probe(), { read: false });
     assert.deepEqual(runtime.offered().map((entry) => entry.name), ['Coder']);
     assert.deepEqual(runtime.journal.listInternalSessions().map((session) => session.id), [keptAfterTrial.id]);
+  });
+
+  test('what an AI tool offers, its usage and who is signed in are read in one project and shared; a reading given from elsewhere is not shared again', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    const shared: SharedReading[] = [];
+    runtime.shareReading = (reading) => void shared.push(reading);
+    const models = () => runtime.offered().map((entry) => [entry.name, (entry.options as { category: string; values: { id: string }[] }[]).find((option) => option.category === 'model')?.values.map((choice) => choice.id)]);
+    assert.deepEqual(value(await runtime.request('runners.probe', { name: 'Coder', runnerKind: 'generic', cwd: world.dir }) as Outcome<{ read: boolean }>), { read: true });
+    assert.deepEqual(shared.map((reading) => [reading.kind, reading.kind === 'offered' ? reading.name : '']), [['offered', 'Coder']]);
+    // A newer reading from another project is what this one shows; an older one does not replace its own
+    runtime.takeReading({ kind: 'offered', name: 'Coder', options: [{ category: 'model', values: [{ id: 'read-elsewhere' }] }], at: Number.MAX_SAFE_INTEGER });
+    assert.deepEqual(models(), [['Coder', ['read-elsewhere']]]);
+    runtime.takeReading({ kind: 'offered', name: 'Coder', options: [{ category: 'model', values: [{ id: 'old' }] }], at: -1 });
+    assert.deepEqual(models(), [['Coder', ['fake-smart', 'fake-fast']]]);
+    // Usage read here is shared; usage given from elsewhere is kept, and not sent back
+    shared.length = 0;
+    runtime.usage.note('claude', [{ label: 'Weekly limit', usedPercent: 50 }]);
+    runtime.takeReading({ kind: 'usage', runnerKind: 'antigravity', limits: [{ label: 'Gemini · Weekly limit', usedPercent: 10 }] });
+    assert.deepEqual(shared.map((reading) => [reading.kind, reading.kind === 'usage' ? reading.runnerKind : '']), [['usage', 'claude']]);
+    assert.deepEqual(runtime.usage.list().map((row) => [row.runnerKind, row.usedPercent]), [['antigravity', 10], ['claude', 50]]);
+    runtime.takeReading({ kind: 'account', runnerKind: 'claude', account: { label: 'Claude Max', email: null, plan: 'max' } });
+    assert.equal(runtime.accounts().claude?.plan, 'max');
+    assert.equal(shared.length, 1);
   });
 
   test('a plain chat with an AI tool starts on the model and effort the user picked, when the tool offers them', async () => {

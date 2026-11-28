@@ -13,7 +13,11 @@ const STARTING_MS = 3 * 60_000;
 const norm = (specPath: string) => specPath.replace(/\\/g, '/');
 /** A slice marked by hand: as what, why, by whom, and for which of its jobs. */
 interface Marked {
-  as: 'done' | 'failed';
+  /**
+   * stopped: the owner stopped its build. cutoff: Relay restarted part-way through it and could not pick it up
+   * again (a failure, not the owner's doing). Like done and not done, each holds for this job only.
+   */
+  as: 'done' | 'failed' | 'stopped' | 'cutoff';
   reason: string;
   by: string;
   at: number;
@@ -99,6 +103,25 @@ export class SliceRecords {
 
   get(project: string, specPath: string): SliceRecord | undefined {
     return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND spec_path = ?`, project, norm(specPath));
+  }
+
+  /**
+   * Forgets a slice the owner deleted: its record and its history go with its plan, so a new slice written later under
+   * the same name starts fresh (not failed with the old reason, nor done and never to be built).
+   */
+  forget(project: string, specPath: string): void {
+    const record = this.get(project, specPath);
+    if (!record) {
+      return;
+    }
+    const { core } = this.deps;
+    core.transaction(() => {
+      for (const table of ['slice_events', 'slice_checks', 'slice_tasks', 'slice_evidence', 'slice_revisions']) {
+        core.run(`DELETE FROM ${table} WHERE slice_id = ?`, record.id);
+      }
+      core.run('DELETE FROM slices WHERE id = ?', record.id);
+    });
+    core.emit({ table: 'slices', op: 'update', id: record.id });
   }
 
   list(project: string): SliceRecord[] {
@@ -193,7 +216,35 @@ export class SliceRecords {
   /** The revision the latest approved build-and-review of a slice put up, if it has put one up. */
   private revisionOf(record: SliceRecord): { n: number; outcome: string | null } | undefined {
     const loop = record.runId ? this.loopOf(record.runId) : undefined;
-    return loop ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND (loop_id = ? OR (loop_id IS NULL AND run_id = ? AND at >= ?)) ORDER BY n DESC LIMIT 1', record.id, loop.id, record.runId, loop.endedAt ?? 0) : undefined;
+    const own = loop ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND (loop_id = ? OR (loop_id IS NULL AND run_id = ? AND at >= ?)) ORDER BY n DESC LIMIT 1', record.id, loop.id, record.runId, loop.endedAt ?? 0) : undefined;
+    // (changes asked for that were not made: the revision the owner reviewed is still the one that stands)
+    return own ?? (loop && this.unchangedRound(record.runId as string) ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND run_id = ? ORDER BY n DESC LIMIT 1', record.id, record.runId) : undefined);
+  }
+
+  /**
+   * The owner asked for changes to an approved revision, and its builder ended that round without making them (it
+   * found nothing in the slice to change, or could not): the revision before it still stands, its work still in its
+   * copy. Undefined otherwise; else what its builder said, in its first sentence.
+   */
+  private unchangedRound(runId: string): string | undefined {
+    const { store } = this.deps;
+    const loops = store.listLoops(runId).filter((loop) => loop.kind === 'review_loop');
+    const last = loops.at(-1);
+    const approvedBefore = loops.slice(0, -1).some((loop) => loop.state === 'approved');
+    if (!last || !approvedBefore || last.state === 'running' || last.state === 'approved' || !this.deps.holdsWork(runId) || store.landingOf(runId)) {
+      return undefined;
+    }
+    if (last.endedReason !== 'builder_failed' && last.endedReason !== 'unchanged') {
+      return undefined;
+    }
+    const result = store.listTasks(runId).filter((task) => task.role === 'build').at(-1)?.result as { summary?: string; files?: unknown[] } | undefined;
+    // (a builder that changed some files and then gave up has left half a change: that is a failure, not the old revision)
+    if (last.endedReason === 'builder_failed' && (!Array.isArray(result?.files) || result.files.length > 0)) {
+      return undefined;
+    }
+    const said = result?.summary ?? '';
+    const first = said.replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';
+    return first ? (first.length > 200 ? `${first.slice(0, 199).trimEnd()}…` : first.replace(/[.]$/, '')) : 'it made no change';
   }
 
   /**
@@ -434,6 +485,52 @@ export class SliceRecords {
   }
 
   /**
+   * The owner stops a slice's build: the job it is building with now, for the caller to stop. Its work stays in its
+   * copy, and it is recorded as stopped, not failed: building it again carries on from that work. Only a build under
+   * way can be stopped; one being merged, or waiting for the owner, cannot. Returns why it was refused, or the job.
+   */
+  stopBuild(project: string, specPath: string): { runId: string } | { problem: string } {
+    const record = this.get(project, specPath);
+    if (!record?.runId || !['building', 'checking', 'reviewing'].includes(record.state)) {
+      return { problem: record?.state === 'merging' ? 'It is being merged now, so it cannot be stopped.' : record?.state === 'awaiting' ? 'It waits for your approval: approve it, or ask for changes.' : 'It is not being built, so there is nothing to stop.' };
+    }
+    const marked: Marked = { as: 'stopped', reason: 'stopped by you; its work is kept', by: 'you', at: this.deps.core.clock.now(), runId: record.runId };
+    this.deps.core.run('UPDATE slices SET marked_json = ? WHERE id = ?', JSON.stringify(marked), record.id);
+    this.set(record, 'stopped', null);
+    return { runId: record.runId };
+  }
+
+  /**
+   * Relay restarted part-way through a slice's build and could not pick it up again (an agent's conversation would
+   * not resume): it failed, with its work kept in its copy, and trying it again carries on there. Cut off a second
+   * time (it was already carried on once by itself), it says so. The job is the caller's to stop.
+   */
+  cutOff(project: string, specPath: string, runId: string): void {
+    const record = this.get(project, specPath);
+    if (!record || record.runId !== runId) {
+      return;
+    }
+    const again = !!this.deps.core.get<{ n: number }>(`SELECT COUNT(*) AS n FROM slice_events WHERE slice_id = ? AND state = 'failed' AND text LIKE 'Relay restarted part-way%'`, record.id)?.n;
+    const reason = again
+      ? 'Relay restarted part-way through its build, and could not pick it up again, even after carrying it on once by itself. Its work so far is kept'
+      : 'Relay restarted part-way through its build, and could not pick it up again. Its work so far is kept';
+    const marked: Marked = { as: 'cutoff', reason, by: 'Relay', at: this.deps.core.clock.now(), runId };
+    this.deps.core.run('UPDATE slices SET marked_json = ? WHERE id = ?', JSON.stringify(marked), record.id);
+    this.set(record, 'failed', reason);
+  }
+
+  /** The record of the slice a job is building, if it builds one. */
+  forRun(runId: string): SliceRecord | undefined {
+    return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId);
+  }
+
+  /** Whether the slice's job was cut off by a restart (and not picked up again). */
+  wasCutOff(project: string, specPath: string): boolean {
+    const record = this.get(project, specPath);
+    return !!record && this.markOf(record)?.as === 'cutoff';
+  }
+
+  /**
    * Retry of a failed slice. One whose work is approved and still in its worktree is merged again
    * ('merge'); anything else has to be built again, which is the caller's to start ('build').
    */
@@ -550,7 +647,7 @@ export class SliceRecords {
     return {
       owner,
       branch: null,
-      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : 'Trying again builds it again, with what went wrong told to its builder.',
+      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
       // (the tests on the combined work, or the last tests of a build that did not get through)
       output: landing?.state === 'tests_failed' ? landing.text || null : !merge && lastCheck && lastCheck.state !== 'passed' ? (lastCheck.tail ?? null) : null,
       tried: landing?.tried ?? [],
@@ -590,7 +687,7 @@ export class SliceRecords {
     // Marked by hand: what was said of it stands, whatever its job's facts say, until it is built again
     const marked = this.markOf(record);
     if (marked) {
-      return marked.as === 'done' ? { state: 'done', reason: null } : failed(markedLine(marked));
+      return marked.as === 'done' ? { state: 'done', reason: null } : marked.as === 'stopped' ? { state: 'stopped', reason: null } : marked.as === 'cutoff' ? failed(marked.reason) : failed(markedLine(marked));
     }
     if (!run) {
       return failed('its job was deleted before it was merged');
@@ -610,6 +707,12 @@ export class SliceRecords {
       const phase = (loop.config.progress as { phase?: string } | undefined)?.phase;
       // (its tests are run first; then its reviewers read the code, and what done means is ruled on)
       return { state: !phase || phase === 'build' ? 'building' : phase === 'check' ? 'checking' : 'reviewing', reason: null };
+    }
+    // Changes the owner asked for that its builder did not make: back with the owner, the revision they reviewed as it was
+    const unchanged = loop.state !== 'approved' ? this.unchangedRound(runId) : undefined;
+    if (unchanged !== undefined && this.deps.outcomeReview?.(record.project) === 'slice') {
+      // (approved as it is, after all: merged)
+      return this.revisionOf(record)?.outcome === 'approved' ? { state: 'merging', reason: null } : { state: 'awaiting', reason: `the changes you asked for were not made: ${unchanged}` };
     }
     if (loop.state !== 'approved') {
       // (a builder that reported it could not do it: its own first words say why)

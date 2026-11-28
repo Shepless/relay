@@ -1,4 +1,5 @@
-import type { GitCommit, GitCommitDetail, GitAction, GitActivityView, GitLeftover } from '../../shared/contracts/git';
+import type { GitCommit, GitCommitDetail, GitAction, GitActivityView, GitLeftover, SliceChanges } from '../../shared/contracts/git';
+import { mergedChanges } from './changes';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import type { GitRunner } from './Git';
@@ -56,6 +57,11 @@ export class GitActivity {
     );
   }
 
+  /** What a merge brought into the project, line by line. */
+  async merged(cwd: string, merge: string): Promise<SliceChanges | null> {
+    return mergedChanges(this.deps.git, (await this.repoOf(cwd)) ?? cwd, merge);
+  }
+
   /** The project's git root for a folder in it, or undefined outside git. */
   async repoOf(cwd: string): Promise<string | undefined> {
     const top = await this.deps.git.run(cwd, ['rev-parse', '--show-toplevel']);
@@ -65,15 +71,14 @@ export class GitActivity {
   /**
    * The shape of the project's branches, read from git itself: the latest commits of the branch checked
    * out and of every milestone's and slice's branch, newest first, each with its parents. A merge has two:
-   * the branch it is on, and the branch that was merged into it. `more` are other branches to draw too: those
-   * of jobs run from a plain chat, whose work is on a branch of its own until it is added.
+   * the branch it is on, and the branch that was merged into it.
    */
-  async graph(cwd: string, limit = 150, more: string[] = []): Promise<GitCommit[]> {
+  async graph(cwd: string, limit = 150): Promise<GitCommit[]> {
     const repoRoot = await this.repoOf(cwd);
     if (!repoRoot) {
       return [];
     }
-    const log = await this.deps.git.run(repoRoot, ['log', '--date-order', `-n${limit}`, '--format=%H%x1f%P%x1f%ct%x1f%s%x1f%D', 'HEAD', '--branches=milestone/*', '--branches=slice/*', ...(await this.branchesIn(repoRoot, more))]);
+    const log = await this.deps.git.run(repoRoot, ['log', '--date-order', `-n${limit}`, '--format=%H%x1f%P%x1f%ct%x1f%s%x1f%D', 'HEAD', '--branches=milestone/*', '--branches=slice/*']);
     if (log.code !== 0) {
       return [];
     }
@@ -131,17 +136,6 @@ export class GitActivity {
     return { repoRoot, branch: branch.code === 0 ? branch.stdout.trim() : null, changed, copies, leftovers: await this.leftovers(repoRoot), actions: this.list(repoRoot) };
   }
 
-  /** Of these branch names, the ones this repository has, as full refs: one gone (or another repository's) must not stop the picture. */
-  private async branchesIn(repoRoot: string, names: string[]): Promise<string[]> {
-    const out: string[] = [];
-    for (const name of [...new Set(names)].filter((branch) => /^[\w./-]+$/.test(branch) && !branch.startsWith('-'))) {
-      if ((await this.deps.git.run(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`])).code === 0) {
-        out.push(`refs/heads/${name}`);
-      }
-    }
-    return out;
-  }
-
   /** What Relay left behind in this project: stashes of the user's changes, and copies of finished jobs. */
   async leftovers(repoRoot: string): Promise<GitLeftover[]> {
     const out: GitLeftover[] = [];
@@ -162,7 +156,7 @@ export class GitActivity {
         title: info ? `Work from "${info.title}"${info.agent ? `, a job of ${info.agent}'s` : ''}` : 'Work from a job that is over',
         text: copy.empty
           ? 'Its copy of the project holds nothing that is not in your project. It is safe to remove'
-          : `The job ${ended} before its work was added to your project, so the work is only in the job's own copy${files.length ? `: ${plural(files.length, 'file')}` : ''}. Add it to keep it, or remove the copy to throw it away`,
+          : `The job ${ended} before its work was added to your project, so the work is only in the job's own copy${files.length ? `: ${plural(files.length, 'file')}` : ''}. Removing the copy throws it away`,
         files,
         differs: [],
         runId: copy.runId,
@@ -212,13 +206,25 @@ export class GitActivity {
 
   /** Drops one stash of Relay's. Null when it went; else why not. */
   async drop(repoRoot: string, sha: string, byItself = false): Promise<string | null> {
+    // (in the line of git work on this project that merges use: a merge's own stash can never land between the look-up and the drop)
+    const worktrees = this.deps.worktrees();
+    return worktrees ? worktrees.exclusive(repoRoot, () => this.dropNow(repoRoot, sha, byItself)) : this.dropNow(repoRoot, sha, byItself);
+  }
+
+  private async dropNow(repoRoot: string, sha: string, byItself: boolean): Promise<string | null> {
     const stash = (await this.stashes(repoRoot)).find((candidate) => candidate.sha === sha);
     if (!stash) {
       // (gone already, by an earlier click or by itself: what was asked for is done)
       const gone = this.deps.core.get<{ id: number }>("SELECT id FROM git_actions WHERE repo_root = ? AND kind = 'dropped' AND ref = ? LIMIT 1", repoRoot, sha);
       return gone ? null : 'That is not one of the stashes Relay made, or it is gone already.';
     }
-    const dropped = await this.deps.git.run(repoRoot, ['stash', 'drop', stash.ref]);
+    // (dropped by its place in the list, looked up again just now and checked to be this very stash: a stash made
+    // since, by a merge setting the owner's changes aside, moves every place by one, and the wrong one would go)
+    const ref = await this.refNow(repoRoot, sha);
+    if (!ref) {
+      return 'It could not be found in the list of stashes just now, so nothing was dropped.';
+    }
+    const dropped = await this.deps.git.run(repoRoot, ['stash', 'drop', ref]);
     if (dropped.code !== 0) {
       return `git would not drop it: ${dropped.stderr.trim().split('\n')[0] || 'no reason given'}`;
     }
@@ -231,6 +237,18 @@ export class GitActivity {
       ref: sha,
     });
     return null;
+  }
+
+  /** A stash's place in the list now (`stash@{n}`), checked to be this stash; undefined when it is not there. */
+  private async refNow(repoRoot: string, sha: string): Promise<string | undefined> {
+    const listed = await this.deps.git.run(repoRoot, ['stash', 'list', '--format=%H']);
+    const index = listed.code === 0 ? listed.stdout.split('\n').indexOf(sha) : -1;
+    if (index < 0) {
+      return undefined;
+    }
+    const ref = `stash@{${index}}`;
+    const now = await this.deps.git.run(repoRoot, ['rev-parse', '-q', '--verify', ref]);
+    return now.code === 0 && now.stdout.trim() === sha ? ref : undefined;
   }
 
   /** A stash of Relay's as a patch, to read. */

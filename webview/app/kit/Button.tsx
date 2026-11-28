@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 
 /**
  * The one button, with one shape: the height of a tab or a field.
@@ -13,7 +13,9 @@ export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'quiet' | 'soft
 /** Small inside a row; large for an answer to a question. Left out, it is the usual size. */
 export type ButtonSize = 'sm' | 'lg';
 
-export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type'> {
+export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'onClick'> {
+  /** What it does. When it gives back a promise, the button shows it is working, and can't be pressed again, until it settles. */
+  onClick?(event: MouseEvent<HTMLButtonElement>): unknown;
   variant?: ButtonVariant;
   size?: ButtonSize;
   /** A codicon name, drawn before the label. */
@@ -32,10 +34,52 @@ export function buttonClass(variant: ButtonVariant = 'secondary', size?: ButtonS
   return `k-btn${KIND[variant]}${size ? ` k-btn-${size}` : ''}${extra ? ` ${extra}` : ''}`;
 }
 
-export function Button({ variant = 'secondary', size, icon, to, type = 'button', className, children, ...rest }: ButtonProps) {
+/** A press whose effect takes longer than this to be drawn is told to `pressTiming` (docs/plans/relay-app.md, A.6). */
+export const PRESS_MS = 100;
+/** Where slow presses are told: set by the app's start (webview/app/index.tsx) to note them in Relay's Health. */
+export const pressTiming: { report(ms: number): void } = { report: () => undefined };
+
+/** Times a press to the first paint after it: past PRESS_MS, it is told. */
+function timePress(pressedAt: number): void {
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      const took = performance.now() - pressedAt;
+      if (took > PRESS_MS) {
+        pressTiming.report(took);
+      }
+    }, 0),
+  );
+}
+
+/**
+ * A press that answers at once (docs/plans/relay-app.md, A.6): when what a button does gives back a promise, the
+ * button is marked as working (a spinner in place of its icon, and not pressable) until it settles.
+ */
+export function useWorking(onClick: ((event: MouseEvent<HTMLButtonElement>) => unknown) | undefined): { working: boolean; press(event: MouseEvent<HTMLButtonElement>): void } {
+  const [working, setWorking] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => () => void (alive.current = false), []);
+  return {
+    working,
+    press(event) {
+      timePress(event.timeStamp);
+      const result = onClick?.(event);
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        setWorking(true);
+        void (result as Promise<unknown>).then(
+          () => alive.current && setWorking(false),
+          () => alive.current && setWorking(false),
+        );
+      }
+    },
+  };
+}
+
+export function Button({ variant = 'secondary', size, icon, to, type = 'button', className, children, onClick, disabled, ...rest }: ButtonProps) {
+  const { working, press } = useWorking(onClick);
   return (
-    <button type={type} className={buttonClass(to ? 'quiet' : variant, size, className)} {...rest}>
-      {icon ? <span className={`codicon codicon-${icon}`} aria-hidden="true" /> : null}
+    <button type={type} className={buttonClass(to ? 'quiet' : variant, size, className)} disabled={disabled || working} aria-busy={working || undefined} onClick={press} {...rest}>
+      {working ? <span className="k-spin" aria-hidden="true" /> : icon ? <span className={`codicon codicon-${icon}`} aria-hidden="true" /> : null}
       {children}
       {to ? <span className="codicon codicon-arrow-right" aria-hidden="true" /> : null}
     </button>

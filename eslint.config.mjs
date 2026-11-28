@@ -60,13 +60,22 @@ export default defineConfig(
     },
   },
   {
+    // The app's engine is a process of its own, run by Electron as plain Node (A.13): only the main process may use
+    // Electron, so the engine, like everything below it, may not import it
+    files: ["src/app/engine/**/*.ts", "src/app/projectList.ts"],
+    plugins: { relay },
+    rules: {
+      "relay/layer-boundaries": ["error", { layer: "engine", allowedRoots: ["src", "resources"], bannedModules: ["vscode", "electron"] }],
+    },
+  },
+  {
     // The rewrite's layers (docs/history/rewrite-brief.md, section 6): dependencies point downward only
     files: ["src/shared/**/*.ts"],
     plugins: { relay },
     rules: {
       "relay/layer-boundaries": [
         "error",
-        { layer: "shared", allowedRoots: ["src/shared"], bannedModules: ["vscode"], banNodeBuiltins: true },
+        { layer: "shared", allowedRoots: ["src/shared"], bannedModules: ["vscode", "electron"], banNodeBuiltins: true },
       ],
     },
   },
@@ -76,7 +85,7 @@ export default defineConfig(
     rules: {
       "relay/layer-boundaries": [
         "error",
-        { layer: "runtime", allowedRoots: ["src/runtime", "src/shared"], bannedModules: ["vscode"] },
+        { layer: "runtime", allowedRoots: ["src/runtime", "src/shared"], bannedModules: ["vscode", "electron"] },
       ],
     },
   },
@@ -85,7 +94,7 @@ export default defineConfig(
     files: ["src/shared/**/*.test.ts"],
     plugins: { relay },
     rules: {
-      "relay/layer-boundaries": ["error", { layer: "shared", allowedRoots: ["src/shared"], bannedModules: ["vscode"] }],
+      "relay/layer-boundaries": ["error", { layer: "shared", allowedRoots: ["src/shared"], bannedModules: ["vscode", "electron"] }],
     },
   },
   {
@@ -94,7 +103,7 @@ export default defineConfig(
     rules: {
       "relay/layer-boundaries": [
         "error",
-        { layer: "app", allowedRoots: ["webview/app", "src/shared"], bannedModules: ["vscode"], banNodeBuiltins: true },
+        { layer: "app", allowedRoots: ["webview/app", "src/shared"], bannedModules: ["vscode", "electron"], banNodeBuiltins: true },
       ],
     },
   },
@@ -103,7 +112,7 @@ export default defineConfig(
     files: ["webview/app/**/*.test.ts", "webview/app/**/*.test.tsx"],
     plugins: { relay },
     rules: {
-      "relay/layer-boundaries": ["error", { layer: "app", allowedRoots: ["webview/app", "src/shared"], bannedModules: ["vscode"] }],
+      "relay/layer-boundaries": ["error", { layer: "app", allowedRoots: ["webview/app", "src/shared"], bannedModules: ["vscode", "electron"] }],
     },
   },
   {
@@ -111,7 +120,7 @@ export default defineConfig(
     files: ["src/mcp/**/*.ts"],
     plugins: { relay },
     rules: {
-      "relay/layer-boundaries": ["error", { layer: "mcp", allowedRoots: ["src/mcp", "src/shared"], bannedModules: ["vscode"] }],
+      "relay/layer-boundaries": ["error", { layer: "mcp", allowedRoots: ["src/mcp", "src/shared"], bannedModules: ["vscode", "electron"] }],
     },
   },
 );

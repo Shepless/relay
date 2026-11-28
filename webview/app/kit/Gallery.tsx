@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
-import { About, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { useState, type ReactNode } from 'react';
+import type { ChangedFile } from '../../../src/shared/contracts/git';
+import { Changes, noteKey, About, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -23,6 +24,39 @@ const STANDING: Record<string, { word: string; tone: Tone; spin?: boolean }> = {
   failed: { word: 'Failed', tone: 'bad' },
   planned: { word: 'Planned', tone: 'quiet' },
 };
+
+const SAMPLE_CHANGES: ChangedFile[] = [
+  {
+    path: 'alerts/discord.py',
+    from: null,
+    status: 'changed',
+    added: 3,
+    removed: 1,
+    binary: false,
+    big: false,
+    who: 'Coder',
+    why: 'Long alerts are split on sentences, not mid-word',
+    hunks: [
+      {
+        header: 'def send(message):',
+        lines: [
+          { kind: ' ', old: 40, new: 40, text: '    chunks = []' },
+          { kind: '-', old: 41, new: null, text: '    for i in range(0, len(message), 2000):' },
+          { kind: '+', old: null, new: 41, text: '    for part in split_sentences(message, limit=2000):' },
+          { kind: '+', old: null, new: 42, text: '        chunks.append(part)' },
+          { kind: '+', old: null, new: 43, text: '    return post_all(chunks)' },
+        ],
+      },
+    ],
+  },
+  { path: 'tests/test_discord.py', from: null, status: 'added', added: 24, removed: 0, binary: false, big: false, who: 'Coder', why: 'Proves check 2 with a 5,000-character alert', hunks: [] },
+  { path: 'docs/alerts.png', from: null, status: 'changed', added: 0, removed: 0, binary: true, big: false, who: null, why: null, hunks: [] },
+];
+
+function ChangesSample() {
+  const [notes, setNotes] = useState<Record<string, string>>({ [noteKey('alerts/discord.py', SAMPLE_CHANGES[0].hunks[0].lines[2])]: 'Keep the 2,000 limit in one named constant.' });
+  return <Changes files={SAMPLE_CHANGES} notes={notes} onNotes={setNotes} send={{ label: 'Send to its builder', to: 'its builder', run: noop }} onOpen={noop} />;
+}
 
 function Piece({ name, what, children }: { name: string; what: string; children: ReactNode }) {
   return (
@@ -84,7 +118,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           These are the only pieces a Relay screen is built from. Names are real, from <b>{data.project}</b>: {data.milestones.length} milestones, {all.length} slices, {data.agents.length} agents. Every slice there is done at the moment, so the other states are shown on its own slices as examples.
         </p>
         <nav className="kg-nav">
-          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Empty'].map((name) => (
+          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Dialog', 'Settings', 'Empty'].map((name) => (
             <a key={name} href={`#${name.toLowerCase().replace(/[^a-z]+/g, '-')}`}>
               {name}
             </a>
@@ -306,6 +340,12 @@ export function Gallery({ data }: { data: GalleryData }) {
         </Case>
       </Piece>
 
+      <Piece name="Changes" what="A change, file by file, from git's own diff: Relay's diff viewer. Each file is a box headed by its name, its lines added and removed, and who changed it and why; opened, its lines are numbered, added in green and removed in red, with a few around them. Click a line to write a note to the agent that made it; the notes wait in a tray and go together.">
+        <Case says="A slice's Changes tab, with one note kept">
+          <ChangesSample />
+        </Case>
+      </Piece>
+
       <Piece name="Tabs" what="The views of one thing: a slice's Overview, Plan and History; the sections of Settings.">
         <Case says="A slice">
           <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Evidence' }, { id: 'history', label: 'History', n: 2 }]} value="overview" onChange={noop} />
@@ -455,6 +495,45 @@ export function Gallery({ data }: { data: GalleryData }) {
               <Bar value={100} of={100} tone="bad" says="All of the allowance used" />
             </div>
           </Stack>
+        </Case>
+      </Piece>
+
+      <Piece name="Dialog" what="The app's own questions: agree to one thing, type a line, pick one of a list. A card over the dimmed window; the main button last, red when it throws something away. Escape cancels. Notices go by themselves.">
+        <Case says="Agree to one thing">
+          <div className="kg-frame kg-frame-dialog">
+            <ConfirmDialog message={`Delete the slice "${all[0]?.title ?? 'Add a percent key'}"?`} detail={`Its plan file and its line in ${data.milestones[0]?.title ?? 'the milestone'} are removed. The work it merged stays in your project.`} action="Delete" danger onAnswer={noop} />
+          </div>
+        </Case>
+        <Case says="Type a line">
+          <div className="kg-frame kg-frame-dialog">
+            <AskDialog title="How does this project run its tests?" prompt="The command, as you would type it in a terminal from the project folder." placeHolder="npm test" onAnswer={noop} />
+          </div>
+        </Case>
+        <Case says="Pick one of a list">
+          <div className="kg-frame kg-frame-dialog">
+            <PickDialog title="Which agent?" items={data.agents.map((name, index) => ({ label: name, description: index === 0 ? 'leads' : undefined }))} onAnswer={noop} />
+          </div>
+        </Case>
+        <Case says="A notice">
+          <div className="kg-frame kg-frame-dialog kg-frame-short">
+            <Notices notices={[{ id: 1, message: 'The run recipe is saved.' }]} onGone={noop} />
+          </div>
+        </Case>
+      </Piece>
+
+      <Piece name="Settings" what="Settings: one bordered group; each setting is a row, its name and a line of help on the left and its one control on the right. On or off is a Switch; a pick from a few is a Select.">
+        <Case says="Settings › General, in the app">
+          <Settings>
+            <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
+              <Switch label="Start at log-in" on onChange={noop} />
+            </Setting>
+            <Setting name="Theme" help="All four are dark. It can be changed any time.">
+              <Select label="Theme" value="original" onChange={noop} options={[{ value: 'original', label: 'Original' }, { value: 'graphite', label: 'Graphite' }]} />
+            </Setting>
+            <Setting name="Notifications" help="Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle.">
+              <Switch label="Notifications" on={false} onChange={noop} />
+            </Setting>
+          </Settings>
         </Case>
       </Piece>
 

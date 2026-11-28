@@ -546,4 +546,17 @@ ALTER TABLE milestones ADD COLUMN detail_json TEXT;
 ALTER TABLE slices ADD COLUMN marked_json TEXT;
 `,
   },
+  {
+    // Small things remembered for one project between runs, each under its own key, as one JSON value: what the
+    // VS Code extension kept in its workspace state (the said history, the knowledge queue, runs already seen…).
+    // The app keeps them in the project's own store (docs/plans/relay-app.md, A.2).
+    version: 24,
+    sql: `
+CREATE TABLE project_state (
+  key TEXT PRIMARY KEY,
+  json TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+`,
+  },
 ];

@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
+import { recordsRoot } from '../records';
 
 /**
  * Which command checks a project (brief, section 10.2): one named explicitly, else the
@@ -27,7 +28,7 @@ function readText(filePath: string): string {
 }
 
 function parseRulesCheckCommand(cwd: string): string | undefined {
-  const rulesText = readText(nodePath.join(cwd, '.relay', 'rules.md'));
+  const rulesText = readText(nodePath.join(recordsRoot(cwd), 'rules.md'));
   if (!rulesText) { return undefined; }
   for (const line of rulesText.split(/\r?\n/)) {
     // (only an explicit `check-command:` key at the start of a line: never a prose bullet)

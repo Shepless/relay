@@ -6,9 +6,9 @@ import { dashboardSchema, workSchema } from './dashboard';
 import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
-import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
+import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
 import { failureSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceKnowledgeSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
-import { productViewSchema } from './product';
+import { productServiceSchema, productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -40,7 +40,9 @@ export const STORE_TABLES = [
   'slices',
   'milestones',
   'product_runs',
+  'project_state',
 ] as const;
+export type StoreTable = (typeof STORE_TABLES)[number];
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
 export const changeEventSchema = z.object({
@@ -245,6 +247,7 @@ export const runtimeRequests = {
   /** The owner approves the outcome of the revision of a slice that waits for them: it is merged. Null when none waits. */
   'slice.approve': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ revision: z.number().nullable() }) },
   /** The owner asks for changes to the revision that waits for them, in their words: it is built again on the same job. */
+  'slice.stop': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'slice.requestChanges': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The owner approves a finished milestone that waits for them: it is merged. */
   'milestone.approve': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ approved: z.boolean() }) },
@@ -259,13 +262,21 @@ export const runtimeRequests = {
   'product.stop': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
   /** What the last start or stop printed. */
   'product.log': { params: z.object({ project: z.string().min(1) }), result: z.object({ log: z.string() }) },
+  /** The product's services, each with its state and port (Docker Compose's, or the product itself as "app"). */
+  'product.services': { params: z.object({ project: z.string().min(1) }), result: z.array(productServiceSchema) },
+  /** A service's log, newest last: its last 300 lines. */
+  'product.serviceLog': { params: z.object({ project: z.string().min(1), name: z.string().min(1) }), result: z.object({ log: z.string() }) },
+  /** Restarts one service (Docker Compose), or the whole product ("app"). */
+  /** Backs up the owner's data now. */
+  'product.backup': { params: z.object({ project: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts the owner's data back from a backup (the data as it is now is backed up first). */
+  'product.restore': { params: z.object({ project: z.string().min(1), id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'product.restartService': { params: z.object({ project: z.string().min(1), name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
   'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },
   /** What a run changed: its worktree against where it started, untracked files included. */
   'worktree.changes': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
-  /** Commits what the run left and merges its branch into the checkout it came from. Refused, with nothing merged, on a conflict. */
-  'worktree.merge': { params: z.object({ worktreeId: z.string().min(1), message: z.string().min(1) }), result: z.object({ merged: z.boolean(), files: z.array(fileChangeSchema) }) },
   /** Library › Git for the project a folder is in: what Relay did with git and what it left behind (tidied first). */
   'git.view': { params: z.object({ cwd: z.string().min(1) }), result: gitActivitySchema },
   /** What one commit changed, by its id. */
@@ -275,6 +286,7 @@ export const runtimeRequests = {
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run; nothing is touched). */
   'git.preview': { params: z.object({ cwd: z.string().min(1) }), result: z.array(gitPreviewSchema) },
   /** One job's git for its side panel (null when its copy is gone): its copy, work, tests, a dry run of adding it, and what Relay did. */
+  'slice.changes': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: sliceChangesSchema.nullable() },
   'git.job': { params: z.object({ runId: z.string().min(1) }), result: gitJobSchema.nullable() },
   /** Drops one stash Relay made of the user's changes, as they asked. */
   'git.drop': { params: z.object({ cwd: z.string().min(1), stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },

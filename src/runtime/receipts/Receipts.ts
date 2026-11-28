@@ -9,6 +9,7 @@ import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { Clock, RuntimeLog } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
+import { recordsRoot } from '../records';
 
 export interface ReceiptData {
   /** The loop ended approved with nobody asked to review it (the chat was set to quick). */
@@ -211,7 +212,7 @@ export class Receipts {
    */
   async write(run: Run, loop: Loop | undefined, acceptance?: AcceptanceRuling): Promise<string | undefined> {
     const { data, root } = await this.build(run, loop, acceptance);
-    const dir = path.join(root, '.relay', 'reports');
+    const dir = path.join(recordsRoot(root), 'reports');
     const name = `${data.date}-receipt-${slug(`${data.spec ? path.posix.basename(data.spec, '.md') : (loop?.title ?? 'run')}-${run.id.slice(0, 8)}`)}`;
     try {
       await fs.promises.mkdir(dir, { recursive: true });

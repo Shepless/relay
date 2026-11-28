@@ -11,10 +11,12 @@ import type { Changes } from '../changes/Changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { GitRunner } from '../git/Git';
 import type { GitActivity } from '../git/GitActivity';
-import type { GitJob } from '../../shared/contracts/git';
+import type { GitJob, SliceChanges } from '../../shared/contracts/git';
+import { changesBetween } from '../git/changes';
 import { Consents } from '../store/Consents';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
+import { recordsInProject, recordsRoot } from '../records';
 
 const COLUMNS = `id, repo_root AS repoRoot, path, branch, base_commit AS baseCommit, base_tree AS baseTree, run_id AS runId, state, step,
   created_at AS createdAt, removed_at AS removedAt, kind, target_id AS targetId`;
@@ -41,6 +43,8 @@ export class Worktrees {
 
   /** Where every git action is recorded for the user to see (set by the runtime once both exist). */
   activity: GitActivity | undefined;
+  /** Told before a copy's folder goes, so what still runs from it (the product, on a trial run) is stopped first. */
+  leaving: ((folder: string) => Promise<void>) | undefined;
 
   /**
    * Asked when the project's own rule for commit messages refuses Relay's: an agent's message that follows the
@@ -108,7 +112,8 @@ export class Worktrees {
 
   private async keepRelayNow(repoRoot: string): Promise<boolean> {
     const { git, log } = this.deps;
-    if (!fs.existsSync(path.join(repoRoot, '.relay'))) {
+    // (in the app the records are kept outside the project, and nothing of Relay's is ever committed to it)
+    if (!recordsInProject(repoRoot) || !fs.existsSync(path.join(repoRoot, '.relay'))) {
       return false;
     }
     const changed = await git.run(repoRoot, ['status', '--porcelain', '--untracked-files=all', '--', '.relay']);
@@ -163,7 +168,7 @@ export class Worktrees {
   /** What was changed in Relay's folder in a copy whose job is at rest, moved to the project's own now (see relayOut). */
   async relayFrom(id: string): Promise<{ carried: string[]; left: string[] }> {
     const worktree = this.get(id);
-    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path)) {
+    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path) || !recordsInProject(worktree.repoRoot)) {
       return { carried: [], left: [] };
     }
     // (asked often, of every copy: only one with changes there is looked at more closely)
@@ -281,7 +286,7 @@ export class Worktrees {
    * and links them into the copies of it that exist already. Only something git ignores is ever linked.
    */
   async addLinks(repoRoot: string, add: string[]): Promise<string[]> {
-    const file = path.join(repoRoot, '.relay', 'worktrees.json');
+    const file = path.join(recordsRoot(repoRoot), 'worktrees.json');
     let raw: Record<string, unknown> = {};
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
@@ -312,7 +317,7 @@ export class Worktrees {
   /** The project's `.relay/worktrees.json`, or the defaults (nothing linked, copied or run) when there is none or it is not valid. */
   settingsOf(repoRoot: string): WorktreeSettings {
     try {
-      const parsed = validate(worktreeSettingsSchema, JSON.parse(fs.readFileSync(path.join(repoRoot, '.relay', 'worktrees.json'), 'utf8')));
+      const parsed = validate(worktreeSettingsSchema, JSON.parse(fs.readFileSync(path.join(recordsRoot(repoRoot), 'worktrees.json'), 'utf8')));
       if (parsed.ok) {
         return parsed.value;
       }
@@ -353,46 +358,52 @@ export class Worktrees {
     const taken = async (name: string) => (await git.run(repoRoot, ['rev-parse', '-q', '--verify', `refs/heads/${name}`])).code === 0;
     const named = input.branch?.replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/\/{2,}/g, '/').replace(/^[-/.]+|[-/.]+$/g, '');
     const slug = named ? named.replace(/\//g, '-') : `${input.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'run'}-${createHash('sha256').update(id).digest('hex').slice(0, 6)}`;
-    let branch = named || `relay/${slug}`;
-    // (a milestone's own branch is carried on with; a slice built again while an earlier build's branch is kept gets a number)
-    const existing = await taken(branch);
-    if (existing && kind !== 'milestone') {
-      let n = 2;
-      while (await taken(`${branch}-${n}`)) {
-        n++;
-      }
-      branch = `${branch}-${n}`;
-    }
-    // Where it starts: the commit it was cut from, or a milestone's existing branch as it stands
-    const start = existing && kind === 'milestone' ? (await git.run(repoRoot, ['rev-parse', branch])).stdout.trim() : head.stdout.trim();
     const project = `${path.basename(repoRoot).replace(/[^A-Za-z0-9._-]/g, '-')}-${createHash('sha256').update(repoRoot).digest('hex').slice(0, 8)}`;
-    const target = path.join(this.deps.home, project, named ? `${branch.replace(/\//g, '-')}-${createHash('sha256').update(id).digest('hex').slice(0, 6)}` : slug);
-    core.transaction(() => {
-      core.run(
-        `INSERT INTO worktrees (id, repo_root, path, branch, base_commit, run_id, state, step, created_at, kind, target_id) VALUES (?, ?, ?, ?, ?, ?, 'creating', 'adding', ?, ?, ?)`,
-        id,
-        repoRoot,
-        target,
-        branch,
-        start,
-        input.runId ?? null,
-        core.clock.now(),
-        kind,
-        input.targetId ?? null,
-      );
-      core.emit({ table: 'worktrees', op: 'insert', id, runId: input.runId ?? undefined });
-    });
     const facts = { worktreeId: id, runId: input.runId ?? null };
-    log.info('worktree.creating', facts);
-
+    let branch = named || `relay/${slug}`;
+    let existing = false;
+    let start = head.stdout.trim();
+    let target = '';
     const fail = (step: string): Outcome<Worktree> => {
       this.step(id, step);
       this.move(id, 'failed');
       log.warn('worktree.failed', { ...facts, step });
       return refuse('conflict', `the worktree could not be made (${step})`);
     };
-    await fs.promises.mkdir(path.dirname(target), { recursive: true });
-    const added = await this.queued(repoRoot, () => git.run(repoRoot, existing && kind === 'milestone' ? ['worktree', 'add', target, branch] : ['worktree', 'add', '-b', branch, target, start]));
+    // Its branch is named and made in one go, in the line of git work on this project: two copies started at once
+    // (two slices with the same file name) never both find a name free and then clash making it
+    const added = await this.queued(repoRoot, async () => {
+      // (a milestone's own branch is carried on with; a slice built again while an earlier build's branch is kept gets a number)
+      existing = await taken(branch);
+      if (existing && kind !== 'milestone') {
+        let n = 2;
+        while (await taken(`${branch}-${n}`)) {
+          n++;
+        }
+        branch = `${branch}-${n}`;
+      }
+      // Where it starts: the commit it was cut from, or a milestone's existing branch as it stands
+      start = existing && kind === 'milestone' ? (await git.run(repoRoot, ['rev-parse', branch])).stdout.trim() : head.stdout.trim();
+      target = path.join(this.deps.home, project, named ? `${branch.replace(/\//g, '-')}-${createHash('sha256').update(id).digest('hex').slice(0, 6)}` : slug);
+      core.transaction(() => {
+        core.run(
+          `INSERT INTO worktrees (id, repo_root, path, branch, base_commit, run_id, state, step, created_at, kind, target_id) VALUES (?, ?, ?, ?, ?, ?, 'creating', 'adding', ?, ?, ?)`,
+          id,
+          repoRoot,
+          target,
+          branch,
+          start,
+          input.runId ?? null,
+          core.clock.now(),
+          kind,
+          input.targetId ?? null,
+        );
+        core.emit({ table: 'worktrees', op: 'insert', id, runId: input.runId ?? undefined });
+      });
+      log.info('worktree.creating', facts);
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      return git.run(repoRoot, existing && kind === 'milestone' ? ['worktree', 'add', target, branch] : ['worktree', 'add', '-b', branch, target, start]);
+    });
     if (added.code !== 0) {
       return fail('add_failed');
     }
@@ -414,6 +425,13 @@ export class Worktrees {
       if (this.deps.consents.allowed(Consents.commandKey('setup', repoRoot, settings.setup))) {
         const ran = await this.runSetup(id);
         if (!ran.ok) {
+          // (not left behind: its folder goes, and its branch when it was made for it. Nothing is in it yet)
+          await this.queued(repoRoot, async () => {
+            await git.run(repoRoot, ['worktree', 'remove', '--force', target]);
+            if (!existing) {
+              await git.run(repoRoot, ['branch', '-D', branch]);
+            }
+          });
           return fail('setup_failed');
         }
       } else {
@@ -619,6 +637,21 @@ export class Worktrees {
     }
     // (given up by the agent, or never merged: what it is merged into is not part of its branch)
     if (!head || Number((await git.run(worktree.path, ['rev-list', '--count', `HEAD..${head}`])).stdout.trim()) !== 0) {
+      return false;
+    }
+    // Whoever finished the merge (Relay above, or the agent with its own commit, which leaves no MERGE_HEAD to look
+    // at), no file the job brings into the project may still hold a clash's markers: they would reach the owner's
+    // branch in a file the tests never read
+    const brought = (await git.run(worktree.path, ['diff', '--name-only', head, 'HEAD'])).stdout.split('\n').filter(Boolean);
+    const left = brought.filter((file) => {
+      try {
+        return /^(<{7}|>{7}) /m.test(fs.readFileSync(path.join(worktree.path, file), 'utf8'));
+      } catch {
+        return false;
+      }
+    });
+    if (left.length) {
+      this.note(worktree, 'copy', 'synced', `A clash was left unsettled in ${left.join(', ')}: its markers are still in the file${left.length === 1 ? '' : 's'}`, { outcome: 'failed', ref: head.slice(0, 7) });
       return false;
     }
     const base = (await git.run(worktree.path, ['rev-parse', `${head}^{tree}`])).stdout.trim();
@@ -870,6 +903,22 @@ export class Worktrees {
     return { worktreeId: worktree.id, branch: worktree.branch, path: worktree.path, startedFrom: { sha: started[0] ?? base.slice(0, 7), subject: started[1] ?? '' }, yourBranch, behind, commits, uncommitted, files, links, preview: (await this.preview(id))?.yours ?? [] };
   }
 
+  /** A copy is handed to another job: a stopped slice's next build carries on in the copy that holds its work. */
+  handOver(id: string, runId: string): void {
+    this.deps.core.run('UPDATE worktrees SET run_id = ? WHERE id = ?', runId, id);
+    this.deps.core.emit({ table: 'worktrees', op: 'update', id, runId });
+  }
+
+  /** A copy's changes, line by line, from where it started to its files as they are now (docs/plans/relay-app.md, A.7). */
+  async changes(id: string): Promise<SliceChanges | undefined> {
+    const worktree = this.get(id);
+    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path)) {
+      return undefined;
+    }
+    const base = (await this.deps.git.run(this.into(worktree), ['merge-base', 'HEAD', worktree.branch])).stdout.trim() || worktree.baseCommit;
+    return { from: 'copy', base: base.slice(0, 7), tip: null, files: await changesBetween(this.deps.git, worktree.path, base, null, this.links(worktree)) };
+  }
+
   /** Records the job's work going into the user's branch, with the merge it made. */
   private async noteAdded(worktree: Worktree, files: number): Promise<{ commit: string; into: string }> {
     const branch = (await this.deps.git.run(this.into(worktree), ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim();
@@ -899,6 +948,8 @@ export class Worktrees {
     if (worktree.state === 'ready' && fs.existsSync(worktree.path)) {
       await this.relayOut(worktree).catch(() => undefined);
     }
+    // (the product, when it runs from this copy, is stopped with its own stop command while the folder is still there)
+    await this.leaving?.(worktree.path).catch(() => undefined);
     await this.queued(worktree.repoRoot, async () => {
       await git.run(worktree.repoRoot, ['worktree', 'remove', '--force', worktree.path]);
       await fs.promises.rm(worktree.path, { recursive: true, force: true });

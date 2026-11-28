@@ -1,4 +1,4 @@
-import type { ChatCopy, Dashboard, NeedsYou, Work } from './contracts/dashboard';
+import type { Dashboard, NeedsYou, Work } from './contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from './contracts/plan';
 
 /**
@@ -14,16 +14,14 @@ export interface Need {
    * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a commit to make first,
    * or what an agent asks (an answer, a decision, a chat that was cut off or stopped).
    */
-  why: 'agree' | 'review' | 'merge' | 'failed' | 'commit' | 'add' | NeedsYou['kind'];
+  why: 'agree' | 'review' | 'merge' | 'failed' | 'commit' | NeedsYou['kind'];
   specPath?: string;
   milestoneId?: string;
   /** What an agent asks, when that is what is waited on: a slice whose own job asks carries it too. */
   ask?: NeedsYou;
-  /** For 'add': the copy whose work, from a plain chat, is ready to be added to the project or thrown away. */
-  copy?: ChatCopy;
 }
 
-export const SLICE_STATE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed' } as const;
+export const SLICE_STATE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed', stopped: 'stopped' } as const;
 export type SlicePhase = 'plan' | (typeof SLICE_STATE)[keyof typeof SLICE_STATE];
 
 /** Where a slice is, from its record: the one reading of it. */
@@ -74,7 +72,8 @@ export function milestoneProgress(milestone: Pick<PlanMilestone, 'slices' | 'rec
 export function milestoneStanding(milestone: Pick<PlanMilestone, 'slices' | 'record'>, unplanned = 'Not planned yet'): { word: string; tone: 'done' | 'needs' | 'bad' | 'work' | 'quiet' } {
   const { done, total, complete } = milestoneProgress(milestone);
   const state = milestone.record?.state;
-  if (state === 'done' || complete) {
+  // (merged, then given a new slice: it is not merged as it stands, whatever its record still says until that slice starts)
+  if (complete) {
     return { word: state === 'done' ? 'Merged' : 'Done', tone: 'done' };
   }
   if (state === 'merging') {
@@ -151,19 +150,8 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   for (const asked of asks.filter((candidate) => !taken.has(candidate.key))) {
     needs.push({ key: asked.key, about: 'chat', why: asked.ask.kind, ask: asked.ask });
   }
-  // Work a plain chat's job finished in its own copy: only the owner adds it to the project (or throws it away)
-  // (not one already asked for, waiting its turn or on its way in: shown as such, and nothing to do)
-  for (const copy of workToAdd(dashboard).filter((candidate) => !beingAdded(candidate))) {
-    needs.push({ key: `add:${copy.runId}`, about: 'chat', why: 'add', copy });
-  }
   return needs;
 }
-
-/** The copies whose work, from a plain chat, waits for the owner to add it or throw it away: at rest, holding files. */
-export const workToAdd = (dashboard: Dashboard | undefined): ChatCopy[] => (dashboard?.copies ?? []).filter((copy) => !copy.working && copy.files > 0);
-
-/** Of those, the ones the owner has already asked to add, waiting their turn or on their way in: nothing is asked of them. */
-export const beingAdded = (copy: ChatCopy): boolean => copy.landing?.state === 'waiting' || copy.landing?.state === 'adding';
 
 /** The plain chats with an agent at work: what Home lists under Active beside the slices being built. A slice's own chat is shown as its slice. */
 export const chatsAtWork = (dashboard: Dashboard | undefined): Work[] => (dashboard?.now ?? []).filter((work) => !work.slice);
@@ -182,7 +170,31 @@ export function chatStanding(work: { stage: 'working' | 'your_turn' | 'done'; as
 }
 export const CHAT_WORD: Record<ChatStanding, string> = { needs: 'Needs you', work: 'Working', done: 'Done', open: 'Open' };
 
-/** The chats the owner started in which something is asked of them, or whose work waits for them to add it. */
-export const chatsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.chatId] : need.copy ? [need.copy.chatId] : [])));
+/** The chats the owner started in which something is asked of them. */
+export const chatsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.chatId] : [])));
 /** The agents that ask the owner something. */
 export const agentsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.agent] : [])));
+
+/**
+ * What the owner has to do about a need, by kind, each in its own colour wherever it is shown (the owner,
+ * 2026-11-27): something that failed, a question, something to review, a plan to agree. The same kinds as
+ * Home's action cards; the project switcher and the menu bar colour their dots by them.
+ */
+export type NeedKind = 'failed' | 'question' | 'review' | 'plan';
+/** Most pressing first: what is stuck, what an agent waits on, then the owner's yes. */
+export const NEED_KINDS: NeedKind[] = ['failed', 'question', 'review', 'plan'];
+export function needKindOf(need: Need): NeedKind {
+  if (need.about === 'chat' || need.ask) {
+    return 'question';
+  }
+  return need.why === 'failed' ? 'failed' : need.why === 'agree' ? 'plan' : 'review';
+}
+
+/** How many needs there are of each kind. */
+export function needKinds(needs: Need[]): Record<NeedKind, number> {
+  const count: Record<NeedKind, number> = { failed: 0, question: 0, review: 0, plan: 0 };
+  for (const need of needs) {
+    count[needKindOf(need)] += 1;
+  }
+  return count;
+}

@@ -3,11 +3,16 @@ import { projectSetupSchema } from './projectSetup';
 import { healthReportSchema } from './health';
 import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
+import { questionSchema } from './dialogs';
+
+/** The Relay app's four dark themes (owner, 2026-11-26): Original first, as it is the default. Their colours are in webview/app/theme.css. */
+export const THEMES = ['original', 'graphite', 'midnight', 'carbon'] as const;
+export type Theme = (typeof THEMES)[number];
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
 import { sliceEventSchema, sliceKnowledgeSchema } from './slices';
-import { productViewSchema } from './product';
-import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
+import { productServiceSchema, productViewSchema } from './product';
+import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -98,6 +103,8 @@ export const hostRequests = {
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run). */
   'host.git.preview': { params: z.object({}), result: z.array(gitPreviewSchema) },
   /** One job's git, for its side panel. */
+  'host.slice.changes': { params: z.object({ specPath: z.string().min(1) }), result: sliceChangesSchema.nullable() },
+  'host.slice.notes': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), sentTo: z.string().nullable() }) },
   'host.git.job': { params: z.object({ runId: z.string().min(1) }), result: gitJobSchema.nullable() },
   /** Opens a file as the job has it beside the user's own, to see where they overlap. */
   'host.git.showOverlap': { params: z.object({ worktreeId: z.string().min(1), path: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
@@ -128,6 +135,18 @@ export const hostRequests = {
   },
   /** Has Lead work out how the project is run, once, and write the recipe. */
   'host.run.setup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Product › Services: each service of the running product, with its state and port. */
+  'host.run.services': { params: z.object({}), result: z.array(productServiceSchema) },
+  /** A service's log, newest last (its last 300 lines). */
+  'host.run.serviceLog': { params: z.object({ name: z.string().min(1) }), result: z.object({ log: z.string() }) },
+  /** Restarts the whole product: stopped, then started again from the project. */
+  'host.run.restart': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Backs up the owner's data now. */
+  'host.run.backup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts the owner's data back from a backup, after asking. */
+  'host.run.restore': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Restarts one service of the product. */
+  'host.run.restartService': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Retry of a failed slice: its approved work is merged again, or it is built again. */
   /** What happened to a slice and when, oldest first (its timeline). */
   'host.plan.history': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
@@ -142,6 +161,14 @@ export const hostRequests = {
   'host.plan.setReview': { params: z.object({ review: z.enum(['required', 'off']) }), result: z.object({}) },
   /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
   'host.window.full': { params: z.object({ full: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
+  /** The Relay app's theme (one of THEMES); null where Relay runs inside an editor, whose own theme decides. */
+  'host.theme.get': { params: z.object({}), result: z.object({ theme: z.enum(THEMES).nullable() }) },
+  'host.theme.set': { params: z.object({ theme: z.enum(THEMES) }), result: z.object({}) },
+  /** The Relay app's own settings (Settings › General): start at log-in, and notifications for what needs the owner. Null inside VS Code. */
+  'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean() }).nullable() },
+  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional() }), result: z.object({}) },
+  /** Takes the project shown out of the Relay app, after asking. Its folder is not touched; its records are kept. */
+  'host.project.remove': { params: z.object({}), result: z.object({ removed: z.boolean() }) },
   /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */
   'host.plan.deleteSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
@@ -149,6 +176,9 @@ export const hostRequests = {
   /** Tries again to merge a milestone that could not be merged. */
   /** The owner's own review of an outcome: approve it (it is merged), or ask for changes in their words. */
   'host.plan.approveSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.stop': { params: z.object({ specPath: z.string().min(1), ask: z.boolean().optional() }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.buildWhenReady': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), queued: z.boolean() }) },
+  'host.plan.unqueue': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
   'host.plan.requestChanges': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.approveMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.milestoneChanges': { params: z.object({ id: z.string().min(1), title: z.string(), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
@@ -242,6 +272,13 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
    * screen and the file and line of the code), what kind of error it was, and a fingerprint of its
    * message so repeats can be told apart.
    */
+  /** Start, or stop, being sent a view kept current by the host (see src/runtime/views/ViewHub.ts). */
+  z.object({ type: z.literal('watch'), view: z.string().min(1).max(200) }),
+  z.object({ type: z.literal('unwatch'), view: z.string().min(1).max(200) }),
+  /** A press whose effect took longer than it should to be drawn (A.6): the screen and how long, never what was pressed. */
+  z.object({ type: z.literal('slow'), route: z.string().max(40), ms: z.number().nonnegative() }),
+  /** The owner's answer to a question the app asked (see dialogs.ts): null when they cancelled. */
+  z.object({ type: z.literal('answer'), id: z.number().int(), value: z.unknown() }),
   z.object({ type: z.literal('failed'), route: z.string().max(40), kind: z.string().max(80), where: z.string().max(200), fingerprint: z.string().max(40), fatal: z.boolean() }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
@@ -265,5 +302,19 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('show'), sessionId: z.string().min(1) }),
   /** Relay's panel is asked to show a file in its middle (an agent has something for the owner to look at). */
   z.object({ type: z.literal('showFile'), path: z.string().min(1), sessionId: z.string().optional() }),
+  /** The app asks the owner something in its own dialog (dialogs.ts); the window answers with the same id. */
+  z.object({ type: z.literal('ask'), id: z.number().int(), question: questionSchema }),
+  /** A view the screen watches: the whole of it (`value`), or only what changed since `version - 1` (`patch`). */
+  z.object({
+    type: z.literal('view'),
+    view: z.string().min(1),
+    version: z.number().int(),
+    value: z.unknown().optional(),
+    patch: z.array(z.object({ path: z.array(z.union([z.string(), z.number()])), value: z.unknown().optional(), remove: z.literal(true).optional() })).optional(),
+  }),
+  /** Open a slice's page (a notification about it was clicked). */
+  z.object({ type: z.literal('showSlice'), specPath: z.string().min(1) }),
+  /** A question was answered (in another window) or is no longer asked: its dialog closes. */
+  z.object({ type: z.literal('settled'), id: z.number().int() }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

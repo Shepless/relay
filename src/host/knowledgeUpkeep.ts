@@ -1,6 +1,5 @@
 import * as path from 'node:path';
 import { settings } from './settings';
-import * as vscode from 'vscode';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import type { UpkeepHost, UpkeepResult, UpkeepTask } from '../runtime/knowledge/Upkeep';
@@ -12,9 +11,18 @@ import { checkLibrarian } from '../team/Librarian';
 import { log } from '../utils/Logger';
 
 /** Told when a piece of upkeep has ended, and when a job found a topic that needs researching properly. */
-export const upkeepFinished = new vscode.EventEmitter<{ task: UpkeepTask; result: UpkeepResult }>();
-export const upkeepStarted = new vscode.EventEmitter<{ task: UpkeepTask; sessionId?: string }>();
-export const deepWanted = new vscode.EventEmitter<{ topic: string; why: string }>();
+/** A small event, the same shape as VS Code's (`event(listener)` gives back something to dispose; `fire(value)`). */
+class Emitter<T> {
+  private readonly listeners = new Set<(value: T) => void>();
+  readonly event = (listener: (value: T) => void) => (this.listeners.add(listener), { dispose: () => void this.listeners.delete(listener) });
+  fire(value: T): void {
+    [...this.listeners].forEach((listener) => listener(value));
+  }
+}
+
+export const upkeepFinished = new Emitter<{ task: UpkeepTask; result: UpkeepResult }>();
+export const upkeepStarted = new Emitter<{ task: UpkeepTask; sessionId?: string }>();
+export const deepWanted = new Emitter<{ topic: string; why: string }>();
 
 export function upkeepSettings() {
   return settings.upkeep();
@@ -56,7 +64,9 @@ export function taskOf(plan: UpkeepPlan, area: KnowledgeArea, folder: string, ch
     return undefined;
   }
   const configs = getAgentConfigs();
-  const dir = path.relative(folder, area.dir).replace(/\\/g, '/');
+  // (inside the folder, as a path from it; kept outside it, as the app keeps a project's records, its whole path)
+  const relative = path.relative(folder, area.dir);
+  const dir = (relative.startsWith('..') || path.isAbsolute(relative) ? area.dir : relative).replace(/\\/g, '/');
   const route: SessionRoute | undefined =
     on && configs[on.runner]
       ? {
@@ -71,8 +81,12 @@ export function taskOf(plan: UpkeepPlan, area: KnowledgeArea, folder: string, ch
   return { topic: plan.topic, kind: plan.kind, agent, dir, route, ...upkeepTask(plan, dir, changed) };
 }
 
-/** The project's own topics as they are in a folder (the project, or a job's copy of it). */
-export const topicsIn = (folder: string) => listAreas(knowledgeDirs([folder])).filter((area) => area.scope === 'project' && area.dir.startsWith(folder));
+/**
+ * The project's own topics as they are in a folder (the project, or a job's copy of it), wherever its records are
+ * kept: in the app that is outside the project, so a topic is never asked to be inside the folder (it was, and every
+ * Quick check said "That topic is not one of this project's own").
+ */
+export const topicsIn = (folder: string) => listAreas(knowledgeDirs([folder])).filter((area) => area.scope === 'project');
 
 /** At most this many topics are checked after one job: more than that says the job was a large one, and health will catch the rest. */
 const PER_JOB = 3;

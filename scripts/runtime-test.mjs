@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const mocha = require.resolve("mocha/bin/mocha.js");
 // (the app's component tests render to markup in Node; they are compiled by webview/tsconfig.test.json)
-const args = [mocha, "--ui", "tdd", "out/{runtime,shared}/**/*.test.js", "out/webview-test/webview/**/*.test.js", ...process.argv.slice(2)];
+const args = [mocha, "--ui", "tdd", "out/{runtime,shared,app,plan}/**/*.test.js", "out/webview-test/webview/**/*.test.js", ...process.argv.slice(2)];
 
 function hasSqlite(command, env) {
   const probe = spawnSync(command, ["-e", "require('node:sqlite')"], { env, stdio: "ignore" });

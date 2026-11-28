@@ -155,9 +155,38 @@ Everything is sized and coloured from one set of tokens at the top of `kit.css`.
 | Corners | `--k-r-sm` 6px (a control), `--k-r-md` 9px (a container), `--k-r-pill` |
 | Text | `--k-t-xs` 11, `--k-t-sm` 12, `--k-t-md` 13, `--k-t-lg` 16, `--k-t-xl` 22 |
 | Space | `--k-s-1` 4 to `--k-s-5` 24 |
-| Surfaces | The editor theme's own colours, tinted: `--k-head`, `--k-card`, `--k-line`, `--k-sel`. Relay has no colours of its own except its accent. |
+| Surfaces | Relay's colour tokens, tinted: `--k-head`, `--k-card`, `--k-line`, `--k-sel`. |
 
-Relay follows the editor's theme, light or dark. It never sets a background of its own.
+**Colours come from Relay's tokens, `--r-*`, in `webview/app/theme.css`,** and from nothing else. No stylesheet
+names a `--vscode-*` colour.
+
+- **In VS Code** the tokens are the editor's own colours, so Relay follows its theme, light or dark.
+- **In the Relay app** they come from one of four dark themes, chosen in Settings › General: Original (grey, with
+  indigo; the default), Graphite (warm greys, with rose), Midnight (deep blue, with teal) and Carbon (near black,
+  with lilac). Each theme sets every token and Relay's accent; its values are the approved mock-up's
+  (`docs/design/relay-app.html`). The window opens in the chosen theme and follows a change at once.
+- **In the app the window is layered, not flat** (owner's decision 8): the menu and the list share one darker
+  base; the open page is a slightly lighter panel floating on it, with rounded corners and a soft shadow; the
+  selected row and menu item lift a little; cards and buttons have a faint top highlight. A narrow window stays
+  flat. The rules are at the end of `theme.css`.
+- **The app has no right column** (decision 7): what it held is under the page.
+- **The app's frame** (the look pass, approved 2026-11-26 from a mock-up of the real screen): a sidebar of 220px
+  with the project at its top, each section as its icon and its name, Settings and the version at its foot; the
+  list beside it; the page floating with 8px round it and its content in a centred column.
+
+### Lists and pages (both VS Code and the app)
+
+- **A group in a list is plain** (`Panel plain`): no box, a quiet heading with what it holds always said on its
+  right ("1 to decide", "2 at work", "27 slices"), its rows straight on the base.
+- **A row is a dot, its title and one line.** The dot is how it stands (a spinner while it is worked on); the
+  line is its milestone and what is happening. The word for how it stands is the same as everywhere (`standingOf`).
+- **A page about one thing starts with where it belongs and how it stands in one quiet line** (a small chip), then
+  its name large, then its outcome; then a thin line of steps (Plan — Build — Test — Review — Merging — Done); then
+  underlined tabs.
+- **One main button a page, in its bar.** Nothing below repeats it. New chat is an outlined button with a +.
+- **A slice's Overview shows its plan as lists:** its checks (the first six, then "Show all"), its tasks, where it
+  fits; the whole plan file opens from its own row, in Relay's viewer.
+- **Running the product is its own section, Product,** not a card on Home.
 
 ### How something stands
 

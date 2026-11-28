@@ -1,0 +1,197 @@
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+/**
+ * A project's records kept outside it (docs/plans/relay-app.md, A.4b): `~/.relay/projects/<id>/records/`, its own
+ * git repository, written only by Relay. The project's git then holds only the product.
+ */
+const RELAY_AUTHOR = ['-c', 'user.name=Relay', '-c', 'user.email=relay@relay.local', '-c', 'commit.gpgsign=false'];
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+/** The records folder, as a git repository of its own (made the first time). */
+export function ensureRecordsRepo(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  if (!fs.existsSync(path.join(dir, '.git'))) {
+    git(dir, ['init', '-q', '-b', 'main']);
+  }
+}
+
+/** Commits whatever changed in the records, with this message. False when nothing had changed. */
+export function commitRecords(dir: string, message: string): boolean {
+  git(dir, ['add', '-A']);
+  if (!git(dir, ['status', '--porcelain']).trim()) {
+    return false;
+  }
+  git(dir, [...RELAY_AUTHOR, 'commit', '-q', '-m', message]);
+  return true;
+}
+
+/** What changed since the last commit, as the files' names: what a commit's message says when nobody gave one. */
+function changedNames(dir: string): string[] {
+  return git(dir, ['status', '--porcelain', '--untracked-files=all'])
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => line.slice(3).trim());
+}
+
+/**
+ * Commits the records a moment after they settle, whoever wrote them (the agents' tools, the owner's screens).
+ * The message names the files; who and why are added with each step's record in stage 3 (C.2).
+ */
+export class RecordsCommitter {
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private watcher: fs.FSWatcher | undefined;
+
+  constructor(private readonly dir: string, private readonly log: { warn(event: string, facts?: unknown): void } = { warn: () => undefined }, private readonly settleMs = 1000) {}
+
+  start(): void {
+    ensureRecordsRepo(this.dir);
+    try {
+      this.watcher = fs.watch(this.dir, { recursive: true }, (_event, name) => {
+        if (name && !String(name).split(path.sep).includes('.git')) {
+          this.soon();
+        }
+      });
+    } catch (error) {
+      this.log.warn('records.watch_failed', { message: String(error) });
+    }
+    this.commitNow();
+  }
+
+  soon(): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.commitNow(), this.settleMs);
+  }
+
+  commitNow(note?: string): boolean {
+    try {
+      const names = changedNames(this.dir);
+      if (!names.length) {
+        return false;
+      }
+      return commitRecords(this.dir, note ?? `Relay: updated ${names.length === 1 ? names[0] : `${names.length} files (${names.slice(0, 3).join(', ')}${names.length > 3 ? ', …' : ''})`}`);
+    } catch (error) {
+      this.log.warn('records.commit_failed', { message: String(error) });
+      return false;
+    }
+  }
+
+  stop(): void {
+    clearTimeout(this.timer);
+    this.watcher?.close();
+    this.commitNow();
+  }
+}
+
+/**
+ * Moves a project's records out of it, into Relay's own folder (A.4b), without touching anything of the owner's:
+ *
+ * 1. The records are copied into Relay's folder and committed there, once. From then on Relay uses that copy.
+ * 2. The project gets one commit, made only while it is in an ordinary state (a branch checked out, no merge, rebase
+ *    or cherry-pick under way; otherwise it is tried again on the next start): `.relay/` no longer tracked, and a
+ *    `.relay/` line in `.gitignore`. The commit is built from the project's last commit on an index of its own, so
+ *    nothing the owner staged or changed goes into it, and none of the project's hooks run.
+ * 3. The owner's own index and `.gitignore` are brought to match, keeping what they had staged or edited.
+ * 4. Only then is `.relay/` taken off the disk.
+ */
+export function moveRecordsOutOfProject(project: string, dir: string): { moved: true; files: number } | { moved: false; reason: string } {
+  const source = path.join(project, '.relay');
+  ensureRecordsRepo(dir);
+  const imported = (() => {
+    try {
+      git(dir, ['rev-parse', '-q', '--verify', 'HEAD']);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  if (!fs.existsSync(source)) {
+    return { moved: false, reason: imported ? 'moved already' : 'no .relay folder' };
+  }
+  // 1. Into Relay's folder, once (a move cut short before: Relay's copy is the one in use since, so it is kept)
+  if (!imported) {
+    fs.cpSync(source, dir, { recursive: true, filter: (from) => path.basename(from) !== '.git' });
+    const head = tryGit(project, ['rev-parse', '--short', 'HEAD'])?.trim() || 'no commit yet';
+    commitRecords(dir, `Imported from the project at ${head}`);
+  }
+  const files = git(dir, ['ls-files']).split('\n').filter(Boolean).length;
+
+  // 2. The project's one commit, only in an ordinary state
+  const inGit = tryGit(project, ['rev-parse', '--is-inside-work-tree'])?.trim() === 'true';
+  if (inGit) {
+    const gitDir = path.resolve(project, git(project, ['rev-parse', '--git-dir']).trim());
+    const busy = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'].find((name) => fs.existsSync(path.join(gitDir, name)));
+    const branch = tryGit(project, ['symbolic-ref', '-q', 'HEAD'])?.trim();
+    const head = tryGit(project, ['rev-parse', '-q', '--verify', 'HEAD'])?.trim();
+    if (busy || !branch || !head) {
+      return { moved: false, reason: busy ? 'a merge or rebase is under way in the project; tried again on the next start' : !branch ? 'no branch is checked out in the project; tried again on the next start' : 'the project has no commit yet; tried again on the next start' };
+    }
+    const tracked = git(project, ['ls-tree', '-r', '--name-only', 'HEAD', '--', '.relay']).trim().length > 0;
+    const line = '# Relay keeps its records outside the project\n.relay/\n';
+    const withLine = (text: string) => (/^\/?\.relay\/?\s*$/m.test(text) ? text : `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}`);
+    const headIgnore = tryGit(project, ['show', 'HEAD:.gitignore']) ?? '';
+    const ignoreAfter = withLine(headIgnore);
+    if (tracked || ignoreAfter !== headIgnore) {
+      const index = path.join(gitDir, 'relay-move-index');
+      const env = { ...process.env, GIT_INDEX_FILE: index };
+      try {
+        gitWith(project, ['read-tree', head], env);
+        if (tracked) {
+          gitWith(project, ['rm', '-r', '-q', '--cached', '--', '.relay'], env);
+        }
+        if (ignoreAfter !== headIgnore) {
+          const blob = gitWith(project, ['hash-object', '-w', '--stdin'], process.env, ignoreAfter).trim();
+          gitWith(project, ['update-index', '--add', '--cacheinfo', `100644,${blob},.gitignore`], env);
+        }
+        const tree = gitWith(project, ['write-tree'], env).trim();
+        const commit = gitWith(project, ['commit-tree', tree, '-p', head, '-m', 'Relay: moved its records out of the project'], { ...process.env, GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@relay.local', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@relay.local' }).trim();
+        // (only if the branch is still where it was: nothing of the owner's is ever written over)
+        git(project, ['update-ref', '-m', 'Relay: moved its records out of the project', branch, commit, head]);
+      } finally {
+        fs.rmSync(index, { force: true });
+      }
+      // 3. The owner's own index and .gitignore, to match: what they staged or edited is kept, with the same two changes
+      if (tracked) {
+        tryGit(project, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', '.relay']);
+      }
+      if (ignoreAfter !== headIgnore) {
+        const staged = tryGit(project, [`show`, ':.gitignore']);
+        const stagedAfter = withLine(staged ?? '');
+        const blob = gitWith(project, ['hash-object', '-w', '--stdin'], process.env, stagedAfter).trim();
+        git(project, ['update-index', '--add', '--cacheinfo', `100644,${blob},.gitignore`]);
+        const file = path.join(project, '.gitignore');
+        const onDisk = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+        if (withLine(onDisk) !== onDisk) {
+          fs.writeFileSync(file, withLine(onDisk));
+        }
+      }
+    }
+  }
+
+  // 4. Off the disk, last of all
+  fs.rmSync(source, { recursive: true, force: true });
+  return { moved: true, files };
+}
+
+/** Relay's own copy of a project's records has been made (its folder holds a commit). */
+export function recordsImported(dir: string): boolean {
+  return fs.existsSync(path.join(dir, '.git')) && tryGit(dir, ['rev-parse', '-q', '--verify', 'HEAD']) !== undefined;
+}
+
+/** A git command's output, or undefined when it fails. */
+function tryGit(cwd: string, args: string[]): string | undefined {
+  try {
+    return git(cwd, args);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A git command with its own environment, and text given to it to read. */
+function gitWith(cwd: string, args: string[], env: NodeJS.ProcessEnv, input?: string): string {
+  return execFileSync('git', args, { cwd, env, input, encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+}

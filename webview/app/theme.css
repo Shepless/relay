@@ -1,0 +1,373 @@
+/*
+ * Relay's colours (docs/plans/relay-app.md, A.8): every screen and every kit piece takes its colours, fonts and
+ * shadows from these tokens, and from nothing else.
+ *
+ * In VS Code they are the editor's own (its theme decides, light or dark). In the Relay app the window picks one of
+ * Relay's four dark themes (Settings › General; owner, 2026-11-26), set on the page as data-relay-theme. The values are the
+ * approved mock-up's (docs/design/relay-app.html, .app[data-skin]).
+ */
+:root {
+  /* The page, the panes beside it, the menu, and what floats over them (a menu, a dialog) */
+  --r-bg: var(--vscode-editor-background);
+  --r-pane: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --r-rail: var(--vscode-activityBar-background, var(--vscode-sideBar-background, var(--vscode-editor-background)));
+  --r-raised: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  --r-hover: var(--vscode-list-hoverBackground);
+  --r-sel: var(--vscode-list-activeSelectionBackground);
+  /* Words: the main colour, quieter, quietest; a link */
+  --r-fg: var(--vscode-foreground);
+  --r-muted: var(--vscode-descriptionForeground);
+  --r-faint: var(--vscode-editorLineNumber-foreground, var(--vscode-descriptionForeground));
+  --r-link: var(--vscode-textLink-foreground);
+  /* Lines: between things, and round a field */
+  --r-line: var(--vscode-widget-border, var(--vscode-panel-border));
+  --r-field: var(--vscode-input-background);
+  --r-field-fg: var(--vscode-input-foreground, var(--vscode-foreground));
+  --r-field-line: var(--vscode-input-border, var(--vscode-dropdown-border));
+  --r-focus: var(--vscode-focusBorder);
+  --r-shadow: var(--vscode-widget-shadow, black);
+  /* Relay's own colour, and the words on it */
+  --r-on-accent: var(--vscode-button-foreground, #ffffff);
+  /* How something stands: needs you, at work, done, failed; and handing work over */
+  --r-needs: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow, #cca700));
+  --r-needs-chart: var(--vscode-charts-yellow, #cca700);
+  --r-work: var(--vscode-charts-blue, #3794ff);
+  --r-done: var(--vscode-charts-green, #89d185);
+  --r-passed: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #89d185));
+  --r-bad: var(--vscode-errorForeground);
+  --r-handing: var(--vscode-charts-purple, #b180d7);
+  /* What the owner has to do, by kind (the owner, 2026-11-27): a plan to agree, an outcome to approve. A question is
+     --r-needs and a failure --r-bad */
+  --r-plan: var(--vscode-charts-purple, #b48cf2);
+  --r-approve: #2ec4b6;
+  /* Each project's own colour, for its square, and the text on it (A.12) */
+  --r-proj-0: #7fb3d5;
+  --r-proj-1: #e3c07a;
+  --r-proj-2: #8fd4a8;
+  --r-proj-3: #d59fc4;
+  --r-proj-4: #b9a3f0;
+  --r-proj-5: #e59a7f;
+  --r-on-proj: #121417;
+  /* Code */
+  --r-code-bg: var(--vscode-textCodeBlock-background);
+  --r-code-string: var(--vscode-debugTokenExpression-string);
+  --r-code-number: var(--vscode-debugTokenExpression-number);
+  --r-code-name: var(--vscode-symbolIcon-propertyForeground);
+  /* Type */
+  --r-font: var(--vscode-font-family);
+  --r-mono: var(--vscode-editor-font-family);
+  --r-mono-size: var(--vscode-editor-font-size);
+}
+
+/* The Relay app's four dark themes. Each sets every token above, and Relay's own colour. */
+:root[data-relay-theme] {
+  color-scheme: dark;
+  --r-shadow: black;
+  --r-handing: #b180d7;
+  --r-plan: #b48cf2;
+  --r-approve: #2ec4b6;
+  --r-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --r-mono-size: 12px;
+}
+:root[data-relay-theme='original'] {
+  --r-bg: #1f1f1f;
+  --r-pane: #181818;
+  --r-rail: #181818;
+  --r-raised: #262626;
+  --r-hover: #2a2a2a;
+  --r-sel: rgba(143, 143, 255, 0.15);
+  --r-fg: #cccccc;
+  --r-muted: #9d9d9d;
+  --r-faint: #707070;
+  --r-link: #8f8fff;
+  --r-line: #2b2b2b;
+  --r-field: #1f1f1f;
+  --r-field-fg: #cccccc;
+  --r-field-line: #3c3c3c;
+  --r-focus: #8f8fff;
+  --r-on-accent: #ffffff;
+  --r-needs: #cca700;
+  --r-needs-chart: #cca700;
+  --r-work: #3794ff;
+  --r-done: #89d185;
+  --r-passed: #89d185;
+  --r-bad: #f85149;
+  --r-code-bg: #202020;
+  --r-code-string: #ce9178;
+  --r-code-number: #b5cea8;
+  --r-code-name: #9cdcfe;
+  --r-font: -apple-system, "Segoe UI", system-ui, sans-serif;
+  --accent: #8f8fff;
+  --accent-hover: #a6a6ff;
+}
+:root[data-relay-theme='graphite'] {
+  --r-bg: #1b1a19;
+  --r-pane: #171615;
+  --r-rail: #141312;
+  --r-raised: #242220;
+  --r-hover: #2a2826;
+  --r-sel: rgba(239, 143, 180, 0.13);
+  --r-fg: #ebe6e0;
+  --r-muted: #a39c93;
+  --r-faint: #766f68;
+  --r-link: #ef8fb4;
+  --r-line: #2f2c29;
+  --r-field: #1b1a19;
+  --r-field-fg: #ebe6e0;
+  --r-field-line: #433f3b;
+  --r-focus: #ef8fb4;
+  --r-on-accent: #1b1a19;
+  --r-needs: #e3b450;
+  --r-needs-chart: #e3b450;
+  --r-work: #72a9ff;
+  --r-done: #93d18c;
+  --r-passed: #93d18c;
+  --r-bad: #f2776c;
+  --r-code-bg: #1e1d1b;
+  --r-code-string: #e0a47a;
+  --r-code-number: #b8cfa0;
+  --r-code-name: #a9c7e8;
+  --r-font: "Inter", -apple-system, system-ui, sans-serif;
+  --accent: #ef8fb4;
+  --accent-hover: #f4a9c6;
+}
+:root[data-relay-theme='midnight'] {
+  --r-bg: #0f1521;
+  --r-pane: #0d131d;
+  --r-rail: #0a0f18;
+  --r-raised: #162033;
+  --r-hover: #1a2539;
+  --r-sel: rgba(63, 208, 201, 0.13);
+  --r-fg: #d8e0ec;
+  --r-muted: #8b98ad;
+  --r-faint: #5f6c82;
+  --r-link: #3fd0c9;
+  --r-line: #1e2a3e;
+  --r-field: #0f1521;
+  --r-field-fg: #d8e0ec;
+  --r-field-line: #2c3b55;
+  --r-focus: #3fd0c9;
+  --r-on-accent: #05211f;
+  --r-needs: #f2c14e;
+  --r-needs-chart: #f2c14e;
+  --r-work: #6e9dff;
+  --r-done: #7fd690;
+  --r-passed: #7fd690;
+  --r-bad: #ff6f6f;
+  --r-code-bg: #111927;
+  --r-code-string: #e6a57e;
+  --r-code-number: #a8d6b0;
+  --r-code-name: #8fc4ff;
+  --r-font: "IBM Plex Sans", -apple-system, system-ui, sans-serif;
+  --accent: #3fd0c9;
+  --accent-hover: #63dcd6;
+}
+:root[data-relay-theme='carbon'] {
+  --r-bg: #0b0b0c;
+  --r-pane: #060607;
+  --r-rail: #000000;
+  --r-raised: #141416;
+  --r-hover: #18181b;
+  --r-sel: rgba(185, 166, 255, 0.13);
+  --r-fg: #f3f3f4;
+  --r-muted: #8f8f98;
+  --r-faint: #5e5e67;
+  --r-link: #b9a6ff;
+  --r-line: #212125;
+  --r-field: #0b0b0c;
+  --r-field-fg: #f3f3f4;
+  --r-field-line: #33333a;
+  --r-focus: #b9a6ff;
+  --r-on-accent: #120d24;
+  --r-needs: #ffcc4d;
+  --r-needs-chart: #ffcc4d;
+  --r-work: #5ca2ff;
+  --r-done: #6fdc8c;
+  --r-passed: #6fdc8c;
+  --r-bad: #ff5d5d;
+  --r-code-bg: #0e0e10;
+  --r-code-string: #e8a37c;
+  --r-code-number: #a6dcb4;
+  --r-code-name: #9cc8ff;
+  --r-font: "Geist", -apple-system, system-ui, sans-serif;
+  --accent: #b9a6ff;
+  --accent-hover: #cdbfff;
+}
+:root[data-relay-theme] {
+  --accent-fg: var(--r-on-accent);
+}
+
+/* (in VS Code a dark theme lightens Relay's indigo for words and signs; in the app they take the theme's own colour) */
+:root[data-relay-theme] .rl-ico,
+:root[data-relay-theme] .rl-link,
+:root[data-relay-theme] .rl-linkish,
+:root[data-relay-theme] .rl .tl-mark.say,
+:root[data-relay-theme] .gg-l1 {
+  color: var(--accent);
+}
+
+/*
+ * Subtle layering, not flat (owner, 2026-11-26, stage 1 decision 8; the mock-up's "layering" rules): in the app the
+ * menu and the list share one darker base; the open page is a slightly lighter panel floating on it, with rounded
+ * corners and a soft shadow; the selected row and menu item lift a little; cards and buttons have a faint top
+ * highlight. Nothing looks 3D. A narrow window stays flat.
+ */
+:root[data-relay-theme] {
+  --r-lift: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 18px rgba(0, 0, 0, 0.18);
+  --r-lift-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --r-hi: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --r-sheet: color-mix(in srgb, var(--r-bg) 98%, #ffffff 2%);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) {
+  background: var(--r-rail);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail,
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
+  background: transparent;
+  border-right: 0;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre {
+  margin: 8px 8px 8px 0;
+  border-radius: 12px;
+  background: var(--r-sheet);
+  border: 1px solid var(--r-line);
+  box-shadow: var(--r-lift), var(--r-hi);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow).rl-wide > .rl-centre {
+  margin-left: 0;
+}
+:root[data-relay-theme] .rl-rb[aria-current='page'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift-sm), var(--r-hi);
+}
+:root[data-relay-theme] .rl-item[aria-current='true'],
+:root[data-relay-theme] .k-row[aria-current='true'],
+:root[data-relay-theme] .k-pb > .rl-item[aria-current='true'],
+:root[data-relay-theme] .k-pb > .k-row[aria-current='true'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift-sm), var(--r-hi), inset 2px 0 0 var(--accent);
+}
+:root[data-relay-theme] .k-panel:not(.k-panel-plain),
+:root[data-relay-theme] .k-box {
+  box-shadow: var(--r-lift-sm), var(--r-hi);
+}
+:root[data-relay-theme] .k-btn {
+  box-shadow: var(--r-hi);
+}
+:root[data-relay-theme] .k-btn-primary {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+:root[data-relay-theme] .k-btn-quiet {
+  box-shadow: none;
+}
+
+/*
+ * The app's frame (the approved design): a sidebar of 220px with each section as its icon and its name, the
+ * project at its top and Settings and the version at its foot; the list beside it; then the page, floating. Each
+ * pane keeps its own space: 8px round the page, the list's rows inset from its edges.
+ */
+:root[data-relay-theme] .rl:not(.rl-narrow) {
+  grid-template-columns: 220px 320px minmax(0, 1fr) 320px;
+}
+/* (the window's own title bar is above: Relay fills what is under it, not the whole window) */
+:root[data-relay-theme] .rl {
+  height: 100%;
+}
+:root[data-relay-theme] .rl.rl-noright:not(.rl-narrow) {
+  grid-template-columns: 220px 320px minmax(0, 1fr);
+}
+:root[data-relay-theme] .rl.rl-wide:not(.rl-narrow),
+:root[data-relay-theme] .rl.rl-nolist:not(.rl-narrow) {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail {
+  align-items: stretch;
+  gap: 2px;
+  padding: 10px 8px 10px 10px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb {
+  flex-direction: row;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb:hover {
+  background: var(--r-hover);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb .rl-n {
+  position: static;
+  margin-left: auto;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--r-needs);
+  font-size: 11px;
+  font-weight: 600;
+}
+:root[data-relay-theme] .rl-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  border: 1px solid var(--r-line);
+  border-radius: 8px;
+  background: var(--r-raised);
+  box-shadow: var(--r-hi);
+  font-weight: 600;
+  min-width: 0;
+}
+:root[data-relay-theme] .rl-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-relay-theme] .rl-av {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--r-fg);
+  font-size: 8.5px;
+  font-weight: 700;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-ver {
+  align-self: flex-start;
+  padding: 6px 9px 2px;
+  color: var(--r-faint);
+  font-size: 11px;
+}
+/* The list: its bar, then its groups, inset from the edges so each pane has space round it */
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
+  padding: 0 8px 10px;
+  gap: 2px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list > .k-pagebar {
+  background: transparent;
+  border-bottom: 0;
+  margin: 0 -8px 2px;
+  padding-left: 14px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list .k-panel-plain > .k-pb > .rl-item[aria-current='true'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift), var(--r-hi);
+}
+/* (the page's content reads as a column, centred in the floating page; its bar spans it; a chat, a file or a map fill it) */
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre:not(.rl-centre-fill) > :not(.k-pagebar) {
+  width: 100%;
+  max-width: 860px;
+  align-self: center;
+}

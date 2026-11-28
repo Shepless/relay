@@ -1,11 +1,13 @@
 import type { ChangeEvent, RuntimeParams, RuntimeRequestName, RuntimeResponse } from '../../src/shared/contracts/runtimeApi';
 import { hostToWebviewSchema, type HostRequestName, type UpdateTopic, type WebviewToHost, type hostRequests } from '../../src/shared/contracts/webviewProtocol';
+import type { Question } from '../../src/shared/contracts/dialogs';
+import { applyPatch, sameValue } from '../../src/shared/patch';
 import { validate } from '../../src/shared/validate';
 import type { z } from 'zod';
 
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): void };
 
-type HostResult<K extends HostRequestName> = z.infer<(typeof hostRequests)[K]['result']>;
+export type HostResult<K extends HostRequestName> = z.infer<(typeof hostRequests)[K]['result']>;
 type HostParams<K extends HostRequestName> = z.infer<(typeof hostRequests)[K]['params']>;
 type Failure = { ok: false; error: { code: string; issues: string[] } };
 
@@ -22,28 +24,73 @@ export interface Bridge {
   onShow(listener: (sessionId: string) => void): () => void;
   /** Called when the host asks this view to show a file (an agent has something for the owner to look at). */
   onShowFile(listener: (path: string, sessionId?: string) => void): () => void;
+  /**
+   * Watches a view the host keeps current (src/runtime/views/ViewHub.ts): `listener` is called with its value now
+   * (when it is already here) and each time it changes. One watch per view however many screens show it.
+   */
+  watchView(view: string, listener: (value: unknown) => void): () => void;
+  /**
+   * Lays what an action is expected to do over a view, at once, before the host has done it (A.6). `settle(true)`
+   * once the host said yes: the layer goes when the view next arrives from the host (it then shows the real thing),
+   * or after a few seconds. `settle(false)`: it did not happen, and the layer goes now.
+   */
+  layer(view: string, apply: (value: any) => unknown, shown?: (value: any) => boolean): { settle(kept: boolean): void };
+  /** Called when the app asks this view to open a slice's page (a notification about it was clicked). */
+  onShowSlice(listener: (specPath: string) => void): () => void;
+  /** Called when the app asks the owner something in its own dialog (only the app does: VS Code uses its own). */
+  onAsk(listener: (id: number, question: Question) => void): () => void;
+  /** Called when a question is no longer asked (it was answered in another window): its dialog closes. */
+  onSettled(listener: (id: number) => void): () => void;
+  /** The owner's answer to a question: null when they cancelled. */
+  answer(id: number, value: boolean | string | number | null): void;
   /** The chat this view was showing before it was last hidden or reloaded, if any. */
   readonly remembered: string | undefined;
   /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
   showing(sessionId: string): void;
+  /** Notes in Relay's Health that a press on this screen was slow to show what it did (the screen and how long only). */
+  slow(route: string, ms: number): void;
   /** Notes in Relay's log that something on this screen broke (no content: see failures.tsx). */
   failed(facts: { route: string; kind: string; where: string; fingerprint: string; fatal: boolean }): void;
 }
 
-export function connect(): Bridge {
-  const vscode = acquireVsCodeApi();
+/** What the Relay app's window offers in place of VS Code's API (src/app/main/preload.ts), or one project's line. */
+export interface RelayAppApi {
+  postMessage(message: unknown): void;
+  onMessage(handler: (data: unknown) => void): void;
+  getState(): unknown;
+  setState(state: unknown): void;
+}
+
+/** The line to the engine: the window's own, or (Home across every project) one project's (webview/app/projects.ts). */
+export function connect(line?: RelayAppApi): Bridge {
+  // (in the Relay app there is no VS Code: the window talks to the engine over the port the app gives it)
+  const app = line ?? (window as unknown as { relayApp?: RelayAppApi }).relayApp;
+  const vscode = app ?? acquireVsCodeApi();
   const waiting = new Map<number, (response: unknown) => void>();
   const listeners = new Set<(events: ChangeEvent[]) => void>();
   const topicListeners = new Set<{ topics: ReadonlySet<UpdateTopic>; listener: () => void }>();
   const refreshListeners = new Set<() => void>();
   const showListeners = new Set<(sessionId: string) => void>();
   const showFileListeners = new Set<(path: string, sessionId?: string) => void>();
+  const askListeners = new Set<(id: number, question: Question) => void>();
+  const sliceListeners = new Set<(specPath: string) => void>();
+  const settledListeners = new Set<(id: number) => void>();
+  /** Each view watched: the copy here, its version, and who shows it. */
+  const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; shown?(value: unknown): boolean; done?: boolean }[] }>();
+  /** What the screens are shown: the view, with what actions are expected to do laid over it. */
+  const shownOf = (watched: { value: unknown; layers: { apply(value: unknown): unknown }[] }) => watched.layers.reduce((value, layer) => (value === undefined ? value : layer.apply(value)), watched.value);
+  const tellView = (watched: { value: unknown; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown }[] }) => {
+    const shown = shownOf(watched);
+    for (const listener of [...watched.listeners]) {
+      listener(shown);
+    }
+  };
   let next = 1;
   const post = (message: WebviewToHost) => vscode.postMessage(message);
 
-  window.addEventListener('message', (event: MessageEvent) => {
+  const receive = (data: unknown) => {
     // Checked like any other message that crosses a boundary
-    const message = validate(hostToWebviewSchema, event.data);
+    const message = validate(hostToWebviewSchema, data);
     if (!message.ok) {
       return;
     }
@@ -67,12 +114,52 @@ export function connect(): Bridge {
       for (const listener of [...showFileListeners]) {
         listener(message.value.path, message.value.sessionId);
       }
+    } else if (message.value.type === 'showSlice') {
+      for (const listener of [...sliceListeners]) {
+        listener(message.value.specPath);
+      }
+    } else if (message.value.type === 'view') {
+      const { view, version, value, patch } = message.value;
+      const watched = watchedViews.get(view);
+      if (!watched) {
+        return;
+      }
+      if (patch) {
+        // (a change that does not follow from the copy here: a message was missed, so the whole view is asked for again)
+        if (watched.version !== version - 1 || watched.value === undefined) {
+          post({ type: 'watch', view });
+          return;
+        }
+        watched.value = applyPatch(watched.value, patch);
+      } else {
+        watched.value = value;
+      }
+      watched.version = version;
+      // (a layer whose action the host has done goes once the view shows what it did)
+      // (a layer whose action the host has done goes once the view itself shows what it did: whichever version that
+      // is. One made before the action, arriving after the answer, does not take it away early)
+      const real = watched.value;
+      watched.layers = watched.layers.filter((layer) => !layer.done || !(layer.shown ? layer.shown(real) : sameValue(layer.apply(real), real)));
+      tellView(watched);
+    } else if (message.value.type === 'ask') {
+      for (const listener of [...askListeners]) {
+        listener(message.value.id, message.value.question);
+      }
+    } else if (message.value.type === 'settled') {
+      for (const listener of [...settledListeners]) {
+        listener(message.value.id);
+      }
     } else {
       for (const listener of [...listeners]) {
         listener(message.value.events);
       }
     }
-  });
+  };
+  if (app) {
+    app.onMessage(receive);
+  } else {
+    window.addEventListener('message', (event: MessageEvent) => receive(event.data));
+  }
   post({ type: 'ready' });
 
   const ask = (name: string, params: unknown) =>
@@ -106,6 +193,71 @@ export function connect(): Bridge {
     onShowFile(listener) {
       showFileListeners.add(listener);
       return () => showFileListeners.delete(listener);
+    },
+    onShowSlice(listener) {
+      sliceListeners.add(listener);
+      return () => sliceListeners.delete(listener);
+    },
+    watchView(view, listener) {
+      let watched = watchedViews.get(view);
+      if (!watched) {
+        watched = { value: undefined, version: 0, listeners: new Set(), layers: [] };
+        watchedViews.set(view, watched);
+        post({ type: 'watch', view });
+      } else if (watched.value !== undefined) {
+        listener(shownOf(watched));
+      }
+      const mine = watched;
+      mine.listeners.add(listener);
+      return () => {
+        mine.listeners.delete(listener);
+        if (!mine.listeners.size) {
+          watchedViews.delete(view);
+          post({ type: 'unwatch', view });
+        }
+      };
+    },
+    layer(view, apply, shown) {
+      const watched = watchedViews.get(view);
+      if (!watched) {
+        return { settle: () => undefined };
+      }
+      const layer: { apply(value: unknown): unknown; shown?(value: unknown): boolean; done?: boolean } = { apply, shown };
+      watched.layers.push(layer);
+      tellView(watched);
+      const remove = () => {
+        if (watched.layers.includes(layer)) {
+          watched.layers = watched.layers.filter((other) => other !== layer);
+          tellView(watched);
+        }
+      };
+      return {
+        settle(kept) {
+          if (!kept) {
+            return remove();
+          }
+          // (until the view shows it; and never for long, should it not: what the engine says then is what is shown)
+          layer.done = true;
+          if (shown ? shown(watched.value) : sameValue(layer.apply(watched.value), watched.value)) {
+            return remove();
+          }
+          setTimeout(remove, 4000);
+        },
+      };
+    },
+    onAsk(listener) {
+      askListeners.add(listener);
+      return () => askListeners.delete(listener);
+    },
+    onSettled(listener) {
+      settledListeners.add(listener);
+      return () => settledListeners.delete(listener);
+    },
+    answer(id, value) {
+      post({ type: 'answer', id, value });
+    },
+    slow(route, ms) {
+      post({ type: 'slow', route: route.slice(0, 40), ms: Math.round(ms) });
     },
     failed(facts) {
       post({ type: 'failed', ...facts });

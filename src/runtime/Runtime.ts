@@ -4,8 +4,6 @@ import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { sliceKnowledge } from './slices/sliceKnowledge';
-import { chatCopies } from './board/chatCopies';
-import type { ChatCopy } from '../shared/contracts/dashboard';
 import type { RelayActions } from './orchestration/relayActions';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
@@ -13,11 +11,12 @@ import type { Proposal } from '../shared/contracts/runtimeApi';
 import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
 import type { TaskKnowledge } from './orchestration/knowledge';
 import { chatTree, deleteChat } from './store/deleteChat';
-import { titleFrom } from '../shared/title';
+import { titleFrom, titleFromSummary } from '../shared/title';
 import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
+import { ProjectState } from './store/ProjectState';
 import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
 import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
 import { AcpAdapter } from './acp/session/AcpAdapter';
@@ -56,6 +55,7 @@ import { callTool, describeTools, type KnowledgePack, type ToolContext } from '.
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
 import type { Session } from '../shared/contracts/journal';
+import { recordPath, recordsRoot } from './records';
 
 /** What the runtime is given instead of reaching for it, so tests can replace each one. */
 export interface RuntimeDeps {
@@ -127,6 +127,10 @@ export interface RuntimeDeps {
   /** A chat left untouched this long, with nothing asked of the user, counts as done. 0 or left out: never. */
   chatsDoneAfterMs?: number;
   worktreesHome?: string;
+  /** Where a project's backups of its data are kept (`~/.relay/projects/<id>/backups`). None kept without it. */
+  backupsOf?: (project: string) => string;
+  /** What program already listens on a port of this computer: a product is not started over it. */
+  portOwner?: (port: number) => Promise<{ pid: string; command: string } | undefined>;
   /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
   recordsHome?: string;
   /** Runs a project's own commands (worktree setup, the project check). */
@@ -139,6 +143,16 @@ export interface RuntimeDeps {
 }
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
+
+/**
+ * Something read from an AI tool that is the same in every project (A.12: one Claude Code account is one account
+ * everywhere): its usage limits, what it offers, who is signed in. In the app one project reads them and the others
+ * are given the reading, so the tools are not asked once per project.
+ */
+export type SharedReading =
+  | { kind: 'usage'; runnerKind: string; limits: UsageLimit[] }
+  | { kind: 'offered'; name: string; options: unknown[]; at: number }
+  | { kind: 'account'; runnerKind: string; account: { label: string | null; email: string | null; plan: string | null } };
 
 type Answer<T> = T | undefined | Outcome<T> | Outcome<unknown>;
 type Handlers = { [K in RuntimeRequestName]: (params: RuntimeParams<K>) => Answer<RuntimeResult<K>> | Promise<Answer<RuntimeResult<K>>> };
@@ -194,13 +208,17 @@ export class Runtime {
   readonly tools: ToolContext;
   /** What Relay's screens can do, offered to agents as tools: set by the host once its own parts exist. */
   relayActions: RelayActions | undefined;
-  /** The copies jobs from plain chats work in, and which hold work to add (see chatCopies.ts). */
-  readonly chatCopies: () => Promise<ChatCopy[]>;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
+  /** What each AI tool offers, as read in another project, and when (newer than this project's own reading wins). */
+  private readonly offeredElsewhere = new Map<string, { options: unknown[]; at: number }>();
+  /** Where a reading this project made is sent to be shared (the app's other projects); nowhere by default. */
+  shareReading: (reading: SharedReading) => void = () => undefined;
   private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
   private readonly core: StoreCore;
+  /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
+  readonly projectState: ProjectState;
   private readonly gitRunner: GitRunner;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -219,6 +237,7 @@ export class Runtime {
     this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });
     this.journal = new JournalStore(this.core);
     this.orchestration = new OrchestrationStore(this.core);
+    this.projectState = new ProjectState(this.core, this.core.clock);
     this.activity = new Activity(this.orchestration, this.journal);
     this.recovery = this.core.transaction(() => ({ ...this.journal.recover(), ...this.orchestration.recover() }));
     if (Object.values(this.recovery).some((count) => count > 0)) {
@@ -239,6 +258,7 @@ export class Runtime {
       // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
       projectOf: (session) => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined),
       journal: this.journal,
+      guarded: (sessionId) => this.guarded(sessionId),
       registry: this.processes,
       clock,
       log,
@@ -304,7 +324,9 @@ export class Runtime {
             const status = method === '_auth/status_update' ? (params.authStatus as { label?: unknown; account?: { email?: unknown; plan?: unknown } } | undefined) : undefined;
             if (status) {
               const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
-              this.signedIn.set(session.runnerKind, { label: text(status.label), email: text(status.account?.email), plan: text(status.account?.plan) });
+              const account = { label: text(status.label), email: text(status.account?.email), plan: text(status.account?.plan) };
+              this.signedIn.set(session.runnerKind, account);
+              this.shareReading({ kind: 'account', runnerKind: session.runnerKind, account });
             }
           },
         });
@@ -319,6 +341,7 @@ export class Runtime {
       log,
       commandFor: deps.runnerCommandFor,
       readCodex: deps.readCodexUsage,
+      noted: (runnerKind, limits) => this.shareReading({ kind: 'usage', runnerKind, limits }),
       // A chat of Relay's own on that runner: opened, asked the one command, closed. Never listed anywhere.
       askRunner: async (runnerKind, command, cwd) => {
         const agent = (deps.agents?.() ?? []).find((candidate) => candidate.runnerKind === runnerKind);
@@ -368,6 +391,13 @@ export class Runtime {
       check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
       autoMerge: () => deps.autoMerge?.() ?? true,
       outcomeReview: (project) => deps.outcomeReview?.(project) ?? 'never',
+      // (the merge queue: in the same line as a job's or a slice's work going into the project)
+      inLine: (work) => {
+        const next = this.landing.then(work);
+        this.landing = next.catch(() => undefined);
+        return next;
+      },
+      beforeMerge: async (project, title) => (this.product.backsUp(project) ? this.product.backup(project, `before the milestone "${title}" reaches the product`) : null),
       retiring: async (project, key) => {
         const running = this.product.view(project).run;
         if (running?.target === key && running.state !== 'stopped') {
@@ -408,7 +438,11 @@ export class Runtime {
         }
       },
     });
-    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords });
+    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf, portOwner: deps.portOwner });
+    // (a copy removed by any path, by hand, replaced by a newer build or tidied away, stops the product running from it first)
+    if (this.worktrees) {
+      this.worktrees.leaving = (folder) => this.product.stopIfFrom(folder);
+    }
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones });
     // A consent card's answer: remembered when it is to stand, and acted on
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
@@ -470,8 +504,8 @@ export class Runtime {
       if (!found) {
         return undefined;
       }
-      const rulesFile = nodePath.join(project, '.relay', 'rules.md');
-      const settingsFile = nodePath.join(project, '.relay', 'worktrees.json');
+      const rulesFile = nodePath.join(recordsRoot(project), 'rules.md');
+      const settingsFile = nodePath.join(recordsRoot(project), 'worktrees.json');
       const before = (file: string) => {
         try {
           return fs.readFileSync(file, 'utf8');
@@ -496,7 +530,7 @@ export class Runtime {
       return { command: found.command, undo };
     };
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
-    this.upkeep = new Upkeep({ journal: this.journal, store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep });
+    this.upkeep = new Upkeep({ journal: this.journal, store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep, guarded: (sessionId) => this.guarded(sessionId) });
     // "Update the knowledge this job made out of date?": yes starts the tasks; no leaves the topics as they are
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
       if (question.payload.upkeep && 'optionId' in answer && answer.optionId === 'update') {
@@ -571,7 +605,15 @@ export class Runtime {
         }
       },
     });
-    this.slices = new SliceRuns({ store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, agents: () => deps.agents?.() ?? [], log });
+    this.slices = new SliceRuns({
+      store: this.orchestration,
+      sessions: this.sessions,
+      orchestrator: this.orchestrator,
+      agents: () => deps.agents?.() ?? [],
+      log,
+      keptCopy: (worktreeId) => this.worktrees?.get(worktreeId)?.state === 'ready',
+      handOver: (worktreeId, runId) => this.worktrees?.handOver(worktreeId, runId),
+    });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
     const maxDepth = deps.limits?.maxDepth ?? 2;
@@ -682,7 +724,7 @@ export class Runtime {
         specSignoff: (caller, input) => {
           const session = this.journal.getSession(caller);
           const root = session ? projectOf(session) : undefined;
-          const file = root ? nodePath.resolve(root, input.specPath) : undefined;
+          const file = root ? recordPath(root, input.specPath) : undefined;
           // A spec is read from inside the project only
           if (!root || !file || !file.startsWith(root + nodePath.sep) || !fs.existsSync(file)) {
             return refuse('not_found', `there is no spec at ${input.specPath} in this project`);
@@ -709,7 +751,7 @@ export class Runtime {
           if (!session) {
             return refuse('not_found', 'unknown session');
           }
-          const dir = nodePath.join(projectOf(session), '.relay', 'reports');
+          const dir = nodePath.join(recordsRoot(projectOf(session)), 'reports');
           const name = `${new Date(clock.now()).toISOString().slice(0, 10)}-${input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'report'}`;
           fs.mkdirSync(dir, { recursive: true });
           for (let n = 1; n < 100; n++) {
@@ -726,6 +768,37 @@ export class Runtime {
           }
           return refuse('conflict', 'the report could not be written');
         },
+        // A design to look at before a build (stage 2, owner's choice 2026-11-28): kept in Relay's records for the
+        // project, never in the project, so asking for one changes nothing there
+        saveDesign: (caller, input) => {
+          const session = this.journal.getSession(caller);
+          if (!session) {
+            return refuse('not_found', 'unknown session');
+          }
+          const folder = input.feature.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'design';
+          const dir = nodePath.join(recordsRoot(projectOf(session)), 'design', folder);
+          try {
+            fs.mkdirSync(dir, { recursive: true });
+            const paths = input.files.map((file) => {
+              const where = nodePath.join(dir, nodePath.basename(file.name));
+              fs.writeFileSync(where, file.text);
+              return where;
+            });
+            return ok({ paths, next: 'Give these paths in your report, so they can be shown to the user.' });
+          } catch {
+            return refuse('conflict', 'the design could not be saved');
+          }
+        },
+      },
+      buildsSlice: (session) => {
+        // (it, or a chat it works for, is in charge of a slice's job)
+        const jobs = this.orchestration.listRuns().filter((run) => run.specPath);
+        for (let current: Session | undefined = session; current; current = current.parentSessionId ? this.journal.getSession(current.parentSessionId) : undefined) {
+          if (jobs.some((run) => run.coordinatorSessionId === current?.id)) {
+            return true;
+          }
+        }
+        return false;
       },
       mayCoordinate: (session) => {
         let depth = 0;
@@ -789,14 +862,6 @@ export class Runtime {
       );
       return next;
     };
-    this.chatCopies = chatCopies({
-      journal,
-      runs: () => this.orchestration.listRuns(),
-      worktrees: this.worktrees,
-      landed: (runId) => this.orchestration.landedAt(runId) !== null,
-      busy: (runId) => this.activity.busy(runId),
-      landing: (runId) => ((landing) => (landing ? { state: landing.state, text: landing.text, files: landing.files } : null))(this.orchestration.landingOf(runId)),
-    });
     const startingSlices = new Set<string>();
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
@@ -877,6 +942,10 @@ export class Runtime {
           }
         }
         log.info('runner.probed', { runner: params.runnerKind, read: opened.ok });
+        const options = opened.ok ? journal.getSession(opened.value.id)?.runner?.options : undefined;
+        if (Array.isArray(options)) {
+          this.shareReading({ kind: 'offered', name: params.name, options, at: this.now() });
+        }
         return { read: opened.ok };
       },
       'session.delete': async (params) => {
@@ -1048,12 +1117,10 @@ export class Runtime {
       },
       'run.stop': (params) => this.orchestrator.stopRun(params.runId),
       'run.measures': (params) => (orchestration.getRun(params.runId) ? buildMeasures(this.core, params.runId) : undefined),
-      'dashboard.get': async () => {
+      'dashboard.get': () => {
         // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
         const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
-        const copies = await this.chatCopies();
-        const board = buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
-        return { ...board, copies };
+        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
       },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
@@ -1118,7 +1185,14 @@ export class Runtime {
         if (held && this.heldBy(held)) {
           this.mergeAnyway.add(held);
         }
-        return { did: this.sliceRecords.retry(params.project, params.specPath) ?? null };
+        const did = this.sliceRecords.retry(params.project, params.specPath) ?? null;
+        // (built again: its last job, failed and left open by its agent in charge, is closed as failed first, as
+        // that agent would have, so the new build is not taken for the old one still under way)
+        const last = did === 'build' && held ? this.orchestration.getRun(held) : undefined;
+        if (last?.state === 'active' && !this.activity.busy(last.id) && this.orchestration.setRunState(last.id, 'failed').ok) {
+          this.core.log.info('run.closed_for_retry', { runId: last.id });
+        }
+        return { did };
       },
       'milestones.list': (params) =>
         this.milestones.list(params.project).map((record) => ({
@@ -1164,12 +1238,37 @@ export class Runtime {
         }
         return { revision };
       },
+      // (the owner stops a build: its agents are stopped, and it is recorded as stopped with its work kept, not failed)
+      'slice.stop': async (params) => {
+        const stopping = this.sliceRecords.stopBuild(params.project, params.specPath);
+        if ('problem' in stopping) {
+          return { problem: stopping.problem };
+        }
+        const stopped = await this.orchestrator.stopRun(stopping.runId);
+        this.sliceRecords.sync();
+        return { problem: stopped.ok ? null : (stopped.detail ?? 'Its build could not be stopped.') };
+      },
       'slice.requestChanges': (params) => ({ problem: this.requestChanges(params.project, params.specPath, params.text.trim()) }),
-      'project.commitFirst': async (params) => ({ problem: await this.milestones.commitFirst(params.project, params.message) }),
+      'project.commitFirst': async (params) => {
+        const problem = await this.milestones.commitFirst(params.project, params.message);
+        if (!problem) {
+          // (a slice held because the owner's changes were in the way goes in now, as a milestone did: stage 2, where
+          // slices go straight into the project)
+          for (const record of this.sliceRecords.list(params.project).filter((candidate) => candidate.state === 'failed' && candidate.runId && this.orchestration.landingOf(candidate.runId)?.state === 'in_the_way')) {
+            this.sliceRecords.retry(params.project, record.specPath);
+          }
+        }
+        return { problem };
+      },
       'product.get': (params) => this.product.view(params.project),
       'product.start': (params) => this.product.start(params.project, params.target),
       'product.stop': (params) => this.product.stop(params.project),
       'product.log': (params) => ({ log: this.product.logOf(params.project) }),
+      'product.services': (params) => this.product.services(params.project),
+      'product.serviceLog': async (params) => ({ log: await this.product.serviceLog(params.project, params.name) }),
+      'product.restartService': async (params) => ({ problem: await this.product.restartService(params.project, params.name) }),
+      'product.backup': async (params) => ({ problem: (await this.product.backup(params.project, 'Backed up when you asked')) ?? (this.product.backsUp(params.project) ? null : 'Relay does not know where this project keeps its data yet.') }),
+      'product.restore': async (params) => ({ problem: await this.product.restore(params.project, params.id) }),
       'knowledge.list': (params) => {
         const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);
         return session ? (deps.knowledgeFor?.(session) ?? []).map((pack) => ({ name: pack.name, summary: pack.summary, hash: pack.hash, characters: pack.text.length })) : [];
@@ -1180,14 +1279,25 @@ export class Runtime {
         return files?.ok ? { files: files.value } : (files ?? undefined);
       },
       'run.land': (params) => this.land(params.runId, { setAside: params.setAside }),
-      'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
       'git.view': (params) => this.git.view(params.cwd),
-      // (with the branches of plain chats' jobs, whose work is not in the project yet)
-      'git.graph': async (params) => this.git.graph(params.cwd, 150, (await this.chatCopies()).map((copy) => copy.branch)),
+      'git.graph': (params) => this.git.graph(params.cwd, 150),
       'git.commit': async (params) => (await this.git.commit(params.cwd, params.hash)) ?? undefined,
       'git.preview': async (params) => {
         const root = await this.git.repoOf(params.cwd);
         return root ? this.git.previews(root) : [];
+      },
+      // (a slice's changes: as merged once it is in, else in its copy as they are now)
+      'slice.changes': async (params) => {
+        const record = this.sliceRecords.get(params.project, params.specPath);
+        if (!record) {
+          return null;
+        }
+        const merged = async () => (record.mergeCommit ? this.git.merged(params.project, record.mergeCommit) : null);
+        if (record.state === 'done') {
+          return merged();
+        }
+        const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
+        return (run?.worktreeId ? await this.worktrees?.changes(run.worktreeId) : undefined) ?? (await merged());
       },
       'git.job': async (params) => {
         const run = this.orchestration.getRun(params.runId);
@@ -1344,7 +1454,12 @@ export class Runtime {
       await this.upkeep.quietFor(runId);
       const deadline = Date.now() + 30 * 60_000;
       while (this.activity.working(runId).length) {
-        if (Date.now() > deadline || this.sessions.closing) {
+        // (Relay is quitting: no verdict. It stays waiting, and is added when Relay next starts)
+        if (this.sessions.closing) {
+          this.orchestration.setLanding(runId, { state: 'waiting', files: [], text: '' });
+          return { state: 'blocked' as const, files: [], text: 'Relay quit before it could be added; it is added when Relay next starts.' };
+        }
+        if (Date.now() > deadline) {
           const result = { state: 'blocked' as const, files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
           this.orchestration.setLanding(runId, result);
           return result;
@@ -1363,6 +1478,12 @@ export class Runtime {
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       try {
         const result = await this.landNow(runId, options);
+        // (cut short by Relay quitting, a question cancelled by the quit: not a verdict. It waits, to be added on the
+        // next start, rather than being recorded as refused or blocked for good)
+        if (this.sessions.closing && result.state !== 'added' && result.state !== 'nothing') {
+          this.orchestration.setLanding(runId, { state: 'waiting', files: [], text: '' });
+          return result;
+        }
         // The one record of how it went, kept with the job: in, or why not
         if (result.state === 'added' || (result.state === 'nothing' && this.orchestration.landedAt(runId) === null && !this.holdsWork(runId))) {
           this.orchestration.markLanded(runId);
@@ -1384,7 +1505,7 @@ export class Runtime {
     void next.catch(() => undefined).finally(() => this.landingNow.delete(runId));
     // The slice's own record follows, whoever asked for the merge
     void next.then(
-      (result) => this.sliceRecords.landed(runId, result),
+      (result) => (this.sessions.closing && result.state !== 'added' && result.state !== 'nothing' ? undefined : this.sliceRecords.landed(runId, result)),
       () => this.sliceRecords.sync(),
     );
     return next;
@@ -1562,8 +1683,8 @@ export class Runtime {
       this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId: `slice-result:${run.id}`, kind: 'notice', payload: { noticeKind: 'slice_result', state: record.state, title, text: sliceResultLine(facts), specPath: record.specPath, receipt } });
     }
     try {
-      fs.mkdirSync(nodePath.join(record.project, '.relay', 'reports'), { recursive: true });
-      fs.writeFileSync(nodePath.join(record.project, receipt), sliceReceipt(facts));
+      fs.mkdirSync(nodePath.join(recordsRoot(record.project), 'reports'), { recursive: true });
+      fs.writeFileSync(recordPath(record.project, receipt), sliceReceipt(facts));
     } catch {
       this.core.log.warn('slice.receipt_failed', { sliceId: record.id });
     }
@@ -1681,17 +1802,7 @@ export class Runtime {
       if (run && (this.activity.busy(run.id) || this.chatBusy(run.coordinatorSessionId))) {
         continue;
       }
-      const moved = await this.worktrees.relayFrom(worktree.id).catch(() => undefined);
-      // A plain chat's job that did its work and has nothing left to add (its agent merged it, or all it wrote was in
-      // Relay's folder, now the project's): it is closed and its copy tidied, as when Relay adds it
-      if (run && !run.specPath && worktree.kind !== 'milestone' && this.orchestration.landedAt(run.id) === null) {
-        const left = await this.worktrees.unmerged(worktree.id);
-        const did = (left?.made ?? 0) > 0 || !!moved?.carried.length || this.orchestration.listLoops(run.id).some((loop) => loop.state === 'approved');
-        if (left && did && !left.commits && !left.files.length && (await this.worktrees.remove(worktree.id).catch(() => undefined))?.ok) {
-          this.orchestration.markLanded(run.id);
-          this.core.log.info('run.found_merged', { runId: run.id });
-        }
-      }
+      await this.worktrees.relayFrom(worktree.id).catch(() => undefined);
     }
     for (const project of projects) {
       if (this.orchestrator.landing.size || this.milestones.list(project).some((milestone) => milestone.state === 'merging')) {
@@ -1727,6 +1838,76 @@ export class Runtime {
       this.core.log.info('runs.closed_finished', { closed });
     }
     return closed;
+  }
+
+  /**
+   * Work an older version left in the copy of a plain chat's job, from before everything that changes the project
+   * was a slice (docs/plans/relay-app.md, B.5). Each such copy that holds work not in the project becomes a slice in
+   * Side Requests, "Bring in: …", a plan for the owner to agree and build like any other: its work is committed on
+   * its branch, and the branch is kept (removing the copy would delete it, so the copy stays until the slice has
+   * brought it in; Library › Git then tidies it). A copy holding nothing is removed. Either way its job is closed,
+   * and a copy brought in is remembered, so nothing is done twice: safe to run at every start. `addSlice` saves the
+   * slice as an agent's `slice_save` does (the host's; the engine does not write plans), and says why it could not.
+   */
+  async bringInJobCopies(addSlice: (repoRoot: string, slice: { title: string; plan: string }) => Promise<{ specPath: string } | { problem: string }>): Promise<number> {
+    if (!this.worktrees) {
+      return 0;
+    }
+    let made = 0;
+    for (const copy of this.worktrees.list()) {
+      const run = copy.runId ? this.orchestration.getRun(copy.runId) : undefined;
+      if (copy.state !== 'ready' || copy.kind === 'milestone' || !run || run.specPath || this.orchestration.landedAt(run.id) !== null || this.projectState.get(`broughtIn:${copy.id}`)) {
+        continue;
+      }
+      // (a job still at work, carried on after the restart, is left for a later start)
+      if (this.activity.busy(run.id) || this.chatBusy(run.coordinatorSessionId)) {
+        continue;
+      }
+      const close = () => run.state === 'active' && this.orchestration.setRunState(run.id, 'completed');
+      const left = await this.worktrees.unmerged(copy.id);
+      if (!left) {
+        continue;
+      }
+      if (!left.commits && !left.files.length) {
+        if ((await this.worktrees.remove(copy.id, { byItself: true }).catch(() => undefined))?.ok) {
+          close();
+          this.core.log.info('run.job_copy_removed', { runId: run.id, worktreeId: copy.id });
+        }
+        continue;
+      }
+      const asked = titleFrom(run.objective, 200);
+      // (what it holds uncommitted goes on its branch, so the branch is the whole of its work)
+      if (left.files.length && !(await this.worktrees.commit(copy.id, asked)).ok) {
+        this.core.log.warn('run.job_copy_not_brought_in', { runId: run.id, worktreeId: copy.id, problem: 'its work could not be committed on its branch' });
+        continue;
+      }
+      const saved = await addSlice(copy.repoRoot, {
+        title: `Bring in: ${titleFrom(run.objective, 70)}`,
+        plan: [
+          '## Outcome',
+          '',
+          `The work of the earlier chat job "${asked}", kept on the branch \`${copy.branch}\`, is in the project.`,
+          '',
+          '## Acceptance',
+          '',
+          "- [ ] The project's tests pass with this change (proof: tests)",
+          '',
+          '## Tasks',
+          '',
+          `- [ ] Merge the branch \`${copy.branch}\` into this slice's copy and settle any clash; change nothing else.`,
+        ].join('\n'),
+      }).catch((error: unknown) => ({ problem: error instanceof Error ? error.message : String(error) }));
+      if ('problem' in saved) {
+        // (tried again at the next start)
+        this.core.log.warn('run.job_copy_not_brought_in', { runId: run.id, worktreeId: copy.id, problem: saved.problem });
+        continue;
+      }
+      this.projectState.set(`broughtIn:${copy.id}`, { specPath: saved.specPath, branch: copy.branch });
+      close();
+      made++;
+      this.core.log.info('run.job_copy_brought_in', { runId: run.id, worktreeId: copy.id, branch: copy.branch, specPath: saved.specPath });
+    }
+    return made;
   }
 
   /** How many times an agent is asked to fix failing tests on work about to be merged before the owner is. */
@@ -1816,6 +1997,14 @@ export class Runtime {
       if ((await this.changes.snapshot(worktree.path, { runId })) !== stamp) {
         return { state: 'blocked' as const, files: [], text: 'Files in its copy changed while it was being tested, so it was not added. Try again to test and add it as it is now.' };
       }
+      // (going into the project itself, where the product runs from: the owner's data is backed up first (B.3a), and a
+      // backup that cannot be taken stops it, so nothing reaches the product without a way back)
+      if (this.worktrees.into(worktree) === worktree.repoRoot && this.product.backsUp(worktree.repoRoot)) {
+        const unsafe = await this.product.backup(worktree.repoRoot, `before "${title}" reaches the product`);
+        if (unsafe) {
+          return { state: 'blocked' as const, files: [], text: `${unsafe} So it was not added: try again once the backup works.` };
+        }
+      }
       const merged = await this.worktrees.merge(worktree.id, title, { setAside: options.setAside });
       if (!merged.ok) {
         // (said as git said it: the user's own changes in the way, a merge of theirs under way, no branch checked out)
@@ -1877,26 +2066,67 @@ export class Runtime {
     return Object.fromEntries(this.signedIn);
   }
 
-  /** What each AI tool said it offers, the last time Relay asked it (see `runners.probe`). */
+  /** What each AI tool said it offers, the last time Relay asked it (see `runners.probe`), here or in another project. */
   offered(): { name: string; options: unknown[] }[] {
-    return this.journal
+    const own = this.journal
       .listInternalSessions()
       .filter((session) => Array.isArray(session.runner?.options))
-      .map((session) => ({ name: session.agentName, options: session.runner?.options as unknown[] }));
+      .map((session) => ({ name: session.agentName, options: session.runner?.options as unknown[], at: session.updatedAt }));
+    const newest = new Map<string, { options: unknown[]; at: number }>();
+    for (const entry of [...own, ...[...this.offeredElsewhere].map(([name, value]) => ({ name, ...value }))]) {
+      if ((newest.get(entry.name)?.at ?? -Infinity) <= entry.at) {
+        newest.set(entry.name, { options: entry.options, at: entry.at });
+      }
+    }
+    return [...newest].map(([name, value]) => ({ name, options: value.options }));
+  }
+
+  /** A reading another project made (see `SharedReading`): kept as this project's own, and not shared again. */
+  takeReading(reading: SharedReading): void {
+    if (reading.kind === 'usage') {
+      this.usage.note(reading.runnerKind, reading.limits, { shared: true });
+    } else if (reading.kind === 'offered') {
+      this.offeredElsewhere.set(reading.name, { options: reading.options, at: reading.at });
+      this.core.emit({ table: 'sessions', op: 'update', id: `offered:${reading.name}` });
+    } else {
+      this.signedIn.set(reading.runnerKind, reading.account);
+      this.core.emit({ table: 'sessions', op: 'update', id: `account:${reading.runnerKind}` });
+    }
+  }
+
+  /** An agent changed files it may not, and Relay put them back or moved them: a Health warning, not a line in the chat. */
+  private guarded(sessionId: string): void {
+    this.health.note({ kind: 'agent_guard', severity: 'warning', what: 'An agent changed files it may not change (read only, outside its copy, or not knowledge). Relay put them back or moved them into its copy.', count: 1, ids: [sessionId] }, this.now());
   }
 
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
     // Chats from before chats had titles are named after what was first asked in them, once
     for (const session of this.journal.listSessions()) {
-      if (!session.parentSessionId && typeof session.runner?.autoTitle !== 'string') {
-        // (what the user first asked; for a chat Relay started itself, what it was first told)
+      if (typeof session.runner?.autoTitle !== 'string') {
+        // (what the user first asked; for a chat Relay started itself, or a helper's, what it was first told)
         const messages = this.journal.listItems(session.id).filter((item) => item.kind === 'user_message');
         const asked = messages.find((item) => !item.payload.source) ?? messages[0];
         const title = typeof asked?.payload.text === 'string' ? titleFrom(asked.payload.text) : '';
         if (title) {
-          this.journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), autoTitle: title } });
+          this.journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), autoTitle: title } }, true);
         }
+      }
+      // (and who began each chat from before that was kept: the owner, when its first message was theirs)
+      const marked = this.journal.getSession(session.id) ?? session;
+      if (typeof marked.runner?.byOwner !== 'boolean') {
+        const first = this.journal.listItems(session.id).find((item) => item.kind === 'user_message');
+        if (first) {
+          this.journal.setRunnerInfo(session.id, { runner: { ...(marked.runner ?? {}), byOwner: !first.payload.source } }, true);
+        }
+      }
+      // (and chats from before they were named by their first summary are named by it, once)
+      const fresh = this.journal.getSession(session.id) ?? session;
+      // (looked at once: a chat with no summary yet is named when its first one is written, by the session manager)
+      if (!fresh.parentSessionId && typeof fresh.runner?.namedBySummary !== 'boolean') {
+        const summary = this.journal.listItems(session.id).find((item) => item.kind === 'summary');
+        const named = typeof summary?.payload.text === 'string' ? titleFromSummary(summary.payload.text) : undefined;
+        this.journal.setRunnerInfo(session.id, { runner: { ...(fresh.runner ?? {}), ...(named ? { autoTitle: named } : {}), namedBySummary: !!named } }, true);
       }
     }
     const report = await this.processes.reconcile();
@@ -1943,6 +2173,8 @@ export class Runtime {
    */
   private async continueAfterRestart(cutLoops: string[]): Promise<void> {
     const { interrupted, closed } = this.journal.lastRecovery;
+    // (the agents that could not be picked up again: the slices they were building have failed, cut off)
+    const lost: string[] = [];
     this.sessions.markRetired(closed);
     const cutLoopRuns = new Set(cutLoops.map((loopId) => this.orchestration.getLoop(loopId)?.runId));
     await Promise.all(
@@ -1961,6 +2193,14 @@ export class Runtime {
         if (dispatch?.state === 'start_unknown' || this.journal.listTurns(sessionId).length === 0) {
           return;
         }
+        // Its last reply had finished, and it was waiting on the owner (a question or a card that outlives the turn):
+        // nothing was cut off. It goes on waiting, and the owner's answer starts it again; told "you were cut off,
+        // carry on", it would carry on without the answer
+        // (its last reply that ran: one still queued behind it is sent when it carries on)
+        const last = this.journal.listTurns(sessionId).filter((turn) => turn.state !== 'queued').at(-1);
+        if (last && last.state !== 'interrupted' && !this.journal.listTurns(sessionId).some((turn) => turn.state === 'queued')) {
+          return;
+        }
         // A helper that is no longer on any task (it was given up, or handed to a fresh chat) has nothing
         // of its own to carry on: telling it to would have it redo work someone else now has
         if (session.parentSessionId && !dispatch) {
@@ -1969,6 +2209,7 @@ export class Runtime {
         const resumed = await this.sessions.resume(sessionId);
         if (!resumed.ok) {
           this.core.log.warn('runtime.continue_failed', { sessionId });
+          lost.push(sessionId);
           return;
         }
         this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'continued_after_restart' } });
@@ -2004,8 +2245,38 @@ export class Runtime {
         .map(async (sessionId) => {
           const resumed = await this.sessions.resume(sessionId);
           this.core.log[resumed.ok ? 'info' : 'warn'](resumed.ok ? 'runtime.woken_for_helpers' : 'runtime.wake_failed', { sessionId });
+          if (!resumed.ok) {
+            lost.push(sessionId);
+          }
         }),
     );
+    await this.cutOffSlices(lost);
+  }
+
+  /**
+   * A slice whose build had an agent that could not be picked up again after a restart has failed, cut off: its job is
+   * stopped where it stands (its work stays in its copy) and its record says so, so it is never left stuck as "being
+   * built". Its next build carries on in that copy; the first is started by Relay itself (PlanService).
+   */
+  private async cutOffSlices(lost: string[]): Promise<void> {
+    const runs = new Set<string>();
+    for (const sessionId of lost) {
+      const dispatch = this.orchestrator.currentDispatch(sessionId);
+      const runId = (dispatch && this.orchestration.getTask(dispatch.taskId)?.runId) ?? this.orchestration.listRuns().find((run) => run.coordinatorSessionId === sessionId && run.state === 'active')?.id;
+      if (runId) {
+        runs.add(runId);
+      }
+    }
+    for (const runId of runs) {
+      const run = this.orchestration.getRun(runId);
+      const record = run?.specPath ? this.sliceRecords.forRun(runId) : undefined;
+      if (!run || run.state !== 'active' || !record) {
+        continue;
+      }
+      this.sliceRecords.cutOff(record.project, record.specPath, runId);
+      await this.orchestrator.stopRun(runId);
+      this.core.log.warn('slice.cut_off', { runId, specPath: record.specPath });
+    }
   }
 
   /** Where the agent tools are served, and the secret for it. For the MCP server processes only. */

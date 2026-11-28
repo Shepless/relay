@@ -1,0 +1,899 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { execFile, execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
+import { addProject, listProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
+
+/**
+ * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
+ * starts one engine for each project, each its own process (A.12), and hands the window a direct message port to
+ * the project it shows, so no request passes through here. Home across every project is given a port to each.
+ */
+
+const root = path.resolve(__dirname, '..');
+/** Relay's own version (from its package.json), not Electron's. */
+const version = (JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string }).version;
+/**
+ * One engine per project (A.12), each its own process: nothing one does reaches another's store, agents, copies or
+ * files. The one keyed '' is started when Relay has no project yet: it asks for one.
+ */
+interface Engine {
+  entry: ProjectEntry | null;
+  child: UtilityProcess;
+  /** It has said it is up (its requests are answered). */
+  up: boolean;
+  /** How many things need the owner (null until it has said), of which kinds, and how many agents are at work. */
+  needs: number | null;
+  kinds: Record<string, number>;
+  working: number;
+  /** Why it is not running, when it could not start. */
+  problem: string | null;
+  /** When it last stopped by itself, for the limit on starting it again. */
+  restarts: number[];
+}
+const engines = new Map<string, Engine>();
+/** What the window shows (a project's id, or 'all'), and the project it talks to: the one shown, or the last one. */
+let place: WindowPlace = { shown: 'all', project: null };
+const focused = (): Engine | undefined => engines.get(place.project ?? '');
+/** Where the window's next page opens ("slice/overview/<path>"), once: a notification about another project was clicked. */
+let opening: string | undefined;
+/** The window's first page opens where RELAY_APP_OPEN says (development); later ones do not. */
+let firstPage = true;
+/** The window's title: Relay, and the project it shows once its engine has opened it. */
+let title = 'Relay';
+
+/** The four themes (src/shared/contracts/webviewProtocol.ts, THEMES); their colours are in webview/app/theme.css. */
+const THEMES = ['original', 'graphite', 'midnight', 'carbon'];
+/**
+ * The theme to open the window in, read from Relay's global settings before the engine is up, so the window never
+ * shows in one theme and then another. The engine says when it changes.
+ */
+function startingTheme(): string {
+  try {
+    const home = process.env.RELAY_HOME ?? path.join(app.getPath('home'), '.relay');
+    const chosen = (JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')) as { theme?: unknown }).theme;
+    return THEMES.includes(chosen as string) ? (chosen as string) : 'original';
+  } catch {
+    return 'original';
+  }
+}
+let theme = 'original';
+/** Each theme's window colour, shown before the page has drawn (its --r-rail). */
+const BACKGROUND: Record<string, string> = { original: '#181818', graphite: '#141312', midnight: '#0a0f18', carbon: '#000000' };
+
+/**
+ * Files the window shows (a picture, a PDF, a video) are loaded from `relay-file://local/<path>`: the window's page
+ * may load nothing else from the disk but its own code (see the page's rules below).
+ */
+protocol.registerSchemesAsPrivileged([{ scheme: 'relay-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
+
+/** The page the window loads: today's app bundle, booted on the Relay window's route. */
+function writePage(): string {
+  const media = path.join(root, 'dist', 'app');
+  const icons = path.join(root, 'resources', 'codicons', 'codicon.css');
+  const url = (file: string) => new URL(`file://${file}`).href;
+  const open = opening ?? (firstPage && process.env.RELAY_APP_OPEN !== 'all' ? process.env.RELAY_APP_OPEN : undefined);
+  opening = undefined;
+  firstPage = false;
+  const boot = JSON.stringify({ route: 'cockpit', version, ...(open ? { open } : {}), ...(place.project ? { projectId: place.project } : {}), ...(place.shown === 'all' ? { everyProject: true } : {}) }).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const csp = [`default-src 'none'`, `img-src file: data: blob: relay-file:`, `media-src relay-file: blob:`, `connect-src relay-file:`, `worker-src blob: relay-file:`, `style-src file: 'unsafe-inline'`, `font-src file: data:`, `script-src file: relay-file:`, `frame-src http://127.0.0.1:*`].join('; ');
+  const html = `<!DOCTYPE html>
+<html lang="en" data-relay-theme="${theme}">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${url(icons)}">
+<link rel="stylesheet" href="${url(path.join(media, 'app.css'))}">
+<style>html,body{margin:0;height:100%;background:var(--r-rail);color:var(--r-fg);font-family:var(--r-font);font-size:13px;overflow:hidden}
+#relay-titlebar{height:34px;box-sizing:border-box;-webkit-app-region:drag;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--r-muted);background:var(--r-rail);border-bottom:1px solid var(--r-line);user-select:none}
+#root{height:calc(100% - 34px)}</style>
+</head>
+<body>
+<div id="relay-titlebar"><span id="relay-titlebar-name">Relay</span></div>
+<div id="root" data-boot="${boot}"></div>
+<script src="${url(path.join(media, 'app.js'))}"></script>
+</body>
+</html>`;
+  // (in this app's own folder: the installed Relay and a development run never share it)
+  const file = path.join(app.getPath('userData'), 'page', 'index.html');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, html);
+  return file;
+}
+
+type EngineMessage = { type?: string; state?: string; message?: string; url?: string; text?: string; path?: string; command?: string; cwd?: string; line?: number; id?: number };
+
+/** What only the main process can do, asked for by the engine (src/app/engine/hostEnv.ts). */
+function doForEngine(message: EngineMessage, from: Engine): void {
+  if (message?.type === 'engine' && message.state === 'ready' && typeof (message as { project?: { name?: unknown } }).project?.name === 'string') {
+    from.up = true;
+    from.problem = null;
+    needsProject = false;
+    showTitle();
+    tellProjects();
+    // (what the other projects already read, for this one to show at once; then who reads for all)
+    for (const reading of readings.values()) {
+      from.child.postMessage({ type: 'reading', reading });
+    }
+    if (reader && reader !== from) {
+      from.child.postMessage({ type: 'reader', reader: false });
+    }
+    chooseReader();
+  } else if (message?.type === 'prefs') {
+    // The app's own settings: its theme, whether it starts at log-in (the installed app only: a dev run would add Electron itself)
+    const prefs = message as { theme?: unknown; startAtLogin?: unknown };
+    if (THEMES.includes(String(prefs.theme)) && prefs.theme !== theme) {
+      theme = String(prefs.theme);
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send('relay-theme', theme);
+      }
+    }
+    if (app.isPackaged && typeof prefs.startAtLogin === 'boolean' && app.getLoginItemSettings().openAtLogin !== prefs.startAtLogin) {
+      app.setLoginItemSettings({ openAtLogin: prefs.startAtLogin });
+    }
+  } else if (message?.type === 'needs' && typeof (message as { count?: unknown }).count === 'number') {
+    from.needs = (message as { count: number }).count;
+    const kinds = (message as { kinds?: unknown }).kinds;
+    from.kinds = kinds && typeof kinds === 'object' ? (kinds as Record<string, number>) : {};
+    showNeeds([...engines.values()].reduce((sum, one) => sum + (one.needs ?? 0), 0));
+    tellProjects();
+  } else if (message?.type === 'working' && typeof (message as { count?: unknown }).count === 'number') {
+    from.working = (message as { count: number }).count;
+    tellProjects();
+  } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
+    shareReading((message as { reading: { kind?: unknown } }).reading, from);
+  } else if (message?.type === 'removeProject' && from.entry) {
+    // (the owner agreed in the project's own dialog: it is taken out of Relay)
+    void takeOut(from);
+  } else if (message?.type === 'notify') {
+    notify(message as unknown as { title: string; body: string; open: { kind: string; sessionId?: string; specPath?: string } }, from);
+  } else if (message?.type === 'busy' && typeof message.id === 'number') {
+    busyAnswers.get(message.id)?.(Number((message as { count?: unknown }).count) || 0);
+    busyAnswers.delete(message.id);
+  } else if (message?.type === 'engine' && message.state === 'no_project') {
+    // (no project yet: the first time Relay is opened outside development. The owner picks its folder)
+    needsProject = true;
+    void chooseProject();
+  } else if (message?.type === 'engine' && (message.state === 'locked' || message.state === 'failed')) {
+    // The engine could not start: the owner is told why, and what each button does (never a bare Retry). Another
+    // project's engine says so in the project list; only the project on screen asks
+    console.error('Relay engine:', from.entry?.name, message);
+    from.problem = message.state === 'locked' ? `Another Relay (process ${String((message as { heldBy?: unknown }).heldBy ?? '?')}) has this project open. Quit that one first.` : `It stopped with: ${message.message ?? 'an unknown error'}.`;
+    tellProjects();
+    if (from === focused()) {
+      void engineCouldNotStart(from.problem);
+    }
+  } else if (message?.type === 'openExternal' && typeof message.url === 'string' && /^https?:\/\//.test(message.url)) {
+    // (only web addresses: the engine never opens a file or another program this way)
+    void shell.openExternal(message.url);
+  } else if (message?.type === 'copy' && typeof message.text === 'string') {
+    clipboard.writeText(message.text);
+  } else if (message?.type === 'trash' && typeof message.path === 'string' && path.isAbsolute(message.path)) {
+    void shell.trashItem(message.path);
+  } else if (message?.type === 'openPath' && typeof message.path === 'string' && path.isAbsolute(message.path)) {
+    void shell.openPath(message.path);
+  } else if (message?.type === 'reveal' && typeof message.path === 'string' && path.isAbsolute(message.path)) {
+    shell.showItemInFolder(message.path);
+  } else if (message?.type === 'browser' && typeof message.path === 'string' && path.isAbsolute(message.path) && /\.html?$/i.test(message.path)) {
+    // (a web page an agent made, in the owner's own browser)
+    void shell.openExternal(pathToFileURL(message.path).href);
+  } else if (message?.type === 'editor' && typeof message.path === 'string' && path.isAbsolute(message.path)) {
+    // Open in VS Code, at the line when there is one; where VS Code is not there, the file's own app
+    const at = `vscode://file${pathToFileURL(message.path).pathname}${message.line ? `:${message.line}` : ''}`;
+    shell.openExternal(at).catch(() => void shell.openPath(message.path as string));
+  } else if (message?.type === 'pickFiles' && typeof message.id === 'number') {
+    // The engine waits for the answer: the files picked, or none
+    const id = message.id;
+    const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const options: Electron.OpenDialogOptions = { title: 'Attach files', buttonLabel: 'Attach', properties: ['openFile', 'multiSelections'], defaultPath: typeof message.cwd === 'string' ? message.cwd : undefined };
+    void (window ? dialog.showOpenDialog(window, options) : dialog.showOpenDialog(options)).then(
+      (picked) => from.child.postMessage({ type: 'mainAnswer', id, value: picked.canceled ? [] : picked.filePaths }),
+      () => from.child.postMessage({ type: 'mainAnswer', id, value: [] }),
+    );
+  } else if (message?.type === 'terminal' && typeof message.command === 'string' && typeof message.cwd === 'string') {
+    // Signing in to an AI tool: Terminal opens in the project's folder and runs the tool's own sign-in command
+    const quoted = (text: string) => text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const script = `cd '${message.cwd.replace(/'/g, "'\\''")}' && ${message.command}`;
+    execFile('osascript', ['-e', `tell application "Terminal" to do script "${quoted(script)}"`, '-e', 'tell application "Terminal" to activate'], () => undefined);
+  }
+}
+
+/**
+ * The AI tools are the same in every project (A.12), so one engine reads their models and usage on the timers: the
+ * first to be up, kept while it runs (so a start never reads twice), then the first in the list that is up. Every reading any engine makes is passed to the others, and the newest of
+ * each is kept here for an engine that starts later.
+ */
+let reader: Engine | undefined;
+const readings = new Map<string, unknown>();
+function chooseReader(): void {
+  const first = reader?.up && [...engines.values()].includes(reader)
+    ? reader
+    : listProjects()
+        .map((entry) => engines.get(entry.id))
+        .find((one) => one?.up);
+  if (first === reader) {
+    return;
+  }
+  reader = first;
+  for (const one of engines.values()) {
+    if (one.up) {
+      one.child.postMessage({ type: 'reader', reader: one === reader });
+    }
+  }
+}
+function shareReading(reading: { kind?: unknown; runnerKind?: unknown; name?: unknown }, from: Engine): void {
+  readings.set(`${String(reading.kind)}:${String(reading.runnerKind ?? reading.name)}`, reading);
+  for (const one of engines.values()) {
+    if (one !== from && one.up) {
+      one.child.postMessage({ type: 'reading', reading });
+    }
+  }
+}
+
+
+/**
+ * Takes a project out of Relay (A.12): its engine stops as on quitting (agents frozen where they are, carried on if
+ * the folder is added again), then it leaves the list. Its folder and records are kept; no other project is touched.
+ * The window moves to another project, or, with none left, asks for one.
+ */
+async function takeOut(one: Engine): Promise<void> {
+  const entry = one.entry;
+  if (!entry || engines.get(entry.id) !== one) {
+    return;
+  }
+  // (out of the map first: its exit is not taken for a crash to restart)
+  engines.delete(entry.id);
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => (one.child.kill(), resolve()), 10_000);
+    one.child.once('exit', () => (clearTimeout(timer), resolve()));
+    one.child.postMessage({ type: 'quit' });
+  });
+  removeProject(entry.id);
+  const left = listProjects().filter((candidate) => engines.has(candidate.id));
+  if (!left.length) {
+    place = { shown: 'all', project: null };
+    saveWindowPlace(place);
+    startEngine(null);
+  } else {
+    place = windowPlace(left);
+    saveWindowPlace(place);
+  }
+  showTitle();
+  reloadWindows();
+  tellProjects();
+  chooseReader();
+}
+
+/** Starts a project's engine (or, with none, the one that asks for a project), in place of any it had. */
+function startEngine(entry: ProjectEntry | null): Engine {
+  const key = entry?.id ?? '';
+  const env: Record<string, string | undefined> = { ...process.env, ...shellEnv, RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: version };
+  if (entry) {
+    env.RELAY_APP_PROJECT = entry.root;
+  } else {
+    delete env.RELAY_APP_PROJECT;
+  }
+  const child = utilityProcess.fork(path.join(__dirname, 'app-engine.js'), [], { serviceName: entry ? `Relay engine: ${entry.name}` : 'Relay engine', env: env as Record<string, string>, stdio: 'inherit' });
+  const one: Engine = { entry, child, up: false, needs: null, kinds: {}, working: 0, problem: null, restarts: engines.get(key)?.restarts ?? [] };
+  engines.set(key, one);
+  child.on('message', (message: EngineMessage) => doForEngine(message, one));
+  // If an engine dies (not on quitting), it is started again: its store recovers as on any start, and the window
+  // loads again on a new line to it (A.10). Agents carry on as they do after a restart.
+  child.on('exit', (code) => {
+    if (engines.get(key) !== one || quitting) {
+      return;
+    }
+    one.up = false;
+    chooseReader();
+    console.error(`Relay engine for ${entry?.name ?? 'no project'} stopped (${code}); starting it again`);
+    // (one that keeps stopping is not started over and over: after three in a minute it says why, and waits)
+    one.restarts = [...one.restarts.filter((at) => Date.now() - at < 60_000), Date.now()];
+    if (one.restarts.length > 3) {
+      one.problem = `It stopped ${one.restarts.length} times in a minute (the last time with exit code ${code}).`;
+      tellProjects();
+      if (one === focused()) {
+        void engineCouldNotStart(one.problem);
+      }
+      return;
+    }
+    setTimeout(() => {
+      if (engines.get(key) !== one || quitting) {
+        return;
+      }
+      const again = startEngine(entry);
+      // (the window talks to it: it loads again; Home across projects has a line to every engine)
+      if (again === focused() || place.shown === 'all') {
+        reloadWindows();
+      } else {
+        tellProjects();
+      }
+    }, 500);
+  });
+  return one;
+}
+
+/** Stops an engine and waits for it to be gone (five seconds at most), so a new one can take its project's lock. */
+function stopEngine(one: Engine): Promise<void> {
+  return new Promise((resolve) => {
+    if (one.child.pid === undefined) {
+      return resolve();
+    }
+    const timer = setTimeout(resolve, 5000);
+    one.child.once('exit', () => (clearTimeout(timer), resolve()));
+    one.child.kill();
+  });
+}
+
+function reloadWindows(): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    void window.loadFile(writePage());
+  }
+}
+
+/** The window's title: the project it shows, or every project. */
+function showTitle(): void {
+  const entry = focused()?.entry;
+  title = place.shown === 'all' ? 'Relay — All projects' : entry ? `Relay — ${entry.name}` : 'Relay';
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.setTitle(title);
+    window.webContents.send('relay-title', title);
+  }
+}
+
+/** Every project with what its engine last said, for the switcher and Home across projects; in the list's order. */
+function projectsNow() {
+  return {
+    shown: place.shown,
+    project: place.project,
+    projects: listProjects()
+      .filter((entry) => engines.has(entry.id))
+      .map((entry) => {
+        const one = engines.get(entry.id) as Engine;
+        return { id: entry.id, name: entry.name, root: entry.root, up: one.up, needs: one.needs, kinds: one.kinds, working: one.working, problem: one.problem };
+      }),
+  };
+}
+function tellProjects(): void {
+  const now = projectsNow();
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send('relay-projects', now);
+  }
+}
+
+/**
+ * The window shows another project, or every project ('all'): it loads again on a line to that project's engine.
+ * What it opens on can be named ("slice/overview/<path>"). The choice is kept, so Relay opens there next time.
+ */
+function switchTo(shown: string, open?: string): void {
+  if (shown !== 'all' && !engines.has(shown)) {
+    return;
+  }
+  if (shown === place.shown && !open) {
+    return;
+  }
+  place = { shown, project: shown === 'all' ? place.project : shown };
+  saveWindowPlace(place);
+  opening = open;
+  showTitle();
+  const window = showWindow();
+  void window.loadFile(writePage());
+}
+
+// ---- What an installed app needs that a run from a terminal has (A.9) ----
+
+/** Relay's own folder: settings, projects and the control file the release script uses. */
+const relayHome = () => process.env.RELAY_HOME ?? path.join(app.getPath('home'), '.relay');
+
+/**
+ * The owner's login-shell environment. An app opened from the Dock or at log-in gets a bare PATH, without Homebrew,
+ * npx or the AI tools' commands; the engine and everything it starts are given the shell's own, read once at start
+ * (5 seconds at most). A run from a terminal already has it.
+ */
+let shellEnv: Record<string, string> = {};
+function readShellEnv(): void {
+  if (!app.isPackaged) {
+    return;
+  }
+  try {
+    const shell = process.env.SHELL || '/bin/zsh';
+    // (interactive as well as login: nvm, and the AI tools' own installs, are usually set up in ~/.zshrc. Whatever the
+    // shell's setup prints comes before the marker, and is skipped)
+    const out = execFileSync(shell, ['-i', '-l', '-c', 'printf "\\n__RELAY_ENV__\\n"; env -0'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const marker = out.lastIndexOf('__RELAY_ENV__\n');
+    if (marker < 0) {
+      throw new Error('no environment');
+    }
+    for (const line of out.slice(marker + '__RELAY_ENV__\n'.length).split('\0')) {
+      const at = line.indexOf('=');
+      if (at > 0 && !/^(_|SHLVL|PWD|OLDPWD|ELECTRON_RUN_AS_NODE)$/.test(line.slice(0, at))) {
+        shellEnv[line.slice(0, at)] = line.slice(at + 1);
+      }
+    }
+  } catch {
+    // (without it: the bare PATH, plus Homebrew's usual places)
+    shellEnv = { PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'}` };
+  }
+}
+
+/** No project yet, and none picked: opening Relay again asks again. */
+let needsProject = false;
+let choosing = false;
+/**
+ * A project folder is picked and added to Relay: the first time Relay is opened with none, or from "Add a project…".
+ * Its engine starts, and the window shows it.
+ */
+async function chooseProject(): Promise<void> {
+  if (choosing) {
+    return;
+  }
+  choosing = true;
+  const window = showWindow();
+  const first = !listProjects().length;
+  const picked = await dialog.showOpenDialog(window, { title: first ? 'Choose a project for Relay' : 'Add a project to Relay', buttonLabel: first ? 'Open in Relay' : 'Add to Relay', message: 'Pick the project folder. Relay keeps each project apart: its own agents, copies and records.', properties: ['openDirectory', 'createDirectory'] });
+  choosing = false;
+  if (picked.canceled || !picked.filePaths[0]) {
+    return;
+  }
+  needsProject = false;
+  const entry = addProject(picked.filePaths[0]);
+  // (the engine that asked for a project has done its job)
+  const asking = engines.get('');
+  if (asking) {
+    engines.delete('');
+    await stopEngine(asking);
+  }
+  if (!engines.has(entry.id)) {
+    startEngine(entry);
+  }
+  place = { shown: entry.id, project: entry.id };
+  saveWindowPlace(place);
+  showTitle();
+  reloadWindows();
+}
+
+/**
+ * The release script asks a running Relay to make way for an update by writing `update` into Relay's control folder:
+ * Relay waits for agents to finish the step under way (A.10), then quits; the script then replaces the app and
+ * opens it again. Nothing is cut off by an update.
+ */
+function watchForUpdates(): void {
+  const dir = path.join(relayHome(), 'control');
+  const file = path.join(dir, 'update');
+  fs.mkdirSync(dir, { recursive: true });
+  const look = () => {
+    if (fs.existsSync(file)) {
+      fs.rmSync(file, { force: true });
+      quitWhenIdle();
+    }
+  };
+  look();
+  fs.watch(dir, () => look());
+}
+
+// ---- The menu bar, the Dock, notifications (A.10) ----
+
+let tray: Tray | undefined;
+/** The "engine could not start" question is open. */
+let stuckAsked = false;
+let needsCount = 0;
+
+/** The one window, shown and brought forward (made again when it was closed for good). */
+function showWindow(): BrowserWindow {
+  const window = BrowserWindow.getAllWindows()[0] ?? openWindow();
+  if (window.isMinimized()) {
+    window.restore();
+  }
+  window.show();
+  window.focus();
+  return window;
+}
+
+/** How many things need the owner: on the menu-bar icon and the Dock icon, the same number Home shows. */
+function showNeeds(count: number): void {
+  needsCount = count;
+  tray?.setTitle(count ? ` ${count}` : '');
+  tray?.setToolTip(count ? `Relay: ${count} action${count === 1 ? '' : 's'} required` : 'Relay');
+  app.dock?.setBadge(count ? String(count) : '');
+}
+
+/**
+ * The menu-bar icon: Relay's circle mark, with how many things need the owner. A click opens its menu and nothing
+ * else: Relay comes to the front only from "Open Relay" (the owner, 2026-11-26).
+ */
+function makeTray(): void {
+  // (a template image, black on clear: macOS colours it for a light or dark menu bar; the @2x beside it is used on Retina)
+  const image = nativeImage.createFromPath(path.join(root, 'resources', 'app', 'trayTemplate.png'));
+  image.setTemplateImage(true);
+  tray = new Tray(image);
+  tray.setToolTip('Relay');
+  makeTrayMenu();
+  showNeeds(needsCount);
+}
+
+/**
+ * The app's own menu, in place of Electron's: it has no Reload or Force Reload (⌘R, ⇧⌘R), which threw the window
+ * away mid-task (the owner, 2026-11-27). Relay reloads its window itself when it must. Edit keeps copy and paste
+ * working in its fields; the developer tools are there only when not installed.
+ */
+function makeAppMenu(): void {
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      {
+        label: 'View',
+        submenu: [
+          { role: 'resetZoom' },
+          { role: 'zoomIn' },
+          { role: 'zoomOut' },
+          { type: 'separator' },
+          { role: 'togglefullscreen' },
+          ...(app.isPackaged ? [] : [{ type: 'separator' as const }, { role: 'toggleDevTools' as const }]),
+        ],
+      },
+      { role: 'windowMenu' },
+    ]),
+  );
+}
+
+/** The menu-bar icon's menu: while Relay waits for agents to quit, a way to change one's mind. */
+function makeTrayMenu(): void {
+  tray?.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Relay', click: () => void showWindow() },
+      { type: 'separator' },
+      waitingToQuit ? { label: "Don't quit: keep Relay running", click: () => stopWaitingToQuit() } : { label: 'Quit Relay', click: () => app.quit() },
+    ]),
+  );
+}
+
+/**
+ * The engine could not start (another Relay has the project, it failed, or it keeps stopping): the owner is told
+ * why, where the log is, and what each choice does.
+ */
+async function engineCouldNotStart(why: string): Promise<void> {
+  // (a screenshot run never asks: it says why where it was started, and ends, so it never sits on the owner's screen)
+  if (process.env.RELAY_APP_SHOT) {
+    console.error(`Relay engine could not start: ${why}`);
+    return quitNow();
+  }
+  if (stuckAsked) {
+    return;
+  }
+  stuckAsked = true;
+  const window = showWindow();
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'warning',
+    message: focused()?.entry ? `Relay could not start ${focused()?.entry?.name}` : "Relay's engine could not start",
+    detail: `${why}\n\nIts log is in ${path.join(relayHome(), 'projects', focused()?.entry?.id ?? '')} (relay.log). Start it again tries once more; Quit Relay closes the app.`,
+    buttons: ['Start it again', 'Quit Relay'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  stuckAsked = false;
+  if (response === 1) {
+    return quitNow();
+  }
+  const old = focused();
+  if (!old) {
+    return;
+  }
+  old.restarts = [];
+  engines.delete(old.entry?.id ?? '');
+  await stopEngine(old);
+  startEngine(old.entry);
+  void window.loadFile(writePage());
+}
+
+/** A notification for one thing that needs the owner; clicking it opens Relay on that thing. */
+function notify(notice: { title: string; body: string; open: { kind: string; sessionId?: string; specPath?: string } }, from: Engine): void {
+  if (!Notification.isSupported() || typeof notice.title !== 'string' || typeof notice.body !== 'string') {
+    return;
+  }
+  const shown = new Notification({ title: notice.title, body: notice.body, ...(engines.size > 1 && from.entry ? { subtitle: from.entry.name } : {}) });
+  // (kept until it is clicked or closed: a notification nothing holds on to stops answering clicks)
+  shownNotices.add(shown);
+  shown.on('close', () => shownNotices.delete(shown));
+  shown.on('click', () => {
+    shownNotices.delete(shown);
+    const open = notice.open;
+    // (about a project the window is not showing: it switches to it, on that thing)
+    if (from.entry && place.shown !== from.entry.id) {
+      return switchTo(from.entry.id, open.kind === 'chat' && open.sessionId ? `chat/${open.sessionId}` : open.kind === 'slice' && open.specPath ? `slice/overview/${open.specPath}` : undefined);
+    }
+    const window = showWindow();
+    const message = open.kind === 'chat' && open.sessionId ? { type: 'show', sessionId: open.sessionId } : open.kind === 'slice' && open.specPath ? { type: 'showSlice', specPath: open.specPath } : undefined;
+    if (message) {
+      window.webContents.send('relay-inject', message);
+    }
+  });
+  shown.show();
+}
+
+// ---- Quitting: never cutting an agent off mid-step unless asked to (A.10) ----
+
+let quitting = false;
+/** The quit question is open, or Relay waits for agents to finish their step before quitting. */
+let asking = false;
+let waitingToQuit = false;
+let nextBusy = 1;
+const busyAnswers = new Map<number, (count: number | null) => void>();
+/** Notifications still on screen. */
+const shownNotices = new Set<Notification>();
+
+/**
+ * How many agents are mid-step, asked of the engine. Null when it does not answer in three seconds (it can be busy
+ * with git or the store): that is not taken for "none", so nothing is cut off because the engine was slow to say.
+ * An engine that is not running, or not up yet, has nobody mid-step.
+ */
+function busyCount(): Promise<number | null> {
+  const asked = [...engines.values()].map(
+    (one) =>
+      new Promise<number | null>((resolve) => {
+        if (!one.up) {
+          return resolve(0);
+        }
+        const id = nextBusy++;
+        busyAnswers.set(id, resolve);
+        one.child.postMessage({ type: 'busy?', id });
+        setTimeout(() => (busyAnswers.delete(id), resolve(null)), 3000);
+      }),
+  );
+  // (every project's agents: one that did not answer makes the whole count unknown)
+  return Promise.all(asked).then((counts) => (counts.includes(null) ? null : (counts as number[]).reduce((sum, count) => sum + count, 0)));
+}
+
+/** Quits for good: every engine stops its work as it stands (agents frozen, carried on at the next start), then the app. */
+function quitNow(): void {
+  if (quitting) {
+    return;
+  }
+  quitting = true;
+  const all = [...engines.values()];
+  if (!all.length) {
+    return app.exit(0);
+  }
+  const done = () => app.exit(0);
+  let left = all.length;
+  for (const one of all) {
+    one.child.once('exit', () => (--left === 0 ? done() : undefined));
+    one.child.postMessage({ type: 'quit' });
+  }
+  // (an engine that does not stop in ten seconds is not waited for)
+  setTimeout(done, 10_000);
+}
+
+/** Quit when no agent is mid-step: looked at every second, until they are done or the owner says not to quit. */
+function quitWhenIdle(): void {
+  if (waitingToQuit) {
+    return;
+  }
+  waitingToQuit = true;
+  tray?.setTitle(' waiting to quit');
+  makeTrayMenu();
+  const look = async () => {
+    if (!waitingToQuit) {
+      return;
+    }
+    const busy = await busyCount();
+    if (!waitingToQuit) {
+      return;
+    }
+    return busy === 0 ? quitNow() : void setTimeout(() => void look(), 1000);
+  };
+  void look();
+}
+
+/** The owner changed their mind while Relay waited to quit. */
+function stopWaitingToQuit(): void {
+  waitingToQuit = false;
+  showNeeds(needsCount);
+  makeTrayMenu();
+}
+
+/** Quitting asks first when agents are mid-step: wait for them, quit now (they carry on next start), or don't quit. */
+async function askToQuit(): Promise<void> {
+  // (asked once: a second Cmd-Q while the question is open, or while Relay waits, does not ask again)
+  if (asking || waitingToQuit) {
+    return;
+  }
+  asking = true;
+  try {
+    await askToQuitOnce();
+  } finally {
+    asking = false;
+  }
+}
+async function askToQuitOnce(): Promise<void> {
+  const busy = await busyCount();
+  if (busy === 0) {
+    return quitNow();
+  }
+  const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((one) => one.isVisible());
+  const options: Electron.MessageBoxOptions = {
+    type: 'question',
+    message: busy === null ? 'Agents may be finishing a step' : busy === 1 ? 'An agent is finishing a step' : `${busy} agents are finishing a step`,
+    detail: "Quit when they're done waits for the step under way, then quits. Quit now stops them where they are; they carry on when Relay next starts.",
+    buttons: ["Quit when they're done", 'Quit now', 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+  };
+  const { response } = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+  if (response === 0) {
+    quitWhenIdle();
+  } else if (response === 1) {
+    quitNow();
+  }
+}
+
+function openWindow(): BrowserWindow {
+  const window = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 420,
+    title: 'Relay',
+    backgroundColor: BACKGROUND[theme] ?? '#181818',
+    // (the window's own bar is drawn by the page: 34px, with the window buttons inside it)
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 12, y: 11 },
+    webPreferences: { preload: path.join(__dirname, 'app-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  // A direct line between this window and the engine, made each time the page loads (it loads again after the engine restarts)
+  window.webContents.on('did-finish-load', () => {
+    const { port1, port2 } = new MessageChannelMain();
+    focused()?.child.postMessage({ type: 'port' }, [port1]);
+    window.webContents.postMessage('relay-port', null, [port2]);
+    window.webContents.send('relay-title', title);
+    window.webContents.send('relay-projects', projectsNow());
+    // (the page file was written with the theme of its moment: a reload is told the theme as it is now)
+    window.webContents.send('relay-theme', theme);
+  });
+  // A right click: the Mac's own menu for text, which Electron leaves out (nothing happened). Spelling fixes first,
+  // then Cut, Copy and Paste where they apply; nothing on a part of the page with no text to act on
+  window.webContents.on('context-menu', (_event, at) => {
+    const items: Electron.MenuItemConstructorOptions[] = [
+      ...at.dictionarySuggestions.slice(0, 5).map((word) => ({ label: word, click: () => window.webContents.replaceMisspelling(word) })),
+      ...(at.misspelledWord ? [{ label: 'Learn Spelling', click: () => window.webContents.session.addWordToSpellCheckerDictionary(at.misspelledWord) }, { type: 'separator' as const }] : []),
+      ...(at.isEditable ? [{ role: 'cut' as const, enabled: at.editFlags.canCut }, { role: 'copy' as const, enabled: at.editFlags.canCopy }, { role: 'paste' as const, enabled: at.editFlags.canPaste }, { type: 'separator' as const }, { role: 'selectAll' as const }] : at.selectionText.trim() ? [{ role: 'copy' as const }] : []),
+      ...(at.linkURL && /^https?:/.test(at.linkURL) ? [{ label: 'Copy Link', click: () => clipboard.writeText(at.linkURL) }] : []),
+    ];
+    if (items.length) {
+      Menu.buildFromTemplate(items).popup({ window });
+    }
+  });
+  // If the page crashes or is killed, it is loaded again (A.10): the engines never notice, and agents keep working.
+  // One that keeps crashing is left as it is after three in a minute, rather than loaded over and over
+  let crashes: number[] = [];
+  window.webContents.on('render-process-gone', (_event, details) => {
+    if (quitting || details.reason === 'clean-exit') {
+      return;
+    }
+    crashes = [...crashes.filter((at) => Date.now() - at < 60_000), Date.now()];
+    console.error(`Relay window stopped (${details.reason}); ${crashes.length > 3 ? 'it keeps stopping, so it is not loaded again' : 'loading it again'}`);
+    if (crashes.length <= 3 && !window.isDestroyed()) {
+      void window.loadFile(writePage());
+    }
+  });
+  // Closing the window hides it: Relay keeps running in the menu bar, and agents keep working (A.10)
+  window.on('close', (event) => {
+    if (!quitting && !process.env.RELAY_APP_SHOT) {
+      event.preventDefault();
+      window.hide();
+    }
+  });
+  void window.loadFile(writePage());
+  // (a screenshot for checking the window without a person looking: RELAY_APP_SHOT=<file.png>)
+  const shot = process.env.RELAY_APP_SHOT;
+  if (shot) {
+    // (and what the page logs, for seeing why something did not show)
+    window.webContents.on('console-message', (event) => console.log(`[window] ${event.level}: ${event.message}`));
+    // (and RELAY_APP_SHOT_SWITCH=<project id|all>: the window switches there first, to check switching itself)
+    const switching = process.env.RELAY_APP_SHOT_SWITCH;
+    if (switching) {
+      setTimeout(() => switchTo(switching), 3000);
+    }
+    window.webContents.once('did-finish-load', () => {
+      // (and RELAY_APP_SHOT_JS=<script>: run in the page first, to open what is checked, a menu or a panel)
+      const first = process.env.RELAY_APP_SHOT_JS;
+      setTimeout(() => {
+        void (first ? window.webContents.executeJavaScript(first).catch(() => undefined).then(() => (window.webContents.invalidate(), new Promise((done) => setTimeout(done, 2000)))) : Promise.resolve())
+          .then(() => window.webContents.capturePage())
+          .then((image) => {
+            fs.writeFileSync(shot, image.toPNG());
+            app.quit();
+          });
+      }, Number(process.env.RELAY_APP_SHOT_WAIT ?? 4000));
+    });
+  }
+  return window;
+}
+
+// Its name everywhere, also in development, where Electron would call it "Electron" in the app menu (About, Hide,
+// Quit) because it runs from dist/ and not from Relay's package (the owner, 2026-11-27). Set first: the one-at-a-time
+// lock and the app's own folder go by it.
+app.setName('Relay');
+// Its version, Relay's own: in development Electron would give its own (45.3.0)
+app.setAboutPanelOptions({ applicationName: 'Relay', applicationVersion: version, version });
+
+// (a screenshot run has its own app folder: it never meets, or stops, a Relay the owner has open)
+if (process.env.RELAY_APP_SHOT) {
+  app.setPath('userData', path.join(app.getPath('temp'), `relay-shot-${process.pid}`));
+}
+// One Relay at a time: opened again, the one running comes forward
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+}
+app.on('second-instance', () => (needsProject ? void chooseProject() : void showWindow()));
+
+app.whenReady().then(() => {
+  theme = startingTheme();
+  readShellEnv();
+  // (only a file named by its whole path, never a folder; read as it is now)
+  protocol.handle('relay-file', async (request) => {
+    const file = decodeURIComponent(new URL(request.url).pathname);
+    if (!path.isAbsolute(file) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+      return new Response('Not found', { status: 404 });
+    }
+    // (the window's page is another origin: it may read what it is given here, a PDF and the PDF reader's own code)
+    const found = await net.fetch(pathToFileURL(file).href);
+    const headers = new Headers(found.headers);
+    headers.set('Access-Control-Allow-Origin', '*');
+    if (file.endsWith('.mjs') || file.endsWith('.js')) {
+      headers.set('Content-Type', 'text/javascript');
+    }
+    return new Response(found.body, { status: found.status, headers });
+  });
+  makeAppMenu();
+  // Every project's engine starts, so agents work on every project at once; the window opens where it was left
+  // (in development, RELAY_APP_PROJECT names the project to show, and RELAY_APP_OPEN=all shows every project)
+  const named = process.env.RELAY_APP_PROJECT ? addProject(process.env.RELAY_APP_PROJECT) : undefined;
+  const projects = listProjects();
+  place = windowPlace(projects);
+  if (named) {
+    place = { shown: named.id, project: named.id };
+  }
+  if (process.env.RELAY_APP_OPEN === 'all' && projects.length > 1) {
+    place = { ...place, shown: 'all' };
+  }
+  if (!projects.length) {
+    startEngine(null);
+  }
+  for (const entry of projects) {
+    startEngine(entry);
+  }
+  ipcMain.on('relay-switch', (_event, to: unknown, open: unknown) => typeof to === 'string' && switchTo(to, typeof open === 'string' ? open : undefined));
+  ipcMain.on('relay-add-project', () => void chooseProject());
+  // (Home across every project: a line of its own to each project's engine)
+  ipcMain.on('relay-project-port', (event, id: unknown) => {
+    const one = typeof id === 'string' ? engines.get(id) : undefined;
+    if (!one) {
+      return;
+    }
+    const { port1, port2 } = new MessageChannelMain();
+    one.child.postMessage({ type: 'port' }, [port1]);
+    event.sender.postMessage('relay-project-port', id, [port2]);
+  });
+  openWindow();
+  if (!process.env.RELAY_APP_SHOT) {
+    makeTray();
+    watchForUpdates();
+  }
+});
+
+// (the Dock icon clicked, or Relay opened again while running: the window comes back)
+app.on('activate', () => (needsProject ? void chooseProject() : void showWindow()));
+// (with its window hidden Relay keeps running; only Quit ends it)
+app.on('window-all-closed', () => undefined);
+app.on('before-quit', (event) => {
+  if (quitting) {
+    return;
+  }
+  event.preventDefault();
+  // (a screenshot run quits at once)
+  if (process.env.RELAY_APP_SHOT) {
+    return quitNow();
+  }
+  void askToQuit();
+});

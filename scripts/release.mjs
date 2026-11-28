@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Release Relay: check, bump the version, build the .vsix, tag, publish a GitHub release
-// with the .vsix attached (private repo), and install it into your VS Code.
+// Release Relay: check, bump the version, build Relay.app, tag, publish a GitHub release with the app
+// attached as a zip (private repo), and install it into /Applications without cutting off an agent: a running
+// Relay waits for its agents to finish their step, quits, and is opened again (scripts/install-app.mjs).
 //
 //   npm run release              patch release (0.2.0 → 0.2.1)
 //   npm run release -- minor     minor release (0.2.0 → 0.3.0)
 //   npm run release -- major
-//   npm run release -- --no-install    publish only (Relay's update check installs it later)
+//   npm run release -- --no-install    publish only
 //
 // Checks first: on main, nothing uncommitted, typecheck + lint + unit tests (about a minute).
 // The UI suites are not run here: run them in the background before a big release.
@@ -13,6 +14,8 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkBuiltApp } from './check-app.mjs';
+import { installApp } from './install-app.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -49,11 +52,20 @@ try {
   const tag = `v${pkg.version}`;
   ok(`${before} → ${pkg.version}`);
 
-  step('Building the .vsix');
-  const vsix = path.join(ROOT, `${pkg.name}-${pkg.version}.vsix`);
-  fs.rmSync(vsix, { force: true });
-  show('npx', ['--yes', '@vscode/vsce', 'package', '--no-dependencies', '--out', vsix]);
-  ok(path.basename(vsix));
+  step('Building Relay.app');
+  show('npm', ['run', '-s', 'app:build']);
+  // (the packaging test: a built app that does not start, open a store and run the tool server is never released)
+  try {
+    await checkBuiltApp();
+  } catch (error) {
+    run('git', ['checkout', '--', 'package.json', 'package-lock.json']);
+    fail(`The built app failed its check, so nothing was released: ${error?.message ?? String(error)}`);
+  }
+  ok('the built app starts, opens a store and runs the agents\' tool server');
+  const zip = path.join(ROOT, 'release-build', `Relay-${pkg.version}-mac-arm64.zip`);
+  fs.rmSync(zip, { force: true });
+  run('ditto', ['-c', '-k', '--keepParent', path.join(ROOT, 'release-build', 'mac-arm64', 'Relay.app'), zip]);
+  ok(path.basename(zip));
 
   step('Commit, tag, push');
   // (the first release: everything so far)
@@ -67,16 +79,14 @@ try {
   ok(`${tag} pushed`);
 
   step('GitHub release');
-  run('gh', ['release', 'create', tag, vsix, '--title', `Relay ${tag}`, '--notes', `${last ? `Changes since ${last}` : 'Latest changes'}:\n\n${notes}`]);
-  ok(`release ${tag} with ${path.basename(vsix)}`);
+  run('gh', ['release', 'create', tag, zip, '--title', `Relay ${tag}`, '--notes', `${last ? `Changes since ${last}` : 'Latest changes'}:\n\n${notes}`]);
+  ok(`release ${tag} with ${path.basename(zip)}`);
 
   if (install) {
-    step('Installing');
-    // An ordinary extension now: installed with VS Code's own command line, no start-up flags needed
-    show('/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code', ['--install-extension', vsix, '--force']);
+    await installApp({ build: false });
   }
-  fs.rmSync(vsix, { force: true });
-  console.log(`\nReleased ${tag}.${install ? ' In each VS Code window: Developer: Restart Extensions (or reload the window) to use it.' : ''}`);
+  fs.rmSync(zip, { force: true });
+  console.log(`\nReleased ${tag}.${install ? ' Relay is open on the new version.' : ''}`);
 } catch (e) {
   fail(e?.stderr?.toString() || e?.message || String(e));
 }

@@ -1,0 +1,224 @@
+import * as assert from 'assert';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { useRecordsRoot } from '../runtime/records';
+import { Runtime } from '../runtime/Runtime';
+import { readSettings } from '../shared/settings';
+import { useWorkspace } from '../utils/Workspace';
+import { healthHost } from './health';
+import type { HostEnv } from './hostEnv';
+import { knowledgeHost } from './knowledge';
+import { createPlan } from './PlanService';
+import { screenRequests } from './screenRequests';
+import { subscriptionsHost } from './subscriptions';
+import { teamHost } from './team';
+import { planRequests } from './planRequests';
+import { windowRequests } from '../app/engine/windowRequests';
+import { slowPress, slowRequest } from './health';
+import { hostRequests } from '../shared/contracts/webviewProtocol';
+
+suite('The screens’ parts, wherever Relay runs', () => {
+  let tmp: string;
+  let runtime: Runtime;
+  const stops: (() => void)[] = [];
+  const told: string[] = [];
+  let saved: Record<string, unknown> = {};
+
+  setup(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-screens-')));
+    execFileSync('git', ['init', '-q', '-b', 'main', path.join(tmp, 'project')]);
+    runtime = new Runtime({ storePath: path.join(tmp, 'relay.db') });
+    saved = {};
+    told.length = 0;
+  });
+  teardown(async () => {
+    stops.splice(0).forEach((stop) => stop());
+    useRecordsRoot((project) => path.join(project, '.relay'));
+    useWorkspace(undefined);
+    await runtime.shutdown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  /** The app's way of running: records outside the project, settings from Relay's own, every question "not now". */
+  function inTheApp() {
+    const root = path.join(tmp, 'project');
+    const records = path.join(tmp, 'records');
+    useRecordsRoot((project) => (project === root ? records : path.join(project, '.relay')));
+    useWorkspace({ folders: () => [root], setting: (key) => saved[key], onSettingsChange: () => () => undefined, onFoldersChange: () => () => undefined });
+    const state = new Map<string, unknown>();
+    const env: HostEnv = {
+      root: () => root,
+      folders: () => [root],
+      installRoot: path.resolve(__dirname, '..', '..'),
+      version: '1.0.0',
+      runningIn: 'the Relay app',
+      storageDir: path.join(tmp, 'storage'),
+      watchRecords: () => () => undefined,
+      state: { get: (key) => state.get(key) as never, set: (key, value) => void state.set(key, value) },
+      settings: readSettings(() => undefined),
+      leadAgent: () => 'Lead',
+      openChat: () => undefined,
+      openToRead: async () => undefined,
+      openToEdit: async () => undefined,
+      ask: async () => undefined,
+      confirm: async () => false,
+      pick: async () => undefined,
+      withProgress: (_title, work) => work(),
+      notify: () => undefined,
+      copy: async () => undefined,
+      trash: async () => undefined,
+      openExternal: async () => undefined,
+      showText: async () => undefined,
+      showDiff: async () => undefined,
+      openSettings: async () => undefined,
+      showGit: async () => undefined,
+      runInTerminal: () => undefined,
+      writeAgents: async (agents) => void (saved.agents = agents),
+      onDispose: (stop) => void stops.push(stop),
+    };
+    const plan = createPlan(env, runtime, () => undefined);
+    const subs = subscriptionsHost(env, runtime, () => undefined);
+    const team = teamHost(env, runtime, subs.catalogs, () => undefined);
+    const knowledge = knowledgeHost(env, runtime, () => undefined);
+    const health = healthHost(env, runtime, () => undefined);
+    return { root, records, env, plan, screens: screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell: (topic) => told.push(topic) }) };
+  }
+
+  test('every part answers in the app: knowledge, team, AI tools, health, git, setup, folders', async () => {
+    const { root, screens } = inTheApp();
+    const h = screens.handlers;
+    assert.deepStrictEqual(((await h['host.knowledge.get']()) as { topics: unknown[] }).topics, []);
+    assert.ok(Array.isArray(((await h['host.team.get']()) as { agents: unknown[] }).agents));
+    assert.ok(Array.isArray(await h['host.subs.get']()));
+    assert.deepStrictEqual(((await h['host.health.get']()) as { now: unknown[] }).now, []);
+    assert.strictEqual(((await h['host.git.get']()) as { branch: string | null }).branch, 'main');
+    assert.strictEqual(((await h['host.setup.get']()) as { root: string }).root, root);
+    assert.deepStrictEqual(await h['host.folders'](), { folders: [{ name: 'project', path: root }] });
+  });
+
+  test('what the owner sends is remembered for Up and Down, once per message, in the project’s own state', async () => {
+    const { screens } = inTheApp();
+    const h = screens.handlers;
+    await h['host.said.add']({ text: 'fix the export button' });
+    await h['host.said.add']({ text: 'fix the export button' });
+    await h['host.said.add']({ text: 'and the camera' });
+    assert.deepStrictEqual(await h['host.said.get'](), { messages: ['fix the export button', 'and the camera'] });
+  });
+
+  test('a knowledge topic made by the owner is kept in the records outside the project', async () => {
+    const { root, records, screens } = inTheApp();
+    // (no dialogs yet in the app: the topic is made the way the extension's create makes it, then read back)
+    const { createArea } = await import('../team/Knowledge');
+    createArea(path.join(records, 'knowledge'), 'Payments', 'how card payments work', 'project', root);
+    const topics = ((await screens.handlers['host.knowledge.get']()) as { topics: { name: string; title: string }[] }).topics;
+    assert.deepStrictEqual(topics.map((topic) => topic.title), ['Payments']);
+    assert.strictEqual(fs.existsSync(path.join(root, '.relay')), false, 'nothing written into the project');
+  });
+
+  test('a quick check of a topic kept in the records outside the project is not refused as "not one of this project\'s own"', async () => {
+    const { root, records, screens } = inTheApp();
+    const { createArea } = await import('../team/Knowledge');
+    createArea(path.join(records, 'knowledge'), 'Payments', 'how card payments work', 'project', root);
+    const answer = (await screens.handlers['host.knowledge.refresh']({ name: 'payments', kind: 'quick' })) as { problem: string | null };
+    assert.notStrictEqual(answer.problem, "That topic is not one of this project's own.");
+  });
+
+  test('opening the setup card tells the screens', () => {
+    const { screens } = inTheApp();
+    screens.openSetup();
+    assert.deepStrictEqual(told, ['setup']);
+  });
+
+  /** What the app's window requests sent to the windows and the main process. */
+  function windowOut() {
+    const sent: { windows: unknown[]; main: unknown[] } = { windows: [], main: [] };
+    return { sent, out: { toWindows: (message: unknown) => void sent.windows.push(message), toMain: (message: unknown) => void sent.main.push(message), pickFiles: async () => [] as string[], log: { info: () => undefined } } };
+  }
+
+  test('the app answers every request the screens make', () => {
+    const { env, plan, screens } = inTheApp();
+    const answered = new Set([
+      ...Object.keys(screens.handlers),
+      ...Object.keys(planRequests(plan, { runtime, root: () => env.root(), changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() })),
+      ...Object.keys(windowRequests(env, runtime, windowOut().out, tmp)),
+    ]);
+    assert.deepStrictEqual(Object.keys(hostRequests).filter((name) => !answered.has(name)).sort(), []);
+  });
+
+  test('taking a project out of Relay is asked first, in the app\'s own dialog; only then is the main process told', async () => {
+    const { env } = inTheApp();
+    const asked: { message: string; detail?: string }[] = [];
+    let answer = false;
+    const window = windowOut();
+    const h = windowRequests({ ...env, confirm: async (question) => (asked.push(question), answer) }, runtime, window.out, tmp);
+    assert.deepStrictEqual(await h['host.project.remove'](), { removed: false });
+    assert.deepStrictEqual(window.sent.main, [], 'not agreed: nothing happens');
+    assert.match(asked[0].message, /^Remove .+ from Relay\?$/);
+    assert.match(asked[0].detail ?? '', /Nothing in its folder is touched, and its chats, roadmap and records are kept/);
+    answer = true;
+    assert.deepStrictEqual(await h['host.project.remove'](), { removed: true });
+    assert.deepStrictEqual(window.sent.main, [{ type: 'removeProject' }]);
+  });
+
+  test('the app shows a file in its own viewer, and says where it looked for one that is nowhere', async () => {
+    const { root, env } = inTheApp();
+    fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'docs', 'chart.png'), 'png');
+    const h = windowRequests(env, runtime, windowOut().out, tmp);
+    const found = (await h['host.viewer.inRelay']({ path: 'docs/chart.png' })) as { file: string; src: string; pdfWorker: string };
+    assert.strictEqual(found.file, path.join(root, 'docs', 'chart.png'));
+    assert.strictEqual(found.src, `relay-file://local${path.join(root, 'docs', 'chart.png')}`);
+    assert.match(found.pdfWorker, /^relay-file:\/\/local\/.*pdf\.worker\.min\.mjs$/);
+    // (found by the end of its path too)
+    assert.strictEqual(((await h['host.viewer.inRelay']({ path: 'chart.png' })) as { file: string }).file, path.join(root, 'docs', 'chart.png'));
+    const missing = (await h['host.viewer.inRelay']({ path: 'nowhere.md' })) as { file: string };
+    const said = (await h['host.viewer.read']({ file: missing.file })) as { looked?: string[] };
+    assert.deepStrictEqual(said.looked, [root]);
+  });
+
+  test('the viewer\'s buttons: edit opens VS Code at the line, the rest go to the computer', async () => {
+    const { env } = inTheApp();
+    const { sent, out } = windowOut();
+    const h = windowRequests(env, runtime, out, tmp);
+    const file = path.join(tmp, 'page.html');
+    await h['host.viewer.act']({ file, action: 'edit', line: 12 });
+    await h['host.viewer.act']({ file, action: 'reveal' });
+    await h['host.viewer.act']({ file, action: 'browser' });
+    await h['host.viewer.act']({ file, action: 'open' });
+    assert.deepStrictEqual(sent.main, [
+      { type: 'editor', path: file, line: 12 },
+      { type: 'reveal', path: file },
+      { type: 'browser', path: file },
+      { type: 'openPath', path: file },
+    ]);
+  });
+
+  test('what a chat changed in a file is shown against the file as it was when the chat began', async () => {
+    const { root, env } = inTheApp();
+    fs.mkdirSync(root, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    fs.writeFileSync(path.join(root, 'a.txt'), 'before\n');
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one'], { cwd: root });
+    // (a chat in the project, with the project as it was when it began)
+    const chat = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'fake', cwd: root });
+    runtime.journal.setBaseTree(chat.id, (await runtime.changes.snapshot(root)) as string);
+    fs.writeFileSync(path.join(root, 'a.txt'), 'after\n');
+    const compared: string[][] = [];
+    const h = windowRequests({ ...env, showDiff: async (left, right, title) => void compared.push([fs.readFileSync(left, 'utf8'), right, title]) }, runtime, windowOut().out, tmp);
+    assert.deepStrictEqual(await h['host.openDiff']({ sessionId: chat.id, path: path.join(root, 'a.txt') }), {});
+    assert.deepStrictEqual(compared, [['before\n', path.join(root, 'a.txt'), "a.txt (Coder's changes)"]]);
+    // (a file outside the chat's folder has no changes of the chat's to show)
+    assert.strictEqual(await h['host.openDiff']({ sessionId: chat.id, path: path.join(tmp, 'elsewhere.txt') }), undefined);
+  });
+  test('what is slow is decided in one place: a request that waits on the owner or starts an agent never is', () => {
+    assert.strictEqual(slowRequest('host.plan.get', 2000), true);
+    assert.strictEqual(slowRequest('host.plan.get', 900), false);
+    assert.strictEqual(slowRequest('host.plan.build', 9000), false);
+    assert.strictEqual(slowRequest('host.deleteChats', 9000), false);
+    assert.strictEqual(slowRequest('host.plan.tick', 2000), true);
+    assert.deepStrictEqual(slowPress('cockpit', 240.4), { kind: 'slow_screen', severity: 'warning', what: 'A press on the cockpit screen took 240 ms to show what it did.', count: 1, ids: ['press:cockpit'] });
+  });
+});

@@ -67,16 +67,11 @@ export class RunFolders {
       this.deps.log.info('worktree.in_place', { runId: run.id });
       return here;
     }
-    // A job for a roadmap slice: on the slice's own branch, cut from its milestone's branch and merged back
-    // into it (never into the user's checkout). Anything else works on a branch from the project as it is.
-    const milestones = runId && run.specPath ? this.deps.milestones?.() : undefined;
-    const milestone = milestones && run.specPath ? milestones.forSpec(here.cwd, run.specPath) : undefined;
-    const home = milestones && milestone ? await milestones.ensure(here.cwd, milestone) : undefined;
-    if (home && !home.ok) {
-      throw new Error(home.detail);
-    }
+    // A job for a roadmap slice: on the slice's own branch, cut from the project and added straight back into it once
+    // it is proven (stage 2, B.2: a milestone is a group of slices, not a branch). Anything else works on a branch
+    // from the project as it is.
     const slice = run.specPath ? path.posix.basename(run.specPath.replace(/\\/g, '/')).replace(/\.md$/i, '') : '';
-    const made = await worktrees.create(home?.ok ? { folder: here.cwd, label, runId: run.id, branch: `slice/${slice}`, targetId: home.value.worktree.id } : { folder: here.cwd, label, runId: run.id });
+    const made = await worktrees.create(slice ? { folder: here.cwd, label, runId: run.id, branch: `slice/${slice}` } : { folder: here.cwd, label, runId: run.id });
     if (!made.ok) {
       throw new Error(made.detail);
     }

@@ -1,8 +1,16 @@
 import type { UsageLimit } from '../../shared/contracts/usage';
 
-/** "Weekly · all models" → "Weekly limit"; other labels stay as Claude names them. */
-function limitLabel(label: string): string {
-  return label === 'Weekly · all models' ? 'Weekly limit' : label;
+/**
+ * One name for each of Claude's limits, whichever way its `/usage` worded it: "Weekly · all models" and "Current
+ * week (all models)" → "Weekly limit"; "Weekly · Fable" and "Current week (Fable)" → "Weekly Fable limit". Two names
+ * for one limit were two rows, and an old 100% under one hid the 2% under the other (the owner, 2026-11-28).
+ */
+export function limitLabel(label: string): string {
+  if (label === 'Weekly · all models') {
+    return 'Weekly limit';
+  }
+  const weekly = /^Weekly · (.+)$/.exec(label);
+  return weekly ? `Weekly ${weekly[1]} limit` : label;
 }
 
 /** "Oct 7, 3:00 PM GMT+7" (no year) → epoch ms of the next such moment. */

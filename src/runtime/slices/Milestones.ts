@@ -55,12 +55,19 @@ export interface MilestonesDeps {
   roadmap(project: string): RoadmapMilestone[] | undefined;
   /** Runs the project's tests in a folder, on behalf of a job (see Checks.run). */
   check(input: { runId: string; cwd: string; project: string }): Promise<CheckOutcome>;
+  /**
+   * The one line everything that goes into the owner's project waits in (a slice's or a chat's work, a milestone): a
+   * milestone is brought up to date, tested and merged in its turn, so nothing goes in on a combination never tested.
+   */
+  inLine?<T>(work: () => Promise<T>): Promise<T>;
   /** A finished milestone is merged by itself (the default). */
   autoMerge(): boolean;
   /** When the owner reviews an outcome before it is merged (never, unless they asked to be asked). */
   outcomeReview?(project: string): OutcomeReview;
   /** The milestone is merged and its worktree is about to go: anything still using that folder (the product running from it) is stopped first. */
   retiring?(project: string, key: string): Promise<void>;
+  /** Just before a milestone goes into the project: the owner's data is backed up. A problem in a line, or null. */
+  beforeMerge?(project: string, title: string): Promise<string | null>;
   /** Has an agent settle a clash left under way in the milestone's worktree (see Runtime.settleClash). True when it is settled. */
   settle(input: { title: string; worktreeId: string; runId: string; files: string[] }): Promise<boolean>;
   /**
@@ -112,6 +119,15 @@ export class Milestones {
     clearTimeout(this.soon);
     clearInterval(this.timer);
     this.soon = this.timer = this.stopListening = undefined;
+  }
+
+  /** Forgets a milestone the owner deleted: one made again later under the same name starts fresh, not "Merged". */
+  forget(project: string, key: string): void {
+    const record = this.get(project, key);
+    if (record) {
+      this.deps.core.run('DELETE FROM milestones WHERE id = ?', record.id);
+      this.deps.core.emit({ table: 'milestones', op: 'update', id: record.id });
+    }
   }
 
   get(project: string, key: string): MilestoneRecord | undefined {
@@ -185,23 +201,16 @@ export class Milestones {
     if (this.stopped) {
       return;
     }
+    // Stage 2 (B.2): a milestone is a group of slices, not a branch, and no new milestone branch is made. One left by an
+    // earlier version, holding slices already merged into it, is brought into the project as it is, tested like any
+    // merge, as soon as nothing is still being built into it; it does not wait for the rest of its slices, nor for a
+    // review of the milestone (there is none now)
     for (const record of this.deps.core.all<MilestoneRecord>(`SELECT ${COLUMNS} FROM milestones WHERE state IN ('open', 'awaiting', 'merging') AND worktree_id IS NOT NULL`)) {
       if (this.merging.has(record.id) || this.tried.has(record.id) || !this.deps.autoMerge()) {
         continue;
       }
-      if (!this.finished(record)) {
-        // (a slice was added to it while it waited for the owner: it is open again until that one is done)
-        if (record.state === 'awaiting') {
-          this.set(record, 'open', null);
-        }
-        continue;
-      }
-      // The owner asked to review each milestone before it is merged (with or without each slice as well): it waits for them, once
-      const asked = (this.deps.outcomeReview?.(record.project) ?? 'never') !== 'never' && !this.approvedAt(record);
-      if (asked) {
-        if (record.state !== 'awaiting') {
-          this.set(record, 'awaiting', null);
-        }
+      const intoIt = this.deps.worktrees()?.list().some((worktree) => worktree.targetId === record.worktreeId && worktree.state === 'ready');
+      if (intoIt) {
         continue;
       }
       if (record.state === 'awaiting') {
@@ -292,7 +301,11 @@ export class Milestones {
     return null;
   }
 
-  private async merge(record: MilestoneRecord, again = false): Promise<void> {
+  private merge(record: MilestoneRecord, again = false): Promise<void> {
+    return this.deps.inLine ? this.deps.inLine(() => this.mergeNow(record, again)) : this.mergeNow(record, again);
+  }
+
+  private async mergeNow(record: MilestoneRecord, again = false): Promise<void> {
     const { git, log } = this.deps;
     const worktrees = this.deps.worktrees();
     const worktree = record.worktreeId ? worktrees?.get(record.worktreeId) : undefined;
@@ -333,6 +346,11 @@ export class Milestones {
         await worktrees.commit(worktree.id, `Fix the tests on the whole milestone: ${record.title}`);
         checked = await this.deps.check({ runId, cwd: worktree.path, project: worktree.repoRoot });
       }
+      // (Relay is quitting: a question cancelled or a run cut off by the quit is no verdict. It stays merging, and is
+      // merged when Relay next starts)
+      if (this.stopped) {
+        return;
+      }
       if (checked.kind === 'refused') {
         return this.set(record, 'failed', 'the tests were not allowed to run on the whole milestone');
       }
@@ -341,16 +359,22 @@ export class Milestones {
       }
     }
     const blocking = (detail: string) => /^in the way: (.+?)\. /.exec(detail);
+    const unsafe = await this.deps.beforeMerge?.(record.project, record.title);
+    if (unsafe) {
+      return this.set(record, 'failed', `${unsafe.replace(/\.$/, '')}, so it was not merged`);
+    }
     const merged = await worktrees.merge(worktree.id, `Milestone: ${record.title}`, { strict: true });
     // Only Relay's own folder in the way (left uncommitted in the project a moment ago): it is kept committed, as it
     // is, and the merge is gone through again from the top. The owner is not asked about Relay's files
     const own = merged.ok ? [] : (blocking(merged.detail)?.[1].split(', ') ?? []);
     if (!again && own.length && own.every((file) => file.replace(/\\/g, '/').startsWith('.relay/')) && (await worktrees.keepRelay(worktree.repoRoot).catch(() => false))) {
-      return this.merge(record, true);
+      // (again in the turn it already has in the line: through the line it would wait behind itself for ever)
+      return this.mergeNow(record, true);
     }
     // The project moved on between bringing it into the milestone and merging (a commit made meanwhile): once more from the top
     if (!merged.ok && !again && !blocking(merged.detail) && /did not apply cleanly/.test(merged.detail)) {
-      return this.merge(record, true);
+      // (again in the turn it already has in the line: through the line it would wait behind itself for ever)
+      return this.mergeNow(record, true);
     }
     if (!merged.ok) {
       const inWay = blocking(merged.detail);

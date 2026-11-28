@@ -63,7 +63,7 @@ export class Orchestrator {
   /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
   /** Jobs whose work is being added to the project now: no new work starts in their copy until it is done. */
   readonly landing = new Set<string>();
-  private readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean }>();
+  private readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] }>();
   /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
   private readonly background = new Set<Promise<unknown>>();
 
@@ -104,7 +104,7 @@ export class Orchestrator {
   }
 
   /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
-  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Folders outside its working folder it may work in too (a knowledge topic kept in Relay's records). */ folders?: string[]; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
     const caller = run.coordinatorSessionId;
     const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
     if (!created.ok) {
@@ -114,8 +114,8 @@ export class Orchestrator {
     // A task that must only look is never given to a chat that may change files: a new chat is opened for it
     const reuse = input.sessionId && input.lookOnly && !this.deps.journal.getSession(input.sessionId)?.runner?.lookOnly ? undefined : input.sessionId;
     const ended = this.observe(taskId);
-    if (input.differFromSession || input.route || input.lookOnly || input.mayChange) {
-      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route, lookOnly: input.lookOnly, mayChange: input.mayChange };
+    if (input.differFromSession || input.route || input.lookOnly || input.mayChange || input.folders?.length) {
+      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route, lookOnly: input.lookOnly, mayChange: input.mayChange, folders: input.folders };
       this.rivals.set(taskId, options);
       // (kept with the task too: one restarted after the window closed is started the same way)
       this.deps.store.setTaskOptions(taskId, JSON.parse(JSON.stringify(options)) as Record<string, unknown>);
@@ -128,6 +128,17 @@ export class Orchestrator {
       return started;
     }
     return ok({ taskId, dispatchId: started.value.dispatchId as string, ended });
+  }
+
+  /**
+   * A task that only looks and answers (research, a diagnosis, a design question): whoever does it may not change
+   * files, and works in its coordinator's own folder. In a chat that is not building a slice, every task is one: a
+   * change to the project is a slice (stage 2, docs/plans/relay-app.md B.1).
+   */
+  lookOnlyTask(taskId: string): void {
+    const options = { ...((this.deps.store.taskOptions(taskId) as Record<string, unknown> | undefined) ?? {}), lookOnly: true };
+    this.rivals.set(taskId, options);
+    this.deps.store.setTaskOptions(taskId, options);
   }
 
   /** For a runtime procedure: its one message to the coordinator, when it ends. */
@@ -201,6 +212,15 @@ export class Orchestrator {
       }
     }
     for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
+      // A worker that was being stopped when the window closed, or whose runner's exit could not be seen: after a
+      // restart its runner is surely gone. It is stopped, so it no longer holds the job open or a worker's place
+      for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'stop_unknown')) {
+        store.setDispatchState(dispatch.id, 'stopped');
+        const task = store.getTask(dispatch.taskId);
+        if (task && (task.state === 'dispatched' || task.state === 'blocked')) {
+          store.setTaskState(task.id, 'failed', { result: { reason: 'stopped', dispatchId: dispatch.id } });
+        }
+      }
       for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'ready' || candidate.state === 'start_unknown')) {
         if (dispatch.sessionId && this.deps.sessions.isLive(dispatch.sessionId)) {
           continue;
@@ -240,6 +260,17 @@ export class Orchestrator {
     }
     if (this.depthOf(session) >= this.limits.maxDepth) {
       return refuse('conflict', `workers may not start runs of their own at this depth (limit ${this.limits.maxDepth}); do the work yourself or report back`);
+    }
+    // (one job per slice: a slice already being built in another job is not started a second time, whatever form its path is given in)
+    if (input.specPath) {
+      const key = sliceKey(input.specPath);
+      // (another job of it that is really at work: its chat working, or a build of it running. A job of a failed
+      // build that was left open is no bar to starting it again)
+      const atWork = (run: { id: string; coordinatorSessionId: string }) => ['working', 'starting'].includes(this.deps.journal.getSession(run.coordinatorSessionId)?.state ?? '') || this.deps.store.listLoops(run.id).some((loop) => loop.state === 'running');
+      const other = this.deps.store.listRuns().find((run) => run.state === 'active' && run.specPath && sliceKey(run.specPath) === key && run.coordinatorSessionId !== caller && atWork(run));
+      if (other) {
+        return refuse('conflict', `that slice is already being built in another job (${other.id}); it is not started a second time`);
+      }
     }
     const run = this.deps.store.createRun({ objective: input.objective, coordinatorSessionId: caller, specPath: input.specPath, worktreeId: session.worktreeId });
     this.deps.log.info('run.created', { runId: run.id, coordinator: caller });
@@ -355,7 +386,9 @@ export class Orchestrator {
     }
     store.setTaskState(task.id, 'dispatched');
     this.deps.log.info('dispatch.created', { runId: task.runId, taskId: task.id, dispatchId: created.value.id, attempt: created.value.attempt, agent: input.agent });
-    this.later(this.launch(run.value, task, created.value, input.worktree ?? 'run', reuse));
+    // (a helper that only looks works in its coordinator's own folder: it changes nothing, so it needs no copy)
+    const looks = (store.taskOptions(task.id) as { lookOnly?: boolean } | undefined)?.lookOnly === true;
+    this.later(this.launch(run.value, task, created.value, input.worktree ?? (looks ? 'current' : 'run'), reuse));
     return ok({
       dispatchId: created.value.id,
       taskId: task.id,
@@ -386,7 +419,7 @@ export class Orchestrator {
           worktreeId: folder.worktreeId,
           parentSessionId: coordinator.id,
           dispatchId: dispatch.id,
-          ...(this.rivals.get(task.id) ?? (this.deps.store.taskOptions(task.id) as { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean } | undefined) ?? {}),
+          ...(this.rivals.get(task.id) ?? (this.deps.store.taskOptions(task.id) as { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] } | undefined) ?? {}),
         });
         this.rivals.delete(task.id);
         session = opened.ok ? opened.value : undefined;
@@ -718,8 +751,12 @@ export class Orchestrator {
         unknown = store.listProcesses({ sessionId: dispatch.sessionId }).some((process) => process.state === 'exit_unknown');
       }
     }
-    if (store.getDispatch(dispatch.id)?.state === 'stopping') {
+    const now = store.getDispatch(dispatch.id)?.state;
+    if (now === 'stopping') {
       store.setDispatchState(dispatch.id, unknown ? 'stop_unknown' : 'stopped');
+    } else if (now === 'stop_unknown' && !unknown) {
+      // (stopped again, and this time its runner is seen to be gone)
+      store.setDispatchState(dispatch.id, 'stopped');
     }
     const task = store.getTask(dispatch.taskId);
     if (task && (task.state === 'dispatched' || task.state === 'blocked')) {
@@ -1005,4 +1042,11 @@ export class Orchestrator {
   private nameOf(address: string): string {
     return this.deps.journal.getSession(address)?.agentName ?? (address === 'user' ? 'the user' : 'Relay');
   }
+}
+
+/** A slice's plan path in one form, however it was given (absolute, relative, records folder or project): from its milestones/ part on. */
+function sliceKey(specPath: string): string {
+  const path = specPath.replace(/\\/g, '/');
+  const at = path.lastIndexOf('milestones/');
+  return at >= 0 ? path.slice(at) : path;
 }
