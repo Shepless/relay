@@ -44,8 +44,8 @@ function SliceBox({ data }: NodeProps<Node<SliceData>>) {
       <span className="k-map-top">
         <span className={`k-map-dot k-map-dot-${stands.tone}`} aria-hidden="true" />
         <span className="k-map-num">{entry.n}</span>
-        <span>{stands.word}</span>
-        {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : null}
+        {/* (what it waits on is said once: by its pill when it waits on the owner, else in words) */}
+        {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : <span>{stands.word}</span>}
       </span>
       <span className="k-map-title">{entry.slice.title}</span>
       {/* (where its arrows meet it: in from the left, out to the right; not shown, nothing is joined by hand) */}

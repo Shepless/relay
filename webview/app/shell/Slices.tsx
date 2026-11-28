@@ -208,7 +208,7 @@ export function runToReview(run: Running | undefined, key: string, it: { /** "sl
       <p className="k-line">
         {mine.state === 'starting' || mine.state === 'stopping' ? <Spinner /> : <Mark of={mine.state === 'running' ? 'done' : 'bad'} />}
         <span className="k-hint">
-          {mine.state === 'starting' ? `Starting this ${it.kind}. It can take a moment…` : mine.state === 'stopping' ? 'Stopping it…' : mine.state === 'failed' ? `It did not start: ${mine.reason ?? 'no reason was given'}. The log is on Home, under Run.` : `Running ${it.name}${mine.url ? ` at ${mine.url}` : ''} · not merged yet · ${mine.copied ? 'on a copy of your content' : 'starting empty'}. ${it.stops}`}
+          {mine.state === 'starting' ? `Starting this ${it.kind}. It can take a moment…` : mine.state === 'stopping' ? 'Stopping it…' : mine.state === 'failed' ? `It did not start: ${mine.reason ?? 'no reason was given'}. The log is on Home, under Run.` : `Running ${it.name}${mine.url ? ` at ${mine.url}` : ''} · not in your project yet · ${mine.copied ? 'on a copy of your data' : 'starting empty'}. ${it.stops}`}
         </span>
       </p>
     ) : null,
@@ -220,7 +220,7 @@ function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: Slice
   const { slice } = entry;
   const checks = checksOf(slice);
   const revision = (slice.revisions ?? []).at(-1)?.n ?? 1;
-  const shown = runToReview(act.run, sliceTarget(slice.specPath), { kind: 'slice', name: `slice ${entry.n}`, runs: 'Runs this slice from its own copy, on a copy of your content: it is not merged anywhere yet.', stops: 'It stops when you approve or ask for changes.' });
+  const shown = runToReview(act.run, sliceTarget(slice.specPath), { kind: 'slice', name: `slice ${entry.n}`, runs: 'Runs this slice from its own copy, on a copy of your data: it is not in your project yet.', stops: 'It stops when you approve or ask for changes.' });
   return (
     <ReviewCard
       title="Does it do what you asked?"
@@ -235,8 +235,10 @@ function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: Slice
       {slice.outcome && onEvidence ? <p className="rl-outcome">{slice.outcome}</p> : null}
       {shown?.line}
       <p className="rl-muted">
-        {checks.total ? `${checks.met} of ${checks.total} checks met. ` : ''}Approving merges it. Asking for changes sends it back to Build with your words.
+        {checks.total ? `${checks.met} of ${checks.total} checks met. ` : ''}Approving puts it into your project. Asking for changes sends it back to Build with your words.
       </p>
+      {/* (said before it is run, not only once it runs: what is entered there is not kept) */}
+      <p className="rl-muted">This runs on a copy of your data. What you enter here won’t be kept.</p>
     </ReviewCard>
   );
 }
@@ -1139,7 +1141,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
             <div className="git-body">
               <Facts
                 rows={[
-                  ['Merges into', milestone.record ? <><Code>{milestone.record.branch}</Code>, then <Code>{milestone.record.baseBranch ?? 'your branch'}</Code> with the milestone</> : "Its milestone's branch, made when its first slice starts"],
+                  // (a milestone branch only for one left by an earlier version: it is brought into the project as it is)
+                  ['Merges into', milestone.record ? <><Code>{milestone.record.branch}</Code>, then <Code>{milestone.record.baseBranch ?? 'your branch'}</Code></> : 'Your project, once it is proven'],
                   ['Merged', slice.record?.mergeCommit ? <>Into <Code>{slice.record.mergedInto ?? 'your branch'}</Code> as <Code>{slice.record.mergeCommit}</Code></> : phase === 'done' ? 'Yes' : 'Not yet'],
                 ]}
               />

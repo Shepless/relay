@@ -25,7 +25,7 @@ export const PHASE_MEANS: Record<Step, string> = {
   test: "Relay runs the project's tests on exactly what was built",
   review: 'The reviewers read the code and rule on each check; what they find goes back to Build',
   yours: 'You judge whether it does what you asked, from the evidence, and approve it or ask for changes; you are not asked to read code',
-  merging: "Merged into its milestone's branch by Relay; a clash is settled by its builder",
+  merging: 'Added into your project by Relay once it is proven; a clash is settled by its builder',
   done: 'Merged. Done means merged, nothing else',
 };
 

@@ -211,8 +211,8 @@ function Card({ entry, waiting, current, lifted, onOpen, onAgree, onOnly, onLift
         {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : null}
       </span>
       <span className="k-bcard-title">{entry.slice.title}</span>
-      {/* (said once: a Failed pill at the top is not said again under the title) */}
-      {action && ACTION_WORD[action] === stands.word ? null : (
+      {/* (said once: what it waits on the owner for is its pill at the top, not said again under the title) */}
+      {action ? null : (
         <span className="k-bcard-meta">
           <span className={action ? `k-actpill k-act-${action}` : `k-chip${stands.tone === 'quiet' || stands.tone === 'agreed' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>
         </span>

@@ -52,7 +52,7 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     /** A slice's plan must be agreed by the owner before it is built ('required'), or is taken as written ('off'). */
     planReview: (): 'required' | 'off' => (setting('plan.review') === 'off' ? 'off' : 'required'),
     /** When the owner reviews an outcome before it is merged: never, each slice, or each milestone. */
-    outcomeReview: (): 'never' | 'slice' | 'milestone' => ((value) => (value === 'slice' || value === 'milestone' ? value : 'never'))(setting('review.outcome')),
+    outcomeReview: (): 'never' | 'slice' => (setting('review.outcome') === 'slice' || setting('review.outcome') === 'milestone' ? 'slice' : 'never'),
     tickWhenDone: () => setting('plan.tickWhenDone'),
     healthWatch: () => setting('health.watch'),
     checkKnowledgeSources: () => setting('knowledge.checkSources'),

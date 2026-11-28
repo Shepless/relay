@@ -336,12 +336,11 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
             <Setting name="Approve the work yourself" help={OUTCOME_MEANS[outcome ?? 'never']}>
               <Select
                 label="Approve the work yourself"
-                value={outcome ?? 'never'}
+                value={outcome === 'milestone' ? 'slice' : (outcome ?? 'never')}
                 onChange={(value) => chooseOutcome(value as 'never' | 'slice' | 'milestone')}
                 options={[
-                  { value: 'never', label: 'Never: merged by itself' },
-                  { value: 'slice', label: 'Each slice and milestone' },
-                  { value: 'milestone', label: 'Each milestone' },
+                  { value: 'never', label: 'Never: added by itself' },
+                  { value: 'slice', label: 'Each slice' },
                 ]}
               />
             </Setting>
@@ -378,9 +377,10 @@ const REVIEW_MEANS: Record<'required' | 'off', string> = {
   off: 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.',
 };
 const OUTCOME_MEANS: Record<'never' | 'slice' | 'milestone', string> = {
-  never: "Nothing waits for you. A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged into your branch by itself.",
-  slice: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, or ask for changes. The finished milestone waits for you again before it is merged. You are not asked to read code.',
-  milestone: 'Slices are merged into their milestone by themselves. Only the finished milestone waits for you, before it is merged into your branch.',
+  never: "Nothing waits for you. A slice goes into your project by itself once Relay's reviewers approve it.",
+  slice: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, which puts it into your project, or ask for changes. You are not asked to read code.',
+  // (an older value, read as each slice)
+  milestone: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, which puts it into your project, or ask for changes. You are not asked to read code.',
 };
 
 type SettingsTab = 'general' | 'approvals';

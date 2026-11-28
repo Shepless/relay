@@ -201,23 +201,16 @@ export class Milestones {
     if (this.stopped) {
       return;
     }
+    // Stage 2 (B.2): a milestone is a group of slices, not a branch, and no new milestone branch is made. One left by an
+    // earlier version, holding slices already merged into it, is brought into the project as it is, tested like any
+    // merge, as soon as nothing is still being built into it; it does not wait for the rest of its slices, nor for a
+    // review of the milestone (there is none now)
     for (const record of this.deps.core.all<MilestoneRecord>(`SELECT ${COLUMNS} FROM milestones WHERE state IN ('open', 'awaiting', 'merging') AND worktree_id IS NOT NULL`)) {
       if (this.merging.has(record.id) || this.tried.has(record.id) || !this.deps.autoMerge()) {
         continue;
       }
-      if (!this.finished(record)) {
-        // (a slice was added to it while it waited for the owner: it is open again until that one is done)
-        if (record.state === 'awaiting') {
-          this.set(record, 'open', null);
-        }
-        continue;
-      }
-      // The owner asked to review each milestone before it is merged (with or without each slice as well): it waits for them, once
-      const asked = (this.deps.outcomeReview?.(record.project) ?? 'never') !== 'never' && !this.approvedAt(record);
-      if (asked) {
-        if (record.state !== 'awaiting') {
-          this.set(record, 'awaiting', null);
-        }
+      const intoIt = this.deps.worktrees()?.list().some((worktree) => worktree.targetId === record.worktreeId && worktree.state === 'ready');
+      if (intoIt) {
         continue;
       }
       if (record.state === 'awaiting') {

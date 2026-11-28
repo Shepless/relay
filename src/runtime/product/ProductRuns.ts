@@ -64,13 +64,11 @@ export class ProductRuns {
     }
   }
 
-  /** What can be run: main, and every milestone that has work in a worktree of its own. */
+  /**
+   * What can be run: the project itself, with the owner's real data (stage 2, B.3a: a milestone has no branch to run
+   * from), and a slice that waits for the owner's review, from its own copy on a copy of their data.
+   */
   targets(project: string): RunTarget[] {
-    const worktrees = this.deps.worktrees();
-    const open = this.deps
-      .milestones()
-      .list(project)
-      .filter((milestone) => milestone.state !== 'done' && milestone.worktreeId && worktrees?.get(milestone.worktreeId)?.state === 'ready');
     // A slice the owner is asked to review, with its work still in its own copy: looked at before it is merged
     const waiting = this.deps
       .slices()
@@ -78,7 +76,6 @@ export class ProductRuns {
       .filter((slice) => slice.state === 'awaiting' && this.copyOf(slice.runId));
     return [
       { key: MAIN_TARGET, title: 'main (what is merged)', kind: 'main' as const },
-      ...open.map((milestone) => ({ key: milestone.key, title: `${milestone.title} (in progress)`, kind: 'milestone' as const })),
       ...waiting.map((slice) => ({ key: sliceTarget(slice.specPath), title: `${path.posix.basename(slice.specPath, '.md')} (your review)`, kind: 'slice' as const, specPath: slice.specPath })),
     ];
   }
@@ -360,9 +357,7 @@ export class ProductRuns {
       const slice = this.deps.slices().list(project).find((candidate) => sliceTarget(candidate.specPath) === target);
       return slice?.state === 'awaiting' ? this.copyOf(slice.runId) : undefined;
     }
-    const milestone = this.deps.milestones().get(project, target);
-    const worktree = milestone?.worktreeId ? this.deps.worktrees()?.get(milestone.worktreeId) : undefined;
-    return worktree?.state === 'ready' ? worktree.path : undefined;
+    return undefined;
   }
 
   /** Copies the owner's content into the trial run's folder. True when there was content to copy and it was. */

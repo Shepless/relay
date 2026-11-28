@@ -192,10 +192,10 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     const started: string[] = [];
     const page = (product: unknown, asked?: Asked) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab="evidence" onTab={noop} act={{ ...sliceAct, run: runningOf(product as never, { start: (target) => void started.push(target), stop: noop, open: noop, log: noop, setup: noop }, asked) }} history={[]} job={undefined} now={NOW} />);
     // Not running: the way to look at it comes before Approve
-    assert.match(page(view(null)), /<div class="k-line"><button type="button" class="k-btn"[^>]*title="Runs this slice from its own copy, on a copy of your content: it is not merged anywhere yet\."[^>]*>.*?Run this slice<\/button><button type="button" class="k-btn k-btn-primary">Approve R1<\/button><button type="button" class="k-btn">Ask for changes<\/button>/);
+    assert.match(page(view(null)), /<div class="k-line"><button type="button" class="k-btn"[^>]*title="Runs this slice from its own copy, on a copy of your data: it is not in your project yet\."[^>]*>.*?Run this slice<\/button><button type="button" class="k-btn k-btn-primary">Approve R1<\/button><button type="button" class="k-btn">Ask for changes<\/button>/);
     // Running: where, that it is not merged, and that deciding stops it; Open it and Stop take the button's place
     const running = page(view({ target: key, state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }));
-    assert.match(running, /Running slice \d+ at http:\/\/localhost:5173 · not merged yet · on a copy of your content\. It stops when you approve or ask for changes\./);
+    assert.match(running, /Running slice \d+ at http:\/\/localhost:5173 · not in your project yet · on a copy of your data\. It stops when you approve or ask for changes\./);
     assert.match(running, />Open it<span[^>]*><\/span><\/button><button type="button" class="k-btn">Stop running it<\/button><button type="button" class="k-btn k-btn-primary">Approve R1</);
     // Starting or stopping takes a while and is said: a button that cannot be pressed, and a line with a turning ring
     const starting = page(view({ target: key, state: 'starting', url: null, reason: null, copied: true, startedAt: NOW }));
@@ -238,7 +238,7 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
 
   test('its page asks one thing, with Approve and Ask for changes; the evidence is under it on Evidence', () => {
     const overview = render('overview');
-    assert.match(overview, /Waiting on you<\/h2><section class="k-box rl-review">.*?Ready for your review<\/span>.*?<h3>Does it do what you asked\?<\/h3><p class="rl-outcome">Presets can be saved and loaded\.<\/p>.*?2 of 2 checks met\. Approving merges it\. Asking for changes sends it back to Build with your words\./);
+    assert.match(overview, /Waiting on you<\/h2><section class="k-box rl-review">.*?Ready for your review<\/span>.*?<h3>Does it do what you asked\?<\/h3><p class="rl-outcome">Presets can be saved and loaded\.<\/p>.*?2 of 2 checks met\. Approving puts it into your project\. Asking for changes sends it back to Build with your words\./);
     assert.match(overview, /<button[^>]*>Approve R1<\/button><button[^>]*>Ask for changes<\/button><button[^>]*>See the evidence<\/button>/);
     const evidence = render('evidence');
     assert.match(evidence, /Approve R1<\/button><button[^>]*>Ask for changes<\/button><\/div><\/section>.*?<span>Checks<\/span>/);
@@ -272,7 +272,7 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     assert.match(reviewed(product(null)), /<button type="button" class="k-btn"[^>]*title="Runs this milestone&#x27;s work so far[^"]*"[^>]*>.*?Run this milestone<\/button><button[^>]*>Approve the milestone<\/button>/);
     assert.match(reviewed(product(null), { what: 'start', target: 'v1' }), /disabled="">.*Starting…<\/button><button[^>]*>Approve the milestone</);
     const up = reviewed(product({ target: 'v1', state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }));
-    assert.match(up, /Running this milestone at http:\/\/localhost:5173 · not merged yet · on a copy of your content\. It stops when you approve\./);
+    assert.match(up, /Running this milestone at http:\/\/localhost:5173 · not in your project yet · on a copy of your data\. It stops when you approve\./);
     assert.match(up, />Open it<span[^>]*><\/span><\/button><button type="button" class="k-btn">Stop running it<\/button><button[^>]*>Approve the milestone</);
     // (and Home's Run says the same of it at the same moment)
     assert.match(renderToStaticMarkup(<RunControl run={runningOf(product({ target: 'v1', state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }), acts)} />), />Stop<\/button>.*Running at http:\/\/localhost:5173/);
@@ -450,7 +450,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     // (git has its own tab: History says nothing of branches)
     assert.doesNotMatch(page('01', 'history'), /Where it merges/);
     assert.match(page('01', 'git'), /<div class="k-stack"><section class="k-panel" aria-label="Where it merges" data-open="true">/);
-    assert.match(page('04', 'git'), /Merges into<\/dt><dd><code class="k-code">milestone\/v1<\/code>, then <code class="k-code">main<\/code> with the milestone<\/dd>.*?<dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
+    assert.match(page('04', 'git'), /Merges into<\/dt><dd><code class="k-code">milestone\/v1<\/code>, then <code class="k-code">main<\/code><\/dd>.*?<dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
     assert.match(page('01', 'git'), /Into <code class="k-code">milestone\/v1<\/code> as <code class="k-code">3f2a91c<\/code>/);
   });
 

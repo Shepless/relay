@@ -1263,7 +1263,17 @@ export class Runtime {
         return { problem: stopped.ok ? null : (stopped.detail ?? 'Its build could not be stopped.') };
       },
       'slice.requestChanges': (params) => ({ problem: this.requestChanges(params.project, params.specPath, params.text.trim()) }),
-      'project.commitFirst': async (params) => ({ problem: await this.milestones.commitFirst(params.project, params.message) }),
+      'project.commitFirst': async (params) => {
+        const problem = await this.milestones.commitFirst(params.project, params.message);
+        if (!problem) {
+          // (a slice held because the owner's changes were in the way goes in now, as a milestone did: stage 2, where
+          // slices go straight into the project)
+          for (const record of this.sliceRecords.list(params.project).filter((candidate) => candidate.state === 'failed' && candidate.runId && this.orchestration.landingOf(candidate.runId)?.state === 'in_the_way')) {
+            this.sliceRecords.retry(params.project, record.specPath);
+          }
+        }
+        return { problem };
+      },
       'product.get': (params) => this.product.view(params.project),
       'product.start': (params) => this.product.start(params.project, params.target),
       'product.stop': (params) => this.product.stop(params.project),
