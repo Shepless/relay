@@ -13,12 +13,11 @@ suite('The menu bar and notifications: what needs the owner', () => {
     assert.deepEqual(noticeOf({ key: 'slice:x', about: 'slice', why: 'agree', specPath: '.relay/milestones/M4/03.md' }, plan, 'argus')?.body, 'Plan to agree: Ans key logic');
     assert.deepEqual(noticeOf({ key: 'slice:x', about: 'slice', why: 'failed', specPath: '.relay/milestones/M4/03.md' }, plan, 'argus')?.open, { kind: 'slice', specPath: '.relay/milestones/M4/03.md' });
     assert.equal(noticeOf({ key: 'slice:x', about: 'slice', why: 'review', specPath: '.relay/milestones/M4/03.md' }, plan, 'argus'), undefined);
-    assert.equal(noticeOf({ key: 'add:r', about: 'chat', why: 'add' }, plan, 'argus'), undefined);
   });
 
   test('the count is told as it changes; a need already waiting at start does not notify, a new one does, once', async () => {
     let plan = { milestones: [{ id: 'M4', slices: [slice('03.md', 'Ans key logic', { status: 'draft' })], record: null }], planReview: 'required' };
-    let dashboard = { needsYou: [] as unknown[], copies: [] };
+    let dashboard = { needsYou: [] as unknown[] };
     const hub = new ViewHub({ plan: { build: () => plan, tables: 'all', everyMs: 1 }, dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 } });
     const counts: number[] = [];
     const kinds: string[] = [];
@@ -26,7 +25,7 @@ suite('The menu bar and notifications: what needs the owner', () => {
     const stop = watchNeeds(hub, 'argus', { count: (n, by) => (counts.push(n), kinds.push(Object.entries(by).filter(([, count]) => count).map(([kind, count]) => `${kind} ${count}`).join(', '))), notify: (notice) => notices.push(notice) });
     await settle(10);
     assert.deepEqual([counts, notices.length], [[1], 0], 'the plan to agree was already waiting');
-    dashboard = { needsYou: [ask()], copies: [] };
+    dashboard = { needsYou: [ask()] };
     hub.changed({ table: 'items' });
     await settle(20);
     hub.changed({ table: 'items' });

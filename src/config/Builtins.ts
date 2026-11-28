@@ -99,11 +99,34 @@ export function syncBuiltins(resources: string, relay: string): void {
   sync(nodePath.join(resources, 'team-defaults'), nodePath.join(relay, 'agents'), '.agent.md', 'agents', manifest);
   sync(nodePath.join(resources, 'workflows'), nodePath.join(relay, 'workflows'), '.md', 'workflows', manifest);
   syncRules(nodePath.join(resources, 'rules.md'), nodePath.join(relay, 'rules.md'), manifest);
+  retire(relay, manifest);
   if (JSON.stringify(manifest) !== before) {
     try {
       fs.mkdirSync(relay, { recursive: true });
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     } catch (e) { log(`built-ins: could not write ${MANIFEST}: ${e}`); }
+  }
+}
+
+/**
+ * Built-ins Relay no longer ships: the workflows that built outside the roadmap (stage 2, the owner's choice
+ * 2026-11-28: asking the Lead in a chat does the same through a slice). A copy that was never edited is removed;
+ * one the user changed is theirs, and stays.
+ */
+const RETIRED_BUILTINS = ['workflows/feature.md', 'workflows/bugfix.md', 'workflows/pr.md'];
+
+function retire(relay: string, manifest: Record<string, string>): void {
+  for (const key of RETIRED_BUILTINS) {
+    const target = nodePath.join(relay, key);
+    try {
+      if (!fs.existsSync(target)) { continue; }
+      const current = builtinHash(fs.readFileSync(target, 'utf8'));
+      if (current === manifest[key] || (LEGACY_BUILTIN_HASHES[key] ?? []).includes(current)) {
+        fs.rmSync(target);
+        delete manifest[key];
+        log(`built-ins: removed ${key}, which Relay no longer ships`);
+      }
+    } catch (e) { log(`built-ins: could not remove ${key}: ${e}`); }
   }
 }
 

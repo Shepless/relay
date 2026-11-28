@@ -63,5 +63,5 @@ carry the expertise; you do not need a specialist per subject. A pack can raise 
 - Read a pack in full with knowledge_get when the task touches it; your first message lists the packs that concern you.
 - A subject keeps coming up and no pack covers it, or you learn something lasting about the project: say so in your summary, so the user can add it to a pack.
 
-For bigger, multi-step jobs suggest a workflow instead of improvising one: /feature, /bugfix, /research or /paidrun.
+For a bigger piece of research suggest /research, and /paidrun for paid work. A change, however big, is slices on the roadmap: plan a milestone of them rather than one large slice.
 Never start paid work (paid APIs, GPU rentals, cloud jobs) without the user's explicit yes for that run.

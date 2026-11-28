@@ -14,7 +14,6 @@ import { couldNotStart } from '../checks/Checks';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { loopVerdict } from './verdict';
-import type { Dashboard } from '../../shared/contracts/dashboard';
 import { sliceLine, type SliceEvent, type SliceKnowledge, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
 import type { ProductView } from '../../shared/contracts/product';
 
@@ -451,7 +450,7 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([standing(), runtime.sliceRecords.tasksDone(repo, spec)], [[], []]);
   });
 
-  test('what a job writes under .relay/ (a plan, knowledge) goes to the project\'s own .relay/ by itself, kept committed there: it is never asked about, no tests run for it, and the job with nothing else is closed', async () => {
+  test('what a job writes under .relay/ (a plan, knowledge) goes to the project\'s own .relay/ by itself, kept committed there: it is never asked about, and no tests run for it', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
     world.permissions = 'auto';
     world.agents.Coder.onDispatch = [{ write: { path: '.relay/milestones/v2/01-tape.md', text: '# Tape\n\n## Acceptance\n\n- [ ] It keeps a tape\n' } }, report({ files: ['.relay/milestones/v2/01-tape.md'] })];
@@ -459,13 +458,14 @@ suite('Review loop, checks and receipts', function () {
     const lead = await open();
     const { loopId, runId } = start(lead);
     await ended(loopId);
-    await waitFor('the plan to be in the project', () => fs.existsSync(path.join(repo, '.relay/milestones/v2/01-tape.md')) && !runtime.holdsWork(runId), 20000);
+    await waitFor('the plan to be in the project', () => fs.existsSync(path.join(repo, '.relay/milestones/v2/01-tape.md')), 20000);
     for (let tries = 0; tries < 40 && git('status', '--porcelain', '--', '.relay/milestones').trim(); tries++) {
       await new Promise((resolve) => setTimeout(resolve, 250));
       await runtime.keepRelayFolder();
     }
     assert.equal(git('status', '--porcelain', '--', '.relay/milestones').trim(), '', 'committed, not left as a change of the user\'s');
-    await waitFor('it to be recorded as added', () => runtime.orchestration.landedAt(runId) !== null);
+    // (a job's copy holding nothing else has nothing to add: work reaches the project only as a slice)
+    assert.equal(await runtime.worktrees?.hasUnmergedWork(runtime.orchestration.getRun(runId)?.worktreeId as string), false);
     // (only the build's own test run: adding plan files needs none)
     assert.equal((world.commands as ScriptedCommands).calls.length, 1);
     assert.equal(world.events('question.asked').length, 0);
@@ -808,85 +808,6 @@ suite('Review loop, checks and receipts', function () {
     ]);
     // Another project's slice of the same path is not this one's
     assert.deepEqual(value((await runtime.request('slice.knowledge', { project: '/elsewhere', specPath: spec })) as Outcome<SliceKnowledge[]>), []);
-  });
-
-  test('a plain chat\'s job is in the workflow: listed while at work, its finished work waits to be added, and its branch is on the Git picture', async () => {
-    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
-    world.permissions = 'auto';
-    world.autoMerge = true;
-    runtime = await world.start();
-    const lead = await open();
-    const copies = async () => {
-      // (the list is kept a moment: read again past that)
-      world.time += 0;
-      await new Promise((resolve) => setTimeout(resolve, 2100));
-      return value((await runtime.request('dashboard.get', {})) as Outcome<Dashboard>).copies ?? [];
-    };
-    // A job from a plain chat (no slice), approved: its work stays in its own copy, for the owner
-    const { loopId, runId } = start(lead, { title: 'Tidy the parser' });
-    await ended(loopId);
-    await settle(lead);
-    const [copy] = await copies();
-    assert.deepEqual([copy?.runId, copy?.chatId, copy?.working, copy?.files > 0, copy?.branch.length > 0], [runId, lead.id, false, true, true]);
-    // Its branch is drawn on the Git picture
-    const graph = value((await runtime.request('git.graph', { cwd: repo })) as Outcome<{ refs: string[] }[]>);
-    assert.equal(graph.some((commit) => commit.refs.includes(copy.branch)), true);
-    // Added: it is no longer waiting
-    await runtime.request('run.land', { runId });
-    await waitFor('its work to be added', () => runtime.orchestration.landedAt(runId) !== null);
-    assert.deepEqual(await copies(), []);
-    // A slice's build is never in this list: Relay merges it by itself
-    const slice = start(lead, { specPath: '.relay/milestones/v1/parser.md' });
-    await ended(slice.loopId);
-    assert.equal((await copies()).some((one) => one.runId === slice.runId), false);
-    await settle(lead);
-  });
-
-  test('a plain chat\'s job its agent merged by itself, with only a knowledge stamp left in its copy, is not work to add: the stamp goes to the project\'s own .relay/, kept committed by Relay, and the job is closed', async () => {
-    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }, { code: 0 }]);
-    world.permissions = 'auto';
-    world.autoMerge = true;
-    fs.mkdirSync(path.join(repo, '.relay/knowledge/sums'), { recursive: true });
-    fs.writeFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), '---\nverified: 2026-11-22\n---\n# Sums\n');
-    git('add', '-A');
-    git('commit', '-qm', 'a topic');
-    runtime = await world.start();
-    const lead = await open();
-    const copies = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2100));
-      return value((await runtime.request('dashboard.get', {})) as Outcome<Dashboard>).copies ?? [];
-    };
-    const job = async (title: string, stamped: string) => {
-      const { loopId, runId } = start(lead, { title });
-      await ended(loopId);
-      await settle(lead);
-      const worktree = runtime.worktrees?.list().find((one) => one.runId === runId) as NonNullable<ReturnType<NonNullable<typeof runtime.worktrees>['get']>>;
-      // The agent merges its branch into the project by itself, as Lead does from a chat; a knowledge check then stamps a topic in the copy
-      await runtime.worktrees?.commit(worktree.id, title);
-      git('merge', '-q', '--no-ff', '-m', `merge ${title}`, worktree.branch);
-      fs.writeFileSync(path.join(worktree.path, '.relay/knowledge/sums/sums.md'), `---\nverified: ${stamped}\n---\n# Sums\n`);
-      return { runId, worktree };
-    };
-    const first = await job('Tidy the parser', '2026-11-23');
-    // Relay's folder is never a job's work: nothing is left to add
-    assert.deepEqual((({ files, commits }) => ({ files, commits }))((await runtime.worktrees?.unmerged(first.worktree.id)) ?? { files: ['?'], commits: -1 }), { files: [], commits: 0 });
-    await runtime.keepRelayFolder();
-    // The stamp is in the project's own .relay/, committed there by Relay on its own; the job is closed and its copy tidied
-    assert.match(fs.readFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), 'utf8'), /verified: 2026-11-23/);
-    assert.equal(git('log', '--format=%s', '-1').trim(), "Relay: keep the project's plans and knowledge");
-    assert.notEqual(runtime.orchestration.landedAt(first.runId), null);
-    assert.equal(runtime.worktrees?.get(first.worktree.id)?.state, 'removed');
-    // A second job stamps the same line, but the project's own has moved on since its copy began: the project's is
-    // kept as it is, and the copy's is let go with it
-    const second = await job('Tidy the printer', '2026-11-25');
-    fs.writeFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), '---\nverified: 2026-11-24\n---\n# Sums\n');
-    git('commit', '-qam', 'the owner checks the topic');
-    await runtime.keepRelayFolder();
-    assert.match(fs.readFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), 'utf8'), /verified: 2026-11-24/);
-    assert.equal(runtime.worktrees?.get(second.worktree.id)?.state, 'removed');
-    assert.notEqual(runtime.orchestration.landedAt(second.runId), null);
-    assert.deepEqual(await copies(), []);
-    assert.equal(git('status', '--porcelain').trim(), '');
   });
 
   test('an agent in a chat has the tests run on a slice, a milestone or the project as it is, and is told how they went', async () => {
@@ -1302,8 +1223,6 @@ suite('Review loop, checks and receipts', function () {
     const two = runtime.land(second.runId);
     const again = runtime.land(second.runId);
     assert.equal(runtime.orchestration.landingOf(second.runId)?.state, 'waiting');
-    const copies = await runtime.chatCopies();
-    assert.deepEqual(copies.filter((copy) => copy.runId === second.runId).map((copy) => [copy.landing?.state, copy.working]), [['waiting', false]]);
     const [a, b, c] = await Promise.all([one, two, again]);
     assert.deepEqual([a.state, b.state, c === b], ['added', 'added', true]);
     assert.equal(runtime.orchestration.landingOf(second.runId), null);
@@ -1451,6 +1370,44 @@ suite('Review loop, checks and receipts', function () {
     await waitFor('the milestone to be brought in', () => runtime.milestones.get(repo, 'v1')?.state === 'done', 20000);
     assert.equal(read('a.txt'), 'from the milestone\n');
     assert.equal(git('branch', '--list', 'milestone/*').trim(), '');
+  });
+
+  test('a job copy left by the old version: one holding work becomes a Side Requests slice "Bring in: …", its work kept on its branch; an empty one is removed; nothing twice', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 6 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.agents.Quiet = { onDispatch: [report()] };
+    runtime = await world.start();
+    const lead = await open();
+    // Two jobs from a plain chat, as the old version ran them: one leaves a.txt changed in its copy, one changes nothing
+    const full = start(lead, { title: 'Tidy the parser\nand say why' });
+    const empty = start(lead, { title: 'Look around', builder: 'Quiet' });
+    await Promise.all([ended(full.loopId), ended(empty.loopId)]);
+    await settle(lead);
+    const copyOf = (runId: string) => runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    const fullCopy = copyOf(full.runId);
+    assert.deepEqual([fullCopy?.state, copyOf(empty.runId)?.state], ['ready', 'ready']);
+    const saved: { root: string; title: string; plan: string }[] = [];
+    // (the host saves it as an agent's slice_save does: see the plan's own test)
+    const addSlice = async (root: string, slice: { title: string; plan: string }) => (saved.push({ root, ...slice }), { specPath: '.relay/milestones/side-requests/01-bring-in.md' });
+    // A slice that could not be saved leaves the copy as it was, to be tried again at the next start
+    assert.equal(await runtime.bringInJobCopies(async () => ({ problem: 'the roadmap could not be read' })), 0);
+    assert.deepEqual([copyOf(full.runId)?.state, runtime.orchestration.getRun(full.runId)?.state], ['ready', 'active']);
+    assert.equal(await runtime.bringInJobCopies(addSlice), 1);
+    assert.deepEqual(saved.map((one) => [one.root, one.title]), [[repo, 'Bring in: Tidy the parser']]);
+    const branch = fullCopy?.branch as string;
+    assert.match(saved[0].plan, new RegExp(`^## Outcome\\n\\nThe work of the earlier chat job "Tidy the parser", kept on the branch \`${branch}\`, is in the project\\.$`, 'm'));
+    assert.match(saved[0].plan, /^- \[ \] The project's tests pass with this change \(proof: tests\)$/m);
+    assert.match(saved[0].plan, new RegExp(`^- \\[ \\] Merge the branch \`${branch}\` into this slice's copy and settle any clash; change nothing else\\.$`, 'm'));
+    // Its work is all on its branch, kept, with the copy left in place (removing it would delete the branch)
+    assert.match(git('show', `${branch}:a.txt`), /^built by /);
+    assert.equal(copyOf(full.runId)?.state, 'ready');
+    assert.equal(git('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).trim().length, 40);
+    // The empty one is gone; both jobs are closed
+    assert.equal(copyOf(empty.runId)?.state, 'removed');
+    assert.deepEqual([runtime.orchestration.getRun(full.runId)?.state, runtime.orchestration.getRun(empty.runId)?.state], ['completed', 'completed']);
+    // A second start does nothing again
+    assert.equal(await runtime.bringInJobCopies(addSlice), 0);
+    assert.equal(saved.length, 1);
   });
 
   test('the whole path: three slices built in parallel, two of them changing the same line, all end done and in main, each added straight into it, with nothing asked of the user', async () => {

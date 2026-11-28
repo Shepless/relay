@@ -13,8 +13,6 @@ export interface GitActions {
   compare(stash: string): void;
   drop(stash: string): void;
   removeCopy(worktreeId: string): void;
-  /** Adds a job's work, still in its own copy, to the project: brought up to date and tested first. */
-  addCopy(runId: string): void;
   open(): void;
 }
 
@@ -29,12 +27,6 @@ export function gitActions(bridge: Bridge, tell: (answer: Parameters<ReturnType<
     compare: (stash) => void bridge.host('host.git.compare', { stash }).then((answer) => tell(answer, 'Opened beside the chat.')),
     drop: (stash) => void bridge.host('host.git.drop', { stash }).then((answer) => tell(answer, 'Dropped.')),
     removeCopy: (worktreeId) => void bridge.host('host.git.removeCopy', { worktreeId }).then((answer) => tell(answer, 'Removed.')),
-    addCopy: (runId) =>
-      void bridge.request('run.land', { runId }).then((answer) => {
-        const result = answer.ok ? (answer.value as { state?: string; text?: string; files?: string[] }) : undefined;
-        const added = result?.state === 'added' || result?.state === 'nothing';
-        tell(added || !result ? answer : { ok: false, error: { code: 'failed', issues: [`It was not added${result.files?.length ? ` because of ${result.files.join(', ')}` : ''}. ${result.text ?? ''}`.trim()] } }, 'Added to your project.');
-      }),
     open,
   };
 }
@@ -106,14 +98,7 @@ export function leftBehind(view: GitActivityView, act: GitActions): ReactNode {
                           <Button onClick={() => act.drop(item.id)}>Drop</Button>
                         </>
                       ) : (
-                        <>
-                          {item.runId && item.files.length ? (
-                            <Button variant="primary" title="Brought up to date with your project and tested first" onClick={() => act.addCopy(item.runId as string)}>
-                              Add its work to the project
-                            </Button>
-                          ) : null}
-                          <Button onClick={() => act.removeCopy(item.id)}>{item.files.length ? 'Throw its work away' : 'Remove the copy'}</Button>
-                        </>
+                        <Button onClick={() => act.removeCopy(item.id)}>{item.files.length ? 'Throw its work away' : 'Remove the copy'}</Button>
                       )}
                     </span>
                   </div>

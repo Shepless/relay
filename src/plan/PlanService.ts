@@ -880,6 +880,28 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       return { problem: null, specPath: saved.specPath, added: saved.added, toAgree: settings.planReview() === 'required' && (now?.status === 'draft' || now?.status === 'drifted') };
     },
     /**
+     * Work an older version left in a plain chat's job copy becomes a slice in Side Requests, saved as an agent's
+     * slice_save saves one (B.5; which copies, and once each, is Runtime.bringInJobCopies). Run at each start.
+     */
+    bringInJobCopies(): Promise<number> {
+      const real = (folder: string) => {
+        try {
+          return fs.realpathSync(folder);
+        } catch {
+          return path.resolve(folder);
+        }
+      };
+      return runtime.bringInJobCopies(async (repoRoot, slice) => {
+        const root = rootOf();
+        // (a copy of another folder's is not this project's to plan)
+        if (!root || real(repoRoot) !== real(root)) {
+          return { problem: `it is a copy of ${repoRoot}, not of this project` };
+        }
+        const saved = await this.saveSlice({ milestone: SIDE_REQUESTS.id, title: slice.title, plan: slice.plan }, 'Relay');
+        return saved.problem || !saved.specPath ? { problem: saved.problem ?? 'it was not saved' } : { specPath: saved.specPath };
+      });
+    },
+    /**
      * A slice marked done or not done by hand, for an agent's tool, with who says so and why. One that was never
      * built has no record: its tick in its milestone's list is what says it is done.
      */

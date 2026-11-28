@@ -14,7 +14,7 @@ import type { SliceActions } from './Slices';
  */
 type Feedback = ReturnType<typeof useFeedback>;
 
-/** What is asked in chats and the work they made: answered, decided, carried on, added or thrown away. */
+/** What is asked in chats: answered, decided, carried on. */
 export function inboxActs(bridge: Bridge, feedback: Feedback, openChat: (sessionId: string) => void): InboxActions {
   const told = (answer: Parameters<Feedback['tell']>[0], done?: string) => feedback.tell(answer, done);
   return {
@@ -22,20 +22,6 @@ export function inboxActs(bridge: Bridge, feedback: Feedback, openChat: (session
     answer: (need, optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => told(answer)),
     decide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => told(answer)),
     carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
-    // (a job's work goes in the one safe way: combined with the project as it is now, tested, then added)
-    addCopy: (copy) => {
-      feedback.done('Adding it: combined with your project as it is now, and tested first…');
-      void bridge.request('run.land', { runId: copy.runId }).then((answer) => {
-        const result = answer.ok ? (answer.value as { state?: string; text?: string; files?: string[] }) : undefined;
-        if (result?.state && result.state !== 'added' && result.state !== 'nothing' && 'text' in result) {
-          feedback.fail(addedNot(result));
-          return;
-        }
-        told(answer, result?.state === 'nothing' ? 'There was nothing to add.' : 'Added to your project.');
-      });
-    },
-    // (the host asks first: work thrown away cannot be got back)
-    discardCopy: (copy) => void bridge.host('host.git.removeCopy', { worktreeId: copy.worktreeId }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : told(answer))),
   };
 }
 
@@ -121,16 +107,4 @@ export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions,
           ...(open ? [{ label: 'See why', run: open }] : []),
         ],
   };
-}
-
-/** Why a job's work was not added, in one message that names the files concerned. */
-export function addedNot(result: { state?: string; text?: string; files?: string[] }): string {
-  const files = (result.files ?? []).join(', ');
-  if (result.state === 'clash') {
-    return `It was not added: it clashes with newer work in ${files || 'files added since'}.`;
-  }
-  if (result.state === 'tests_failed') {
-    return 'It was not added: the tests fail once it is combined with your project.';
-  }
-  return `It was not added${files ? ` because of ${files}` : ''}. ${result.text ?? ''}`.trim();
 }

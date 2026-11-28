@@ -277,8 +277,6 @@ export const runtimeRequests = {
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },
   /** What a run changed: its worktree against where it started, untracked files included. */
   'worktree.changes': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
-  /** Commits what the run left and merges its branch into the checkout it came from. Refused, with nothing merged, on a conflict. */
-  'worktree.merge': { params: z.object({ worktreeId: z.string().min(1), message: z.string().min(1) }), result: z.object({ merged: z.boolean(), files: z.array(fileChangeSchema) }) },
   /** Library › Git for the project a folder is in: what Relay did with git and what it left behind (tidied first). */
   'git.view': { params: z.object({ cwd: z.string().min(1) }), result: gitActivitySchema },
   /** What one commit changed, by its id. */

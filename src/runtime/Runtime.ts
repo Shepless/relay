@@ -4,8 +4,6 @@ import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { sliceKnowledge } from './slices/sliceKnowledge';
-import { chatCopies } from './board/chatCopies';
-import type { ChatCopy } from '../shared/contracts/dashboard';
 import type { RelayActions } from './orchestration/relayActions';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
@@ -210,8 +208,6 @@ export class Runtime {
   readonly tools: ToolContext;
   /** What Relay's screens can do, offered to agents as tools: set by the host once its own parts exist. */
   relayActions: RelayActions | undefined;
-  /** The copies jobs from plain chats work in, and which hold work to add (see chatCopies.ts). */
-  readonly chatCopies: () => Promise<ChatCopy[]>;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
@@ -866,14 +862,6 @@ export class Runtime {
       );
       return next;
     };
-    this.chatCopies = chatCopies({
-      journal,
-      runs: () => this.orchestration.listRuns(),
-      worktrees: this.worktrees,
-      landed: (runId) => this.orchestration.landedAt(runId) !== null,
-      busy: (runId) => this.activity.busy(runId),
-      landing: (runId) => ((landing) => (landing ? { state: landing.state, text: landing.text, files: landing.files } : null))(this.orchestration.landingOf(runId)),
-    });
     const startingSlices = new Set<string>();
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
@@ -1129,12 +1117,10 @@ export class Runtime {
       },
       'run.stop': (params) => this.orchestrator.stopRun(params.runId),
       'run.measures': (params) => (orchestration.getRun(params.runId) ? buildMeasures(this.core, params.runId) : undefined),
-      'dashboard.get': async () => {
+      'dashboard.get': () => {
         // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
         const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
-        const copies = await this.chatCopies();
-        const board = buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
-        return { ...board, copies };
+        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
       },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
@@ -1293,10 +1279,8 @@ export class Runtime {
         return files?.ok ? { files: files.value } : (files ?? undefined);
       },
       'run.land': (params) => this.land(params.runId, { setAside: params.setAside }),
-      'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
       'git.view': (params) => this.git.view(params.cwd),
-      // (with the branches of plain chats' jobs, whose work is not in the project yet)
-      'git.graph': async (params) => this.git.graph(params.cwd, 150, (await this.chatCopies()).map((copy) => copy.branch)),
+      'git.graph': (params) => this.git.graph(params.cwd, 150),
       'git.commit': async (params) => (await this.git.commit(params.cwd, params.hash)) ?? undefined,
       'git.preview': async (params) => {
         const root = await this.git.repoOf(params.cwd);
@@ -1818,17 +1802,7 @@ export class Runtime {
       if (run && (this.activity.busy(run.id) || this.chatBusy(run.coordinatorSessionId))) {
         continue;
       }
-      const moved = await this.worktrees.relayFrom(worktree.id).catch(() => undefined);
-      // A plain chat's job that did its work and has nothing left to add (its agent merged it, or all it wrote was in
-      // Relay's folder, now the project's): it is closed and its copy tidied, as when Relay adds it
-      if (run && !run.specPath && worktree.kind !== 'milestone' && this.orchestration.landedAt(run.id) === null) {
-        const left = await this.worktrees.unmerged(worktree.id);
-        const did = (left?.made ?? 0) > 0 || !!moved?.carried.length || this.orchestration.listLoops(run.id).some((loop) => loop.state === 'approved');
-        if (left && did && !left.commits && !left.files.length && (await this.worktrees.remove(worktree.id).catch(() => undefined))?.ok) {
-          this.orchestration.markLanded(run.id);
-          this.core.log.info('run.found_merged', { runId: run.id });
-        }
-      }
+      await this.worktrees.relayFrom(worktree.id).catch(() => undefined);
     }
     for (const project of projects) {
       if (this.orchestrator.landing.size || this.milestones.list(project).some((milestone) => milestone.state === 'merging')) {
@@ -1864,6 +1838,76 @@ export class Runtime {
       this.core.log.info('runs.closed_finished', { closed });
     }
     return closed;
+  }
+
+  /**
+   * Work an older version left in the copy of a plain chat's job, from before everything that changes the project
+   * was a slice (docs/plans/relay-app.md, B.5). Each such copy that holds work not in the project becomes a slice in
+   * Side Requests, "Bring in: …", a plan for the owner to agree and build like any other: its work is committed on
+   * its branch, and the branch is kept (removing the copy would delete it, so the copy stays until the slice has
+   * brought it in; Library › Git then tidies it). A copy holding nothing is removed. Either way its job is closed,
+   * and a copy brought in is remembered, so nothing is done twice: safe to run at every start. `addSlice` saves the
+   * slice as an agent's `slice_save` does (the host's; the engine does not write plans), and says why it could not.
+   */
+  async bringInJobCopies(addSlice: (repoRoot: string, slice: { title: string; plan: string }) => Promise<{ specPath: string } | { problem: string }>): Promise<number> {
+    if (!this.worktrees) {
+      return 0;
+    }
+    let made = 0;
+    for (const copy of this.worktrees.list()) {
+      const run = copy.runId ? this.orchestration.getRun(copy.runId) : undefined;
+      if (copy.state !== 'ready' || copy.kind === 'milestone' || !run || run.specPath || this.orchestration.landedAt(run.id) !== null || this.projectState.get(`broughtIn:${copy.id}`)) {
+        continue;
+      }
+      // (a job still at work, carried on after the restart, is left for a later start)
+      if (this.activity.busy(run.id) || this.chatBusy(run.coordinatorSessionId)) {
+        continue;
+      }
+      const close = () => run.state === 'active' && this.orchestration.setRunState(run.id, 'completed');
+      const left = await this.worktrees.unmerged(copy.id);
+      if (!left) {
+        continue;
+      }
+      if (!left.commits && !left.files.length) {
+        if ((await this.worktrees.remove(copy.id, { byItself: true }).catch(() => undefined))?.ok) {
+          close();
+          this.core.log.info('run.job_copy_removed', { runId: run.id, worktreeId: copy.id });
+        }
+        continue;
+      }
+      const asked = titleFrom(run.objective, 200);
+      // (what it holds uncommitted goes on its branch, so the branch is the whole of its work)
+      if (left.files.length && !(await this.worktrees.commit(copy.id, asked)).ok) {
+        this.core.log.warn('run.job_copy_not_brought_in', { runId: run.id, worktreeId: copy.id, problem: 'its work could not be committed on its branch' });
+        continue;
+      }
+      const saved = await addSlice(copy.repoRoot, {
+        title: `Bring in: ${titleFrom(run.objective, 70)}`,
+        plan: [
+          '## Outcome',
+          '',
+          `The work of the earlier chat job "${asked}", kept on the branch \`${copy.branch}\`, is in the project.`,
+          '',
+          '## Acceptance',
+          '',
+          "- [ ] The project's tests pass with this change (proof: tests)",
+          '',
+          '## Tasks',
+          '',
+          `- [ ] Merge the branch \`${copy.branch}\` into this slice's copy and settle any clash; change nothing else.`,
+        ].join('\n'),
+      }).catch((error: unknown) => ({ problem: error instanceof Error ? error.message : String(error) }));
+      if ('problem' in saved) {
+        // (tried again at the next start)
+        this.core.log.warn('run.job_copy_not_brought_in', { runId: run.id, worktreeId: copy.id, problem: saved.problem });
+        continue;
+      }
+      this.projectState.set(`broughtIn:${copy.id}`, { specPath: saved.specPath, branch: copy.branch });
+      close();
+      made++;
+      this.core.log.info('run.job_copy_brought_in', { runId: run.id, worktreeId: copy.id, branch: copy.branch, specPath: saved.specPath });
+    }
+    return made;
   }
 
   /** How many times an agent is asked to fix failing tests on work about to be merged before the owner is. */

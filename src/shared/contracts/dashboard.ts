@@ -122,33 +122,6 @@ export const needsYouSchema = z.object({
 });
 export type NeedsYou = z.infer<typeof needsYouSchema>;
 
-/**
- * A copy of the project that a job run from a plain chat works in (not a slice's, not a milestone's): its branch,
- * and whether the job is still at work. `files` counts what it holds that is not in the project yet, once it is
- * at rest. When it is at rest with files, its work is for the owner to add or throw away.
- */
-export const chatCopySchema = z.object({
-  runId: z.string(),
-  worktreeId: z.string(),
-  /** The chat the owner started that the job belongs to, its name and its agent. */
-  chatId: z.string(),
-  title: z.string(),
-  /** What the job was asked to do, in a line: its name (a chat hands out many). */
-  job: z.string().optional(),
-  agent: z.string(),
-  branch: z.string(),
-  /** Files it holds that are not in the project. */
-  files: z.number(),
-  working: z.boolean(),
-  at: z.number(),
-  /**
-   * How adding it stands, when the owner has asked for it: waiting its turn, being added (combined and tested
-   * first), or why it was not added. Absent before anyone asked, and once it is in.
-   */
-  landing: z.object({ state: z.enum(['waiting', 'adding', 'clash', 'tests_failed', 'refused', 'blocked', 'in_the_way']), text: z.string(), files: z.array(z.string()) }).nullable().optional(),
-});
-export type ChatCopy = z.infer<typeof chatCopySchema>;
-
 export const dashboardSchema = z.object({
   needsYou: z.array(needsYouSchema),
   /** Open chats waiting on the user, those that ask something first. */
@@ -158,7 +131,5 @@ export const dashboardSchema = z.object({
   /** Chats that are done, newest first. */
   recent: z.array(workSchema),
   usage: z.array(usageRowSchema),
-  /** The copies jobs from plain chats work in (see chatCopySchema). */
-  copies: z.array(chatCopySchema).optional(),
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;

@@ -426,8 +426,6 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
           ))}
         </div>
       </section>
-      {/* (work to add: what it changed, its commits, and what it would do to your own uncommitted files, as on a slice's Git tab) */}
-      {row.job ? <JobGit bridge={bridge} runId={row.job} now={Date.now()} /> : null}
     </>
   );
 }

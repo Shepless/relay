@@ -332,6 +332,8 @@ async function main(): Promise<void> {
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
   const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
   const plan = createPlan(env, runtime, () => tell('plan'));
+  // Work an older version left in a plain chat's job copy becomes a slice in Side Requests (B.5): once each, at start
+  void plan.bringInJobCopies().catch((error: unknown) => projectLog.warn('app.job_copies_failed', { message: error instanceof Error ? error.message : String(error) }));
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
   const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
   const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));

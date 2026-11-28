@@ -140,6 +140,46 @@ suite('The plan, wherever Relay runs', () => {
     assert.deepStrictEqual((await milestonesOf(root, env(root))).map(([id]) => id), ['side-requests', 'm1']);
   });
 
+  test('on the first start, work an older version left in a plain chat\'s job copy becomes a plan in Side Requests, "Bring in: …", saved as any slice is; an empty copy is removed; nothing twice', async () => {
+    const root = path.join(tmp, 'project');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+    git('config', 'user.email', 'test@localhost');
+    git('config', 'user.name', 'Test');
+    roadmapIn(path.join(root, '.relay'));
+    write(path.join(root, 'a.txt'), 'original\n');
+    git('add', '-A');
+    git('commit', '-qm', 'start');
+    // (a runtime that makes copies of the project, as the app's does)
+    await runtime.shutdown();
+    runtime = new Runtime({ storePath: path.join(tmp, 'relay2.db'), worktreesHome: path.join(tmp, 'copies') });
+    const chat = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: root });
+    // (the old version's chat, at rest)
+    runtime.journal.setSessionState(chat.id, 'idle');
+    const copyFor = async (objective: string) => {
+      const run = runtime.orchestration.createRun({ objective, coordinatorSessionId: chat.id });
+      const made = await runtime.worktrees?.create({ folder: root, label: 'lead', runId: run.id });
+      assert.ok(made?.ok);
+      return { run, copy: made.value };
+    };
+    const full = await copyFor('Tidy the parser\nAnd say why.');
+    write(path.join(full.copy.path, 'a.txt'), 'tidied\n');
+    const empty = await copyFor('Look around');
+    const plan = createPlan(env(root), runtime, () => undefined);
+    assert.strictEqual(await plan.bringInJobCopies(), 1);
+    const side = loadWorkspaceRoadmap(root).milestones.find((milestone) => milestone.id === 'side-requests');
+    assert.deepStrictEqual(side?.slices.map((slice) => [slice.title, slice.checked, slice.status]), [['Bring in: Tidy the parser', false, 'draft']]);
+    const spec = fs.readFileSync(path.join(root, side?.slices[0].specPath as string), 'utf8');
+    assert.match(spec, new RegExp(`The work of the earlier chat job "Tidy the parser", kept on the branch \`${full.copy.branch}\`, is in the project\\.`));
+    assert.match(spec, /- \[ \] The project's tests pass with this change \(proof: tests\)/);
+    // Its work is on its branch, which is kept; the empty copy is gone; both jobs are closed
+    assert.strictEqual(git('show', `${full.copy.branch}:a.txt`), 'tidied\n');
+    assert.deepStrictEqual([runtime.worktrees?.get(full.copy.id)?.state, runtime.worktrees?.get(empty.copy.id)?.state], ['ready', 'removed']);
+    assert.deepStrictEqual([full.run.id, empty.run.id].map((id) => runtime.orchestration.getRun(id)?.state), ['completed', 'completed']);
+    // The next start finds nothing to do
+    assert.strictEqual(await createPlan(env(root), runtime, () => undefined).bringInJobCopies(), 0);
+    assert.strictEqual(loadWorkspaceRoadmap(root).milestones.find((milestone) => milestone.id === 'side-requests')?.slices.length, 1);
+  });
+
   test('a slice built because the owner asked for it in a chat counts as agreed by the asking; one built from a helper\'s chat is the owner\'s to agree', async () => {
     const root = path.join(tmp, 'project');
     roadmapIn(path.join(root, '.relay'));

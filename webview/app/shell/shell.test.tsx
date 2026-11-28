@@ -5,7 +5,7 @@ import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
-import { agentsAsking, chatsAsking, chatsAtWork, needsOf, workToAdd } from '../../../src/shared/needs';
+import { agentsAsking, chatsAsking, chatsAtWork, needsOf } from '../../../src/shared/needs';
 import { matchCommands } from '../next/CommandBar';
 import { RunControl, runningOf, type Asked } from '../next/RunControl';
 import { chatNeeds } from '../next/Needs';
@@ -748,68 +748,41 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.equal(chatRows([session('odd', { state: 'needs_user' })], [], dashboard(), [])[0].state, 'open');
   });
 
-  test('what needs the owner besides slices: what agents ask, problems first, then a plain chat\'s work to add (never a slice\'s, which Relay merges)', () => {
+  test('what needs the owner besides slices: what agents ask, problems first', () => {
     const calls: string[] = [];
     const act = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => calls.push(`${String(name)}:${args.map((a) => (typeof a === 'string' ? a : (a as { runId?: string })?.runId ?? '…')).join(',')}`) }) as never;
-    const copy = (runId: string, files: number, working = false) => ({ runId, worktreeId: `w-${runId}`, chatId: `chat-${runId}`, title: `Chat ${runId}`, job: `Job ${runId}`, agent: 'Lead', branch: `relay/lead-${runId}`, files, working, at: NOW });
     const rows = chatNeeds(
       {
-        dashboard: dashboard({ needsYou: [{ kind: 'answer', text: 'Which angle mode by default?', agent: 'Coder', sessionId: 's2', chatId: 's1', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }, { id: 'rad', label: 'Radians' }] }, { kind: 'cut_off', text: 'Cut off when the window closed', agent: 'Lead', sessionId: 's3', chatId: 's3', runId: null, questionId: null, gateId: null, options: [] }], yourTurn: [work('s1', 'Lead', 'idle'), { ...(work('s4', 'Lead', 'idle') as object), asks: false } as never], copies: [copy('free-job', 2), copy('still-working', 3, true), copy('nothing-in-it', 0)] }),
+        dashboard: dashboard({ needsYou: [{ kind: 'answer', text: 'Which angle mode by default?', agent: 'Coder', sessionId: 's2', chatId: 's1', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }, { id: 'rad', label: 'Radians' }] }, { kind: 'cut_off', text: 'Cut off when the window closed', agent: 'Lead', sessionId: 's3', chatId: 's3', runId: null, questionId: null, gateId: null, options: [] }], yourTurn: [work('s1', 'Lead', 'idle'), { ...(work('s4', 'Lead', 'idle') as object), asks: false } as never] }),
       },
       act,
     );
     assert.deepEqual(rows.map((row) => [row.key, row.status, row.title, row.actions.map((a) => a.label)]), [
       ['need:s3:cut_off', 'prob', 'Lead was cut off', ['Carry on']],
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
-      ['add:free-job', 'needs', 'Job free-job', ['Add to project', 'Throw away']],
     ]);
-    assert.equal(rows[2].meta, '2 changed files not in your project yet, from the chat Chat free-job');
     assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1', chatId: 's1', runId: null, asks: true });
     rows[1].actions[0].run();
     rows[1].open?.();
-    rows[2].actions[0].run();
-    rows[2].actions[1].run();
-    rows[2].open?.();
-    assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1', 'addCopy:free-job', 'discardCopy:free-job', 'openChat:chat-free-job']);
+    assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);
   });
 
-  test('work the owner asked to add says how that stands, with nothing to press while it is on its way in, and is not counted as needing them', () => {
-    const act = new Proxy({}, { get: () => () => undefined }) as never;
-    const copy = (runId: string, landing: unknown) => ({ runId, worktreeId: `w-${runId}`, chatId: `chat-${runId}`, title: `Chat ${runId}`, job: `Job ${runId}`, agent: 'Lead', branch: `relay/lead-${runId}`, files: 2, working: false, at: NOW, landing });
-    const board = dashboard({
-      copies: [
-        copy('waits', { state: 'waiting', text: '', files: [] }),
-        copy('going', { state: 'adding', text: '', files: [] }),
-        copy('clashed', { state: 'clash', text: 'It changes files…', files: ['a.py', 'b.py'] }),
-        copy('failed', { state: 'tests_failed', text: '1 failed', files: [] }),
-      ] as never,
-    });
-    const rows = chatNeeds({ dashboard: board }, act);
-    assert.deepEqual(rows.map((row) => [row.key, row.status, row.actions.map((a) => a.label), row.meta]), [
-      ['add:clashed', 'prob', ['Test and add again', 'Throw away'], 'Not added: it clashes with newer work in your project, in a.py, b.py.'],
-      ['add:failed', 'prob', ['Test and add again', 'Throw away'], "Not added: your project's tests fail once it is combined with it. Open the chat to see their output."],
-      ['add:waits', 'idle', [], 'Waiting its turn to be added: jobs go in one at a time, each tested with what went in before it.'],
-      ['add:going', 'work', [], 'Being added: combined with your project as it is now, with its tests running. This takes a minute or two.'],
-    ]);
-    assert.deepEqual(needsOf(plan(milestone({ slices: [] })), board).map((need) => need.key), ['add:clashed', 'add:failed']);
-  });
-
-  test('a plain chat is in the workflow: at work it is under Home\'s Active, and its finished work is one of the things that need the owner', () => {
+  test('a plain chat is in the workflow: at work it is under Home\'s Active; work in a job\'s copy is never something to add (the \'add\' need is gone: work goes in only as a slice)', () => {
     const copy = { runId: 'job-1', worktreeId: 'w1', chatId: 'free', title: 'Tidy the parser', agent: 'Lead', branch: 'relay/lead-1', files: 3, working: false, at: NOW };
     const working = (id: string, slice: boolean) => ({ sessionId: id, title: `Work ${id}`, slice, startedAt: NOW - 5 * MIN, root: { agent: 'Lead', state: 'working', activity: 'Thinking', children: [{ agent: 'Coder', state: 'working', activity: 'Editing src/a.ts', children: [] }] } }) as never;
-    const board = dashboard({ now: [working('free', false), working('build', true)], copies: [copy, { ...copy, runId: 'job-2', working: true }] });
+    // (a dashboard as an older engine sent it, with the copies of chats' jobs: they are read as nothing)
+    const board = dashboard({ now: [working('free', false), working('build', true)], ...({ copies: [copy, { ...copy, runId: 'job-2', working: true }] } as object) });
     // Active: the chat at work, not the slice's own chat (that is its slice)
     assert.deepEqual(chatsAtWork(board).map((work) => work.sessionId), ['free']);
     const home = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} others={[]} chats={chatsAtWork(board)} chat="free" onChat={noop} now={NOW} />);
     const shut = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} others={[]} chats={chatsAtWork(board)} closed={new Set(['home:active'])} onToggle={noop} now={NOW} />);
     assert.match(shut, /aria-label="Working" data-open="false">.*<span class="k-ph-hint">1 at work<\/span>/);
     assert.match(home, /<button type="button" class="rl-item rl-item-slice rl-is-work" aria-current="true"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Work free<\/b><span class="rl-ago">5m ago<\/span><span class="rl-sub">Chat · Coder: Editing src\/a\.ts<\/span><\/button>/);
-    // Its finished work needs the owner: in the one list, so it is counted and its chat says "Needs you"; still at work, it is not
-    assert.deepEqual(workToAdd(board).map((one) => one.runId), ['job-1']);
+    // Nothing in a job's copy needs the owner: no row, no count, and its chat does not say "Needs you"
     const needs = needsOf(undefined, board);
-    assert.deepEqual(needs.map((need) => [need.key, need.about, need.why]), [['add:job-1', 'chat', 'add']]);
-    assert.deepEqual([...chatsAsking(needs)], ['free']);
-    assert.deepEqual(listedKeys([], chatNeeds({ dashboard: board }, new Proxy({}, { get: () => noop }) as never)).sort(), ['add:job-1']);
+    assert.deepEqual(needs, []);
+    assert.deepEqual([...chatsAsking(needs)], []);
+    assert.deepEqual(listedKeys([], chatNeeds({ dashboard: board }, new Proxy({}, { get: () => noop }) as never)), []);
   });
 
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {

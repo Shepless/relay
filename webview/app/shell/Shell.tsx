@@ -555,7 +555,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         return <p className="rl-muted rl-mid">{subs && !subs.length ? 'Add an AI tool to start.' : 'Pick a subscription.'}</p>;
       }
       if (place.section === 'git') {
-        return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} names={new Map((dashboard?.copies ?? []).map((copy) => [copy.branch, `Chat: ${copy.title}`]))} />;
+        return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} />;
       }
       if (place.section === 'product') {
         // (running the product has its own section; nothing picked yet, its overview)
@@ -659,16 +659,12 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     const owners = ownersOf(
       graph,
       [...entries.flatMap((entry) => (entry.slice.record?.mergeCommit ? [{ commit: entry.slice.record.mergeCommit, owner: `slice:${entry.slice.specPath}` }] : [])), ...milestones.flatMap((milestone) => (milestone.record?.mergeCommit ? [{ commit: milestone.record.mergeCommit, owner: `milestone:${milestone.id}` }] : []))],
-      [...milestones.flatMap((milestone) => (milestone.record ? [{ ref: milestone.record.branch, owner: `milestone:${milestone.id}` }] : [])), ...(dashboard?.copies ?? []).map((copy) => ({ ref: copy.branch, owner: `chat:${copy.chatId}` }))],
+      milestones.flatMap((milestone) => (milestone.record ? [{ ref: milestone.record.branch, owner: `milestone:${milestone.id}` }] : [])),
     );
     const owner = owners.get(hash);
     if (owner?.startsWith('slice:')) {
       const entry = entryOf(owner.slice('slice:'.length));
       return entry ? { label: `Open its slice: ${entry.n} ${entry.slice.title}`, open: () => open({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' }) } : undefined;
-    }
-    if (owner?.startsWith('chat:')) {
-      const copy = (dashboard?.copies ?? []).find((candidate) => `chat:${candidate.chatId}` === owner);
-      return copy ? { label: `Open its chat: ${copy.title}`, open: () => showChat(copy.chatId) } : undefined;
     }
     if (owner?.startsWith('milestone:')) {
       const milestone = milestones.find((candidate) => candidate.id === owner.slice('milestone:'.length));
@@ -992,4 +988,4 @@ export function commandsOf(input: { entries: SliceEntry[]; chats: { id: string; 
 
 export { Num };
 // (the shared actions live in ./acts; named here too for what already imports them from the shell)
-export { addedNot, milestoneRow } from './acts';
+export { milestoneRow } from './acts';
