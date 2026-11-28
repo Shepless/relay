@@ -553,9 +553,8 @@ Decided by the owner on 2026-11-26. This reverses the 2026-11-20 branch model (`
   before it, with clashes settled by its builder.
 - **A milestone is a group of slices on the Roadmap.** It has no branch, no copy and no merge of its own.
   - It is **done when all its slices are in**: a fact shown, not a step that can fail.
-  - An optional **"Review the milestone"** (the owner's outcome review setting, "each milestone") asks the owner
-    to run the product and approve, or ask for changes, which become new slices. It never holds work back,
-    because the work is already in.
+  - There is no "Review the milestone" (stage 2 decision 7). The outcome review setting keeps two values:
+    "never" and "each slice".
 - **Slices that depend on others** wait until those are in the project, then are cut from it. As today they wait
   for "done"; done now simply means "in the project".
 - **What goes from the code:**
@@ -601,8 +600,8 @@ lost when Relay switched which copy it ran from.
   - **Product › Your data** lists them with **Restore**, which stops the product, puts the files back and
     starts it again;
   - **Revert** (Part E) offers to restore the data from before the slice it reverts.
-- **The only run on a copy** is checking a slice before it goes in. That happens only with outcome review "each
-  slice", which is off for the owner. It runs on a copy of the data, and the screen says so plainly: "This runs
+- **The only run on a copy** is checking a slice before it goes in. That happens with outcome review "each
+  slice", which the owner uses (decision 9). It runs on a copy of the data, and the screen says so plainly: "This runs
   on a copy of your data. What you enter here won't be kept."
 - **Agents' copies never use the owner's data.** Their tests use their own.
 - **Tests:**
@@ -1145,6 +1144,14 @@ more than a few minutes.
    with Restore.
 7. **No "Review the milestone":** a milestone is done when all its slices are in.
 8. **Every slice goes into the project as soon as it is proven; milestones are groups, not branches** (B.2).
+
+Confirmed by the owner on 2026-11-28, when stage 2 was gone through:
+
+9. **The owner reviews each slice** (outcome review "each slice"). A proven slice waits in In review; the owner
+   can run it on a copy of their data, then approves it, which puts it into the project, or asks for changes.
+10. **The Lead never edits, even for a one-word fix** (decision 1, confirmed): it becomes a tiny slice a builder
+    makes, tested and shown on the Board.
+11. **A chat request goes in the milestone it belongs to,** and in Side Requests only when none fits.
 
 ### Stage 5 decisions (owner, 2026-11-26)
 
