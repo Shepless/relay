@@ -138,7 +138,11 @@ export function agentTools(
       if (root && !saved.added && saved.specPath) {
         runtime.sliceRecords.asked(root, saved.specPath, `${by(who)}, changed its ${input.plan ? 'plan' : 'line in its milestone'}`);
       }
-      return said(`${saved.added ? 'Added' : 'Saved'} the slice ${saved.specPath}. It shows on the user's Roadmap now. ${saved.toAgree ? 'Its plan is the user\'s to agree there: do not ask them in the chat whether to go ahead, and do not build it until they have.' : 'It can be built when its turn comes (slice_build).'}`);
+      // (asked for in a chat with the owner: building it is the next step, as asking was the go-ahead)
+      const chat = runtime.journal.getSession(who.sessionId);
+      const askedInChat = !!chat && chat.dispatchId === null && chat.runner?.byOwner === true;
+      const next = askedInChat ? 'The user asked for it in this chat, so start it now with slice_build.' : saved.toAgree ? 'Its plan is the user\'s to agree there: do not ask them in the chat whether to go ahead, and do not build it until they have.' : 'It can be built when its turn comes (slice_build).';
+      return said(`${saved.added ? 'Added' : 'Saved'} the slice ${saved.specPath}. It shows on the user's Roadmap now. ${next}`);
     },
     async removeSlice(who, input) {
       const found = find(input.slice);

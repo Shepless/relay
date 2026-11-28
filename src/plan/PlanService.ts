@@ -6,12 +6,12 @@ import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
-import { saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
+import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
 import { hadLastWord } from '../roadmap/Finished';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
-import { sliceLine } from '../shared/contracts/slices';
+import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
 import { MAIN_TARGET, type ProductService, type ProductView } from '../shared/contracts/product';
 import type { readSettings } from '../shared/settings';
 import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
@@ -861,6 +861,14 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       const root = rootOf();
       if (!root) {
         return { problem: 'Open a project folder first.' };
+      }
+      // (Side Requests, by its id or its name, is made the first time a slice goes in it)
+      if (/^side[\s_-]?requests$/i.test(input.milestone.trim())) {
+        const made = ensureSideRequests(root);
+        if ('problem' in made) {
+          return { problem: made.problem };
+        }
+        input = { ...input, milestone: SIDE_REQUESTS.id };
       }
       const saved = saveSliceFiles(root, load(root).roadmap, input, (specPath) => runtime.sliceRecords.get(root, specPath)?.state);
       if ('problem' in saved) {

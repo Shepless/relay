@@ -5,7 +5,7 @@ import { AskDialog, Button } from '../kit';
 import type { InboxRow } from '../next/Needs';
 import { NEED_KINDS, type NeedKind } from '../../../src/shared/needs';
 import { hueOf, initialsOf } from '../projects';
-import { ACTION_WORD, actionOf, agoOf, cellOf, detailOf, doneThisWeek, inGroup, milestoneLine, projectLine, standingOf, upNext, type ActionKind, type SliceEntry } from './model';
+import { ACTION_WORD, actionOf, agoOf, cellOf, detailOf, doneThisWeek, inGroup, milestoneLine, projectLine, standingOf, tagOf, upNext, type ActionKind, type SliceEntry } from './model';
 import { workingLine } from './Slices';
 
 /** One thing the owner has to do: of which kind, about what, why, and the buttons that do it right there. */
@@ -40,7 +40,7 @@ export function homeActions(
       continue;
     }
     const { slice } = entry;
-    const base = { key: `slice:${slice.specPath}`, kind, where: `${entry.milestone.id} · ${entry.n}`, title: slice.title, open: () => act.open(slice.specPath) };
+    const base = { key: `slice:${slice.specPath}`, kind, where: `${tagOf(entry.milestone.id)} · ${entry.n}`, title: slice.title, open: () => act.open(slice.specPath) };
     if (kind === 'question' && entry.question) {
       out.push({ ...base, why: entry.question.title, buttons: entry.question.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })) });
     } else if (kind === 'plan') {
@@ -237,7 +237,7 @@ export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: S
             key={`${project?.id ?? ''}:${entry.slice.specPath}`}
             tone="done"
             project={project}
-            n={`${entry.milestone.id} · ${entry.n}`}
+            n={`${tagOf(entry.milestone.id)} · ${entry.n}`}
             title={entry.slice.title}
             line={commit ? `Merged as ${commit.slice(0, 7)}` : 'Done'}
             end={agoOf(entry.slice.record?.mergedAt ?? entry.at ?? now, now)}
@@ -332,7 +332,7 @@ export function HomePage(props: ProjectHomeProps) {
           {line.milestone ? (
             <>
               <b>
-                {line.milestone.id} {line.milestone.title}
+                {tagOf(line.milestone.id)} {line.milestone.title}
               </b>{' '}
             </>
           ) : null}
@@ -359,7 +359,7 @@ export function HomePage(props: ProjectHomeProps) {
                     <Row
                       key={row.key}
                       tone={row.entry.slice.queued ? 'work' : 'quiet'}
-                      n={`${row.entry.milestone.id} · ${row.entry.n}`}
+                      n={`${tagOf(row.entry.milestone.id)} · ${row.entry.n}`}
                       title={row.entry.slice.title}
                       line={row.text}
                       end={row.can === 'build' ? <Button size="sm" onClick={(event) => (event.stopPropagation(), props.onBuild((row.entry as SliceEntry).slice.specPath))}>Build</Button> : null}
@@ -369,7 +369,7 @@ export function HomePage(props: ProjectHomeProps) {
                     <Row
                       key={row.key}
                       tone="quiet"
-                      n={row.milestone.id}
+                      n={tagOf(row.milestone.id)}
                       title={row.milestone.title}
                       line={row.text}
                       end={row.can === 'plan' ? <Button size="sm" onClick={(event) => (event.stopPropagation(), props.onPlanMilestone((row.milestone as PlanMilestone).id, (row.milestone as PlanMilestone).title))}>Plan it</Button> : null}
@@ -388,7 +388,7 @@ export function HomePage(props: ProjectHomeProps) {
                 {milestones.map((milestone) => (
                   <button key={milestone.id} type="button" className={`k-mrow${milestone === line.milestone ? ' k-mrow-now' : ''}`} onClick={() => props.onMilestone(milestone.id)}>
                     <span className="k-mrow-top">
-                      <span className="k-mrow-id">{milestone.id}</span>
+                      <span className="k-mrow-id">{tagOf(milestone.id)}</span>
                       <b>{milestone.title}</b>
                       {milestone.slices.length ? (
                         <span className="k-mrow-n">

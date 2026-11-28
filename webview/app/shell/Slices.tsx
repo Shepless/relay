@@ -16,7 +16,7 @@ import { Chevron, Panel, useHolding } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
 import { useQuery } from '../query';
 import { Icon } from '../ui';
-import { PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry, type Step } from './model';
+import { PHASE_MEANS, PHASE_NAME, pathFor, tagOf, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry, type Step } from './model';
 
 /** A slice's page has these views: what waits on the owner with its plan, what shows its checks are met, what happened to it, where its work is in git, and the knowledge its agents were given. */
 export type SliceTab = 'overview' | 'evidence' | 'changes' | 'history' | 'git' | 'knowledge';
@@ -285,7 +285,7 @@ export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; 
       <b>{entry.slice.title}</b>
       <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
       <span className={`rl-sub${standing.tone === 'bad' ? ' rl-bad-text' : ''}`}>
-        {entry.milestone.id} · {said ? `${standing.word.toLowerCase()}, ${said}` : standing.word}
+        {tagOf(entry.milestone.id)} · {said ? `${standing.word.toLowerCase()}, ${said}` : standing.word}
       </span>
     </button>
   );

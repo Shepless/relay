@@ -165,6 +165,12 @@ export type SliceRevision = z.infer<typeof sliceRevisionSchema>;
  * When the owner reviews an outcome before it is merged: 'never' (auto, the default); 'slice' (each slice, and each
  * milestone once all its slices are done); 'milestone' (each milestone only).
  */
+/**
+ * The standing milestone for changes asked for in a chat that belong to no planned one (stage 2 decision 2): made
+ * the first time it is needed, first on the roadmap. Shown with the tag "Side".
+ */
+export const SIDE_REQUESTS = { id: 'side-requests', title: 'Side Requests', tag: 'Side' } as const;
+
 export const OUTCOME_REVIEWS = ['never', 'slice', 'milestone'] as const;
 export type OutcomeReview = (typeof OUTCOME_REVIEWS)[number];
 

@@ -24,7 +24,7 @@ import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent } from './Slices';
-import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
+import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -967,6 +967,10 @@ suite('Product (the approved design)', () => {
 });
 
 suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
+  test('Side Requests is shown by the short tag Side; every other milestone by its id', () => {
+    assert.deepEqual([tagOf('side-requests'), tagOf('M1')], ['Side', 'M1']);
+  });
+
   test('a card says Failed once, with why; one back with the owner after changes that were not made says why too', () => {
     const waiting = slice('09-search.md', 'Search as you type', 'Your Review · R1 waits for you', { record: record('awaiting', { reason: 'the changes you asked for were not made: The 404 is not caused by the slice\'s code, so I changed no files' }) as never });
     const shown = entriesOf({ ...plan(milestone({ slices: [...slices, waiting] })), outcomeReview: 'slice' } as Plan);

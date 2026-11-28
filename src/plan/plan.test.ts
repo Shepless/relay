@@ -120,6 +120,26 @@ suite('The plan, wherever Relay runs', () => {
     assert.equal((await tools.knowledge(who, {})).problem?.includes('not in the Relay app yet'), true, 'knowledge says plainly it comes later');
   });
 
+  test('a chat request that fits no milestone goes in Side Requests, made the first time and first on the roadmap; the agent is told to build what the owner asked for', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const plan = createPlan(env(root), runtime, () => undefined);
+    const tools = agentTools(runtime, plan, () => root, undefined, undefined, async () => null);
+    const session = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: root });
+    runtime.journal.setRunnerInfo(session.id, { runner: { byOwner: true } });
+    const who = { sessionId: session.id, agent: 'Lead', chat: 'Fix it' };
+    const plan1 = '## Outcome\nThe button says Add note.\n\n## Acceptance\n- [ ] The button reads "Add note" (proof: tests)\n\n## Tasks\n- [ ] Rename it\n';
+    const saved = await tools.saveSlice(who, { milestone: 'Side Requests', title: 'Name the button Add note', plan: plan1 });
+    assert.strictEqual(saved.problem, null, String(saved.problem));
+    assert.match(String(saved.said), /The user asked for it in this chat, so start it now with slice_build/);
+    const shown = await milestonesOf(root, env(root));
+    assert.deepStrictEqual(shown.map(([id]) => id), ['side-requests', 'm1'], 'first on the roadmap');
+    assert.match(JSON.stringify(shown[0]), /Name the button Add note/);
+    // A second one goes in the same milestone; none is made twice
+    assert.strictEqual((await tools.saveSlice(who, { milestone: 'side-requests', title: 'Fix the footer', plan: plan1.replace('Add note', 'the footer') })).problem, null);
+    assert.deepStrictEqual((await milestonesOf(root, env(root))).map(([id]) => id), ['side-requests', 'm1']);
+  });
+
   test('a slice built because the owner asked for it in a chat counts as agreed by the asking; one built from a helper\'s chat is the owner\'s to agree', async () => {
     const root = path.join(tmp, 'project');
     roadmapIn(path.join(root, '.relay'));

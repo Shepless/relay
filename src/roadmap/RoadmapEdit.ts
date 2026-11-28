@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SLICE_PLAN_FORMAT, outsideRelayReason, parseMilestoneRoadmap, parseSliceSpec, type WorkspaceRoadmap } from './Roadmap';
 import { recordPath, recordsRoot } from '../runtime/records';
+import { SIDE_REQUESTS } from '../shared/contracts/slices';
 
 /**
  * Changes to the roadmap's own files, made as text: a milestone added to or changed in `.relay/roadmap.md`,
@@ -216,6 +217,34 @@ type Saved<T> = ({ touched: string[] } & T) | { problem: string };
  * Writes a milestone added to the project's roadmap, or changed in it. A new one gets its own empty list, so
  * slices can be added to it. `touched` is what was written, as paths from the project's top folder.
  */
+/**
+ * Side Requests, made if the project has none yet: first on the roadmap, so it stays at the top whatever is planned
+ * after it. A request in a chat that belongs to no planned milestone goes there.
+ */
+export function ensureSideRequests(root: string): Saved<{ added: boolean }> {
+  const file = path.join(recordsRoot(root), 'roadmap.md');
+  try {
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : `# ${path.basename(root)} roadmap\n`;
+    if (text.split('\n').some((line) => idOfHeading(line) === SIDE_REQUESTS.id)) {
+      return { touched: [], added: false };
+    }
+    const lines = text.split('\n');
+    const first = lines.findIndex((line) => /^##\s/.test(line));
+    const section = [`## ${SIDE_REQUESTS.id}: ${SIDE_REQUESTS.title}`, '', '- Status: active', '- Purpose: Changes asked for in a chat that belong to no planned milestone.', ''];
+    lines.splice(first < 0 ? lines.length : first, 0, ...(first < 0 ? ['', ...section] : section));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, tidy(lines));
+    const list = `.relay/milestones/${SIDE_REQUESTS.id}/roadmap.md`;
+    if (!fs.existsSync(recordPath(root, list))) {
+      fs.mkdirSync(path.dirname(recordPath(root, list)), { recursive: true });
+      fs.writeFileSync(recordPath(root, list), newMilestoneList(SIDE_REQUESTS.id, SIDE_REQUESTS.title));
+    }
+    return { touched: ['.relay/roadmap.md', list], added: true };
+  } catch {
+    return { problem: 'Side Requests could not be added to the roadmap' };
+  }
+}
+
 export function saveMilestoneFiles(root: string, input: MilestoneEdit & { id?: string }): Saved<{ id: string; added: boolean }> {
   const file = path.join(recordsRoot(root), 'roadmap.md');
   let made: ReturnType<typeof withMilestone>;

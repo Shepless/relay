@@ -246,7 +246,7 @@ export const TOOLS: readonly Tool[] = [
     audience: 'chat',
     description: 'Add a slice to a milestone, or change one: its title, its plan, what it needs first, the files it changes, its place in the list. It is saved at once and shows on the user\'s Roadmap. A plan changed after the user agreed it is theirs to agree again. Use this, not an edit of the files by hand.',
     input: z.object({
-      milestone: id(MILESTONE),
+      milestone: id(`${MILESTONE} A change asked for in a chat that belongs to no planned milestone goes in "side-requests" (Side Requests), made the first time it is needed.`),
       slice: z.string().min(1).optional().describe('The slice to change, by its plan file. Leave out to add a new one: Relay names its file.'),
       title: z.string().min(2).max(120).optional().describe('Its title. Needed for a new one.'),
       plan: z.string().min(40).optional().describe('Its whole plan, in markdown, with "## Outcome", "## Acceptance" and "## Tasks" as roadmap_status describes. Needed for a new one; for an existing one it replaces the plan.'),

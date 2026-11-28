@@ -1155,6 +1155,11 @@ Confirmed by the owner on 2026-11-28, when stage 2 was gone through:
 12. **The mock-up is signed off** (2026-11-28): `docs/design/mockups/one-kind-of-work.html`. With it: Side
     Requests' tag on cards is `Side`; a slice waiting for review says so once on its card (not "Ready to approve"
     and "Ready for your review" both); the step "Merging" keeps its name, and now means going into main.
+13. **Mock-ups and reports asked for in a chat are kept in Relay's records for the project, not in the project**
+    (owner, 2026-11-28). Helpers in a chat only look; UIDesigner saves with `save_design`, Writer with
+    `write_report`. A mock-up the owner wants built is named in the slice's tasks.
+14. **The workflows that build outside the roadmap go** (owner, 2026-11-28): `/feature`, `/bugfix` and `/pr`.
+    Asking Lead in a chat does the same through a slice. `/research` and `/plan-milestone` stay.
 
 ### Stage 5 decisions (owner, 2026-11-26)
 

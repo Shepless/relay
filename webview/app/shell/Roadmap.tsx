@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { milestoneProgress } from '../../../src/shared/needs';
-import { ACTION_WORD, actionOf, boardColumnOf, standingOf, type SliceEntry } from './model';
+import { ACTION_WORD, actionOf, boardColumnOf, standingOf, tagOf, type SliceEntry } from './model';
 
 /** A slice's box, and the room between boxes and around a milestone's slices. */
 const W = 210;
@@ -22,7 +22,7 @@ function MilestoneBox({ data, width, height }: NodeProps<Node<MilestoneData>>) {
   return (
     <div className={`k-map-ms${current ? ' k-map-current' : ''}`} style={{ width, height }}>
       <button type="button" className="k-map-msh" title={`Open ${milestone.title}`}>
-        <span className="k-map-id">{milestone.id}</span>
+        <span className="k-map-id">{tagOf(milestone.id)}</span>
         <b>{milestone.title}</b>
         <span className="k-map-prog">
           <span className="k-map-track">

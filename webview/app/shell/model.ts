@@ -2,7 +2,7 @@ import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Session } from '../../../src/shared/contracts/journal';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { PHASE_WORD, type SliceEvent } from '../../../src/shared/contracts/slices';
+import { PHASE_WORD, SIDE_REQUESTS, type SliceEvent } from '../../../src/shared/contracts/slices';
 import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, slicePhase, sliceWaits, type Need } from '../../../src/shared/needs';
 import { chatTitle } from '../../../src/shared/title';
 
@@ -486,6 +486,9 @@ export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group
 
 /** What the owner has to do about a slice, by kind, each with its own colour wherever it is shown. Null: nothing. */
 export type ActionKind = 'question' | 'plan' | 'review' | 'failed';
+/** A milestone's short name as the screens show it: its id, and "Side" for Side Requests (stage 2). */
+export const tagOf = (id: string): string => (id === SIDE_REQUESTS.id ? SIDE_REQUESTS.tag : id);
+
 export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', plan: 'Plan to agree', review: 'Ready to approve', failed: 'Failed' };
 
 /** Which kind of action a slice needs, read from the one rule of what waits for the owner (its group). */

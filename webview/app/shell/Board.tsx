@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { AskDialog, ConfirmDialog, Select } from '../kit';
-import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, type BoardColumn, type SliceEntry } from './model';
+import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, tagOf, type BoardColumn, type SliceEntry } from './model';
 
 /** How a move went: Relay is moving it (the card waits where it was dropped), queued it to start later, or refused. */
 export type BoardOutcome = 'moved' | 'queued' | 'refused';
@@ -94,7 +94,7 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
     <div className="k-board-wrap">
       <div className="k-board-bar">
         <label htmlFor="board-milestone">Milestone</label>
-        <Select id="board-milestone" className="k-board-pick" label="Milestone" value={only} onChange={setOnly} options={[{ value: 'all', label: 'All milestones' }, ...milestones.map((milestone) => ({ value: milestone.id, label: `${milestone.id} · ${milestone.title}` }))]} />
+        <Select id="board-milestone" className="k-board-pick" label="Milestone" value={only} onChange={setOnly} options={[{ value: 'all', label: 'All milestones' }, ...milestones.map((milestone) => ({ value: milestone.id, label: `${tagOf(milestone.id)} · ${milestone.title}` }))]} />
         <span className="k-grow" />
         <span className="k-board-hint">Drag a card to build, stop, try again, approve or ask for changes. Relay moves the rest.</span>
       </div>
@@ -205,7 +205,7 @@ function Card({ entry, waiting, current, lifted, onOpen, onAgree, onOnly, onLift
             onOnly();
           }}
         >
-          {entry.milestone.id}
+          {tagOf(entry.milestone.id)}
         </button>
         <span className="k-bcard-num">{entry.n}</span>
         {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : null}
