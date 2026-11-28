@@ -30,13 +30,22 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     // word to Relay: looked at again every 25 s while shown)
     setup: { build: host('host.setup.get'), topics: ['setup', 'team', 'plan'], refreshMs: 25_000 },
     health: { build: host('host.health.get'), topics: ['health'] },
-    // (Settings' tables: the standing answers, and the jobs' copies still kept)
+    // (Settings' table: the standing answers)
     settingsTables: {
       build: async () => {
-        const [answers, worktrees] = await Promise.all([runtime.request('answers.list', {}), runtime.request('worktrees.list', {})]);
-        return { answers: answers.ok ? answers.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [] };
+        const answers = await runtime.request('answers.list', {});
+        return { answers: answers.ok ? answers.value : [] };
       },
-      tables: 'all',
+      tables: ['standing_answers'],
+      everyMs: 1000,
+    },
+    // (the Git page's Worktrees tab: the jobs' copies still kept)
+    worktrees: {
+      build: async () => {
+        const worktrees = await runtime.request('worktrees.list', {});
+        return worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [];
+      },
+      tables: ['worktrees'],
       everyMs: 1000,
     },
     product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'] },

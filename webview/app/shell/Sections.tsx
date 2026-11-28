@@ -22,7 +22,7 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar, Select, Setting, Settings, Switch } from '../kit';
+import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar, Select, Setting, Settings, Switch, Tabs } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
@@ -194,7 +194,7 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
   );
 }
 
-/** Settings: what is left to set up in this project and what Relay noticed about itself; when the owner approves; and the worktrees. Agents, knowledge and usage have sections of their own. */
+/** Settings: what is left to set up in this project and what Relay noticed about itself, and when the owner approves. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
 /** The choices for how many slices are built at once across every project. */
 const AT_ONCE = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20];
 
@@ -223,7 +223,7 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
   const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
-  const data = useView<{ answers: RuntimeResult<'answers.list'>; worktrees: RuntimeResult<'worktrees.list'> }>(bridge, 'settingsTables');
+  const data = useView<{ answers: RuntimeResult<'answers.list'> }>(bridge, 'settingsTables');
   const noted = todo.length + (health?.now.length ?? 0);
   return (
     <>
@@ -380,28 +380,6 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
           )}
         </div>
       ) : null}
-      {tab === 'worktrees' ? (
-        <div className="k-stack rl-narrowcol">
-          <p className="rl-muted">Each slice and each milestone is built in a folder of its own, on its own branch, so nothing touches your project until it is merged. They are removed by themselves once merged; what is left over is on the Git page.</p>
-          {data?.worktrees.length ? (
-            <div className="rl-rows">
-              {data.worktrees.map((worktree) => (
-                <div key={worktree.id} className="rl-rowline rl-rowline-top">
-                  <span className="k-grow rl-rowtext">
-                    <b>
-                      <code>{worktree.branch}</code>
-                    </b>
-                    <span className="rl-muted rl-path">{worktree.path}</span>
-                  </span>
-                  <span className={`k-chip ${worktree.state === 'ready' ? 'k-chip-work' : 'k-chip-quiet'}`}>{worktree.state === 'ready' ? 'In use' : worktree.state}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="k-empty">None: nothing is being built.</p>
-          )}
-        </div>
-      ) : null}
     </>
   );
 }
@@ -417,8 +395,8 @@ const OUTCOME_MEANS: Record<'never' | 'slice' | 'milestone', string> = {
   milestone: 'Slices are merged into their milestone by themselves. Only the finished milestone waits for you, before it is merged into your branch.',
 };
 
-type SettingsTab = 'general' | 'approvals' | 'worktrees';
-const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['worktrees', 'Worktrees']];
+type SettingsTab = 'general' | 'approvals';
+const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals']];
 
 
 /**
@@ -720,6 +698,8 @@ export function LogView({ bridge }: { bridge: Bridge }) {
  * merged), what was left behind for the owner to decide, then everything Relay did, folded.
  */
 export function GitSection({ bridge, git, act, now, selected, onPick, onCommits, names }: { /** Plain chats' job branches, by the chat each belongs to. */ names?: ReadonlyMap<string, string>;  bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
+  const [tab, setTab] = useState<'branches' | 'worktrees'>('branches');
+  const worktrees = useView<RuntimeResult<'worktrees.list'>>(bridge, 'worktrees');
   return (
     <>
       <PageTitle>Git</PageTitle>
@@ -731,16 +711,49 @@ export function GitSection({ bridge, git, act, now, selected, onPick, onCommits,
       ) : (
         <>
           {git.leftovers.length ? <div className="rl-subject">{leftBehind(git, act)}</div> : null}
-          <h2 className="rl-s">Branches</h2>
-          <p className="rl-muted">Click a commit to see what it changed.</p>
-          <GitGraph bridge={bridge} now={now} selected={selected} onPick={onPick} onCommits={onCommits} names={names} />
-          <details className="k-fold">
-            <summary>Everything Relay did with git, step by step</summary>
-            <div className="rl-subject">{gitLog(git, now)}</div>
-          </details>
+          {/* (two tabs: the branches as a picture, and the folders the work is built in, moved here from Settings: the owner, 2026-11-28) */}
+          <Tabs<'branches' | 'worktrees'> label="Git" tabs={[{ id: 'branches', label: 'Branches' }, { id: 'worktrees', label: 'Worktrees', n: worktrees?.length || undefined }]} value={tab} onChange={setTab} />
+          {tab === 'branches' ? (
+            <>
+              <p className="rl-muted">Click a commit to see what it changed.</p>
+              <GitGraph bridge={bridge} now={now} selected={selected} onPick={onPick} onCommits={onCommits} names={names} />
+              <details className="k-fold">
+                <summary>Everything Relay did with git, step by step</summary>
+                <div className="rl-subject">{gitLog(git, now)}</div>
+              </details>
+            </>
+          ) : (
+            <Worktrees worktrees={worktrees} />
+          )}
         </>
       )}
     </>
+  );
+}
+
+/** The folders each slice and milestone is built in, while they are kept: the Git page's second tab. */
+function Worktrees({ worktrees }: { worktrees: RuntimeResult<'worktrees.list'> | undefined }) {
+  return (
+    <div className="k-stack rl-narrowcol">
+      <p className="rl-muted">Each slice and each milestone is built in a folder of its own, on its own branch, so nothing touches your project until it is merged. They are removed by themselves once merged.</p>
+      {worktrees?.length ? (
+        <div className="rl-rows">
+          {worktrees.map((worktree) => (
+            <div key={worktree.id} className="rl-rowline rl-rowline-top">
+              <span className="k-grow rl-rowtext">
+                <b>
+                  <code>{worktree.branch}</code>
+                </b>
+                <span className="rl-muted rl-path">{worktree.path}</span>
+              </span>
+              <span className={`k-chip ${worktree.state === 'ready' ? 'k-chip-work' : 'k-chip-quiet'}`}>{worktree.state === 'ready' ? 'In use' : worktree.state}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="k-empty">None: nothing is being built.</p>
+      )}
+    </div>
   );
 }
 
