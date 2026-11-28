@@ -23,7 +23,7 @@ import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
-import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent, receiptOf } from './Slices';
+import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent } from './Slices';
 import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
@@ -381,7 +381,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     const failed = page('03');
     assert.match(failed, /<span class="k-chip k-chip-bad">Failed<\/span><\/div><h1 class="k-heading">Scrapbook grid<\/h1>/);
     // A failure is never a line and a Retry: Lead can be given it, and "Try again" says what it runs
-    assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="k-box k-box-bad rl-failure">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3>.*>Fix it with Lead<\/button>.*>Try again<\/button>.*>Open its chat<\/button>.*>Its receipt<\/button>/);
+    assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="k-box k-box-bad rl-failure">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3>.*>Fix it with Lead<\/button>.*>Try again<\/button>.*>Open its chat<\/button>/);
     assert.doesNotMatch(failed, />Retry<\/button>/);
     const failing = (failure: Record<string, unknown>, more: Record<string, unknown> = {}) =>
       renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('03'), slice: { ...slices[2], record: { ...(slices[2].record as object), ...more, failure: { owner: null, branch: null, again: 'Trying again builds it again, with what went wrong told to its builder.', output: null, tried: [], ...failure } } as never } }} tab="overview" onTab={noop} act={sliceAct} history={[]} job={undefined} now={NOW} />);
@@ -428,9 +428,9 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.doesNotMatch(done, /Done\. Merged into/);
     // (nothing out of the ordinary happened on its way: nothing is said of it)
     assert.doesNotMatch(done, /On the way here|Work complete/);
-    assert.equal(receiptOf('.relay/milestones/v1/01-core.md'), '.relay/reports/slice-01-core.md');
-    // A slice can be deleted from its page, except while it is being worked on
-    assert.deepEqual([done, agree, failed, page('07'), page('02')].map((html) => />Delete<\/button>/.test(html)), [true, true, true, false, false]);
+    // No More menu on a slice's page (the owner, 2026-11-28): no receipt, no Delete; and no Review plan once it is done
+    assert.deepEqual([done, agree, failed, page('07'), page('02')].map((html) => /k-menu|Its receipt|>Delete</.test(html)), [false, false, false, false, false]);
+    assert.deepEqual([done, agree].map((html) => /Review plan/.test(html)), [false, true]);
   });
 
   test('the steps under its title show the path with where it is; a failed slice shows where it stopped; History says so when there is nothing', () => {
@@ -443,7 +443,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     // (one whose plan waits for the owner's agreement is marked as waiting on them, in its Plan step)
     assert.deepEqual(marks(page('05', 'overview'))[0], 'Plan:you');
     // A slice from before evidence was kept points at its receipt; one not built yet says nothing of evidence
-    assert.match(page('01', 'evidence'), /it is from before Relay kept evidence\.<\/span><button[^>]*>Open its receipt<\/button>/);
+    assert.match(page('01', 'evidence'), /it is from before Relay kept evidence\.<\/span><\/div>/);
     // (under its tabs: the slice's own word for how it stands is in its header, above them)
     assert.doesNotMatch(page('04', 'evidence').split('class="k-tabs"')[1], /Open its receipt|class="k-chip k-chip-(done|bad|needs|work|quiet|agreed)"/);
     assert.match(page('01', 'history'), /<p class="rl-muted">Nothing has happened to it yet\.<\/p><\/div>$/);

@@ -41,7 +41,7 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld,
           New chat
         </Button>
       </div>
-      <div className="k-cl">
+      <div className="k-chatlist">
         {rows.map((row) => (
           <button type="button" key={row.id} className="k-ci" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
             <span className={`k-ci-dot${row.state === 'work' ? ' k-ci-work' : row.state === 'needs' ? ' k-ci-needs' : shown[row.id] ? ' k-ci-shown' : ''}`} aria-hidden="true" />

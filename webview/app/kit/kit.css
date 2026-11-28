@@ -1420,7 +1420,8 @@ button.k-file:hover {
   font-size: var(--k-t-sm);
   color: var(--k-muted);
 }
-.k-code {
+/* (a diff's lines: its own name, apart from .k-code, the small code tag, whose look it must not take) */
+.k-diff-code {
   overflow-x: auto;
   border-top: 1px solid var(--k-line);
   font-family: var(--k-mono);
@@ -3346,7 +3347,7 @@ details.k-ev pre {
   font-size: var(--k-t-md);
   font-weight: 600;
 }
-.k-cl {
+.k-chatlist {
   display: flex;
   flex-direction: column;
   gap: 6px;

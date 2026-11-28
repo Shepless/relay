@@ -97,7 +97,7 @@ export function Changes({ files, notes, onNotes, send, onOpen, empty }: { files:
               ) : !file.hunks.length ? (
                 <p className="k-diff-says">{file.from ? 'Moved, with nothing in it changed.' : 'Only how it is stored changed (its mode), not what is in it.'}</p>
               ) : (
-                <div className="k-code" role="list">
+                <div className="k-diff-code" role="list">
                   {file.hunks.map((hunk, at) => (
                     <div key={at} role="presentation">
                       {at > 0 || hunk.header ? <div className="k-code-gap">{hunk.header || '⋯'}</div> : null}

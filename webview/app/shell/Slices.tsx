@@ -267,11 +267,6 @@ export function Num({ children, bad, big, round }: { children: ReactNode; bad?: 
 }
 
 
-/** The receipt of a slice: one per slice, beside the project's other reports. */
-export function receiptOf(specPath: string): string {
-  return `.relay/reports/slice-${(specPath.split('/').pop() ?? '').replace(/\.md$/i, '')}.md`;
-}
-
 /** How something in a list stands, as its mark: a coloured dot, or a spinner while it is worked on (the approved design). */
 export function StatusDot({ tone }: { tone: string }) {
   return tone === 'work' ? <span className="k-spin rl-dot" aria-hidden="true" /> : <span className={`rl-dot rl-dot-${tone}`} aria-hidden="true" />;
@@ -527,14 +522,7 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
           onFix={act.fix ? () => act.fix?.(slice.specPath) : undefined}
           onSettle={act.settle ? (action) => act.settle?.(slice.specPath, action) : undefined}
           onCommit={act.setAside ? { label: 'Keep my changes aside and merge it', title: 'Your uncommitted changes are kept in git\'s stash, its work is merged, and its chat puts yours back on top', run: () => act.setAside?.(slice.specPath) } : undefined}
-          more={
-            <>
-              {chatButton}
-              <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
-                Its receipt
-              </Button>
-            </>
-          }
+          more={chatButton}
         >
           {unmet.length ? (
             <p className="rl-muted">
@@ -586,7 +574,7 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
     ) : null;
   }
   if (phase === 'done') {
-    // (nothing to say on a done slice's Overview: its steps say it is merged, and its receipt is in the bar)
+    // (nothing to say on a done slice's Overview: its steps say it is merged)
     return null;
   }
   if (entry.group === 'needs') {
@@ -922,7 +910,6 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
         {!evidence.length && slice.record && (phase === 'done' || phase === 'failed') ? (
           <div className="k-line">
             <span className="rl-muted">What showed each check was not kept for this slice: it is from before Relay kept evidence.</span>
-            <Button onClick={() => act.openFile(receiptOf(slice.specPath))}>Open its receipt</Button>
           </div>
         ) : null}
       </div>
@@ -1099,21 +1086,19 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
   return (
     <>
       <PageTitle>{slice.title}</PageTitle>
-      {/* (its buttons are all in the bar, on every tab: its chat, the plan to agree when there is one; what is rare or cannot be undone under More) */}
+      {/* (its buttons are all in the bar, on every tab: its chat, the plan to agree when there is one. No More menu (the owner,
+          2026-11-28): a build is stopped from the Board or its chat, and a slice is taken out by asking Lead) */}
       <ActionBar>
         <BarActions
           actions={[
-            // (always there: a chat with Lead about this slice's plan, to talk it through or have it changed)
-            slice.hasSpec && act.refine ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this plan: talk it through, or say what you want changed', run: () => act.refine?.(slice.specPath) } : null,
+            // (a chat with Lead about this slice's plan, to talk it through or have it changed; not once it is done)
+            slice.hasSpec && act.refine && phase !== 'done' ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this plan: talk it through, or say what you want changed', run: () => act.refine?.(slice.specPath) } : null,
             chat ? { label: 'Open its chat', run: () => act.openChat(chat) } : null,
             // (a failed slice whose plan was changed since, by Review plan or Fix it with Lead, is agreed here too: Try again builds it only once it is)
             (phase === 'plan' || phase === 'failed') && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') && { label: 'Agree the plan', primary: true, title: 'Agrees its outcome and its checks. It does not start a build', run: () => act.agree(slice.specPath) },
             // (an agreed plan, or a stopped build: built now if it can be, else as soon as it can; one already asked for can be taken back)
             (phase === 'plan' || phase === 'stopped') && slice.hasSpec && entry.group !== 'needs' && act.buildWhenReady && !slice.queued && { label: slice.blockedOn.length ? 'Build when ready' : 'Build', primary: true, title: slice.blockedOn.length ? `Starts by itself when ${slice.blockedOn.join(' and ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in` : phase === 'stopped' ? 'Carries on from its kept work' : 'Starts it now, or as soon as a build slot frees', run: () => act.buildWhenReady?.(slice.specPath) },
             slice.queued && act.unqueue && { label: 'Take it out of the queue', title: 'It then waits for you to build it', run: () => act.unqueue?.(slice.specPath) },
-            (phase === 'build' || phase === 'test' || phase === 'review') && act.stop && { label: 'Stop the build', danger: true, rare: true, title: 'Its agents stop after the step under way; its work is kept, and building it again carries on from there', run: () => act.stop?.(slice.specPath) },
-            (phase === 'done' || phase === 'failed') && !!slice.record && { label: 'Its receipt', rare: true, run: () => act.openFile(receiptOf(slice.specPath)) },
-            (phase === 'plan' || phase === 'failed' || phase === 'done') && { label: 'Delete', danger: true, title: 'Removes its plan and its line in its milestone, after asking once', run: () => act.remove(slice.specPath) },
           ]}
         />
       </ActionBar>
