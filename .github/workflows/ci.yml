@@ -1,3 +1,5 @@
+# The tests, on each push to main: on an Apple Silicon Mac, as Relay is built for the Mac app only (owner,
+# 2026-11-26). Releases are built by release.yml.
 name: CI
 
 on:
@@ -6,34 +8,26 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  test:
+    runs-on: macos-14
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: lts/*
+          node-version: 20.17.0
           cache: npm
 
       - run: npm ci
 
-      - run: xvfb-run -a npm test
-        if: runner.os == 'Linux'
-
-      - run: npm test
-        if: runner.os != 'Linux'
-
-      - name: Package VSIX
-        run: npx vsce package
-
-      - name: Upload VSIX
-        uses: actions/upload-artifact@v4
-        with:
-          name: vsix-${{ matrix.os }}
-          path: "*.vsix"
+      # (the tests make git repositories of their own: they need someone to commit as)
+      - run: |
+          git config --global user.email "ci@localhost"
+          git config --global user.name "Relay CI"
+          npm test

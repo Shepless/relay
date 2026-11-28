@@ -417,6 +417,25 @@ https://claude.ai/artifact/VCP8wyEGFzjJA2Jf62KB3z).
   - An installed app reads the interactive login shell's environment (`$SHELL -i -l`), as nvm and the AI tools are
     usually set up in `~/.zshrc`. One Relay runs at a time. With no project yet, it asks for a folder.
 
+#### Updates from GitHub (owner, 2026-11-28)
+
+Replaces the release script's build and install above. No Apple account: Relay signs its releases with its own key.
+
+- **GitHub builds every release.** `npm run release` checks the tree, typechecks and lints, bumps the version,
+  commits, tags and pushes. The tag starts `.github/workflows/release.yml` on an Apple Silicon Mac: the tests, the
+  build, the packaging check, then `Relay-<version>-mac-arm64.zip` and its `.sig` published as the release. Run by
+  hand on GitHub, the workflow does all of it and publishes nothing (a dry run, kept as the run's artifact).
+- **Relay's own key:** an Ed25519 pair. The private half is the repository's secret `RELAY_UPDATE_KEY` (a copy in
+  the owner's keychain, "Relay update signing key"); the public half is in `src/app/main/updater.ts`. A release
+  signed with any other key is never installed.
+- **The installed app checks** a minute after it starts and every 4 hours (never the dev window). It reads the
+  latest release with the `gh` command's sign-in (the owner's choice: the repository is private), downloads a newer
+  one into `~/.relay/updates/<version>/`, and keeps it only when the signature checks out.
+- **It asks** (the owner's choice): "Update to x.y.z" takes the version's place at the foot of the left menu. Pressed,
+  Relay waits for its agents to finish the step under way and quits; a small script swaps `/Applications/Relay.app`
+  (the old one put back if that fails) and opens it again.
+- **The first install on a Mac** is `npm run app:install`; every later one comes from GitHub.
+
 #### A.10 Lifetime and updates
 
 - **Start:** at log-in if the owner turns that on (Settings › General, default on), otherwise when opened.

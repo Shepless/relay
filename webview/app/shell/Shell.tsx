@@ -256,12 +256,22 @@ export function shown(place: Place): View | undefined {
 // (a project's two letters: named here too for what already imports them from the shell)
 export { initialsOf };
 
+/** An update to Relay, ready to install (the app's own, src/app/main/updater.ts; none outside the app). */
+const updateApi = () => (typeof window === 'undefined' ? undefined : (window as unknown as { relayApp?: { update?: { get(): { version: string } | null; on(handler: (value: unknown) => void): () => void; install(): void } } }).relayApp?.update);
+
+function useUpdate(): { version: string } | null {
+  const [update, setUpdate] = useState(() => updateApi()?.get() ?? null);
+  useEffect(() => updateApi()?.on((value) => setUpdate((value as { version: string } | null) ?? null)), []);
+  return update;
+}
+
 /** Running in the Relay app, not inside VS Code (src/app/main/preload.ts gives the window `relayApp`). */
 const IN_APP = typeof window !== 'undefined' && 'relayApp' in window;
 
 export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProject }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string; /** Where it opens ("product/how"), in development. */ open?: string; /** The Relay app: the project shown (its id), and whether every project is shown together (A.12). */ projectId?: string; everyProject?: boolean }) {
   // Every project together (A.12): Home across them, with the sections that are not one project's (agents, AI tools)
   const every = everyProject === true;
+  const update = useUpdate();
   const [place, setPlace] = useState<Place>(() => (every ? START : placeOf(opensAt)));
   const projects = useProjects();
   const switchTo = (to: string, at?: string) => projectsApi()?.switchTo(to, at);
@@ -894,7 +904,12 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         {sectionButtons}
         <span className="k-grow" />
         <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
-        {version ? (
+        {/* (an update from GitHub, downloaded and checked: said once, here, where the version is; nothing else asks) */}
+        {update ? (
+          <button type="button" className="rl-ver rl-update" title={`Relay ${update.version} is ready. Relay waits for its agents to finish the step they are on, restarts, and they carry on.`} onClick={() => updateApi()?.install()}>
+            Update to {update.version}
+          </button>
+        ) : version ? (
           <span className="rl-ver" title={`Relay ${version}`}>
             {IN_APP ? `Relay ${version}` : `v${version}`}
           </span>

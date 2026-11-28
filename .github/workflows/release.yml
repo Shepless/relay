@@ -1,0 +1,86 @@
+# Relay's releases, built by GitHub (docs/plans/relay-app.md, "Updates from GitHub").
+#
+# A pushed version tag (npm run release) builds, tests, checks and signs Relay.app on an Apple Silicon Mac, and
+# publishes it as a release: Relay-<version>-mac-arm64.zip and its .sig. The installed app finds it, downloads it,
+# and keeps it only when the signature is Relay's own (src/app/main/updater.ts).
+# Run by hand (Actions › Release › Run workflow) it does the same and publishes nothing: the app and its signature
+# are kept as the run's artifact, to look at.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.17.0
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Tests
+        # (the tests make git repositories of their own: they need someone to commit as)
+        run: |
+          git config --global user.email "ci@localhost"
+          git config --global user.name "Relay CI"
+          npm test
+
+      - name: Build Relay.app
+        run: npm run app:build
+
+      - name: Check the built app
+        # (an app that does not start, open a store and run the agents' tool server is never released)
+        run: node scripts/check-app.mjs release-build/mac-arm64/Relay.app
+
+      - name: Zip and sign
+        env:
+          RELAY_UPDATE_KEY: ${{ secrets.RELAY_UPDATE_KEY }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "✗ The tag $GITHUB_REF_NAME is not the version in package.json ($version)." >&2
+            exit 1
+          fi
+          zip="release-build/Relay-$version-mac-arm64.zip"
+          ditto -c -k --keepParent release-build/mac-arm64/Relay.app "$zip"
+          node scripts/sign-update.mjs "$zip"
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          notes=$(git log --no-merges --format='- %s' ${last:+"$last..$GITHUB_REF_NAME"} | head -60)
+          gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sig" --title "Relay $GITHUB_REF_NAME" --notes "${last:+Changes since $last}${last:-Changes}:
+
+          ${notes:-- Maintenance}"
+
+      - name: Keep the app (a run by hand)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: relay-app
+          path: |
+            ${{ env.ZIP }}
+            ${{ env.ZIP }}.sig
+          retention-days: 7

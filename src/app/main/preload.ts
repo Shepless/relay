@@ -66,7 +66,25 @@ let state: unknown = (() => {
   }
 })();
 
+// An update from GitHub, downloaded and checked, ready to install (null: none)
+let update: unknown = null;
+const updateHandlers = new Set<(value: unknown) => void>();
+ipcRenderer.on('relay-update', (_event, value: unknown) => {
+  update = value;
+  updateHandlers.forEach((handler) => handler(value));
+});
+
 contextBridge.exposeInMainWorld('relayApp', {
+  update: {
+    get: () => update,
+    on(handler: (value: unknown) => void) {
+      updateHandlers.add(handler);
+      return () => updateHandlers.delete(handler);
+    },
+    install() {
+      ipcRenderer.send('relay-install-update');
+    },
+  },
   postMessage(message: unknown) {
     if (port) {
       port.postMessage(message);

@@ -4,6 +4,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
 import { addProject, listProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
+import { Updater, type UpdateState } from './updater';
 
 /**
  * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
@@ -747,6 +748,7 @@ function openWindow(): BrowserWindow {
     window.webContents.postMessage('relay-port', null, [port2]);
     window.webContents.send('relay-title', title);
     window.webContents.send('relay-projects', projectsNow());
+    window.webContents.send('relay-update', updater?.state() ?? null);
     // (the page file was written with the theme of its moment: a reload is told the theme as it is now)
     window.webContents.send('relay-theme', theme);
   });
@@ -879,7 +881,37 @@ app.whenReady().then(() => {
   if (!process.env.RELAY_APP_SHOT) {
     makeTray();
     watchForUpdates();
+    checkForUpdates();
   }
+});
+
+// ---- Updates from GitHub (docs/plans/relay-app.md, "Updates from GitHub") ----
+
+/** Relay updating itself: only the installed app, never one run from source (the dev window). */
+let updater: Updater | undefined;
+const CHECK_EVERY_MS = 4 * 60 * 60_000;
+
+function checkForUpdates(): void {
+  if (!app.isPackaged) {
+    return;
+  }
+  updater = new Updater({
+    version: app.getVersion(),
+    folder: path.join(relayHome(), 'updates'),
+    // (the owner's choice: the gh command's own sign-in reads the private repository's releases)
+    token: () => new Promise((resolve) => execFile('gh', ['auth', 'token'], { timeout: 10_000 }, (error, out) => resolve(error ? undefined : String(out).trim() || undefined))),
+    fetch: (input, init) => net.fetch(String(input), init as RequestInit),
+    tell: (state: UpdateState) => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send('relay-update', state)),
+    log: (event, facts) => console.log(`[update] ${event}${facts ? ` ${JSON.stringify(facts)}` : ''}`),
+  });
+  setTimeout(() => void updater?.check(), 60_000).unref();
+  setInterval(() => void updater?.check(), CHECK_EVERY_MS).unref();
+}
+
+// (the owner pressed "Update to x.y.z": Relay waits for agents to finish their step, quits, and is replaced)
+ipcMain.on('relay-install-update', () => {
+  const bundle = path.resolve(app.getPath('exe'), '..', '..', '..');
+  updater?.install(bundle, process.pid, quitWhenIdle);
 });
 
 // (the Dock icon clicked, or Relay opened again while running: the window comes back)
