@@ -173,8 +173,8 @@ grows with each stage.
 Claude Code (sonnet, low effort, set in the throwaway home), Reviewer and UIDesigner as shipped (Antigravity,
 gemini-4-carbon). The engine was the app's own bundle, started outside the app on a throwaway Relay home; each
 scenario on its own frozen copy of Pocket Notes (`relay-sandbox-notes` at c1d7815, cloned locally, its remote
-removed). Eight slices were built in all; every one reached Merged at the first go, with no hold and nothing asked
-of the owner.
+removed). Nine slices were built in all (eight, and the dependency scenario once more on the build as committed);
+every one reached Merged at the first go, with no hold and nothing asked of the owner.
 
 | Scenario | Slice | Result | To Merged | Build | Test | Check | Copy ready | Replies (time at work) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -186,6 +186,7 @@ of the owner.
 | upgrade | Find a note that shouts | PASS | 32 s | 16 s | 0.3 s | 16 s | 0.0 s | Coder 2 (14 s), Reviewer 1 (12 s) |
 | clash (after the fixes) | Count the pinned notes | PASS | 57 s | 16 s | 0.3 s | 41 s | 0.0 s | Coder 3 (35 s), Reviewer 1 (15 s) |
 | crash (after the fixes) | The first letters of a note | PASS | 40 s | 21 s | 0.2 s | 19 s | not printed | Coder 3 (20 s), Reviewer 1 (14 s) |
+| dependency (as committed, dcaa435) | A link name for a note | PASS | 185 s | 21 s | 0.7 s | 163 s | 0.0 s | Coder 2 (21 s), Reviewer 1 (159 s) |
 
 - **The baseline** ran for real in every scenario: 0.2 to 0.5 s for Pocket Notes as it is (nothing to install,
   `node --test notes/`, 56 tests), 1.2 s with a real `npm ci`. The recipe came from the project's own files each
@@ -210,8 +211,8 @@ of the owner.
 - **clash:** while the slice was checked, another tool added a function of its own at the same place of the same
   file and its name to the same line. The outside change was committed, and the builder settled the clash in its
   own copy in one reply; main holds both, working.
-- **What the watch list asked.** A real builder ends its reply without `report_done`: 8 of 8. Real reviewers
-  call the `verdict` tool: 9 of 9, the first time asked. The idle rule was never tripped by a real agent, but see
+- **What the watch list asked.** A real builder ends its reply without `report_done`: 9 of 9. Real reviewers
+  call the `verdict` tool: 10 of 10, the first time asked. The idle rule was never tripped by a real agent, but see
   4. Copies were ready in 0.0 to 0.2 s; a real 848 MB `node_modules` (27,000 files) clones copy-on-write in 3.6 s
   on this machine, measured apart. No extra baseline ran after a merge.
 - **Cost:** the AI tools report no tokens or price for a reply, only how full the context is. A slice took two
@@ -228,7 +229,7 @@ of the owner.
 2. **The start after a crash took 22 s (seen: crash).** Lead's chat, which had never been used, was started again
    "to be there when its helpers report", and its resume failed twice. *Fixed:* a job of the pipeline does not
    have its chat started at a restart. Measured after: 2 s.
-3. **The merge still depended on a report (found from 8 of 8 builders reporting nothing; reproduced with a
+3. **The merge still depended on a report (found from every builder reporting nothing; reproduced with a
    scripted agent).** Tests failing on the merged result went to the builder, and its fix counted only if it
    called `report_done`: one that fixed it and ended its reply left the slice held for the owner. A clash waited
    for a report too, and told the builder off for not giving one. *Fixed:* both are steps that end with the
@@ -240,8 +241,8 @@ of the owner.
    answers in its place after two minutes.
 5. **After a restart a slice no longer said how its copy was made ready (seen: crash).** It was kept in memory
    only. *Fixed:* it is kept with the copy.
-6. **The script's own check of the kept packages looked in the wrong folder** (dependency). Corrected, and
-   measured again on the run that was kept: the new set holds the package, and so does the next build's copy.
+6. **The script's own check of the kept packages looked in the wrong folder** (dependency). Corrected, and the
+   scenario run again on the build as committed: the new set holds the package, and so does the next build's copy.
 7. **Closed while here (stage 3's known gaps):** the tests run on the merged result are in the slice's list; a
    reviewer that changes files has them put back as they were tested; "does now" falls back to the plan's
    Outcome, never its title.
@@ -257,8 +258,8 @@ Each fix has a test with a scripted agent that does what the real one did (`pipe
   project's own files give no recipe that passes, when Lead is asked.
 - **The paths a slice takes when something goes wrong, with a real agent:** tests that fail after a build,
   changes asked for by a reviewer, small fixes, a re-plan by Lead, a reviewer that gives no verdict, an agent out
-  of allowance, tests failing on the merged result. Each is proved with a scripted agent only. Eight small, clear
-  slices gave none of them the chance.
+  of allowance, tests failing on the merged result, a builder that asks Lead something. Each is proved with a
+  scripted agent only. Nine small, clear slices gave none of them the chance.
 - **Lead planning the slices.** The plans were written as files, in today's format.
 - **The branch that will be released.** This ran on `feat/core`. The other branch has since merged stages 1 and 2
   and changed what gates a merge; the merged build has to be run through this script before it is trusted.
