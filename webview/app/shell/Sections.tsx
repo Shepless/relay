@@ -20,7 +20,7 @@ import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/g
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
-import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
+import { Dot, FailureCard, Num, SliceItem, ReviewCard, StatusDot, runToReview } from './Slices';
 import { Panel } from '../kit/Panel';
 import { About, Bar, BarActions, Chip, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Switch, Tabs } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
@@ -126,19 +126,20 @@ export function AgentSide({ working }: { working: string[] }) {
   );
 }
 
-/** Beside a knowledge topic: who it is given to, how much it is used, and where it is kept. */
-export function TopicSide({ topic }: { topic: KnowledgeTopic }) {
-  return (
-    <>
-      {/* (who it is given to and what it covers are on its page, in the middle: here is how much it is used, and where it is kept) */}
-      {listed('Used', [`${topic.given} time${topic.given === 1 ? '' : 's'}`, `${topic.files} file${topic.files === 1 ? '' : 's'}`], '')}
-      {listed('Kept in', [topic.scope === 'project' ? 'This project' : 'Every project'], '')}
-    </>
-  );
-}
+/** When a topic was last confirmed, as other times are said: "today", "1d ago". */
+const checkedAgo = (day: string) => {
+  const days = Math.round((new Date(new Date().toDateString()).getTime() - new Date(`${day}T00:00:00`).getTime()) / 86_400_000);
+  return days <= 0 ? 'today' : `${days}d ago`;
+};
 
-export const topicLine = (topic: KnowledgeTopic) =>
-  topic.upkeep.state === 'running' ? `Being ${topic.upkeep.kind === 'deep' ? 'researched' : 'checked'}` : topic.toCheck.length ? `Out of date: ${topic.toCheck[0].text}` : `Up to date${topic.verified ? ` · checked ${topic.verified}` : ''}`;
+/** Where a topic stands, in a few words and a tone: being checked, out of date (with what), or up to date and since when. */
+export function topicStanding(topic: KnowledgeTopic): { word: string; tone: 'done' | 'needs' | 'work'; why?: string } {
+  return topic.upkeep.state === 'running'
+    ? { word: `Being ${topic.upkeep.kind === 'deep' ? 'researched' : 'checked'}`, tone: 'work' }
+    : topic.toCheck.length
+      ? { word: 'Out of date', tone: 'needs', why: topic.toCheck.map((issue) => issue.text).join(' ') }
+      : { word: `Up to date${topic.verified ? ` · ${checkedAgo(topic.verified)}` : ''}`, tone: 'done' };
+}
 
 export function TopicList({ topics, selected, onPick, onNew, suggestions }: { topics: KnowledgeTopic[]; selected: string | undefined; onPick(name: string): void; onNew(): void; suggestions: number }) {
   return (
@@ -152,14 +153,17 @@ export function TopicList({ topics, selected, onPick, onNew, suggestions }: { to
           <span className="rl-sub rl-needs-text">To add, or dismiss</span>
         </button>
       ) : null}
-      {topics.map((topic) => (
-        <button type="button" key={topic.name} className="rl-item" aria-current={selected === topic.name ? 'true' : undefined} onClick={() => onPick(topic.name)}>
-          <Num>{topic.title.charAt(0)}</Num>
-          <b>{topic.title}</b>
-          <span className="rl-ago" />
-          <span className={`rl-sub${topic.toCheck.length ? ' rl-needs-text' : ''}`}>{topicLine(topic)}</span>
-        </button>
-      ))}
+      {/* (one line each: how it stands as a dot, its name, and since when; the owner, 2026-11-29) */}
+      {topics.map((topic) => {
+        const stands = topicStanding(topic);
+        return (
+          <button type="button" key={topic.name} className="rl-item rl-item-one" aria-current={selected === topic.name ? 'true' : undefined} title={stands.why ?? stands.word} onClick={() => onPick(topic.name)}>
+            <StatusDot tone={stands.tone === 'needs' ? 'needs' : stands.tone === 'work' ? 'work' : 'done'} />
+            <b>{topic.title}</b>
+            <span className={`rl-ago${stands.tone === 'needs' ? ' rl-needs-text' : ''}`}>{stands.tone === 'done' ? stands.word.replace(/^Up to date · /, '').replace(/^Up to date$/, '') : stands.word}</span>
+          </button>
+        );
+      })}
       {!topics.length ? <p className="k-empty">No knowledge yet. A topic is what agents are told about a part of the project.</p> : null}
     </>
   );

@@ -26,7 +26,7 @@ import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
-import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicSide, topicLine } from './Sections';
+import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar, SlideOver } from '../kit';
@@ -639,7 +639,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         // (a topic's page is one page: read until Edit is pressed, then the same page as a form)
         return topic ? (
           <div className="rl-embed">
-            <TopicEditor key={`read:${topic.name}`} bridge={bridge} topicName={topic.name} start="read" standing={topic.toCheck.length ? `Out of date: ${topic.toCheck.map((issue) => issue.text).join(' ')}` : topicLine(topic)} />
+            <TopicEditor key={`read:${topic.name}`} bridge={bridge} topicName={topic.name} start="read" standing={((stands) => (stands.tone === 'work' ? undefined : { word: stands.why ? `${stands.word}: ${stands.why}` : stands.word, tone: stands.tone }))(topicStanding(topic))} used={topic.given} />
           </div>
         ) : (
           <p className="rl-muted rl-mid">Loading…</p>
@@ -687,7 +687,6 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   };
   // The right: the context of what is in the middle
   const agentShown = view?.kind === 'agent' ? agents.find((candidate) => candidate.name === view.name) : undefined;
-  const topicShown = view?.kind === 'topic' ? topics.find((candidate) => candidate.name === view.name) : undefined;
   const sideBody = chatSlice ? (
     <section>
       <Button variant="link" title="What happened to it, step by step, and who did what" onClick={() => open({ kind: 'slice', specPath: chatSlice.slice.specPath, tab: 'activity' })}>
@@ -696,15 +695,13 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     </section>
   ) : agentShown ? (
     <AgentSide working={worksOn(dashboard, agentShown.name)} />
-  ) : topicShown ? (
-    <TopicSide topic={topicShown} />
   ) : place.section === 'git' && !view && commit ? (
     <CommitSide bridge={bridge} hash={commit} owner={commitOwner(commit)} now={now} />
   ) : null;
   // (the context pane has the same bar as the other two, and it says what the pane shows)
   const sideColumn = sideBody ? (
     <>
-      <PaneBar title={chatSlice ? 'The slice it builds' : agentShown ? 'What it is doing now' : topicShown ? 'How it is used' : 'A commit'} />
+      <PaneBar title={chatSlice ? 'The slice it builds' : agentShown ? 'What it is doing now' : 'A commit'} />
       {sideBody}
     </>
   ) : null;

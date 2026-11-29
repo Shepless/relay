@@ -1650,6 +1650,23 @@ body.vscode-high-contrast {
 .path-rows .fallback-row > .codicon {
   color: var(--muted);
 }
+/* A topic, read (the owner, 2026-11-29): its settings as a sentence, then what agents are told, as it reads */
+.topic-says {
+  margin: 0 0 var(--s-3);
+  color: var(--muted);
+  line-height: 1.5;
+}
+.topic-file-line {
+  justify-content: space-between;
+  margin-block: var(--s-2);
+}
+.topic-text {
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  min-width: 0;
+}
 .topic-file {
   display: flex;
   align-items: baseline;
@@ -3997,6 +4014,10 @@ button.composer-file {
   text-align: left;
   width: 100%;
   flex: none;
+}
+.rl-item-one {
+  align-items: center;
+  padding-block: 7px;
 }
 .rl-item:hover {
   border-color: var(--rl-line-strong);

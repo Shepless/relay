@@ -16,7 +16,7 @@ import { mapLayout } from './Roadmap';
 import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions, withCode } from './Home';
 import { switchKey } from './ProjectSwitch';
 import { initialsOf } from '../projects';
-import { AgentList, AgentSide, ChatList, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, TopicSide } from './Sections';
+import { AgentList, AgentSide, ChatList, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { Changes, FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
@@ -781,7 +781,8 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.deepEqual([worksOn(live, 'Coder'), worksOn(live, 'Critic')], [['Work in s1'], []]);
     const topics = [{ name: 'queue', title: 'Queue and jobs', toCheck: [], upkeep: { state: 'none' }, verified: '2026-11-20' }, { name: 'prompts', title: 'Prompt blocks', toCheck: [{ kind: 'changed-ref', text: 'prompts.ts changed.', file: null }], upkeep: { state: 'none' }, verified: null }] as never;
     const list = renderToStaticMarkup(<TopicList topics={topics} selected="queue" onPick={noop} onNew={noop} suggestions={2} />);
-    assert.match(list, /<span class="rl-ico">2<\/span><b>Suggested by agents<\/b>.*aria-current="true"><span class="rl-ico">Q<\/span><b>Queue and jobs<\/b>.*Up to date · checked 2026-11-20.*<span class="rl-sub rl-needs-text">Out of date: prompts\.ts changed\.<\/span>/);
+    // (one line each: a dot for how it stands, its name, and since when, or what is out of date: the owner, 2026-11-29)
+    assert.match(list, /<span class="rl-ico">2<\/span><b>Suggested by agents<\/b>.*aria-current="true" title="Up to date · \d+d ago"><span class="rl-dot rl-dot-done"[^>]*><\/span><b>Queue and jobs<\/b><span class="rl-ago">\d+d ago<\/span>.*<span class="rl-dot rl-dot-needs"[^>]*><\/span><b>Prompt blocks<\/b><span class="rl-ago rl-needs-text">Out of date<\/span>/);
     assert.doesNotMatch(renderToStaticMarkup(<TopicList topics={topics} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /Suggested by agents/);
     // Their context is beside them, on the right: what an agent is working on and hands work to; who a topic is given to
     // (an agent's own page is the same page read and edited: see the team's tests, AgentRead)
@@ -789,9 +790,9 @@ suite('The full layout: chats, agents and knowledge', () => {
     const agentSide = renderToStaticMarkup(<AgentSide working={['Work in s1']} />);
     assert.match(agentSide, /<span>Working on<\/span><b>1<\/b>.*Work in s1/);
     assert.doesNotMatch(agentSide, /Hands work to|Knows/);
-    const topicSide = renderToStaticMarkup(<TopicSide topic={{ everyone: false, owners: ['Coder'], given: 12, files: 3, scope: 'project', covers: [] } as never} />);
-    assert.match(topicSide, /12 times.*3 files.*This project/);
-    assert.doesNotMatch(topicSide, /Given to|Covers/);
+    // (a topic has nothing beside it: how much it is used is in its page's sentences, the owner 2026-11-29)
+    assert.deepEqual(topicStanding({ upkeep: { state: 'none' }, toCheck: [], verified: null } as never), { word: 'Up to date', tone: 'done' });
+    assert.deepEqual(topicStanding({ upkeep: { state: 'none' }, toCheck: [{ text: 'prompts.ts changed.' }], verified: null } as never), { word: 'Out of date', tone: 'needs', why: 'prompts.ts changed.' });
   });
 });
 
