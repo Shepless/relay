@@ -41,9 +41,9 @@ Relay has nine product goals. They are the test for any change to it.
   the tasks in order. It is written before any code.
 - **Check**: one sentence that can be shown to be true or not, such as "2 + 3 shows 5". Each check says what kind
   of proof it needs: tests, in the product, or by hand.
-- **Agent**: one member of the team, with a role. Relay comes with Lead, Architect, Coder, Reviewer, Tester,
-  UIDesigner, Researcher, Writer and Security. **Lead** is the agent in charge: it plans the work and decides
-  who does what.
+- **Agent**: one member of the team, with a role. Relay comes with Lead, Architect, Coder, Reviewer,
+  UIDesigner, Researcher, Writer and Security (no Tester: the Coder writes the tests and Relay runs them).
+  **Lead** is the agent in charge: it plans the work and decides who does what.
 - **Builder** and **reviewers**: the agent that builds a slice, and the agents that read its code afterwards.
 - **Branch** and **worktree**: git's words. A branch is a separate line of work. A worktree is a separate copy
   of the project's folder for one branch, so work on it cannot disturb the owner's own folder.

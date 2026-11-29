@@ -770,14 +770,18 @@ suite('The full layout: chats, agents and knowledge', () => {
   });
 
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {
-    const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity' }, { name: 'Coder', description: null, runsOn: 'Claude Code' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity' }] as never;
+    const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'gemini-4-neon' }, { name: 'Coder', description: null, runsOn: 'Claude Code', model: 'fable' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity', model: null }] as never;
+    const catalog = { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }], efforts: [], modes: [] }, Antigravity: { models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }], efforts: [], modes: [] } };
     const live = dashboard({ now: [work('s1', 'Lead', 'working', [{ agent: 'Coder', state: 'working', children: [] }])] });
-    const html = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
-    // (one list, the owner 2026-11-28: how each stands on its row, those at work first, then the rest in the team's order)
-    assert.match(html, /<b>Lead<\/b><span class="rl-ago"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"><\/span>Working<\/span><\/span>.*aria-current="true"><span class="rl-ico rl-round">C<\/span><b>Coder<\/b><span class="rl-ago"><span class="k-chip k-chip-work">.*<b>Critic<\/b><span class="rl-ago"><\/span><span class="rl-sub rl-sub-one" title="Reviews">Reviews<\/span>/);
-    assert.doesNotMatch(html, /k-panel|Running|Idle|Asks you/, 'no groups, and no agent is waiting on the owner');
-    const asks = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} asking={new Set(['Critic'])} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />);
-    assert.match(asks, /^.*?<b>Critic<\/b><span class="rl-ago"><span class="k-chip k-chip-needs">Asks you<\/span>.*<b>Lead<\/b>/, 'one that asks the owner comes first');
+    const html = renderToStaticMarkup(<AgentList agents={agents} catalog={catalog} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
+    // (one line each, the owner 2026-11-29: a dot for whether it is at work, its name, its model by its tool's name; what it is for on hover; those at work first)
+    assert.match(html, /title="Working: Plans the work"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Lead<\/b><span class="rl-ago">Gemini 4 Neon<\/span><\/button>.*aria-current="true" title="Working"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Coder<\/b><span class="rl-ago">Fable 5\.2<\/span>.*title="Reviews"><span class="rl-dot rl-dot-idle" aria-hidden="true"><\/span><b>Critic<\/b><span class="rl-ago">Antigravity<\/span><\/button>/);
+    assert.doesNotMatch(html, /rl-ico|rl-sub|k-chip|Asks you/, 'no letter badges and no second line');
+    // One Team map button, in the list's bar beside New agent
+    assert.match(html, /^<header class="k-pagebar"><h2>Agents<\/h2><button[^>]*>Team map<\/button><button[^>]*>New agent<\/button><\/header>/);
+    assert.equal(html.split('Team map').length - 1, 1);
+    const asks = renderToStaticMarkup(<AgentList agents={agents} catalog={catalog} dashboard={live} asking={new Set(['Critic'])} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />);
+    assert.match(asks, /^.*?title="Asks you something: Reviews"><span class="rl-dot rl-dot-needs" aria-hidden="true"><\/span><b>Critic<\/b>.*<b>Lead<\/b>/, 'one that asks the owner comes first');
     assert.deepEqual([worksOn(live, 'Coder'), worksOn(live, 'Critic')], [['Work in s1'], []]);
     const topics = [{ name: 'queue', title: 'Queue and jobs', toCheck: [], upkeep: { state: 'none' }, verified: '2026-11-20' }, { name: 'prompts', title: 'Prompt blocks', toCheck: [{ kind: 'changed-ref', text: 'prompts.ts changed.', file: null }], upkeep: { state: 'none' }, verified: null }] as never;
     const list = renderToStaticMarkup(<TopicList topics={topics} selected="queue" onPick={noop} onNew={noop} suggestions={2} />);

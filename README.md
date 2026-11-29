@@ -86,8 +86,9 @@ links, a reply's changed files, specs and job reports in the Plan, knowledge fil
 
 ## Agents
 
-Relay comes with a team: Lead, Architect, Coder, Reviewer, Tester, UIDesigner, Researcher, Writer and Security. Each
-is a Markdown file you can change in the **Team** tab, for every project or for one project only.
+Relay comes with a team: Lead, Architect, Coder, Reviewer, UIDesigner, Researcher, Writer and Security. The Coder
+writes the tests and Relay runs them, so there is no separate Tester. Each agent is a Markdown file you can change in
+the **Team** tab, for every project or for one project only.
 
 An agent says which AI tool and model it runs on, what to switch to when that tool's allowance runs low
 (`fallbacks`), who it may hand work to, and how far it may go:

@@ -550,7 +550,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     ) : place.section === 'usage' ? (
       <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
-      <AgentList agents={agents} dashboard={dashboard} asking={agentsAsking(needs)} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
+      <AgentList agents={agents} catalog={team?.catalog ?? {}} dashboard={dashboard} asking={agentsAsking(needs)} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
     ) : place.section === 'knowledge' ? (
       <TopicList
         topics={topics}
@@ -616,7 +616,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         // (an agent's page is one page: read until Edit is pressed, then the same page as a form)
         return agent ? (
           <div className="rl-embed">
-            <AgentEditor key={`read:${agent.name}`} bridge={bridge} agentName={agent.name} scope={undefined} start="read" onMap={() => open({ kind: 'teamMap', name: agent.name })} />
+            <AgentEditor key={`read:${agent.name}`} bridge={bridge} agentName={agent.name} scope={undefined} start="read" />
           </div>
         ) : (
           <p className="rl-muted rl-mid">Loading…</p>

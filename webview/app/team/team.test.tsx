@@ -2,8 +2,8 @@ import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { AgentEdit, Team, TeamAgent } from '../../../src/shared/contracts/team';
-import { AgentForm, AgentRead, ChangeSummary, Choice, Fallbacks, parseFallback, projectChanges, YesNo } from './AgentEditor';
-import { liveStates, scopeOf } from './TeamTab';
+import { AgentForm, AgentRead, agentSentences, ChangeSummary, Choice, Fallbacks, parseFallback, projectChanges, YesNo } from './AgentEditor';
+import { liveStates, modelName, scopeOf } from './TeamTab';
 import { TeamNode, teamPicture } from './TeamMap';
 
 const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, runsOn: 'Claude Code', model: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: null, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
@@ -27,24 +27,28 @@ suite('Team tab and agent editor', () => {
     assert.deepEqual([...liveStates(dashboard)], [['Coder', 'waiting']]);
   });
 
-  test('an agent is read in the same five panels as its form, with what each setting is and nothing to change; what a project changes is marked', () => {
-    const shared: AgentEdit = { name: 'Lead', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'fable', effort: 'medium', icon: 'compass', description: 'Plans the work', default: 'true', handoffs: 'Coder, Loner', fallbacks: 'Antigravity/gemini-4-argon, opus' }, inherited: {}, instructions: '# Lead\n\nPlan first.', baseInstructions: null, source: 'builtin', canReset: false, hasProjectChange: false } as never;
-    const html = renderToStaticMarkup(<AgentRead edit={shared} team={team} name="Lead" values={shared.own} instructions={shared.instructions} />);
-    assert.deepEqual([...html.matchAll(/<section class="k-panel" aria-label="([^"]+)" data-open="true">/g)].map((m) => m[1]), ['Who it is', 'What it runs on', 'Its place in the team', 'What it knows', 'Its instructions']);
-    assert.doesNotMatch(html, /<input|k-select-btn|<textarea|<button type="button" class="k-btn/, 'nothing to change while it is read');
-    const fact = (label: string) => new RegExp(`<dt>${label}</dt><dd>(.*?)</dd>`).exec(html)?.[1];
-    assert.deepEqual(
-      ['Name', 'What it is for', 'New chats start with this agent', 'AI tool', 'Model', 'How hard it thinks', "May use its AI tool&#x27;s own helpers", 'May give work to', 'Tries for a build, check and review', 'What it may do', 'Knowledge topics it is given', 'Every agent is given'].map(fact),
-      ['Lead', 'Plans the work', 'Yes', 'Claude Code', 'Fable 5.2', 'medium', 'Yes', 'Coder, Loner', '<span class="k-hint">3 (the usual)</span>', '<span class="k-hint">Relay&#x27;s usual: as its own setting says</span>', '<span class="k-hint">None of its own</span>', 'overview'],
-    );
-    assert.match(html, /<ol class="agent-read-list"><li>Antigravity · gemini-4-argon<\/li><li>Claude Code · opus<\/li><\/ol>/);
-    assert.match(html, /<h1[^>]*>Lead<\/h1>.*Plan first\./);
+  test('an agent is read as a few sentences of what is set beyond the usual, then its instructions as text; what a project changes is marked', () => {
+    const shared: AgentEdit = { name: 'Lead', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'fable', effort: 'medium', icon: 'compass', description: 'Plans the work', default: 'true', handoffs: 'Coder, Loner', fallbacks: 'Antigravity/gemini-4-argon, opus', 'native-subagents': 'false' }, inherited: {}, instructions: '# Lead\n\nPlan first.', baseInstructions: null, source: 'builtin', canReset: false, hasProjectChange: false } as never;
+    const html = renderToStaticMarkup(<AgentRead edit={shared} team={team} values={shared.own} instructions={shared.instructions} />);
+    assert.doesNotMatch(html, /<input|k-select-btn|<textarea|<button|k-panel|k-facts/, 'nothing to change while it is read, and no panels');
+    // (the model by its tool's name, the fallbacks too; the usual left out: no icon, no helpers, 3 tries, Relay's usual access, no own knowledge, what every agent is given)
+    assert.match(html, /<p class="agent-says">Runs on Claude Code · Fable 5\.2, thinking at medium · if its usage runs out: Antigravity · gemini-4-argon, then Claude Code · Opus 5\.5 · starts new chats · may give work to Coder, Loner\.<\/p>/);
+    assert.doesNotMatch(html, /compass|helpers|tries|usual|overview|Plans the work/);
+    // Its instructions come straight after, as text
+    assert.match(html, /<\/p><div class="agent-text"><div class="md"><h1>Lead<\/h1><p>Plan first\.<\/p><\/div><\/div>$/);
+    // What is set beyond the usual is said
+    assert.deepEqual(agentSentences(undefined, team, { agent: 'Claude Code', 'max-rounds': '5', access: 'read-only', knowledge: 'parser', 'native-subagents': 'true' }), ['Runs on Claude Code', "may use its AI tool's own helpers", '5 tries for a build, check and review', 'read only: it cannot change files', 'is given The parser']);
+    assert.deepEqual(agentSentences(undefined, team, { agent: 'Cursor', 'max-rounds': '3' }), ['Runs on Cursor (not set up)', "may use its AI tool's own helpers"], 'helpers are used unless it says no');
     // A project's changes, read: what holds is the shared agent's with the project's on top, and each change says so
     const layered: AgentEdit = { ...shared, scope: 'project_change', own: { model: 'opus', handoffs: 'Ghost' }, inherited: shared.own, instructions: '', baseInstructions: '# Lead' } as never;
-    const over = renderToStaticMarkup(<AgentRead edit={layered} team={team} name="Lead" values={layered.own} instructions="" />);
-    assert.match(over, /<dt>Model<\/dt><dd>Opus 5\.5 <span class="k-chip k-chip-accent">Changed for this project<\/span><\/dd>/);
-    assert.match(over, /<dt>May give work to<\/dt><dd>Coder, Loner, Ghost <span class="k-chip k-chip-accent">Changed for this project<\/span><\/dd>/);
-    assert.match(over, /<dt>AI tool<\/dt><dd>Claude Code<\/dd>.*This project adds nothing to the shared instructions\./);
+    const over = renderToStaticMarkup(<AgentRead edit={layered} team={team} values={layered.own} instructions="" />);
+    assert.match(over, /Runs on Claude Code · Opus 5\.5 \(for this project\), thinking at medium · /);
+    assert.match(over, /may give work to Coder, Loner, Ghost \(for this project\)/);
+    assert.match(over, /<div class="agent-text"><div class="md"><h1>Lead<\/h1><\/div><p class="k-hint">This project adds nothing to these instructions\.<\/p><\/div>/);
+  });
+
+  test('a model is shown by the name its AI tool gives it, else as written', () => {
+    assert.deepEqual([modelName(team.catalog, 'Claude Code', 'fable'), modelName(team.catalog, 'Claude Code', 'OPUS'), modelName(team.catalog, 'Claude Code', 'Opus 5.5'), modelName(team.catalog, 'Claude Code', 'sonnet'), modelName(team.catalog, 'Cursor', 'gpt-6')], ['Fable 5.2', 'Opus 5.5', 'Opus 5.5', 'sonnet', 'gpt-6']);
   });
 
   test('the form for a project\'s changes offers "same as the shared agent" first, and shows its hand-offs as fixed', () => {

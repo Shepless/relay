@@ -4,7 +4,7 @@ description: Check, deploy to your server (on your yes), verify it there, then a
 command: release
 ---
 ## Check
-agent: Tester
+agent: Reviewer
 gate: verdict
 max-rounds: 1
 Make sure what is about to be released is ready: the build and the tests pass locally, and nothing uncommitted is left out.
@@ -17,7 +17,7 @@ Deploy the checked version to the server the way this project deploys (its house
 Run each step with remote_run (or the project's deploy script), watch for errors, and report every command and its result.
 
 ## Verify
-agent: Tester
+agent: Reviewer
 gate: verdict
 on-fail: Deploy
 max-rounds: 1

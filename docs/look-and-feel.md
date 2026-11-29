@@ -66,7 +66,7 @@ for itself:
 | Page | In the bar | Under More |
 | --- | --- | --- |
 | Knowledge topic | Quick check, **Read and edit it** | Research it |
-| Agent | Show on the team map, **Edit this agent** | |
+| Agent | **Edit this agent** (the team map is in the Agents list's bar, beside New agent) | |
 | Editing an agent | Edit the file, **Save** | Reset to default, Delete this agent |
 | Editing a knowledge topic | Quick check, **Save** | Research in depth, Delete this topic |
 | Slice, plan to agree | Review plan, **Agree the plan** | Open its chat, Delete |

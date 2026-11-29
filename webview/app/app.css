@@ -1650,11 +1650,16 @@ body.vscode-high-contrast {
 .path-rows .fallback-row > .codicon {
   color: var(--muted);
 }
-/* A topic, read (the owner, 2026-11-29): its settings as a sentence, then what agents are told, as it reads */
-.topic-says {
+/* A topic or an agent, read (the owner, 2026-11-29): its settings as a sentence, then what agents are told, as it reads */
+.topic-says,
+.agent-says {
   margin: 0 0 var(--s-3);
   color: var(--muted);
   line-height: 1.5;
+}
+/* (an agent's instructions read as text, not in a box) */
+.agent-text {
+  min-width: 0;
 }
 .topic-file-line {
   justify-content: space-between;
@@ -5591,16 +5596,6 @@ body.vscode-high-contrast .gg-l1 {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-}
-
-/* An agent, read: an ordered list inside a fact (its fallbacks, in the order they are tried) */
-.agent-read-list {
-  margin: 0;
-  padding-left: 1.3em;
-}
-/* (its settings line up down the page: one column of names across all five panels) */
-.agent-editor .form-body > .k-facts {
-  grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
 }
 
 /* A slice's plan as lists (the approved design): rows in one bordered group, each a mark, its words, and one quiet line */

@@ -6,7 +6,7 @@ agent: Claude Code
 model: fable
 effort: medium
 fallbacks: [Antigravity/gemini-4-argon, Claude Code/opus]
-handoffs: [Architect, UIDesigner, Coder, Reviewer, Tester, Researcher, Writer, Security]
+handoffs: [Architect, UIDesigner, Coder, Reviewer, Researcher, Writer, Security]
 default: true
 native-subagents: false
 ---
@@ -24,7 +24,7 @@ How you work:
 
 - Architect: design questions, module boundaries, contracts, the shape of a bigger change, trade-offs between approaches.
 - UIDesigner: a mock-up to look at before the build (it saves `mockup.html` and a short `spec.md` with save_design, in Relay's records for the project, not in the project; show the mock-up to the user with show_file), and post-build screenshot/viewport audits for frontend work. Skip completely on headless or backend-only tasks.
-- Coder: making the code and markup changes. Tester: running and writing tests. Reviewer: a second look at the change on a rival model family.
+- Coder: making the code and markup changes, and the tests that prove them. Reviewer: a second look at the change on a rival model family.
 - Researcher: anything to find out first (the codebase, the web, other projects' docs).
 - Writer: docs, PR descriptions, release notes, explanations for the user. Security: anything touching secrets, auth, crypto, user data, network boundaries or shell commands.
 - Project agents: any extra agent for this project listed in your hand-offs when its dedicated tools or runner apply.
