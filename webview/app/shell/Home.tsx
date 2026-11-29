@@ -3,7 +3,7 @@ import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { AskDialog, Button } from '../kit';
 import type { InboxRow } from '../next/Needs';
-import { NEED_KINDS, type NeedKind } from '../../../src/shared/needs';
+import { NEED_KINDS, OFFER_TESTS_KEY, type NeedKind } from '../../../src/shared/needs';
 import { hueOf, initialsOf } from '../projects';
 import { ACTION_WORD, actionOf, agoOf, cellOf, detailOf, doneThisWeek, inGroup, milestoneLine, projectLine, standingOf, tagOf, upNext, type ActionKind, type SliceEntry } from './model';
 import { workingLine } from './Slices';
@@ -12,6 +12,8 @@ import { workingLine } from './Slices';
 export interface HomeAction {
   key: string;
   kind: ActionKind;
+  /** Its pill's word, when the kind's own word would not say it ("Couldn't settle", "Suggestion"). */
+  word?: string;
   /** Where it belongs, small: "M4 · 02", or the milestone. */
   where: string;
   title: string;
@@ -31,7 +33,7 @@ const ORDER: ActionKind[] = ['failed', 'question', 'review', 'plan'];
 export function homeActions(
   entries: SliceEntry[],
   others: InboxRow[],
-  act: { agree(specPath: string): void; refine?(specPath: string): void; approve(specPath: string): void; requestChanges(specPath: string, text: string): void; fix?(specPath: string): void; retry(specPath: string): void; open(specPath: string): void },
+  act: { agree(specPath: string): void; refine?(specPath: string): void; approve(specPath: string): void; requestChanges(specPath: string, text: string): void; fix?(specPath: string): void; retry(specPath: string): void; open(specPath: string): void; replan?(specPath: string): void; stop?(specPath: string): void },
 ): HomeAction[] {
   const out: HomeAction[] = [];
   for (const entry of entries) {
@@ -41,7 +43,12 @@ export function homeActions(
     }
     const { slice } = entry;
     const base = { key: `slice:${slice.specPath}`, kind, where: `${tagOf(entry.milestone.id)} · ${entry.n}`, title: slice.title, open: () => act.open(slice.specPath) };
-    if (kind === 'question' && entry.question) {
+    const sides = slice.record?.failure?.owner === 'settle' ? (slice.record.failure.sides ?? []) : undefined;
+    if (kind === 'question' && sides && !entry.question) {
+      // (two rounds of checking could not settle it: what each side says, and the owner's choice of a new plan or stopping)
+      const said = sides.map((side) => `${side.reviewer} still wants: ${sentence(side.wants)}${side.says ? ` ${side.builder} says: ${sentence(side.says)}` : ''}`).join(' ');
+      out.push({ ...base, word: 'Couldn’t settle', why: `Two rounds of checking weren’t enough.${said ? ` ${said}` : ''}`, buttons: [{ label: 'Let Lead re-plan the slice', primary: true, run: () => act.replan?.(slice.specPath) }, { label: 'Stop the slice', run: () => act.stop?.(slice.specPath) }] });
+    } else if (kind === 'question' && entry.question) {
       out.push({ ...base, why: entry.question.title, buttons: entry.question.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })) });
     } else if (kind === 'plan') {
       out.push({ ...base, why: slice.status === 'drifted' ? 'Its plan changed after you agreed it.' : 'Are its checks the right ones? Agreeing does not start a build.', buttons: [{ label: 'Agree the plan', primary: true, run: () => act.agree(slice.specPath) }, ...(act.refine ? [{ label: 'Review plan', run: () => act.refine?.(slice.specPath) }] : [])] });
@@ -63,8 +70,10 @@ export function homeActions(
     }
   }
   for (const row of others) {
-    const kind: ActionKind = row.key.startsWith('add:') ? 'review' : row.key.startsWith('milestone:') ? (row.status === 'prob' ? 'failed' : 'review') : 'question';
-    out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') ? 'Milestone' : 'Chat', title: row.title, why: row.meta ?? '', buttons: row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open });
+    // (the one-time offer to set up the project's tests is a suggestion, in the plan kind's colour)
+    const offer = row.key === OFFER_TESTS_KEY;
+    const kind: ActionKind = offer ? 'plan' : row.key.startsWith('add:') ? 'review' : row.key.startsWith('milestone:') ? (row.status === 'prob' ? 'failed' : 'review') : 'question';
+    out.push({ key: row.key, kind, ...(offer ? { word: 'Suggestion' } : {}), where: offer ? 'This project' : row.key.startsWith('milestone:') ? 'Milestone' : 'Chat', title: row.title, why: row.meta ?? '', buttons: row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open });
   }
   return out.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
@@ -140,9 +149,9 @@ export function ActionCards({ actions, projects }: { actions: (HomeAction & { pr
     <>
       <div className="k-acards">
         {actions.map((action) => (
-          <article key={`${action.project?.id ?? ''}:${action.key}`} className={`k-acard k-act k-act-${action.kind}`} aria-label={`${ACTION_WORD[action.kind]}: ${action.title}`}>
+          <article key={`${action.project?.id ?? ''}:${action.key}`} className={`k-acard k-act k-act-${action.kind}`} aria-label={`${action.word ?? ACTION_WORD[action.kind]}: ${action.title}`}>
             <div className="k-acard-head">
-              <span className={`k-actpill k-act-${action.kind}`}>{ACTION_WORD[action.kind]}</span>
+              <span className={`k-actpill k-act-${action.kind}`}>{action.word ?? ACTION_WORD[action.kind]}</span>
               {projects && action.project ? (
                 <span className="k-acard-proj">
                   <ProjectMark project={action.project} size="sm" />

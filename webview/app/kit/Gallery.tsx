@@ -18,7 +18,7 @@ const STANDING: Record<string, { word: string; tone: Tone; spin?: boolean }> = {
   done: { word: 'Done', tone: 'done' },
   building: { word: 'Building', tone: 'work', spin: true },
   checking: { word: 'Testing', tone: 'work', spin: true },
-  reviewing: { word: 'Code Review', tone: 'work', spin: true },
+  reviewing: { word: 'Check', tone: 'work', spin: true },
   awaiting: { word: 'Your Review', tone: 'needs' },
   merging: { word: 'Merging', tone: 'work', spin: true },
   failed: { word: 'Failed', tone: 'bad' },

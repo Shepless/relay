@@ -331,6 +331,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       'evidence-missing': 'The files named to show it are not there.',
       'evidence-outside': 'The files named to show it are not in the project.',
       'check-not-passed': 'The tests did not pass on this code.',
+      'no-covering-test': 'No passing test covers it: what was shown is not one of the project\'s tests.',
+      'covering-test-missing': 'The test named to cover it is not there.',
     })[reason ?? ''] ?? 'Not shown to be met.';
 
   type Loaded = ReturnType<typeof load>;
@@ -764,7 +766,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       const spec = findSlice(load(root).roadmap, specPath)?.slice.spec;
       const text = this.spec(specPath);
-      const answer = await runtime.request('slice.activity', { project: root, specPath, ...(text !== null ? { plan: { text, checks: spec?.acceptance.length ?? 0, agreed: !!spec?.agreedHash } } : {}) });
+      const answer = await runtime.request('slice.activity', { project: root, specPath, ...(text !== null ? { plan: { text, checks: spec?.acceptance.length ?? 0, agreed: !!spec?.agreedHash, items: (spec?.acceptance ?? []).map((item, index) => ({ n: index + 1, text: item.text, ...(item.kind ? { proof: item.kind } : {}) })) } } : {}) });
       return answer.ok ? answer.value : [];
     },
     /** Which slices and agents changed a file of the project, when and why, newest first. */
@@ -1099,7 +1101,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       const problem = await ask(
         [
           `The slice "${title}" (${specPath}) was checked twice, and its reviewers and its builder could not settle what is left. Where they stand:`,
-          (failure.sides ?? []).map((side) => `- ${side.reviewer} wants: ${side.wants}\n  The builder says: ${side.coder ?? 'nothing against it, but it is still not settled'}`).join('\n'),
+          (failure.sides ?? []).map((side) => `- ${side.reviewer} wants: ${side.wants}\n  ${side.builder} says: ${side.says ?? 'nothing against it, but it is still not settled'}`).join('\n'),
           'Re-plan the slice so it can be finished: read its plan, decide what it should do about each point, and rewrite the plan with slice_save as a new revision (its checks and tasks as they should now be). Do not build anything, and do not edit the code.',
           'Then tell me, in plain words, what you changed in the plan and why. When you have finished, Relay builds the slice again from the new plan.',
         ]

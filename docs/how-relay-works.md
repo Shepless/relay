@@ -176,7 +176,7 @@ where a slice is. A slice with no record is planned. The states, and the phase e
 | (no record) | Plan | Nothing has been started. | The owner presses Build. The host checks that the plan is agreed (when `relay.plan.review` is `required`) and that no more than `relay.plan.buildAtOnce` builds are under way. A job is created for the plan file. |
 | `building` | Build | The job exists, and its review loop is in its build step (or has not started yet). | The builder reports. |
 | `checking` | Test | The loop is in its test step. | The tests finish. |
-| `reviewing` | Code Review | The loop is in its review step, or is ruling on the checks after approval. | Every reviewer has given a verdict. |
+| `reviewing` | Check | The loop is in its check step, or is ruling on the checks after approval. | Every reviewer has given a verdict. |
 | `awaiting` | Your Review | The loop ended approved, the owner asked to review each slice, and this revision is not yet approved by them. | The owner approves, or asks for changes. |
 | `merging` | Merging | The loop ended approved and the work is still in the slice's worktree. | The merge finishes. |
 | `done` | Done | The job's work is recorded as merged. | Nothing. |
@@ -424,7 +424,7 @@ added to a screen.
 | What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | Removing a copy, Library › Git's leftovers, bringing in a job copy left by an older version (`bringInJobCopies`) |
 | `.relay/`: where it lives, who writes and commits it | `keepRelay` and `relayOut` in `src/runtime/worktrees/Worktrees.ts` | Every write of a plan, knowledge, receipt or agent file; a job's commit and merge; making a copy |
 | Which chats are at work, for Home | `chatsAtWork` in `src/shared/needs.ts` (a slice's own chat is shown as its slice) | Home's Active |
-| What happened to a slice, in order, under which step and try, and who did it | `activityOf` in `src/runtime/board/activity.ts`, from the engine's records (the slice's events, its jobs' tasks, goes, reviews, test runs, evidence and `file_changes`) | The slice's Activity tab |
+| What happened to a slice, in order, under which step and try, and who did it | `activityOf` in `src/runtime/board/activity.ts`, from the engine's records (the slice's events, its jobs' tasks, goes, reviews and what each check found, test runs, evidence and `file_changes`); a check's step is headed with its size ("Check: Small", "Check: Normal · round 2") | The slice's Activity tab |
 | Which slices and agents changed a file, when and why | `fileHistory` in `src/runtime/board/activity.ts`, from `file_changes` | The file viewer's History tab |
 | What a slice's agent at work is doing this minute | `liveStep` in `src/runtime/board/activity.ts`, given on the slice's record as `live` | Home's Working rows, the Board's cards |
 | Who changed a file of a slice and why | `FileChanges.reasons` in `src/runtime/slices/FileChanges.ts` | The slice's one commit, its Changes tab |

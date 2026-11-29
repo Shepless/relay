@@ -8,7 +8,7 @@ import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import type { ProjectSetup } from '../../../src/shared/contracts/projectSetup';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
 import type { TeamAgent } from '../../../src/shared/contracts/team';
-import type { Bridge } from '../bridge';
+import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import { Button } from '../Button';
@@ -22,7 +22,7 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, BarActions, Chip, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Switch, Tabs } from '../kit';
+import { About, Bar, BarActions, Chip, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Switch, Tabs } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
 import { agoOf, tagOf, type ChatRow, type SliceEntry } from './model';
@@ -319,6 +319,8 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
             ) : null}
           </Settings>
         </div>
+      ) : tab === 'tests' ? (
+        <TestsTab bridge={bridge} now={Date.now()} />
       ) : tab === 'approvals' ? (
         <div className="k-stack rl-narrowcol">
           {/* (each setting one row, as in General: the help says what the chosen option means) */}
@@ -384,8 +386,54 @@ const OUTCOME_MEANS: Record<'never' | 'slice' | 'milestone', string> = {
   milestone: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, which puts it into your project, or ask for changes. You are not asked to read code.',
 };
 
-type SettingsTab = 'general' | 'approvals';
-const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals']];
+type SettingsTab = 'general' | 'approvals' | 'tests';
+const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['tests', 'Tests']];
+/** The budgets the owner can choose for the full test run, in minutes. */
+const BUDGETS = [1, 2, 3, 5, 10];
+/** "1 min 40 s", "45 s", "3 min": how long a run took. */
+const lengthOf = (ms: number) => {
+  const seconds = Math.round(ms / 1000);
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min${seconds % 60 ? ` ${seconds % 60} s` : ''}`;
+};
+
+/**
+ * Settings › Tests (stage 4, D.6 and D.7): the project's full test run against its budget, when it was last timed and
+ * with what, the budget itself, and whether a check's effort follows its size.
+ */
+export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number; /** What is shown before the host answers. */ initial?: HostResult<'host.tests.get'> }) {
+  const [tests, setTests] = useState<HostResult<'host.tests.get'> | undefined>(initial);
+  const load = () => void bridge.host('host.tests.get', {}).then((answer) => answer.ok && setTests(answer.value));
+  useEffect(load, [bridge]);
+  const set = (change: { fullRunBudget?: number; effortFollowsSize?: boolean }) => void bridge.host('host.tests.set', change).then(load);
+  const last = tests?.last;
+  const took = last?.endedAt ? last.endedAt - last.startedAt : null;
+  const budget = tests?.budgetMinutes ?? 3;
+  const says = took !== null ? `${lengthOf(took)} of ${budget} min` : `not timed yet, of ${budget} min`;
+  const counts = last && last.passed !== null ? `: ${last.passed} passed${last.failed ? `, ${last.failed} failed` : ''}` : '';
+  return (
+    <div className="k-stack rl-narrowcol">
+      <Settings>
+        <Setting
+          name={`Full test run: ${says}`}
+          help={`Timed by Relay when nothing is being built, at most once a day and after each milestone is done.${last ? ` Last timed ${agoOf(last.startedAt, now)}, with ${last.command}${counts}.` : tests?.command ? ` It runs ${tests.command}.` : ' Relay knows no command that runs this project’s tests.'}`}
+        >
+          <Bar value={took ?? 0} of={budget * 60_000} tone={tests?.over ? 'bad' : undefined} says={says} />
+        </Setting>
+        <Setting name="Time budget for the full run" help="Over it, Relay files a Side Request by itself to bring the run back under: duplicates merged, the slowest made faster, tests that prove nothing new removed.">
+          <Select
+            label="Time budget for the full run"
+            value={String(budget)}
+            onChange={(value) => set({ fullRunBudget: Number(value) })}
+            options={[...new Set([...BUDGETS, budget])].sort((a, b) => a - b).map((minutes) => ({ value: String(minutes), label: `${minutes} minute${minutes === 1 ? '' : 's'}` }))}
+          />
+        </Setting>
+        <Setting name="Effort follows the check’s size" help="The quick evidence check of a small slice runs fast and low; a risky one’s reviews run high. An agent’s own model, if you chose one, wins.">
+          <Switch on={tests?.effortFollowsSize ?? true} onChange={(on) => set({ effortFollowsSize: on })} label="Effort follows the check’s size" />
+        </Setting>
+      </Settings>
+    </div>
+  );
+}
 
 
 /**

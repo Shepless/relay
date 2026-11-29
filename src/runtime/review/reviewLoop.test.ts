@@ -401,7 +401,10 @@ suite('Review loop, checks and receipts', function () {
     // Evidence: Relay's own runs of the tests for the slice as a whole, what the reviewer ruled of each check, and what the builder showed
     const { evidence, revisions } = value((await runtime.request('slice.evidence', { project: repo, specPath: spec })) as Outcome<{ evidence: { checkId: string | null; kind: string; result: string; by: string; text: string; files: string[]; stamp: string | null; current: boolean }[]; revisions: unknown[] }>);
     const of = (kind: string) => evidence.filter((entry) => entry.kind === kind);
-    assert.equal(of('tests').length >= 1 && of('tests').every((entry) => entry.checkId === null && entry.by === 'Relay' && entry.result === 'passed' && /^\.\/run-checks: /.test(entry.text) && !!entry.stamp), true);
+    const runs = of('tests').filter((entry) => entry.checkId === null);
+    assert.equal(runs.length >= 1 && runs.every((entry) => entry.by === 'Relay' && entry.result === 'passed' && /^\.\/run-checks: /.test(entry.text) && !!entry.stamp), true);
+    // (and the check proved by tests has its covering test, passed in Relay's run, as evidence of its own)
+    assert.deepEqual([...new Set(of('tests').filter((entry) => entry.checkId !== null).map((entry) => [entry.checkId, entry.text, entry.files.join(), entry.by].join(' | ')))], ["file-written | Covered by `a.txt` (new): passed in Relay's run. | a.txt | Relay"]);
     assert.deepEqual(of('review').slice(0, 2).map((entry) => [entry.checkId, entry.result, entry.text, entry.files, entry.by]), [['file-written', 'passed', '', ['a.txt'], 'Critic'], ['c2', 'failed', 'claimed-not-met', [], 'Critic']]);
     assert.deepEqual(of('shown').slice(0, 1).map((entry) => [entry.checkId, entry.result, entry.text, entry.files, entry.by]), [['file-written', 'passed', 'Ran the parser on a.txt and it wrote the file.', ['a.txt'], 'Coder']]);
     assert.equal(of('shown').every((entry) => entry.checkId === 'file-written'), true, 'evidence for a check the plan does not have was refused');
@@ -716,7 +719,7 @@ suite('Review loop, checks and receipts', function () {
     await ended(second.loopId);
     await waitFor('the slice to fail', () => runtime.sliceRecords.get(repo, build)?.state === 'failed');
     const stuck = runtime.sliceRecords.view(runtime.sliceRecords.get(repo, build) as SliceRecord);
-    assert.deepEqual([sliceLine(stuck), stuck.retry], ['Failed · its check and its builder could not settle it after 2 rounds', 'build']);
+    assert.deepEqual([sliceLine(stuck), stuck.retry], ['Failed · two rounds of checking were not enough', 'build']);
     assert.deepEqual(value((await runtime.request('slice.retry', { project: repo, specPath: build })) as Outcome<{ did: string | null }>), { did: 'build' });
     // Built again: the same record, building once more
     const again = start(lead, { specPath: build, maxRounds: 2 });

@@ -203,7 +203,7 @@ Grey is "still to come". Relay's indigo marks what is selected, and the one prim
 
 ## The words
 
-- **Phases are named exactly:** Plan, Build, Test, Code Review, Your Review, Merging, Done.
+- **Phases are named exactly:** Plan, Build, Test, Check, Your Review, Merging, Done. A check's size is said quietly on the slice's page and at its step in Activity ("Check: Small"), never on a card.
 - **A slice has one status line**, the same wherever it is shown: "Build · try 2 of 3, fixing what the review asked for".
 - **The word is "try"**, not "round" or "attempt".
 - **Plain words, the owner's side of the screen.** "Merged into your branch", not "landed". No jargon the owner did

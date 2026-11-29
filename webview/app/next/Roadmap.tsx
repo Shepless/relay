@@ -23,6 +23,8 @@ export interface RoadmapActions {
   fixMilestone?(id: string): void;
   /** The owner settles what was theirs to settle (switch back to its branch, allow the tests); then it is merged again. */
   settleMilestone?(id: string, action: 'switch' | 'allow'): void;
+  /** The owner's answer to the one-time offer to set up the project's tests: a Side Request, or never asked again. */
+  setUpTests?(answer: 'add' | 'not_now'): void;
 }
 
 /** The one thing to do about a slice from its row, when there is one: see why it failed, review it, or build a ready one. */

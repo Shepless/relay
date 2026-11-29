@@ -159,13 +159,14 @@ suite('The record of the work: each file changed, by whom, for which task, and w
       ['Build', 'handover', 'Lead', 'handed it to Coder, with Critic to review it'],
       ['Build', 'built', 'Coder', 'built it · 2 files +2 −1'],
       ['Test', 'passed', 'Relay', 'ran ./run-checks · 3 passed'],
-      ['Code Review', 'handover', 'Relay', 'handed the review to Critic · round 1'],
-      ['Code Review', 'asked', 'Critic', 'asked for changes · round 1'],
-      ['Code Review', 'sentback', 'Relay', 'sent it back to Coder · try 2 of 3'],
-      ['Build · try 2', 'built', 'Coder', 'fixed what the reviews asked for · 1 file +1 −1'],
+      // (one file and one line, tested: the quick evidence check; its second look is at its own point only)
+      ['Check: Small', 'handover', 'Relay', 'handed the quick evidence check to Critic · fast model, low effort'],
+      ['Check: Small', 'asked', 'Critic', 'asked for changes · 1 must'],
+      ['Build · try 2', 'sentback', 'Relay', 'sent it back to Coder with the 1 finding · try 2 of 3'],
+      ['Build · try 2', 'built', 'Coder', 'fixed what the check asked for · 1 file +1 −1'],
       ['Test · try 2', 'passed', 'Relay', 'ran ./run-checks · 4 passed'],
-      ['Code Review · try 2', 'handover', 'Relay', 'handed the review to Critic · round 2'],
-      ['Code Review · try 2', 'approved', 'Critic', 'approved · round 2'],
+      ['Check: Small · round 2 · try 2', 'handover', 'Relay', 'asked Critic to look again at its own 1 point, with the change since'],
+      ['Check: Small · round 2 · try 2', 'approved', 'Critic', 'approved · its 1 must fixed'],
       ['Your Review · try 2', 'yours', 'Relay', `put R1 up for your review · ${revision}`],
       ['Your Review · try 2', 'youapproved', 'You', 'approved R1'],
       ['Merging · try 2', 'added', 'Relay', `added it to the project as ${commit} · 2 files`],
@@ -173,7 +174,8 @@ suite('The record of the work: each file changed, by whom, for which task, and w
     // What unfolds: the briefs, what the reviewers said, and the files with their reasons ("no reason given": null)
     const built = asked.find((entry) => entry.kind === 'built');
     assert.deepEqual(built?.detail?.files, [{ path: 'a.txt', added: 1, removed: 1, why: 'Adds the parser.' }, { path: 'notes.txt', added: 1, removed: 0, why: null }]);
-    assert.deepEqual(asked.find((entry) => entry.kind === 'asked')?.detail?.said, [{ agent: 'Critic', text: 'Handle empty input.' }]);
+    // (what the check found, as it was raised: a must, with no answer yet)
+    assert.deepEqual(asked.find((entry) => entry.kind === 'asked')?.detail?.findings, [{ severity: 'must', where: null, text: 'Handle empty input.', state: 'fixed', answer: null, ruling: null }]);
     assert.equal(asked.find((entry) => entry.kind === 'sentback')?.detail?.text?.includes('Handle empty input.'), true);
     // Every step: the file the builder read, under the step it led to; each agent's chat is linked while it is kept
     assert.deepEqual(shown(asked.filter((entry) => entry.kind === 'step')), [['Build', 'step', 'Coder', 'read a.txt']]);

@@ -53,8 +53,8 @@ export const failureSchema = z.object({
   output: z.string().nullable(),
   /** What Relay had an agent try before the owner was asked, each in the agent's own words (the cause first). */
   tried: z.array(z.object({ agent: z.string(), said: z.string() })),
-  /** For 'settle': where they stand, each point still open with what its reviewer wants and what the builder says (null: it said nothing against it). */
-  sides: z.array(z.object({ reviewer: z.string(), wants: z.string(), coder: z.string().nullable() })).optional(),
+  /** For 'settle': where they stand, each point still open with what its reviewer wants and what its builder says (null: it said nothing against it). */
+  sides: z.array(z.object({ reviewer: z.string(), wants: z.string(), builder: z.string(), says: z.string().nullable() })).optional(),
 });
 export type Failure = z.infer<typeof failureSchema>;
 
@@ -140,7 +140,7 @@ export const fileChangeRowSchema = z.object({
 export type FileChangeRow = z.infer<typeof fileChangeRowSchema>;
 
 /** What an entry of a slice's Activity says it was: its mark on the timeline. */
-export const ACTIVITY_KINDS = ['plan', 'handover', 'built', 'passed', 'failed', 'asked', 'sentback', 'approved', 'yours', 'youapproved', 'youchanges', 'added', 'note', 'step'] as const;
+export const ACTIVITY_KINDS = ['plan', 'handover', 'built', 'covers', 'passed', 'failed', 'asked', 'sentback', 'withfixes', 'ruled', 'approved', 'yours', 'youapproved', 'youchanges', 'added', 'note', 'step'] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
 
 /** A piece of an Activity line: words, an agent's name, code, a commit, or lines added and removed. */
@@ -160,7 +160,7 @@ export type ActivityPart = z.infer<typeof activityPartSchema>;
  */
 export const activityEntrySchema = z.object({
   at: z.number(),
-  /** The step it is under, as the slice's steps are named (Plan, Build, Test, Code Review, Your Review, Merging, Done). */
+  /** The step it is under, as the slice's steps are named (Plan, Build, Test, Check, Your Review, Merging, Done); a check's with its size ("Check: Small", "Check: Normal · round 2"). */
   step: z.string(),
   /** The try it belongs to: 1 for the first build. */
   try: z.number(),
@@ -177,6 +177,21 @@ export const activityEntrySchema = z.object({
       text: z.string().optional(),
       said: z.array(z.object({ agent: z.string(), text: z.string() })).optional(),
       files: z.array(z.object({ path: z.string(), added: z.number(), removed: z.number(), why: z.string().nullable() })).optional(),
+      /** The plan's checks proved by tests, each with the tests its builder named for it (none: no test covers it). */
+      covers: z.array(z.object({ n: z.number(), text: z.string(), tests: z.array(z.object({ test: z.string(), reused: z.boolean() })) })).optional(),
+      /** Points a check raised, each with the builder's answer and the reviewer's ruling when there are any. */
+      findings: z
+        .array(
+          z.object({
+            severity: z.enum(['must', 'small']),
+            where: z.string().nullable(),
+            text: z.string(),
+            state: z.enum(['open', 'fixed', 'disputed', 'dropped']),
+            answer: z.object({ state: z.enum(['fixed', 'disputed']), why: z.string().nullable(), by: z.string() }).nullable(),
+            ruling: z.object({ state: z.enum(['fixed', 'dropped', 'kept']), why: z.string().nullable() }).nullable(),
+          }),
+        )
+        .optional(),
     })
     .nullable(),
   /** What it points at: a file (a step that read one), a commit, a job. */
@@ -267,7 +282,7 @@ export const OUTCOME_REVIEWS = ['never', 'slice', 'milestone'] as const;
 export type OutcomeReview = (typeof OUTCOME_REVIEWS)[number];
 
 /** The phases of a slice, and the only words for where it is. A slice with no record is in Plan. */
-export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', reviewing: 'Code Review', awaiting: 'Your Review', merging: 'Merging', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
+export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', reviewing: 'Check', awaiting: 'Your Review', merging: 'Merging', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 
 /** The one status line of a slice, the same wherever it is shown: "Failed · the tests still fail after 3 tries". */
 export function sliceLine(view: Pick<SliceView, 'state' | 'detail' | 'reason'> | null | undefined): string {

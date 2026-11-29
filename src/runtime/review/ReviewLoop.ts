@@ -31,6 +31,8 @@ export interface ReviewLoopInput {
   check?: string;
   /** Started by a procedure of Relay's own (a workflow stage), which hears of its end itself: the agent in charge is not sent a message about it. */
   silent?: boolean;
+  /** Started by Relay itself for a slice (D.1): nobody handed the build over, and its Activity says Relay gave it to the builder. */
+  byRelay?: boolean;
 }
 
 export interface ReviewLoopDeps {
@@ -60,6 +62,8 @@ export interface ReviewLoopDeps {
   sliceTaken?(input: { caller: string; specPath: string; runId?: string }): string | undefined;
   /** Told each time a slice's checks are ruled on: after a round of reviews that did not approve it, and when its build is approved. */
   onRuled?(run: Run, ruling: AcceptanceRuling, /** The code it was ruled on. */ stamp?: string): void;
+  /** Told the covering test of each check proved by tests that passed in Relay's run (D.3): evidence of its own on the slice. */
+  onCovered?(run: Run, covered: { n: number; test: string; reused: boolean; file: string }[], stamp: string): void;
   /** Told when a spec's sign-off was approved, with the spec as it was read: the host records that it is agreed. */
   onSpecApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Told when a build has been approved: the knowledge its changes made out of date is brought up to date in the same job. */
@@ -211,7 +215,7 @@ export class ReviewLoop {
       kind: 'review_loop',
       title: input.title,
       maxRounds: Math.max(1, Math.min(10, input.maxRounds ?? orchestrator.triesFor(caller))),
-      config: { builder: input.builder, reviewers, named, lanes: input.lanes ?? [], specPath: input.specPath ?? run.specPath ?? '', checkRequired: false, silent: input.silent === true },
+      config: { builder: input.builder, reviewers, named, lanes: input.lanes ?? [], specPath: input.specPath ?? run.specPath ?? '', checkRequired: false, silent: input.silent === true, byRelay: input.byRelay === true },
     });
     // (saved before anything else happens: a window closed even in the next moment leaves a build that can be picked up)
     store.setLoopConfigFlag(loop.id, 'progress', { phase: 'build', round: 1, input, criticSessions: {} } satisfies LoopProgress);
@@ -678,7 +682,9 @@ export class ReviewLoop {
           { root: this.projectOf(run), folder, specPath: accepting.specPath, checkPassed: passed ? true : store.listChecks(run.id).length ? undefined : true },
         );
         if (ruling) {
-          this.deps.onRuled(run, this.proven(ruling, accepting.items, covers, folder, !!passed), stamp ?? after);
+          const proven = this.proven(ruling, accepting.items, covers, folder, !!passed);
+          this.deps.onRuled(run, proven, stamp ?? after);
+          this.covered(run, proven, accepting.items, covers, stamp ?? after);
         }
       }
       if (result.verdict === 'approved') {
@@ -1054,8 +1060,21 @@ export class ReviewLoop {
     this.deps.log.info('acceptance.ruled', { runId: run.id, loopId: loop.id, met: ruling?.results.filter((row) => row.status === 'met').length ?? 0, total: ruling?.results.length ?? 0, askedAgain: !from, answered: answers.length });
     if (ruling) {
       this.deps.onRuled?.(run, ruling, stamp);
+      this.covered(run, ruling, found.items, this.coversOf(loop.id, run), stamp);
     }
     return ruling;
+  }
+
+  /** The covering tests of the checks met by them: each is told to the slice as its check's evidence. */
+  private covered(run: Run, ruling: AcceptanceRuling, items: { n: number; proof?: string }[], covers: NonNullable<ReportedProof['covers']>, stamp: string): void {
+    const rows = ruling.results.flatMap((row) => {
+      const cover = row.status === 'met' && items.find((item) => item.n === row.n)?.proof === 'tests' ? covers.find((one) => one.item === row.n) : undefined;
+      const file = cover ? testFileOf(cover.test) : undefined;
+      return cover && file ? [{ n: row.n, test: cover.test, reused: cover.reused, file }] : [];
+    });
+    if (rows.length) {
+      this.deps.onCovered?.(run, rows, stamp);
+    }
   }
 
   /**

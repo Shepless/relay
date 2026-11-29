@@ -129,6 +129,9 @@ export function asksOfSlices(slices: Pick<PlanSlice, 'specPath' | 'record' | 'ch
   return tied;
 }
 
+/** The key of the one-time offer to set up a project's tests (D.8). */
+export const OFFER_TESTS_KEY = 'project:set_up_tests';
+
 /** Everything that needs the owner, each thing once: slices in the roadmap's order, then milestones, then what agents ask that is no slice's. */
 export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined): Need[] {
   const asks = (dashboard?.needsYou ?? []).map((ask) => ({ key: askKey(ask), chatId: ask.chatId, runId: ask.runId, asks: ask.kind === 'answer' || ask.kind === 'decision', ask }));
@@ -154,7 +157,7 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   }
   // (once, for a project with no tests Relay can run: never again after Not now)
   if (plan?.offerTests) {
-    needs.push({ key: 'project:set_up_tests', about: 'project', why: 'set_up_tests' });
+    needs.push({ key: OFFER_TESTS_KEY, about: 'project', why: 'set_up_tests' });
   }
   return needs;
 }

@@ -299,7 +299,7 @@ export const runtimeRequests = {
   'slice.changes': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: sliceChangesSchema.nullable() },
   /** A slice's Activity (`activityOf`): what happened to it, in order, under the step it happened in, with the plan as the host has it. */
   'slice.activity': {
-    params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), agreed: z.boolean() }).optional() }),
+    params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), agreed: z.boolean(), items: z.array(z.object({ n: z.number(), text: z.string(), proof: z.string().optional() })).optional() }).optional() }),
     result: z.array(activityEntrySchema),
   },
   /** A file's history (`fileHistory`): every recorded change to it by an agent for a slice, newest first. */

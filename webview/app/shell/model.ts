@@ -6,9 +6,9 @@ import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, sl
 import { chatTitle } from '../../../src/shared/title';
 
 /**
- * The phases of a slice, and the only words for where it is (docs/look-and-feel.md). "Code Review"
- * is the agents' reading of the code. "Your Review" is the owner's own look at the outcome, between Code Review
- * and Merging: a slice goes through it only when the owner asked to review each slice (`pathFor`).
+ * The phases of a slice, and the only words for where it is (docs/look-and-feel.md). "Check" is the
+ * independent check of the change, sized to it (stage 4). "Your Review" is the owner's own look at the outcome, between
+ * Check and Merging: a slice goes through it only when the owner asked to review each slice (`pathFor`).
  */
 export type Phase = 'plan' | 'build' | 'test' | 'review' | 'yours' | 'merging' | 'done' | 'failed' | 'stopped';
 /** The steps of a slice's way, in order: failing and being stopped are not steps of it. */
@@ -22,7 +22,7 @@ export const PHASE_MEANS: Record<Step, string> = {
   plan: 'What it is for and what done means, written before any code',
   build: 'Built on its own branch, in its own worktree',
   test: "Relay runs the project's tests on exactly what was built",
-  review: 'The reviewers read the code and rule on each check; what they find goes back to Build',
+  review: 'One independent check, sized to the change. Its first question: does each check have a test that really proves it, and did it pass?',
   yours: 'You judge whether it does what you asked, from the evidence, and approve it or ask for changes; you are not asked to read code',
   merging: 'Added into your project by Relay once it is proven; a clash is settled by its builder',
   done: 'Merged. Done means merged, nothing else',
@@ -241,7 +241,8 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
     case 'done':
       return { word: 'Done', tone: 'done' };
     case 'failed':
-      return { word: 'Failed', tone: 'bad' };
+      // (its check and its builder could not settle it: the owner's choice, not a failure to fix)
+      return sliceWaits(slice) === 'settle' ? { word: 'Needs you', tone: 'needs' } : { word: 'Failed', tone: 'bad' };
     case 'stopped':
       return { word: 'Stopped · its work is kept', tone: 'quiet' };
     case 'build':
@@ -249,7 +250,7 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
     case 'test':
       return { word: 'Testing', tone: 'work' };
     case 'review':
-      return { word: 'Code Review', tone: 'work' };
+      return { word: 'Check', tone: 'work' };
     case 'yours':
       return { word: 'Ready for your review', tone: 'needs' };
     case 'merging':
@@ -313,14 +314,15 @@ export const tagOf = (id: string): string => (id === SIDE_REQUESTS.id ? SIDE_REQ
 export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', plan: 'Plan to agree', review: 'Ready to approve', failed: 'Failed' };
 
 /** Which kind of action a slice needs, read from the one rule of what waits for the owner (its group). */
-export function actionOf(entry: Pick<SliceEntry, 'phase' | 'group' | 'question'>): ActionKind | null {
+export function actionOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'question'>): ActionKind | null {
   if (entry.question && entry.phase !== 'done') {
     return 'question';
   }
   if (entry.group !== 'needs') {
     return null;
   }
-  return entry.phase === 'plan' ? 'plan' : entry.phase === 'failed' ? 'failed' : 'review';
+  // (a slice its check and its builder could not settle asks the owner to choose: a question, as needKindOf says)
+  return entry.phase === 'plan' ? 'plan' : entry.phase === 'failed' ? (sliceWaits(entry.slice) === 'settle' ? 'question' : 'failed') : 'review';
 }
 
 /** What dropping a slice's card on a column does: one of the owner's own actions, or nothing, with why. */

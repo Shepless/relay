@@ -88,7 +88,7 @@ export class SliceRuns {
       `Build the roadmap slice specified in ${input.specPath}. Read the spec first. You work in a git worktree of the job's own, so nothing else is disturbed.`,
       ...(kept ? ['', `The last build of this slice (${previous?.run.id}) was stopped part-way, by the owner or by Relay restarting. Its work so far is kept, and this build works in the same copy: carry on from what is there, do not start again.`] : previous ? ['', ...previous.lines] : []),
     ].join('\n');
-    const started = this.deps.pipeline(opened.value.id, { runId, title: plan?.title || titleOf(input.specPath), spec: task, builder, reviewers: (plan?.reviewers ?? []).map((reviewer) => ({ agent: reviewer })), lanes: plan?.lanes.length ? plan.lanes : undefined, specPath: input.specPath });
+    const started = this.deps.pipeline(opened.value.id, { runId, title: plan?.title || titleOf(input.specPath), spec: task, builder, reviewers: (plan?.reviewers ?? []).map((reviewer) => ({ agent: reviewer })), lanes: plan?.lanes.length ? plan.lanes : undefined, specPath: input.specPath, byRelay: true });
     if (!started.ok) {
       // (nothing was built: the job is closed, so the slice says why instead of waiting on it)
       this.deps.store.setRunState(runId, 'failed');

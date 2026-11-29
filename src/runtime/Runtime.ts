@@ -570,6 +570,11 @@ export class Runtime {
         const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
         this.sliceRecords.ruled(run.id, ruling, (n) => items.find((item) => item.n === n)?.id ?? `c${n}`, stamp);
       },
+      onCovered: (run, covered, stamp) => {
+        const project = this.journal.getSession(run.coordinatorSessionId)?.cwd;
+        const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
+        this.sliceRecords.covered(run.id, covered.map((row) => ({ checkId: items.find((item) => item.n === row.n)?.id ?? `c${row.n}`, text: `Covered by \`${row.test}\` (${row.reused ? 'reused' : 'new'}): passed in Relay's run.`, files: [row.file] })), stamp);
+      },
       onSpecApproved: (input) => deps.specApproved?.(input),
       store: this.orchestration,
       journal: this.journal,

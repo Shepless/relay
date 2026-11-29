@@ -315,6 +315,21 @@ export class SliceRecords {
     return id;
   }
 
+  /**
+   * The covering test of each check proved by tests, passed in Relay's own run on this code (D.3): evidence for its check,
+   * recorded by Relay, once for each piece of code.
+   */
+  covered(runId: string, rows: { checkId: string; text: string; files: string[] }[], stamp: string): void {
+    const record = this.ofRun(runId);
+    if (!record || this.stopped) {
+      return;
+    }
+    for (const row of rows) {
+      this.keep(record, { checkId: row.checkId, kind: 'tests', result: 'passed', text: row.text, files: row.files, stamp, by: 'Relay', source: `covered:${runId}:${stamp}:${row.checkId}` });
+    }
+    this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+  }
+
   /** The code a piece of evidence was recorded on, once it has been worked out. */
   stampEvidence(id: number, stamp: string): void {
     this.deps.core.run('UPDATE slice_evidence SET stamp = ? WHERE id = ?', stamp, id);
@@ -674,11 +689,11 @@ export class SliceRecords {
     return {
       owner,
       branch: null,
-      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : unsettled ? 'Lead rewrites its plan with what the check and the builder said, and it is built again from the new plan.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
+      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : unsettled ? 'Re-planning makes a new revision of its plan with Lead, then builds it again. You are not asked to judge the code.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
       // (the tests on the combined work, or the last tests of a build that did not get through)
       output: landing?.state === 'tests_failed' ? landing.text || null : !merge && lastCheck && lastCheck.state !== 'passed' ? (lastCheck.tail ?? null) : null,
       tried: landing?.tried ?? [],
-      ...(unsettled && loop ? { sides: store.listFindings({ loopId: loop.id }).filter((finding) => finding.severity === 'must' && (finding.state === 'open' || finding.state === 'disputed')).map((finding) => ({ reviewer: finding.reviewerAgent, wants: finding.text, coder: finding.answer === 'disputed' ? (finding.answerWhy ?? '') : null })) } : {}),
+      ...(unsettled && loop ? { sides: store.listFindings({ loopId: loop.id }).filter((finding) => finding.severity === 'must' && (finding.state === 'open' || finding.state === 'disputed')).map((finding) => ({ reviewer: finding.reviewerAgent, wants: finding.text, builder: String(loop.config.builder ?? 'Coder'), says: finding.answer === 'disputed' ? (finding.answerWhy ?? '') : null })) } : {}),
     };
   }
 
@@ -807,7 +822,7 @@ function whyNotApproved(loop: Loop, check: Check | undefined, builderSaid?: stri
     case 'no_verdict':
       return 'a reviewer gave no verdict';
     case 'unsettled':
-      return 'its check and its builder could not settle it after 2 rounds';
+      return 'two rounds of checking were not enough';
     case 'builder_failed': {
       // (its first sentence, without the line breaks and code marks of a report)
       const first = (builderSaid ?? '').replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';

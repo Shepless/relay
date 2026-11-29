@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
-import type { SliceRecord } from '../../shared/contracts/slices';
+import type { ActivityEntry, SliceRecord } from '../../shared/contracts/slices';
 import type { Runtime } from '../Runtime';
 import { StoreCore, type Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
@@ -144,6 +144,15 @@ suite('The pipeline: build, tests, a check sized to the change', function () {
     assert.match(runtime.orchestration.listTasks(runId)[2].title, /: make the small fixes \(round 2\)$/);
     assert.match(runtime.orchestration.listTasks(runId)[2].spec, /There is no second check\.[\s\S]*1\. \[Small\] a\.txt:1: tags\.js: its comment/);
     assert.deepEqual(runtime.orchestration.listFindings({ loopId }).map((finding) => [finding.severity, finding.state, finding.answer]), [['small', 'fixed', 'fixed']]);
+    // Its Activity: the quick evidence check approving with a small fix, the fix and its run under that check, no second check
+    const activity = value((await runtime.request('slice.activity', { project: repo, specPath: spec })) as Outcome<ActivityEntry[]>).filter((entry) => entry.kind !== 'step');
+    assert.deepEqual(activity.slice(activity.findIndex((entry) => entry.step.startsWith('Check'))).map((entry) => [entry.step, entry.kind, entry.text]), [
+      ['Check: Small', 'handover', 'handed the quick evidence check to Critic · fast model, low effort'],
+      ['Check: Small', 'withfixes', 'approved with 1 small fix'],
+      ['Check: Small', 'built', 'made the small fix · 1 file +1 −1'],
+      ['Check: Small', 'passed', 'ran ./run-checks · 11 passed'],
+    ]);
+    assert.deepEqual(activity.find((entry) => entry.kind === 'built' && entry.step === 'Check: Small')?.detail?.findings?.map((one) => [one.severity, one.where, one.answer?.state]), [['small', 'a.txt:1', 'fixed']]);
     assert.equal(fs.readFileSync(path.join(runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string)?.path as string, 'a.txt'), 'utf8').startsWith('fixed by'), true);
   });
 
@@ -187,6 +196,21 @@ suite('The pipeline: build, tests, a check sized to the change', function () {
       ['Looker', 1, 'approved'],
       ['Critic', 2, 'approved'],
     ]);
+    // Its Activity, as the mock-up's B: the findings, the Coder's answers, the second look, the ruling, the approval
+    const activity = value((await runtime.request('slice.activity', { project: repo, specPath: spec })) as Outcome<ActivityEntry[]>).filter((entry) => entry.kind !== 'step' && entry.step !== 'Plan');
+    // (two reviewers named: a normal check)
+    assert.deepEqual(activity.slice(activity.findIndex((entry) => entry.step.startsWith('Check'))).map((entry) => [entry.step, entry.kind, entry.text]), [
+      ['Check: Normal', 'handover', 'handed the check to Critic and Looker'],
+      ['Check: Normal', 'asked', 'asked for changes · 2 must'],
+      ['Check: Normal', 'approved', 'approved'],
+      ['Build', 'sentback', 'sent it back to Coder with the 2 findings · try 2 of 3'],
+      ['Build', 'built', 'fixed 1 finding and disputed 1 · 1 file +1 −1'],
+      ['Test', 'passed', 'ran ./run-checks · 7 passed'],
+      ['Check: Normal · round 2', 'handover', 'asked Critic to look again at its own 2 points, with the change since'],
+      ['Check: Normal · round 2', 'ruled', 'ruled on the disputed finding: dropped'],
+      ['Check: Normal · round 2', 'approved', 'approved · its 1 must fixed'],
+    ]);
+    assert.deepEqual(activity.find((entry) => entry.kind === 'ruled')?.detail?.findings?.map((one) => [one.text, one.answer?.state, one.answer?.by, one.ruling]), [['save at most every 300 ms', 'disputed', 'Coder', { state: 'dropped', why: 'right: a delay would lose the last keys' }]]);
   });
 
   test('musts still open after two rounds: the owner is asked, with both sides, to let Lead re-plan the slice or stop it', async () => {
@@ -205,9 +229,9 @@ suite('The pipeline: build, tests, a check sized to the change', function () {
     assert.deepEqual(runtime.orchestration.listTasks(runId).map((task) => task.role), ['build', 'review', 'build', 'review']);
     await waitFor('the slice to stop for the owner', () => runtime.sliceRecords.get(repo, spec)?.state === 'failed');
     const view = runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as SliceRecord);
-    assert.equal(view.reason, 'its check and its builder could not settle it after 2 rounds');
-    assert.deepEqual([view.failure?.owner, view.failure?.sides], ['settle', [{ reviewer: 'Critic', wants: 'save at most every 300 ms', coder: 'a delay loses the last characters before a reload' }]]);
-    assert.match(view.failure?.again ?? '', /^Lead rewrites its plan/);
+    assert.equal(view.reason, 'two rounds of checking were not enough');
+    assert.deepEqual([view.failure?.owner, view.failure?.sides], ['settle', [{ reviewer: 'Critic', wants: 'save at most every 300 ms', builder: 'Coder', says: 'a delay loses the last characters before a reload' }]]);
+    assert.match(view.failure?.again ?? '', /^Re-planning makes a new revision of its plan with Lead/);
     assert.match(runtime.orchestration.inbox(lead.id).at(-1)?.body ?? '', /could not settle it after 2 rounds[\s\S]*Critic wants: save at most every 300 ms\n {2}The builder says: a delay loses/);
     // "Stop the slice": stopped, its copy kept
     const copy = runtime.orchestration.getRun(runId)?.worktreeId as string;

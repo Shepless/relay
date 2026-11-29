@@ -90,7 +90,7 @@ A slice is always in exactly one phase. These are the only words Relay uses for 
 | Plan | Its outcome and checks are written. Nothing is built yet. |
 | Build | Its builder is working on it, on the slice's own branch. |
 | Test | Relay is running the project's tests on what was built. |
-| Code Review | The reviewers are reading the code and ruling on each check. |
+| Check | One independent check, sized to the change (Small, Normal, UI or Risky): does each check have a test that really proves it, and did it pass? |
 | Your Review | The reviewers approved it, and it waits for the owner. Only when the owner asked to be asked. |
 | Merging | Relay is merging it into its milestone's branch. |
 | Done | It is merged. |
