@@ -42,7 +42,7 @@ export function roadmapActs(bridge: Bridge, feedback: Feedback): RoadmapActions 
 }
 
 /** A slice's own actions that go to the engine (opening things is the screen's own). */
-export type SliceEngineActs = Pick<SliceActions, 'remove' | 'approve' | 'requestChanges' | 'fix' | 'settle' | 'replan' | 'refine' | 'notes' | 'buildWhenReady' | 'unqueue' | 'stop' | 'setAside' | 'seen'>;
+export type SliceEngineActs = Pick<SliceActions, 'remove' | 'approve' | 'requestChanges' | 'fix' | 'settle' | 'replan' | 'refine' | 'notes' | 'buildWhenReady' | 'unqueue' | 'stop' | 'setAside' | 'seen' | 'changeDone'>;
 export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
   return {
     remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
@@ -60,6 +60,7 @@ export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
     setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
     // (said nothing of: it only clears a dot)
     seen: (specPath) => void bridge.host('host.plan.seen', { specPath }),
+    changeDone: (specPath, text) => void bridge.host('host.plan.changeDone', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent. It is a new slice, being built now.')),
   };
 }
 

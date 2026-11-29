@@ -518,7 +518,7 @@ export function PageBar({ onBack, title, actions, onMore }: { onBack?(): void; t
  * The first thing on a page, under its bar: how it stands and where it belongs on one quiet line, then what it
  * is for in a sentence. It scrolls away with the rest.
  */
-export function About({ chip, where, heading, children }: { chip?: ReactNode; where?: ReactNode; /** The page's own name, large, under where it belongs (the approved design). */ heading?: string; children?: ReactNode }) {
+export function About({ chip, where, heading, after, children }: { chip?: ReactNode; where?: ReactNode; /** The page's own name, large, under where it belongs (the approved design). */ heading?: string; /** Quiet links after how it stands, on the same line ("Follows 01 · …"). */ after?: ReactNode; children?: ReactNode }) {
   return (
     <div className="k-about">
       {chip || where ? (
@@ -527,6 +527,7 @@ export function About({ chip, where, heading, children }: { chip?: ReactNode; wh
           {heading ? null : chip}
           {where ? <span className="k-hint">{where}</span> : null}
           {heading ? chip : null}
+          {after}
         </div>
       ) : null}
       {heading ? <h1 className="k-heading">{heading}</h1> : null}

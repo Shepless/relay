@@ -33,6 +33,8 @@ export interface SliceInput {
   depends?: string[];
   lanes?: string[];
   after?: string;
+  /** Front matter Relay writes on a new slice's plan (`follows`, `reverts`, `restore-data`): never an agent's. */
+  meta?: Record<string, string>;
 }
 
 export interface RelayActions {

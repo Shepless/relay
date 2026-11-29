@@ -1389,6 +1389,58 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       changed();
       return { problem: null, queued: true };
     },
+    /**
+     * Request changes on a done slice (stage 5, Part E; the mock-up's screen C): a new slice "Changes to <title>" in
+     * the same milestone, with the owner's words as its brief and `follows:` the slice it changes, agreed by the
+     * asking and built at once, as a chat request is. Nothing goes to an agent before the owner has said what they want.
+     */
+    async changeDone(specPath: string, text: string): Promise<{ problem: string | null; specPath: string | null }> {
+      const root = rootOf();
+      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
+      const words = text.replace(/\s+/g, ' ').trim();
+      if (!root || !found) {
+        return { problem: `${specPath} is not a slice of this project's roadmap.`, specPath: null };
+      }
+      if (runtime.sliceRecords.get(root, specPath)?.state !== 'done') {
+        return { problem: 'Only a done slice can have changes requested this way.', specPath: null };
+      }
+      if (!words) {
+        return { problem: 'Say what should change first.', specPath: null };
+      }
+      const { title } = found.slice;
+      const asked = `${words.charAt(0).toUpperCase()}${words.slice(1)}${/[.!?]$/.test(words) ? '' : '.'}`;
+      const plan = [
+        '## Outcome',
+        '',
+        asked,
+        '',
+        `This changes "${title}" (${found.slice.specPath}), which is in the project: everything else it does stays as it is.`,
+        '',
+        '## Acceptance',
+        '',
+        `- [ ] ${asked.replace(/[()]/g, '')} (id: asked)`,
+        "- [ ] The project's tests pass (proof: tests | id: suite-green)",
+        '',
+        '## Tasks',
+        '',
+        `- [ ] Read the plan of "${title}" and the code it added`,
+        '- [ ] Make the change asked for, and nothing else',
+      ].join('\n');
+      return this.buildNow(root, { milestone: found.milestone.id, title: `Changes to ${title}`, lanes: found.slice.lanes, plan, meta: { follows: found.slice.specPath } });
+    },
+    /** A slice Relay writes for the owner (Request changes, Revert): saved, agreed by their asking, and built now, or as soon as it can be. */
+    async buildNow(root: string, input: SliceInput): Promise<{ problem: string | null; specPath: string | null }> {
+      const saved = await this.saveSlice(input, 'you');
+      if (saved.problem || !saved.specPath) {
+        return { problem: saved.problem ?? 'The new slice could not be saved.', specPath: null };
+      }
+      const agreed = agreeSpec(root, saved.specPath);
+      if (agreed) {
+        return { problem: agreed, specPath: saved.specPath };
+      }
+      const started = await this.buildWhenReady(saved.specPath);
+      return { problem: started.problem, specPath: saved.specPath };
+    },
     /** The owner opened a done slice: its dot on Home clears (stage 5, Part E). */
     seen(specPath: string): void {
       const root = rootOf();

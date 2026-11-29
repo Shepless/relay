@@ -23,8 +23,8 @@ import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
-import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
-import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry } from './model';
+import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
+import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -1158,6 +1158,20 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
     assert.doesNotMatch(html, /k-lede/);
     // (the commit stays on the page's top line)
     assert.match(html, /<code class="k-code">3f2a91c<\/code>/);
+  });
+
+  test('Request changes: a button on the done card; its box can\'t be sent empty and says what Send does; the two slices link to each other', () => {
+    const page = (one: ReturnType<typeof done>, all: SliceEntry[] = []) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab="overview" onTab={noop} act={{ ...sliceAct, changeDone: noop }} history={[]} now={NOW} entries={all} onSlice={noop} />);
+    assert.match(page(done(true, 'It answers.')), /<div class="k-line"><button type="button" class="k-btn">Request changes<\/button><\/div><\/section>/);
+    const box = renderToStaticMarkup(<WordsBox send="Send" hint="It becomes a new slice in Foundation, built straight away." onSend={noop} onCancel={noop} />);
+    assert.match(box, /^<textarea class="rl-review-text" aria-label="What should change" placeholder="What should change\? Say it in your own words\." rows="4" autofocus=""><\/textarea><p class="k-hint">It becomes a new slice in Foundation, built straight away\.<\/p><div class="k-line"><button type="button" class="k-btn k-btn-primary" disabled="">Send<\/button><button type="button" class="k-btn">Cancel<\/button><\/div>$/);
+    // (the new slice follows the done one; each page links to the other)
+    const original = done(true, 'It answers.');
+    const changes = { ...entry('04'), n: '09', slice: { ...entry('04').slice, specPath: '.relay/milestones/v1/09-changes.md', title: 'Changes to Core backend', follows: original.slice.specPath } };
+    const all = [original, changes];
+    assert.deepEqual(linksOf(original, all).map((link) => [link.kind, link.entry.n]), [['followedBy', '09']]);
+    assert.match(page(original, all), /<span class="k-chip k-chip-done">Done<\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm k-follow">Followed by 09 · Changes to Core backend<span class="codicon codicon-arrow-right" aria-hidden="true"><\/span><\/button><\/div>/);
+    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={changes} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} entries={all} />), /k-follow">Follows 01 · Core backend<span class="codicon codicon-arrow-right"/);
   });
 });
 

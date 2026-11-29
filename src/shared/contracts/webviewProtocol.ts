@@ -185,6 +185,8 @@ export const hostRequests = {
   'host.plan.unqueue': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
   /** The owner opened a done slice: its dot on Home clears (stage 5). */
   'host.plan.seen': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
+  /** Request changes on a done slice: a new slice "Changes to <title>" that follows it, in its milestone, built at once (stage 5). */
+  'host.plan.changeDone': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), specPath: z.string().nullable() }) },
   'host.plan.requestChanges': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.approveMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.milestoneChanges': { params: z.object({ id: z.string().min(1), title: z.string(), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },

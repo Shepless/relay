@@ -15,7 +15,7 @@ import { Chevron, Panel, useHolding } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
 import { useQuery } from '../query';
 import { Icon } from '../ui';
-import { PHASE_MEANS, PHASE_NAME, pathFor, tagOf, detailOf, agoOf, checksOf, inGroup, lineOf, reachedAt, standingOf, type Phase, type SliceEntry, type Step } from './model';
+import { LINK_WORD, PHASE_MEANS, PHASE_NAME, pathFor, tagOf, detailOf, agoOf, checksOf, inGroup, lineOf, linksOf, reachedAt, standingOf, type Phase, type SliceEntry, type Step } from './model';
 import { dayOf } from './Sections';
 
 /** A slice's page has these views: what waits on the owner with its plan, what shows its checks are met, what it changed, what happened to it, where its work is in git, and the knowledge its agents were given. */
@@ -60,6 +60,8 @@ export interface SliceActions {
   notes?(specPath: string, text: string): Promise<boolean>;
   /** The owner opened a done slice: its dot on Home clears. */
   seen?(specPath: string): void;
+  /** Request changes on a done slice: a new slice in its milestone, with the owner's words as its brief, built at once. */
+  changeDone?(specPath: string, text: string): void;
 }
 
 /**
@@ -151,9 +153,28 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
  * The owner's own review of an outcome, for a slice or a milestone: what is asked of them, then Approve, or
  * "Ask for changes" with their own words. They judge what it does from the evidence; nobody asks them to read code.
  */
+/**
+ * The owner's own words on what should change, then Send (the review card's Ask for changes, and a done slice's
+ * Request changes): nothing is sent while the box is empty, and Cancel closes it.
+ */
+export function WordsBox({ send, hint, onSend, onCancel }: { /** Its button's words. */ send: string; /** One line on what sending does. */ hint?: string; onSend(text: string): void; onCancel(): void }) {
+  const [text, setText] = useState('');
+  return (
+    <>
+      <textarea className="rl-review-text" aria-label="What should change" placeholder="What should change? Say it in your own words." rows={4} value={text} autoFocus onChange={(event) => setText(event.target.value)} />
+      {hint ? <Hint>{hint}</Hint> : null}
+      <div className="k-line">
+        <Button variant="primary" disabled={!text.trim()} onClick={() => onSend(text.trim())}>
+          {send}
+        </Button>
+        <Button onClick={onCancel}>Cancel</Button>
+      </div>
+    </>
+  );
+}
+
 export function ReviewCard({ title, children, approve, onApprove, onChanges, sendTo, more, first }: { /** What comes before Approve: a way to look at it first. */ first?: ReactNode; title: string; children?: ReactNode; /** The Approve button's words. */ approve: string; onApprove(): void; onChanges(text: string): void; /** Who the owner's words go to. */ sendTo: string; more?: ReactNode }) {
   const [asking, setAsking] = useState(false);
-  const [text, setText] = useState('');
   return (
     <section className="k-box rl-review">
       <div className="k-line">
@@ -162,15 +183,7 @@ export function ReviewCard({ title, children, approve, onApprove, onChanges, sen
       <h3>{title}</h3>
       {children}
       {asking ? (
-        <>
-          <textarea className="rl-review-text" aria-label="What should change" placeholder="What should change? Say it in your own words." rows={4} value={text} autoFocus onChange={(event) => setText(event.target.value)} />
-          <div className="k-line">
-            <Button variant="primary" disabled={!text.trim()} onClick={() => (onChanges(text.trim()), setAsking(false), setText(''))}>
-              Send to {sendTo}
-            </Button>
-            <Button onClick={() => setAsking(false)}>Cancel</Button>
-          </div>
-        </>
+        <WordsBox send={`Send to ${sendTo}`} onSend={(text) => (onChanges(text), setAsking(false))} onCancel={() => setAsking(false)} />
       ) : (
         <div className="k-line">
           {first}
@@ -510,7 +523,7 @@ function SliceQuestion({ bridge, entry }: { bridge: Bridge; entry: SliceEntry })
   );
 }
 
-function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void }) {
+function Waiting({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; /** A slice reverts it (being built, or in): its Revert is not offered again. */ reverted?: boolean }) {
   const { slice, phase } = entry;
   const chat = slice.chatId ?? slice.sessionId;
   const chatButton = chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null;
@@ -593,7 +606,7 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
   }
   if (phase === 'done') {
     // (what it does now, its proof and where it is: the done card)
-    return <DoneCard bridge={bridge} entry={entry} act={act} />;
+    return <DoneCard bridge={bridge} entry={entry} act={act} reverted={reverted} />;
   }
   if (entry.group === 'needs') {
     // (approved, and merging by itself is turned off)
@@ -616,8 +629,9 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
  * plan's Outcome, beside what it does now so the two can be compared), what it does now, its proof, where it is,
  * and its files, each opening its change. Read from the engine's one reading (`delivered`); nothing worked out here.
  */
-function DoneCard({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry; act: SliceActions }) {
-  const { slice } = entry;
+function DoneCard({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; reverted?: boolean }) {
+  const { slice, milestone } = entry;
+  const [asking, setAsking] = useState(false);
   const delivered = slice.delivered;
   const changes = useView<SliceChanges | null>(bridge, `changes:${slice.specPath}`);
   const files = changes?.from === 'merge' ? changes.files : [];
@@ -640,16 +654,24 @@ function DoneCard({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry; a
           </div>
         </>
       ) : null}
+      {asking ? (
+        // (Request changes: the owner says what should change first; only Send passes it on)
+        <WordsBox send="Send" hint={`It becomes a new slice in ${milestone.title}, built straight away.`} onSend={(text) => (act.changeDone?.(slice.specPath, text), setAsking(false))} onCancel={() => setAsking(false)} />
+      ) : act.changeDone ? (
+        <div className="k-line">
+          <Button onClick={() => setAsking(true)}>Request changes</Button>
+        </div>
+      ) : null}
     </section>
   );
 }
 
 /** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, and its plan as written. */
-function Overview({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void }) {
+function Overview({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; reverted?: boolean }) {
   const { slice, phase } = entry;
   return (
     <>
-      <Waiting bridge={bridge} entry={entry} act={act} onTab={onTab} />
+      <Waiting bridge={bridge} entry={entry} act={act} onTab={onTab} reverted={reverted} />
       {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
       {phase !== 'done' ? <SentBackList entry={entry} /> : null}
       {/* (the plan as lists: its checks, its tasks and where it fits; the whole file one click away. It is changed by talking to Lead: "Review plan", in the bar) */}
@@ -1399,8 +1421,9 @@ export function SliceCard({ entry, act, now, onOpen }: { entry: SliceEntry; act:
 }
 
 /** The slice page: where it is, its title and its one line, and its tabs. */
-export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; now: number }) {
+export function SlicePage({ bridge, entry, tab, onTab, act, history, now, entries = [], onSlice }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; now: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void }) {
   const { slice, milestone, phase } = entry;
+  const links = linksOf(entry, entries);
   const chat = slice.chatId ?? slice.sessionId;
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
   const stands = standingOf(entry);
@@ -1442,6 +1465,12 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
         }
         chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
         heading={slice.title}
+        // (the slice it follows or reverts, and those that follow or revert it: a quiet link each, on both pages)
+        after={links.map((link) => (
+          <Button key={`${link.kind}:${link.entry.slice.specPath}`} to size="sm" className="k-follow" onClick={() => onSlice?.(link.entry.slice.specPath)}>
+            {LINK_WORD[link.kind]} {link.entry.n} · {link.entry.slice.title}
+          </Button>
+        ))}
       >
         {phase === 'done' && slice.delivered ? null : slice.outcome || lineOf(slice)}
       </About>
@@ -1453,7 +1482,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
           </button>
         ))}
       </div>
-      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} /> : null}
+      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} reverted={links.some((link) => link.kind === 'revertedBy')} /> : null}
       {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
       {tab === 'changes' ? <ChangesTab bridge={bridge} entry={entry} act={act} /> : null}
       {/* (Activity: what happened to it, as one timeline under its steps) */}
