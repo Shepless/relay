@@ -199,7 +199,7 @@ export function ActionCards({ actions, projects }: { actions: (HomeAction & { pr
 }
 
 /** One row of Home's lists: a mark, what it is, a line under it, and when (or a button) at its end. */
-function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: ReactNode; line: string; end?: ReactNode; /** Its line is a sentence, which may take two lines. */ says?: boolean; onOpen?(): void }) {
+function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: ReactNode; line: ReactNode; end?: ReactNode; /** Its line is a sentence, which may take two lines. */ says?: boolean; onOpen?(): void }) {
   return (
     <div className="k-hrow" role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={(event) => (onOpen && event.key === 'Enter' ? onOpen() : undefined)}>
       <span className={`k-map-dot k-map-dot-${tone}`} aria-hidden="true" />
@@ -212,6 +212,12 @@ function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: strin
       <span className={`k-hrow-s${says ? ' k-hrow-says' : ''}`}>{line}</span>
     </div>
   );
+}
+
+/** A sentence as written, with what is in `backticks` shown as code (an agent's sentence often names a key or a file). */
+export function withCode(text: string): ReactNode {
+  const parts = text.split(/`([^`]+)`/);
+  return parts.length === 1 ? text : parts.map((part, index) => (index % 2 ? <code key={index} className="k-code">{part}</code> : part));
 }
 
 /** What is being worked on now: slices being built, tested, reviewed or merged, and chats with an agent at work. */
@@ -256,7 +262,7 @@ export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: S
             n={`${tagOf(entry.milestone.id)} · ${entry.n}`}
             title={entry.slice.reverts ? <><span className="k-hrow-pre">Revert:</span> {entry.slice.title.replace(/^Revert\s+/, '')}</> : entry.slice.title}
             // (its builder's sentence; a slice done before there was one says what was asked)
-            line={delivered?.doesNow ?? entry.slice.outcome ?? 'Done'}
+            line={withCode(delivered?.doesNow ?? entry.slice.outcome ?? 'Done')}
             says
             end={
               <>

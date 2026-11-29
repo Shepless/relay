@@ -13,7 +13,7 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { mapLayout } from './Roadmap';
-import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions } from './Home';
+import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions, withCode } from './Home';
 import { switchKey } from './ProjectSwitch';
 import { initialsOf } from '../projects';
 import { AgentList, AgentSide, ChatList, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, TopicSide } from './Sections';
@@ -1092,6 +1092,8 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.match(html, /<button type="button" class="k-mrow k-mrow-done"><span class="k-mrow-top"><span class="k-mrow-id">v1<\/span><b>Foundation<\/b><span class="k-mrow-line">Done · [^<]+<\/span><\/span><\/button>/);
     assert.doesNotMatch(html, /k-mbar/);
     assert.match(html, /<span class="k-hrow-pre">Revert:<\/span> Core backend/);
+    // (what is in backticks in a sentence is shown as code)
+    assert.match(renderToStaticMarkup(<>{withCode('Adds the `Ans` key and `Copy`.')}</>), /^Adds the <code class="k-code">Ans<\/code> key and <code class="k-code">Copy<\/code>\.$/);
     assert.match(html, /Core backend<\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
   });
 
