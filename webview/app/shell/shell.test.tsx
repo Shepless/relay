@@ -1027,6 +1027,9 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.equal(milestoneLine(milestone({ slices: [], planning: 'chat-9' }), [], NOW), 'Lead is planning it');
     assert.equal(projectLine([milestone({ slices: [], canPlan: true })], []).text, 'is next, and not planned yet.');
     assert.equal(projectLine([], []).text, 'No roadmap yet.');
+    // On Home, with nothing needing the owner and nothing at work, the line says so once (Home then shows no empty parts)
+    assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 0, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing needs you, and nothing is being built.');
+    assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 1, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing is being built.');
   });
 
   test('a milestone\'s bar has a square per slice, in the colour of where it stands; Up next is in the roadmap\'s order', () => {
@@ -1065,7 +1068,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
       />,
     );
     assert.match(html, /<h1>wan-editor<\/h1>/);
-    assert.match(html, /~\/Development\/wan-editor/);
+    assert.doesNotMatch(html, /~\/Development\/wan-editor/);
     assert.match(html, /Product running<span class="k-hprod-url">127\.0\.0\.1:8765<\/span>/);
     assert.match(html, /<b>v1 Foundation<\/b> is under way/);
     for (const part of ['Actions required', 'Working now', 'Up next', 'Milestones', 'Done in the last 7 days']) {
@@ -1073,6 +1076,21 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     }
     // (the commit is on the slice's own page, not on Home: stage 5)
     assert.doesNotMatch(html, /Merged as/);
+  });
+
+  test('a quiet Home (the owner, 2026-11-29): no empty parts, the line says it once; Done sits under the work; a finished milestone is one line; a revert and what it took back out say so', () => {
+    const done = milestone({ slices: [slices[0], slice('09-revert.md', 'Revert Core backend', 'Done', { reverts: slices[0].specPath, record: record('done') as never })] });
+    const all = entriesOf(plan(done));
+    const props = { project: { id: 'abc', name: 'wan-editor', root: '/x' }, milestones: [done], entries: all, actions: [], chats: [], now: NOW, onSlice: noop, onChat: noop, onMilestone: noop, onRoadmap: noop, onBoard: noop, onProduct: noop, onBuild: noop, onPlanMilestone: noop };
+    const html = renderToStaticMarkup(<HomePage {...props} />);
+    assert.match(html, /Nothing needs you, and nothing is being built\.<\/p>/);
+    assert.ok(!html.includes('aria-label="Actions required"') && !html.includes('aria-label="Working now"'), 'no empty parts');
+    // Done is in the left column, before the right column's Milestones
+    assert.ok(html.indexOf('aria-label="Done in the last 7 days"') < html.indexOf('aria-label="Milestones"'));
+    assert.match(html, /<button type="button" class="k-mrow k-mrow-done"><span class="k-mrow-top"><span class="k-mrow-id">v1<\/span><b>Foundation<\/b><span class="k-mrow-line">Done · [^<]+<\/span><\/span><\/button>/);
+    assert.doesNotMatch(html, /k-mbar/);
+    assert.match(html, /<span class="k-hrow-pre">Revert:<\/span> Core backend/);
+    assert.match(html, /Core backend<\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
   });
 
   test('a project\'s square has two letters that tell projects apart; ⌘ and a digit picks a project', () => {
