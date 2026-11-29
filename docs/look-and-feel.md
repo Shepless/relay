@@ -69,7 +69,7 @@ for itself:
 | Agent | Chat with it (a chat with that agent alone, kept under Earlier chats), **Edit this agent** (the team map is in the Agents list's bar, beside New agent) | |
 | Editing an agent | Edit the file, **Save** | Reset to default, Delete this agent |
 | Editing a knowledge topic | Quick check, **Save** | Research in depth, Delete this topic |
-| Slice, plan to agree | Review plan, **Agree the plan** | Delete |
+| Slice, planned | Review plan, **Build** (or **Build when ready**) | |
 | Slice, being built | Review plan, Open its work (the chat of whoever works on it; not offered while no chat of its job holds anything to see) | |
 | Slice, done or failed | Review plan, Open its work | Its receipt, Delete |
 | Milestone with a slice ready | Review plan, **Build slice 04** | The other ready slices, Delete |
@@ -189,7 +189,8 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `PaneBar`, `PageBar`, `BarActions`, `About` | The bar at the top of a pane; the middle pane's; a page's actions laid out by the one rule; what opens the page under the bar. |
 | `Bar` | How far something is. |
 | `MemoryMeter` | An agent's memory beside a chat's message box: a small bar, "Lead's memory: 62% used", and "Start fresh". Its colour is the usage bars' rule (`fullnessTone`). |
-| `RelayNote` | A note from Relay in a conversation: who and when, what it says, its buttons and "Not now"; at rest, one line on what became of it. |
+| `RelayNote` | A note from Relay in a conversation: who and when, what it says, its buttons and "Not now"; at rest, one line on what became of it. One that only says what Relay did by itself (a release) has no buttons and no line. |
+| `k-acard` with `k-act-release`, `k-act-limit` | The two newer kinds of card in "Needs you", made of the same pieces as a question's and a failure's: the pill, where, the title, one plain line, and its buttons. A release's notes (or a failed one's output) are folded under the line (`k-fold`). |
 | `k-proj`, `k-conv`, `k-side` | The Project page: its slim top line, the conversation, the narrow column beside it. Classes only. |
 | `k-acard-q`, `k-own`, `k-deck-*`, `k-rev`, `k-answers` | A question on its card (who asks, the question to four lines); the box for the owner's own words with Send; a deck's head, its Back and Next, the answers to look over, and the answers once sent. Classes only; the rows are the chat's own `k-ask-opt`. |
 | `k-fresh` | The line across a thread where its agent was started fresh. Class only. |
@@ -265,13 +266,13 @@ Grey is "still to come". Relay's indigo marks what is selected, and the one prim
 
 ## The words
 
-- **Phases are named exactly:** Plan, Build, Test, Check, Your Review, Merging, Done. A check's size is said quietly on the slice's page and at its step in Activity ("Check: Small"), never on a card.
+- **A slice's steps are named exactly:** Plan, Build, Test, Check, Merged (the last says "Merging" while Relay adds it; a done slice's chip says Done). No step is the owner's. The Board's columns are To do, In progress, Failed, Done. A check's size is said quietly on the slice's page and at its step in Activity ("Check: Small"), never on a card.
 - **A slice has one status line**, the same wherever it is shown: "Build · try 2 of 3, fixing what the review asked for".
 - **The word is "try"**, not "round" or "attempt".
 - **Plain words, the owner's side of the screen.** "Merged into your branch", not "landed". No jargon the owner did
   not use first.
-- **A button says what happens:** "Agree the plan", "Fix it with Lead", "Try again", "Switch back to main".
-- **"Needs you" is short.** It holds only decisions: a question, a failure, a review, a plan to agree. Never a
+- **A button says what happens:** "Release", "Not yet", "Fix it with Lead", "Try the release again", "Carry on now", "Build it again", "Drop the slice".
+- **"Needs you" is short.** It holds exactly: a question (yellow), a milestone ready to release (teal, "Release"), a usage limit that stopped work (violet, "Usage limit") and a failure Relay could not settle (red). Never a
   suggestion of Relay's own: that is a note in the conversation. A "Needs you" page shows the thing to decide, never
   chat history.
 - **The running state has four words:** "Running", "Starting", "Could not start", "Not running": the same on the

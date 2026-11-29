@@ -10,7 +10,7 @@ built is in [how-relay-works.md](how-relay-works.md).
 ## Who it is for
 
 Relay is for an owner who directs the work and judges the result, and who does not have to read or write code.
-The owner decides what should be built, agrees each plan, and can look at the running product. Agents do the
+The owner decides what should be built, looks at each slice once it is in, and gives the go for each release. Agents do the
 building, and other agents review the code.
 
 Relay runs on the AI tools the owner already pays for (for example Claude Code or Antigravity). It has no
@@ -52,18 +52,19 @@ Relay has nine product goals. They are the test for any change to it.
 
 1. **A roadmap is planned.** The owner plans it with Lead. Lead writes the milestones.
 2. **A milestone is broken into slices.** Each slice gets a plan: its outcome, its checks and its tasks.
-3. **The owner agrees each plan.** Agreeing a plan does not start the build. The owner starts each build, from
-   the Roadmap.
+3. **The owner starts each build**, from the Roadmap, the Board or the slice's page (or asks Lead to). Nothing is
+   agreed first: a plan with its checks written is ready to build.
 4. **The slice is built on its own branch**, in its own worktree, cut from its milestone's branch. Slices that
    do not depend on each other can be built at the same time.
 5. **It is tested.** Relay runs the project's tests itself, on exactly what the builder left.
 6. **Its code is reviewed.** The reviewers read the code and rule on each check. If the tests fail or a reviewer
    asks for changes, the slice goes back to its builder for another try (three tries unless the agent's file
    says otherwise).
-7. **The owner reviews the outcome, if they asked to.** See "When you approve" below.
-8. **It is merged** into its milestone's branch, by Relay. Merged is what "done" means, and nothing else.
-9. **The milestone is merged into the owner's branch** when every one of its slices is done. Relay brings the
-   milestone up to date with the owner's branch and runs the tests on all of it first.
+7. **It is merged** into the project, by Relay. Merged is what "done" means, and nothing else. The owner reviews
+   it from Done (see "Merge first, review after" below), and the knowledge that covers what it changed is checked
+   and corrected by itself.
+8. **The milestone is released** when every one of its slices is merged: Relay prepares the release, and the
+   owner's go is the final approval.
 
 The same steps repeat for the next slice and the next milestone.
 
@@ -91,9 +92,10 @@ A slice is always in exactly one phase. These are the only words Relay uses for 
 | Build | Its builder is working on it, on the slice's own branch. |
 | Test | Relay is running the project's tests on what was built. |
 | Check | One independent check, sized to the change (Small, Normal, UI or Risky): does each check have a test that really proves it, and did it pass? |
-| Your Review | The reviewers approved it, and it waits for the owner. Only when the owner asked to be asked. |
-| Merging | Relay is merging it into its milestone's branch. |
-| Done | It is merged. |
+| Merged | Relay adds it to the project ("Merging" while that happens). Done means merged. |
+
+Nothing in a slice's way is the owner's: a slice that passes its tests and its check is merged, and they look at it
+once it is in. Its milestone's release is the last step (below).
 
 A slice that stops is **Failed**, always with one reason. A failed slice says what went wrong, what was already
 tried, and what the owner can do about it.
@@ -102,10 +104,12 @@ tried, and what the owner can do about it.
 
 "Needs you" is the short list of things only the owner can settle. Relay keeps it short on purpose. It holds:
 
-- a slice whose plan is waiting to be agreed;
-- a slice or a finished milestone that waits for the owner's review;
-- a slice or a milestone that failed;
-- a question an agent has asked (several asked at once are answered together, as one).
+- a question an agent has asked (several asked at once are answered together, as one);
+- a milestone that is ready to release: the owner's go is the final approval;
+- a usage limit that has stopped work: which AI tool is out, who stopped, and when it starts again;
+- a slice or a release that failed and that Relay could not settle after its own tries.
+
+There is no plan to agree, no review or approval before a merge, no merge to start and no commit to make first.
 
 Each is answered where it is listed. What Relay itself suggests about setting the project up (how its builds are
 tested, what a build's copy needs) is not in this list: it is a quiet note in the conversation with Lead, with its
@@ -114,24 +118,20 @@ buttons and "Not now". A question Lead itself asks in that conversation is answe
 Everything else carries on by itself. In particular, what agents write under `.relay/` (a roadmap, slice plans,
 knowledge) is added to the project without asking; the owner deletes what they do not want.
 
-## When you approve
+## Merge first, review after; release is yours
 
-One setting, "When do you approve?" (`relay.review.outcome`), says when the owner reviews an outcome before it
-is merged. There are three choices.
+A slice that passes its tests and its check is merged. The owner reviews it from Done: what was asked, what it does
+now, its proof, and by running the product. **Request changes** makes a new slice that follows it; **Revert** makes
+one that takes it back out. They are never asked to read code.
 
-| Choice | What happens |
-| --- | --- |
-| Auto (the default) | A slice is merged once the reviewers approve it. A finished milestone is merged by itself. |
-| Each slice and each milestone | Each slice waits for the owner once the reviewers approve it. The finished milestone waits again before it goes into the owner's branch. |
-| Each milestone | Slices are merged into their milestone by themselves. The finished milestone waits for the owner. |
+When a milestone's last slice is merged, Relay prepares its release: the notes (a line for each slice, from what it
+does now), the version it would be, and what the project's own way of releasing will run. The owner's go is the
+final approval: **Release**, or **Not yet**. Two settings, each a project's own and off by default (Settings ›
+Approvals): **Release by itself** (Relay releases without the card, and says so afterwards) and **Open pull
+requests instead of merging** (each slice is put up as a pull request, so the project's own checks decide the merge).
 
-The owner's review asks one thing: "Does it do what you asked?" The owner answers from the checks, the evidence
-recorded for each, and by running the product. They are never asked to read code. The two answers are Approve,
-and Ask for changes in the owner's own words. Changes asked of a slice go back to the same builder. Changes
-asked of a finished milestone are planned by Lead as new slices of that milestone.
-
-A second setting, `relay.plan.review`, says whether the owner agrees each plan before it is built (the default)
-or whether plans are taken as written.
+Knowledge keeps itself up to date: after a slice is merged, the topics that cover what it changed are checked and
+corrected by an agent, with nothing for the owner to answer. There are no workflows besides this one.
 
 ## What agents may do
 

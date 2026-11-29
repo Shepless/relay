@@ -45,7 +45,7 @@ which reports each committed change to the store. Parameters are checked against
 - `src/runtime/store/StoreCore.ts` is the only connection and the only writer. It runs transactions and hands
   each committed change to listeners. Most of the engine reacts to those change events.
 - **Migrations are forward-only** (`src/runtime/store/migrations.ts`). Each has a version number. A released
-  migration is never edited; a change to the schema is a new entry with the next number. There are 32 today. A
+  migration is never edited; a change to the schema is a new entry with the next number. There are 35 today. A
   database written by a newer Relay is left untouched and reported.
 - `src/runtime/store/transitions.ts` lists, for chats, turns, jobs, tasks, test runs, review loops, processes
   and worktrees, which state may follow which. A move that is not listed is refused. Slices and milestones are
@@ -97,7 +97,11 @@ The screens say "slice" and "merged". The code has older words underneath. A rea
 | `product/ProductRuns.ts` | Starts and stops the project's own product for the owner to try: from the project, from a milestone's work so far, or from the copy of a slice that waits for their review (it is merged nowhere yet, so this is how they look at it before deciding). A trial run works on a copy of their content. A slice's run stops when they approve it or ask for changes. |
 | `health/Health.ts` | Relay watching itself. See "Restarts and health". |
 | `processes/ProcessRegistry.ts` | Records every process Relay starts, so none is left behind. |
-| `knowledge/Upkeep.ts`, `workflows/Workflows.ts`, `usage/UsageService.ts` | Keeping knowledge up to date, running workflows in stages, and reading each AI tool's usage limits. |
+| `knowledge/Upkeep.ts` | Keeps knowledge up to date by itself: after a slice is merged, the topics that cover what it changed are checked and corrected. See "Knowledge keeps itself up to date". |
+| `release/Releases.ts`, `release/recipe.ts`, `release/notes.ts` | Release, the last step: how a project is released (its recipe, found or asked once, with a dry run), a milestone's release prepared when its last slice is merged, and running it. See "Release". |
+| `release/PullRequests.ts` | Pull-request mode: a slice's work pushed and put up with `gh` in place of being merged, then watched. |
+| `usage/UsageService.ts`, `usage/stopped.ts` | Reading each AI tool's usage limits; and which limits have stopped work (`stoppedByLimit`). |
+| `workflows/Workflows.ts` | What is left of workflows: nothing the owner can reach starts one (the slice pipeline is the only workflow). Kept for the spec sign-off tool and for a workflow that was under way when Relay was updated. |
 
 ### How agents talk to the engine
 
@@ -124,16 +128,16 @@ read with them, not change anything.
 | Tool | What it does |
 |---|---|
 | `roadmap_status`, `roadmap_item` | Reads the whole roadmap; reads one slice or milestone in full (its plan, where it stands and why, what failed, the folder its work is in, its history). |
-| `milestone_save`, `slice_save` | Adds or changes a milestone or a slice: title, purpose, status, plan, what it needs first, the files it changes, its place. Written by `roadmap/RoadmapEdit.ts`, committed, and on the Roadmap at once. A plan changed after it was agreed is the owner's to agree again. |
+| `milestone_save`, `slice_save` | Adds or changes a milestone or a slice: title, purpose, status, plan, what it needs first, the files it changes, its place. Written by `roadmap/RoadmapEdit.ts`, committed, and on the Roadmap at once. Nothing is agreed first: a plan with its checks written is ready to build. |
 | `milestone_remove`, `slice_remove` | Deletes one. The owner confirms on their screen first. |
-| `slice_build`, `try_again` | Starts a build; tries a failed slice or milestone again. The same refusals as the buttons (a plan not agreed, another slice needed first, too many builds). |
+| `slice_build`, `try_again` | Starts a build; tries a failed slice or milestone again. The same refusals as the buttons (another slice needed first, too many builds). |
 | `slice_mark` | Says by hand that a slice is done (it failed, but its work is in) or not done (it is done, but does not work), with a reason. See below. |
-| `slice_send_back` | Sends a slice that waits for the owner's review back to its builder with the owner's changes. |
 | `product_run`, `tests_run` | Starts, stops and reads the running product (the one running state every Run button shows); runs the project's tests on a slice's work, on a milestone's combined work, or on the project as it is. |
 | `show_file` | Opens a file in the middle of Relay's own window, never in a VS Code tab (a mock-up, a page, a picture), so an agent never asks the owner to run a command to see it. A web page is shown live in a sealed frame, fetched from `src/host/pageServer.ts`: a server on the loopback address only, each page behind a secret path, because Relay's window may run no script but its own and a page put into it as text would be held to that. |
 | `git_status`, `knowledge_status`, `relay_health` | Read what the Git screen, the Knowledge screen and "Relay noticed about itself" show. `knowledge_status` can also have a topic brought up to date. |
 
-Approving, merging and committing the owner's own changes are never offered: an agent asks the owner.
+Nothing waits for the owner before a merge, so there is nothing for an agent to approve or send back: a slice that
+is merged is changed by a new slice that follows it. Releasing is never an agent's: it is the owner's go.
 
 Where a slice stands is still worked out from the facts of its job, in one place (`SliceRecords.where`). A mark
 by hand is one more fact, kept on the slice with who said it and why, for the job it was said of: it holds until
@@ -189,14 +193,16 @@ where a slice is. A slice with no record is planned. The states, and the phase e
 
 | State | Shown as | It is in this state when | What moves it on |
 | --- | --- | --- | --- |
-| (no record) | Plan | Nothing has been started. | The owner presses Build. The host checks that the plan is agreed (when `relay.plan.review` is `required`) and that no more than `relay.plan.buildAtOnce` builds are under way. A job is created for the plan file. |
+| (no record) | Plan | Nothing has been started. | The owner presses Build (or Lead, asked in the Project chat, starts it). Its plan is taken as it is written: nothing is agreed first. The host checks that no more than `relay.plan.buildAtOnce` builds are under way. A job is created for the plan file. |
 | `building` | Build | The job exists, and its review loop is in its build step (or has not started yet). | The builder reports. |
 | `checking` | Test | The loop is in its test step. | The tests finish. |
 | `reviewing` | Check | The loop is in its check step, or is ruling on the checks after approval. | Every reviewer has given a verdict. |
-| `awaiting` | Your Review | The loop ended approved, the owner asked to review each slice, and this revision is not yet approved by them. | The owner approves, or asks for changes. |
-| `merging` | Merging | The loop ended approved and the work is still in the slice's worktree. | The merge finishes. |
+| `merging` | Merging (the last step of its row, "Merged" once it is in) | The loop ended approved and the work is still in the slice's worktree. In a project that opens pull requests instead, its pull request is open ("Pull request open"). | The merge finishes; or its pull request is merged. |
 | `done` | Done | The job's work is recorded as merged. | Nothing. |
-| `failed` | Failed | The loop ended without approval, the merge was refused, or the job was lost. Always with one reason. | The owner tries again, or has it fixed. |
+| `failed` | Failed | The loop ended without approval, the merge was refused, the job was lost, or its pull request was closed without being merged. Always with one reason. | The owner tries again, or has it fixed. |
+
+No state is the owner's. `awaiting` (waiting for their review before the merge) existed until 2026-11-29: a store
+that still holds it is brought over by migration 33, and the slice is merged when Relay starts.
 
 Two things are worth knowing about how this works.
 
@@ -207,8 +213,7 @@ task or review, every half minute, and at start. So the record is right after a 
 from what happened.
 
 **Merging is the engine's own next step.** When `sync()` finds a slice in `merging`, it starts the merge itself,
-once per approval. No screen starts it, so approved work is not left waiting for a window to be open. (When
-`relay.plan.addWhenChecked` is off, it waits and says so.)
+once per approval. No screen starts it, so approved work is not left waiting for a window to be open. It cannot be turned off.
 
 Each change of state is written to `slice_events`, which is the slice's timeline.
 
@@ -290,17 +295,22 @@ exist, not stored a second time:
 
 Reviews recorded before migration 21 have no words kept.
 
-### The owner's own review
+### Merge first, review after
 
-This applies only when `relay.review.outcome` is not `never`.
+A slice that passes its tests and its check is merged (docs/plans/relay-core.md, rule 6). The owner reviews it from
+Done: the done card on its Overview says what was asked, what it does now and its proof, with **Request changes**
+(a new slice that follows it, built at once) and **Revert** (a new slice that takes it back out). There is no
+approval before a merge, no plan to agree before a build, and no setting for either.
 
-- **A slice** (setting `slice`): after approval the slice is `awaiting`. `SliceRecords.approve()` marks the
-  revision approved and the slice moves to `merging`. Asking for changes records the owner's words on the
-  revision and starts a new review loop on the same job, with the same builder and reviewers, given those words.
-  Approved again, it is the next revision, and the owner is asked again.
-- **A milestone** (setting `slice` or `milestone`): when every slice is done the milestone is `awaiting`.
-  Approving it lets the merge go ahead. Asking for changes has Lead plan new slices in that milestone; it is
-  open again until they are done.
+### Knowledge keeps itself up to date
+
+After a slice is merged, `Runtime.sliceEnded` hands what the merge changed (and renamed) to `Upkeep.afterMerged`.
+The host says which topics cover those files (`upkeepHost.afterJob`: paths that were only renamed are corrected with
+no AI); each is checked by the quick-check agent in a chat of its own and corrected where it is out of date. The
+topics are Relay's records, so nobody is asked. It starts once the merge is in and holds nothing up; one check runs
+at a time in a project; one that fails is tried once more ten minutes later and then only logged. How it went is a
+line of the slice's Activity, under Merged ("kept the knowledge up to date · 2 topics checked, 1 updated"), and the
+topic's page says when it was last confirmed. A topic can still be checked or researched by itself from its page.
 
 ## How merging works
 
@@ -334,8 +344,8 @@ the owner is told. A job with no builder on record stops with the files or the o
 
 ### A milestone into the owner's branch
 
-`Milestones.sync()` merges a milestone when every slice its roadmap lists is done (and the owner has approved
-it, if they asked to). The steps (`Milestones.merge`):
+`Milestones.sync()` brings in a milestone branch an earlier version left, once nothing is being built into it. (Since
+stage 2 a milestone is a group of slices: each slice is merged straight into the project.) The steps (`Milestones.merge`):
 
 1. The project must have the milestone's base branch checked out. If not, it stops and says to switch back.
 2. Bring the base branch into the milestone's worktree. A clash is settled by an agent there, or it stops.
@@ -345,6 +355,42 @@ it, if they asked to). The steps (`Milestones.merge`):
 5. Remove the milestone's worktree, and mark it done.
 
 A milestone that is given more slices later is opened again, on a fresh branch.
+
+## Release
+
+Release is the last step of the same pipeline (docs/plans/relay-core.md, rule 7).
+
+- **The recipe.** Each project has one way of being released, kept once (`Releases.recipe`): a command
+  (`npm run release`, `./scripts/release.sh`), "tag and push" (the version from the project's manifest while no tag
+  has it, else the latest `vX.Y.Z` tag raised by one; tagged, then the branch and the tag pushed), or "not
+  released". Relay looks without asking (`findRecipe`: package.json's `release` script, a release script, a Makefile
+  target, else version tags in the history) and asks once, as a note in the project's chat, when a milestone is
+  finished: what it found, "Something else…", or "This project is not released". Saving it makes a **dry run**
+  (`dryRun`): the command is there, the remote answers (`git ls-remote --exit-code`, 15 seconds), the tag is free;
+  what cannot be proven without running it is said. Nothing is published by a dry run.
+- **Ready to release.** When a milestone's last slice is merged, `Releases.sync` prepares its release: the notes (a
+  title, then a line for each slice from its "what it does now" sentence, grouped New, Changed, Fixed by its title's
+  words, or one flat list when any is unsure), the version it would be, and what the recipe will run in one plain
+  line. A project that is not released, or whose owner has not said how, has none. Side Requests is never released.
+- **The owner's go** is the final approval: a card in "Needs you" with **Release** and **Not yet** (which keeps it
+  ready on the milestone's page, and asks nothing more). With "Release by itself" on (Settings › Approvals, per
+  project, off by default) Relay releases at once and says so afterwards in a note.
+- **Releasing** runs the recipe in the project's folder, at what is merged. Exit 0: Released, with its version (for
+  a command, the version tag it made). Otherwise an agent reads the end of the output in a chat of Relay's own
+  (`diagnose`) and the card says what it found and whether it is safe to try again. What was already done is looked
+  for before any second try: a tagged release does only what is left (the tag is there: only the push), and a command
+  that already made its tag is not run again.
+
+## Pull requests instead of merging
+
+Per project, off by default (Settings › Approvals; it cannot be turned on while `gh` is missing or not signed in,
+or the project has no remote: `PullRequests.cannot`). With it on, the merge step of a slice that passed its tests
+and its check is `PullRequests.open`: its branch is pushed and `gh pr create` opens a pull request whose body is
+what was asked, what it does now, its proof and its files with their reasons (it ends with the "Generated with
+Claude Code" line only where the project's own history has it). The slice says "Pull request open" and waits on
+nobody. `PullRequests.check` looks at each open one every few minutes (`gh pr view --json
+state,mergedAt,mergeCommit`): merged, the slice is merged by the engine's own merge (`Runtime.landPullRequest`);
+closed without being merged, the slice fails with that reason, and offers "Build it again" or "Drop the slice".
 
 ## When something fails
 
@@ -429,20 +475,27 @@ added to a screen.
 
 | The fact | Decided in | Read by |
 |---|---|---|
-| What needs the owner: only decisions. A slice that failed, whose plan is theirs to agree, that waits for their review or a merge only they can start, or that its check and its builder could not settle (`settle`: let Lead re-plan it, or stop it); a milestone to review or merge; a commit to make first; what an agent asks. Never work to add (everything comes in as a slice), never a done slice, opened or not (its dot is on the Project page's Done row), never a suggestion of Relay's own (a note in the project's chat), and never what the agent in charge asks in the project's chat (answered there) | `needsOf` in `src/shared/needs.ts` | The Project page's "Needs you", Home across projects, the agent list, milestone cards |
+| What needs the owner, exactly: what an agent asks; a milestone ready to release (or whose release failed); a usage limit that has stopped work; a failure Relay could not settle after its own tries (a failed slice; one its check and its builder could not settle, `settle`; a milestone branch an earlier version left that cannot be merged). Never a plan to agree, a review or approval before a merge, a merge to start, or a commit to make first; never work to add (everything comes in as a slice), never a done slice, never a suggestion of Relay's own (a note in the project's chat), and never what the agent in charge asks in the project's chat (answered there) | `needsOf` in `src/shared/needs.ts` | The Project page's "Needs you", Home across projects, the agent list, the menu bar and notifications (`watchNeeds`) |
+| Which usage limits have stopped work: a chat whose last reply a limit cut off with nothing else to run on (it could not be moved to another model, or was cut off again), until its next reply; one thing for each AI tool, with who stopped and when the limit that is reached starts again | `stoppedByLimit` in `src/runtime/usage/stopped.ts` (the chat is marked by `SessionManager.afterUsageLimit`); given on the Dashboard as `limits`. Carried on by `Runtime.carryOnAfterLimit`: by itself once a limit seen reached has started again (`carryOnWhenLimitsReset`, every minute), or at once from the card (`usage.carryOn`) | `needsOf`; the card (`limitRow` in `webview/app/shell/acts.ts`); such a chat is not also listed as cut off or having a problem (`buildDashboard`) |
+| How a project is released: a command of its own, a tag that is pushed with its branch, or not at all; kept once, with the dry run made when it was saved | `Releases.recipe` and `saveRecipe` in `src/runtime/release/Releases.ts` (in the project's state); found without asking by `findRecipe`, proved by `dryRun` (`release/recipe.ts`); asked once, as a note in the project's chat, when a milestone is finished and nobody has said (`suggested` and `setRelease` in `src/plan/screenRequests.ts`) | The note; Settings › Approvals ("How this project is released") |
+| A milestone's release: prepared when its last slice is merged (its notes, the version it would be, what the recipe runs), ready until the owner's go, then released or failed; again when a slice is merged into it after a release | `Releases.sync`, `release` and `notYet` (table `releases`); the notes by `releaseNotes` in `release/notes.ts`; given on the plan's milestone as `release` | `needsOf` (`releaseWaits`), its card (`releaseRow`), the milestone's page (`ReleaseBox`), `milestoneStanding` |
+| What a failed release says: what an agent found in plain words and whether it is safe to try again; what was already done (the tag here, the tag on the remote). A command that already made its tag is not run a second time | `Releases.release`, `diagnose` and `halfDone`; `tagStands` in `release/recipe.ts` | The card and the milestone's page: "Try the release again" only where it is not known to be unsafe, "Ask Lead to fix the release", "Not yet" |
+| Whether a slice is merged by Relay or put up as a pull request, and how its pull request stands (open, merged, closed) | `Runtime.mergeOrPutUp` (the setting `merge.pullRequests`, per project); `PullRequests` in `src/runtime/release/PullRequests.ts` (table `slice_prs`), looked at every few minutes; given on the slice's record as `pullRequest`; closed without being merged is a failure whose `owner` is `closed` (`SliceRecords.where`, `failureOf`) | The slice's word ("Pull request open", `standingOf`), its page, its card ("Build it again", "Drop the slice") |
+| Which topics are checked after a merge, and how that went | `upkeepHost.afterJob` (the topics that cover what the merge changed) and `Upkeep.afterMerged`; said by `upkeepLine`, kept as a slice event of kind `knowledge` | The slice's Activity (`activityOf`), the topic's page |
 | How many things wait on the owner in a project: the cards of "Needs you", and one more while the agent in charge itself asks in the project's chat | `needsCount` (with `projectAsks`) in `src/shared/needs.ts` | The count on the rail's Project, the project switcher, the menu bar (`watchNeeds`, whose notification for such a question opens the Project page) |
 | Which questions are one thing to answer: several of one agent's own (`ask_user`; not a card that guards something) open at once are one deck, under one key | `asksOf` in `src/shared/needs.ts`; which questions are an agent's own by `ownQuestion` in `src/shared/questions.ts`, said on each as `own` by the engine's list | `needsOf`, the rows and cards (`chatNeeds`), the chat (`Deck`) |
 | When an agent is told the owner's answers to its own questions: together, once none of them is still open, in the order asked, in one message that starts one reply; one the owner skipped is said as skipped. A message written in the chat answers a question only when it is the one question open | `SessionManager.answer`, `answerAll` and `deliverOwn` (kept on each question as `undelivered`); worded by `Orchestrator.ownAnswered` | `session.answer` (one card), `session.answers` (the deck's Send); the chat shows the message as the owner's, a line per answer |
 | Which chat is the project's own (the one permanent conversation with the agent in charge): made on first need, closed; never renamed, marked done, deleted or listed | `ProjectChats` in `src/runtime/sessions/ProjectChats.ts` (table `project_chats`); said as `project` on `sessions.list`, `projectChats` on the dashboard, and the view `projectChat` | The Project page's conversation, Earlier chats (which leaves it out), "Fix it with Lead" (which carries on in it) |
 | What Relay suggests about a project's set-up, as notes in the project's chat: which there are (each thing the set-up check marks to do; with no tests at all, the one-time offer to have them set up), each left once, what a button does, and when one closes by itself | `suggested`, `syncNotes` and `host.note.act` in `src/plan/screenRequests.ts`, from the one reading of the set-up (`inspectProject`); kept by `ProjectChats.post` and `settle`; read with `noteOf` in `src/shared/notes.ts` | The note in the conversation (`RelayNote`); the agent in charge is told of them when it starts and at the start of the owner's next message (`ProjectChats.told`, `untold`) |
-| Where a slice is, and whether it waits on the owner | `slicePhase` and `sliceWaits` in `src/shared/needs.ts` | The Project page, the Roadmap, the slice page |
+| Where a slice is, and whether it waits on the owner (only when it failed) | `slicePhase` and `sliceWaits` in `src/shared/needs.ts` | The Project page, the Roadmap, the slice page |
+| The steps of a slice's row (Plan → Build → Test → Check → Merged, the last said as "Merging" while Relay adds it), and the Board's columns (To do, In progress, Failed, Done) and what a drag does | `PHASES`, `stepOf` and `stepName`; `BOARD_COLUMNS`, `boardColumnOf` and `boardMove` in `webview/app/shell/model.ts` | The slice's page (`Steps`), a slice's card in a chat, the Board |
 | A slice's word, colour and mark | `standingOf` and `markOf` in `webview/app/shell/model.ts`, on top of the two above | Every row and page that shows a slice |
-| How far a milestone is, and how it stands | `milestoneProgress` and `milestoneStanding` in `src/shared/needs.ts` | The Roadmap, the milestone page, and the host when it builds the plan |
+| How far a milestone is, and how it stands (with its release, once every slice is in: "Ready to release", "Releasing", "Released v1.4.0", "Release failed") | `milestoneProgress` and `milestoneStanding` in `src/shared/needs.ts` | The Roadmap, the milestone page, and the host when it builds the plan |
 | How a chat stands | `chatStanding` in `src/shared/needs.ts`, from the engine's reading of the chat | The chat list and the top of the chat |
 | Who in a chat asks the owner something | The engine's list of what agents ask (`buildDashboard`) | The strip above the message box, the Project page |
 | How one go at a task stands | `nodeSays` in `src/runtime/board/says.ts` | The job's graph and its line in the chat |
 | How a build, check and review stands | `LOOP_SAYS` in `webview/app/next/status.tsx` | Its card and the chat's outline |
-| Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
+| Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it (Run) |
 | The word for whether the product runs ("Running", "Starting", "Stopping", "Could not start", "Not running") | `runSaid` in `webview/app/shell/model.ts` | The pill on the Project page's top line, the name of Run's page |
 | How a usage limit stands (reached; nearly used up from 75%, shown red from 90%) | `limitStanding` and `limitTone` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
 | How full an agent's memory is, and the colour of its bar (plain, amber from 75%, red from 90%: the usage bars' rule) | What its AI tool reports, kept on the chat as `context` (`used`, `size`); `memoryPercent` in `webview/app/kit/Memory.tsx`, coloured by `fullnessTone` in `src/shared/limits.ts` (which `limitTone` uses too) | The meter in every chat's message box (`MemoryMeter`); none where the tool reports nothing |
@@ -484,15 +537,15 @@ added to a screen.
 | Where the Roadmap opens: at 100% on the milestone under way (the first with slices not all in; else the next to plan; else the last), what is above it in view when both fit | `openedOn` and `readingAt` in `webview/app/shell/Roadmap.tsx` | The Roadmap as it opens, and "Milestone" beside the zoom |
 | How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 
-What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its
-plan is theirs to agree, it waits for their review, or its own job asks them something), each milestone that
-waits on them, and what agents ask that belongs to no slice. Several questions one agent asks at once are one
-thing in it. What the agent in charge asks in the project's own chat is not in it (it is answered in the
-conversation), and nor is anything Relay itself suggests. Work reaches the project only as a slice: there is
-nothing in a job's copy for the owner to add or throw away (a copy left by an older version is made a slice
-in Side Requests when Relay starts, `bringInJobCopies`). Each thing is in it once. Facts the rules lean on
-are fields the engine sets (`mergeWaits` on a slice, `failure.owner` on a milestone), never the wording of a
-line of text.
+What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, or its
+own job asks them something), each milestone that waits on them (work an earlier version left that cannot be merged;
+a release that is ready, or failed), each usage limit that has stopped work, and what agents ask that belongs to no
+slice. Several questions one agent asks at once are one thing in it. What the agent in charge asks in the project's
+own chat is not in it (it is answered in the conversation), and nor is anything Relay itself suggests. Work reaches
+the project only as a slice: there is nothing in a job's copy for the owner to add or throw away (a copy left by an
+older version is made a slice in Side Requests when Relay starts, `bringInJobCopies`). Each thing is in it once.
+Facts the rules lean on are fields the engine sets (`failure.owner`, a milestone's `release`, the Dashboard's
+`limits`), never the wording of a line of text.
 
 Tests hold this. "Needs you" as it is drawn must equal the list thing for thing. An agent the engine shows as waiting,
 in a chat that is not done, must be in the engine's list of what agents ask. The app also writes to the error
@@ -522,6 +575,11 @@ run as Node.
 user data. It points Relay at `~/.relay-dev`, which starts as a copy of `~/.relay`, so trying a change never
 touches the agents, workflows and knowledge the installed Relay uses. After `npm run compile`, reload only that
 window.
+
+Started with `RELAY_NO_PROBE=1`, the app's engines start no AI tool by themselves (no reading of what a tool
+offers or of its usage, no question asked aside, no knowledge upkeep, no timed full test run) until the owner sends
+a message: for a throwaway copy started for a screenshot check (`RELAY_APP_SHOT`), so macOS does not ask for
+permissions on behalf of a development build.
 
 `scripts/release.mjs` does a release in one go. It stops unless it is on `main` with nothing uncommitted and
 nothing new on the remote. It then runs the type check, lint and `npm test`; raises the version (patch unless

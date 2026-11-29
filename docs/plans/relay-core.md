@@ -1,7 +1,12 @@
 # Relay's core, rebuilt: plan, build, merge, release without falling over
 
-Status: **the seven decisions answered by the owner (2026-11-29); nothing is built yet. Built stage by stage, each
-with a mock-up first where a screen changes, as the app plan was.** The evidence it rests on is in [`relay-core-evidence.md`](relay-core-evidence.md).
+Status: **the seven decisions answered by the owner (2026-11-29). Built so far, on `feat/perf` (2026-11-29, not
+yet tried with a real agent, a real `gh` or a real release, and with no mock-up for its new cards): decisions 1 and
+7 (nothing gates a merge: no plan agreement, no review before a merge, no workflows, knowledge keeps itself up to
+date, and "Needs you" as below), and of stage 5 the release (rule 7, decision 5) and pull-request mode (decision
+6). Stages 1 to 4 and the overnight queue are not built.** The evidence it rests on is in
+[`relay-core-evidence.md`](relay-core-evidence.md); how what is built works is in
+[`../how-relay-works.md`](../how-relay-works.md).
 
 ## What Relay is for
 
@@ -181,7 +186,9 @@ grows with each stage.
 What follows from 5 and 7, to be shown in mock-ups before it is built:
 
 - "Needs you" is then: a product question in plain words; a milestone ready to release (the owner's go); a
-  spending limit; something that cannot be undone. Nothing else.
+  spending limit; something that cannot be undone. Nothing else. (As built: a question, a release, a usage limit
+  that has stopped work, and a failure Relay could not settle after its own tries; what cannot be undone, deleting
+  data or restoring a backup, asks in its own dialog as before.)
 - A slice's page loses its plan-agreement and review steps: Plan → Build → Test → Check → Merged, and Released on
   its milestone.
 - Settings loses plan review, outcome review and the upkeep choices; it gains "Release by itself" and
