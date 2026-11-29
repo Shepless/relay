@@ -7,12 +7,16 @@ const slice = (file: string, title: string, extra: Record<string, unknown> = {})
 const ask = (extra: Record<string, unknown> = {}) => ({ kind: 'answer', text: 'Split long alerts, or send them as a file?\nMore words.', agent: 'Lead', sessionId: 's1', chatId: 'c1', runId: null, questionId: 'q1', gateId: null, options: [], ...extra });
 
 suite('The menu bar and notifications: what needs the owner', () => {
-  test('a notification says what is asked, in a line, and opens it; only questions, decisions, failures and a usage limit that stopped work notify', () => {
+  test('a notification says what is asked, in a line, and opens it; only questions, decisions, failures, a usage limit that stopped work and a milestone ready to release notify', () => {
     const plan = { milestones: [{ id: 'M4', slices: [slice('03.md', 'Ans key logic')], record: null }] } as never;
     assert.deepEqual(noticeOf({ key: 'need:s1:q1', about: 'chat', why: 'answer', ask: ask() as never }, plan, 'argus'), { title: 'Relay · argus', body: 'Lead asks: Split long alerts, or send them as a file?', open: { kind: 'chat', sessionId: 'c1' } });
     assert.deepEqual(noticeOf({ key: 'slice:x', about: 'slice', why: 'failed', specPath: '.relay/milestones/M4/03.md' }, plan, 'argus'), { title: 'Relay · argus', body: "Agents couldn't finish: Ans key logic", open: { kind: 'slice', specPath: '.relay/milestones/M4/03.md' } });
     assert.deepEqual(noticeOf({ key: 'slice:x', about: 'slice', why: 'settle', specPath: '.relay/milestones/M4/03.md' }, plan, 'argus')?.body, "Couldn't settle: Ans key logic");
     assert.deepEqual(noticeOf({ key: 'limit:claude', about: 'limit', why: 'limit', limit: { runnerKind: 'claude', tool: 'Claude Code', agents: ['Lead', 'Coder'], sessions: ['s1', 's2'], resetsAt: null } }, plan, 'argus'), { title: 'Relay · argus', body: 'Claude Code is out of usage: Lead and Coder stopped part-way.', open: { kind: 'home' } });
+    // A milestone ready to release notifies, and so does a release that failed; both open the Project page, where its card is
+    const ready = { milestones: [{ id: 'M4', title: 'Alerts', slices: [], record: null, release: { state: 'ready' } }] } as never;
+    assert.deepEqual(noticeOf({ key: 'release:M4', about: 'milestone', why: 'release', milestoneId: 'M4' }, ready, 'argus'), { title: 'Relay · argus', body: 'Alerts is ready to release', open: { kind: 'home' } });
+    assert.equal(noticeOf({ key: 'release:M4', about: 'milestone', why: 'release', milestoneId: 'M4' }, { milestones: [{ id: 'M4', title: 'Alerts', slices: [], record: null, release: { state: 'failed' } }] } as never, 'argus')?.body, 'The release of Alerts failed');
     // (a chat that was cut off when the window closed is listed, and carried on from its card: it does not notify)
     assert.equal(noticeOf({ key: 'need:s1:cut_off', about: 'chat', why: 'cut_off', ask: ask({ kind: 'cut_off' }) as never }, plan, 'argus'), undefined);
   });

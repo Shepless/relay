@@ -327,6 +327,36 @@ suite('The screens’ parts, wherever Relay runs', () => {
       assert.deepStrictEqual([copies?.state, copies?.did], ['gone', 'A build\'s own copy gets node_modules and .env.']);
     });
 
+    test('how the project is released is asked once a milestone is finished and nobody has said: what Relay found, "Something else…", or "not released"; the choice is saved with a dry run, and nothing is published', async () => {
+      const { root, records, screens } = withThingsToSetUp();
+      const file = (name: string, text: string) => (fs.mkdirSync(path.dirname(path.join(records, name)), { recursive: true }), fs.writeFileSync(path.join(records, name), text));
+      file('roadmap.md', '# Roadmap\n\n## m1: First\n- Status: active\n- Purpose: try it\n');
+      file('milestones/m1/roadmap.md', '---\ntitle: First\nmilestone: m1\n---\n\n- [ ] 01-a.md — Add numbers\n');
+      file('milestones/m1/01-a.md', '---\ntitle: Add numbers\nmilestone: m1\nslice: 1\n---\n\n## Outcome\nIt adds.\n\n## Acceptance\n- [ ] 2 + 3 shows 5 (proof: tests)\n\n## Tasks\n- [ ] Add it\n');
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { release: 'node release.js' } }));
+      await screens.syncNotes();
+      assert.strictEqual(runtime.projectChats.notes(root).some((note) => note.id === 'release'), false, 'no milestone is finished yet: it is not asked');
+      // Its one slice is merged: the milestone is finished, and how it is released is asked, with what Relay found
+      file('milestones/m1/roadmap.md', '---\ntitle: First\nmilestone: m1\n---\n\n- [x] 01-a.md — Add numbers\n');
+      await screens.syncNotes();
+      const asked = runtime.projectChats.notes(root).find((note) => note.id === 'release');
+      assert.deepStrictEqual([asked?.text, asked?.state, asked?.actions.map((action) => action.label)], ['How is project released? Relay looked: its package.json has a script called release.', 'open', ['Use `npm run release`', 'Something else…', 'This project is not released']]);
+      // "Something else…" asks for the command; cancelled, nothing is saved and the note waits
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: 'release', action: 'releaseOther' }), { problem: null });
+      assert.deepStrictEqual([runtime.projectChats.notes(root).find((note) => note.id === 'release')?.state, runtime.releases.recipe(root)], ['open', undefined]);
+      // What Relay found is chosen: saved once, with its dry run said; nothing was run
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: 'release', action: 'releaseFound' }), { problem: null });
+      const settled = runtime.projectChats.notes(root).find((note) => note.id === 'release');
+      assert.deepStrictEqual([settled?.state, settled?.chose], ['done', 'Use npm run release']);
+      assert.strictEqual(settled?.did, 'Relay releases it with `npm run release`. Proved without publishing: package.json has the script release. Not proved: What the command does, and whether it publishes, is not known until it runs. The project has no remote to check. Nothing was published.');
+      assert.deepStrictEqual([runtime.releases.recipe(root)?.recipe, runtime.releases.recipe(root)?.from], [{ kind: 'command', command: 'npm run release' }, 'its package.json has a script called release']);
+      // Settings › Approvals says it, and "not released" there makes the project silent
+      assert.deepStrictEqual(((await screens.handlers['host.release.recipe']({ action: 'releaseNone' })) as { problem: string | null }).problem, null);
+      assert.deepStrictEqual(runtime.releases.recipe(root)?.recipe, { kind: 'none' });
+      await runtime.releases.sync(root);
+      assert.deepStrictEqual(runtime.releases.list(root), []);
+    });
+
     test('a project with no tests at all is offered, once, to have them set up: a note, never a need', async () => {
       const { root, records, screens, plan } = inTheApp();
       fs.writeFileSync(path.join(root, 'a.txt'), 'a\n');

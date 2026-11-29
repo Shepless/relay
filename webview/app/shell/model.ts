@@ -2,7 +2,7 @@ import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Session } from '../../../src/shared/contracts/journal';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { PHASE_WORD, SIDE_REQUESTS, type SliceEvent } from '../../../src/shared/contracts/slices';
-import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, slicePhase, sliceWaits, type Need, type NeedKind } from '../../../src/shared/needs';
+import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, milestoneStanding, slicePhase, sliceWaits, type Need, type NeedKind } from '../../../src/shared/needs';
 import { chatTitle } from '../../../src/shared/title';
 
 /**
@@ -264,7 +264,8 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
     case 'review':
       return { word: 'Check', tone: 'work' };
     case 'merging':
-      return { word: 'Merging', tone: 'work' };
+      // (in a project that opens pull requests instead of merging: it waits for the project's own checks, and on nobody)
+      return slice.record?.pullRequest?.state === 'open' ? { word: 'Pull request open', tone: 'work' } : { word: 'Merging', tone: 'work' };
     default:
       if (!slice.hasSpec) {
         return { word: 'No plan yet', tone: 'quiet' };
@@ -316,7 +317,7 @@ export type ActionKind = NeedKind;
  */
 export const tagOf = (milestone: Pick<PlanMilestone, 'id' | 'tag'>): string => milestone.tag ?? (milestone.id === SIDE_REQUESTS.id ? SIDE_REQUESTS.tag : milestone.id);
 
-export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', failed: 'Failed', limit: 'Usage limit' };
+export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', failed: 'Failed', limit: 'Usage limit', release: 'Release' };
 
 /** Which kind of action a slice needs, read from the one rule of what waits for the owner (its group): a question, or a failure. */
 export function actionOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'question'>): 'question' | 'failed' | null {
@@ -427,6 +428,12 @@ export function milestoneLine(milestone: PlanMilestone, entries: SliceEntry[], n
   }
   const count = countOf(entries.filter((entry) => entry.milestone.id === milestone.id));
   if (count.done === count.total) {
+    // (its release is its last step: said in the one word every screen uses, `milestoneStanding`)
+    const release = milestone.release;
+    if (release) {
+      const { word } = milestoneStanding(milestone);
+      return release.state === 'released' && release.releasedAt ? `${word} · ${agoOf(release.releasedAt, now)}` : word;
+    }
     const at = milestone.record?.mergedAt ?? Math.max(0, ...entries.filter((entry) => entry.milestone.id === milestone.id).map((entry) => entry.at ?? 0));
     return at ? `Done · ${agoOf(at, now)}` : 'Done';
   }

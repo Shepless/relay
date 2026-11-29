@@ -51,6 +51,8 @@ export interface SliceRecordsDeps {
   headOf?(runId: string): Promise<string | undefined>;
   /** A slice has just become done, or failed: its one line is said in its chat and its receipt written. */
   ended?(record: SliceRecord): void;
+  /** The pull request a job's work was put up as, in a project that opens pull requests instead of merging (`PullRequests`). */
+  pullRequestOf?(runId: string): { number: number | null; url: string | null; state: 'open' | 'merged' | 'closed' } | undefined;
 }
 
 /**
@@ -598,7 +600,8 @@ export class SliceRecords {
       : null;
     // (the chat to show for it: the one rule, workChat)
     const chat = record.runId ? workChat({ store, journal: this.deps.journal }, record.runId) : null;
-    return { ...record, live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
+    const pullRequest = record.runId && record.state !== 'done' ? this.deps.pullRequestOf?.(record.runId) : undefined;
+    return { ...record, ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}), live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
   }
 
   /**
@@ -657,9 +660,12 @@ export class SliceRecords {
     const lastCheck = record.runId ? store.listChecks(record.runId).at(-1) : undefined;
     // (after two rounds of the check: the owner chooses between a new plan and stopping, never between two readings of the code)
     const unsettled = !merge && loop?.endedReason === 'unsettled';
+    const closed = record.runId ? this.deps.pullRequestOf?.(record.runId)?.state === 'closed' : false;
     const owner =
       unsettled
         ? ('settle' as const)
+        : closed
+        ? ('closed' as const)
         : landing?.state === 'in_the_way'
         ? ('commit' as const)
         : landing?.state === 'refused' || loop?.endedReason === 'check_refused'
@@ -691,8 +697,8 @@ export class SliceRecords {
   }
 
   private retryOf(record: SliceRecord): 'merge' | 'build' {
-    // (marked not done by hand: what was merged does not work, so it is built again)
-    return this.markOf(record) ? 'build' : record.runId && this.loopOf(record.runId)?.state === 'approved' && this.deps.holdsWork(record.runId) ? 'merge' : 'build';
+    // (marked not done by hand: what was merged does not work, so it is built again; so is one whose pull request was closed)
+    return this.markOf(record) || (record.runId && this.deps.pullRequestOf?.(record.runId)?.state === 'closed') ? 'build' : record.runId && this.loopOf(record.runId)?.state === 'approved' && this.deps.holdsWork(record.runId) ? 'merge' : 'build';
   }
 
   private loopOf(runId: string): Loop | undefined {
@@ -744,6 +750,11 @@ export class SliceRecords {
     if (!landing && !this.deps.holdsWork(runId)) {
       // (built in the project's own folder, with no worktree of its own: there is nothing to merge)
       return run.worktreeId ? failed('its worktree was removed before its work was merged') : { state: 'done', reason: null };
+    }
+    // Put up as a pull request, and closed there without being merged: the slice says so, with what can be done
+    const pr = this.deps.pullRequestOf?.(runId);
+    if (!landing && pr?.state === 'closed') {
+      return failed(`its pull request${pr.number ? ` #${pr.number}` : ''} was closed without being merged`);
     }
     // (nothing waits for the owner before a merge: a slice that passed its tests and its check is merged, decision 1)
     return { state: 'merging', reason: null };

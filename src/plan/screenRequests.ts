@@ -5,10 +5,13 @@ import { settings } from '../host/settings';
 import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from '../host/projectSetup';
 import { withCheckCommand } from '../runtime/checks/projectCheck';
 import { recordsRoot } from '../runtime/records';
+import { dryRunSaid } from '../runtime/release/recipe';
 import type { Runtime } from '../runtime/Runtime';
 import type { SetupItem } from '../shared/contracts/projectSetup';
 import type { TopicEdit } from '../shared/contracts/knowledge';
 import type { NoteAction } from '../shared/notes';
+import { milestoneProgress } from '../shared/needs';
+import { SIDE_REQUESTS } from '../shared/contracts/slices';
 import type { AgentSave, EditScope } from '../shared/contracts/team';
 import type { HostRequestName, UpdateTopic } from '../shared/contracts/webviewProtocol';
 import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
@@ -35,6 +38,8 @@ export interface ScreenParts {
 
 /** The note that offers, once, to have a project's tests set up (D.8). */
 const TESTS_NOTE = 'tests';
+/** The note that asks how the project is released (docs/plans/relay-core.md, rule 7), once it has a milestone whose every slice is merged. */
+const RELEASE_NOTE = 'release';
 /** Buttons that ask the owner something first: cancelled, nothing was chosen. */
 const ASKS_FIRST = new Set(['setCheck']);
 /** What Relay did for a button, where how the project now stands does not say it. */
@@ -115,9 +120,58 @@ export function screenRequests(parts: ScreenParts) {
   // buttons and "Not now", never a card or a count. Which notes there are is decided here, from the one reading of
   // the project's set-up; the engine keeps them (`ProjectChats`), each written once.
   /** What Relay would suggest now, by the id each note is kept under. */
+  /**
+   * How the project is released, as the owner settles it (from the note, or from Settings › Approvals): what Relay
+   * found, a tag that is pushed, a command they type, or not at all. Saved with a dry run, and said. A typed command
+   * that was cancelled says nothing, and nothing is saved.
+   */
+  const setRelease = async (project: string, action: string): Promise<{ problem: string | null; said?: string }> => {
+    const found = await runtime.request('release.recipe', { project });
+    const suggestion = found.ok ? found.value.suggestion : null;
+    let recipe: { kind: 'command'; command: string } | { kind: 'tag' } | { kind: 'none' } | undefined;
+    let from = 'you said so';
+    if (action === 'releaseFound' && suggestion) {
+      recipe = suggestion.recipe;
+      from = suggestion.why;
+    } else if (action === 'releaseTag') {
+      recipe = { kind: 'tag' };
+    } else if (action === 'releaseNone') {
+      recipe = { kind: 'none' };
+    } else if (action === 'releaseOther') {
+      const typed = await env.ask({ title: `How is ${path.basename(project)} released?`, prompt: 'The command Relay runs in the project’s folder to release it, as you would type it in a terminal.', value: suggestion?.recipe.kind === 'command' ? suggestion.recipe.command : '' });
+      if (!typed?.trim()) {
+        return { problem: null };
+      }
+      recipe = { kind: 'command', command: typed.trim() };
+    }
+    if (!recipe) {
+      return { problem: 'Relay does not know that way of releasing.' };
+    }
+    const saved = await runtime.request('release.saveRecipe', { project, recipe, from });
+    if (!saved.ok) {
+      return { problem: 'How it is released could not be saved.' };
+    }
+    tell('plan');
+    return { problem: null, said: recipe.kind === 'none' ? 'Relay will not offer to release this project. It can be changed in Settings, under Approvals.' : `${recipe.kind === 'command' ? `Relay releases it with \`${recipe.command}\`.` : 'Relay releases it by tagging the version and pushing.'} ${dryRunSaid(saved.value.proved)} Nothing was published.`.replace(/\s+/g, ' ') };
+  };
   const suggested = async (project: string): Promise<Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>> => {
     const { items } = await setupOf(project);
     const out = new Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>();
+    // How the project is released: asked once it has a milestone whose every slice is merged, and nobody has said
+    const recipe = await runtime.request('release.recipe', { project });
+    if (recipe.ok && !recipe.value.saved && plan.get().milestones.some((milestone) => milestone.id !== SIDE_REQUESTS.id && milestone.slices.length > 0 && milestoneProgress(milestone).done === milestone.slices.length)) {
+      const found = recipe.value.suggestion;
+      const name = path.basename(project);
+      out.set(RELEASE_NOTE, {
+        text: found ? `How is ${name} released? Relay looked: ${found.why}.` : `How is ${name} released? Relay found no release script and no version tags in it.`,
+        actions: [
+          ...(found ? [{ id: 'releaseFound', label: found.recipe.kind === 'command' ? `Use \`${found.recipe.command}\`` : 'Tag the version and push' }] : [{ id: 'releaseTag', label: 'Tag the version and push' }]),
+          { id: 'releaseOther', label: 'Something else…' },
+          { id: 'releaseNone', label: 'This project is not released' },
+        ],
+        item: 'release' as SetupItem['id'],
+      });
+    }
     for (const item of items.filter((candidate) => candidate.state === 'todo')) {
       if (item.id === 'check' && !suggestCheck(project)) {
         // (no command, and none that looks like one: the project has no tests Relay can run. Offered once, with the
@@ -187,6 +241,15 @@ export function screenRequests(parts: ScreenParts) {
       if (!chosen) {
         return { problem: 'That note has no such button.' };
       }
+      // (how the project is released: saved with a dry run, which is what the note then says)
+      if (id === RELEASE_NOTE) {
+        const set = await setRelease(project, action);
+        if (set.problem || !set.said) {
+          return { problem: set.problem };
+        }
+        runtime.projectChats.settle(project, id, { state: 'done', chose: chosen.label.replace(/`/g, ''), did: set.said });
+        return { problem: null };
+      }
       const problem = await fix(action);
       const stands = await standsNow(project, itemOfNote(id));
       // (a button that asks first, the test command say, and was cancelled: nothing was chosen, and the note waits)
@@ -195,6 +258,13 @@ export function screenRequests(parts: ScreenParts) {
       }
       runtime.projectChats.settle(project, id, { state: 'done', chose: chosen.label, did: stands ?? DID[action] });
       return { problem: null };
+    },
+    // (the same choice, from Settings › Approvals: a note about it that still waits closes by itself)
+    'host.release.recipe': async ({ action }: { action: string }) => {
+      const project = root();
+      const set = project ? await setRelease(project, action) : { problem: 'Open a project folder first.' };
+      void syncNotes().catch(() => undefined);
+      return { problem: set.problem, said: ('said' in set ? set.said : undefined) ?? null };
     },
     'host.knowledge.get': async () => knowledge.get(),
     'host.knowledge.read': async ({ name }: { name: string }) => knowledge.read(name),

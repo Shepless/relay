@@ -1,3 +1,4 @@
+import { Markdown } from '../Markdown';
 import { useClock } from '../ui';
 import { milestoneProgress, milestoneStanding } from '../../../src/shared/needs';
 import { useEffect, useState } from 'react';
@@ -197,6 +198,22 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
 
 /** Settings: what is left to set up in this project and what Relay noticed about itself, and what the owner has allowed. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
 export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
+  // How work leaves Relay, for this project: release by itself, pull requests in place of merging, and how it is released
+  const [leaving, setLeaving] = useState<HostResult<'host.release.settings'> | undefined>();
+  const [leavingSaid, setLeavingSaid] = useState<{ pullRequests?: string; recipe?: string }>({});
+  const readLeaving = () => void bridge.host('host.release.settings', {}).then((answer) => answer.ok && setLeaving(answer.value));
+  useEffect(readLeaving, [bridge]);
+  const setLeave = (change: { byItself?: boolean; pullRequests?: boolean }) =>
+    void bridge.host('host.release.set', change).then((answer) => {
+      // (pull requests cannot be turned on without gh, signed in: said under the switch, which stays off)
+      setLeavingSaid((now) => ({ ...now, pullRequests: answer.ok ? (answer.value.problem ?? undefined) : 'It could not be saved.' }));
+      readLeaving();
+    });
+  const setRecipe = (action: 'releaseFound' | 'releaseTag' | 'releaseOther' | 'releaseNone') =>
+    void bridge.host('host.release.recipe', { action }).then((answer) => {
+      setLeavingSaid((now) => ({ ...now, recipe: answer.ok ? (answer.value.problem ?? answer.value.said ?? undefined) : 'It could not be saved.' }));
+      readLeaving();
+    });
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
   // The app's theme (null inside VS Code, whose own theme decides): General is shown only when there is one to pick
   const [theme, setTheme] = useState<Theme | null>(null);
@@ -319,6 +336,30 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
         <TestsTab bridge={bridge} now={Date.now()} />
       ) : tab === 'approvals' ? (
         <div className="k-stack rl-narrowcol">
+          {/* (each setting one row, as in General: the help says what the switch means) */}
+          {leaving ? (
+            <Settings>
+              <Setting name="Release by itself" help={leaving.byItself ? 'A milestone is released as soon as its last slice is merged. Relay tells you afterwards, in the project’s chat.' : 'A finished milestone is ready to release, and waits for your go under Needs you.'}>
+                <Switch label="Release by itself" on={leaving.byItself} onChange={(on) => setLeave({ byItself: on })} />
+              </Setting>
+              <Setting name="Open pull requests instead of merging" help={leavingSaid.pullRequests ?? (leaving.pullRequests ? 'A slice that passed its tests and its check is put up as a pull request. The project’s own checks decide the merge; Relay watches it.' : 'A slice that passed its tests and its check is merged by Relay.')}>
+                <Switch label="Open pull requests instead of merging" on={leaving.pullRequests} onChange={(on) => setLeave({ pullRequests: on })} />
+              </Setting>
+              <Setting name="How this project is released" help={leavingSaid.recipe ?? (leaving.recipe ? `Now: ${leaving.recipe}.${leaving.proved ? ` ${leaving.proved}` : ''}` : 'Not said yet. Relay asks in the project’s chat when a milestone is finished.')}>
+                <Select
+                  label="How this project is released"
+                  value=""
+                  onChange={(value) => (value ? setRecipe(value as 'releaseTag' | 'releaseOther' | 'releaseNone') : undefined)}
+                  options={[
+                    { value: '', label: leaving.recipe ?? 'Not said yet' },
+                    { value: 'releaseOther', label: 'A command…' },
+                    { value: 'releaseTag', label: 'Tag the version and push' },
+                    { value: 'releaseNone', label: 'This project is not released' },
+                  ]}
+                />
+              </Setting>
+            </Settings>
+          ) : null}
           <div className="k-label">
             <span>Things you have allowed</span>
             <b>{data?.answers.length || ''}</b>
@@ -396,6 +437,91 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
 
 
 /**
+ * A milestone's release on its page (docs/plans/relay-core.md, rule 7): ready, with what will run and its notes, and
+ * Release (the owner's go; "Not yet" keeps it here, quietly); being released; released, with its version and when; or
+ * failed, with what Lead found, what was already done, and buttons that name what they do.
+ */
+export function ReleaseBox({ milestone, more, now }: { milestone: PlanMilestone; more: Pick<RoadmapActions, 'release' | 'releaseNotYet' | 'fixRelease'>; now: number }) {
+  const release = milestone.release as NonNullable<PlanMilestone['release']>;
+  const notes = (
+    <details className="k-fold">
+      <summary>
+        <b>Release notes</b>
+      </summary>
+      <Markdown text={release.notes} />
+    </details>
+  );
+  if (release.state === 'released') {
+    return (
+      <section className="k-box" aria-label="Its release">
+        <div className="k-line">
+          <Dot of="ok" />
+          <b>Released{release.version ? ` ${release.version}` : ''}</b>
+          {release.releasedAt ? <span className="k-hint">{agoOf(release.releasedAt, now)}</span> : null}
+        </div>
+        {release.already ? <p className="rl-muted">{release.already}</p> : null}
+        {notes}
+      </section>
+    );
+  }
+  if (release.state === 'releasing') {
+    return (
+      <section className="k-box" aria-label="Its release">
+        <div className="k-line">
+          <span className="k-spin" aria-hidden="true" />
+          <b>Releasing</b>
+        </div>
+        <p className="rl-muted">{release.runs}</p>
+      </section>
+    );
+  }
+  if (release.state === 'failed') {
+    return (
+      <section className="k-box k-box-bad" aria-label="Its release">
+        <h3>The release failed</h3>
+        {release.found ? <p>{release.found}</p> : null}
+        {release.already ? <p className="rl-muted">{release.already}</p> : null}
+        {release.output ? (
+          <details className="k-fold">
+            <summary>
+              <b>The output</b>
+              <span className="rl-muted">the end of what failed</span>
+            </summary>
+            <pre className="rl-out">{release.output}</pre>
+          </details>
+        ) : null}
+        <div className="k-line">
+          {release.safe !== false ? (
+            <Button variant="primary" onClick={() => more.release?.(milestone.id)}>
+              Try the release again
+            </Button>
+          ) : null}
+          <Button variant={release.safe === false ? 'primary' : 'secondary'} onClick={() => more.fixRelease?.(milestone.id)}>
+            Ask Lead to fix the release
+          </Button>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section className={`k-box${release.notYet ? '' : ' k-box-needs'}`} aria-label="Its release">
+      <h3>Ready to release</h3>
+      <p className="rl-muted">
+        {release.version ? `It would be ${release.version}. ` : ''}
+        {release.runs}
+      </p>
+      {notes}
+      <div className="k-line">
+        <Button variant="primary" onClick={() => more.release?.(milestone.id)}>
+          Release
+        </Button>
+        {release.notYet ? null : <Button onClick={() => more.releaseNotYet?.(milestone.id)}>Not yet</Button>}
+      </div>
+    </section>
+  );
+}
+
+/**
  * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
  * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
  */
@@ -440,6 +566,8 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
           </div>
         </div>
       ) : null}
+      {/* (its release, the last step: ready for the owner's go, released, or what went wrong) */}
+      {milestone.release ? <ReleaseBox milestone={milestone} more={more} now={now} /> : null}
       {!entries.length ? (
         <section className="k-box">
           <h3>{milestone.planning ? 'Being broken into slices now' : 'Not broken into slices yet'}</h3>

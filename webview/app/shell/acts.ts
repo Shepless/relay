@@ -1,6 +1,6 @@
 import type { Dashboard, LimitStop } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone } from '../../../src/shared/contracts/plan';
-import { limitKey, milestoneWaits } from '../../../src/shared/needs';
+import { limitKey, milestoneWaits, releaseKey, releaseWaits } from '../../../src/shared/needs';
 import type { Bridge } from '../bridge';
 import type { useFeedback } from '../feedback';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
@@ -35,6 +35,9 @@ export function roadmapActs(bridge: Bridge, feedback: Feedback): RoadmapActions 
     commitFirst: () => void bridge.host('host.plan.commitFirst', {}).then((answer) => feedback.tell(answer)),
     deleteMilestone: (id) => void bridge.host('host.plan.deleteMilestone', { id }).then((answer) => feedback.tell(answer)),
     reviewMilestone: (id) => void bridge.host('host.plan.reviewMilestone', { id }).then((answer) => feedback.tell(answer)),
+    release: (id) => void bridge.host('host.release.go', { id }).then((answer) => feedback.tell(answer, 'Released.')),
+    releaseNotYet: (id) => void bridge.host('host.release.notYet', { id }).then((answer) => feedback.tell(answer, 'Kept ready. Release it from its milestone’s page when you want to.')),
+    fixRelease: (id) => void bridge.host('host.release.fix', { id }).then((answer) => feedback.tell(answer, 'Given to Lead, in the project’s chat.')),
     fixMilestone: (id) => void bridge.host('host.plan.fixWithLead', { milestoneId: id }).then((answer) => feedback.tell(answer, 'Given to Lead. It is merged again by itself when Lead has finished.')),
     settleMilestone: (id, action) => void bridge.host('host.plan.settleFailure', { milestoneId: id, action }).then((answer) => feedback.tell(answer, 'Done. Merging it again.')),
   };
@@ -69,12 +72,13 @@ export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
  */
 export function feedOf(plan: Plan | undefined, dashboard: Dashboard | undefined, act: InboxActions, roadmap: RoadmapActions, openMilestone?: (id: string) => void, /** The plan's slices and what needs the owner, when the caller has already read them from this same plan: not read again. */ known?: { entries: SliceEntry[]; needs: { key: string }[] }): { entries: SliceEntry[]; others: InboxRow[] } {
   const milestoneRows = (plan?.milestones ?? []).filter((milestone) => milestoneWaits(milestone)).map((milestone) => milestoneRow(milestone, roadmap, openMilestone ? () => openMilestone(milestone.id) : undefined));
+  const releaseRows = (plan?.milestones ?? []).filter(releaseWaits).map((milestone) => releaseRow(milestone, roadmap, openMilestone ? () => openMilestone(milestone.id) : undefined));
   const limitRows = (dashboard?.limits ?? []).map((limit) => limitRow(limit, act));
   // A question asked in a slice's own chat is that slice's: it is shown on the slice, which then waits for the answer.
   // The rest (a question of a free chat) are listed by themselves
   const { entries, rest } = withQuestions(known?.entries ?? entriesOf(plan), chatNeeds({ dashboard }, act));
   // (what Relay itself suggests, the tests to set up say, is a note in the project's chat: never a row here)
-  return { entries, others: [...milestoneRows, ...limitRows, ...rest] };
+  return { entries, others: [...milestoneRows, ...releaseRows, ...limitRows, ...rest] };
 }
 
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
@@ -102,6 +106,29 @@ export function limitRow(limit: LimitStop, act: Pick<InboxActions, 'carryOnLimit
     meta: limit.resetsAt ? `${stopped} Its usage starts again ${startsAgain(limit.resetsAt, now)}: Relay carries on by itself then.` : `${stopped} ${limit.tool} does not say when its usage starts again: carry on when it is back.`,
     actions: [{ label: 'Carry on now', run: () => act.carryOnLimit?.(limit.runnerKind) }, ...(act.openUsage ? [{ label: 'See usage', run: act.openUsage }] : [])],
     ...(act.openUsage ? { open: act.openUsage } : {}),
+  };
+}
+
+/**
+ * A milestone that is ready to release, as its card says it (docs/plans/relay-core.md, rule 7; the owner's go is the
+ * final approval): its notes folded, what will run in one plain line, and Release or Not yet. One whose release
+ * failed says what Lead found and what was already done, with buttons that name what they do: never a bare Retry,
+ * and no "Try the release again" where trying again is not safe.
+ */
+export function releaseRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'release' | 'releaseNotYet' | 'fixRelease'>, open?: () => void): InboxRow {
+  const release = milestone.release as NonNullable<PlanMilestone['release']>;
+  const name = `${milestone.tag ? `${milestone.tag} · ` : ''}${milestone.title}`;
+  const failed = release.state === 'failed';
+  return {
+    key: releaseKey(milestone.id),
+    status: failed ? 'prob' : 'needs',
+    title: failed ? `The release of ${name} failed` : `${name} is ready to release`,
+    meta: failed ? [release.found, release.already].filter(Boolean).join(' ') : `${release.version ? `It would be ${release.version}. ` : ''}${release.runs}`,
+    fold: failed && release.output ? { title: 'The output', text: `\`\`\`\n${release.output}\n\`\`\`` } : { title: 'Release notes', text: release.notes },
+    actions: failed
+      ? [...(release.safe !== false ? [{ label: 'Try the release again', run: () => act.release?.(milestone.id) }] : []), { label: 'Ask Lead to fix the release', run: () => act.fixRelease?.(milestone.id) }, { label: 'Not yet', run: () => act.releaseNotYet?.(milestone.id) }]
+      : [{ label: 'Release', run: () => act.release?.(milestone.id) }, { label: 'Not yet', run: () => act.releaseNotYet?.(milestone.id) }],
+    ...(open ? { open } : {}),
   };
 }
 

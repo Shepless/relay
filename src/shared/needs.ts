@@ -3,21 +3,22 @@ import type { Plan, PlanMilestone, PlanSlice } from './contracts/plan';
 
 /**
  * What needs the owner: THE list, and the only rules for it (docs/plans/relay-core.md, rule 5). It is exactly: a
- * question an agent asks; a usage limit that has stopped work; and a failure Relay could not settle after its own
- * tries. Nothing waits for the owner before a merge: no plan to agree, no review, no merge to start, no commit to
+ * question an agent asks; a milestone that is ready to release (their go is the final approval); a usage limit that
+ * has stopped work; and a failure Relay could not settle after its own tries. Nothing waits for the owner before a
+ * merge: no plan to agree, no review, no merge to start, no commit to
  * make first. "Needs you", every count, the chat and agent lists and the menu bar read this and decide nothing
  * themselves. A rule about what waits on the owner is written here or nowhere (docs/how-relay-works.md).
  */
 export interface Need {
-  /** The same key wherever it is listed: `slice:<plan>`, `milestone:<id>`, `limit:<AI tool>`, or `need:<chat>:<what>` for what an agent asks. */
+  /** The same key wherever it is listed: `slice:<plan>`, `milestone:<id>`, `release:<milestone>`, `limit:<AI tool>`, or `need:<chat>:<what>` for what an agent asks. */
   key: string;
   about: 'slice' | 'milestone' | 'chat' | 'limit';
   /**
    * Why it waits: a failure Relay could not settle, a slice its check and its builder could not settle (a new plan,
-   * or stop it), a usage limit that has stopped work, or what an agent asks (an answer, a decision, a chat that was
+   * or stop it), a milestone ready to release (or whose release failed), a usage limit that has stopped work, or what an agent asks (an answer, a decision, a chat that was
    * cut off or stopped). Never a suggestion of Relay's own: that is a note in the project's chat.
    */
-  why: 'failed' | 'settle' | 'limit' | NeedsYou['kind'];
+  why: 'failed' | 'settle' | 'release' | 'limit' | NeedsYou['kind'];
   specPath?: string;
   milestoneId?: string;
   /** The usage limit that stopped work, when that is what it is. */
@@ -69,11 +70,22 @@ export function milestoneProgress(milestone: Pick<PlanMilestone, 'slices' | 'rec
  * How a milestone stands, as one word and a colour, the same on every screen. `unplanned` is what to say of one
  * with no slices yet (the roadmap's own word for it: "Later", "Up next", "Needs planning").
  */
-export function milestoneStanding(milestone: Pick<PlanMilestone, 'slices' | 'record'>, unplanned = 'Not planned yet'): { word: string; tone: 'done' | 'needs' | 'bad' | 'work' | 'quiet' } {
+export function milestoneStanding(milestone: Pick<PlanMilestone, 'slices' | 'record' | 'release'>, unplanned = 'Not planned yet'): { word: string; tone: 'done' | 'needs' | 'bad' | 'work' | 'quiet' } {
   const { done, total, complete } = milestoneProgress(milestone);
   const state = milestone.record?.state;
   // (merged, then given a new slice: it is not merged as it stands, whatever its record still says until that slice starts)
   if (complete) {
+    // Every slice is in: its release is the last step (rule 7). Ready until the owner's go; "Not yet" keeps it ready, quietly
+    const release = milestone.release;
+    if (release) {
+      return release.state === 'released'
+        ? { word: `Released${release.version ? ` ${release.version}` : ''}`, tone: 'done' }
+        : release.state === 'releasing'
+          ? { word: 'Releasing', tone: 'work' }
+          : release.state === 'failed'
+            ? { word: 'Release failed', tone: 'bad' }
+            : { word: 'Ready to release', tone: release.notYet ? 'quiet' : 'needs' };
+    }
     return { word: state === 'done' ? 'Merged' : 'Done', tone: 'done' };
   }
   if (state === 'merging') {
@@ -118,6 +130,12 @@ export function asksOf(dashboard: Dashboard | undefined): { key: string; ask: Ne
   }
   return out;
 }
+
+/** The key of a milestone's release that waits for the owner's go (or failed). */
+export const releaseKey = (milestoneId: string): string => `release:${milestoneId}`;
+
+/** Whether a milestone's release waits on the owner: it is ready, or it failed, and they have not said "Not yet". */
+export const releaseWaits = (milestone: Pick<PlanMilestone, 'release'>): boolean => !!milestone.release && !milestone.release.notYet && (milestone.release.state === 'ready' || milestone.release.state === 'failed');
 
 /** The key of a usage limit that has stopped work: one for each AI tool. */
 export const limitKey = (runnerKind: string): string => `limit:${runnerKind}`;
@@ -167,8 +185,8 @@ export function projectAsks(dashboard: Dashboard | undefined): NeedsYou[] {
 export const needsCount = (needs: Need[], dashboard: Dashboard | undefined): number => needs.length + (projectAsks(dashboard).length ? 1 : 0);
 
 /**
- * Everything that needs the owner, each thing once: slices in the roadmap's order, then milestones, then a usage
- * limit that has stopped work, then what agents ask that is no slice's. What the agent in charge asks in the
+ * Everything that needs the owner, each thing once: slices in the roadmap's order, then milestones (one that could not
+ * be merged, one ready to release), then a usage limit that has stopped work, then what agents ask that is no slice's. What the agent in charge asks in the
  * project's own chat is answered there (`projectAsks`), and what Relay itself suggests is a note in that chat.
  */
 export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined): Need[] {
@@ -188,6 +206,10 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
     if (why) {
       needs.push({ key: `milestone:${milestone.id}`, about: 'milestone', why, milestoneId: milestone.id });
     }
+  }
+  // (a milestone whose last slice is merged: ready to release, the owner's go; or its release failed)
+  for (const milestone of (plan?.milestones ?? []).filter(releaseWaits)) {
+    needs.push({ key: releaseKey(milestone.id), about: 'milestone', why: 'release', milestoneId: milestone.id });
   }
   // (a usage limit that has stopped work: one thing for each AI tool that is out, whoever was stopped by it)
   for (const limit of dashboard?.limits ?? []) {
@@ -227,16 +249,19 @@ export const agentsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMa
 
 /**
  * What the owner has to do about a need, by kind, each in its own colour wherever it is shown (the owner,
- * 2026-11-27; the kinds as they are since 2026-11-29): something that failed, a question, a usage limit that has
- * stopped work. The same kinds as the cards of "Needs you"; the project switcher and the menu bar colour their dots
+ * 2026-11-27; the kinds as they are since 2026-11-29): something that failed, a usage limit that has stopped work,
+ * a question, a milestone ready to release. The same kinds as the cards of "Needs you"; the project switcher and the menu bar colour their dots
  * by them.
  */
-export type NeedKind = 'failed' | 'question' | 'limit';
-/** Most pressing first: what is stuck, what has stopped, then what an agent waits on. */
-export const NEED_KINDS: NeedKind[] = ['failed', 'limit', 'question'];
+export type NeedKind = 'failed' | 'question' | 'limit' | 'release';
+/** Most pressing first: what is stuck, what has stopped, what an agent waits on, then the owner's go. */
+export const NEED_KINDS: NeedKind[] = ['failed', 'limit', 'question', 'release'];
 export function needKindOf(need: Need): NeedKind {
   if (need.about === 'limit') {
     return 'limit';
+  }
+  if (need.why === 'release') {
+    return 'release';
   }
   if (need.about === 'chat' || need.ask || need.why === 'settle') {
     return 'question';
@@ -246,7 +271,7 @@ export function needKindOf(need: Need): NeedKind {
 
 /** How many needs there are of each kind. */
 export function needKinds(needs: Need[]): Record<NeedKind, number> {
-  const count: Record<NeedKind, number> = { failed: 0, question: 0, limit: 0 };
+  const count: Record<NeedKind, number> = { failed: 0, question: 0, limit: 0, release: 0 };
   for (const need of needs) {
     count[needKindOf(need)] += 1;
   }

@@ -43,7 +43,7 @@ Relay keeps the project's roadmap, and you can work it from a chat with the user
 - Read: roadmap_status for the whole roadmap; roadmap_item for one slice or milestone in full (its plan, where it stands and why, what failed, the folder its work is in). Read the item before you change or fix it.
 - Add or change a milestone or a slice: milestone_save, slice_save. Delete one: milestone_remove, slice_remove (the user confirms). Use these rather than editing the files under .relay/ by hand: they check what you give them and show on the user's Roadmap at once. Never commit .relay/ yourself: Relay keeps it committed. (When you are asked to plan a whole roadmap or a whole milestone, write it as that request says.)
 - Where an item stands is worked out by Relay from what happened to it; you move it by doing something, not by naming a status. slice_build starts a build. try_again after you have fixed what stopped a failed slice or milestone. slice_mark only when Relay has a slice wrong (shown failed though its work is in, or done though it does not work), with a reason the user can check.
-- Nothing waits for the user before a merge: a slice that passes its tests and its check is merged by Relay, and the user looks at it once it is in. To change one that is merged, add a new slice that says which it follows. Never ask the user to agree a plan, approve a slice, merge or commit.
+- Nothing waits for the user before a merge: a slice that passes its tests and its check is merged by Relay, and the user looks at it once it is in. To change one that is merged, add a new slice that says which it follows. Never ask the user to agree a plan, approve a slice, merge or commit. Releasing is the last step, and the user's: when a milestone's last slice is merged Relay prepares its release and the user says go from their screen. Do not run a release yourself.
 - The running product: product_run. The project's tests, on a slice's work, a milestone's combined work or the project as it is: tests_run. What git holds: git_status. Knowledge topics and how each stands: knowledge_status. What Relay noticed going wrong with itself: relay_health.
 - Something for the user to look at (a mock-up, a page, a picture, a document): show_file shows it to them in Relay, as a line in your reply that opens it (it does not open by itself: say "I've shown you …"). Do it yourself the moment it is ready; never tell them to run a command or open a path, and never give them a command to run that you can run yourself.
 When the user asks for something these tools do ("add a slice for X", "that one is fixed, try it again", "run it"), do it with the tool and say in a line what you did. Do not ask them to click a button you can press.
@@ -193,7 +193,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
             return undefined;
           }
         })();
-        return { title: spec.title || listed?.title, lanes: spec.lanes.length ? spec.lanes : (listed?.lanes ?? []), reviewers: spec.reviewers, ...(spec.reverts ? { reverts: spec.reverts } : {}), ...(spec.restoreData ? { restoreData: spec.restoreData } : {}) };
+        return { title: spec.title || listed?.title, ...(spec.outcome ? { outcome: spec.outcome } : {}), ...(spec.follows ? { follows: spec.follows } : {}), lanes: spec.lanes.length ? spec.lanes : (listed?.lanes ?? []), reviewers: spec.reviewers, ...(spec.reverts ? { reverts: spec.reverts } : {}), ...(spec.restoreData ? { restoreData: spec.restoreData } : {}) };
       },
       // Reviewers approved a spec: it is marked as agreed, unless it was edited after they read it
       specApproved: ({ root, specPath, specText }) => {
@@ -273,6 +273,9 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       // Approved work of a slice is merged by the engine itself (the setting can turn this off)
       // (a slice that passed its tests and its check is merged, always: nothing waits for the owner before a merge)
       autoMerge: () => (options.autoMerge ? options.autoMerge() : true),
+      // (the owner's two choices about how work leaves Relay, each a project's own: Settings › Approvals)
+      releaseByItself: () => settings.releaseByItself(),
+      pullRequestMode: () => settings.pullRequests(),
       fullRunBudget: () => settings.fullRunBudget(),
       // The project's roadmap as its files say it now: which milestone a slice belongs to, and when a milestone's slices are all done
       roadmapFor: (project) => {

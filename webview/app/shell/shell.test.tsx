@@ -8,7 +8,7 @@ import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { ActivityEntry, SliceEvent } from '../../../src/shared/contracts/slices';
-import { agentsAsking, asksOf, chatsAsking, chatsAtWork, needKinds, needsOf } from '../../../src/shared/needs';
+import { agentsAsking, asksOf, chatsAsking, chatsAtWork, milestoneStanding, needKinds, needsOf } from '../../../src/shared/needs';
 import { feedOf, limitRow, startsAgain } from './acts';
 import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
@@ -719,7 +719,7 @@ suite('The full layout: chats, agents and knowledge', () => {
       ['need:crit:g-crit', 'decision'],
       ['need:cut:cut_off', 'cut_off'],
     ]);
-    assert.deepEqual(needKinds(needs), { failed: 2, question: 4, limit: 1 });
+    assert.deepEqual(needKinds(needs), { failed: 2, question: 4, limit: 1, release: 0 });
     // The Project page, drawn the way the screen draws it, is that list thing for thing: nothing more, nothing missing
     const act = new Proxy({}, { get: () => noop }) as never;
     const { entries: drawn, others } = feedOf(withAll, board, act, act);
@@ -1146,6 +1146,89 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     const html = renderToStaticMarkup(<ActionCards actions={list} />);
     assert.match(html, /<article class="k-acard k-act k-act-limit" aria-label="Usage limit: Claude Code is out of usage"><div class="k-acard-head"><span class="k-actpill k-act-limit">Usage limit<\/span>/);
     assert.doesNotMatch(html, /Plan to agree|Ready to approve|Approve|Agree the plan|Ask for changes/);
+  });
+});
+
+suite('Release is the last step, and pull requests (docs/plans/relay-core.md, rule 7 and decision 6)', () => {
+  const done = slices.map((one) => ({ ...one, record: record('done', { mergedAt: NOW - 30 * MIN, updatedAt: NOW - 30 * MIN }) as never }));
+  const release = (more: Partial<NonNullable<PlanMilestone['release']>> = {}): NonNullable<PlanMilestone['release']> => ({ state: 'ready', version: null, notes: '# M5 · Foundation\n\n## New\n- The sum of two numbers is shown.\n\n## Fixed\n- Totals round to two places.', runs: 'Runs npm run release in the project\'s folder. It can push to GitHub.', notYet: false, found: null, safe: null, already: null, output: null, releasedAt: null, ...more });
+  const finished = (more: Partial<NonNullable<PlanMilestone['release']>> = {}) => milestone({ tag: 'M5', slices: done, record: null, release: release(more) });
+  const calls: string[] = [];
+  const more = { retry: noop, retryMilestone: noop, commitFirst: noop, release: (id: string) => void calls.push(`release ${id}`), releaseNotYet: (id: string) => void calls.push(`not yet ${id}`), fixRelease: (id: string) => void calls.push(`fix ${id}`) };
+  const cards = (m: PlanMilestone) => {
+    const { entries: drawn, others } = feedOf(plan(m), undefined, new Proxy({}, { get: () => noop }) as never, more);
+    return homeActions(drawn, others, { retry: noop, open: noop });
+  };
+
+  test('a milestone whose every slice is merged is ready to release: one card, "Release", with its notes folded, what will run in one plain line, and Release or Not yet', () => {
+    const ready = finished();
+    assert.deepEqual(needsOf(plan(ready), undefined).map((need) => [need.key, need.why]), [['release:v1', 'release']]);
+    assert.deepEqual(needKinds(needsOf(plan(ready), undefined)), { failed: 0, question: 0, limit: 0, release: 1 });
+    const [card] = cards(ready);
+    assert.deepEqual([card.key, card.kind, card.where, card.title, card.why, card.buttons.map((button) => button.label)], ['release:v1', 'release', 'Milestone', 'M5 · Foundation is ready to release', 'Runs npm run release in the project\'s folder. It can push to GitHub.', ['Release', 'Not yet']]);
+    card.buttons.forEach((button) => button.run());
+    assert.deepEqual(calls.splice(0), ['release v1', 'not yet v1']);
+    const html = renderToStaticMarkup(<ActionCards actions={[card]} />);
+    assert.match(html, /<article class="k-acard k-act k-act-release" aria-label="Release: M5 · Foundation is ready to release"><div class="k-acard-head"><span class="k-actpill k-act-release">Release<\/span><span class="k-acard-where">Milestone<\/span><\/div>/);
+    assert.match(html, /<p class="k-acard-why">Runs npm run release in the project&#x27;s folder\. It can push to GitHub\.<\/p><details class="k-fold"><summary><b>Release notes<\/b><\/summary>.*<h2[^>]*>New<\/h2>.*The sum of two numbers is shown\..*<\/details><div class="k-acard-do"><button type="button" class="k-btn k-btn-primary k-btn-sm">Release<\/button><button type="button" class="k-btn k-btn-sm">Not yet<\/button><\/div>/);
+    // A tagged release says the version it would be
+    assert.equal(cards(finished({ version: 'v1.4.0', runs: 'Tags v1.4.0 and pushes main and the tag to GitHub.' }))[0].why, 'It would be v1.4.0. Tags v1.4.0 and pushes main and the tag to GitHub.');
+    // Not before its last slice is merged, and never once it is released or put off
+    assert.deepEqual([cards(milestone({ release: null })).filter((one) => one.kind === 'release'), cards(finished({ notYet: true })), cards(finished({ state: 'released', version: 'v1.4.0', releasedAt: NOW - 120 * MIN })), cards(finished({ state: 'releasing' }))], [[], [], [], []]);
+  });
+
+  test('how a milestone\'s release stands is one word on every screen: Ready to release, Releasing, Released with its version, Release failed', () => {
+    const said = (m: PlanMilestone) => [milestoneStanding(m), milestoneLine(m, entriesOf(plan(m)), NOW)];
+    assert.deepEqual(said(finished()), [{ word: 'Ready to release', tone: 'needs' }, 'Ready to release']);
+    assert.deepEqual(said(finished({ notYet: true })), [{ word: 'Ready to release', tone: 'quiet' }, 'Ready to release']);
+    assert.deepEqual(said(finished({ state: 'releasing' })), [{ word: 'Releasing', tone: 'work' }, 'Releasing']);
+    assert.deepEqual(said(finished({ state: 'released', version: 'v1.4.0', releasedAt: NOW - 120 * MIN })), [{ word: 'Released v1.4.0', tone: 'done' }, 'Released v1.4.0 · 2h ago']);
+    assert.deepEqual(said(finished({ state: 'failed' })), [{ word: 'Release failed', tone: 'bad' }, 'Release failed']);
+    // (a milestone with a slice still to come is never any of these, whatever an old release of it says)
+    assert.equal(milestoneStanding(milestone({ release: release({ state: 'released', version: 'v1.3.0' }) })).word, 'Being built');
+    // The Roadmap's folded line says it too
+    assert.match(renderToStaticMarkup(<MilestoneBox data={{ milestone: finished({ state: 'released', version: 'v1.4.0' }), current: false, kind: 'folded', folds: true }} />), /Released v1\.4\.0 · 8 slices/);
+  });
+
+  test('the milestone\'s page: Ready to release with what will run, its notes and Release; "Not yet" keeps it there, quietly; Released says its version and when', () => {
+    const page = (m: PlanMilestone) => renderToStaticMarkup(<MilestonePage milestone={m} entries={entriesOf(plan(m))} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={more} onSlice={noop} now={NOW} />);
+    assert.match(page(finished()), /<span class="k-chip k-chip-lg k-chip-accent k-chip-needs">Ready to release<\/span>.*<section class="k-box k-box-needs" aria-label="Its release"><h3>Ready to release<\/h3><p class="rl-muted">Runs npm run release in the project&#x27;s folder\. It can push to GitHub\.<\/p><details class="k-fold"><summary><b>Release notes<\/b><\/summary>.*<\/details><div class="k-line"><button type="button" class="k-btn k-btn-primary">Release<\/button><button type="button" class="k-btn">Not yet<\/button><\/div><\/section>/);
+    const quiet = page(finished({ notYet: true }));
+    assert.match(quiet, /<section class="k-box" aria-label="Its release"><h3>Ready to release<\/h3>.*<button type="button" class="k-btn k-btn-primary">Release<\/button><\/div><\/section>/);
+    assert.doesNotMatch(quiet, />Not yet</);
+    assert.match(page(finished({ state: 'released', version: 'v1.4.0', releasedAt: NOW - 120 * MIN })), /<span class="k-chip k-chip-lg k-chip-accent k-chip-done">Released v1\.4\.0<\/span>.*<section class="k-box" aria-label="Its release"><div class="k-line">.*<b>Released v1\.4\.0<\/b><span class="k-hint">2h ago<\/span><\/div><details class="k-fold">/);
+    assert.doesNotMatch(page(milestone()), /Its release/);
+  });
+
+  test('a release that failed: what Lead found and what was already done, with buttons that name what they do; never a bare Retry, and no trying again where it is not safe', () => {
+    const failed = finished({ state: 'failed', version: 'v1.4.0', found: 'The remote refused the push: this computer is not signed in.', safe: false, already: 'The tag v1.4.0 was made here, but is not on GitHub.', output: 'remote: Permission denied' });
+    const [card] = cards(failed);
+    assert.deepEqual([card.kind, card.word, card.title, card.why, card.buttons.map((button) => button.label)], ['release', 'Release failed', 'The release of M5 · Foundation failed', 'The remote refused the push: this computer is not signed in. The tag v1.4.0 was made here, but is not on GitHub.', ['Ask Lead to fix the release', 'Not yet']]);
+    card.buttons.forEach((button) => button.run());
+    assert.deepEqual(calls.splice(0), ['fix v1', 'not yet v1']);
+    // Safe to try again (or not known): trying again is offered, by name
+    assert.deepEqual(cards(finished({ state: 'failed', found: 'The network dropped.', safe: true }))[0].buttons.map((button) => button.label), ['Try the release again', 'Ask Lead to fix the release', 'Not yet']);
+    const html = renderToStaticMarkup(<ActionCards actions={[card]} />) + renderToStaticMarkup(<MilestonePage milestone={failed} entries={entriesOf(plan(failed))} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={more} onSlice={noop} now={NOW} />);
+    assert.match(html, /<span class="k-actpill k-act-release">Release failed<\/span>/);
+    assert.match(html, /<section class="k-box k-box-bad" aria-label="Its release"><h3>The release failed<\/h3><p>The remote refused the push: this computer is not signed in\.<\/p><p class="rl-muted">The tag v1\.4\.0 was made here, but is not on GitHub\.<\/p><details class="k-fold"><summary><b>The output<\/b>.*<pre class="rl-out">remote: Permission denied<\/pre><\/details><div class="k-line"><button type="button" class="k-btn k-btn-primary">Ask Lead to fix the release<\/button><\/div><\/section>/);
+    assert.doesNotMatch(html, />Retry<|>Try again</);
+  });
+
+  test('pull-request mode: a slice whose pull request is open says so and waits on nobody; closed without being merged, it offers Build it again or Drop the slice', () => {
+    const put = slice('11-pr.md', 'Export', 'Merging', { record: record('merging', { pullRequest: { number: 7, url: 'https://github.com/owner/project/pull/7', state: 'open' } }) as never });
+    const open = entriesOf(plan(milestone({ slices: [put] })))[0];
+    assert.deepEqual([standingOf(open), open.group, boardColumnOf(open), needsOf(plan(milestone({ slices: [put] })), undefined)], [{ word: 'Pull request open', tone: 'work' }, 'active', 'progress', []]);
+    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={open} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />), /<span class="k-chip k-chip-work">Pull request open<\/span>.*<code class="k-code">github\.com\/owner\/project\/pull\/7<\/code>/);
+    const closed = slice('11-pr.md', 'Export', 'Failed', { record: record('failed', { reason: 'its pull request #7 was closed without being merged', retry: 'build', pullRequest: { number: 7, url: 'https://github.com/owner/project/pull/7', state: 'closed' }, failure: { owner: 'closed', branch: null, again: '', output: null, tried: [] } }) as never });
+    const entry = entriesOf(plan(milestone({ slices: [closed] })))[0];
+    const asked: string[] = [];
+    const [card] = homeActions([entry], [], { retry: (p) => void asked.push(`build ${p}`), drop: (p) => void asked.push(`drop ${p}`), open: noop });
+    assert.deepEqual([card.kind, card.word, card.why, card.buttons.map((button) => button.label)], ['failed', 'Pull request closed', 'Its pull request #7 was closed without being merged.', ['Build it again', 'Drop the slice']]);
+    card.buttons.forEach((button) => button.run());
+    assert.deepEqual(asked, ['build .relay/milestones/v1/11-pr.md', 'drop .relay/milestones/v1/11-pr.md']);
+    const page = renderToStaticMarkup(<SlicePage bridge={bridge} entry={entry} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
+    assert.match(page, /<h3>Its pull request #7 was closed without being merged\.<\/h3>.*<button type="button" class="k-btn k-btn-primary">Build it again<\/button><button type="button" class="k-btn">Drop the slice<\/button>/);
+    assert.doesNotMatch(page, />Try again<|Fix it with Lead/);
   });
 });
 

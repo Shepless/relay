@@ -702,4 +702,51 @@ UPDATE slices SET state = 'merging', reason = NULL WHERE state = 'awaiting';
 UPDATE milestones SET state = 'open', reason = NULL WHERE state = 'awaiting';
 `,
   },
+  {
+    // A milestone's release (docs/plans/relay-core.md, rule 7; `Releases`): one row for each milestone, made when its
+    // last slice is merged. Its notes, the version it would be and what the recipe runs; then how releasing it went.
+    version: 34,
+    sql: `
+CREATE TABLE releases (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  milestone TEXT NOT NULL,
+  title TEXT NOT NULL,
+  state TEXT NOT NULL,
+  version TEXT,
+  notes TEXT NOT NULL DEFAULT '',
+  runs TEXT NOT NULL DEFAULT '',
+  not_yet INTEGER NOT NULL DEFAULT 0,
+  slices_json TEXT NOT NULL DEFAULT '[]',
+  output TEXT,
+  found TEXT,
+  safe INTEGER,
+  already TEXT,
+  commit_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  released_at INTEGER,
+  UNIQUE (project, milestone)
+);
+`,
+  },
+  {
+    // A slice's pull request (pull-request mode, decision 6; `PullRequests`): one for each job whose work was pushed
+    // as a branch and put up for the project's own checks, in place of being merged by Relay.
+    version: 35,
+    sql: `
+CREATE TABLE slice_prs (
+  run_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  spec_path TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  number INTEGER,
+  url TEXT,
+  state TEXT NOT NULL,
+  merge_commit TEXT,
+  opened_at INTEGER NOT NULL,
+  checked_at INTEGER
+);
+`,
+  },
 ];

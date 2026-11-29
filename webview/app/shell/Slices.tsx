@@ -63,7 +63,7 @@ export interface SliceActions {
  * one thing only the owner can do when it is theirs to settle, otherwise "Fix it with Lead" and "Try again" with
  * what trying again runs.
  */
-export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, onReplan, onStop, more }: { reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Its check and its builder could not settle it: Lead re-plans it, or it is stopped (D.2). */ onReplan?(): void; onStop?(): void; /** Other buttons, after its own. */ more?: ReactNode }) {
+export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, onReplan, onStop, onDrop, more }: { /** Takes the slice out of the roadmap, after asking once: offered where its pull request was closed. */ onDrop?(): void; reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Its check and its builder could not settle it: Lead re-plans it, or it is stopped (D.2). */ onReplan?(): void; onStop?(): void; /** Other buttons, after its own. */ more?: ReactNode }) {
   const owner = failure?.owner ?? null;
   const yours = owner === 'commit' && onCommit;
   // (after two rounds of checking: the owner's choice between a new plan and stopping, never a reading of the code)
@@ -121,23 +121,26 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
           <Button variant="primary" title="Allows Relay to run this project's tests from now on, then tries again" onClick={() => onSettle('allow')}>
             Allow the tests and try again
           </Button>
-        ) : owner === 'rebuild' ? (
-          <Button variant="primary" onClick={onAgain}>
-            Build it again
-          </Button>
+        ) : owner === 'rebuild' || owner === 'closed' ? (
+          <>
+            <Button variant="primary" onClick={onAgain}>
+              Build it again
+            </Button>
+            {owner === 'closed' && onDrop ? <Button onClick={onDrop}>Drop the slice</Button> : null}
+          </>
         ) : onFix ? (
           <Button variant="primary" title="Opens a chat with Lead that already has what failed, the output and what was tried. When Lead has finished, it is tried again by itself" onClick={onFix}>
             Fix it with Lead
           </Button>
         ) : null}
-        {owner !== 'rebuild' && !settle ? (
+        {owner !== 'rebuild' && owner !== 'closed' && !settle ? (
           <Button variant={owner || onFix ? 'secondary' : 'primary'} title={failure?.again} onClick={onAgain}>
             Try again
           </Button>
         ) : null}
         {more}
       </div>
-      {failure?.again && owner !== 'rebuild' ? <p className="rl-muted">{failure.again}</p> : null}
+      {failure?.again && owner !== 'rebuild' && owner !== 'closed' ? <p className="rl-muted">{failure.again}</p> : null}
     </section>
   );
 }
@@ -432,6 +435,7 @@ function Waiting({ bridge, entry, act, reverted }: { bridge: Bridge; entry: Slic
           onCommit={act.setAside ? { label: 'Keep my changes aside and merge it', title: 'Your uncommitted changes are kept in git\'s stash, its work is merged, and its chat puts yours back on top', run: () => act.setAside?.(slice.specPath) } : undefined}
           onReplan={() => act.replan?.(slice.specPath)}
           onStop={() => act.stop?.(slice.specPath)}
+          onDrop={() => act.remove(slice.specPath)}
           more={chatButton}
         >
           {unmet.length ? (
@@ -1343,7 +1347,9 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given,
             {/* (the check's size, as the one badge the Board and the Roadmap show too; a project with no tests says so: decision 9) */}
             {milestone.title} · slice {entry.n}
             {slice.checkSize ? <> <CheckBadge size={slice.checkSize} /></> : null}
-            {slice.record?.notProven ? ' · not proven by tests' : ''} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
+            {slice.record?.notProven ? ' · not proven by tests' : ''}
+            {/* (in a project that opens pull requests instead of merging: which one, as its address) */}
+            {slice.record?.pullRequest?.url ? <> · <code className="k-code">{slice.record.pullRequest.url.replace(/^https?:\/\//, '')}</code></> : null} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
           </>
         }
         chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}

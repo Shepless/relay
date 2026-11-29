@@ -49,6 +49,7 @@ function Reader({ bridge, row, feedback, onFeed, onOpen }: { bridge: NonNullable
     const { entries, others } = feedOf(plan.plan, dashboard, act, roadmap, (id) => onOpen(row.id, `milestone/${id}`));
     const actions = homeActions(entries, others, {
       ...sliceActs(bridge, feedback),
+      drop: sliceActs(bridge, feedback).remove,
       retry: roadmap.retry,
       open: (specPath) => onOpen(row.id, `slice/overview/${specPath}`),
     });

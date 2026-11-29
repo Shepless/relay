@@ -23,6 +23,8 @@ export interface InboxRow {
   ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void; say?(text: string): void };
   /** Several questions of one agent's, open at once: how many. They are answered together, in its chat. */
   deck?: number;
+  /** More to read, folded under it: a release's notes. */
+  fold?: { title: string; text: string };
   /** The chat it was asked in, by its name, where the row is not a slice's. */
   chatTitle?: string;
   /** A question: the chat it was asked in and its id there, so it can be shown whole (the list has a short form). */

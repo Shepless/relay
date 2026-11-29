@@ -231,6 +231,16 @@
           "maximum": 20,
           "description": "How many slices may be built at the same time across every project in the Relay app, so several busy projects can't run past the AI tools' limits. Each project also keeps its own limit (relay.plan.buildAtOnce)."
         },
+        "relay.release.byItself": {
+          "type": "boolean",
+          "default": false,
+          "description": "Release a milestone as soon as its last slice is merged, without waiting for your go. Relay says so afterwards. Off: a finished milestone is ready to release, and waits for you."
+        },
+        "relay.merge.pullRequests": {
+          "type": "boolean",
+          "default": false,
+          "description": "Open a pull request for each slice that passed its tests and its check, instead of merging it. The project's own checks then decide the merge, and Relay watches the pull request. Needs GitHub's gh tool, signed in."
+        },
         "relay.plan.tickWhenDone": {
           "type": "boolean",
           "default": true,

@@ -3,6 +3,7 @@ import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlo
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { milestoneProgress } from '../../../src/shared/needs';
 import { CheckBadge, Select } from '../kit';
+import { milestoneStanding } from '../../../src/shared/needs';
 import { ACTION_WORD, actionOf, boardColumnOf, milestoneDone, milestoneNow, standingOf, tagOf, type SliceEntry } from './model';
 
 /** A slice's box, and the room between boxes and around a milestone's slices. */
@@ -53,7 +54,8 @@ export function MilestoneBox({ data, width, height }: Pick<NodeProps<Node<Milest
         ) : folded ? (
           <span className="k-map-prog">
             <span className="k-map-dot k-map-dot-done" aria-hidden="true" />
-            Done · {total} {total === 1 ? 'slice' : 'slices'}
+            {/* (released: said with its version, in the one word every screen uses) */}
+            {milestone.release ? milestoneStanding(milestone).word : 'Done'} · {total} {total === 1 ? 'slice' : 'slices'}
           </span>
         ) : (
           <span className="k-map-prog">

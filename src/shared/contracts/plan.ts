@@ -74,6 +74,28 @@ export const planSliceSchema = z.object({
 });
 export type PlanSlice = z.infer<typeof planSliceSchema>;
 
+/**
+ * A milestone's release (docs/plans/relay-core.md, rule 7), prepared when its last slice is merged: its notes, the
+ * version it would be, and what the project's recipe will run. `ready` waits for the owner's go (unless they said
+ * "Not yet", or chose "Release by itself"); `failed` carries what an agent found and what was already done.
+ */
+export const milestoneReleaseSchema = z.object({
+  state: z.enum(['ready', 'releasing', 'released', 'failed']),
+  version: z.string().nullable(),
+  /** The notes: a title, then a line for each slice from what it does now. */
+  notes: z.string(),
+  /** What the recipe will run, in one plain line. */
+  runs: z.string(),
+  notYet: z.boolean(),
+  /** A release that failed: what Lead found, in plain words; whether it is safe to try again; what was already done; the end of its output. */
+  found: z.string().nullable(),
+  safe: z.boolean().nullable(),
+  already: z.string().nullable(),
+  output: z.string().nullable(),
+  releasedAt: z.number().nullable(),
+});
+export type MilestoneRelease = z.infer<typeof milestoneReleaseSchema>;
+
 export const planMilestoneSchema = z.object({
   id: z.string(),
   /**
@@ -101,6 +123,8 @@ export const planMilestoneSchema = z.object({
   /** The chat in which it is being planned right now. */
   planning: z.string().nullable(),
   slices: z.array(planSliceSchema),
+  /** Its release, once its last slice is merged and the project has a way to be released (`Releases`). */
+  release: milestoneReleaseSchema.nullable().optional(),
   /** The engine's record of the milestone, once its first slice has started: its branch, and how merging it into the project went. */
   record: z
     .object({ branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable(), failure: failureSchema.nullable().optional() })

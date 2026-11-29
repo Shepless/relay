@@ -70,6 +70,9 @@ import type { Session } from '../shared/contracts/journal';
 import { recordPath, recordsRoot } from './records';
 import type { LimitStop } from '../shared/contracts/dashboard';
 import { stoppedByLimit } from './usage/stopped';
+import { Releases } from './release/Releases';
+import { PullRequests, type Exec } from './release/PullRequests';
+import type { ReleaseRecipe } from './release/recipe';
 
 /** What the runtime is given instead of reaching for it, so tests can replace each one. */
 export interface RuntimeDeps {
@@ -133,6 +136,12 @@ export interface RuntimeDeps {
   mcpServer?: { script: string; command: string; env?: Record<string, string> };
   /** The command that starts a runner kind's CLI, for reading its usage (`agy` for Antigravity). */
   runnerCommandFor?(runnerKind: string): string | undefined;
+  /** The owner chose "Release by itself" for a project: a milestone is released when its last slice is merged, and said afterwards (off when not given). */
+  releaseByItself?(project: string): boolean;
+  /** The owner chose "Open pull requests instead of merging" for a project (off when not given). */
+  pullRequestMode?(project: string): boolean;
+  /** Runs `gh` for pull-request mode. Replaced in tests that have no `gh`. */
+  exec?: Exec;
   /** An AI tool by the name the owner knows it under ("Claude Code"), for saying which one is out of usage. */
   toolNameFor?(runnerKind: string): string | undefined;
   /** Reads Codex's own record of its limits. Replaced in tests. */
@@ -144,7 +153,7 @@ export interface RuntimeDeps {
   /** A project's budget for its full test run, in minutes (`tests.fullRunBudget`). */
   fullRunBudget?(project: string): number;
   /** How a slice's plan says it is built: its title, the paths it may change, and the reviewers the Lead named in it. */
-  slicePlan?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[]; /** The done slice it takes back out (Revert, stage 5). */ reverts?: string; /** The backup of the owner's data to put back once it is in. */ restoreData?: string } | undefined;
+  slicePlan?(cwd: string, specPath: string): { title?: string; /** What it is for, in its plan's one sentence. */ outcome?: string; /** The done slice it changes (Request changes). */ follows?: string; lanes: string[]; reviewers: string[]; /** The done slice it takes back out (Revert, stage 5). */ reverts?: string; /** The backup of the owner's data to put back once it is in. */ restoreData?: string } | undefined;
   /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
   riskRules?(project: string): RiskRules;
   /** Knowledge packs whose review is overdue. */
@@ -256,6 +265,12 @@ export class Runtime {
     const rules = { ...this.riskRulesOf(project), noTests: !resolveProjectCheck(project).command, namedReviewers: reviewers.length };
     return riskOf({ files: lanes.map((path) => ({ path })), planned: true }, rules).tier;
   }
+  /** A milestone's release, the last step of the pipeline (rule 7): prepared when its last slice is merged. */
+  readonly releases: Releases;
+  /** Pull-request mode: a slice's work put up for the project's own checks, in place of being merged by Relay. */
+  readonly pullRequests: PullRequests;
+  private readonly pullRequestMode: (project: string) => boolean;
+  private releaseSoon: NodeJS.Timeout | undefined;
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
   readonly sliceRecords: SliceRecords;
@@ -694,7 +709,8 @@ export class Runtime {
       store: this.orchestration,
       journal: this.journal,
       log,
-      land: (runId) => this.land(runId),
+      land: (runId) => this.mergeOrPutUp(runId),
+      pullRequestOf: (runId) => this.pullRequests.of(runId),
       holdsWork: (runId) => this.holdsWork(runId),
       chatBusy: (sessionId) => this.chatBusy(sessionId),
       autoMerge: () => deps.autoMerge?.() ?? true,
@@ -711,6 +727,65 @@ export class Runtime {
           if (this.holdsWork(run.id) && !this.activity.busy(run.id)) {
             void this.worktrees?.remove(run.worktreeId as string, { discard: true, superseded: true }).catch(() => undefined);
           }
+        }
+      },
+    });
+    this.pullRequestMode = (project) => deps.pullRequestMode?.(project) === true;
+    this.pullRequests = new PullRequests({
+      core: this.core,
+      git: gitRunner,
+      log,
+      exec: deps.exec,
+      copyOf: (runId) => {
+        const run = this.orchestration.getRun(runId);
+        const record = this.sliceRecords.ofRun(runId);
+        const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+        return record && worktree?.state === 'ready' ? { path: worktree.path, branch: worktree.branch, project: record.project, specPath: record.specPath } : undefined;
+      },
+      describe: (runId) => {
+        const record = this.sliceRecords.ofRun(runId);
+        const plan = record ? this.slicePlanOf?.(record.project, record.specPath) : undefined;
+        const ruled = record ? this.sliceRecords.checks(record.project, record.specPath) : [];
+        const said = (this.orchestration.listTasks(runId).filter((task) => task.role === 'build' && typeof (task.result as { doesNow?: unknown } | null)?.doesNow === 'string').at(-1)?.result as { doesNow?: string } | undefined)?.doesNow;
+        return {
+          title: plan?.title ?? (record ? nodePath.posix.basename(record.specPath).replace(/\.md$/i, '') : 'A slice'),
+          asked: plan?.outcome ?? null,
+          doesNow: record?.doesNow ?? said ?? null,
+          proof: proofOf(this.orchestration, runId, { met: ruled.filter((check) => check.status === 'met').length, total: ruled.length }) || null,
+          files: [...this.fileChanges.reasons(runId)].map(([path, reason]) => ({ path, why: reason.why })),
+        };
+      },
+      failed: (runId, text) => {
+        this.orchestration.setLanding(runId, { state: 'blocked', files: [], text });
+        this.sliceRecords.sync();
+      },
+      closed: () => this.sliceRecords.sync(),
+      bringIn: (runId) => this.landPullRequest(runId),
+    });
+    this.releases = new Releases({
+      core: this.core,
+      state: this.projectState,
+      git: gitRunner,
+      commands: this.commands,
+      log,
+      roadmap: (project) => deps.roadmapFor?.(project),
+      tagOf: (project, ids) => this.milestoneTags.of(project, ids),
+      slice: (project, specPath) => {
+        const milestone = deps.roadmapFor?.(project)?.find((candidate) => candidate.slices.includes(specPath));
+        const record = this.sliceRecords.get(project, specPath);
+        // (merged: its record says done; one finished before slices had records, when its roadmap has it ticked)
+        if (record ? record.state !== 'done' : !milestone?.ticked?.includes(specPath)) {
+          return undefined;
+        }
+        const plan = this.slicePlanOf?.(project, specPath);
+        return { title: milestone?.titles?.[specPath] ?? plan?.title ?? nodePath.posix.basename(specPath).replace(/\.md$/i, ''), doesNow: record?.doesNow ?? null, reverts: !!plan?.reverts, follows: !!plan?.follows };
+      },
+      byItself: (project) => deps.releaseByItself?.(project) === true,
+      ask: (project, text) => this.askAside(deps, project, text),
+      // (said afterwards, as a note of Relay's in the project's chat: it asks nothing)
+      said: (project, id, text) => {
+        if (this.projectChats.post(project, { id, text, actions: [] })) {
+          this.projectChats.settle(project, id, { state: 'done' });
         }
       },
     });
@@ -1456,6 +1531,12 @@ export class Runtime {
       },
       'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
       'usage.get': () => ({ limits: this.usage.list() }),
+      'release.recipe': async (params) => ({ saved: this.releases.recipe(params.project) ?? null, suggestion: (await this.releases.suggest(params.project)) ?? null }),
+      'release.saveRecipe': async (params) => ({ proved: await this.releases.saveRecipe(params.project, params.recipe as ReleaseRecipe, params.from) }),
+      'release.go': async (params) => ({ problem: await this.releases.release(params.project, params.milestone) }),
+      'release.notYet': (params) => ({ done: this.releases.notYet(params.project, params.milestone) }),
+      'pullRequests.cannot': async (params) => ({ problem: await this.pullRequests.cannot(params.project) }),
+      'pullRequests.check': async () => (await this.pullRequests.check(), {}),
       'usage.carryOn': async (params) => ({ carriedOn: await this.carryOnAfterLimit(params.runnerKind) }),
       'usage.refresh': async (params) => {
         const kinds = this.quietStart ? [] : params.runnerKind ? [params.runnerKind] : this.runnerKinds();
@@ -2247,6 +2328,32 @@ export class Runtime {
     this.usageSoon.set(runnerKind, timer);
   }
 
+  /**
+   * The merge step of a slice that passed its tests and its check: merged by Relay, or, in a project that opens pull
+   * requests instead (decision 6), put up as one, once. A pull request that is open is watched (`PullRequests.check`),
+   * not merged here.
+   */
+  private mergeOrPutUp(runId: string): Promise<unknown> {
+    const record = this.sliceRecords.ofRun(runId);
+    const put = this.pullRequests.of(runId);
+    if (put?.state === 'merged') {
+      return this.landPullRequest(runId);
+    }
+    if (put || (record && this.pullRequestMode(record.project))) {
+      return put ? Promise.resolve(put) : this.pullRequests.open(runId);
+    }
+    return this.land(runId);
+  }
+
+  /**
+   * A slice's pull request was merged on the remote: the project's folder is brought up to date and the slice is
+   * recorded as merged, by the engine's own merge of the slice's branch.
+   */
+  private landPullRequest(runId: string): Promise<LandResult> {
+    // (core stage 1 replaces this call)
+    return this.land(runId);
+  }
+
   /** The usage limits that have stopped work, as they stand now: the one rule, `stoppedByLimit`. */
   limitStops(): LimitStop[] {
     return stoppedByLimit(this.journal, this.usage.list(), this.core.clock.now(), (kind) => this.toolNameFor(kind) ?? kind);
@@ -2476,6 +2583,22 @@ export class Runtime {
     };
     this.fullRunTimer = setInterval(time, 10 * 60_000);
     this.fullRunTimer.unref?.();
+    // A milestone whose last slice is merged has its release prepared: looked at when a slice moves, and now
+    const releases = () => {
+      for (const { project } of this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices')) {
+        void this.releases.sync(project).catch(() => undefined);
+      }
+    };
+    this.core.onChange((event) => {
+      if (event.table === 'slices' && !this.stopping) {
+        clearTimeout(this.releaseSoon);
+        this.releaseSoon = setTimeout(releases, 400);
+        this.releaseSoon.unref?.();
+      }
+    });
+    releases();
+    // Pull requests Relay opened are looked at every few minutes while it runs
+    this.pullRequests.start();
     // Work a usage limit stopped is carried on when the limit starts again
     this.limitTimer = setInterval(() => void this.carryOnWhenLimitsReset().catch(() => undefined), 60_000);
     this.limitTimer.unref?.();
@@ -2625,6 +2748,8 @@ export class Runtime {
     clearTimeout(this.relaySoon);
     clearInterval(this.fullRunTimer);
     clearInterval(this.limitTimer);
+    clearTimeout(this.releaseSoon);
+    this.pullRequests.stop();
     this.milestones.stop();
     this.toolServer.stop();
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop

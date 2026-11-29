@@ -100,6 +100,11 @@ export type AgentInfo = z.infer<typeof agentInfoSchema>;
 const sessionId = z.string().min(1);
 const sessionOnly = z.object({ sessionId });
 
+/** How a project is released: by a command of its own, by a tag pushed with its branch, or not at all (`ReleaseRecipe`). */
+const releaseRecipeSchema = z.union([z.object({ kind: z.literal('command'), command: z.string().min(1) }), z.object({ kind: z.literal('tag') }), z.object({ kind: z.literal('none') })]);
+const dryRunSchema = z.object({ proven: z.array(z.string()), unproven: z.array(z.string()), problems: z.array(z.string()) });
+const savedRecipeSchema = z.object({ recipe: releaseRecipeSchema, from: z.string(), savedAt: z.number(), proved: dryRunSchema });
+
 export const runtimeRequests = {
   'agents.list': {
     params: z.object({}),
@@ -376,6 +381,18 @@ export const runtimeRequests = {
   },
   'usage.get': { params: z.object({}), result: z.object({ limits: z.array(usageRowSchema) }) },
   /** Reads the limits again now, for one runner or for all. Costs no model call. */
+  /** How a project is released: what the owner settled (with its dry run), and what Relay finds without asking. */
+  'release.recipe': { params: z.object({ project: z.string().min(1) }), result: z.object({ saved: savedRecipeSchema.nullable(), suggestion: z.object({ recipe: releaseRecipeSchema, why: z.string() }).nullable() }) },
+  /** Saves how a project is released, with a dry run of it: what could be proven without publishing, and what could not. */
+  'release.saveRecipe': { params: z.object({ project: z.string().min(1), recipe: releaseRecipeSchema, from: z.string() }), result: z.object({ proved: dryRunSchema }) },
+  /** The owner's go: releases a milestone that is ready, or tries one that failed again. Says why it could not be, or null. */
+  'release.go': { params: z.object({ project: z.string().min(1), milestone: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** "Not yet": the milestone stays ready to release, quietly. */
+  'release.notYet': { params: z.object({ project: z.string().min(1), milestone: z.string().min(1) }), result: z.object({ done: z.boolean() }) },
+  /** Why pull requests cannot be opened for a project (gh missing or not signed in, no remote), or null when they can. */
+  'pullRequests.cannot': { params: z.object({ project: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Looks at every open pull request now (it is also done every few minutes). */
+  'pullRequests.check': { params: z.object({}), result: z.object({}) },
   /** Carries on the chats a usage limit stopped (those of one AI tool, or all): each is told to carry on from where it stopped. */
   'usage.carryOn': { params: z.object({ runnerKind: z.string().min(1).optional() }), result: z.object({ carriedOn: z.number() }) },
   'usage.refresh': { params: z.object({ runnerKind: z.string().optional() }), result: z.object({ limits: z.array(usageRowSchema) }) },

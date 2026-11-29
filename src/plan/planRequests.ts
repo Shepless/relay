@@ -1,6 +1,7 @@
 import type { Runtime } from '../runtime/Runtime';
 import type { HostRequestName } from '../shared/contracts/webviewProtocol';
 import type { readSettings } from '../shared/settings';
+import { dryRunSaid } from '../runtime/release/recipe';
 import type { createPlan } from './PlanService';
 
 type Plan = ReturnType<typeof createPlan>;
@@ -14,9 +15,9 @@ export interface PlanRequestDeps {
   /** Tells the screens the plan changed. */
   changed(): void;
   /** Saves a setting the owner chose on a screen. */
-  writeSetting(key: 'tests.fullRunBudget' | 'review.effortFollowsSize', value: string | number | boolean): Promise<void>;
-  /** The settings as they are now, where the screens show a setting's value (Settings › Tests). */
-  settings?: Pick<ReturnType<typeof readSettings>, 'effortFollowsSize'>;
+  writeSetting(key: 'tests.fullRunBudget' | 'review.effortFollowsSize' | 'release.byItself' | 'merge.pullRequests', value: string | number | boolean): Promise<void>;
+  /** The settings as they are now, where the screens show a setting's value (Settings › Tests, Settings › Approvals). */
+  settings?: Pick<ReturnType<typeof readSettings>, 'effortFollowsSize'> & Partial<Pick<ReturnType<typeof readSettings>, 'releaseByItself' | 'pullRequests'>>;
   /** The knowledge topics' names as the Knowledge screen shows them. */
   topicTitles(): Map<string, string>;
 }
@@ -74,6 +75,40 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
       const changes = root ? await runtime.request('slice.changes', { project: root, specPath }) : undefined;
       const go = plan.notesGo(specPath);
       return changes?.ok && changes.value ? { ...changes.value, notes: go ? { label: go.label, to: go.to } : null } : null;
+    },
+    'host.release.go': async ({ id }: { id: string }) => ({ problem: await plan.release(id) }),
+    'host.release.notYet': async ({ id }: { id: string }) => ({ problem: await plan.releaseNotYet(id) }),
+    'host.release.fix': async ({ id }: { id: string }) => ({ problem: await plan.releaseFix(id) }),
+    // Settings › Approvals: release by itself, pull requests in place of merging, and how the project is released
+    'host.release.settings': async () => {
+      const root = deps.root();
+      const recipe = root ? await runtime.request('release.recipe', { project: root }) : undefined;
+      const saved = recipe?.ok ? recipe.value.saved : null;
+      return {
+        byItself: deps.settings?.releaseByItself?.() ?? false,
+        pullRequests: deps.settings?.pullRequests?.() ?? false,
+        recipe: !saved ? null : saved.recipe.kind === 'command' ? saved.recipe.command : saved.recipe.kind === 'tag' ? 'Tag and push' : 'Not released',
+        proved: saved ? dryRunSaid(saved.proved) : '',
+      };
+    },
+    'host.release.set': async ({ byItself, pullRequests }: { byItself?: boolean; pullRequests?: boolean }) => {
+      const root = deps.root();
+      if (pullRequests === true) {
+        // (it cannot be turned on while pull requests cannot be opened: said, with why)
+        const cannot = root ? await runtime.request('pullRequests.cannot', { project: root }) : undefined;
+        const problem = !root ? 'Open a project folder first.' : cannot?.ok ? cannot.value.problem : 'Relay could not check whether pull requests can be opened.';
+        if (problem) {
+          return { problem };
+        }
+      }
+      if (byItself !== undefined) {
+        await deps.writeSetting('release.byItself', byItself);
+      }
+      if (pullRequests !== undefined) {
+        await deps.writeSetting('merge.pullRequests', pullRequests);
+      }
+      deps.changed();
+      return { problem: null };
     },
     'host.plan.fixWithLead': async (target: { milestoneId?: string; specPath?: string }) => ({ problem: await plan.fixWithLead(target) }),
     // Settings › Tests (D.6, D.7): the full run against its budget, and whether effort follows the check's size

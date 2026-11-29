@@ -803,7 +803,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     <ProjectPage
       project={{ id: projectId ?? projectName ?? 'project', name: projectName ?? 'Your project', root: setup.setup?.root ?? undefined }}
       milestones={plan.plan.milestones}
-      actions={homeActions(entries, others, { ...sliceAct, open: (specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' })) })}
+      actions={homeActions(entries, others, { ...sliceAct, drop: sliceAct.remove, open: (specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' })) })}
       entries={entries}
       chats={chatsAtWork(dashboard)}
       product={running.view?.run ? { state: running.now.state, url: running.view.run.url } : { state: running.now.state, url: null }}

@@ -72,10 +72,11 @@ export type CheckSize = keyof typeof CHECK_WORD;
 export const failureSchema = z.object({
   /**
    * What only the owner can do about it, when it is theirs to settle: switch back to a branch, commit their own
-   * changes, allow the tests, have it built again, or settle what its check and its builder could not after two
-   * rounds (let Lead re-plan the slice, or stop it). Null when an agent can look into it.
+   * changes, allow the tests, have it built again, settle what its check and its builder could not after two
+   * rounds (let Lead re-plan the slice, or stop it), or choose what becomes of a slice whose pull request was closed
+   * without being merged (build it again, or drop it). Null when an agent can look into it.
    */
-  owner: z.enum(['switch', 'commit', 'allow', 'rebuild', 'settle']).nullable(),
+  owner: z.enum(['switch', 'commit', 'allow', 'rebuild', 'settle', 'closed']).nullable(),
   /** The branch to switch back to, for 'switch'. */
   branch: z.string().nullable(),
   /** What trying again runs, in a sentence. */
@@ -128,6 +129,8 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   sentBack: z.array(sentBackSchema).optional(),
   /** What its failure carries, when it has failed. */
   failure: failureSchema.nullable().optional(),
+  /** Its pull request, in a project that opens pull requests instead of merging: while it is open the slice says "Pull request open", and waits on nobody. */
+  pullRequest: z.object({ number: z.number().nullable(), url: z.string().nullable(), state: z.enum(['open', 'merged', 'closed']) }).optional(),
   /** Built in a project with no tests Relay can run: it is not proven by tests (D.8), and its check is at least normal. */
   notProven: z.boolean().optional(),
 });

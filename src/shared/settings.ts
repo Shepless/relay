@@ -11,6 +11,8 @@ export const DEFAULTS = {
   'review.effortFollowsSize': true,
   'tests.fullRunBudget': 3,
   'plan.tickWhenDone': true,
+  'release.byItself': false,
+  'merge.pullRequests': false,
   'health.watch': true,
   'knowledge.checkSources': true,
   'knowledge.deepWhenShareFlagged': 0.34,
@@ -28,7 +30,7 @@ type Widen<T> = T extends boolean ? boolean : T extends number ? number : T exte
 export type SettingValue<K extends SettingKey> = Widen<(typeof DEFAULTS)[K]>;
 
 /** The settings that belong to one project (in the app: the project's own settings file, over the global one). */
-export const PROJECT_KEYS: readonly SettingKey[] = ['plan.buildAtOnce', 'plan.tickWhenDone', 'review.effortFollowsSize', 'tests.fullRunBudget'];
+export const PROJECT_KEYS: readonly SettingKey[] = ['plan.buildAtOnce', 'plan.tickWhenDone', 'release.byItself', 'merge.pullRequests', 'review.effortFollowsSize', 'tests.fullRunBudget'];
 
 const clamp = (value: number, low: number, high: number, fallback: number) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback);
 const DAY = 24 * 60 * 60 * 1000;
@@ -47,6 +49,10 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     /** How many slices may be built at once: 1 to 8. */
     buildAtOnce: () => Math.round(clamp(Number(setting('plan.buildAtOnce')), 1, 8, DEFAULTS['plan.buildAtOnce'])),
     tickWhenDone: () => setting('plan.tickWhenDone'),
+    /** A milestone is released when its last slice is merged, without the owner's go, and said afterwards (off: their go is the final approval). */
+    releaseByItself: () => setting('release.byItself') === true,
+    /** A slice that passed its tests and its check is put up as a pull request, in place of being merged by Relay (off by default). */
+    pullRequests: () => setting('merge.pullRequests') === true,
     /** A check's agents think as hard as its size asks (D.7): the quick evidence check fast and low, a Risky one high. */
     effortFollowsSize: () => setting('review.effortFollowsSize') !== false,
     /** The full test run's budget, in minutes: 1 to 60 (D.6). */

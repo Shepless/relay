@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { Button } from '../kit';
+import { Markdown } from '../Markdown';
 import type { InboxRow } from '../next/Needs';
 import { NEED_KINDS, type NeedKind } from '../../../src/shared/needs';
 import { hueOf, initialsOf } from '../projects';
@@ -19,6 +20,8 @@ export interface HomeAction {
   title: string;
   why: string;
   buttons: { label: string; primary?: boolean; run(): void }[];
+  /** More to read, folded under what it says: a release's notes, or the output of one that failed. */
+  fold?: { title: string; text: string };
   open?(): void;
   /**
    * A question, answered on the card: who asks and the question itself, its answers one to a row, and (for an
@@ -39,7 +42,7 @@ const ORDER: ActionKind[] = NEED_KINDS;
 export function homeActions(
   entries: SliceEntry[],
   others: InboxRow[],
-  act: { fix?(specPath: string): void; retry(specPath: string): void; open(specPath: string): void; replan?(specPath: string): void; stop?(specPath: string): void },
+  act: { fix?(specPath: string): void; /** Takes the slice out of the roadmap, after asking once. */ drop?(specPath: string): void; retry(specPath: string): void; open(specPath: string): void; replan?(specPath: string): void; stop?(specPath: string): void },
 ): HomeAction[] {
   const out: HomeAction[] = [];
   for (const entry of entries) {
@@ -58,15 +61,18 @@ export function homeActions(
       const { question } = entry;
       // (one question is answered on its card; several at once are one card, "3 questions from Lead.", answered together in their chat)
       out.push(question.ask ? { ...base, why: '', buttons: [], ask: question.ask } : { ...base, ...(question.deck ? { open: question.open ?? base.open } : {}), why: question.deck ? (question.meta ?? '') : question.title, buttons: question.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })) });
+    } else if (slice.record?.failure?.owner === 'closed') {
+      // (its pull request was closed without being merged: the owner's choice, each button naming what it does)
+      out.push({ ...base, word: 'Pull request closed', why: sentence(slice.record.reason ?? 'Its pull request was closed without being merged'), buttons: [{ label: 'Build it again', primary: true, run: () => act.retry(slice.specPath) }, ...(act.drop ? [{ label: 'Drop the slice', run: () => act.drop?.(slice.specPath) }] : [])] });
     } else {
       const found = slice.record?.failure?.tried[0];
       out.push({ ...base, why: `${sentence(slice.record?.reason ?? 'It could not be finished')}${found ? ` ${found.agent} looked first: ${sentence(found.said)}` : ''}`, buttons: [...(act.fix ? [{ label: 'Fix it with Lead', primary: true, run: () => act.fix?.(slice.specPath) }] : []), { label: 'Try again', primary: !act.fix, run: () => act.retry(slice.specPath) }] });
     }
   }
   for (const row of others) {
-    const kind: ActionKind = row.key.startsWith('milestone:') ? 'failed' : row.key.startsWith('limit:') ? 'limit' : 'question';
+    const kind: ActionKind = row.key.startsWith('milestone:') ? 'failed' : row.key.startsWith('limit:') ? 'limit' : row.key.startsWith('release:') ? 'release' : 'question';
     // (a question of a chat's is named by its chat, and answered on its card like a slice's)
-    out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') ? 'Milestone' : kind === 'limit' ? 'AI tool' : 'Chat', title: row.ask || row.deck ? (row.chatTitle ?? row.title) : row.title, why: row.ask ? '' : (row.meta ?? ''), buttons: row.ask ? [] : row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open, ...(row.ask ? { ask: row.ask } : {}) });
+    out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') || kind === 'release' ? 'Milestone' : kind === 'limit' ? 'AI tool' : 'Chat', ...(row.fold ? { fold: row.fold } : {}), ...(kind === 'release' && row.status === 'prob' ? { word: 'Release failed' } : {}), title: row.ask || row.deck ? (row.chatTitle ?? row.title) : row.title, why: row.ask ? '' : (row.meta ?? ''), buttons: row.ask ? [] : row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open, ...(row.ask ? { ask: row.ask } : {}) });
   }
   return out.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
@@ -161,6 +167,14 @@ export function ActionCards({ actions, projects }: { actions: (HomeAction & { pr
             )}
             {action.ask ? <AskOnCard ask={action.ask} /> : null}
             {action.why ? <p className="k-acard-why">{action.why}</p> : null}
+            {action.fold ? (
+              <details className="k-fold">
+                <summary>
+                  <b>{action.fold.title}</b>
+                </summary>
+                <Markdown text={action.fold.text} />
+              </details>
+            ) : null}
             {action.buttons.length ? (
               <div className="k-acard-do">
                 {action.buttons.map((button) => (

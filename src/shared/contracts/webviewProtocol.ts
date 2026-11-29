@@ -186,6 +186,16 @@ export const hostRequests = {
   'host.plan.changeDone': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), specPath: z.string().nullable() }) },
   'host.plan.retryMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** "Commit first": asks for a commit message, commits the user's uncommitted changes with it, and the merge that waited carries on. */
+  /** The owner's go on a milestone that is ready to release (or trying a failed release again); "Not yet"; and giving a failed release to Lead. */
+  'host.release.go': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.release.notYet': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.release.fix': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Settings › Approvals: "Release by itself", "Open pull requests instead of merging", and how the project is released, in words. */
+  'host.release.settings': { params: z.object({}), result: z.object({ byItself: z.boolean(), pullRequests: z.boolean(), recipe: z.string().nullable(), proved: z.string() }) },
+  /** Settles how the project is released: what Relay found ('releaseFound'), a tag that is pushed ('releaseTag'), a command the owner types ('releaseOther'), or not at all ('releaseNone'). Says what was saved and what its dry run proved. */
+  'host.release.recipe': { params: z.object({ action: z.enum(['releaseFound', 'releaseTag', 'releaseOther', 'releaseNone']) }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
+  /** Sets one of the two. Pull requests cannot be turned on while `gh` is missing or not signed in: the answer says why. */
+  'host.release.set': { params: z.object({ byItself: z.boolean().optional(), pullRequests: z.boolean().optional() }), result: z.object({ problem: z.string().nullable() }) },
   /** "Fix it with Lead": hands a failed slice or milestone to the agent in charge, with what failed, the output and what was tried; tried again by itself after. */
   'host.plan.fixWithLead': { params: z.object({ milestoneId: z.string().optional(), specPath: z.string().optional() }), result: z.object({ problem: z.string().nullable() }) },
   /** Settings › Tests: the project's full test run against its budget (its last timed run), and whether effort follows the check's size. */
