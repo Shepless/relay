@@ -34,6 +34,10 @@ export const sliceRecordSchema = z.object({
 });
 export type SliceRecord = z.infer<typeof sliceRecordSchema>;
 
+/** The size of a slice's check, in the one word every screen says it in (the badge, the Activity's Check step). */
+export const CHECK_WORD = { small: 'Small', normal: 'Normal', ui: 'UI', risky: 'Risky' } as const;
+export type CheckSize = keyof typeof CHECK_WORD;
+
 /**
  * What a failure carries for the owner, beyond its one line: who can settle it, what an agent already tried, the
  * output of what failed, and what trying again would run. A failure is never shown as a line and a Retry alone.

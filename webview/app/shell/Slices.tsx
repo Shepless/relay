@@ -7,7 +7,7 @@ import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Box, Changes, Code, Delta, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
+import { About, BarActions, Box, Changes, CheckBadge, Code, Delta, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -955,7 +955,6 @@ const ACTIVITY_MARK: Record<ActivityKind, [icon: string, tone: string, label: st
   step: ['circle-small', 'quiet', 'A step'],
 };
 /** A check's size in a word (D.4). */
-const TIER_WORD = { small: 'Small', normal: 'Normal', ui: 'UI', risky: 'Risky' } as const;
 /** The steps a try is said with: a check is said with its size and its round, and what comes after it is the slice's, not a try's. */
 const TRIED = new Set(['Build', 'Test']);
 type Detail = NonNullable<ActivityEntry['detail']>;
@@ -1393,9 +1392,9 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
         // (where it belongs, then how it stands in the same word and colour as its row in every list: one reading, standingOf)
         where={
           <>
-            {/* (the check's size, quietly, and a project with no tests says so: decision 9) */}
+            {/* (the check's size, as the one badge the Board and the Roadmap show too; a project with no tests says so: decision 9) */}
             {milestone.title} · slice {entry.n}
-            {slice.record?.tier ? ` · Check: ${TIER_WORD[slice.record.tier]}` : ''}
+            {slice.checkSize ? <> <CheckBadge size={slice.checkSize} /></> : null}
             {slice.record?.notProven ? ' · not proven by tests' : ''} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
           </>
         }

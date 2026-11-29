@@ -121,7 +121,8 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `Panel` | A group that opens and closes: Home's groups, a milestone, a group of agents. Chevron on the left. A group's title is a quiet uppercase heading; a thing's own name reads as a name, two lines at most. No count. Closed, it says what is inside in a few words. |
 | `Row` | One thing in a list: what names it, its name, when it moved, one line under it, at most one button. |
 | `Tile` | The square that names a thing: a slice's number, an agent's initial. |
-| `Chip` | How something stands, as one coloured word. The only badge. |
+| `Chip` | How something stands, as one coloured word. The only badge for a state. |
+| `CheckBadge` | How big a slice's check is (Small, Normal, UI, Risky): outlined, never a state's colour, a bar a step up. The same on the Board's card, the Roadmap's box and the slice's page (the owner, 2026-11-29). |
 | `Mark`, `Spinner` | How something stands, as a small round sign; work under way. |
 | `Box` | One thing set apart: plain, waiting on the owner, or a problem. |
 | `Button`, `IconButton` | One shape, the height of a tab or a field. Primary (one a page), plain, danger, quiet. A button that goes somewhere is quiet with an arrow (`to`). There are no text links. |

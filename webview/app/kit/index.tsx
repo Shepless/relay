@@ -11,6 +11,7 @@ export { ConfirmDialog, AskDialog, PickDialog, Notices, NOTICE_MS } from './Dial
 export { Changes, notesText, noteKey } from './Changes';
 export { SlideOver } from './SlideOver';
 import { Button, IconButton } from './Button';
+import { CHECK_WORD, type CheckSize } from '../../../src/shared/contracts/slices';
 
 /** How something stands. The same few everywhere: it needs the owner, is being worked on, is done, went wrong, or none of these. */
 export type Tone = 'needs' | 'work' | 'done' | 'bad' | 'quiet' | 'accent';
@@ -21,6 +22,32 @@ export function Chip({ tone = 'quiet', spin, big, children }: { tone?: Tone; /**
     <span className={`k-chip${tone === 'quiet' ? '' : ` k-chip-${tone}`}${big ? ' k-chip-lg' : ''}`}>
       {spin ? <Spinner /> : null}
       {children}
+    </span>
+  );
+}
+
+/** What each size of check is, said on the badge's hover. */
+const CHECK_MEANS: Record<CheckSize, string> = {
+  small: 'one quick look at its evidence, by one reviewer',
+  normal: 'its reviewers read the change',
+  ui: 'its reviewers read the change, and UIDesigner looks at the screens',
+  risky: 'every reviewer its path rules name, and a second opinion, thinking hard',
+};
+
+/**
+ * How big a slice's check is (`riskOf`, given as the slice's `checkSize`): its own badge, outlined and never in a
+ * state's colour, with a bar for each step up. The same on the Board's cards, the Roadmap's boxes and the slice's page.
+ */
+export function CheckBadge({ size }: { size: CheckSize }) {
+  const steps = (Object.keys(CHECK_WORD) as CheckSize[]).indexOf(size) + 1;
+  return (
+    <span className={`k-check k-check-${size}`} title={`${CHECK_WORD[size]} check: ${CHECK_MEANS[size]}`}>
+      <span className="k-check-bars" aria-hidden="true">
+        {[1, 2, 3, 4].map((n) => (
+          <i key={n} className={n <= steps ? 'on' : undefined} />
+        ))}
+      </span>
+      {CHECK_WORD[size]} check
     </span>
   );
 }

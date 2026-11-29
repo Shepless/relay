@@ -1,5 +1,5 @@
 import { stepTitle } from '../../shared/steps';
-import type { ActivityEntry, ActivityKind, ActivityPart, FileHistoryRow } from '../../shared/contracts/slices';
+import { CHECK_WORD, type ActivityEntry, type ActivityKind, type ActivityPart, type FileHistoryRow } from '../../shared/contracts/slices';
 import type { Item, Session } from '../../shared/contracts/journal';
 import type { Dispatch, Loop, ReviewFinding, Run, Task } from '../../shared/contracts/orchestration';
 import type { ReportedProof } from '../orchestration/Orchestrator';
@@ -31,7 +31,7 @@ const names = (list: string[]): ActivityPart[] => list.flatMap((one, index) => [
 const files = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
 
 /** How big a slice's check is, as its step is headed (D.4, decision 9): "Check: Small". */
-const TIER_WORD: Record<string, string> = { small: 'Small', normal: 'Normal', ui: 'UI', risky: 'Risky' };
+const TIER_WORD: Record<string, string> = CHECK_WORD;
 /** The step a look of a slice's check is under: "Check: Small", "Check: Normal · round 2". */
 const checkStep = (loop: Loop, look: number) => `Check${TIER_WORD[String(loop.config.tier)] ? `: ${TIER_WORD[String(loop.config.tier)]}` : ''}${look > 1 ? ` · round ${look}` : ''}`;
 /** A point a check raised, as its Activity unfolds it: how much it matters, where, what, the builder's answer and the ruling. */

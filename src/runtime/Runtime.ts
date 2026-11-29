@@ -25,7 +25,7 @@ import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegist
 import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
 import { SessionManager, type AgentSettings, type SessionRoute } from './sessions/SessionManager';
-import type { RiskRules, Tier } from './review/risk';
+import { riskOf, type RiskRules, type Tier } from './review/risk';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
@@ -33,7 +33,7 @@ import { buildDashboard, loopStory } from './board/dashboard';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks, couldNotStart } from './checks/Checks';
-import { withCheckCommand } from './checks/projectCheck';
+import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import type { Run } from '../shared/contracts/orchestration';
@@ -204,6 +204,15 @@ export class Runtime {
   now(): number {
     return this.core.clock.now();
   }
+
+  /**
+   * How big a check a slice will get, before it is built: `riskOf` (the one rule) from its plan's lanes, read as the
+   * review loop reads them before a build. Its build decides it again from the change; the slice's record keeps that.
+   */
+  plannedCheck(project: string, lanes: string[], reviewers: string[]): Tier {
+    const rules = { ...this.riskRulesOf(project), noTests: !resolveProjectCheck(project).command, namedReviewers: reviewers.length };
+    return riskOf({ files: lanes.map((path) => ({ path })), planned: true }, rules).tier;
+  }
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
   readonly sliceRecords: SliceRecords;
@@ -222,6 +231,7 @@ export class Runtime {
   relayActions: RelayActions | undefined;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
+  private readonly riskRulesOf: (project: string) => RiskRules;
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
   /** What each AI tool offers, as read in another project, and when (newer than this project's own reading wins). */
   private readonly offeredElsewhere = new Map<string, { options: unknown[]; at: number }>();
@@ -244,6 +254,7 @@ export class Runtime {
     this.openProjects = () => deps.projects?.() ?? [];
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
+    this.riskRulesOf = (project) => deps.riskRules?.(project) ?? {};
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
     const inspector = deps.inspector ?? new NodeProcessInspector();
     this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, groupAlive: (pid) => inspector.groupAlive(pid), startedAt }));

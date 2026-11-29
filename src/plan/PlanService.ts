@@ -405,6 +405,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
                 specFile: slice.specFile,
                 title: slice.title,
                 record,
+                // (its record's size once its build decided it; before it is built, the same rule from its lanes)
+                checkSize: record ? (record.tier ?? null) : slice.checked ? null : runtime.plannedCheck(root, slice.spec?.lanes.length ? slice.spec.lanes : slice.lanes, slice.spec?.reviewers ?? []),
                 line,
                 hasSpec: !!slice.spec,
                 step: steps.get(slice.specPath)?.step ?? 1,

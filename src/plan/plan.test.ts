@@ -95,6 +95,19 @@ suite('The plan, wherever Relay runs', () => {
     assert.ok(!loadWorkspaceRoadmap(other).milestones.some((m) => m.slices.some((slice) => slice.title === 'Set up tests for this project')));
   });
 
+  test('a slice not built yet has the size of its check from its plan\'s lanes, by riskOf, the rule its build uses', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const records = path.join(root, '.relay', 'milestones', 'm1');
+    fs.appendFileSync(path.join(records, 'roadmap.md'), '- [ ] 02-b.md — Dark mode (lanes: src/styles/**)\n- [ ] 03-c.md — Sign in (lanes: src/auth/**)\n');
+    write(path.join(records, '02-b.md'), '---\ntitle: Dark mode\nmilestone: m1\nslice: 2\n---\n\n## Outcome\nIt is dark.\n');
+    write(path.join(records, '03-c.md'), '---\ntitle: Sign in\nmilestone: m1\nslice: 3\n---\n\n## Outcome\nOne signs in.\n');
+    write(path.join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+    const handlers = planRequests(createPlan(env(root), runtime, () => undefined), { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    const plan = (await handlers['host.plan.get']()) as { milestones: { slices: { title: string; checkSize?: string | null }[] }[] };
+    assert.deepStrictEqual(plan.milestones[0].slices.map((slice) => [slice.title, slice.checkSize]), [['Add numbers', 'small'], ['Dark mode', 'ui'], ['Sign in', 'risky']]);
+  });
+
   test('in the app the same plan is read from the records outside the project, with the same names', async () => {
     const root = path.join(tmp, 'project');
     const records = path.join(tmp, 'records');

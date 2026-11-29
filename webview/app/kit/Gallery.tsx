@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { ChangedFile } from '../../../src/shared/contracts/git';
-import { Changes, noteKey, About, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { Changes, noteKey, About, CheckBadge, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -118,7 +118,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           These are the only pieces a Relay screen is built from. Names are real, from <b>{data.project}</b>: {data.milestones.length} milestones, {all.length} slices, {data.agents.length} agents. Every slice there is done at the moment, so the other states are shown on its own slices as examples.
         </p>
         <nav className="kg-nav">
-          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Dialog', 'Settings', 'Empty'].map((name) => (
+          {['Panel', 'Row', 'Chip', 'Check badge', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Dialog', 'Settings', 'Empty'].map((name) => (
             <a key={name} href={`#${name.toLowerCase().replace(/[^a-z]+/g, '-')}`}>
               {name}
             </a>
@@ -204,6 +204,16 @@ export function Gallery({ data }: { data: GalleryData }) {
             <Chip big tone="done">Merged</Chip>
             <Chip big tone="bad">Not merged</Chip>
             <Chip big>In progress</Chip>
+          </Line>
+        </Case>
+      </Piece>
+      <Piece name="Check badge" what="How big a slice's check is, by riskOf: before it is built from its plan's lanes, then from its change. Outlined, never a state's colour, with a bar a step up. The same on the Board's card, the Roadmap's box and the slice's page.">
+        <Case says="The four sizes">
+          <Line>
+            <CheckBadge size="small" />
+            <CheckBadge size="normal" />
+            <CheckBadge size="ui" />
+            <CheckBadge size="risky" />
           </Line>
         </Case>
       </Piece>

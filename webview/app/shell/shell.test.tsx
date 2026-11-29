@@ -1138,6 +1138,7 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
                 failure: { owner: 'settle', branch: null, again: 'Re-planning makes a new revision of its plan with Lead, then builds it again. You are not asked to judge the code.', output: null, tried: [], sides: [{ reviewer: 'Reviewer', wants: 'Save the draft at most once every 300 ms.', builder: 'Coder', says: 'A delay loses the last characters typed before a reload.' }] },
               }) as never,
               chatId: 'chat-4',
+              checkSize: 'normal',
             }),
           ],
         }),
@@ -1156,10 +1157,10 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     assert.match(html, /<article class="k-acard k-act k-act-question" aria-label="Couldn’t settle: Keep a note you haven’t added yet"><div class="k-acard-head"><span class="k-actpill k-act-question">Couldn’t settle<\/span>/);
   });
 
-  test('its Overview box: Needs you after 2 rounds of checking, where they stand, the two buttons and its chat; its size quietly in its top line', () => {
+  test('its Overview box: Needs you after 2 rounds of checking, where they stand, the two buttons and its chat; its size as the check badge in its top line', () => {
     const asked: string[] = [];
     const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={settled()} tab="overview" onTab={noop} act={{ ...sliceAct, replan: (specPath: string) => void asked.push(`replan ${specPath}`), stop: noop } as SliceActions} history={[]} now={NOW} />);
-    assert.match(html, /<span class="k-hint">Foundation · slice 04 · Check: Normal <code class="k-code">milestone\/v1<\/code>/);
+    assert.match(html, /<span class="k-hint">Foundation · slice 04 <span class="k-check k-check-normal" title="Normal check: its reviewers read the change"><span class="k-check-bars" aria-hidden="true"><i class="on"><\/i><i class="on"><\/i><i><\/i><i><\/i><\/span>Normal check<\/span> <code class="k-code">milestone\/v1<\/code>/);
     assert.match(html, /<span class="k-chip k-chip-needs">Needs you<\/span>/);
     assert.match(html, /<section class="k-box k-box-needs rl-failure"><div class="k-line"><span class="k-chip k-chip-accent k-chip-needs">Needs you<\/span><span class="k-hint">after 2 rounds of checking<\/span><\/div><h3>Two rounds of checking were not enough\.<\/h3>/);
     assert.match(html, /<span>Where they stand<\/span><\/div><div class="rl-tried-row"><b>Reviewer still wants<\/b>.*?Save the draft at most once every 300 ms\..*?<b>Coder says<\/b>/);
@@ -1181,8 +1182,18 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     assert.match(renderToStaticMarkup(<ActionCards actions={offer ? [offer] : []} />), /<span class="k-actpill k-act-plan">Suggestion<\/span><span class="k-acard-where">This project<\/span>/);
     // Answered: not offered again
     assert.equal(feedOf({ ...without, offerTests: false }, undefined, { openChat: noop, answer: noop, decide: noop, carryOn: noop }, { retry: noop, retryMilestone: noop, commitFirst: noop, setUpTests: noop }).others.length, 0);
-    const notProven = entriesOf(plan(milestone({ slices: [slice('09-dark.md', 'Dark mode', 'Build', { record: record('building', { tier: 'normal', notProven: true }) as never })] })))[0];
-    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={notProven} tab="overview" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />), /<span class="k-hint">Foundation · slice 09 · Check: Normal · not proven by tests /);
+    const notProven = entriesOf(plan(milestone({ slices: [slice('09-dark.md', 'Dark mode', 'Build', { record: record('building', { tier: 'normal', notProven: true }) as never, checkSize: 'normal' })] })))[0];
+    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={notProven} tab="overview" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />), /<span class="k-hint">Foundation · slice 09 <span class="k-check k-check-normal"[^>]*>.*?Normal check<\/span> · not proven by tests /);
+  });
+
+  test('the size of a check is one badge, its own outlined look with a bar a step: on the Board\'s card beside its number, as on the slice\'s page; none when it is not known', () => {
+    const sized = (file: string, title: string, size: 'small' | 'ui' | 'risky' | null) => slice(file, title, 'Plan · agreed, ready to build', { checkSize: size });
+    const shown = entriesOf(plan(milestone({ slices: [sized('01-tags.md', 'Tags', 'small'), sized('02-dark.md', 'Dark mode', 'ui'), sized('03-sync.md', 'Sync to the cloud', 'risky'), sized('04-old.md', 'Old work', null)] })));
+    const html = renderToStaticMarkup(<Board milestones={[milestone()]} entries={shown} act={{} as never} />);
+    assert.match(html, /<span class="k-bcard-num">01<\/span><span class="k-check k-check-small" title="Small check: one quick look at its evidence, by one reviewer"><span class="k-check-bars" aria-hidden="true"><i class="on"><\/i><i><\/i><i><\/i><i><\/i><\/span>Small check<\/span>/);
+    assert.match(html, /<span class="k-check k-check-ui"[^>]*><span class="k-check-bars" aria-hidden="true"><i class="on"><\/i><i class="on"><\/i><i class="on"><\/i><i><\/i><\/span>UI check<\/span>/);
+    assert.match(html, /<span class="k-check k-check-risky"[^>]*><span class="k-check-bars" aria-hidden="true">(<i class="on"><\/i>){4}<\/span>Risky check<\/span>/);
+    assert.equal(html.match(/class="k-check /g)?.length, 3);
   });
 
   test('Activity: covered by tests, the quick evidence check approving with a small fix, the findings with the Coder\'s answers and the Reviewer\'s ruling', () => {

@@ -38,6 +38,11 @@ export const planSliceSchema = z.object({
   /** Build when ready: the owner asked for it to be built, and it starts by itself as soon as it can. */
   queued: z.boolean().optional(),
   sessionId: z.string().nullable(),
+  /**
+   * How big a check it gets (small, normal, ui, risky): its record's, once its build decided it; before that, what
+   * `riskOf` says from its plan's lanes (`Runtime.plannedCheck`). Null: not known (done before checks were sized).
+   */
+  checkSize: z.enum(['small', 'normal', 'ui', 'risky']).nullable().optional(),
   /** The engine's record of the slice: the only truth about where it is. Null: planned (never started). */
   record: sliceViewSchema.nullable().optional(),
   /** Its one status line, the same wherever it is shown ("Done · merged into main as 3f2a91c"). */
