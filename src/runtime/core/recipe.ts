@@ -113,8 +113,11 @@ export function recipeInputs(project: string): string {
   return hash.digest('hex');
 }
 
+/** The name a copy's own port for the running product is given under: the product's address in `run.json` names a port, and no setting. */
+export const PRODUCT_PORT = 'RELAY_PRODUCT_PORT';
+
 /** A setting that holds a port, as a line of an env file: `PORT=3000`, `API_PORT="8080"`. */
-const PORT_LINE = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*PORT[A-Za-z0-9_]*)\s*=\s*["']?(\d{2,5})["']?\s*$/;
+const PORT_LINE = /^(?:export\s+)?((?:[A-Za-z_][A-Za-z0-9_]*)?PORT[A-Za-z0-9_]*)\s*=\s*["']?(\d{2,5})["']?\s*$/;
 
 /**
  * The recipe a project's own files give, with no agent:
@@ -152,7 +155,8 @@ export async function recipeFromManifests(git: GitRunner, project: string): Prom
   const ports: Recipe['ports'] = [];
   const address = run.success && run.data.url ? /:(\d{2,5})(?:\/|$)/.exec(run.data.url.replace(/^\w+:\/\//, '')) : null;
   if (address) {
-    ports.push({ name: 'PORT', port: Number(address[1]) });
+    // (the address names no setting: a copy's port for the product is given under Relay's own name for it)
+    ports.push({ name: PRODUCT_PORT, port: Number(address[1]) });
   }
   for (const file of copy) {
     for (const line of read(path.join(project, file)).split(/\r?\n/)) {
@@ -275,8 +279,9 @@ export function recipeAsk(tried: Recipe, failed: { command: string; output: stri
 /** The recipe in an agent's reply to `recipeAsk`; undefined when it names nothing. Relay then runs it itself to confirm: an agent's word is never the proof. */
 export function recipeFoundIn(reply: string, from: Recipe): Recipe | undefined {
   const clean = (value: string) => value.trim().replace(/^[`"']+|[`"']+$/g, '').trim();
-  const none = (value: string) => !value || /^none\.?$/i.test(value) || /^<.*>$/.test(value);
-  const values = (key: string) => [...reply.matchAll(new RegExp(`^\\W*${key}\\s*:\\s*(.+)$`, 'gim'))].map((found) => clean(found[1]));
+  const none = (value: string) => !value || /^none\.?$/i.test(value);
+  // (the question's own blanks, said back, are not an answer)
+  const values = (key: string) => [...reply.matchAll(new RegExp(`^\\W*${key}\\s*:\\s*(.+)$`, 'gim'))].map((found) => clean(found[1])).filter((value) => !/^<.*>$/.test(value));
   const install = values('install').filter((value) => !none(value));
   const said = values('test').at(-1);
   if (said === undefined && !install.length) {

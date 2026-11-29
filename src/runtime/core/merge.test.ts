@@ -252,6 +252,13 @@ suite('The new core: the merge', function () {
     assert.equal(read('a.txt'), 'one\ntwo\nthree\n');
   });
 
+  test('tests that cannot be run at all are the recipe\'s fault, never the slice\'s: the merge stops with that said, and the folder is untouched', async () => {
+    const { branch } = slice('one', { 'a.txt': 'fine\n' });
+    assert.deepEqual(await merge(branch, { test: async () => ({ ok: false, recipe: 'The project\'s tests could not be run.' }) }), { state: 'blocked', text: 'The project\'s tests could not be run.' });
+    assert.equal(read('a.txt'), 'one\ntwo\nthree\n');
+    clean();
+  });
+
   test('a backup that cannot be taken stops the merge before the folder moves', async () => {
     const { branch } = slice('one', { 'a.txt': 'fine\n' });
     assert.deepEqual(await merge(branch, { beforeMove: async () => 'Your data could not be backed up.' }), { state: 'blocked', text: 'Your data could not be backed up.' });

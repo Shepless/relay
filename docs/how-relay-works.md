@@ -405,6 +405,65 @@ git (`git_actions`: `outside_changes`, `folder_put_right`, `leftovers_unstaged`,
 `core.outside` gives the last few outside changes as the line a screen shows: "2 files were changed outside
 Relay; they were committed as b194f10", with the files.
 
+### A project is proven buildable before anything builds (rule 4)
+
+**The recipe** is how a project is installed and tested in a copy of it: its install commands, its test command,
+what a copy is linked and given, its ports and its data (`recipeSchema` in `src/shared/contracts/core.ts`). It
+brings together what was spread over three files, which are still where the owner and agents write them:
+`check-command:` in the rules, `worktrees.json` (link, copy, setup) and `run.json` (the product's address and
+`content`). It is worked out in this order (`NewCore.runBaseline`):
+
+1. **From the project's own files**, with no agent (`recipeFromManifests` in `core/recipe.ts`): the test command
+   as before (`resolveProjectCheck`); for each part with a `package.json`, its lockfile's own install (`npm ci`,
+   `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `bun install --frozen-lockfile`; `npm
+   install` with no lockfile), after the setup command the records already keep; every other installed-packages
+   folder git ignores (a Python `.venv`) lent by a link, and every env file git ignores given as a copy
+   (`copiesNeeded`); each `…PORT=` line of those env files, and the port of the product's address
+   (`RELAY_PRODUCT_PORT`); `content` as the data.
+2. **From an agent**, only when that did not pass: Lead is asked, in a chat of Relay's own that only looks, to
+   work it out in the copy and report the commands (`recipeAsk`, `recipeFoundIn`). **Relay then runs them itself
+   in another fresh copy**: an agent's word is never the proof. A project whose own files name a test command is
+   never made "a project with no tests" on an agent's word. What an agent worked out is tried first the next time.
+
+A part with a `package.json` is **installed in each copy, never lent the project folder's `node_modules`**, even
+where `worktrees.json` asks for that link. Nobody installs in the project folder under the new core, so its
+packages fall behind what is merged; and a link is shared by every copy, so one build's install would change
+another's. (This costs an install for each copy. A cache of installed packages by lockfile is not built.)
+
+**The baseline** is that recipe run once in a fresh copy of main: installed, then tested. It is saved as the
+project's ONE record (`baselines`, store migration 40; `baselineSchema`): the recipe, `passed`, `no_tests` or
+`failed`, when, how long, the commit, the end of the output, what is missing in plain sentences, and the git
+hooks that are switched on (Relay's commits skip them: what they check belongs in the test command).
+
+- **It is run** when the new core is turned on for a project (so, when a project is added), when what the recipe
+  is worked out from changes (`recipeInputs`: every manifest and lockfile of the project, and the three records
+  files; looked at at start, every hour, and after every merge), and at most once a day otherwise (`NewCore.due`).
+- **No baseline, no builds** (`NewCore.holds`). A slice of a project with no passing baseline does not start:
+  `SliceRuns.start` refuses it in the engine, and the plan refuses the build with the same sentence. Why is said
+  once, as the project-level need `core.need` on the plan (`kind: 'set-up'`, the text, what is missing, the
+  output), for the Project page to show as a note from Relay. It offers two things (`host.plan.baseline`): run it
+  again, or have it put right by a slice in Side Requests, "Make the project install and pass its tests in a
+  fresh copy", which is the one slice let through while the baseline fails (`NewCore.exempt`).
+- **A project with no tests** passes with "installs and has no tests" (`no_tests`). It is built; the one-time
+  offer to have tests set up (`offerTests`) is made from that, not from a guess at its files.
+- **A re-run that fails** stops new builds and says so. It fails nothing that is already being built.
+- **A run cut short by Relay quitting** saves nothing (a command cut off says nothing of the project): the record
+  stays as it was, and the baseline is run again at the next start.
+- **Tests that cannot be run at all** on a merged result (their command cannot start, or the merge copy does not
+  install) are the recipe's fault, never the slice's: the slice's work is kept, its builder is not asked to fix
+  anything, and the baseline is run again.
+
+**Every copy is self-contained** (`NewCore.prepare`, used for a build's copy by `Worktrees.create`, for the merge
+copy and for the baseline's): what it borrows is linked and what it is given is copied (`furnish`), each install
+command is run in it, and it gets **its own ports**: a range of 20 found from the copy's path, moved on while
+anything listens at its start (`portsFor`). Each port the recipe names is given to everything Relay runs in the
+copy under the recipe's own name for it (`PORT`, `API_PORT`, …, with `RELAY_PORT_BASE`), and written into the
+copy's env files in place of the project's. The data the recipe lists is copied in. Nothing a copy was given is
+ever part of a slice's work.
+
+On the new core the test command Relay runs for a project is the recipe's (`NewCore.testCommand`, read by
+`Checks.run`), wherever it runs it.
+
 ## When something fails
 
 The rule is that the owner should never have to work out why something failed or what to do about it.
@@ -514,7 +573,7 @@ added to a screen.
 | Whether a check says the project's whole suite passes ("The project's tests pass", id `suite-green`), and so is proved by Relay's own passing run, not by one covering test | `isWholeSuite` in `src/runtime/review/ReviewLoop.ts`, applied by `ReviewLoop.proven` | The builder's task (it names no covering test for it), the check's ruling, the slice's Evidence and its proof line |
 | Where each point a check raised stands (open, fixed, disputed, dropped) | `ReviewLoop` (`answered`, `raised`), in `review_findings`; `loopVerdict` counts a reviewer whose musts are all settled as approving | The loop, the receipt, the slice's failure (`sides`), its Activity |
 | When the full test run is timed (idle, at most once a day, again after a milestone is done), and whether it is over its budget | `FullRuns` in `src/runtime/checks/FullRuns.ts`, in `test_runs`; the command is `full-check-command:` in the rules (`resolveFullCheck`), else the check command | Settings › Tests; over budget, the one Side Request it files |
-| Whether a project is offered, once, to have its tests set up | `offerTests` on the plan (no test command found, not yet answered), a need of its own in `needsOf` | Home's Actions required |
+| Whether a project is offered, once, to have its tests set up | `offerTests` on the plan (no test command found, or on the new core a baseline of "installs and has no tests"; not yet answered), a need of its own in `needsOf` | Home's Actions required |
 | Which idle chats are closed to free their AI tools' memory: a helper whose job is over; a chat idle for 30 minutes; past the 5 most recently used, the rest. Never one with a reply running, a message waiting or a question open, one in charge of an open job, or a helper on its task | `idleToClose` in `src/runtime/sessions/idle.ts`; who is spared by `SessionManager.trimIdle` and `Runtime.trimIdle` | The app's engine, every minute. A closed chat keeps its history; a message or mail starts it again |
 | When usage and models are read without being asked: on the timers (5 and 15 minutes) only by the project that reads for all, while the window shows or an agent works, and at once on coming back to the window when over 15 minutes old; after a reply, once no reply has ended for 30 s and nothing works; at once when a reply is cut off by a limit | The timers: `watchReadings` in `src/app/engine/readings.ts` (the main process says whether the window shows, `tellAttended`). After a reply and on a cut-off: `Runtime.readUsageWhenQuiet` and `onUsageLimit`. How often a tool is really asked: `UsageService.refresh` (once a minute; on the timer not within 5 minutes of the tool saying its own figures, unless its full reading is 15 minutes old) | The app's engine; routing and Subscriptions read `UsageService.list` |
 | Whether an exchange of a chat is drawn again: only when it was made from other items or revisions (`Exchange.sig`, written by `exchangesOf`), its agent or folder changed, or (only where it shows them) its helpers, builds or slice cards changed. Never because another reply grew | `sameExchange` in `webview/app/chat/Exchange.tsx`; the chat hands each exchange actions that always do the latest thing (`exchangeActions` in `ChatView.tsx`) | `ExchangeView` (the app's chat) |
@@ -537,6 +596,10 @@ added to a screen.
 | Whether a project's git hooks run for Relay's own commits (new core: never) | `hookless` in `src/runtime/core/folder.ts`; `Worktrees.hookless` for a build copy | Every commit, merge and checkout Relay makes in the project and its copies |
 | Whether `.relay/` entries left in a project's index are Relay's leftovers (the commit checked out no longer holds `.relay/`) | `unstageRelay` in `src/runtime/core/folder.ts` | The app's engine at every start (`NewCore.unstageLeftovers`), the merge's step a |
 | Whether a `.relay/` folder found in a project may be taken off the disk (every file in it is in the records, the same or older) | `removeLeftoverRecords` in `src/app/engine/records.ts` | The records' move, at every start |
+| A project's recipe (new core): how it is installed and tested in a copy, what a copy is given, its ports and data | `recipeFromManifests` in `src/runtime/core/recipe.ts`, else an agent's, confirmed by Relay's own run (`NewCore.runBaseline`); kept on the baseline's record | Every copy (`NewCore.prepare`), every test run (`NewCore.testCommand` in `Checks.run`), the merge copy |
+| Whether a project is proven buildable (new core): its one baseline record | `NewCore.runBaseline`, in `baselines`; when it is run again by `NewCore.due` (`recipeInputs`) | `NewCore.holds`, the plan's `core.baseline` |
+| Why a slice does not start for want of a baseline, and the project-level need that says so once (`set-up`) | `NewCore.holds` and `NewCore.view` (`core.need`); the slice let through to put it right by `NewCore.exempt` | `SliceRuns.start` (the engine's refusal), the plan's `buildOne`, the Project page's note (to be wired) |
+| A copy's own ports | `portsFor` in `src/runtime/core/recipe.ts`, given by `NewCore.envFor` | Everything Relay runs in a copy (`Checks.run`, the installs), the copy's env files (`furnish`) |
 | How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its

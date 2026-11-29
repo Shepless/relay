@@ -1182,6 +1182,58 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       changed();
       return null;
     },
+    /**
+     * The new core's baseline, when it says nothing builds (docs/plans/relay-core.md, rule 4). `run`: installed and
+     * tested again in a fresh copy, now. `fix`: a slice in Side Requests that puts it right, with what is missing and
+     * the output; it is the one slice that may build while the baseline fails (`NewCore.exempt`), and when it is
+     * merged the baseline is run again.
+     */
+    async baseline(action: 'run' | 'fix'): Promise<string | null> {
+      const root = rootOf();
+      if (!root) {
+        return 'Open a project folder first.';
+      }
+      if (!runtime.newCore.on(root)) {
+        return 'Relay\'s new core is not on for this project.';
+      }
+      if (action === 'run') {
+        void runtime.newCore.runBaseline(root).then(changed, changed);
+        changed();
+        return null;
+      }
+      const baseline = runtime.newCore.baselineOf(root);
+      if (baseline?.state !== 'failed') {
+        return 'Nothing is missing: the project installs and its tests run in a fresh copy.';
+      }
+      const saved = await this.saveSlice(
+        {
+          milestone: SIDE_REQUESTS.id,
+          title: 'Make the project install and pass its tests in a fresh copy',
+          plan: [
+            '## Outcome',
+            '',
+            'A fresh copy of the project, made from git, installs and its tests pass in it, so Relay can build in it.',
+            '',
+            '## Acceptance',
+            '',
+            "- [ ] The project's tests pass (proof: tests | id: suite-green)",
+            '',
+            '## Tasks',
+            '',
+            `- [ ] Find out why this fails in a fresh copy of the project, and fix it in the project's own files: ${baseline.missing.join(' ') || 'it could not be installed and tested.'}`,
+            ...(baseline.recipe ? [`- [ ] What Relay ran: ${[...baseline.recipe.install, ...(baseline.recipe.test ? [baseline.recipe.test] : [])].map((command) => `\`${command}\``).join(', then ') || 'nothing'}`] : []),
+            ...(baseline.tail ? ['', 'The end of the output:', '', '```', baseline.tail.trim().slice(-3000), '```'] : []),
+          ].join('\n'),
+        },
+        'Relay',
+      );
+      if (saved.problem || !saved.specPath) {
+        return saved.problem ?? 'The slice could not be saved.';
+      }
+      runtime.newCore.exempt(root, saved.specPath);
+      changed();
+      return null;
+    },
     /** The owner settles a failure that was theirs to settle, from its card: switches back to the branch, or allows the tests. Then it is tried again. */
     async settleFailure(target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }): Promise<string | null> {
       const root = rootOf();

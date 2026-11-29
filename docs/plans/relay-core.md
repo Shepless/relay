@@ -1,7 +1,7 @@
 # Relay's core, rebuilt: plan, build, merge, release without falling over
 
-Status: **the seven decisions answered by the owner (2026-11-29). Stage 1 (build copies and the merge) is built
-on `feat/core`, switched on per project (off for the projects Relay already has, on for new ones; Settings ›
+Status: **the seven decisions answered by the owner (2026-11-29). Stages 1 (build copies and the merge) and 2 (the
+baseline) are built on `feat/core`, switched on per project (off for the projects Relay already has, on for new ones; Settings ›
 General). Not yet run with a real agent on a real project. Built stage by stage, each with a mock-up first where
 a screen changes, as the app plan was.** The evidence it rests on is in [`relay-core-evidence.md`](relay-core-evidence.md).
 How what is built works is in [how Relay works](../how-relay-works.md#the-new-core-per-project).

@@ -188,6 +188,22 @@ suite('The new core: a project it is on for', function () {
     assert.equal(git('status', '--porcelain'), '');
   });
 
+  test('tests that cannot even start on the merged result are the recipe\'s fault, not the slice\'s: its work is kept, nobody is asked to fix it, and the baseline is run again', async () => {
+    await startOn([{ code: 0 }, { code: 0 }, { code: 127, tail: 'sh: npm: command not found\n' }]);
+    const lead = await open();
+    const runId = await build(lead);
+    const landed = await runtime.land(runId);
+    assert.equal(landed.state, 'blocked', JSON.stringify(landed));
+    assert.equal(landed.text, "The project's tests could not be run on the merged result: `npm test` could not start in a fresh copy. The slice's work is kept; it is merged once the project's tests run again.");
+    assert.deepEqual(subjects(), ['start']);
+    assert.equal(runtime.orchestration.listTasks(runId).some((task) => task.title.startsWith('Fix a failure')), false, 'the builder is not sent to fix what is not its fault');
+    assert.equal(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').length, 1, 'its copy, with its work, is kept');
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'failed');
+    assert.deepEqual(runtime.newCore.baselineOf(repo)?.missing, ['Its tests do not pass in a fresh copy: `npm test` could not start on this computer.']);
+    assert.match(runtime.newCore.holds(repo, 'x.md') ?? '', /^Nothing is built in this project until/);
+  });
+
   test('the project\'s hooks do not run for anything Relay commits, in the copy or in the folder', async () => {
     const ran = path.join(world.dir, 'hook-ran');
     for (const hook of ['pre-commit', 'commit-msg', 'post-checkout', 'post-merge']) {

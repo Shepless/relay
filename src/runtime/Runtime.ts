@@ -485,7 +485,7 @@ export class Runtime {
       : undefined;
     this.git = new GitActivity({ core: this.core, git: deps.git ?? new NodeGitRunner(), log, worktrees: () => this.worktrees, runState: (runId) => this.orchestration.getRun(runId)?.state, runInfo: (runId) => ((run) => (run ? { title: run.objective.split('\n')[0].slice(0, 100), agent: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? null } : undefined))(this.orchestration.getRun(runId)) });
     if (this.worktrees) {
-      this.worktrees.core = { on: (repoRoot) => this.newCore.on(repoRoot), mainOf: (repoRoot) => this.newCore.mainOf(repoRoot), recipeOf: (repoRoot) => this.newCore.recipeOf(repoRoot), prepare: (repoRoot, copy) => this.newCore.prepare(repoRoot, copy) };
+      this.worktrees.core = { on: (repoRoot) => this.newCore.on(repoRoot), mainOf: (repoRoot) => this.newCore.mainOf(repoRoot), recipeOf: (repoRoot) => this.newCore.recipeOf(repoRoot), prepare: (repoRoot, copy) => this.prepareCopy(repoRoot, copy) };
       this.worktrees.activity = this.git;
       // A message of Relay's that the project's own rule refuses: an agent writes one that follows it, in a chat of
       // Relay's own that only looks (it may read the rule), opened for that and closed. Never listed anywhere
@@ -2233,6 +2233,21 @@ export class Runtime {
   }
 
   /**
+   * A build's copy made self-contained from the project's recipe (the new core, rule 4). An install that fails in it
+   * is the recipe's fault: the copy is not handed to a builder, and the baseline is run again, which says so. Unless
+   * the baseline is failing already: the only slice that builds then is the one made to put it right, and it gets
+   * its copy as it is.
+   */
+  private async prepareCopy(repoRoot: string, copy: string): Promise<{ missing: string } | undefined> {
+    const failed = await this.newCore.prepare(repoRoot, copy);
+    if (!failed || !this.newCore.passing(repoRoot)) {
+      return undefined;
+    }
+    void this.newCore.runBaseline(repoRoot).catch(() => undefined);
+    return failed;
+  }
+
+  /**
    * Merges a job's work into a project on the new core (docs/plans/relay-core.md, rule 1). The merge itself is
    * `NewCore.merge`: worked out and tested in a merge copy, then the folder moved forward in one step, with what
    * was changed in it outside Relay committed first. What is done here is who is asked when it does not go through:
@@ -2276,6 +2291,11 @@ export class Runtime {
         runId,
         test: async (copy) => {
           const checked = await this.checks.run({ runId, cwd: copy, askSessionId: run.coordinatorSessionId, project, find: false });
+          if (checked.kind === 'ran' && checked.check.state === 'not_started') {
+            // (the command cannot even start in a fresh copy: the recipe's fault, not the slice's. The baseline is run again, and says so)
+            void this.newCore.runBaseline(project).catch(() => undefined);
+            return { ok: false, recipe: `The project's tests could not be run on the merged result: \`${checked.check.command}\` could not start in a fresh copy. The slice's work is kept; it is merged once the project's tests run again.` };
+          }
           if (checked.kind === 'ran' && checked.check.state !== 'passed') {
             last = { command: checked.check.command, tail: checked.tail };
             return { ok: false, output: checked.tail, command: checked.check.command };

@@ -302,11 +302,11 @@ async function main(): Promise<void> {
       projectLog.info('app.records_unstaged', { entries: unstaged });
     }
   }
+  await runtime.start();
   // The new core (docs/plans/relay-core.md): on for a project added to Relay from now on, off for one Relay already
   // had, until the owner says otherwise in Settings › General. Said once; never changed here after
   await runtime.newCore.decideDefault(entry.root, store.fresh);
-  await runtime.start();
-  projectLog.info('app.engine_started', { project: entry.root });
+  projectLog.info('app.engine_started', { project: entry.root, newCore: runtime.newCore.on(entry.root) });
 
   // Store changes go to every window, gathered for 30 ms (as the extension's host does)
   let pending: ChangeEvent[] = [];

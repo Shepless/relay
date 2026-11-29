@@ -95,6 +95,68 @@ suite('The plan, wherever Relay runs', () => {
     assert.ok(!loadWorkspaceRoadmap(other).milestones.some((m) => m.slices.some((slice) => slice.title === 'Set up tests for this project')));
   });
 
+  test('on the new core the plan says why nothing builds, refuses a build in the same words, and offers the slice that puts it right; with no tests it offers to have them set up', async () => {
+    const root = path.join(tmp, 'project');
+    const records = path.join(tmp, 'records');
+    useRecordsRoot((project) => (project === root ? records : path.join(project, '.relay')));
+    roadmapIn(records);
+    write(path.join(root, 'package.json'), JSON.stringify({ name: 'scratch', scripts: { test: 'node --test' } }));
+    execFileSync('git', ['-c', 'user.name=Owner', '-c', 'user.email=owner@example.test', 'add', '-A'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=Owner', '-c', 'user.email=owner@example.test', 'commit', '-q', '-m', 'start'], { cwd: root });
+    await runtime.shutdown();
+    let passes = false;
+    runtime = new Runtime({ storePath: path.join(tmp, 'core.db'), worktreesHome: path.join(tmp, 'copies'), commands: { run: async () => ({ code: passes ? 0 : 1, timedOut: false, tail: passes ? '' : '1 failing\n' }) } });
+    const plan = createPlan(env(root), runtime, () => undefined);
+    const handlers = planRequests(plan, { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    const view = async () => (await handlers['host.plan.get']()) as import('../shared/contracts/plan').Plan;
+    assert.strictEqual((await view()).core, undefined, 'off: the plan says nothing of it');
+    assert.deepStrictEqual(await handlers['host.plan.baseline']({ do: 'run' }), { problem: 'Relay\'s new core is not on for this project.' });
+
+    await runtime.newCore.set(root, true);
+    await runtime.newCore.settled();
+    const core = (await view()).core;
+    assert.strictEqual(core?.on, true);
+    assert.strictEqual(core?.main, 'main');
+    assert.strictEqual(core?.baseline?.state, 'failed');
+    assert.deepStrictEqual(core?.need, { kind: 'set-up', text: 'Nothing is built in this project until it can be installed and tested in a fresh copy of it.', missing: ['Its tests do not pass in a fresh copy: `npm test` ended with exit code 1 on the project as it is, before any slice.'], output: '1 failing\n', working: false });
+    const spec = '.relay/milestones/m1/01-a.md';
+    assert.deepStrictEqual(await plan.build(spec, true), { problem: `${core?.need?.text} ${core?.need?.missing[0]}`, needsAgreement: null, waits: true });
+    assert.strictEqual(runtime.orchestration.listRuns().length, 0);
+
+    // The slice that puts it right: in Side Requests, with what is missing and the output, and let through
+    assert.deepStrictEqual(await handlers['host.plan.baseline']({ do: 'fix' }), { problem: null });
+    const fix = loadWorkspaceRoadmap(root).milestones.flatMap((m) => m.slices).find((slice) => slice.title === 'Make the project install and pass its tests in a fresh copy');
+    assert.ok(fix);
+    assert.match(fs.readFileSync(path.join(records, fix.specPath.replace(/^\.relay\//, '')), 'utf8'), /Its tests do not pass in a fresh copy: `npm test` ended with exit code 1[\s\S]*What Relay ran: `npm test`[\s\S]*1 failing/);
+    assert.strictEqual(runtime.newCore.holds(root, fix.specPath), undefined);
+    assert.notStrictEqual(runtime.newCore.holds(root, spec), undefined);
+
+    // Run again once it is right: nothing is missing, and builds are no longer refused for it
+    passes = true;
+    assert.deepStrictEqual(await handlers['host.plan.baseline']({ do: 'run' }), { problem: null });
+    await runtime.newCore.settled();
+    assert.strictEqual((await view()).core?.need, null);
+    assert.strictEqual((await view()).core?.baseline?.state, 'passed');
+    assert.strictEqual((await view()).offerTests, false, 'it has tests');
+    assert.strictEqual(runtime.newCore.holds(root, spec), undefined);
+    assert.deepStrictEqual(await handlers['host.plan.baseline']({ do: 'fix' }), { problem: 'Nothing is missing: the project installs and its tests run in a fresh copy.' });
+
+    // A project with no tests: its baseline is "installs and has no tests", and the one-time offer is made from that
+    const other = path.join(tmp, 'other');
+    execFileSync('git', ['init', '-q', '-b', 'main', other]);
+    write(path.join(other, 'notes.md'), '# Notes\n');
+    execFileSync('git', ['-c', 'user.name=Owner', '-c', 'user.email=owner@example.test', 'add', '-A'], { cwd: other });
+    execFileSync('git', ['-c', 'user.name=Owner', '-c', 'user.email=owner@example.test', 'commit', '-q', '-m', 'start'], { cwd: other });
+    roadmapIn(path.join(other, '.relay'));
+    const otherHandlers = planRequests(createPlan(env(other), runtime, () => undefined), { runtime, root: () => other, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    await runtime.newCore.set(other, true);
+    await runtime.newCore.settled();
+    const told = (await otherHandlers['host.plan.get']()) as import('../shared/contracts/plan').Plan;
+    assert.strictEqual(told.core?.baseline?.state, 'no_tests');
+    assert.strictEqual(told.core?.need, null);
+    assert.strictEqual(told.offerTests, true);
+  });
+
   test('a milestone\'s short tag is given once and kept: adding one before others changes no tag, and a removed one\'s number is not given again', async () => {
     const root = path.join(tmp, 'project');
     const heading = (id: string) => `## ${id}: The ${id} work\n- Status: scoped\n- Purpose: try it\n`;

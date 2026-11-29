@@ -217,6 +217,8 @@ export const hostRequests = {
   'host.tests.set': { params: z.object({ fullRunBudget: z.number().int().min(1).max(60).optional(), effortFollowsSize: z.boolean().optional() }), result: z.object({}) },
   /** The owner's answer to the one-time "Set up tests for this project": a Side Request that sets them up, or never asked again. */
   'host.plan.setUpTests': { params: z.object({ answer: z.enum(['add', 'not_now']) }), result: z.object({ problem: z.string().nullable() }) },
+  // The new core's baseline, from the note that says nothing builds (the plan's `core.need`): run it again, or have it put right by a slice
+  'host.plan.baseline': { params: z.object({ do: z.enum(['run', 'fix']) }), result: z.object({ problem: z.string().nullable() }) },
   /** "Let Lead re-plan the slice": its check and its builder could not settle it after two rounds; Lead rewrites its plan, and it is built again from it. */
   'host.plan.replanWithLead': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The owner settles a failure that was theirs to settle (switch back to the branch, allow the tests); then it is tried again. */

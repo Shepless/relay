@@ -299,6 +299,12 @@ export class NewCore {
     return `Nothing is built in this project until it can be installed and tested in a fresh copy of it. ${baseline.missing.join(' ')}`.trim();
   }
 
+  /** Whether the project's last baseline passed (its tests pass, or it installs and has none). */
+  passing(project: string): boolean {
+    const state = this.baselineOf(project)?.state;
+    return state === 'passed' || state === 'no_tests';
+  }
+
   /** Lets one slice build while the baseline fails: the slice that is to put it right. */
   exempt(project: string, specPath: string): void {
     const key = EXEMPT + real(project);
@@ -310,8 +316,9 @@ export class NewCore {
     if (!this.on(project) || this.running.has(real(project))) {
       return false;
     }
-    const row = this.deps.core.get<{ state: string; inputs: string | null; at: number | null }>('SELECT state, inputs, at FROM baselines WHERE project = ?', real(project));
-    return !row || row.state === 'none' || row.inputs !== recipeInputs(real(project)) || this.deps.core.clock.now() - (row.at ?? 0) > DAY_MS;
+    const row = this.deps.core.get<{ state: string; inputs: string | null; at: number | null; cut: number | null }>('SELECT state, inputs, at, running_since AS cut FROM baselines WHERE project = ?', real(project));
+    // (`cut`: a run that Relay's quitting cut short, which saved nothing)
+    return !row || row.state === 'none' || row.cut !== null || row.inputs !== recipeInputs(real(project)) || this.deps.core.clock.now() - (row.at ?? 0) > DAY_MS;
   }
 
   baselineIfDue(project: string): Promise<Baseline | undefined> {
@@ -372,6 +379,11 @@ export class NewCore {
 
   private save(project: string, result: { state: Baseline['state']; recipe: Recipe | null; inputs: string | null; commit: string | null; tookMs: number; tail: string | null; missing: string[]; hooks: string[] }): void {
     const { core } = this.deps;
+    // (Relay is quitting: its commands were cut short, which says nothing of the project. The record stays as it was,
+    // still marked as running, and the baseline is run again at the next start)
+    if (this.stopped) {
+      return;
+    }
     core.transaction(() => {
       core.run(
         `INSERT INTO baselines (project, state, recipe_json, inputs, commit_sha, at, took_ms, tail, missing_json, hooks_json, running_since) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -405,7 +417,7 @@ export class NewCore {
     const head = main ? (await git.run(project, ['rev-parse', '-q', '--verify', `refs/heads/${main}^{commit}`])).stdout.trim() : '';
     const fail = (missing: string[], recipe: Recipe | null = null, tail: string | null = null, hooks: string[] = []): Baseline => {
       this.save(project, { state: 'failed', recipe, inputs, commit: head ? head.slice(0, 7) : null, tookMs: Date.now() - began, tail, missing, hooks });
-      log.info('baseline.finished', { project, state: 'failed' });
+      log.info('baseline.finished', { project, state: this.stopped ? 'cut_short' : 'failed' });
       return this.baselineOf(project) as Baseline;
     };
     if (!head || !this.deps.home) {
@@ -429,7 +441,9 @@ export class NewCore {
       }
       // An agent works it out in the copy (left as the failed try left it), and Relay runs what it reports
       const reply = this.stopped ? undefined : await this.deps.ask?.(copy, recipeAsk(manifests, failed ? { command: failed.command, output: failed.output } : undefined)).catch(() => undefined);
-      const found = reply ? recipeFoundIn(reply, manifests) : undefined;
+      const said = reply ? recipeFoundIn(reply, manifests) : undefined;
+      // (a project whose own files name a test command is not made a project with no tests on an agent's word)
+      const found = said && !(manifests.test && !said.test) ? said : undefined;
       if (found) {
         const tried = await this.tryRecipe(project, head, copy, found);
         if (tried.ok) {

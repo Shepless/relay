@@ -43,8 +43,12 @@ export interface MergeInput {
   home: string;
   /** Gives the merge copy what a copy needs to run the tests (what the recipe installs, links and copies). A sentence when it could not: that is the recipe's fault, never the slice's. */
   furnish?(copy: string): Promise<string | undefined>;
-  /** Runs the project's tests in the merge copy. Without it nothing is tested (a project with no tests). */
-  test?(copy: string): Promise<{ ok: true } | { ok: false; output: string; command?: string }>;
+  /**
+   * Runs the project's tests in the merge copy. Without it nothing is tested (a project with no tests). `recipe`
+   * instead of an output: the tests could not be run at all (their command cannot start), which is the recipe's
+   * fault and never the slice's; the sentence stops the merge, with the slice's work kept.
+   */
+  test?(copy: string): Promise<{ ok: true } | { ok: false; output: string; command?: string } | { ok: false; recipe: string }>;
   /** Called once the merged result is tested, just before the folder moves (the owner's data is backed up here). A sentence stops the merge. */
   beforeMove?(): Promise<string | null>;
   note?(note: MergeNote): void;
@@ -257,6 +261,9 @@ export async function mergeSlice(input: MergeInput): Promise<MergeResult> {
           return { state: 'blocked', text: unready };
         }
         const tested = await input.test(copy);
+        if (!tested.ok && 'recipe' in tested) {
+          return { state: 'blocked', text: tested.recipe };
+        }
         if (!tested.ok) {
           return { state: 'tests_failed', output: tested.output, ...(tested.command ? { command: tested.command } : {}) };
         }
