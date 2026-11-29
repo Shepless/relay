@@ -1,4 +1,4 @@
-import { askKey } from '../../../src/shared/needs';
+import { askKey, projectAsks } from '../../../src/shared/needs';
 import { Button } from '../Button';
 import type { Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
 import { Mark, Pip, type Status, type Step } from './status';
@@ -37,7 +37,9 @@ const NEEDS_LEAD: Record<NeedsYou['kind'], string> = { answer: 'asks', decision:
 export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): InboxRow[] {
   const rows: InboxRow[] = [];
   const { dashboard } = input;
-  for (const need of dashboard?.needsYou ?? []) {
+  // (what the agent in charge asks in the project's own chat is answered in that conversation: never a row)
+  const inProject = new Set(projectAsks(dashboard));
+  for (const need of (dashboard?.needsYou ?? []).filter((one) => !inProject.has(one))) {
     rows.push({
       key: askKey(need),
       status: need.kind === 'failed' || need.kind === 'cut_off' ? 'prob' : 'needs',

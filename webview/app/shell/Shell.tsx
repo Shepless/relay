@@ -11,7 +11,7 @@ import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
 import { subActions } from '../cockpit/Subscriptions';
 import { useFeedback } from '../feedback';
-import { InsideRelay } from '../inside';
+import { InsideRelay, PageTitle } from '../inside';
 import { CommandBar, type Command } from '../next/CommandBar';
 import { ownersOf } from '../next/GitGraph';
 import { gitActions, needsDeciding, useGit } from '../next/GitPanel';
@@ -26,27 +26,33 @@ import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { ClockProvider, useClock } from '../ui';
-import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
+import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar, SlideOver } from '../kit';
 import { RoadmapMap } from './Roadmap';
 import { Board, type BoardOutcome } from './Board';
-import { HomePage, homeActions } from './Home';
+import { homeActions } from './Home';
+import { ProjectPage } from './Project';
 import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
 import { AllHome } from './AllHome';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { initialsOf, projectsApi, useProjects } from '../projects';
-import { agentsAsking, chatsAtWork, needsOf } from '../../../src/shared/needs';
+import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
 import { chatRows, deletedSaid, entriesOf, listedKeys, oldChats, worksOn, type SliceEntry } from './model';
 
-export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
-/** (the first is Home: what needs the owner, what is being worked on, what is next) */
-/** (in the approved design's order; running the product has its own section, Product) */
-export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['product', 'Product'], ['roadmap', 'Roadmap'], ['board', 'Board'], ['chats', 'Chats'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['agents', 'Agents'], ['usage', 'Subscriptions']];
+export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
+/**
+ * The rail (the owner, 2026-11-29, docs/design/mockups/first-use-fixes.html): Project first, the one page with the
+ * conversation with the agent in charge and where the project is; Run, where the product is started and stopped (its
+ * id is still `product`). There is no Chats: earlier chats open from the head of the conversation.
+ */
+export const SECTIONS: [Section, string][] = [['slices', 'Project'], ['product', 'Run'], ['roadmap', 'Roadmap'], ['board', 'Board'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['agents', 'Agents'], ['usage', 'Subscriptions']];
+/** What the first section is called with every project shown together: Home across them (unchanged). */
+export const HOME_ACROSS = 'Home';
 /** The sections with a list beside what is selected; the rest take the width. */
-// (Product is one page with no list: the owner, 2026-11-29)
-export const LISTED: Section[] = ['chats', 'agents', 'usage', 'knowledge'];
+// (Run is one page with no list: the owner, 2026-11-29)
+export const LISTED: Section[] = ['agents', 'usage', 'knowledge'];
 /** The sections drawn on the whole middle, what is opened on them sliding over their right (the owner, 2026-11-27). */
 export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
 
@@ -82,7 +88,6 @@ const ICONS: Record<Section | 'collapse', ReactNode> = {
       <rect x="17.5" y="4.5" width="3" height="6" rx="1.2" />
     </>
   ),
-  chats: <path d="M4 5h16v11H9l-5 4z" />,
   agents: (
     <>
       <circle cx="12" cy="9" r="3.5" />
@@ -180,7 +185,7 @@ export type View =
   | { kind: 'file'; path: string; cwd?: string; sessionId?: string; line?: number; /** When it was asked to be shown: asked again, it is read again. */ at?: number; /** Opened at its history: which slices and agents changed it. */ tab?: 'history' }
   | { kind: 'job'; runId: string }
   | { kind: 'log' }
-  /** (a page of Product: its overview, how it runs, the backups of the owner's data, or one of its services) */
+  /** (a page of Run: its overview, how it runs, the backups of the owner's data, or one of its services) */
   | ({ kind: 'product' } & ProductPick);
 
 /**
@@ -205,7 +210,7 @@ export const EVERY_PROJECT: Section[] = ['slices', 'agents', 'usage'];
 
 export const START: Place = { section: 'slices', picked: {}, over: [], opened: false };
 
-/** Where Relay opens: Home, or a section and a page of it named as "product/how" (for checking a screen in development). */
+/** Where Relay opens: the Project page, or a section and a page of it named as "product/how" (for checking a screen in development). */
 export function placeOf(open: string | undefined): Place {
   const [section, page, name] = (open ?? '').split('/');
   if (section === 'product') {
@@ -217,8 +222,8 @@ export function placeOf(open: string | undefined): Place {
     return { ...START, section, picked: { [section]: { kind: 'slice', specPath: (open ?? '').split('/').slice(1).join('/'), tab: 'overview' } }, opened: true };
   }
   if (section === 'chat' && page) {
-    // ("chat/<its id>": a notification about a chat in another project was clicked)
-    return { ...START, section: 'chats', picked: { chats: { kind: 'chat', id: page } }, opened: true };
+    // ("chat/<its id>": a notification about a chat in another project was clicked: the chat, over the Project page)
+    return go.chat(START, page);
   }
   if (section === 'milestone' && page) {
     // ("milestone/<its id>": a milestone, opened on the Roadmap)
@@ -232,7 +237,7 @@ export function placeOf(open: string | undefined): Place {
   return (SECTIONS.some(([id]) => id === section) || section === 'settings') ? { ...START, section: section as Section } : START;
 }
 
-/** What was picked, without what was open in the panel over Home, the Roadmap or the Board. */
+/** What was picked, without what was open in the panel over the Project page, the Roadmap or the Board. */
 const withoutPanels = (picked: Place['picked']): Place['picked'] => Object.fromEntries(Object.entries(picked).filter(([section]) => !CANVASED.includes(section as Section)));
 
 /** Where each thing the owner can ask for leads. */
@@ -253,6 +258,8 @@ export const go = {
   swap: (place: Place, view: View): Place => (place.over.length ? { ...place, over: [...place.over.slice(0, -1), view] } : { ...place, picked: { ...place.picked, [place.section]: view } }),
   /** The thing picked in this section is put away: on the Roadmap and the Board, its panel closes. */
   unpick: (place: Place): Place => ({ ...place, picked: { ...place.picked, [place.section]: undefined }, over: [] }),
+  /** A chat, opened over the Project page: there is no list of chats to pick it from. Back returns to the page. */
+  chat: (place: Place, id: string): Place => ({ ...place, section: 'slices', picked: withoutPanels(place.picked), over: [{ kind: 'chat', id }], opened: true }),
   /** The command bar: straight to a thing in a section. */
   jump: (place: Place, section: Section, view?: View): Place => ({ ...place, section, picked: view ? { ...withoutPanels(place.picked), [section]: view } : withoutPanels(place.picked), over: [], opened: !!view }),
 };
@@ -346,6 +353,12 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const dashboard = useView<RuntimeResult<'dashboard.get'>>(bridge, 'dashboard');
   const proposals = useView<RuntimeResult<'proposals.list'>>(bridge, 'proposals') ?? [];
   const sessions = useView<RuntimeResult<'sessions.list'>>(bridge, 'sessions');
+  // The project's own chat with the agent in charge: which one it is, made the first time this page asks (never with every project shown together)
+  const projectChat = useView<HostResult<'host.project.chat'>>(bridge, every ? 'none' : 'projectChat');
+  const ownChat = useRef<string | undefined>(undefined);
+  ownChat.current = projectChat?.sessionId ?? undefined;
+  // "Earlier chats", at the head of the conversation: the old chats, in the panel over the page's right
+  const [earlier, setEarlier] = useState(false);
   const subs = useView<HostResult<'host.subs.get'>>(bridge, 'subs');
   const knowledge = useView<HostResult<'host.knowledge.get'>>(bridge, 'knowledge');
   const plan = usePlan(bridge);
@@ -401,7 +414,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     return () => window.removeEventListener('keydown', key);
   }, []);
   // A chat the host started for something done here (planning a milestone, working out how to run the product) opens here, in place
-  const showChat = (sessionId: string) => open({ kind: 'chat', id: sessionId });
+  // (the project's own chat is the Project page itself: asked for, the page is shown, never a second copy of it)
+  const showChat = (sessionId: string) => (sessionId === ownChat.current ? setPlace((current) => go.section(current, 'slices')) : open({ kind: 'chat', id: sessionId }));
   // The Roadmap's finished milestones the owner unfolded (every other finished one is a line): kept here for the
   // session, by project, so it is as they left it when they come back to the Roadmap or to the project
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => UNFOLDED.get(projectId ?? ''));
@@ -428,7 +442,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     });
     const offChat = bridge.onShow(showChat);
     const offFile = bridge.onShowFile(showFile);
-    // (a notification about a slice was clicked: its page, on Home)
+    // (a notification about a slice was clicked: its page, over the Project page)
     const offSlice = bridge.onShowSlice((specPath) => setPlace((current) => go.jump(current, 'slices', { kind: 'slice', specPath, tab: 'overview' })));
     return () => (offChat(), offFile(), offSlice());
   }, [bridge]);
@@ -494,14 +508,13 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   }, [needing]);
   // (a week old: the hour it is read at changes nothing)
   const old = useMemo(() => oldChats(chats, Date.now()), [chats]);
-  const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
   const counts: Partial<Record<Section, number>> = {
     // (the same number as the list's own "Needs you")
-    slices: every ? (projects?.projects ?? []).reduce((sum, row) => sum + (row.needs ?? 0), 0) : needs.length,
-    chats: chats.filter((row) => row.state === 'needs').length,
+    slices: every ? (projects?.projects ?? []).reduce((sum, row) => sum + (row.needs ?? 0), 0) : needsCount(needs, dashboard),
     knowledge: proposals.length,
     git: needsDeciding(git).length,
-    settings: todo + (health.report?.now.length ?? 0),
+    // (what is left to set up is a note from Relay in the project's chat: it is no count here)
+    settings: health.report?.now.length ?? 0,
   };
 
   // What is in the middle. A thing that is gone (a question that was answered, a slice that was deleted) gives way to what is under it.
@@ -544,7 +557,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const slice = view?.kind === 'slice' ? entryOf(view.specPath) : undefined;
   const chatRow = view?.kind === 'chat' ? chats.find((row) => row.id === view.id) : undefined;
   // (the chat shown now: a file shown in it is its reply's line; opening a chat that showed one marks it seen)
-  onChat.current = view?.kind === 'chat' ? view.id : undefined;
+  // (on the Project page that is the project's own chat)
+  onChat.current = view?.kind === 'chat' ? view.id : place.section === 'slices' && !isOver && !every ? ownChat.current : undefined;
   const shownChat = view?.kind === 'chat' ? view.id : undefined;
   useEffect(() => {
     if (shownChat && shownIn[shownChat]) {
@@ -579,9 +593,14 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     },
     [entries, running.view, running.now.state, running.now.target],
   );
+  // "Chat with it", on an agent's page: a chat with that agent alone, opened in place (kept under Earlier chats once it holds something)
+  const chatWith = (name: string) =>
+    void bridge.request('agent.chat', { agentName: name, cwd: setup.setup?.root ?? '' }).then((answer) => (answer.ok ? open({ kind: 'chat', id: answer.value.id }) : feedback.tell(answer)));
   const inside = useMemo(
     () => ({
       started: (id: string) => setPlace((current) => go.swap(current, { kind: 'chat', id })),
+      // (a note from Relay about agent files that cannot be read: Agents is where they are)
+      openAgents: () => setPlace((current) => go.section(current, 'agents')),
       openChat: showChat,
       openJob: (runId: string) => open({ kind: 'job', runId }),
       openFile: (path: string, from: { cwd?: string; line?: number; sessionId?: string }) => open({ kind: 'file', path, ...from }),
@@ -607,7 +626,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         onPick={(specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'evidence' : 'overview' })}
         closed={panels.closed}
         onToggle={panels.toggle}
-        onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
         others={others}
         chats={chatsAtWork(dashboard)}
         chat={view?.kind === 'chat' ? view.id : undefined}
@@ -617,8 +635,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
        
         empty={plan.plan && !plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
       />
-    ) : place.section === 'chats' ? (
-      <ChatList rows={chats} shown={shownIn} selected={picked?.kind === 'chat' ? picked.id : undefined} onPick={(id) => pick({ kind: 'chat', id })} onNew={() => pick({ kind: 'chat', id: 'new' })} old={old.length} onDeleteOld={deleteOld} />
     ) : place.section === 'usage' ? (
       <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
@@ -651,9 +667,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         />;
       }
       const nothing: Partial<Record<Section, string>> = {
-        slices: plan.plan ? (plan.plan.hasRoadmap ? 'This roadmap has no slices yet. Milestones are broken into slices on the Roadmap.' : 'No roadmap yet. New chat starts one with Lead.') : 'Loading…',
-        roadmap: plan.plan ? 'No roadmap yet. Plan one with Lead, from the list on the left.' : 'Loading…',
-        chats: 'Pick a chat, or start a new one.',
+        slices: plan.plan ? (plan.plan.hasRoadmap ? 'This roadmap has no slices yet. Milestones are broken into slices on the Roadmap.' : 'No roadmap yet. Ask Lead for one on the Project page.') : 'Loading…',
+        roadmap: plan.plan ? 'No roadmap yet. Ask Lead for one on the Project page.' : 'Loading…',
         agents: team ? 'No agents yet.' : 'Loading…',
         knowledge: knowledge ? 'No knowledge yet. A topic is what agents are told about a part of the project.' : 'Loading…',
       };
@@ -688,7 +703,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         // (an agent's page is one page: read until Edit is pressed, then the same page as a form)
         return agent ? (
           <div className="rl-embed">
-            <AgentEditor key={`read:${agent.name}`} bridge={bridge} agentName={agent.name} scope={undefined} start="read" />
+            <AgentEditor key={`read:${agent.name}`} bridge={bridge} agentName={agent.name} scope={undefined} start="read" onChat={chatWith} />
           </div>
         ) : (
           <p className="rl-muted rl-mid">Loading…</p>
@@ -789,23 +804,32 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   ) : !plan.plan ? (
     <p className="rl-muted rl-mid">Loading…</p>
   ) : place.section === 'slices' ? (
-    <HomePage
+    <ProjectPage
       project={{ id: projectId ?? projectName ?? 'project', name: projectName ?? 'Your project', root: setup.setup?.root ?? undefined }}
       milestones={plan.plan.milestones}
-      actions={homeActions(entries, others, { ...sliceAct, agree: (specPath) => void plan.actions.agree(specPath), open: (specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'evidence' : 'overview' }) })}
+      actions={homeActions(entries, others, { ...sliceAct, agree: (specPath) => void plan.actions.agree(specPath), open: (specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'evidence' : 'overview' })) })}
       entries={entries}
       chats={chatsAtWork(dashboard)}
       product={running.view?.run ? { state: running.now.state, url: running.view.run.url } : { state: running.now.state, url: null }}
-     
-      onSlice={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
+      lead={projectChat?.agent ?? 'Lead'}
+      // (the one conversation with the agent in charge: the project's own chat, with no name and nothing to rename or delete)
+      conversation={
+        projectChat?.sessionId ? (
+          <div className="rl-chat">
+            <ChatView key={projectChat.sessionId} bridge={bridge} sessionId={projectChat.sessionId} inside={inside} project />
+          </div>
+        ) : (
+          <p className="rl-muted rl-mid">{projectChat?.problem ?? 'Loading…'}</p>
+        )
+      }
+      narrow={narrow}
+      onEarlier={() => (setPlace(go.unpick), setEarlier(true))}
+      onSlice={(specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' }))}
       onChat={showChat}
       onMilestone={(id) => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id }))}
       onRoadmap={() => setPlace((current) => go.section(current, 'roadmap'))}
       onBoard={() => setPlace((current) => go.section(current, 'board'))}
-      onProduct={() => setPlace((current) => go.section(current, 'product'))}
-      onBuild={(specPath) => sliceAct.buildWhenReady?.(specPath)}
-      onPlanMilestone={(id, title) => plan.actions.planMilestone(id, title)}
-      onNewChat={() => open({ kind: 'chat', id: 'new' })}
+      onRun={() => setPlace((current) => go.section(current, 'product'))}
       empty={!plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
     />
   ) : !plan.plan.milestones.length ? (
@@ -841,6 +865,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       }}
     />
   );
+  // "Earlier chats" is a panel over the Project page only; a slice or a milestone opened there takes its place
+  const earlierOpen = earlier && canvased && place.section === 'slices' && !every && !panelOf;
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map, the Roadmap and the Board)
   const fills = canvased || view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
   const asking = plan.asking ? (
@@ -870,7 +896,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const sectionButtons = (
     <>
       {(every ? SECTIONS.filter(([id]) => EVERY_PROJECT.includes(id)) : SECTIONS).map(([id, label]) => (
-        <RailButton key={id} icon={id} label={label} current={place.section === id} count={id === 'usage' ? undefined : counts[id]} counted={id === 'usage' ? subs : undefined} onClick={() => setPlace((current) => go.section(current, id))} />
+        <RailButton key={id} icon={id} label={every && id === 'slices' ? HOME_ACROSS : label} current={place.section === id} count={id === 'usage' ? undefined : counts[id]} counted={id === 'usage' ? subs : undefined} onClick={() => setPlace((current) => go.section(current, id))} />
       ))}
     </>
   );
@@ -925,6 +951,16 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       </header>
       {asking}
       {canvased ? canvas : middle}
+      {earlierOpen ? (
+        <SlideOver key="earlier" label="Earlier chats" onClose={() => setEarlier(false)}>
+          {(slots) => (
+            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: (path) => open({ kind: 'file', path }) }}>
+              <PageTitle>Earlier chats</PageTitle>
+              <EarlierChats rows={chats} onPick={(id) => (setEarlier(false), open({ kind: 'chat', id }))} old={old.length} onDeleteOld={deleteOld} />
+            </InsideRelay.Provider>
+          )}
+        </SlideOver>
+      ) : null}
       {panelOf ? (
         <SlideOver key={panelOf.kind === 'slice' ? panelOf.specPath : panelOf.id} label={panelOf.kind === 'slice' ? 'Slice' : 'Milestone'} onClose={() => setPlace(go.unpick)}>
           {(slots) => (
@@ -944,9 +980,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         <div className="rl-nhead">
           <b>Relay</b>
           <span className="k-grow" />
-          <Button variant="primary" onClick={() => open({ kind: 'chat', id: 'new' })}>
-            New chat
-          </Button>
           <Button onClick={() => setFull(true)} title="Fill the window with Relay">
             Open full view
           </Button>
@@ -1080,12 +1113,11 @@ export function moveOutcome(answer: { ok: boolean; value?: unknown }, queued = f
   return !answer.ok || problem ? 'refused' : queued ? 'queued' : 'moved';
 }
 
-/** What the command bar offers: the slices and chats to open, then where to go. */
+/** What the command bar offers: the slices and earlier chats to open, then where to go. */
 export function commandsOf(input: { entries: SliceEntry[]; chats: { id: string; title: string }[]; go(to: (place: Place) => Place): void; full(): void; narrow: boolean; /** Only these sections (every project together: not one project's). */ sections?: Section[] }): Command[] {
   return [
-    { label: 'New chat', hint: 'Chat', icon: 'add', run: () => input.go((place) => go.jump(place, 'chats', { kind: 'chat', id: 'new' })) },
     ...input.entries.filter((entry) => entry.group === 'needs' || entry.group === 'active' || entry.group === 'next').map((entry) => ({ label: `Slice ${entry.n}: ${entry.slice.title}`, hint: entry.slice.line ?? '', icon: 'package', run: () => input.go((place) => go.jump(place, 'slices', { kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })) })),
-    ...input.chats.slice(0, 20).map((chat) => ({ label: `Chat: ${chat.title}`, hint: 'Open', icon: 'comment', run: () => input.go((place) => go.jump(place, 'chats', { kind: 'chat', id: chat.id })) })),
+    ...input.chats.slice(0, 20).map((chat) => ({ label: `Chat: ${chat.title}`, hint: 'Open', icon: 'comment', run: () => input.go((place) => go.chat(place, chat.id)) })),
     ...[...SECTIONS.filter(([id]) => !input.sections || input.sections.includes(id)), ['settings', 'Settings'] as [Section, string]].map(([id, label]) => ({ label, hint: 'Go to', icon: 'arrow-right', run: () => input.go((place) => go.jump(place, id)) })),
     { label: input.narrow ? 'Open full view' : 'Collapse: put Relay beside your code', hint: 'Window', icon: 'window', run: input.full },
   ];

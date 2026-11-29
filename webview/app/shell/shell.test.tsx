@@ -17,18 +17,19 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { MilestoneBox, mapLayout, openedOn, readingAt } from './Roadmap';
-import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions, withCode } from './Home';
+import { ActionCards, DoneRows, WorkingRows, homeActions, withCode } from './Home';
+import { DONE_SHOWN, ProjectPage, runSaid } from './Project';
 import { switchKey } from './ProjectSwitch';
 import { initialsOf } from '../projects';
-import { AgentList, AgentSide, ChatList, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, topicStanding } from './Sections';
+import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { Changes, FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { ProductPage, type ProductPick } from './Product';
-import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
+import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
 import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
-import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
+import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -576,9 +577,12 @@ suite('The plan: outcome, checks and tasks', () => {
 suite('The full layout: getting around', () => {
   const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
 
-  test('the rail has nine sections, Home first, with Settings last; four of them have a list, and Home, the Roadmap and the Board are drawn on the whole middle', () => {
-    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Product', 'Roadmap', 'Board', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
-    assert.deepEqual(LISTED, ['chats', 'agents', 'usage', 'knowledge']);
+  test('the rail has eight sections, Project first, then Run, with Settings last, and no Chats; three of them have a list, and the Project page, the Roadmap and the Board are drawn on the whole middle', () => {
+    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Project', 'Run', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
+    // (the old names are nowhere on the rail; with every project together its first section is still Home across them)
+    assert.ok(!SECTIONS.some(([id, label]) => (id as string) === 'chats' || label === 'Chats' || label === 'Product' || label === 'Home'));
+    assert.equal(HOME_ACROSS, 'Home');
+    assert.deepEqual(LISTED, ['agents', 'usage', 'knowledge']);
     assert.deepEqual(CANVASED, ['slices', 'roadmap', 'board']);
     // (closing the panel over them puts what was picked there away)
     assert.equal(shown(go.unpick(go.pick(go.section(START, 'roadmap'), sliceView('a.md')))), undefined);
@@ -595,8 +599,18 @@ suite('The full layout: getting around', () => {
     // with a list keeps its pick
     const again = go.section(home, 'roadmap');
     assert.deepEqual([shown(again), again.opened, again.over], [undefined, false, []]);
-    const chat = go.section(go.pick(go.section(START, 'chats'), { kind: 'chat', id: 's1' }), 'roadmap');
-    assert.deepEqual(shown(go.section(chat, 'chats')), { kind: 'chat', id: 's1' });
+    const agent = go.section(go.pick(go.section(START, 'agents'), { kind: 'agent', name: 'Coder' }), 'roadmap');
+    assert.deepEqual(shown(go.section(agent, 'agents')), { kind: 'agent', name: 'Coder' });
+  });
+
+  test('a chat has no section of its own: it opens over the Project page, and Back returns to the page', () => {
+    // (from "Earlier chats", the command bar, or a notification clicked in another project: "chat/<its id>")
+    const chat = go.chat(go.pick(go.section(START, 'roadmap'), sliceView('a.md')), 's1');
+    assert.deepEqual([chat.section, shown(chat), chat.over.length, chat.picked.roadmap], ['slices', { kind: 'chat', id: 's1' }, 1, undefined]);
+    assert.deepEqual([shown(go.back(chat)), go.back(chat).section], [undefined, 'slices'], 'Back: the Project page itself');
+    assert.deepEqual(placeOf('chat/s1'), go.chat(START, 's1'));
+    // (the rail's Project puts it away)
+    assert.deepEqual(go.section(chat, 'slices').over, []);
   });
 
   test('middle: a link in it opens in place, in the same section, and Back returns to what was shown before', () => {
@@ -623,17 +637,18 @@ suite('The full layout: getting around', () => {
     assert.deepEqual([shown(started), started.over.length, shown(go.back(started))], [{ kind: 'chat', id: 's9' }, 1, sliceView('a.md')]);
   });
 
-  test('the command bar: New chat, the slices under way, chats, every section, and the window; each goes straight there', () => {
+  test('the command bar: the slices under way, earlier chats, every section, and the window; each goes straight there; there is no New chat', () => {
     const went: string[] = [];
     const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(go.open(go.section(START, 'git'), { kind: 'log' })))), full: () => went.push('full'), narrow: false });
-    assert.deepEqual(commands.map((command) => command.label), ['New chat', 'Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Slice 08: Stitcher', 'Chat: Plan the Foundation milestone', 'Home', 'Product', 'Roadmap', 'Board', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
+    assert.deepEqual(commands.map((command) => command.label), ['Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Slice 08: Stitcher', 'Chat: Plan the Foundation milestone', 'Project', 'Run', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
     assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();
     matchCommands(commands, 'collapse')[0].run();
-    matchCommands(commands, 'new chat')[0].run();
+    assert.deepEqual(matchCommands(commands, 'new chat'), []);
+    matchCommands(commands, 'plan the foundation')[0].run();
     const [slice, , chat] = [JSON.parse(went[0]) as Place, went[1], JSON.parse(went[2]) as Place];
     assert.deepEqual([slice.section, shown(slice), slice.over, went[1]], ['slices', sliceView('.relay/milestones/v1/03-grid.md'), [], 'full']);
-    assert.deepEqual([chat.section, shown(chat)], ['chats', { kind: 'chat', id: 'new' }]);
+    assert.deepEqual([chat.section, shown(chat)], ['slices', { kind: 'chat', id: 's1' }]);
     assert.equal(commandsOf({ entries: [], chats: [], go: noop, full: noop, narrow: true }).at(-1)?.label, 'Open full view');
   });
 });
@@ -689,22 +704,27 @@ suite('The full layout: chats, agents and knowledge', () => {
   const dashboard = (more: Partial<Dashboard> = {}): Dashboard => ({ needsYou: [], yourTurn: [], now: [], recent: [], usage: [], ...more });
   const work = (sessionId: string, agent: string, state: string, children: unknown[] = []) => ({ sessionId, title: `Work in ${sessionId}`, root: { agent, state, children }, asks: false }) as never;
 
-  test('Chats is every conversation the owner started, newest first; a slice chat names its slice; one that asks needs you', () => {
+  test('Earlier chats is every conversation the owner started, newest first, one line each with no state; never the project’s own chat', () => {
     const asking = dashboard({ needsYou: [{ chatId: 'asks' } as never] });
     const rows = chatRows([session('chat-2', { updatedAt: NOW - 2 * MIN }), session('free', { updatedAt: NOW - MIN }), session('helper', { parentSessionId: 'free' }), session('asks', { updatedAt: NOW - 9 * 24 * 60 * MIN }), session('old', { doneAt: 1, updatedAt: NOW - 8 * 24 * 60 * MIN }), session('busy', { state: 'working', updatedAt: NOW - 10 * 24 * 60 * MIN })], entries, asking, needsOf(undefined, asking));
     assert.deepEqual(rows.map((row) => [row.id, row.slice?.n ?? null, row.state]), [['free', null, 'open'], ['chat-2', '02', 'open'], ['old', null, 'done'], ['asks', null, 'needs'], ['busy', null, 'work']]);
     assert.deepEqual(oldChats(rows, NOW), ['old'], 'older than a week, with no agent at work and nothing asked');
-    // (signed off 2026-11-27: one list, newest first; a row its name and when; a line only while it works or asks)
-    const html = renderToStaticMarkup(<ChatList rows={rows} selected="chat-2" onPick={noop} onNew={noop} now={NOW} old={1} onDeleteOld={noop} />);
-    assert.match(html, /<div class="k-clhead"><b>Chats<\/b><button[^>]*>.*New chat<\/button><\/div>/);
-    assert.match(html, /aria-current="true"><span class="k-ci-dot" aria-hidden="true"><\/span><b>Chat chat-2<\/b><span class="k-ci-at">[^<]+<\/span><\/button>/);
-    assert.match(html, /<b>Chat asks<\/b><span class="k-ci-at">11 Nov<\/span><span class="k-ci-sub k-ci-sub-needs">Lead asks you<\/span>/);
-    assert.match(html, />Delete chats older than a week · 1<\/button>$/);
+    // (the owner, 2026-11-29, screen A3: a row is a dot, its name and when; "is working" and "asks you" are in Needs
+    // you and Working now, never on a row; there is no New chat)
+    const html = renderToStaticMarkup(<EarlierChats rows={rows} onPick={noop} now={NOW} old={1} onDeleteOld={noop} />);
+    assert.match(html, /^<div class="k-chatlist"><button type="button" class="k-ci"><span class="k-ci-dot" aria-hidden="true"><\/span><b>Chat free<\/b><span class="k-ci-at">[^<]+<\/span><\/button>/);
+    assert.match(html, /<button type="button" class="k-ci"><span class="k-ci-dot" aria-hidden="true"><\/span><b>Chat asks<\/b><span class="k-ci-at">11 Nov<\/span><\/button>/);
+    assert.doesNotMatch(html, /k-ci-sub|k-ci-work|k-ci-needs|asks you|is working|New chat|k-clhead|aria-current/);
+    assert.match(html, /<button type="button" class="k-ghost k-cl-old">Delete chats older than a week · 1<\/button>$/);
+    // The project's own chat with Lead is the conversation on the Project page: it is in no list of chats, so never among those to delete
+    const withOwn = chatRows([session('mine'), session('project', { project: true, updatedAt: NOW - 30 * 24 * 60 * MIN })], entries, asking, needsOf(undefined, asking));
+    assert.deepEqual(withOwn.map((row) => row.id), ['mine']);
+    assert.deepEqual(oldChats(withOwn, NOW), []);
     // A chat Relay began (a slice's build, knowledge upkeep) is not the owner's: it opens from its slice or topic
     assert.deepEqual(chatRows([session('mine'), session('relays', { runner: { title: 'Chat relays', byOwner: false } })], entries, asking, needsOf(undefined, asking)).map((row) => row.id), ['mine']);
     // A chat with nothing to show in it (the engine says which) is not listed: the chat Relay opened for a slice's job, before anything is said in it
     assert.deepEqual(chatRows([session('mine', { shows: true }), session('blank', { shows: false }), session('older-engine')], entries, asking, needsOf(undefined, asking)).map((row) => row.id).sort(), ['mine', 'older-engine']);
-    assert.match(renderToStaticMarkup(<ChatList rows={[]} selected={undefined} onPick={noop} onNew={noop} now={NOW} old={0} onDeleteOld={noop} />), /No chats yet\. New chat starts one with Lead\./);
+    assert.equal(renderToStaticMarkup(<EarlierChats rows={[]} onPick={noop} now={NOW} old={0} onDeleteOld={noop} />), '<div class="k-chatlist"><p class="k-empty">No earlier chats.</p></div>');
     assert.deepEqual(deletedSaid({ deleted: 3, kept: [], problem: null }), { text: 'Deleted 3 chats.', bad: false });
     assert.deepEqual(deletedSaid({ deleted: 1, kept: ['PDF: Writer is still working in this chat. Stop it first.'], problem: null }), { text: 'Deleted 1 chat. Not deleted: PDF: Writer is still working in this chat. Stop it first.', bad: true });
     assert.equal(deletedSaid({ deleted: 0, kept: [], problem: null }), undefined, 'cancelled: nothing to say');
@@ -887,7 +907,7 @@ suite('Actions that answer at once', () => {
   });
 });
 
-suite('Product (the approved design)', () => {
+suite('Run (the approved design’s Product screens; named Run since 2026-11-29)', () => {
   const recipe = { start: 'docker compose up -d', stop: 'docker compose down', url: 'http://127.0.0.1:3000', content: ['data/app.db'] };
   const running = (state: 'running' | 'stopped' | 'failed', extra: Record<string, unknown> = {}) =>
     ({
@@ -920,7 +940,7 @@ suite('Product (the approved design)', () => {
 
   test('stopped: Start is the one main button; what came in since it last ran, in Home\'s Done look; a start that failed says why', () => {
     const stopped = page(running('stopped'));
-    assert.match(stopped, /<h1 class="k-page-title">Stopped<\/h1>.*Start it to try argus as it is now/);
+    assert.match(stopped, /<h1 class="k-page-title">Not running<\/h1>.*Start it to try argus as it is now/);
     assert.match(stopped, /class="k-btn k-btn-primary"[^>]*>.*Start<\/button>/);
     // (never run: what was added in the last 7 days)
     assert.match(stopped, /Added in the last 7 days.*class="k-hrows".*Core backend/);
@@ -1076,7 +1096,7 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     assert.deepEqual(readingAt(bands, 'nowhere', 900), { x: 28, y: 20, zoom: 1 });
   });
 
-  test('Home: Actions required, one card each, the stuck first, with the buttons of its own page', () => {
+  test('Needs you: one card each, the stuck first, with the buttons of its own page', () => {
     const asked: string[] = [];
     const act = { agree: (p: string) => void asked.push(`agree ${p}`), approve: noop, requestChanges: noop, retry: (p: string) => void asked.push(`retry ${p}`), open: noop };
     const list = homeActions([...entries, { ...entry('07'), phase: 'yours', group: 'needs' }], [], act);
@@ -1110,67 +1130,90 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 1, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing is being built.');
   });
 
-  test('a milestone\'s bar has a square per slice, in the colour of where it stands; Up next is in the roadmap\'s order', () => {
+  test('a milestone\'s bar has a square per slice, in the colour of where it stands; what was done counts for a week', () => {
     assert.deepEqual(entries.map(cellOf), ['done', 'work', 'failed', 'quiet', 'plan', 'quiet', 'work', 'plan']);
-    const next = upNext([milestone(), milestone({ id: 'v2', title: 'Later', slices: [], canPlan: true })], entries);
-    assert.deepEqual(next.map((row) => [row.entry?.n ?? row.milestone?.id, row.text, row.can]), [
-      ['04', 'Ready to build', 'build'],
-      ['06', 'Starts when Prompts is in', undefined],
-      ['v2', 'Not planned yet', 'plan'],
-    ]);
-    // Queued: it starts by itself, so there is nothing to press
-    const queued = entries.map((one) => (one.n === '04' ? { ...one, slice: { ...one.slice, queued: true } } : one));
-    assert.deepEqual(upNext([milestone()], queued)[0].can, undefined);
     assert.deepEqual(doneThisWeek(entries, NOW).map((one) => one.n), ['01']);
-    assert.deepEqual(doneThisWeek(entries, NOW + 8 * 24 * 60 * MIN), [], 'older than a week: not on Home');
+    assert.deepEqual(doneThisWeek(entries, NOW + 8 * 24 * 60 * MIN), [], 'older than a week: not on the Project page');
   });
 
-  test('a project\'s Home: its name and folder, the line on where it is, and its parts', () => {
-    const html = renderToStaticMarkup(
-      <HomePage
-        project={{ id: 'abc', name: 'wan-editor', root: '/Users/someone/Development/wan-editor' }}
-        milestones={[milestone()]}
-        entries={entries}
-        actions={homeActions(entries, [], { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop })}
-        chats={[]}
-        product={{ state: 'running', url: 'http://127.0.0.1:8765/' }}
-        now={NOW}
-        onSlice={noop}
-        onChat={noop}
-        onMilestone={noop}
-        onRoadmap={noop}
-        onBoard={noop}
-        onProduct={noop}
-        onBuild={noop}
-        onPlanMilestone={noop}
-      />,
-    );
-    assert.match(html, /<h1>wan-editor<\/h1>/);
-    assert.doesNotMatch(html, /~\/Development\/wan-editor/);
-    assert.match(html, /Product running<span class="k-hprod-url">127\.0\.0\.1:8765<\/span>/);
-    assert.match(html, /<b>v1 Foundation<\/b> is under way/);
-    for (const part of ['Actions required', 'Working now', 'Up next', 'Milestones', 'Done in the last 7 days']) {
-      assert.ok(html.includes(`aria-label="${part}"`), part);
-    }
-    // (the commit is on the slice's own page, not on Home: stage 5)
+  /** The Project page as the shell draws it, with a stand-in for the conversation (the chat itself is tested with the chats). */
+  const page = (more: Partial<Parameters<typeof ProjectPage>[0]> = {}) => (
+    <ProjectPage
+      project={{ id: 'abc', name: 'wan-editor', root: '/Users/someone/Development/wan-editor' }}
+      milestones={[milestone()]}
+      entries={entries}
+      actions={homeActions(entries, [], { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop })}
+      chats={[]}
+      product={{ state: 'running', url: 'http://127.0.0.1:8765/' }}
+      lead="Lead"
+      conversation={<div className="rl-chat">the chat</div>}
+      now={NOW}
+      onEarlier={noop}
+      onSlice={noop}
+      onChat={noop}
+      onMilestone={noop}
+      onRoadmap={noop}
+      onBoard={noop}
+      onRun={noop}
+      {...more}
+    />
+  );
+
+  test('the Project page (the owner, 2026-11-29): one slim line on the project, the conversation with Lead, and a narrow column on where the project is', () => {
+    const html = renderToStaticMarkup(page());
+    // The top line: the project's mark and name, whether it runs (the pill opens Run), and the one line on where it is
+    assert.match(html, /^<div class="k-proj"><header class="k-proj-head"><span class="k-pmark k-pmark-\d+" aria-hidden="true">WE<\/span><h1>wan-editor<\/h1><button type="button" class="k-hprod" title="Open Run"><span class="k-map-dot k-map-dot-done" aria-hidden="true"><\/span>Running<span class="k-hprod-url">127\.0\.0\.1:8765<\/span><\/button><p class="k-hline"><b>v1 Foundation<\/b> is under way/);
+    assert.doesNotMatch(html, /~\/Development\/wan-editor|Product/);
+    // Left: the conversation, headed by who it is with and "Earlier chats"; nothing else is in its head
+    assert.match(html, /<div class="k-proj-body"><section class="k-conv" aria-label="The conversation with Lead"><div class="k-conv-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm">Earlier chats<\/button><\/div><div class="rl-chat">the chat<\/div><\/section><aside class="k-side" aria-label="Where the project is">/);
+    // Right: Needs you, Working now, Done in the last 7 days, Milestones, in that order, and no other part
+    assert.deepEqual([...html.matchAll(/<section class="k-hpart" aria-label="([^"]+)">/g)].map((match) => match[1]), ['Needs you', 'Working now', 'Done in the last 7 days', 'Milestones']);
+    assert.match(html, /<h2 class="k-hpart-head">Needs you<span class="k-hpart-n k-hpart-needs">3<\/span><\/h2>/);
+    assert.match(html, /<h2 class="k-hpart-head">Working now<span class="k-hpart-n">2<\/span><button type="button" class="k-hpart-link">Board →<\/button><\/h2>/);
+    assert.match(html, /<h2 class="k-hpart-head">Milestones<button type="button" class="k-hpart-link">Roadmap →<\/button><\/h2>/);
+    // (a slice at work is named by its milestone's short tag, as everywhere)
+    assert.match(html, /<span class="k-hrow-n">v1 · 02<\/span>Job queue/);
+    // What is next to build is not on this page, and there is no New chat: neither the parts nor their buttons
+    assert.doesNotMatch(html, /Up next|New chat|Actions required|>Build<|Plan it/);
+    // (the commit is on the slice's own page, not here: stage 5)
     assert.doesNotMatch(html, /Merged as/);
   });
 
-  test('a quiet Home (the owner, 2026-11-29): no empty parts, the line says it once; Done sits under the work; a finished milestone is one line; a revert and what it took back out say so', () => {
+  test('whether the product runs is said in a word on the Project page’s top line; the whole of it is on Run', () => {
+    assert.deepEqual(runSaid({ state: 'running', url: 'http://localhost:3000/' }), { tone: 'done', word: 'Running', url: 'localhost:3000' });
+    assert.deepEqual([runSaid({ state: 'starting', url: null }), runSaid({ state: 'stopping', url: null }), runSaid({ state: 'failed', url: null })], [{ tone: 'work', word: 'Starting' }, { tone: 'work', word: 'Stopping' }, { tone: 'bad', word: 'Could not start' }]);
+    assert.deepEqual([runSaid({ state: 'stopped', url: null }), runSaid(undefined)], [{ tone: 'quiet', word: 'Not running' }, { tone: 'quiet', word: 'Not running' }]);
+    assert.match(renderToStaticMarkup(page({ product: { state: 'stopped', url: null } })), /<button type="button" class="k-hprod" title="Open Run"><span class="k-map-dot k-map-dot-quiet" aria-hidden="true"><\/span>Not running<\/button>/);
+  });
+
+  test('Done in the last 7 days shows the latest five, then "Show all N"; its count is all of them', () => {
+    assert.equal(DONE_SHOWN, 5);
+    const merged = (n: number) => slice(`${20 + n}-done.md`, `Done ${n}`, 'Done', { record: record('done', { mergedAt: NOW - n * 60 * MIN }) as never });
+    const seven = milestone({ slices: [1, 2, 3, 4, 5, 6, 7].map(merged) });
+    const html = renderToStaticMarkup(page({ milestones: [seven], entries: entriesOf(plan(seven)), actions: [] }));
+    assert.match(html, /<h2 class="k-hpart-head">Done in the last 7 days<span class="k-hpart-n">7<\/span><\/h2>/);
+    assert.deepEqual([...html.matchAll(/<\/span>(Done \d)<\/span><span class="k-hrow-end">/g)].map((match) => match[1]), ['Done 1', 'Done 2', 'Done 3', 'Done 4', 'Done 5'], 'the latest five, newest first');
+    assert.match(html, /<div class="k-more"><button type="button" class="k-btn k-btn-quiet k-btn-sm">Show all 7<\/button><\/div>/);
+    // (five or fewer: all of them, and nothing to show more of)
+    const five = milestone({ slices: [1, 2, 3, 4, 5].map(merged) });
+    assert.doesNotMatch(renderToStaticMarkup(page({ milestones: [five], entries: entriesOf(plan(five)), actions: [] })), /Show all|k-more/);
+  });
+
+  test('a quiet Project page: no empty parts, the line says it once; a finished milestone is one line; a revert and what it took back out say so', () => {
     const done = milestone({ slices: [slices[0], slice('09-revert.md', 'Revert Core backend', 'Done', { reverts: slices[0].specPath, record: record('done') as never })] });
     const all = entriesOf(plan(done));
-    const props = { project: { id: 'abc', name: 'wan-editor', root: '/x' }, milestones: [done], entries: all, actions: [], chats: [], now: NOW, onSlice: noop, onChat: noop, onMilestone: noop, onRoadmap: noop, onBoard: noop, onProduct: noop, onBuild: noop, onPlanMilestone: noop };
-    const html = renderToStaticMarkup(<HomePage {...props} />);
+    const html = renderToStaticMarkup(page({ milestones: [done], entries: all, actions: [], product: undefined }));
     assert.match(html, /Nothing needs you, and nothing is being built\.<\/p>/);
-    assert.ok(!html.includes('aria-label="Actions required"') && !html.includes('aria-label="Working now"'), 'no empty parts');
-    // Done is in the left column, before the right column's Milestones
-    assert.ok(html.indexOf('aria-label="Done in the last 7 days"') < html.indexOf('aria-label="Milestones"'));
+    assert.deepEqual([...html.matchAll(/<section class="k-hpart" aria-label="([^"]+)">/g)].map((match) => match[1]), ['Done in the last 7 days', 'Milestones'], 'no empty parts');
     assert.match(html, /<button type="button" class="k-mrow k-mrow-done"><span class="k-mrow-top"><span class="k-mrow-id">v1<\/span><b>Foundation<\/b><span class="k-mrow-line">Done · [^<]+<\/span><\/span><\/button>/);
     assert.doesNotMatch(html, /k-mbar/);
     assert.match(html, /<span class="k-hrow-pre">Revert:<\/span> Core backend/);
     // (what is in backticks in a sentence is shown as code)
     assert.match(renderToStaticMarkup(<>{withCode('Adds the `Ans` key and `Copy`.')}</>), /^Adds the <code class="k-code">Ans<\/code> key and <code class="k-code">Copy<\/code>\.$/);
     assert.match(html, /Core backend<\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
+    // Nothing done this week either: that part is not shown, and with no roadmap what is shown is the way to get one
+    const none = renderToStaticMarkup(page({ milestones: [], entries: [], actions: [], empty: <div className="k-box">This project has no roadmap yet.</div> }));
+    assert.match(none, /<aside class="k-side" aria-label="Where the project is"><div class="k-box">This project has no roadmap yet\.<\/div><\/aside>/);
   });
 
   test('a project\'s square has two letters that tell projects apart; ⌘ and a digit picks a project', () => {
@@ -1258,11 +1301,11 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
     assert.match(html, /<code class="k-code">3f2a91c<\/code>/);
   });
 
-  test('Needs you is only decisions (needsOf): a slice to settle (re-plan or stop) and the tests offer are in it; a done slice, seen or not, never is; there is no work to add', () => {
+  test('Needs you is only decisions (needsOf): a slice to settle (re-plan or stop) is in it; a done slice, seen or not, never is, nor what Relay itself suggests (the tests to set up); there is no work to add', () => {
     const settle = slice('09-settle.md', 'Settle', 'Failed', { record: record('failed', { reason: 'two rounds of checking were not enough', failure: { owner: 'settle', branch: null, again: '', output: null, tried: [] } }) as never });
     const unseen = { ...slices[0], delivered: { doesNow: 'It works.', proof: '', where: 'In your project', seen: false, restore: null } };
     const needs = needsOf({ ...plan(milestone({ slices: [unseen, settle] })), offerTests: true }, undefined);
-    assert.deepEqual(needs.map((need) => [need.key, need.why]), [['slice:.relay/milestones/v1/09-settle.md', 'settle'], ['project:set_up_tests', 'set_up_tests']]);
+    assert.deepEqual(needs.map((need) => [need.key, need.why]), [['slice:.relay/milestones/v1/09-settle.md', 'settle']]);
   });
 
   test('Revert: beside Request changes on the done card, hidden while a revert of it is being built; its dialog asks about the data only when there was a backup, "No" chosen', () => {
@@ -1345,18 +1388,13 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     assert.match(html, /title="One independent check, sized to the change\. Its first question: does each check have a test that really proves it, and did it pass\?[^"]*"/);
   });
 
-  test('a project with no tests: Home offers once to set them up (a suggestion, Add it or Not now); its slices say "not proven by tests"', () => {
-    const asked: string[] = [];
+  test('a project with no tests: the offer to set them up is no card and no need (it is a note from Relay in the project’s chat); its slices say "not proven by tests"', () => {
     const without = { ...plan(), check: null, offerTests: true };
-    const { others } = feedOf(without, undefined, { openChat: noop, answer: noop, decide: noop, carryOn: noop }, { retry: noop, retryMilestone: noop, commitFirst: noop, setUpTests: (answer) => void asked.push(answer) });
-    const cards = homeActions([], others, { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop });
-    const offer = cards.find((card) => card.key === 'project:set_up_tests');
-    assert.deepEqual([offer?.kind, offer?.word, offer?.where, offer?.title, offer?.buttons.map((button) => button.label)], ['plan', 'Suggestion', 'This project', 'Set up tests for this project', ['Add it', 'Not now']]);
-    offer?.buttons.forEach((button) => button.run?.());
-    assert.deepEqual(asked, ['add', 'not_now']);
-    assert.match(renderToStaticMarkup(<ActionCards actions={offer ? [offer] : []} />), /<span class="k-actpill k-act-plan">Suggestion<\/span><span class="k-acard-where">This project<\/span>/);
-    // Answered: not offered again
-    assert.equal(feedOf({ ...without, offerTests: false }, undefined, { openChat: noop, answer: noop, decide: noop, carryOn: noop }, { retry: noop, retryMilestone: noop, commitFirst: noop, setUpTests: noop }).others.length, 0);
+    const { others } = feedOf(without, undefined, { openChat: noop, answer: noop, decide: noop, carryOn: noop }, { retry: noop, retryMilestone: noop, commitFirst: noop });
+    assert.deepEqual(others, []);
+    assert.deepEqual(homeActions([], others, { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop }), []);
+    // (what needs the owner there is only its slices: nothing of the project's own)
+    assert.deepEqual(needsOf(without, undefined).filter((need) => need.about !== 'slice'), []);
     const notProven = entriesOf(plan(milestone({ slices: [slice('09-dark.md', 'Dark mode', 'Build', { record: record('building', { tier: 'normal', notProven: true }) as never, checkSize: 'normal' })] })))[0];
     assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={notProven} tab="overview" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />), /<span class="k-hint">Foundation · slice 09 <span class="k-check k-check-normal"[^>]*>.*?Normal check<\/span> · not proven by tests /);
   });
@@ -1420,7 +1458,7 @@ suite("Relay's window draws only what changed (docs/plans/performance.md, item 1
     assert.doesNotMatch(shell, /useNow\(/);
     assert.match(shell, /<ClockProvider>/);
     const old = new Date(2026, 9, 3, 12, 0).getTime();
-    const list = (at: number, now?: number) => <ChatList rows={[{ id: 'a', title: 'Dashboard', agent: 'Lead', at, slice: undefined, state: 'open' as const }]} selected={undefined} onPick={noop} onNew={noop} now={now} old={0} onDeleteOld={noop} />;
+    const list = (at: number, now?: number) => <EarlierChats rows={[{ id: 'a', title: 'Dashboard', agent: 'Lead', at, slice: undefined, state: 'open' as const }]} onPick={noop} now={now} old={0} onDeleteOld={noop} />;
     // Given a time, that one
     assert.match(renderToStaticMarkup(list(old, new Date(2026, 10, 27, 15, 0).getTime())), /<span class="k-ci-at">3 Oct<\/span>/);
     // Given none: the shared clock's, and outside Relay's window the time it is (a day 40 days back reads the same either way)
@@ -1432,13 +1470,12 @@ suite("Relay's window draws only what changed (docs/plans/performance.md, item 1
 
   test('what the window reads from the plan is read once: the feed made from slices and needs already read is the same feed', () => {
     const acts = { openChat: noop, answer: noop, decide: noop, carryOn: noop };
-    const more = { retry: noop, retryMilestone: noop, commitFirst: noop, setUpTests: noop };
+    const more = { retry: noop, retryMilestone: noop, commitFirst: noop };
     const without = { ...plan(), check: null, offerTests: true };
     const afresh = feedOf(without, undefined, acts, more);
     const known = feedOf(without, undefined, acts, more, undefined, { entries: entriesOf(without), needs: needsOf(without, undefined) });
     assert.deepEqual(known.entries, afresh.entries);
     assert.deepEqual(known.others.map((row) => [row.key, row.title, row.actions.map((action) => action.label)]), afresh.others.map((row) => [row.key, row.title, row.actions.map((action) => action.label)]));
-    assert.ok(known.others.some((row) => row.key === 'project:set_up_tests'));
   });
 
   test('a chat is drawn again only for what is its own, not each time the window around it is', () => {

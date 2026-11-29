@@ -174,7 +174,8 @@ export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: 
   return sessions
     // (the owner's own chats: one Relay began (a slice's build, knowledge upkeep) opens from its slice or topic)
     // (never one with nothing to show: a chat Relay opened for a slice's job holds nothing until its agent is told how it ended)
-    .filter((session) => !session.parentSessionId && session.runner?.byOwner !== false && session.shows !== false)
+    // (never the project's own chat: that is the conversation on the Project page)
+    .filter((session) => !session.parentSessionId && session.runner?.byOwner !== false && session.shows !== false && !session.project)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 300)
     .map((session) => ({
@@ -488,48 +489,6 @@ export function cellOf(entry: SliceEntry): CellKind {
     return 'done';
   }
   return actionOf(entry) ?? (entry.group === 'active' ? 'work' : 'quiet');
-}
-
-/**
- * What comes next, in the roadmap's order: slices queued to start by themselves, ready to build, stopped, or waiting
- * for others; a milestone not planned yet. At most `max`.
- */
-export interface NextRow {
-  key: string;
-  entry?: SliceEntry;
-  milestone?: PlanMilestone;
-  text: string;
-  /** What starts it, when the owner can: build it now, plan the milestone. */
-  can?: 'build' | 'plan';
-}
-export function upNext(milestones: PlanMilestone[], entries: SliceEntry[], max = 6): NextRow[] {
-  const rows: NextRow[] = [];
-  for (const milestone of milestones) {
-    if (milestone.planning) {
-      rows.push({ key: `ms:${milestone.id}`, milestone, text: 'Lead is planning it' });
-      continue;
-    }
-    if (!milestone.slices.length && milestone.canPlan) {
-      rows.push({ key: `ms:${milestone.id}`, milestone, text: 'Not planned yet', can: 'plan' });
-      continue;
-    }
-    for (const entry of entries.filter((one) => one.milestone.id === milestone.id && (one.group === 'next' || one.group === 'later'))) {
-      const { slice } = entry;
-      const text = slice.queued
-        ? standingOf(entry).word
-        : entry.phase === 'stopped'
-          ? 'Stopped · its work is kept'
-          : !slice.hasSpec
-            ? 'Its plan is not written yet'
-            : slice.blockedOn.length
-              ? `Starts when ${slice.blockedOn.join(' and ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in`
-              : entry.group === 'next'
-                ? 'Ready to build'
-                : 'Waits its turn';
-      rows.push({ key: slice.specPath, entry, text, can: !slice.queued && entry.group === 'next' ? 'build' : undefined });
-    }
-  }
-  return rows.slice(0, max);
 }
 
 /**

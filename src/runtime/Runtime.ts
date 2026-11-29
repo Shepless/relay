@@ -20,6 +20,7 @@ import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
 import { MilestoneTags } from './slices/MilestoneTags';
+import { ProjectChats } from './sessions/ProjectChats';
 import { ProjectState } from './store/ProjectState';
 import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
 import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
@@ -173,6 +174,9 @@ export type SharedReading =
 type Answer<T> = T | undefined | Outcome<T> | Outcome<unknown>;
 type Handlers = { [K in RuntimeRequestName]: (params: RuntimeParams<K>) => Answer<RuntimeResult<K>> | Promise<Answer<RuntimeResult<K>>> };
 
+/** Said when something asks to rename, finish or delete the project's own chat. */
+const KEPT_CHAT = 'This is the project\'s own chat with the agent in charge. It is kept: it cannot be renamed, marked done or deleted.';
+
 const isOutcome = (value: unknown): value is Outcome<unknown> => typeof value === 'object' && value !== null && typeof (value as { ok?: unknown }).ok === 'boolean';
 
 /**
@@ -275,6 +279,8 @@ export class Runtime {
   readonly projectState: ProjectState;
   /** Each milestone's short tag, given once and kept. */
   readonly milestoneTags: MilestoneTags;
+  /** Each project's own chat with the agent in charge, and Relay's notes in it. */
+  readonly projectChats: ProjectChats;
   /** The full test run and its time budget (D.6). */
   readonly fullRuns: FullRuns;
   private fullRunTimer: NodeJS.Timeout | undefined;
@@ -307,6 +313,12 @@ export class Runtime {
     this.orchestration = new OrchestrationStore(this.core);
     this.projectState = new ProjectState(this.core, this.core.clock);
     this.milestoneTags = new MilestoneTags(this.core);
+    this.projectChats = new ProjectChats({
+      core: this.core,
+      journal: this.journal,
+      openClosed: (input) => this.sessions.openClosed(input),
+      agents: () => deps.agents?.() ?? [],
+    });
     this.activity = new Activity(this.orchestration, this.journal);
     this.recovery = this.core.transaction(() => ({ ...this.journal.recover(), ...this.orchestration.recover() }));
     if (Object.values(this.recovery).some((count) => count > 0)) {
@@ -350,8 +362,10 @@ export class Runtime {
         const index = packs.length
           ? `<knowledge-index>\nThis project keeps knowledge packs. Read one in full with the knowledge_get tool when your task touches it.\n${packs.map((pack) => `- ${pack.name}: ${pack.summary}`).join('\n')}\n</knowledge-index>`
           : '';
-        return [deps.preambleFor?.(session) ?? '', index].filter(Boolean).join('\n\n') || undefined;
+        // (the project's own chat: what Relay has left the owner in it, so its agent can say what Relay suggested)
+        return [deps.preambleFor?.(session) ?? '', index, this.projectChats.told(session.id) ?? ''].filter(Boolean).join('\n\n') || undefined;
       },
+      asideFor: (session) => this.projectChats.untold(session.id),
       mcpServersFor: (session) => [
         ...(deps.mcpServersFor?.(session) ?? []),
         ...(deps.mcpServer && this.toolServer.listening
@@ -974,7 +988,22 @@ export class Runtime {
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
       // (each says whether it holds anything to see: the chat list leaves out one that does not)
-      'sessions.list': () => journal.listSessions().map((session) => ({ ...session, shows: journal.lastShown(session.id) !== null })),
+      'sessions.list': () => {
+        const own = new Set(this.projectChats.all());
+        return journal.listSessions().map((session) => ({ ...session, shows: journal.lastShown(session.id) !== null, ...(own.has(session.id) ? { project: true } : {}) }));
+      },
+      'project.chat': (params) => this.projectChats.ensure(params.cwd, params.agentName),
+      'agent.chat': (params) => {
+        const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
+        // (one opened this way and never written in: the same one, so pressing twice leaves no empty chats behind)
+        const unused = journal.listSessions().find((session) => session.agentName === params.agentName && session.cwd === params.cwd && session.runner?.direct === true && session.state === 'stopped' && !this.projectChats.is(session.id) && journal.listItems(session.id).every((item) => item.kind === 'notice'));
+        if (unused) {
+          return unused;
+        }
+        const made = sessions.openClosed({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });
+        journal.setRunnerInfo(made.id, { runner: { ...(journal.getSession(made.id)?.runner ?? {}), direct: true } }, true);
+        return journal.getSession(made.id);
+      },
       'session.transcript': (params) => {
         const session = journal.getSession(params.sessionId);
         if (!session) {
@@ -1057,6 +1086,9 @@ export class Runtime {
         if (!ids.length) {
           return undefined;
         }
+        if (this.projectChats.is(params.sessionId)) {
+          return refuse('conflict', KEPT_CHAT);
+        }
         const tree = ids.map((id) => journal.getSession(id) as Session);
         const busy = tree.find((session) => session.state === 'working' || session.state === 'starting');
         if (busy) {
@@ -1098,6 +1130,9 @@ export class Runtime {
         if (!session || session.parentSessionId) {
           return session ? refuse('conflict', 'only a chat you started yourself can be marked done; a helper goes with the chat it helped in') : undefined;
         }
+        if (this.projectChats.is(session.id)) {
+          return refuse('conflict', KEPT_CHAT);
+        }
         if (params.done) {
           const busy = chatTree(this.core, session.id).map((id) => journal.getSession(id)).find((member) => member?.state === 'working' || member?.state === 'starting');
           if (busy) {
@@ -1119,6 +1154,9 @@ export class Runtime {
       },
       'session.setTitle': (params) => {
         const session = journal.getSession(params.sessionId);
+        if (session && this.projectChats.is(session.id)) {
+          return refuse('conflict', KEPT_CHAT);
+        }
         // (an empty title goes back to what was first asked)
         return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), title: params.title.trim().slice(0, 80) } }) : undefined;
       },
@@ -1220,7 +1258,7 @@ export class Runtime {
       'dashboard.get': () => {
         // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
         const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
-        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
+        return { ...buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() }), projectChats: this.projectChats.all() };
       },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
@@ -2250,6 +2288,8 @@ export class Runtime {
     return this.sessions.trimIdle({
       ...policy,
       spare: (session) => inCharge.has(session.id) || onTask.has(session.id),
+      // (the project's own chat is not one of the five: it is closed only for sitting idle, and a message starts it again)
+      kept: (session) => this.projectChats.is(session.id),
       finished: (session) => !!session.parentSessionId && !inJob.has(session.id),
     });
   }

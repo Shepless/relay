@@ -70,6 +70,10 @@ export const hostRequests = {
   'host.health.copy': { params: z.object({}), result: z.object({}) },
   /** Puts what was found away until something is found again. */
   'host.health.clear': { params: z.object({}), result: z.object({}) },
+  /** The project's own chat with the agent in charge (made when there is none yet): its id, and who it is with. */
+  'host.project.chat': { params: z.object({}), result: z.object({ sessionId: z.string().nullable(), agent: z.string().nullable(), problem: z.string().nullable() }) },
+  /** A button of one of Relay's notes in the project's chat was pressed: one of the note's own (by its id), or `not_now`. */
+  'host.note.act': { params: z.object({ id: z.string().min(1), action: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** What Relay checks when it starts working in a project, and what is left to set up. */
   'host.setup.get': { params: z.object({}), result: projectSetupSchema },
   /** Does one thing from the setup card (always the user's click); a problem says why it did not happen. */

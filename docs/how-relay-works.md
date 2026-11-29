@@ -45,7 +45,7 @@ which reports each committed change to the store. Parameters are checked against
 - `src/runtime/store/StoreCore.ts` is the only connection and the only writer. It runs transactions and hands
   each committed change to listeners. Most of the engine reacts to those change events.
 - **Migrations are forward-only** (`src/runtime/store/migrations.ts`). Each has a version number. A released
-  migration is never edited; a change to the schema is a new entry with the next number. There are 31 today. A
+  migration is never edited; a change to the schema is a new entry with the next number. There are 32 today. A
   database written by a newer Relay is left untouched and reported.
 - `src/runtime/store/transitions.ts` lists, for chats, turns, jobs, tasks, test runs, review loops, processes
   and worktrees, which state may follow which. A move that is not listed is refused. Slices and milestones are

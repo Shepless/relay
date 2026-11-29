@@ -9,13 +9,14 @@ import type { Plan, PlanMilestone, PlanSlice } from './contracts/plan';
 export interface Need {
   /** The same key wherever it is listed: `slice:<plan>`, `milestone:<id>`, or `need:<chat>:<what>` for what an agent asks. */
   key: string;
-  about: 'slice' | 'milestone' | 'chat' | 'project';
+  about: 'slice' | 'milestone' | 'chat';
   /**
    * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a slice its check and its
-   * builder could not settle (a new plan, or stop it), a commit to make first, the one-time offer to set up the
-   * project's tests, or what an agent asks (an answer, a decision, a chat that was cut off or stopped).
+   * builder could not settle (a new plan, or stop it), a commit to make first, or what an agent asks (an answer, a
+   * decision, a chat that was cut off or stopped). Never a suggestion of Relay's own: that is a note in the
+   * project's chat.
    */
-  why: 'agree' | 'review' | 'merge' | 'failed' | 'settle' | 'commit' | 'set_up_tests' | NeedsYou['kind'];
+  why: 'agree' | 'review' | 'merge' | 'failed' | 'settle' | 'commit' | NeedsYou['kind'];
   specPath?: string;
   milestoneId?: string;
   /** What an agent asks, when that is what is waited on: a slice whose own job asks carries it too. */
@@ -129,12 +130,27 @@ export function asksOfSlices(slices: Pick<PlanSlice, 'specPath' | 'record' | 'ch
   return tied;
 }
 
-/** The key of the one-time offer to set up a project's tests (D.8). */
-export const OFFER_TESTS_KEY = 'project:set_up_tests';
+/**
+ * What the agent in charge itself asks in the project's own chat (or that this chat was cut off or has a problem).
+ * It is read and answered in the conversation on the Project page, where it was asked, so it is no card in "Needs
+ * you"; it adds one to the count on the rail's Project, and to nothing else.
+ */
+export function projectAsks(dashboard: Dashboard | undefined): NeedsYou[] {
+  const own = new Set(dashboard?.projectChats ?? []);
+  return (dashboard?.needsYou ?? []).filter((ask) => own.has(ask.sessionId));
+}
 
-/** Everything that needs the owner, each thing once: slices in the roadmap's order, then milestones, then what agents ask that is no slice's. */
+/** How many things wait on the owner in a project, as the rail's Project, the project switcher and the menu bar count them: the cards of "Needs you", and one more while the agent in charge itself asks in the project's chat. */
+export const needsCount = (needs: Need[], dashboard: Dashboard | undefined): number => needs.length + (projectAsks(dashboard).length ? 1 : 0);
+
+/**
+ * Everything that needs the owner, each thing once: slices in the roadmap's order, then milestones, then what agents
+ * ask that is no slice's. Only decisions: what the agent in charge asks in the project's own chat is answered there
+ * (`projectAsks`), and what Relay itself suggests is a note in that chat.
+ */
 export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined): Need[] {
-  const asks = (dashboard?.needsYou ?? []).map((ask) => ({ key: askKey(ask), chatId: ask.chatId, runId: ask.runId, asks: ask.kind === 'answer' || ask.kind === 'decision', ask }));
+  const own = new Set(dashboard?.projectChats ?? []);
+  const asks = (dashboard?.needsYou ?? []).filter((ask) => !own.has(ask.sessionId)).map((ask) => ({ key: askKey(ask), chatId: ask.chatId, runId: ask.runId, asks: ask.kind === 'answer' || ask.kind === 'decision', ask }));
   const slices = (plan?.milestones ?? []).flatMap((milestone) => milestone.slices);
   const tied = asksOfSlices(slices, asks);
   const needs: Need[] = [];
@@ -155,15 +171,14 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   for (const asked of asks.filter((candidate) => !taken.has(candidate.key))) {
     needs.push({ key: asked.key, about: 'chat', why: asked.ask.kind, ask: asked.ask });
   }
-  // (once, for a project with no tests Relay can run: never again after Not now)
-  if (plan?.offerTests) {
-    needs.push({ key: OFFER_TESTS_KEY, about: 'project', why: 'set_up_tests' });
-  }
   return needs;
 }
 
-/** The plain chats with an agent at work: what Home lists under Active beside the slices being built. A slice's own chat is shown as its slice. */
-export const chatsAtWork = (dashboard: Dashboard | undefined): Work[] => (dashboard?.now ?? []).filter((work) => !work.slice);
+/**
+ * The plain chats with an agent at work: what the Project page lists under "Working now" beside the slices being
+ * built. A slice's own chat is shown as its slice; the project's own chat is the conversation beside the list.
+ */
+export const chatsAtWork = (dashboard: Dashboard | undefined): Work[] => (dashboard?.now ?? []).filter((work) => !work.slice && !(dashboard?.projectChats ?? []).includes(work.sessionId));
 
 /**
  * How a chat stands, said one way on its row in the list and at the top of its own page: something in it is asked
@@ -196,7 +211,7 @@ export function needKindOf(need: Need): NeedKind {
   if (need.about === 'chat' || need.ask || need.why === 'settle') {
     return 'question';
   }
-  return need.why === 'failed' ? 'failed' : need.why === 'agree' || need.why === 'set_up_tests' ? 'plan' : 'review';
+  return need.why === 'failed' ? 'failed' : need.why === 'agree' ? 'plan' : 'review';
 }
 
 /** How many needs there are of each kind. */

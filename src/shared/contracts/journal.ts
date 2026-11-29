@@ -56,6 +56,8 @@ export const sessionSchema = z.object({
    * nothing to show (one Relay opened for a job and has not written to yet) is in no list.
    */
   shows: z.boolean().optional(),
+  /** The project's own chat with the agent in charge (`ProjectChats`): shown on the Project page, never in a list of chats. */
+  project: z.boolean().optional(),
 });
 export type Session = z.infer<typeof sessionSchema>;
 

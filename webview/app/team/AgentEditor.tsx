@@ -393,7 +393,7 @@ export function AgentRead({ edit, team, values, instructions }: { edit: AgentEdi
  * An agent's page. It opens read (see AgentRead); Edit turns the same page into the form, and Save or Cancel turn it
  * back. A new agent starts as the form. Saving writes the file; nothing else is kept.
  */
-export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edit' }: { bridge: Bridge; agentName: string | undefined; scope: EditScope | undefined; /** How it opens: read, or as the form. */ start?: 'read' | 'edit' }) {
+export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edit', onChat }: { bridge: Bridge; agentName: string | undefined; scope: EditScope | undefined; /** How it opens: read, or as the form. */ start?: 'read' | 'edit'; /** "Chat with it", beside Edit while it is read: a chat with this agent alone. */ onChat?(name: string): void }) {
   const team = useTeam(bridge);
   const [isNew, setIsNew] = useState(!agentName);
   const [editing, setEditing] = useState(start === 'edit' || !agentName);
@@ -533,7 +533,10 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
                   edit?.canReset && scope === 'shared' ? { label: 'Reset to default', rare: true, run: () => setConfirm('reset') } : null,
                   removable ? { label: scope === 'project_change' ? "Remove this project's changes" : 'Delete this agent', danger: true, run: () => setConfirm('remove') } : null,
                 ]
-              : [{ label: 'Edit this agent', primary: true, disabled: !edit, run: () => setEditing(true) }]
+              : [
+                  onChat ? { label: 'Chat with it', icon: 'comment', title: `Starts a chat with ${name} alone. It is kept under Earlier chats.`, run: () => onChat(name) } : null,
+                  { label: 'Edit this agent', primary: true, disabled: !edit, run: () => setEditing(true) },
+                ]
           }
         />
       </ActionBar>

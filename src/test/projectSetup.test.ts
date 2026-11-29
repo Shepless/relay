@@ -64,7 +64,7 @@ suite('Setting up a project for Relay', () => {
     const by = Object.fromEntries(items.map((item) => [item.id, item]));
     assert.deepStrictEqual([by.check.state, by.copies.state, by.agents.state, by.branch], ['ok', 'ok', 'todo', undefined]);
     assert.match(by.check.detail, /`scripts\/dev\/ship-checks\.sh` \(from \.relay\/rules\.md\)/);
-    assert.deepStrictEqual(by.agents.actions, [{ id: 'team', label: 'Open the Team tab' }]);
+    assert.deepStrictEqual(by.agents.actions, [{ id: 'team', label: 'Open Agents' }]);
     assert.equal((await makeBranch(root, 'chore/relay-setup'))?.length ? 'refused' : 'made', 'refused');
   });
 

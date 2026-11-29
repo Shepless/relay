@@ -10,6 +10,7 @@ export { Button, IconButton } from './Button';
 export { ConfirmDialog, AskDialog, PickDialog, Notices, NOTICE_MS } from './Dialog';
 export { Changes, notesText, noteKey } from './Changes';
 export { SlideOver } from './SlideOver';
+export { RelayNote, coded } from './Note';
 import { Button, IconButton } from './Button';
 import { CHECK_WORD, type CheckSize } from '../../../src/shared/contracts/slices';
 

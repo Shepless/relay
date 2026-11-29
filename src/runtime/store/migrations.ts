@@ -680,4 +680,16 @@ CREATE TABLE milestone_tags (
 );
 `,
   },
+  {
+    // The project's own chat with the agent in charge (`ProjectChats`): which chat it is, one for each project, kept
+    // for good. The one place that says so: a chat is the project's chat when, and only when, its row is here.
+    version: 32,
+    sql: `
+CREATE TABLE project_chats (
+  project TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+`,
+  },
 ];

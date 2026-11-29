@@ -41,4 +41,25 @@ suite('The menu bar and notifications: what needs the owner', () => {
     stop();
     hub.dispose();
   });
+
+  test('what Lead itself asks in the project’s chat is counted once, as a question, and its notification opens the Project page', async () => {
+    const plan = { milestones: [], planReview: 'required' };
+    let dashboard: { needsYou: unknown[]; projectChats: string[] } = { needsYou: [], projectChats: ['own'] };
+    const hub = new ViewHub({ plan: { build: () => plan, tables: 'all', everyMs: 1 }, dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 } });
+    const told: [number, number][] = [];
+    const notices: Notice[] = [];
+    const stop = watchNeeds(hub, 'argus', { count: (n, by) => told.push([n, by.question]), notify: (notice) => notices.push(notice) });
+    await settle(10);
+    // (two questions of Lead's in the project's chat are still one on the rail's Project: they are answered there)
+    dashboard = { ...dashboard, needsYou: [ask({ sessionId: 'own', chatId: 'own', text: 'Build it now?' }), ask({ sessionId: 'own', chatId: 'own', questionId: 'q2', text: 'On which branch?' })] };
+    hub.changed({ table: 'items' });
+    await settle(20);
+    assert.deepEqual(told.at(-1), [1, 1]);
+    assert.deepEqual(notices, [
+      { title: 'Relay · argus', body: 'Lead asks: Build it now?', open: { kind: 'home' } },
+      { title: 'Relay · argus', body: 'Lead asks: On which branch?', open: { kind: 'home' } },
+    ]);
+    stop();
+    hub.dispose();
+  });
 });

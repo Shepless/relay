@@ -1,4 +1,4 @@
-import { needKinds, needsOf, type Need, type NeedKind } from '../../shared/needs';
+import { askKey, needKinds, needsCount, needsOf, projectAsks, type Need, type NeedKind } from '../../shared/needs';
 import type { Dashboard } from '../../shared/contracts/dashboard';
 import type { Plan } from '../../shared/contracts/plan';
 import type { ViewHub } from '../../runtime/views/ViewHub';
@@ -51,18 +51,25 @@ export function watchNeeds(views: ViewHub, project: string, out: { count(n: numb
       return;
     }
     const needs = needsOf(plan, dashboard);
+    // What the agent in charge itself asks in the project's chat is answered there: one more in the count (as on the
+    // rail's Project), a question by kind, and a notification that opens the Project page
+    const asks = projectAsks(dashboard);
     // (told whenever how many, or of which kinds, changes)
     const kinds = needKinds(needs);
+    kinds.question += asks.length ? 1 : 0;
     const now = JSON.stringify(kinds);
     if (now !== told) {
       told = now;
-      out.count(needs.length, kinds);
+      out.count(needsCount(needs, dashboard), kinds);
     }
     const first = !seen;
     const before = seen ?? new Set<string>();
-    seen = new Set(needs.map((need) => need.key));
+    seen = new Set([...needs.map((need) => need.key), ...asks.map(askKey)]);
     if (first) {
       return;
+    }
+    for (const ask of asks.filter((one) => !before.has(askKey(one)) && (one.kind === 'answer' || one.kind === 'decision'))) {
+      out.notify({ title: `Relay · ${project}`, body: `${ask.agent} ${ask.kind === 'answer' ? 'asks' : 'needs a decision'}: ${ask.text.split('\n')[0].slice(0, 160)}`, open: { kind: 'home' } });
     }
     for (const need of needs.filter((one) => !before.has(one.key))) {
       const notice = noticeOf(need, plan, project);

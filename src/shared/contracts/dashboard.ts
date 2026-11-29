@@ -131,5 +131,10 @@ export const dashboardSchema = z.object({
   /** Chats that are done, newest first. */
   recent: z.array(workSchema),
   usage: z.array(usageRowSchema),
+  /**
+   * The project's own chat with the agent in charge (one per project in this store): what is asked or worked on in
+   * it is read in the conversation on the Project page, so it is no card and no row (`src/shared/needs.ts`).
+   */
+  projectChats: z.array(z.string()).optional(),
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;

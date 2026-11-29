@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
-import { needKindOf, needsOf } from '../../shared/needs';
+import { needsOf } from '../../shared/needs';
 import type { Plan } from '../../shared/contracts/plan';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Runtime } from '../Runtime';
@@ -139,10 +139,9 @@ suite('The full test run and its budget; a project with no tests', function () {
     // (one file, one line, but with no tests to prove it: a normal check, never the quick one)
     assert.equal(runtime.orchestration.getLoop(loopId)?.config.tier, 'normal');
     await waitFor('its record', () => runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as never).notProven === true);
-    // The offer, as the one list of needs has it: once, as a suggestion (the plan kind)
+    // The offer to have tests set up is a note from Relay in the project's chat: it is no need of the owner's, offered or not
     const plan = { milestones: [], offerTests: true } as unknown as Plan;
-    const needs = needsOf(plan, undefined);
-    assert.deepEqual(needs.map((need) => [need.key, need.about, need.why, needKindOf(need)]), [['project:set_up_tests', 'project', 'set_up_tests', 'plan']]);
+    assert.deepEqual(needsOf(plan, undefined), []);
     assert.deepEqual(needsOf({ ...plan, offerTests: false }, undefined), []);
   });
 });

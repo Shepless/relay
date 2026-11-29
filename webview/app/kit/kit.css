@@ -2090,10 +2090,149 @@ button.k-file:hover {
   margin-left: auto;
 }
 
-/* Home (the owner, 2026-11-27, mock-up docs/design/mockups/project-home.html): the project's name and product, a
-   line on where it is, then two columns: Actions required as cards (each in its kind's colour, its buttons at its
-   foot on one row), Working now and Up next; beside them its milestones and what was done this week. Home across
-   every project has a card per project above the same parts. It fills the middle, as the Board does. */
+/* The Project page (the owner, 2026-11-29, mock-up docs/design/mockups/first-use-fixes.html, screens A): one slim
+   line on the project; then the conversation with the agent in charge, its message box at its foot, and beside it a
+   narrow column on where the project is (Needs you, Working now, Done, Milestones). It fills the middle. */
+.k-proj {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.k-proj-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--k-s-2) var(--k-s-3);
+  padding: var(--k-s-3) var(--k-s-5);
+  border-bottom: 1px solid var(--k-line);
+}
+.k-proj-head > h1 {
+  margin: 0;
+  font-size: var(--k-t-lg);
+  font-weight: 700;
+}
+.k-proj-head > .k-hline {
+  flex: 1 1 320px;
+  min-width: 0;
+  max-width: none;
+  font-size: var(--k-t-row);
+  color: var(--k-muted);
+}
+.k-proj-head > .k-hline b {
+  color: var(--k-fg);
+}
+.k-proj-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.k-conv {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.k-conv-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding: var(--k-s-2) var(--k-s-5);
+  font-size: var(--k-t-md);
+}
+.k-conv > .rl-chat {
+  border-top: 1px solid var(--k-line);
+}
+.k-side {
+  flex: none;
+  width: 360px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-5);
+  padding: var(--k-s-4);
+  border-left: 1px solid var(--k-line);
+}
+/* (in the narrow column a card takes the width, and a row's title is one line) */
+.k-side .k-acards {
+  grid-template-columns: minmax(0, 1fr);
+}
+.k-side .k-hrow-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-more {
+  display: flex;
+  margin-top: var(--k-s-1);
+}
+/* (a window too narrow for both: where the project is goes under the conversation, and the page scrolls) */
+.k-proj-narrow {
+  overflow-y: auto;
+}
+.k-proj-narrow > .k-proj-body {
+  flex: none;
+  flex-direction: column;
+}
+.k-proj-narrow .k-conv {
+  flex: none;
+  height: 70vh;
+}
+.k-proj-narrow .k-side {
+  width: auto;
+  overflow: visible;
+  border-left: 0;
+  border-top: 1px solid var(--k-line);
+}
+
+/* A note from Relay in a conversation: quiet, Relay's accent down its left; who and when, what it says, its buttons */
+.k-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--k-r-md);
+  background: var(--k-head);
+  font-size: var(--k-t-row);
+  color: var(--k-fg);
+}
+.k-note > p {
+  margin: 0;
+  line-height: 1.5;
+}
+.k-note-head {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-note-head > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.k-note-head > b {
+  font-weight: 600;
+  color: var(--k-fg);
+}
+.k-note-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--k-s-2);
+}
+
+/* Home across every project (the owner, 2026-11-27, mock-up docs/design/mockups/project-home.html): a card per
+   project, then two columns: Actions required as cards (each in its kind's colour, its buttons at its foot on one
+   row) and Working now; beside them the milestones under way and what was done this week. It fills the middle, as
+   the Board does. Its cards, rows and parts are the Project page's too. */
 .k-home {
   flex: 1;
   min-height: 0;
@@ -3475,18 +3614,7 @@ details.k-ev pre {
   font-size: var(--k-t-sm);
 }
 
-/* The Chats list: one list, newest first; a row is its name and when, and a line only while it works or asks */
-.k-clhead {
-  display: flex;
-  align-items: center;
-  gap: var(--k-s-2);
-  padding: var(--k-s-1) var(--k-s-1) 2px;
-}
-.k-clhead > b {
-  flex: 1;
-  font-size: var(--k-t-md);
-  font-weight: 600;
-}
+/* Earlier chats (the panel over the Project page): one list, newest first; a row is its name and when, and no more */
 .k-chatlist {
   display: flex;
   flex-direction: column;
@@ -3544,31 +3672,10 @@ details.k-ev pre {
   height: 7px;
   border-radius: 50%;
 }
-.k-ci-work {
-  width: 5px;
-  height: 5px;
-  border: 2px solid var(--k-work);
-  border-right-color: transparent;
-  animation: k-turn 0.9s linear infinite;
-}
-.k-ci-needs {
-  background: var(--k-needs);
-}
 .k-ci-at {
   font-size: var(--k-t-xs);
   color: var(--k-faint);
   white-space: nowrap;
-}
-.k-ci-sub {
-  grid-column: 2 / span 2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-}
-.k-ci-sub-needs {
-  color: var(--k-needs);
 }
 .k-cl-old {
   align-self: flex-start;
@@ -3836,12 +3943,6 @@ details.k-ev pre {
 }
 .k-fbody .viewer-bar {
   display: none;
-}
-.k-ci-shown {
-  background: var(--accent);
-}
-.k-ci-sub-shown {
-  color: var(--accent);
 }
 
 /* A file an agent showed while the owner was elsewhere: a notice at the window's foot, never a pop-up over their work */

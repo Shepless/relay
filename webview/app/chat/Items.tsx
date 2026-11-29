@@ -18,6 +18,8 @@ export interface ItemActions {
   openFile(path: string, line?: number): void;
   openDiff(path: string): void;
   answer(questionId: string, answer: { optionId: string } | { text: string } | { cancel: true }): void;
+  /** A button of one of Relay's notes in the project's chat: one of its own, by id, or `not_now`. */
+  note?(id: string, action: string): void;
   /** Signs in to the chat's AI tool with one of the methods it offers. */
   signIn?(methodId: string): void;
   /** The workers this session started, by dispatch id. */

@@ -110,6 +110,17 @@ export const runtimeRequests = {
     result: z.array(sessionSchema),
   },
   /**
+   * The project's own chat with the agent in charge: the one permanent conversation of the project in `cwd`, made
+   * now when there is none yet (its agent starts with the owner's first message). `agentName`: the agent in charge
+   * as the asker knows it; left out, the team's.
+   */
+  'project.chat': { params: z.object({ cwd: z.string().min(1), agentName: z.string().min(1).optional() }), result: sessionSchema },
+  /**
+   * "Chat with it": a chat with one agent alone, in `cwd`, opened at once with its agent not started (the owner's
+   * first message starts it). One made this way that was never written in is given again, not a second empty one.
+   */
+  'agent.chat': { params: z.object({ agentName: z.string().min(1), cwd: z.string().min(1) }), result: sessionSchema },
+  /**
    * A chat: its session, its turns and its items. With `afterUpdatedAt` (the newest `updatedAt` among the items the
    * asker already has), only the items written at or since then: an open chat catches up without the rest. `total`
    * is how many items the chat has and the sum of their revisions, always of the whole chat: an asker whose own copy

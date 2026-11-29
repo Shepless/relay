@@ -55,6 +55,11 @@ export interface SessionManagerDeps {
   permissions?: 'auto' | 'ask';
   /** Reads what turns change from git. Without it, turns carry no edits. */
   changes?: Changes;
+  /**
+   * Something Relay has to say to a chat's agent at the start of its next prompt, once (what Relay left the owner in
+   * the project's chat): never a message of its own, and no reply is asked for.
+   */
+  asideFor?(session: Session): string | undefined;
   /** After a restart, queued messages are sent when their chat is continued, instead of waiting for the user. */
   continueAfterRestart?: boolean;
   /** How long a stopped turn may take to return before its runner is closed. */
@@ -241,6 +246,17 @@ export class SessionManager {
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
   async open(input: OpenInput): Promise<Outcome<Session>> {
     return this.start(this.create(input), undefined);
+  }
+
+  /**
+   * Writes a chat's row with its agent not started: closed from the start, as one that sat idle is. The owner's first
+   * message to it starts its agent (`sendWhenLive`). For the project's own chat, which is there before it is used.
+   */
+  openClosed(input: OpenInput): Session {
+    const session = this.create(input);
+    this.deps.journal.setSessionState(session.id, 'stopped');
+    this.retired.add(session.id);
+    return this.deps.journal.getSession(session.id) as Session;
   }
 
   /** Writes a chat's row, with where it runs and what it may do: `starting`, its runner not started yet. */
@@ -855,14 +871,14 @@ export class SessionManager {
    * memory. Never one with a reply running, a message waiting or a question open, nor one of Relay's own, nor one
    * `spare` says is in the middle of work. They are marked as closed for sitting idle, so mail starts them again.
    */
-  async trimIdle(policy: { keep?: number; maxIdleMs?: number; spare?(session: Session): boolean; finished?(session: Session): boolean } = {}): Promise<string[]> {
+  async trimIdle(policy: { keep?: number; maxIdleMs?: number; spare?(session: Session): boolean; finished?(session: Session): boolean; kept?(session: Session): boolean } = {}): Promise<string[]> {
     const idle: IdleChat[] = [];
     for (const [sessionId, live] of this.live) {
       const session = this.deps.journal.getSession(sessionId);
       if (!session || session.state !== 'idle' || live.turnId || live.pumping || live.closing || this.deps.journal.queuedTurns(sessionId).length > 0 || this.deps.journal.isInternal(sessionId) || policy.spare?.(session)) {
         continue;
       }
-      idle.push({ id: sessionId, lastActivity: live.lastActivity, finished: policy.finished?.(session) === true });
+      idle.push({ id: sessionId, lastActivity: live.lastActivity, finished: policy.finished?.(session) === true, kept: policy.kept?.(session) === true });
     }
     const closing = idleToClose(idle, this.deps.clock.now(), policy.keep, policy.maxIdleMs);
     await Promise.all(
@@ -1144,6 +1160,11 @@ export class SessionManager {
         continue;
       }
       parts.push(...partsOf(item.payload));
+    }
+    // (what Relay has to say beside the message: only ahead of the owner's own words, and not with the preamble, which says it all)
+    const aside = !preamble && turn.source === 'user' ? this.deps.asideFor?.(session) : undefined;
+    if (aside) {
+      parts.unshift({ type: 'text', text: aside });
     }
     if (preamble) {
       parts.unshift({ type: 'text', text: preamble });

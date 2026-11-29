@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { settings } from '../host/settings';
@@ -7,6 +8,7 @@ import { recordsRoot } from '../runtime/records';
 import type { Runtime } from '../runtime/Runtime';
 import type { SetupItem } from '../shared/contracts/projectSetup';
 import type { TopicEdit } from '../shared/contracts/knowledge';
+import type { NoteAction } from '../shared/notes';
 import type { AgentSave, EditScope } from '../shared/contracts/team';
 import type { HostRequestName, UpdateTopic } from '../shared/contracts/webviewProtocol';
 import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
@@ -30,6 +32,17 @@ export interface ScreenParts {
   /** Tells the screens that what they show under this topic changed. */
   tell(topic: UpdateTopic): void;
 }
+
+/** The note that offers, once, to have a project's tests set up (D.8). */
+const TESTS_NOTE = 'tests';
+/** Buttons that ask the owner something first: cancelled, nothing was chosen. */
+const ASKS_FIRST = new Set(['setCheck']);
+/** What Relay did for a button, where how the project now stands does not say it. */
+const DID: Record<string, string> = {
+  setUpTests: 'Relay added "Set up tests for this project" to Side Requests.',
+  roadmapFrom: 'Lead is making the roadmap in a chat of its own, under Earlier chats.',
+  planRoadmap: 'Lead is planning the roadmap in a chat of its own, under Earlier chats.',
+};
 
 /** What the owner typed and sent in this project, kept for the message box's Up and Down. */
 const SAID = 'relay.said';
@@ -60,7 +73,129 @@ export function screenRequests(parts: ScreenParts) {
     return setupCache;
   };
 
+  /** Does one thing from the project's set-up (always the owner's click); a problem says why it did not happen. */
+  const fix = async (id: string): Promise<string | null> => {
+    const project = root();
+    if (!project) {
+      return 'Open a project folder first.';
+    }
+    let problem: string | null = null;
+    if (id === 'useCheck') {
+      const suggested = suggestCheck(project);
+      const rules = path.join(recordsRoot(project), 'rules.md');
+      if (suggested) {
+        fs.mkdirSync(path.dirname(rules), { recursive: true });
+        fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', suggested));
+      }
+    } else if (id === 'setCheck') {
+      problem = await plan.setCheck();
+    } else if (id === 'writeCopies') {
+      await fixCopies(project);
+    } else if (id === 'roadmapFrom') {
+      const file = planDocument(project);
+      problem = file ? await plan.planRoadmapFrom(file) : 'The plan document is no longer there.';
+    } else if (id === 'planRoadmap') {
+      problem = await plan.planRoadmap();
+    } else if (id === 'setUpTests') {
+      problem = await plan.setUpTests('add');
+    } else if (id === 'scm') {
+      await env.showGit();
+    } else if (id === 'branch') {
+      const name = await env.ask({ title: 'Make a branch', prompt: 'Relay adds finished work to this branch. Your uncommitted changes come along.', value: 'chore/relay-setup' });
+      problem = !name?.trim() ? null : /^[\w./-]+$/.test(name.trim()) ? await makeBranch(project, name.trim()) : 'A branch name may have letters, numbers, / . - and _ only.';
+    } else if (id === 'done') {
+      setupOpen = false;
+    }
+    setupCache = undefined;
+    tell('setup');
+    return problem;
+  };
+
+  // Relay's notes (the owner, 2026-11-29): what is left to set up is a quiet note in the project's own chat, with its
+  // buttons and "Not now", never a card or a count. Which notes there are is decided here, from the one reading of
+  // the project's set-up; the engine keeps them (`ProjectChats`), each written once.
+  /** What Relay would suggest now, by the id each note is kept under. */
+  const suggested = async (project: string): Promise<Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>> => {
+    const { items } = await setupOf(project);
+    const out = new Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>();
+    for (const item of items.filter((candidate) => candidate.state === 'todo')) {
+      if (item.id === 'check' && !suggestCheck(project)) {
+        // (no command, and none that looks like one: the project has no tests Relay can run. Offered once, with the
+        // way to have them set up; "Not now" is never asked again)
+        if (plan.get().offerTests) {
+          out.set(TESTS_NOTE, { text: 'Relay found no command that runs this project\'s tests. Until there are some, its slices are "not proven by tests" and each gets a reviewer. Relay can add a Side Request that sets them up.', actions: [{ id: 'setUpTests', label: 'Set up tests' }, { id: 'setCheck', label: 'Set the test command' }], item: 'check' });
+        }
+        continue;
+      }
+      // (agent files that cannot be read: a new set of them is a new suggestion)
+      out.set(item.id === 'agents' ? `agents:${createHash('sha1').update(item.detail).digest('hex').slice(0, 8)}` : item.id, { text: item.detail, actions: item.actions, item: item.id });
+    }
+    return out;
+  };
+  /** How the thing a note was about stands now, in a sentence: said when the owner chose a button, and when it went away by itself. */
+  const standsNow = async (project: string, item: SetupItem['id']): Promise<string | undefined> => {
+    const now = (await setupOf(project)).items.find((candidate) => candidate.id === item);
+    return now && now.state !== 'todo' ? now.detail : undefined;
+  };
+  const itemOfNote = (id: string): SetupItem['id'] => (id === TESTS_NOTE ? 'check' : (id.split(':')[0] as SetupItem['id']));
+  let syncing: Promise<void> = Promise.resolve();
+  /**
+   * Brings Relay's notes in the project's chat up to date: each new suggestion is left once; a waiting note whose
+   * reason went away by itself says so and closes. One at a time.
+   */
+  const syncNotes = (): Promise<void> => {
+    const next = syncing.then(async () => {
+      const project = root();
+      if (!project) {
+        return;
+      }
+      const wanted = await suggested(project);
+      for (const [id, note] of wanted) {
+        runtime.projectChats.post(project, { id, text: note.text, actions: note.actions }, env.leadAgent());
+      }
+      for (const note of runtime.projectChats.notes(project).filter((candidate) => candidate.state === 'open' && !wanted.has(candidate.id))) {
+        runtime.projectChats.settle(project, note.id, { state: 'gone', did: await standsNow(project, itemOfNote(note.id)) });
+      }
+    });
+    syncing = next.catch(() => undefined);
+    return next;
+  };
+
   const handlers = {
+    /** The project's own chat with the agent in charge, made when there is none yet. */
+    'host.project.chat': async () => {
+      const project = root();
+      const chat = project ? await runtime.request('project.chat', { cwd: project, ...(env.leadAgent() ? { agentName: env.leadAgent() } : {}) }) : undefined;
+      return { sessionId: chat?.ok ? chat.value.id : null, agent: chat?.ok ? chat.value.agentName : null, problem: chat && !chat.ok ? (chat.error.issues[0] ?? 'The chat could not be made.') : null };
+    },
+    /** The owner pressed a button of one of Relay's notes: one of its own (it is done, and the note says what Relay did), or "Not now". */
+    'host.note.act': async ({ id, action }: { id: string; action: string }) => {
+      const project = root();
+      const note = project ? runtime.projectChats.notes(project).find((candidate) => candidate.id === id && candidate.state === 'open') : undefined;
+      if (!project || !note) {
+        return { problem: 'That note is no longer waiting.' };
+      }
+      if (action === 'not_now') {
+        // (the one-time offer to have tests set up remembers it as it always did: never offered again)
+        if (id === TESTS_NOTE) {
+          await plan.setUpTests('not_now');
+        }
+        runtime.projectChats.settle(project, id, { state: 'not_now' });
+        return { problem: null };
+      }
+      const chosen = note.actions.find((candidate) => candidate.id === action);
+      if (!chosen) {
+        return { problem: 'That note has no such button.' };
+      }
+      const problem = await fix(action);
+      const stands = await standsNow(project, itemOfNote(id));
+      // (a button that asks first, the test command say, and was cancelled: nothing was chosen, and the note waits)
+      if (problem || (!stands && ASKS_FIRST.has(action))) {
+        return { problem };
+      }
+      runtime.projectChats.settle(project, id, { state: 'done', chose: chosen.label, did: stands ?? DID[action] });
+      return { problem: null };
+    },
     'host.knowledge.get': async () => knowledge.get(),
     'host.knowledge.read': async ({ name }: { name: string }) => knowledge.read(name),
     'host.knowledge.save': async ({ name, settings: chosen }: { name: string; settings: TopicEdit['settings'] }) => knowledge.save(name, chosen),
@@ -175,37 +310,9 @@ export function screenRequests(parts: ScreenParts) {
       return { root: project, items, open: setupOpen, openedAt: setupOpenedAt, hidden: !!left && env.state.get<string>(SETUP_HIDDEN) === left };
     },
     'host.setup.fix': async ({ id }: { id: string }) => {
-      const project = root();
-      if (!project) {
-        return { problem: 'Open a project folder first.' };
-      }
-      let problem: string | null = null;
-      if (id === 'useCheck') {
-        const suggested = suggestCheck(project);
-        const rules = path.join(recordsRoot(project), 'rules.md');
-        if (suggested) {
-          fs.mkdirSync(path.dirname(rules), { recursive: true });
-          fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', suggested));
-        }
-      } else if (id === 'setCheck') {
-        problem = await plan.setCheck();
-      } else if (id === 'writeCopies') {
-        await fixCopies(project);
-      } else if (id === 'roadmapFrom') {
-        const file = planDocument(project);
-        problem = file ? await plan.planRoadmapFrom(file) : 'The plan document is no longer there.';
-      } else if (id === 'planRoadmap') {
-        problem = await plan.planRoadmap();
-      } else if (id === 'scm') {
-        await env.showGit();
-      } else if (id === 'branch') {
-        const name = await env.ask({ title: 'Make a branch', prompt: 'Relay adds finished work to this branch. Your uncommitted changes come along.', value: 'chore/relay-setup' });
-        problem = !name?.trim() ? null : /^[\w./-]+$/.test(name.trim()) ? await makeBranch(project, name.trim()) : 'A branch name may have letters, numbers, / . - and _ only.';
-      } else if (id === 'done') {
-        setupOpen = false;
-      }
-      setupCache = undefined;
-      tell('setup');
+      const problem = await fix(id);
+      // (set from Settings: a note about the same thing closes by itself)
+      void syncNotes().catch(() => undefined);
       return { problem };
     },
     'host.setup.hide': async () => {
@@ -222,6 +329,19 @@ export function screenRequests(parts: ScreenParts) {
 
   return {
     handlers,
+    syncNotes,
+    /**
+     * Keeps Relay's notes up to date for as long as Relay runs: a moment after the start, then every half minute (what
+     * a project needs changes with no word to Relay: a `.env` written, packages installed).
+     */
+    watchNotes(): void {
+      const look = () => void syncNotes().catch(() => undefined);
+      const first = setTimeout(look, 4000);
+      const timer = setInterval(look, 30_000);
+      first.unref();
+      timer.unref();
+      env.onDispose(() => (clearTimeout(first), clearInterval(timer)));
+    },
     /** Opens the project setup card (asked for from a command or a link). */
     openSetup(): void {
       setupOpen = true;

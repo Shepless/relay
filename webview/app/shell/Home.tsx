@@ -1,12 +1,11 @@
 import { useState, type ReactNode } from 'react';
-import { useClock } from '../ui';
 import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { AskDialog, Button } from '../kit';
 import type { InboxRow } from '../next/Needs';
-import { NEED_KINDS, OFFER_TESTS_KEY, type NeedKind } from '../../../src/shared/needs';
+import { NEED_KINDS, type NeedKind } from '../../../src/shared/needs';
 import { hueOf, initialsOf } from '../projects';
-import { ACTION_WORD, actionOf, agoOf, cellOf, linksOf, doneThisWeek, inGroup, milestoneDone, milestoneLine, progressOf, projectLine, tagOf, upNext, type ActionKind, type SliceEntry } from './model';
+import { ACTION_WORD, actionOf, agoOf, cellOf, linksOf, progressOf, tagOf, type ActionKind, type SliceEntry } from './model';
 import { workingLine } from './Slices';
 
 /** One thing the owner has to do: of which kind, about what, why, and the buttons that do it right there. */
@@ -71,10 +70,8 @@ export function homeActions(
     }
   }
   for (const row of others) {
-    // (the one-time offer to set up the project's tests is a suggestion, in the plan kind's colour)
-    const offer = row.key === OFFER_TESTS_KEY;
-    const kind: ActionKind = offer ? 'plan' : row.key.startsWith('milestone:') ? (row.status === 'prob' ? 'failed' : 'review') : 'question';
-    out.push({ key: row.key, kind, ...(offer ? { word: 'Suggestion' } : {}), where: offer ? 'This project' : row.key.startsWith('milestone:') ? 'Milestone' : 'Chat', title: row.title, why: row.meta ?? '', buttons: row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open });
+    const kind: ActionKind = row.key.startsWith('milestone:') ? (row.status === 'prob' ? 'failed' : 'review') : 'question';
+    out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') ? 'Milestone' : 'Chat', title: row.title, why: row.meta ?? '', buttons: row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open });
   }
   return out.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
@@ -122,8 +119,8 @@ export function NeedDots({ kinds, counts }: { kinds?: Partial<Record<NeedKind, n
 /** How many actions there are of each kind. */
 export const kindsOf = (actions: { kind: NeedKind }[]): Partial<Record<NeedKind, number>> => actions.reduce<Partial<Record<NeedKind, number>>>((count, action) => ({ ...count, [action.kind]: (count[action.kind] ?? 0) + 1 }), {});
 
-/** The heading of one of Home's parts, its count beside it, and a link at its end. */
-function Part({ title, count, needs, link, children }: { title: string; count?: number; needs?: boolean; link?: { label: string; run(): void }; children: ReactNode }) {
+/** The heading of one part of the Project page (or of Home across projects), its count beside it, and a link at its end. */
+export function Part({ title, count, needs, link, children }: { title: string; count?: number; needs?: boolean; link?: { label: string; run(): void }; children: ReactNode }) {
   return (
     <section className="k-hpart" aria-label={title}>
       <h2 className="k-hpart-head">
@@ -231,7 +228,7 @@ export function WorkingRows({ rows, now, empty }: { rows: { project?: ProjectTag
       {rows.map(({ project, entry, chat, open }) =>
         entry ? (
           // (its stage, what is being done in it, and how long it has been going: the one rule, progressOf; no "usually takes")
-          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${entry.milestone.id} · ${entry.n}`} title={entry.slice.title} line={progressOf(entry, now).line} end={progressOf(entry, now).lasted} onOpen={open} />
+          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${tagOf(entry.milestone)} · ${entry.n}`} title={entry.slice.title} line={progressOf(entry, now).line} end={progressOf(entry, now).lasted} onOpen={open} />
         ) : chat ? (
           <Row key={`${project?.id ?? ''}:${chat.sessionId}`} tone="work" project={project} n="Chat" title={chat.title} line={workingLine(chat.root) ?? `${chat.root.agent}: working`} end={agoOf(chat.startedAt, now)} onOpen={open} />
         ) : null,
@@ -245,9 +242,9 @@ export function WorkingRows({ rows, now, empty }: { rows: { project?: ProjectTag
  * does now in one sentence, and when, with a dot before the time until the owner has opened it. Its proof, files
  * and where it is are on its page's done card; the commit is on its page's top line.
  */
-export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: SliceEntry; open(): void }[]; now: number }) {
+export function DoneRows({ rows, now, among }: { rows: { project?: ProjectTag; entry: SliceEntry; open(): void }[]; now: number; /** Every done slice these rows were taken from, when only the latest few are shown: a revert further down still counts. */ among?: SliceEntry[] }) {
   // (a slice taken back out by a revert says so, quietly; a revert's own title leads with a light "Revert:")
-  const shown = rows.map((row) => row.entry);
+  const shown = among ?? rows.map((row) => row.entry);
   if (!rows.length) {
     return <p className="k-hempty">Nothing finished in the last 7 days.</p>;
   }
@@ -292,171 +289,5 @@ export function MilestoneBar({ milestone, entries }: { milestone: PlanMilestone;
         <i key={entry.slice.specPath} className={`k-mbar-${cellOf(entry)}`} />
       ))}
     </span>
-  );
-}
-
-export interface ProjectHomeProps {
-  project: ProjectTag;
-  milestones: PlanMilestone[];
-  entries: SliceEntry[];
-  actions: HomeAction[];
-  /** Plain chats with an agent at work. */
-  chats: Work[];
-  /** The product: running and where, or not. */
-  product?: { state: string; url: string | null };
-  /** The time now; left out, the shared clock's (`useClock`). */
-  now?: number;
-  onSlice(specPath: string): void;
-  onChat(sessionId: string): void;
-  onMilestone(id: string): void;
-  onRoadmap(): void;
-  onBoard(): void;
-  onProduct(): void;
-  onBuild(specPath: string): void;
-  onPlanMilestone(id: string, title: string): void;
-  onNewChat?(): void;
-  /** Shown when there is no roadmap yet. */
-  empty?: ReactNode;
-}
-
-/**
- * A project's Home (the owner, 2026-11-27, mock-up docs/design/mockups/project-home.html): its name, folder and
- * product; one line on where it is; then Actions required, Working now and Up next beside its milestones and what
- * was done this week.
- */
-export function HomePage(props: ProjectHomeProps) {
-  const { project, milestones, entries, actions, chats, product } = props;
-  const now = useClock(props.now);
-  const working = inGroup(entries, 'active');
-  const line = projectLine(milestones, entries, { needs: actions.length, chats: chats.length });
-  const next = upNext(milestones, entries);
-  const done = doneThisWeek(entries, now);
-  return (
-    <div className="k-home">
-      <header className="k-hhead">
-        <ProjectMark project={project} size="lg" />
-        <div className="k-hhead-name">
-          <h1>{project.name}</h1>
-        </div>
-        <button type="button" className="k-hprod" onClick={props.onProduct} title="Open Product">
-          <span className={`k-map-dot k-map-dot-${product?.state === 'running' ? 'done' : product?.state === 'failed' ? 'bad' : product?.state === 'starting' || product?.state === 'stopping' ? 'work' : 'quiet'}`} aria-hidden="true" />
-          {product?.state === 'running' ? (
-            <>
-              Product running{product.url ? <span className="k-hprod-url">{product.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}</span> : null}
-            </>
-          ) : product?.state === 'starting' ? (
-            'Product starting'
-          ) : product?.state === 'failed' ? (
-            'Product could not start'
-          ) : (
-            'Product stopped'
-          )}
-        </button>
-        {props.onNewChat ? (
-          <Button variant="primary" icon="add" onClick={props.onNewChat}>
-            New chat
-          </Button>
-        ) : null}
-      </header>
-      {props.empty}
-      {milestones.length ? (
-        <p className="k-hline">
-          {line.milestone ? (
-            <>
-              <b>
-                {tagOf(line.milestone)} {line.milestone.title}
-              </b>{' '}
-            </>
-          ) : null}
-          {line.text}
-        </p>
-      ) : null}
-      <div className="k-hgrid">
-        <div className="k-hcol">
-          {/* (a part with nothing in it is not shown: the line above says, once, that nothing needs you or is being built) */}
-          {actions.length ? (
-            <Part title="Actions required" count={actions.length} needs>
-              <ActionCards actions={actions} />
-            </Part>
-          ) : null}
-          {working.length + chats.length ? (
-            <Part title="Working now" count={working.length + chats.length} link={{ label: 'Board', run: props.onBoard }}>
-              <WorkingRows
-                rows={[...working.map((entry) => ({ entry, open: () => props.onSlice(entry.slice.specPath) })), ...chats.map((chat) => ({ chat, open: () => props.onChat(chat.sessionId) }))]}
-                now={now}
-                empty="Nothing is being built or answered right now."
-              />
-            </Part>
-          ) : null}
-          {next.length ? (
-            <Part title="Up next">
-              <div className="k-hrows">
-                {next.map((row) =>
-                  row.entry ? (
-                    <Row
-                      key={row.key}
-                      tone={row.entry.slice.queued ? 'work' : 'quiet'}
-                      n={`${tagOf(row.entry.milestone)} · ${row.entry.n}`}
-                      title={row.entry.slice.title}
-                      line={row.text}
-                      end={row.can === 'build' ? <Button size="sm" onClick={(event) => (event.stopPropagation(), props.onBuild((row.entry as SliceEntry).slice.specPath))}>Build</Button> : null}
-                      onOpen={() => props.onSlice((row.entry as SliceEntry).slice.specPath)}
-                    />
-                  ) : row.milestone ? (
-                    <Row
-                      key={row.key}
-                      tone="quiet"
-                      n={tagOf(row.milestone)}
-                      title={row.milestone.title}
-                      line={row.text}
-                      end={row.can === 'plan' ? <Button size="sm" onClick={(event) => (event.stopPropagation(), props.onPlanMilestone((row.milestone as PlanMilestone).id, (row.milestone as PlanMilestone).title))}>Plan it</Button> : null}
-                      onOpen={() => props.onMilestone((row.milestone as PlanMilestone).id)}
-                    />
-                  ) : null,
-                )}
-              </div>
-            </Part>
-          ) : null}
-          {/* (what was done sits with the work, under it; the right column is the plan) */}
-          <Part title="Done in the last 7 days" count={done.length}>
-            <DoneRows rows={done.map((entry) => ({ entry, open: () => props.onSlice(entry.slice.specPath) }))} now={now} />
-          </Part>
-        </div>
-        <div className="k-hcol">
-          {milestones.length ? (
-            <Part title="Milestones" link={{ label: 'Roadmap', run: props.onRoadmap }}>
-              <div className="k-mlist">
-                {milestones.map((milestone) =>
-                  // (a finished milestone is one quiet line: its bar, its count and "Done" would say the same thing three times)
-                  milestoneDone(milestone, entries) ? (
-                    <button key={milestone.id} type="button" className="k-mrow k-mrow-done" onClick={() => props.onMilestone(milestone.id)}>
-                      <span className="k-mrow-top">
-                        <span className="k-mrow-id">{tagOf(milestone)}</span>
-                        <b>{milestone.title}</b>
-                        <span className="k-mrow-line">{milestoneLine(milestone, entries, now)}</span>
-                      </span>
-                    </button>
-                  ) : (
-                  <button key={milestone.id} type="button" className={`k-mrow${milestone === line.milestone ? ' k-mrow-now' : ''}`} onClick={() => props.onMilestone(milestone.id)}>
-                    <span className="k-mrow-top">
-                      <span className="k-mrow-id">{tagOf(milestone)}</span>
-                      <b>{milestone.title}</b>
-                      {milestone.slices.length ? (
-                        <span className="k-mrow-n">
-                          {milestone.slices.filter((slice) => entries.some((entry) => entry.slice === slice && entry.phase === 'done')).length} / {milestone.slices.length}
-                        </span>
-                      ) : null}
-                    </span>
-                    <MilestoneBar milestone={milestone} entries={entries} />
-                    <span className="k-mrow-line">{milestoneLine(milestone, entries, now)}</span>
-                  </button>
-                  ),
-                )}
-              </div>
-            </Part>
-          ) : null}
-        </div>
-      </div>
-    </div>
   );
 }

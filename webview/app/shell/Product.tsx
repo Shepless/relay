@@ -11,7 +11,7 @@ import { DoneRows } from './Home';
 import { StatusDot } from './Slices';
 
 /**
- * Product (docs/plans/relay-app.md, B.3a and B.3b; the approved design's Product screens): each project's running
+ * Run (named Product until 2026-11-29; docs/plans/relay-app.md, B.3a and B.3b; the approved design's Product screens): each project's running
  * product has its own place: one page (the owner, 2026-11-29), its state said once with Open in browser, Restart and
  * Start or Stop; what is new in it; its services; your data; how it runs. A service's live log, the backups with
  * Restore, and how it runs in full each open in place, with a way back.
@@ -42,7 +42,7 @@ const sizeOf = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} G
 const toneOf = (state: ProductService['state']) => (state === 'running' ? 'done' : state === 'exited' ? 'bad' : state === 'starting' ? 'work' : 'quiet');
 const serviceSays = (service: ProductService) => (service.state === 'running' ? 'Running' : service.state === 'exited' ? `Stopped${service.exitCode !== null ? ` · exit code ${service.exitCode}` : ''}` : service.state === 'starting' ? 'Starting' : 'Stopped');
 
-/** Product: its one page, and the pages it opens in place (a service, the backups, how it runs). */
+/** Run: its one page, and the pages it opens in place (a service, the backups, how it runs). */
 export function ProductPage({ bridge, project, running, services, picked, onPick, act, entries, now: given }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions; entries: SliceEntry[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
   const now = useClock(given);
   const view = running.view;
@@ -52,7 +52,7 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   if (!view.recipe) {
     return (
       <>
-        <PageTitle>Product</PageTitle>
+        <PageTitle>Run</PageTitle>
         <ActionBar>
           <BarActions actions={[{ label: 'Ask Lead to set it up', primary: true, run: () => running.setup() }]} />
         </ActionBar>
@@ -98,7 +98,8 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   const state = running.now.state;
   const on = state === 'running';
   const run = view.run;
-  const word = on ? 'Running' : state === 'starting' ? 'Starting…' : state === 'stopping' ? 'Stopping…' : state === 'failed' ? 'It did not start' : 'Stopped';
+  // (the same words as the pill on the Project page: "Not running" there is "Not running" here)
+  const word = on ? 'Running' : state === 'starting' ? 'Starting…' : state === 'stopping' ? 'Stopping…' : state === 'failed' ? 'It did not start' : 'Not running';
   // (a run's time is when it last started or stopped: running, what came in since it started; stopped, since it ran)
   const since = run?.startedAt;
   const fresh = entries

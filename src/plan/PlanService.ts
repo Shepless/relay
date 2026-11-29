@@ -281,22 +281,28 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
   /** Starts a chat with the agent in charge and gives it its first message. */
   /** The chat the last `ask` opened. */
   let asked: string | undefined;
-  const ask = async (text: string, title: string, what?: string): Promise<string | null> => {
+  const ask = async (text: string, title: string, what?: string, /** Said in the project's own chat, where the owner already talks to the agent in charge, not in a chat of its own. */ here = false): Promise<string | null> => {
     asked = undefined;
     const root = rootOf();
     const agent = lead();
     if (!root || !agent) {
       return !root ? 'Open a project folder first.' : 'There is no agent to give this to. Add one in the Team tab.';
     }
-    const opened = await runtime.request('session.open', { agentName: agent, cwd: root });
+    const opened = here ? await runtime.request('project.chat', { cwd: root, agentName: agent }) : await runtime.request('session.open', { agentName: agent, cwd: root });
     if (!opened.ok) {
       return opened.error.issues[0] || 'The agent could not be started.';
     }
-    asked = opened.value.id;
     // (in the app the records are outside the project: the agent is told where they really are)
-    await runtime.request('session.send', { sessionId: opened.value.id, text: recordsInProject(root) ? text : text.replace(/(^|[\s`("'])\.relay\//g, `$1${recordsShown(root)}/`) });
-    // (named for what it is for, so it can be told apart on the Dashboard and in History)
-    await runtime.request('session.setTitle', { sessionId: opened.value.id, title });
+    const sent = await runtime.request('session.send', { sessionId: opened.value.id, text: recordsInProject(root) ? text : text.replace(/(^|[\s`("'])\.relay\//g, `$1${recordsShown(root)}/`) });
+    if (here && !sent.ok) {
+      // (the project's chat failed or was cut off, and is the owner's to resume: nothing was handed over)
+      return 'Lead\'s chat is not running. Open Project, resume it, and try this again.';
+    }
+    asked = opened.value.id;
+    // (named for what it is for, so it can be told apart on the Dashboard and in History; the project's chat has no name)
+    if (!here) {
+      await runtime.request('session.setTitle', { sessionId: opened.value.id, title });
+    }
     if (what !== undefined) {
       planning = { ...planning, [what.toLowerCase()]: opened.value.id };
       env.state.set(PLANNING, planning);
@@ -1088,6 +1094,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
           .filter(Boolean)
           .join('\n\n'),
         `Fix: ${title}`,
+        undefined,
+        // (the owner, 2026-11-29: "Fix it with Lead" carries on in the conversation beside the failure)
+        true,
       );
       if (!problem && asked) {
         const specPath = target.specPath;

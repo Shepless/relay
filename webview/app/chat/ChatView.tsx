@@ -34,6 +34,8 @@ export interface ChatInside {
   openSliceOfRun?(runId: string): void;
   /** A slice started from a chat, as its card in the reply (stage 2, B.3). */
   sliceCard?(specPath: string): ReactNode;
+  /** Agents, where a note from Relay about agent files leads. */
+  openAgents?(): void;
 }
 
 /** The AI tools by the names the owner knows them by, for the chip beside the message box. */
@@ -44,7 +46,7 @@ const TOOL_NAMES: Record<string, string> = { claude: 'Claude Code', codex: 'Code
  * for what is its own (its chat, what it reads, what Relay's window hands it): the window around it being drawn
  * again, for anything else, does not draw the chat.
  */
-export const ChatView = memo(function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside }) {
+export const ChatView = memo(function ChatView({ bridge, sessionId: initial, embedded = false, inside, project = false }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside; /** The project's own chat, on the Project page: it has no name of its own, and nothing to rename or delete. */ project?: boolean }) {
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
   // (renaming is under More: the name being typed, while it is)
   const [renaming, setRenaming] = useState<string | undefined>();
@@ -228,6 +230,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       openFile: (path, line) => now().openFile(path, line),
       openDiff: (path) => now().openDiff(path),
       answer: (questionId, answer) => now().answer(questionId, answer),
+      note: (id, action) => now().note?.(id, action),
       signIn: (methodId) => now().signIn?.(methodId),
       openChat: (id) => now().openChat?.(id),
       iconOf: (name) => now().iconOf?.(name),
@@ -285,6 +288,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         say(reply);
       });
     },
+    // (a button of one of Relay's notes: done by the host, which then says on the note what was chosen; agent files are looked at under Agents)
+    note: (id, action) => (action === 'team' ? inside?.openAgents?.() : void bridge.host('host.note.act', { id, action }).then(say)),
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
     workers,
     // A helper's chat opens beside this one. (From a chat that is itself beside another, it opens in a tab.)
@@ -314,7 +319,10 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const tabbed = !!open && narrow && !!job && !embedded && !session.parentSessionId;
   const chat = (
     <div className={`chat${embedded ? ' embedded' : ''}${tabbed ? ' tabbed' : ''}`} hidden={!!open && narrow && !tabbed}>
-      {inside && !embedded ? (
+      {inside && !embedded && project ? (
+        // (the project's own chat is the Project page's conversation: the page names it, and it is never renamed or deleted)
+        <div className="chat-about" />
+      ) : inside && !embedded ? (
         <>
           {/* (inside Relay its top is the page bar: its name, and ⋯ for renaming or deleting it; the owner, 2026-11-27) */}
           <PageTitle>{chatTitle(session) || `${session.agentName}'s chat`}</PageTitle>

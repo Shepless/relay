@@ -20,6 +20,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     // (a job starting or ending changes where its slice stands; a question asked in a chat is an item, so every table counts)
     plan: { build: host('host.plan.get'), tables: 'all', topics: ['plan', 'team'], everyMs: 250 },
     dashboard: { build: () => runtimeValue('dashboard.get'), tables: 'all', everyMs: 250 },
+    // (the project's own chat: which one it is, made the first time the Project page asks)
+    projectChat: { build: host('host.project.chat'), tables: ['sessions'], topics: ['team'], everyMs: 1000 },
     proposals: { build: () => runtimeValue('proposals.list'), tables: ['proposals'] },
     sessions: { build: () => runtimeValue('sessions.list'), tables: ['sessions'], everyMs: 250 },
     subs: { build: host('host.subs.get'), tables: ['usage_limits', 'sessions'], topics: ['subs', 'team'], everyMs: 500 },

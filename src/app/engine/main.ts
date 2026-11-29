@@ -347,6 +347,8 @@ async function main(): Promise<void> {
     return null;
   });
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
+  // What is left to set up is a note from Relay in the project's chat, kept up to date while Relay runs
+  screens.watchNotes();
   screenHandlers = {
     ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }),
     ...screens.handlers,

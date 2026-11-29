@@ -31,29 +31,25 @@ import type { FileHistoryRow } from '../../../src/shared/contracts/slices';
 
 
 
-/** Chats: every conversation, slice chats and free ones, newest first. */
-export function ChatList({ rows, selected, onPick, onNew, now: given, old, onDeleteOld, shown = {} }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; old: number; onDeleteOld(): void; /** Chats whose agent showed a file while the owner was elsewhere, until opened. */ shown?: Record<string, string> }) {
+/**
+ * Earlier chats (the owner, 2026-11-29, docs/design/mockups/first-use-fixes.html, screen A3): the old chats, one line
+ * each, newest first, in the panel over the Project page; a row opens its chat, to read and carry on. A row has no
+ * state ("is working", "asks you"): those are in Needs you and Working now. At its foot, "Delete chats older than a
+ * week", when there are any.
+ */
+export function EarlierChats({ rows, onPick, now: given, old, onDeleteOld }: { rows: ChatRow[]; onPick(id: string): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; old: number; onDeleteOld(): void }) {
   const now = useClock(given);
-  // (the owner, 2026-11-27, docs/design/mockups/chat.html: one list, newest first; each row its name and when, and a
-  // second line only while its agent works or asks something)
   return (
     <>
-      <div className="k-clhead">
-        <b>Chats</b>
-        <Button size="sm" icon="add" onClick={onNew}>
-          New chat
-        </Button>
-      </div>
       <div className="k-chatlist">
         {rows.map((row) => (
-          <button type="button" key={row.id} className="k-ci" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
-            <span className={`k-ci-dot${row.state === 'work' ? ' k-ci-work' : row.state === 'needs' ? ' k-ci-needs' : shown[row.id] ? ' k-ci-shown' : ''}`} aria-hidden="true" />
+          <button type="button" key={row.id} className="k-ci" onClick={() => onPick(row.id)}>
+            <span className="k-ci-dot" aria-hidden="true" />
             <b>{row.title}</b>
             <span className="k-ci-at">{dayOf(row.at, now)}</span>
-            {row.state === 'work' ? <span className="k-ci-sub">{row.agent} is working</span> : row.state === 'needs' ? <span className="k-ci-sub k-ci-sub-needs">{row.agent} asks you</span> : shown[row.id] ? <span className="k-ci-sub k-ci-sub-shown">{row.agent} showed you a file</span> : null}
           </button>
         ))}
-        {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
+        {!rows.length ? <p className="k-empty">No earlier chats.</p> : null}
       </div>
       {old ? (
         <button type="button" className="k-ghost k-cl-old" onClick={onDeleteOld}>

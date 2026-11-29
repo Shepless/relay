@@ -1,6 +1,8 @@
 import { Fragment, memo, useEffect, useState, type ReactNode } from 'react';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
+import { noteOf } from '../../../src/shared/notes';
+import { RelayNote } from '../kit';
 import { Markdown } from '../Markdown';
 import { STATE, useNow } from '../ui';
 import { shortIds, type ItemActions } from './Items';
@@ -85,6 +87,15 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
   const queued = turn?.state === 'queued';
   const replied = running || exchange.shown.length > 0 || exchange.built.length > 0 || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
   const quiet = opening?.kind === 'report' || opening?.kind === 'kickoff' || opening?.kind === 'task';
+  // A note from Relay is the whole exchange: what it suggests, and its buttons (or what became of it)
+  const note = exchange.note ? noteOf(exchange.note) : undefined;
+  if (note) {
+    return (
+      <section className="k-ex">
+        <RelayNote when={clock(note.at)} text={note.text} state={note.state} chose={note.chose} did={note.did} actions={note.actions} onAct={(action) => actions.note?.(note.id, action)} />
+      </section>
+    );
+  }
   return (
     <section className="k-ex" data-turn={turn?.id}>
       {opening ? <OpeningView opening={opening} queued={queued} actions={actions} agent={agent} loopTitles={loopTitles} /> : null}

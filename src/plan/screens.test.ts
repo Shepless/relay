@@ -253,6 +253,96 @@ suite('The screens’ parts, wherever Relay runs', () => {
     // (a file outside the chat's folder has no changes of the chat's to show)
     assert.strictEqual(await h['host.openDiff']({ sessionId: chat.id, path: path.join(tmp, 'elsewhere.txt') }), undefined);
   });
+  suite('Relay’s notes in the project’s chat', () => {
+    /** A project in git that keeps a check script, and has packages and settings git does not keep. */
+    const withThingsToSetUp = () => {
+      const made = inTheApp();
+      const { root } = made;
+      fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'scripts', 'check.sh'), '#!/bin/sh\nexit 0\n');
+      fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n.env\n');
+      fs.mkdirSync(path.join(root, 'node_modules', 'x'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'node_modules', 'x', 'index.js'), '');
+      fs.writeFileSync(path.join(root, '.env'), 'A=1\n');
+      execFileSync('git', ['add', '.'], { cwd: root });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one'], { cwd: root });
+      return made;
+    };
+    const notes = (root: string) => runtime.projectChats.notes(root).map((note) => [note.id, note.state, note.actions.map((action) => action.label)]);
+
+    test('what is left to set up is left as notes, once each, with their buttons; nothing is sent to the agent', async () => {
+      const { root, screens } = withThingsToSetUp();
+      await screens.syncNotes();
+      assert.deepStrictEqual(notes(root), [
+        ['check', 'open', ['Use scripts/check.sh', 'Something else…']],
+        ['copies', 'open', ['Give copies what they need']],
+      ]);
+      const [check, copies] = runtime.projectChats.notes(root);
+      assert.strictEqual(check.text, 'Relay does not know how to test this project\'s builds. It looks like `scripts/check.sh` does.');
+      assert.strictEqual(copies.text, 'Each build works in its own copy of the project, made from git, so it would be missing node_modules and .env. Without them its tests cannot run.');
+      const chat = runtime.projectChats.of(root);
+      assert.strictEqual(chat?.agentName, 'Lead');
+      assert.strictEqual(runtime.journal.listTurns(chat?.id as string).length, 0);
+      await screens.syncNotes();
+      assert.strictEqual(runtime.projectChats.notes(root).length, 2, 'looked at again: the same two notes');
+    });
+
+    test('a button pressed: it is done, and the note says what was chosen and how things stand now', async () => {
+      const { root, records, screens } = withThingsToSetUp();
+      await screens.syncNotes();
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: 'copies', action: 'writeCopies' }), { problem: null });
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(records, 'worktrees.json'), 'utf8')), { link: ['node_modules'], copy: ['.env'] });
+      const copies = runtime.projectChats.notes(root).find((note) => note.id === 'copies');
+      assert.deepStrictEqual([copies?.state, copies?.chose, copies?.did], ['done', 'Give copies what they need', 'A build\'s own copy gets node_modules and .env.']);
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: 'check', action: 'useCheck' }), { problem: null });
+      const check = runtime.projectChats.notes(root).find((note) => note.id === 'check');
+      assert.deepStrictEqual([check?.state, check?.chose, check?.did], ['done', 'Use scripts/check.sh', 'Relay tests each build with `scripts/check.sh` (from this project\'s rules).']);
+      // (a note at rest takes no more buttons, and is not left again)
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: 'check', action: 'useCheck' }), { problem: 'That note is no longer waiting.' });
+      await screens.syncNotes();
+      assert.strictEqual(runtime.projectChats.notes(root).length, 2);
+    });
+
+    test('"Not now" puts a note away for good; a button that asks first and is cancelled leaves it waiting', async () => {
+      const { root, screens } = withThingsToSetUp();
+      await screens.syncNotes();
+      // ("Something else…" asks for the command; here the owner cancels)
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: 'check', action: 'setCheck' }), { problem: null });
+      assert.strictEqual(runtime.projectChats.notes(root).find((note) => note.id === 'check')?.state, 'open');
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: 'check', action: 'not_now' }), { problem: null });
+      assert.strictEqual(runtime.projectChats.notes(root).find((note) => note.id === 'check')?.state, 'not_now');
+      await screens.syncNotes();
+      assert.deepStrictEqual(notes(root).map(([id, state]) => [id, state]), [['check', 'not_now'], ['copies', 'open']], 'not suggested again');
+    });
+
+    test('what a waiting note was about went away by itself: the note says so and closes', async () => {
+      const { root, records, screens } = withThingsToSetUp();
+      await screens.syncNotes();
+      // (set from Settings, by hand, or by an agent: not from the note)
+      fs.mkdirSync(records, { recursive: true });
+      fs.writeFileSync(path.join(records, 'worktrees.json'), JSON.stringify({ link: ['node_modules'], copy: ['.env'] }));
+      await screens.handlers['host.setup.fix']({ id: 'done' });
+      await screens.syncNotes();
+      const copies = runtime.projectChats.notes(root).find((note) => note.id === 'copies');
+      assert.deepStrictEqual([copies?.state, copies?.did], ['gone', 'A build\'s own copy gets node_modules and .env.']);
+    });
+
+    test('a project with no tests at all is offered, once, to have them set up: a note, never a need', async () => {
+      const { root, records, screens, plan } = inTheApp();
+      fs.writeFileSync(path.join(root, 'a.txt'), 'a\n');
+      execFileSync('git', ['add', '.'], { cwd: root });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one'], { cwd: root });
+      fs.mkdirSync(records, { recursive: true });
+      fs.writeFileSync(path.join(records, 'roadmap.md'), '# Roadmap\n');
+      await screens.syncNotes();
+      assert.deepStrictEqual(notes(root), [['tests', 'open', ['Set up tests', 'Set the test command']]]);
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: 'tests', action: 'not_now' }), { problem: null });
+      assert.strictEqual(plan.get().offerTests, false, 'remembered as it always was: never offered again');
+      await screens.syncNotes();
+      assert.deepStrictEqual(notes(root).map(([id, state]) => [id, state]), [['tests', 'not_now']]);
+    });
+  });
+
   test('what is slow is decided in one place: a request that waits on the owner or starts an agent never is', () => {
     assert.strictEqual(slowRequest('host.plan.get', 2000), true);
     assert.strictEqual(slowRequest('host.plan.get', 900), false);

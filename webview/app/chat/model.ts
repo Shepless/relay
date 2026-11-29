@@ -3,6 +3,7 @@ import type { Item, Session, Turn } from '../../../src/shared/contracts/journal'
 import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
+import { noteOf } from '../../../src/shared/notes';
 import { sameValue } from '../../../src/shared/patch';
 import type { Bridge } from '../bridge';
 
@@ -188,6 +189,11 @@ export interface Exchange {
   shown: string[];
   /** Slices it started building (Relay's slice_build), by their plans' paths: a card each in the reply (stage 2, B.3). */
   built: string[];
+  /**
+   * A note from Relay in the project's chat (a suggestion with its buttons): it is this whole exchange, in its place
+   * in the thread. No message of the owner's and no reply.
+   */
+  note?: Item;
 }
 
 /** What Relay's own tools did, when the agent gave no line of its own; read from the tool's input. */
@@ -309,7 +315,10 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
     // Notices that belong to no reply: the tool it moved to goes with the next reply; the rest with the last one
     if (!block.turn && !block.opening) {
       for (const item of block.entries) {
-        if (item.kind === 'notice' && item.payload.noticeKind === 'route') {
+        if (noteOf(item)) {
+          // (a note from Relay stands by itself, where it was left)
+          out.push({ key: item.itemId, sig: `note|${item.itemId}:${item.revision}`, turn: undefined, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: [], shown: [], built: [], note: item });
+        } else if (item.kind === 'notice' && item.payload.noticeKind === 'route') {
           route = typeof item.payload.text === 'string' ? item.payload.text : route;
         } else if (out.length) {
           take(out[out.length - 1], item);

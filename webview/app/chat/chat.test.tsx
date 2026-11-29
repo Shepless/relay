@@ -17,7 +17,7 @@ import { ExchangeView, Lightbox, noticeSaid, routeSaid, sameExchange, unsaid } f
 import { mergeTranscript } from './transcript';
 import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
-import { ChatList, FileModal } from '../shell/Sections';
+import { EarlierChats, FileModal } from '../shell/Sections';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
 let ordinal = 0;
@@ -577,6 +577,42 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.deepEqual(card[0].opening?.kind === 'you' && [card[0].opening.text, card[0].opening.answering], ['Test a few prompt styles first', 'Which approach do you want?']);
   });
 
+  test('a note from Relay stands by itself in the thread: who and when, what it says, its buttons and "Not now"; at rest, one line on what became of it', () => {
+    const t2 = turn('t2', 2, 'user', 'ended');
+    const at = new Date(2026, 10, 29, 18, 18).getTime();
+    const note = (more: Record<string, unknown> = {}) => item('notice', null, { noticeKind: 'relay_note', noteId: 'check', text: 'Relay does not know how to test this project\'s builds. It looks like `bash scripts/dev/ship-checks.sh` does.', actions: [{ id: 'useCheck', label: 'Use bash scripts/dev/ship-checks.sh' }, { id: 'setCheck', label: 'Something else…' }], state: 'open', ...more }, { createdAt: at });
+    const waiting = note();
+    // (before anything was said in the chat, between two replies, or after the last one: it is where it was left)
+    const alone = exchangesOf(buildTranscript([], [waiting]), null, stepTitle);
+    assert.deepEqual(alone.map((exchange) => [exchange.note?.itemId, exchange.turn, exchange.opening]), [[waiting.itemId, undefined, undefined]]);
+    const between = exchangesOf(buildTranscript([t2], [item('user_message', 't2', { text: 'What is left?' }), item('assistant_message', 't2', { text: 'One slice.' }), note()]), null, stepTitle);
+    assert.deepEqual(between.map((exchange) => !!exchange.note), [false, true]);
+    assert.equal(between[0].notes.length, 0, 'it is no line of the reply before it');
+    const pressed: string[] = [];
+    const html = renderToStaticMarkup(<ExchangeView exchange={alone[0]} actions={{ ...actions, note: (id, action) => void pressed.push(`${id}:${action}`) }} agent="Lead" />);
+    assert.equal(
+      html,
+      '<section class="k-ex"><div class="k-note" role="note" aria-label="A note from Relay"><div class="k-note-head"><i aria-hidden="true"></i><b>Relay</b><span>' +
+        // (the time as the chat says every time: the computer's own way of writing it)
+        new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) +
+        '</span></div>' +
+        '<p>Relay does not know how to test this project&#x27;s builds. It looks like <code class="k-code">bash scripts/dev/ship-checks.sh</code> does.</p>' +
+        '<div class="k-note-do"><button type="button" class="k-btn k-btn-sm">Use bash scripts/dev/ship-checks.sh</button><button type="button" class="k-btn k-btn-sm">Something else…</button><button type="button" class="k-btn k-btn-quiet k-btn-sm">Not now</button></div></div></section>',
+    );
+    // Acted on: its buttons give way to what was chosen and what Relay did
+    const done = exchangesOf(buildTranscript([], [note({ noteId: 'copies', text: 'Each build works in its own copy of the project.', state: 'done', chose: 'Give copies what they need', did: 'A build\'s own copy gets backend/node_modules and .env.' })]), null, stepTitle);
+    const rested = renderToStaticMarkup(<ExchangeView exchange={done[0]} actions={actions} agent="Lead" />);
+    assert.match(rested, /<p>Each build works in its own copy of the project\.<\/p><div class="k-ev k-ev-done"><i aria-hidden="true"><\/i><span>You chose <b>Give copies what they need<\/b>\. A build&#x27;s own copy gets backend\/node_modules and \.env\.<\/span><\/div><\/div><\/section>$/);
+    assert.doesNotMatch(rested, /<button/);
+    // Put off, or no longer needed: said in a quiet line, with no button either way
+    const later = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript([], [note({ state: 'not_now' })]), null, stepTitle)[0]} actions={actions} agent="Lead" />);
+    assert.match(later, /<div class="k-ev k-ev-quiet"><i aria-hidden="true"><\/i><span>You chose <b>Not now<\/b>\.<\/span><\/div>/);
+    const gone = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript([], [note({ state: 'gone', did: 'Relay tests each build with `npm test` (from this project\'s rules).' })]), null, stepTitle)[0]} actions={actions} agent="Lead" />);
+    assert.match(gone, /<div class="k-ev k-ev-quiet"><i aria-hidden="true"><\/i><span>No longer needed\. Relay tests each build with <code class="k-code">npm test<\/code> \(from this project&#x27;s rules\)\.<\/span><\/div>/);
+    // A note that changed is drawn again; one that did not is not
+    assert.notEqual(exchangesOf(buildTranscript([], [{ ...waiting, revision: 2 }]), null, stepTitle)[0].sig, alone[0].sig);
+  });
+
   test('a failed reply is one line, its usage limit in it; its error is not said again as its message', () => {
     const limit = "You've hit your Fable limit · resets Nov 27 at 5pm (Europe/London). Switch to another model, or manage usage credits at https://claude.ai/settings/usage, to continue.";
     const t4 = turn('t4', 4, 'user', 'ended');
@@ -648,9 +684,6 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.match(html, /I&#x27;ve shown you <a href="#" title="design\/dashboard-layout\/mockup\.html" class="k-fl">mockup\.html<\/a>\./);
     // (elsewhere, a named file is as written)
     assert.doesNotMatch(renderToStaticMarkup(<Markdown text="see design/a.html" onLink={() => undefined} />), /<a /);
-    const now = new Date(2026, 10, 27, 15, 0).getTime();
-    const list = renderToStaticMarkup(<ChatList rows={[{ id: 'a', title: 'Dashboard', agent: 'Lead', at: now, slice: undefined, state: 'open' }]} selected={undefined} onPick={() => undefined} onNew={() => undefined} now={now} old={0} onDeleteOld={() => undefined} shown={{ a: '/work/project/design/a.html' }} />);
-    assert.match(list, /<span class="k-ci-dot k-ci-shown" aria-hidden="true"><\/span>.*<span class="k-ci-sub k-ci-sub-shown">Lead showed you a file<\/span>/);
     const bridge = { host: () => new Promise(() => undefined) } as unknown as Parameters<typeof FileModal>[0]['bridge'];
     const modal = renderToStaticMarkup(<FileModal bridge={bridge} path="/work/project/design/dashboard-layout/mockup.html" cwd="/work/project" onClose={() => undefined} onFile={() => undefined} />);
     assert.match(modal, /<div class="k-fmodal"><div class="k-fbox" role="dialog" aria-label="mockup\.html"><header class="k-fbar">/);
@@ -675,13 +708,14 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.match(html, /role="switch" class="k-switch" aria-checked="false" aria-label="Fast mode"/);
   });
 
-  test('the Chats list: newest first, a row its name and when; a line only while it works or asks', () => {
+  test('Earlier chats: newest first, a row its name and when and nothing else, whatever its chat is doing', () => {
     const now = new Date(2026, 10, 27, 15, 0).getTime();
     const row = (id: string, title: string, at: number, state: 'needs' | 'work' | 'done' | 'open') => ({ id, title, agent: 'Lead', at, slice: undefined, state });
-    const html = renderToStaticMarkup(<ChatList rows={[row('a', 'Pose Editor Issues', now - 60_000, 'needs'), row('b', 'Are the two active slice builds stuck?', new Date(2026, 10, 22, 18, 54).getTime(), 'open'), row('c', 'Diagnose the frontend', now - 120_000, 'work')]} selected="b" onPick={() => undefined} onNew={() => undefined} now={now} old={0} onDeleteOld={() => undefined} />);
+    const html = renderToStaticMarkup(<EarlierChats rows={[row('a', 'Pose Editor Issues', now - 60_000, 'needs'), row('b', 'Are the two active slice builds stuck?', new Date(2026, 10, 22, 18, 54).getTime(), 'open'), row('c', 'Diagnose the frontend', now - 120_000, 'work')]} onPick={() => undefined} now={now} old={0} onDeleteOld={() => undefined} />);
     assert.match(html, /<b>Are the two active slice builds stuck\?<\/b><span class="k-ci-at">22 Nov<\/span><\/button>/);
-    assert.match(html, /<span class="k-ci-sub k-ci-sub-needs">Lead asks you<\/span>/);
-    assert.match(html, /<span class="k-ci-sub">Lead is working<\/span>/);
+    // (what a chat is doing is said in Needs you and Working now: a row has no state)
+    assert.equal((html.match(/<button type="button" class="k-ci"><span class="k-ci-dot" aria-hidden="true"><\/span><b>/g) ?? []).length, 3);
+    assert.doesNotMatch(html, /asks you|is working|k-ci-sub|k-cl-old/);
   });
 });
 

@@ -18,7 +18,7 @@ export async function inspectProject(root: string, facts: { agentErrors: string[
     items.push(await copiesItem(root));
   }
   if (facts.agentErrors.length) {
-    items.push({ id: 'agents', state: 'todo', title: `${facts.agentErrors.length === 1 ? 'An agent file' : `${facts.agentErrors.length} agent files`} could not be read`, detail: facts.agentErrors.join(' '), actions: [{ id: 'team', label: 'Open the Team tab' }] });
+    items.push({ id: 'agents', state: 'todo', title: `${facts.agentErrors.length === 1 ? 'An agent file' : `${facts.agentErrors.length} agent files`} could not be read`, detail: facts.agentErrors.join(' '), actions: [{ id: 'team', label: 'Open Agents' }] });
   } else {
     items.push({ id: 'agents', state: 'ok', title: 'Agents', detail: 'Every agent file in this project can be read.', actions: [] });
   }
