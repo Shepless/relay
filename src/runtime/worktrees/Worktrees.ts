@@ -17,6 +17,7 @@ import { Consents } from '../store/Consents';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
 import { recordsInProject, recordsRoot } from '../records';
+import { NO_HOOKS } from '../core/folder';
 
 const COLUMNS = `id, repo_root AS repoRoot, path, branch, base_commit AS baseCommit, base_tree AS baseTree, run_id AS runId, state, step,
   created_at AS createdAt, removed_at AS removedAt, kind, target_id AS targetId`;
@@ -51,6 +52,13 @@ export class Worktrees {
    * rule, told what the rule said; undefined when none could be had (set by the runtime).
    */
   reword: ((input: { folder: string; message: string; refusal: string }) => Promise<string | undefined>) | undefined;
+
+  /**
+   * The new core, for a project it is on for (set by the runtime; docs/plans/relay-core.md, rules 1 and 4): a copy is
+   * cut from the project's main branch, made self-contained from the project's recipe (`prepare`: what it is linked
+   * and given, its own install), and none of the project's hooks run for anything Relay commits or merges in it.
+   */
+  core: { on(repoRoot: string): boolean; mainOf(repoRoot: string): Promise<string | undefined>; recipeOf(repoRoot: string): { link: string[]; copy: string[] } | undefined; prepare(repoRoot: string, copy: string): Promise<{ missing: string } | undefined> } | undefined;
 
   /** Messages already reworded for a project's rule, so the same one is not asked for twice. */
   private readonly reworded = new Map<string, string>();
@@ -235,6 +243,11 @@ export class Worktrees {
   }
 
 
+  /** What every git command of Relay's that could run a hook starts with, in a project on the new core: none of its hooks run. */
+  private hookless(repoRoot: string): string[] {
+    return this.core?.on(repoRoot) ? NO_HOOKS : [];
+  }
+
   /** Records one git action on a copy or on the checkout it came from. */
   private note(worktree: Worktree, place: 'checkout' | 'copy', kind: string, text: string, more: { outcome?: 'done' | 'failed' | 'note'; detail?: string | null; ref?: string | null } = {}): void {
     this.activity?.record({ repoRoot: worktree.repoRoot, place, kind, text, runId: worktree.runId, worktreeId: worktree.id, ...more });
@@ -316,6 +329,11 @@ export class Worktrees {
 
   /** The project's `.relay/worktrees.json`, or the defaults (nothing linked, copied or run) when there is none or it is not valid. */
   settingsOf(repoRoot: string): WorktreeSettings {
+    // (on the new core a copy is made from the project's recipe, which has brought this file in: nothing is run from here)
+    const recipe = this.core?.on(repoRoot) ? this.core.recipeOf(repoRoot) : undefined;
+    if (recipe) {
+      return { link: recipe.link, copy: recipe.copy };
+    }
     try {
       const parsed = validate(worktreeSettingsSchema, JSON.parse(fs.readFileSync(path.join(recordsRoot(repoRoot), 'worktrees.json'), 'utf8')));
       if (parsed.ok) {
@@ -349,7 +367,10 @@ export class Worktrees {
     if (repoRoot && !into) {
       await this.keepRelay(repoRoot).catch(() => false);
     }
-    const head = repoRoot ? await git.run(into?.path ?? repoRoot, ['rev-parse', 'HEAD']) : undefined;
+    // (on the new core a copy is cut from the project's main branch, whatever the folder has checked out this minute)
+    const hookless = !!repoRoot && !!this.core?.on(repoRoot);
+    const main = hookless && repoRoot && !into ? await this.core?.mainOf(repoRoot) : undefined;
+    const head = repoRoot ? await git.run(into?.path ?? repoRoot, ['rev-parse', main ? `refs/heads/${main}` : 'HEAD']) : undefined;
     if (!repoRoot || !head || head.code !== 0) {
       return refuse('conflict', `${input.folder} is not a git repository with a commit; a worktree needs one`);
     }
@@ -402,10 +423,36 @@ export class Worktrees {
       });
       log.info('worktree.creating', facts);
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
-      return git.run(repoRoot, existing && kind === 'milestone' ? ['worktree', 'add', target, branch] : ['worktree', 'add', '-b', branch, target, start]);
+      return git.run(repoRoot, [...(hookless ? NO_HOOKS : []), ...(existing && kind === 'milestone' ? ['worktree', 'add', target, branch] : ['worktree', 'add', '-b', branch, target, start])]);
     });
     if (added.code !== 0) {
       return fail('add_failed');
+    }
+    if (hookless && this.core?.recipeOf(repoRoot)) {
+      // The new core: the copy is made self-contained from the project's recipe, and nobody is asked. An install
+      // that fails here is the recipe's fault, not the slice's: the copy is not left behind
+      this.step(id, 'setup');
+      const unready = await this.core.prepare(repoRoot, target);
+      if (unready) {
+        await this.queued(repoRoot, async () => {
+          await git.run(repoRoot, ['worktree', 'remove', '--force', target]);
+          if (!existing) {
+            await git.run(repoRoot, ['branch', '-D', branch]);
+          }
+        });
+        log.warn('worktree.not_prepared', { ...facts });
+        return fail('setup_failed');
+      }
+      const baseTree = await this.deps.changes.snapshot(target, facts);
+      if (baseTree) {
+        core.run('UPDATE worktrees SET base_tree = ? WHERE id = ?', baseTree, id);
+        await this.deps.changes.pin(repoRoot, `worktrees/${id}`, baseTree);
+      }
+      this.step(id, 'done');
+      this.move(id, 'ready');
+      log.info('worktree.ready', { ...facts, step: 'done' });
+      this.note(this.get(id) as Worktree, 'copy', 'copy_made', `Made a copy of the project for a job, on its own branch, from ${start.slice(0, 7)}`, { ref: branch });
+      return ok(this.get(id) as Worktree);
     }
 
     const settings = this.settingsOf(repoRoot);
@@ -535,13 +582,15 @@ export class Worktrees {
     if (!(await this.stage(worktree))) {
       return ok({ committed: false });
     }
-    const said = await this.messageFor(worktree.path, message);
+    // (on the new core none of the project's hooks run for Relay's commits, so no message is held to its rule)
+    const hookless = this.hookless(worktree.repoRoot);
+    const said = hookless.length ? ok(message) : await this.messageFor(worktree.path, message);
     if (!said.ok) {
       return refuse('conflict', `the run's changes could not be committed on its branch: ${said.detail}`);
     }
     // (the user's own git identity when they have one; Relay's only as a fallback)
     const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
-    const committed = await git.run(worktree.path, ['commit', '-m', said.value], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    const committed = await git.run(worktree.path, [...hookless, 'commit', ...(hookless.length ? ['--no-verify'] : []), '-m', said.value], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
     if (committed.code === 0) {
       this.note(worktree, 'copy', 'committed', `Committed the job's work in its copy`, { ref: await this.headOf(worktree.path) });
     }
@@ -564,12 +613,13 @@ export class Worktrees {
     if (!head || Number(behind.stdout.trim()) === 0) {
       return ok({ updated: false, clash: [] });
     }
-    const said = await this.messageFor(worktree.path, `Merge your project's latest (${head.slice(0, 7)}) into ${worktree.branch}`);
+    const hookless = this.hookless(worktree.repoRoot);
+    const said = hookless.length ? ok(`Merge your project's latest (${head.slice(0, 7)}) into ${worktree.branch}`) : await this.messageFor(worktree.path, `Merge your project's latest (${head.slice(0, 7)}) into ${worktree.branch}`);
     if (!said.ok) {
       return refuse('conflict', `your project's latest could not be brought into the job's copy: ${said.detail}`);
     }
     const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
-    const merged = await git.run(worktree.path, ['merge', '-m', said.value, head], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    const merged = await git.run(worktree.path, [...hookless, 'merge', ...(hookless.length ? ['--no-verify'] : []), '-m', said.value, head], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
     if (merged.code !== 0) {
       const clash = (await git.run(worktree.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean);
       if (options.keep && clash.length) {
@@ -625,12 +675,13 @@ export class Worktrees {
         return undo();
       }
       const merging = (await git.run(worktree.path, ['rev-parse', '--short', 'MERGE_HEAD'])).stdout.trim();
-      const said = await this.messageFor(worktree.path, `Merge your project's latest (${merging || head.slice(0, 7)}) into ${worktree.branch}`);
+      const hookless = this.hookless(worktree.repoRoot);
+      const said = hookless.length ? ok(`Merge your project's latest (${merging || head.slice(0, 7)}) into ${worktree.branch}`) : await this.messageFor(worktree.path, `Merge your project's latest (${merging || head.slice(0, 7)}) into ${worktree.branch}`);
       if (!said.ok) {
         return undo();
       }
       const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
-      const committed = await git.run(worktree.path, ['commit', '-m', said.value], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+      const committed = await git.run(worktree.path, [...hookless, 'commit', ...(hookless.length ? ['--no-verify'] : []), '-m', said.value], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
       if (committed.code !== 0) {
         return undo();
       }

@@ -1,12 +1,13 @@
 # Relay's core, rebuilt: plan, build, merge, release without falling over
 
-Status: **the seven decisions answered by the owner (2026-11-29). Built so far, on `feat/perf` (2026-11-29, not
-yet tried with a real agent, a real `gh` or a real release, and with no mock-up for its new cards): decisions 1 and
-7 (nothing gates a merge: no plan agreement, no review before a merge, no workflows, knowledge keeps itself up to
-date, and "Needs you" as below), and of stage 5 the release (rule 7, decision 5) and pull-request mode (decision
-6). Stages 1 to 4 and the overnight queue are not built.** The evidence it rests on is in
-[`relay-core-evidence.md`](relay-core-evidence.md); how what is built works is in
-[`../how-relay-works.md`](../how-relay-works.md).
+Status: **the seven decisions answered by the owner (2026-11-29). Built so far (2026-11-29; not yet run with a real
+agent on a real project, a real `gh` or a real release): stage 1 (build copies and the merge) and stage 2 (the
+baseline), switched on per project (off for the projects Relay already has, on for new ones; Settings › General);
+decisions 1 and 7 for every project (nothing gates a merge, no workflows, knowledge keeps itself up to date,
+"Needs you" as below); and of stage 5 the release (rule 7, decision 5) and pull-request mode (decision 6). Stage 3
+(the pipeline) is being built; stage 4 (the plan in the store) and the overnight queue are not.** The evidence it
+rests on is in [`relay-core-evidence.md`](relay-core-evidence.md); how what is built works is in
+[how Relay works](../how-relay-works.md#the-new-core-per-project).
 
 ## What Relay is for
 

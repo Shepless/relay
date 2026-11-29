@@ -42,6 +42,13 @@ export class Checks {
    */
   findCheck?: (input: { project: string; command: string; output: string }) => Promise<{ command: string; /** Puts the project's settings back as they were: what was found could not start either. */ undo: () => Promise<void> } | undefined>;
 
+  /**
+   * Set by the runtime for the new core (docs/plans/relay-core.md, rule 4): the test command of a project's recipe
+   * (`none` when it has no tests), and what a command run in one of its copies is given besides (the copy's own ports).
+   * Both say nothing for a project the new core is off for.
+   */
+  recipe?: { test(project: string): string | undefined; env(cwd: string, project: string): Promise<Record<string, string>> };
+
   constructor(
     private readonly deps: {
       store: OrchestrationStore;
@@ -87,7 +94,7 @@ export class Checks {
   async run(input: { runId: string; cwd: string; askSessionId: string; command?: string; project?: string; /** False: a command that cannot start is a failed check, and nothing else is looked for (a workflow's own gate). */ find?: boolean; /** (this is the run of what was found in place of `was`) */ retried?: { was: string; undo: () => Promise<void> } }): Promise<CheckOutcome> {
     const { store, changes, consents, log } = this.deps;
     // (worked out in the project, where the user's own `.relay/rules.md` is, even when it is run in a job's copy made from the last commit)
-    const resolved = resolveProjectCheck(input.project ?? input.cwd, input.command);
+    const resolved = resolveProjectCheck(input.project ?? input.cwd, input.command ?? this.recipe?.test(input.project ?? input.cwd));
     if (!resolved.command) {
       return { kind: 'none' };
     }
@@ -106,7 +113,7 @@ export class Checks {
     const check = store.startCheck({ runId: input.runId, command, treeStamp: stamp });
     log.info('check.started', { runId: input.runId, checkId: check.id, source: resolved.source });
     // (`RELAY_PROJECT` is the project's own folder: a command run in a job's copy reaches the tools the project keeps there, git-ignored, through it)
-    const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs, env: { RELAY_PROJECT: project } });
+    const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs, env: { RELAY_PROJECT: project, ...((await this.recipe?.env(input.cwd, project).catch(() => undefined)) ?? {}) } });
     const counts = parseTestCounts(result.tail);
     const notStarted = couldNotStart(result.code, result.tail);
     const state = result.code === 0 ? 'passed' : notStarted ? 'not_started' : result.code === null ? 'errored' : 'failed';

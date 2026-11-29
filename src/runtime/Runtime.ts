@@ -39,6 +39,7 @@ import { buildDashboard, loopStory } from './board/dashboard';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks, couldNotStart } from './checks/Checks';
+import { NewCore } from './core/NewCore';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
@@ -61,6 +62,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { Worktrees } from './worktrees/Worktrees';
+import type { Worktree } from '../shared/contracts/worktrees';
 import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
 import { callTool, describeTools, type KnowledgePack, type ToolContext } from './orchestration/tools';
@@ -216,6 +218,8 @@ export class Runtime {
   readonly consents: Consents;
   readonly usage: UsageService;
   readonly checks: Checks;
+  /** The new core, switched on one project at a time (docs/plans/relay-core.md): whether it is on, its merge, its baseline. */
+  readonly newCore: NewCore;
   readonly receipts: Receipts;
   readonly reviewLoop: ReviewLoop;
   readonly workflows: Workflows;
@@ -373,6 +377,8 @@ export class Runtime {
       changes: this.changes,
       // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
       projectOf: (session) => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined),
+      // (the new core: a chat in the project folder only looks there, and what its steps change there is put back)
+      projectFolder: { looksOnly: (session) => this.newCore.looksOnly(session), watch: (session, folder) => this.newCore.watch(session, folder) },
       journal: this.journal,
       guarded: (sessionId) => this.guarded(sessionId),
       registry: this.processes,
@@ -428,6 +434,10 @@ export class Runtime {
             if (this.journal.getSession(session.id)?.runner?.mayChange) {
               return false;
             }
+            // (nor does any chat change files in the project folder of a project on the new core)
+            if (this.newCore.looksOnly(session)) {
+              return true;
+            }
             const wanted = deps.settingsFor?.(session);
             return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
           })(),
@@ -455,6 +465,17 @@ export class Runtime {
 
     this.consents = new Consents(this.core, deps.permissions !== 'ask');
     this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login');
+    this.newCore = new NewCore({
+      core: this.core,
+      state: this.projectState,
+      git: deps.git ?? new NodeGitRunner(),
+      changes: this.changes,
+      commands: this.commands,
+      log,
+      home: deps.worktreesHome,
+      activity: () => this.git,
+      ask: (folder, text) => this.askAside(deps, folder, text),
+    });
     this.usage = new UsageService({
       core: this.core,
       commands: this.commands,
@@ -498,6 +519,7 @@ export class Runtime {
       : undefined;
     this.git = new GitActivity({ core: this.core, git: deps.git ?? new NodeGitRunner(), log, worktrees: () => this.worktrees, runState: (runId) => this.orchestration.getRun(runId)?.state, runInfo: (runId) => ((run) => (run ? { title: run.objective.split('\n')[0].slice(0, 100), agent: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? null } : undefined))(this.orchestration.getRun(runId)) });
     if (this.worktrees) {
+      this.worktrees.core = { on: (repoRoot) => this.newCore.on(repoRoot), mainOf: (repoRoot) => this.newCore.mainOf(repoRoot), recipeOf: (repoRoot) => this.newCore.recipeOf(repoRoot), prepare: (repoRoot, copy) => this.prepareCopy(repoRoot, copy) };
       this.worktrees.activity = this.git;
       // A message of Relay's that the project's own rule refuses: an agent writes one that follows it, in a chat of
       // Relay's own that only looks (it may read the rule), opened for that and closed. Never listed anywhere
@@ -623,6 +645,8 @@ export class Runtime {
     this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });
     // A project's test command that could not even start here: an agent reads the project and says what its developers
     // run, and what a copy needs linked to run it. Relay keeps both in the project's `.relay/` (committed by itself)
+    // (on the new core the test command is the recipe's, and a command run in a copy is given the copy's own ports)
+    this.checks.recipe = { test: (project) => this.newCore.testCommand(project), env: (cwd, project) => this.newCore.envFor(cwd, project) };
     this.checks.findCheck = async ({ project, command, output }) => {
       const said = await this.askAside(deps, project, findCheckAsk(command, output, this.worktrees?.settingsOf(project).link ?? []));
       const found = said === undefined ? undefined : checkFoundIn(said);
@@ -809,6 +833,8 @@ export class Runtime {
       handOver: (worktreeId, runId) => this.worktrees?.handOver(worktreeId, runId),
       pipeline: (caller, input) => this.reviewLoop.start(caller, input),
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
+      // (no baseline, no builds: the new core's rule 4)
+      held: (cwd, specPath) => this.newCore.holds(cwd, specPath),
     });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
@@ -822,7 +848,7 @@ export class Runtime {
           return true;
         }
         const wanted = deps.settingsFor?.(session);
-        return !session.runner?.mayChange && (wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true));
+        return !session.runner?.mayChange && (this.newCore.looksOnly(session) || wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true));
       },
       knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
       propose: (caller, input) => {
@@ -2167,6 +2193,10 @@ export class Runtime {
         return { state: 'nothing' as const, files: [], text: '' };
       }
       const title = run.objective.split('\n')[0].slice(0, 120);
+      // The new core's merge, for a project it is on for: nothing below is asked of that project
+      if (this.newCore.on(worktree.repoRoot)) {
+        return this.landCore(run, worktree, title);
+      }
       // (switched since the job began: its work belongs to the branch it was built from, not the one checked out now)
       if (!(await this.worktrees.fromHere(worktree.id))) {
         return { state: 'blocked' as const, files: [], text: 'Your project has a different branch checked out than when this job began, so its work is not added there. Switch back to the branch it was built from, then try again.' };
@@ -2272,6 +2302,129 @@ export class Runtime {
       this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });
       return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '', carried: merged.value.carried, setAside: merged.value.setAside, commit: merged.value.commit, into: merged.value.into };
     }
+  }
+
+  /**
+   * A build's copy made self-contained from the project's recipe (the new core, rule 4). An install that fails in it
+   * is the recipe's fault: the copy is not handed to a builder, and the baseline is run again, which says so. Unless
+   * the baseline is failing already: the only slice that builds then is the one made to put it right, and it gets
+   * its copy as it is.
+   */
+  private async prepareCopy(repoRoot: string, copy: string): Promise<{ missing: string } | undefined> {
+    const failed = await this.newCore.prepare(repoRoot, copy);
+    if (!failed || !this.newCore.passing(repoRoot)) {
+      return undefined;
+    }
+    void this.newCore.runBaseline(repoRoot).catch(() => undefined);
+    return failed;
+  }
+
+  /**
+   * Merges a job's work into a project on the new core (docs/plans/relay-core.md, rule 1). The merge itself is
+   * `NewCore.merge`: worked out and tested in a merge copy, then the folder moved forward in one step, with what
+   * was changed in it outside Relay committed first. What is done here is who is asked when it does not go through:
+   *
+   * - a clash goes to the slice's builder, in ITS copy: the copy is brought up to date on main with the clash left
+   *   marked, the builder settles it (`settleClash`), and the merge is worked out again;
+   * - tests that fail on the merged result go to the builder with the output, in its copy brought up to date first
+   *   (`repair`), `FIX_TRIES` times;
+   * - never to the owner, and never anything about the folder: the owner is told afterwards what was done there.
+   */
+  private async landCore(run: Run, worktree: Worktree, title: string): Promise<LandResult> {
+    const worktrees = this.worktrees as Worktrees;
+    const runId = run.id;
+    const project = worktree.repoRoot;
+    const message = () => this.fileChanges.commitMessage(runId, title);
+    const committed = await worktrees.commit(worktree.id, message());
+    if (!committed.ok) {
+      return { state: 'blocked', files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
+    }
+    const builder = this.builderOf(runId);
+    const tried: { agent: string; said: string }[] = [];
+    /** The copy brought up to date on main; a clash is settled by the builder. False when it could not be. */
+    const upToDate = async (clash: string[]): Promise<boolean> => {
+      if (!builder) {
+        return false;
+      }
+      const named = `${clash.slice(0, 3).join(', ')}${clash.length > 3 ? ` and ${clash.length - 3} more` : ''}`;
+      this.orchestration.setLanding(runId, { state: 'adding', files: clash, text: `settling a clash in ${named}, then the tests again` });
+      const settled = await this.settleClash({ run, worktreeId: worktree.id, agent: builder, what: title, files: clash, whileMerging: true });
+      this.sliceRecords.clashed(runId, clash, settled);
+      this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
+      return settled;
+    };
+    let last: { command: string; tail: string } | undefined;
+    let fixes = 0;
+    for (let round = 0; round < 2 + Runtime.FIX_TRIES * 2; round++) {
+      const result = await this.newCore.merge({
+        project,
+        branch: worktree.branch,
+        message: message(),
+        runId,
+        test: async (copy) => {
+          const checked = await this.checks.run({ runId, cwd: copy, askSessionId: run.coordinatorSessionId, project, find: false });
+          if (checked.kind === 'ran' && checked.check.state === 'not_started') {
+            // (the command cannot even start in a fresh copy: the recipe's fault, not the slice's. The baseline is run again, and says so)
+            void this.newCore.runBaseline(project).catch(() => undefined);
+            return { ok: false, recipe: `The project's tests could not be run on the merged result: \`${checked.check.command}\` could not start in a fresh copy. The slice's work is kept; it is merged once the project's tests run again.` };
+          }
+          if (checked.kind === 'ran' && checked.check.state !== 'passed') {
+            last = { command: checked.check.command, tail: checked.tail };
+            return { ok: false, output: checked.tail, command: checked.check.command };
+          }
+          if (checked.kind === 'refused') {
+            return { ok: false, output: 'The tests were not allowed to run on the merged result.' };
+          }
+          return { ok: true };
+        },
+        // (going into the project itself, where the product runs from: the owner's data is backed up first, and a backup
+        // that cannot be taken stops it, so nothing reaches the product without a way back)
+        beforeMove: async () => {
+          const unsafe = this.product.backsUp(project) ? await this.product.backup(project, `before "${title}" reaches the product`) : null;
+          return unsafe ? `${unsafe} So it was not merged: it is tried again once the backup works.` : null;
+        },
+      });
+      if (result.state === 'merged' || result.state === 'nothing') {
+        // (its copy holds exactly what was merged: nothing else is thrown away with it)
+        const tip = await this.gitRunner.run(worktree.path, ['status', '--porcelain']);
+        if (result.state === 'merged' && tip.code === 0 && !tip.stdout.trim()) {
+          await worktrees.remove(worktree.id, { discard: true }).catch(() => undefined);
+          await this.newCore.forget(project, worktree.branch).catch(() => undefined);
+        } else {
+          await worktrees.remove(worktree.id).catch(() => undefined);
+        }
+        this.core.log.info('run.landed', { runId, merged: result.state === 'merged', core: true });
+        return result.state === 'merged' ? { state: 'added', files: result.files, text: '', commit: result.commit.slice(0, 7), into: (await this.newCore.mainOf(project)) ?? '' } : { state: 'nothing', files: [], text: '' };
+      }
+      if (result.state === 'blocked') {
+        return { state: 'blocked', files: [], text: result.text };
+      }
+      if (result.state === 'clash') {
+        if (!(await upToDate(result.files))) {
+          return { state: 'clash', files: result.files, text: `It changes ${result.files.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
+        }
+        continue;
+      }
+      // The tests fail on the merged result: the folder is untouched, and the builder is given the output in its
+      // own copy, brought up to date on main first so it sees what the tests saw
+      if (!builder || fixes >= Runtime.FIX_TRIES || !last) {
+        return { state: 'tests_failed', files: [], text: result.output.slice(-2000), tried };
+      }
+      fixes++;
+      const synced = await worktrees.sync(worktree.id);
+      if (synced.ok && synced.value.clash.length && !(await upToDate(synced.value.clash))) {
+        return { state: 'clash', files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
+      }
+      this.orchestration.setLanding(runId, { state: 'adding', files: [], text: 'the tests fail on the merged result: its builder is finding out why, then the tests again' });
+      const said = await this.repair({ run, agent: builder, what: title, command: last.command, output: last.tail, whileMerging: true });
+      if (said === null) {
+        return { state: 'tests_failed', files: [], text: result.output.slice(-2000), tried };
+      }
+      tried.push({ agent: builder, said });
+      await worktrees.commit(worktree.id, message());
+      this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
+    }
+    return { state: 'blocked', files: [], text: 'It could not be merged after several goes. It is tried again.' };
   }
 
   /**
@@ -2572,6 +2725,8 @@ export class Runtime {
     });
     void this.keepRelayFolder().catch(() => undefined);
     this.milestones.start();
+    // (the new core: a baseline that is due is run, now and every hour)
+    this.newCore.start();
     // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
     const time = () => {
       if (this.quietStart) {
@@ -2745,6 +2900,7 @@ export class Runtime {
     this.usageSoon.clear();
     this.upkeep.stop();
     this.sliceRecords.stop();
+    this.newCore.stop();
     clearTimeout(this.relaySoon);
     clearInterval(this.fullRunTimer);
     clearInterval(this.limitTimer);

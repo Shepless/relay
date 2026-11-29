@@ -128,6 +128,7 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
       return {};
     },
     'host.plan.setUpTests': async ({ answer }: { answer: 'add' | 'not_now' }) => ({ problem: await plan.setUpTests(answer) }),
+    'host.plan.baseline': async (asked: { do: 'run' | 'fix' }) => ({ problem: await plan.baseline(asked.do) }),
     'host.plan.replanWithLead': async ({ specPath }: { specPath: string }) => ({ problem: await plan.replanWithLead(specPath) }),
     'host.plan.settleFailure': async (target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }) => ({ problem: await plan.settleFailure(target) }),
     'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),

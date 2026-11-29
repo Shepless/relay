@@ -2,6 +2,7 @@ import { git, gitText } from '../runtime/git/Git';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveProjectCheck } from '../runtime/checks/projectCheck';
+import { copiesNeeded as copiesOf } from '../runtime/core/recipe';
 import { recordsInProject, recordsRoot } from '../runtime/records';
 import type { SetupItem } from '../shared/contracts/projectSetup';
 
@@ -100,22 +101,9 @@ export function suggestCheck(root: string): string | undefined {
 
 // ---- What a job's own copy needs ----------------------------------------------------------------
 
-/** Folders a copy of the project borrows from it (installed packages), and files it is given (settings git does not keep). */
+/** Folders a copy of the project borrows from it (installed packages), and files it is given (settings git does not keep): the one rule, the recipe's (`runtime/core/recipe.ts`). */
 export async function copiesNeeded(root: string): Promise<{ link: string[]; copy: string[] }> {
-  const listed = await gitText(root, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory']);
-  const entries = (listed ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
-  const link = new Set<string>();
-  const copy = new Set<string>();
-  for (const entry of entries) {
-    const clean = entry.replace(/\/$/, '');
-    const name = path.posix.basename(clean);
-    if (/^(node_modules|\.venv|venv)$/.test(name) && entry.endsWith('/')) {
-      link.add(clean);
-    } else if (/^\.env(\.[\w-]+)?$/.test(name) && !/\.(example|sample|template)$/.test(name) && !entry.endsWith('/')) {
-      copy.add(clean);
-    }
-  }
-  return { link: [...link].sort(), copy: [...copy].sort() };
+  return copiesOf(git, root);
 }
 
 function readCopies(root: string): { link: string[]; copy: string[]; rest: Record<string, unknown> } {

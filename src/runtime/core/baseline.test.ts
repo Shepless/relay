@@ -1,0 +1,431 @@
+import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { CommandResult, CommandRunner } from '../commands/CommandRunner';
+import { NodeGitRunner } from '../git/Git';
+import { useRecordsRoot } from '../records';
+import type { Runtime } from '../Runtime';
+import type { Outcome } from '../store/StoreCore';
+import { TestWorld } from '../testing/harness';
+import { portsFor, recipeFoundIn, recipeFromManifests, recipeInputs } from './recipe';
+
+async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) {
+      assert.fail(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
+const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
+
+/** One command Relay ran, with what the folder it ran in held at that moment. */
+interface Ran {
+  command: string;
+  cwd: string;
+  env: Record<string, string>;
+  /** The copy's `.env`, when it has one. */
+  envFile: string | null;
+  /** Whether the copy had the project's data. */
+  data: string | null;
+  /** Whether `node_modules` in the copy is a link to the project's. */
+  linked: boolean;
+}
+
+/**
+ * The baseline (docs/plans/relay-core.md, rule 4; stage 2): a project is proven buildable before anything builds.
+ * Real repositories; the project's commands are answered by the test (`answer`), except where a test runs them for real.
+ */
+suite('The new core: the baseline', function () {
+  this.timeout(90000);
+  let world: TestWorld;
+  let runtime: Runtime;
+  let repo: string;
+  let records: string;
+  let ran: Ran[];
+  /** What each command of the project does, decided by the test: by default everything passes. */
+  let answer: (ran: Ran) => Partial<CommandResult>;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
+    return (outcome as { ok: true; value: T }).value;
+  };
+  const write = (file: string, text: string, root = repo) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  };
+  /** How many baseline records the store holds. */
+  const records1 = () => (runtime as unknown as { core: { all(sql: string): unknown[] } }).core.all('SELECT project FROM baselines').length;
+  const commit = (message: string) => (git('add', '-A'), git('commit', '-q', '-m', message));
+  const scripted: CommandRunner = {
+    run: async (input) => {
+      const at = (file: string) => {
+        try {
+          return fs.readFileSync(path.join(input.cwd, file), 'utf8');
+        } catch {
+          return null;
+        }
+      };
+      let linked = false;
+      try {
+        linked = fs.lstatSync(path.join(input.cwd, 'node_modules')).isSymbolicLink();
+      } catch {
+        // (no node_modules in the copy)
+      }
+      const one: Ran = { command: input.command, cwd: input.cwd, env: input.env ?? {}, envFile: at('.env'), data: at('data/app.db'), linked };
+      ran.push(one);
+      return { code: 0, timedOut: false, tail: '', ...answer(one) };
+    },
+  };
+  /** What the agent Relay asks aside replies, when a test has one: asked in a chat of Relay's own (stood in for here, as in the review loop's tests). */
+  let agentSays: ((folder: string, text: string) => string) | undefined;
+  /** The engine with the new core on for the project; resolves when its baseline has run. */
+  const startOn = async () => {
+    world.commands = scripted;
+    runtime = await world.start();
+    (runtime as unknown as { askAside: (deps: unknown, folder: string, text: string) => Promise<string | undefined> }).askAside = async (_deps, folder, text) => agentSays?.(folder, text);
+    await runtime.newCore.set(repo, true);
+    await runtime.newCore.settled();
+    return runtime.newCore.baselineOf(repo);
+  };
+  /** A project as wan-editor is: a package with a lockfile, installed packages, an env file with a port, data, and a product address. */
+  const nodeProject = () => {
+    write('.gitignore', 'node_modules/\n.env\ndata/\n');
+    write('package.json', JSON.stringify({ name: 'scratch', scripts: { test: 'node --test' }, devDependencies: { left: '1.0.0' } }));
+    write('package-lock.json', JSON.stringify({ name: 'scratch', lockfileVersion: 3 }));
+    write('a.txt', 'original\n');
+    commit('a node project');
+    write('node_modules/left/index.js', 'module.exports = 1;\n');
+    write('.env', 'API_KEY=secret\nPORT=3000\n');
+    write('data/app.db', 'the owner\'s data\n');
+    write('run.json', JSON.stringify({ start: 'npm start', stop: 'npm stop', url: 'http://localhost:5173', content: ['data/app.db'] }), records);
+  };
+
+  setup(() => {
+    world = new TestWorld();
+    world.ticking = true;
+    world.permissions = 'auto';
+    ran = [];
+    answer = () => ({});
+    agentSays = undefined;
+    fs.mkdirSync(path.join(world.dir, 'ws'));
+    repo = fs.realpathSync(path.join(world.dir, 'ws'));
+    records = path.join(fs.realpathSync(world.dir), 'records');
+    fs.mkdirSync(records);
+    useRecordsRoot((project) => (project === repo ? records : path.join(project, '.relay')));
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+    git('config', 'user.email', 'owner@example.test');
+    git('config', 'user.name', 'Owner');
+    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+  });
+  teardown(async () => {
+    await runtime?.newCore.settled().catch(() => undefined);
+    await world.shutdown();
+    useRecordsRoot((project) => path.join(project, '.relay'));
+  });
+
+  test('the recipe is found from the project\'s own files: its lockfile\'s install, its test script, what a copy is given, its ports and its data', async () => {
+    nodeProject();
+    assert.deepEqual(await recipeFromManifests(new NodeGitRunner(), repo), {
+      install: ['npm ci'],
+      test: 'npm test',
+      link: [],
+      copy: ['.env'],
+      ports: [
+        { name: 'RELAY_PRODUCT_PORT', port: 5173 },
+        { name: 'PORT', port: 3000 },
+      ],
+      data: ['data/app.db'],
+      source: 'manifests',
+    });
+  });
+
+  test('a part of the project with its own package is installed in its own folder; a Python environment is lent by a link; a setup command already kept comes first', async () => {
+    write('.gitignore', 'node_modules/\n.venv/\n');
+    write('package.json', JSON.stringify({ name: 'top', scripts: { test: 'node --test' } }));
+    write('web/package.json', JSON.stringify({ name: 'web', dependencies: { react: '18.0.0' } }));
+    write('web/pnpm-lock.yaml', 'lockfileVersion: 9\n');
+    write('api/package.json', JSON.stringify({ name: 'api', dependencies: { express: '4.0.0' } }));
+    write('api/yarn.lock', '# yarn\n');
+    commit('parts');
+    write('.venv/bin/python', '#!/bin/sh\n');
+    write('web/node_modules/react/index.js', '');
+    write('worktrees.json', JSON.stringify({ link: ['web/node_modules'], copy: [], setup: 'make tools' }), records);
+    const recipe = await recipeFromManifests(new NodeGitRunner(), repo);
+    assert.deepEqual(recipe.install, ['make tools', 'yarn --cwd api install --frozen-lockfile', 'pnpm --dir web install --frozen-lockfile']);
+    assert.deepEqual(recipe.link, ['.venv'], 'never the packages of a part it installs, even where the records asked for the link');
+    assert.equal(recipe.test, 'npm test');
+  });
+
+  test('turning the new core on runs the baseline: a fresh copy of main, installed, tested once, and saved as the project\'s one record', async () => {
+    nodeProject();
+    const baseline = await startOn();
+    assert.equal(baseline?.state, 'passed');
+    assert.equal(baseline?.running, false);
+    assert.deepEqual(baseline?.missing, []);
+    assert.equal(baseline?.recipe?.test, 'npm test');
+    assert.deepEqual(baseline?.recipe?.install, ['npm ci']);
+    assert.equal(baseline?.commit, git('rev-parse', '--short=7', 'HEAD'));
+    assert.equal(typeof baseline?.at, 'number');
+    assert.equal(typeof baseline?.tookMs, 'number');
+    // What Relay ran, itself, in a copy of its own
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci', 'npm test']);
+    for (const one of ran) {
+      assert.match(one.cwd, /worktrees.*\/baseline$/);
+      assert.notEqual(one.cwd, repo);
+      assert.equal(one.env.RELAY_PROJECT, repo);
+      assert.equal(one.linked, false, 'the copy is not lent the project folder\'s packages');
+      // The copy has its own ports, in its settings and in what its commands are given, and a copy of the data
+      assert.notEqual(one.env.PORT, '3000');
+      assert.equal(Number(one.env.PORT), Number(one.env.RELAY_PORT_BASE) + 1);
+      assert.equal(one.env.RELAY_PRODUCT_PORT, one.env.RELAY_PORT_BASE);
+      assert.equal(one.envFile, `API_KEY=secret\nPORT=${one.env.PORT}\n`);
+      assert.equal(one.data, 'the owner\'s data\n');
+    }
+    assert.equal(fs.existsSync(ran[0].cwd), false, 'the baseline\'s copy is gone');
+    assert.equal(fs.readFileSync(path.join(repo, '.env'), 'utf8'), 'API_KEY=secret\nPORT=3000\n', 'the project\'s own settings are untouched');
+    assert.equal(git('status', '--porcelain'), '');
+    assert.equal(records1(), 1);
+    // Builds may start, and the tests Relay runs from now on are the recipe's
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md'), undefined);
+    assert.equal(runtime.newCore.testCommand(repo), 'npm test');
+    assert.equal(runtime.newCore.view(repo)?.need, null);
+  });
+
+  test('a broken recipe is caught at set-up: no slice starts, and the plan says why once, in plain words, with what is missing', async () => {
+    nodeProject();
+    answer = (one) => (one.command === 'npm ci' ? { code: 1, tail: 'npm ERR! code E404\nnpm ERR! left@1.0.0 is not in the registry\n' } : {});
+    const baseline = await startOn();
+    assert.equal(baseline?.state, 'failed');
+    assert.deepEqual(baseline?.missing, ['It could not be installed in a fresh copy: `npm ci` ended with exit code 1.']);
+    assert.match(baseline?.tail ?? '', /left@1\.0\.0 is not in the registry/);
+    assert.equal(ran.some((one) => one.command === 'npm test'), false, 'the tests are not run on a copy that did not install');
+    const said = 'Nothing is built in this project until it can be installed and tested in a fresh copy of it. It could not be installed in a fresh copy: `npm ci` ended with exit code 1.';
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md'), said);
+    // The engine refuses the build itself, however it is asked for
+    const started = await runtime.slices.start({ specPath: '.relay/milestones/m1/01-a.md', cwd: repo, agentName: 'Lead' });
+    assert.deepEqual(started, { ok: false, reason: 'conflict', detail: said });
+    assert.equal(runtime.orchestration.listRuns().length, 0, 'nothing was started');
+    // The project-level need, for the Project page's note
+    assert.deepEqual(runtime.newCore.view(repo)?.need, {
+      kind: 'set-up',
+      text: 'Nothing is built in this project until it can be installed and tested in a fresh copy of it.',
+      missing: ['It could not be installed in a fresh copy: `npm ci` ended with exit code 1.'],
+      output: 'npm ERR! code E404\nnpm ERR! left@1.0.0 is not in the registry\n',
+      working: false,
+    });
+    // The slice made to put it right is let through
+    runtime.newCore.exempt(repo, '.relay/milestones/side/01-fix.md');
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/side/01-fix.md'), undefined);
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md'), said);
+  });
+
+  test('tests that do not pass on the project as it is are a failed baseline too, said as that', async () => {
+    nodeProject();
+    answer = (one) => (one.command === 'npm test' ? { code: 1, tail: '3 passing\n1 failing\n' } : {});
+    const baseline = await startOn();
+    assert.equal(baseline?.state, 'failed');
+    assert.deepEqual(baseline?.missing, ['Its tests do not pass in a fresh copy: `npm test` ended with exit code 1 on the project as it is, before any slice.']);
+  });
+
+  test('when the project\'s own files do not give a recipe that passes, an agent works one out in the copy, and Relay runs it itself to confirm', async () => {
+    nodeProject();
+    const asked: { folder: string; text: string }[] = [];
+    agentSays = (folder, text) => (asked.push({ folder, text }), 'I read the README.\n\ninstall: npm ci --ignore-scripts\ntest: `sh scripts/test.sh`\nlink: none');
+    answer = (one) => (one.command === 'npm test' ? { code: 127, tail: 'sh: node: command not found\n' } : {});
+    const baseline = await startOn();
+    assert.equal(baseline?.state, 'passed', JSON.stringify(baseline));
+    assert.equal(baseline?.recipe?.source, 'agent');
+    assert.deepEqual(baseline?.recipe?.install, ['npm ci --ignore-scripts']);
+    assert.equal(baseline?.recipe?.test, 'sh scripts/test.sh');
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci', 'npm test', 'npm ci --ignore-scripts', 'sh scripts/test.sh'], 'the agent\'s commands were run by Relay, in a fresh copy');
+    assert.equal(runtime.newCore.testCommand(repo), 'sh scripts/test.sh');
+    // (asked once, in the copy the failed try left, with what failed)
+    assert.equal(asked.length, 1);
+    assert.match(asked[0].folder, /worktrees.*\/baseline$/);
+    assert.match(asked[0].text, /`npm test` ended like this:\n```\nsh: node: command not found\n```/);
+    // Run again later, what the agent worked out is tried first
+    ran = [];
+    await runtime.newCore.runBaseline(repo);
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci --ignore-scripts', 'sh scripts/test.sh']);
+  });
+
+  test('an agent\'s word is never the proof: commands it reports that do not pass leave the baseline failed', async () => {
+    nodeProject();
+    agentSays = () => 'install: none\ntest: make test\nlink: none\n\nI ran it and it passes.';
+    answer = (one) => (one.command === 'npm ci' ? {} : { code: 2, tail: 'make: *** No rule to make target `test\'.  Stop.\n' });
+    const baseline = await startOn();
+    assert.equal(baseline?.state, 'failed');
+    assert.deepEqual(baseline?.missing, ['Its tests do not pass in a fresh copy: `make test` ended with exit code 2 on the project as it is, before any slice.']);
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci', 'npm test', 'make test']);
+  });
+
+  test('a project whose own files name a test command is not made "a project with no tests" on an agent\'s word', async () => {
+    nodeProject();
+    agentSays = () => 'install: none\ntest: none';
+    answer = (one) => (one.command === 'npm test' ? { code: 1, tail: '1 failing\n' } : {});
+    const baseline = await startOn();
+    assert.equal(baseline?.state, 'failed');
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci', 'npm test']);
+  });
+
+  test('a project with no tests at all passes a baseline of "installs and has no tests": it is built, and told so', async () => {
+    write('a.txt', 'original\n');
+    write('notes.md', '# Notes\n');
+    commit('no manifests, no tests');
+    const baseline = await startOn();
+    assert.equal(baseline?.state, 'no_tests');
+    assert.equal(baseline?.recipe?.test, null);
+    assert.deepEqual(ran, [], 'nothing to install, nothing to run');
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md'), undefined);
+    assert.equal(runtime.newCore.testCommand(repo), 'none');
+    assert.equal(runtime.newCore.view(repo)?.need, null);
+    assert.equal(runtime.newCore.view(repo)?.baseline?.state, 'no_tests');
+  });
+
+  test('the baseline is run again when what its recipe is worked out from changes (a lockfile, the rules), and at most once a day otherwise', async () => {
+    nodeProject();
+    await startOn();
+    assert.equal(ran.length, 2);
+    assert.equal(runtime.newCore.due(repo), false);
+    assert.equal(await runtime.newCore.baselineIfDue(repo), undefined);
+    write('a.txt', 'a change that is not the recipe\'s\n');
+    commit('code');
+    assert.equal(runtime.newCore.due(repo), false);
+    assert.equal(ran.length, 2, 'not run again');
+    // A lockfile
+    const before = recipeInputs(repo);
+    write('package-lock.json', JSON.stringify({ name: 'scratch', lockfileVersion: 3, packages: { 'node_modules/right': { version: '2.0.0' } } }));
+    commit('a dependency');
+    assert.notEqual(recipeInputs(repo), before);
+    assert.equal(runtime.newCore.due(repo), true);
+    assert.equal((await runtime.newCore.baselineIfDue(repo))?.state, 'passed');
+    assert.equal(ran.length, 4);
+    assert.equal(runtime.newCore.due(repo), false);
+    // The recipe itself: the test command named in the project's rules
+    write('rules.md', '# Rules\n\ncheck-command: npm run test:fast\n', records);
+    assert.equal(runtime.newCore.due(repo), true);
+    assert.equal((await runtime.newCore.baselineIfDue(repo))?.recipe?.test, 'npm run test:fast');
+    assert.deepEqual(ran.slice(4).map((one) => one.command), ['npm ci', 'npm run test:fast']);
+    // A day later
+    world.time += 24 * 60 * 60_000 + 1;
+    assert.equal(runtime.newCore.due(repo), true);
+    await runtime.newCore.baselineIfDue(repo);
+    assert.equal(ran.length, 8);
+    assert.equal(records1(), 1, 'still one record');
+  });
+
+  test('a re-run that fails stops new builds and says so; it fails nothing that is already being built', async () => {
+    nodeProject();
+    world.agents.Coder.onDispatch = [{ wait: 600 }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    await startOn();
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
+    const { loopId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string };
+    // While it is built, the lockfile changes and the project no longer installs in a fresh copy
+    write('package-lock.json', JSON.stringify({ name: 'scratch', lockfileVersion: 3, broken: true }));
+    commit('a lockfile that does not install');
+    let broken = true;
+    answer = (one) => (broken && one.command === 'npm ci' && /\/baseline$/.test(one.cwd) ? { code: 1, tail: 'npm ERR! the lockfile is broken\n' } : {});
+    assert.equal((await runtime.newCore.baselineIfDue(repo))?.state, 'failed');
+    broken = false;
+    assert.match(runtime.newCore.holds(repo, '.relay/milestones/m1/02-b.md') ?? '', /^Nothing is built in this project until/);
+    await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    assert.equal(runtime.orchestration.getLoop(loopId)?.state, 'approved', 'the slice in flight was not failed by it');
+    assert.equal(runtime.newCore.view(repo)?.need?.kind, 'set-up');
+    // Put right, it passes again and builds start
+    assert.equal((await runtime.newCore.runBaseline(repo)).state, 'passed');
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/02-b.md'), undefined);
+  });
+
+  test('a baseline cut short by Relay quitting says nothing of the project: its record is kept as it was, and it is run again at the next start', async () => {
+    nodeProject();
+    await startOn();
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
+    // (the next run's install is under way when Relay quits: its command is cut off, as a quit cuts it)
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reached: () => void = () => undefined;
+    const under = new Promise<void>((resolve) => (reached = resolve));
+    const real = scripted.run;
+    world.commands = { run: async (input) => (reached(), await held, { ...(await real(input)), code: null, tail: '' }) };
+    await runtime.shutdown();
+    runtime = await world.start();
+    const run = runtime.newCore.runBaseline(repo);
+    await under;
+    runtime.newCore.stop();
+    release();
+    await run;
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed', 'not made a failure by the quit');
+    await runtime.shutdown();
+    world.commands = scripted;
+    ran = [];
+    runtime = await world.start();
+    await runtime.newCore.settled();
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci', 'npm test'], 'run again at the start, by itself');
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
+    assert.equal(runtime.newCore.due(repo), false);
+  });
+
+  test('a build\'s copy is made self-contained from the recipe: its own install, its own ports, its settings and a copy of the data', async () => {
+    nodeProject();
+    await startOn();
+    ran = [];
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
+    const { loopId, runId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+    await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    assert.equal(runtime.orchestration.getLoop(loopId)?.state, 'approved');
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string)?.path as string;
+    assert.deepEqual(ran.map((one) => [one.command, one.cwd]), [['npm ci', copy], ['npm test', copy]]);
+    assert.equal(ran[1].envFile, `API_KEY=secret\nPORT=${ran[1].env.PORT}\n`);
+    assert.equal(ran[1].data, 'the owner\'s data\n');
+    assert.equal(ran[1].linked, false);
+    // Merged: the merge copy is its own too, with other ports than the build's
+    const landed = await runtime.land(runId);
+    assert.equal(landed.state, 'added', JSON.stringify(landed));
+    const merge = ran.filter((one) => /\/merge$/.test(one.cwd));
+    assert.deepEqual(merge.map((one) => one.command), ['npm ci', 'npm test']);
+    assert.notEqual(merge[1].env.PORT, ran[1].env.PORT);
+    // What a copy was given (its settings, its data) is never part of the slice's work
+    assert.deepEqual(landed.files, ['a.txt']);
+    assert.equal(git('status', '--porcelain'), '');
+  });
+
+  test('two copies of one project never share a port', async () => {
+    const recipe = { ports: [{ name: 'PORT', port: 3000 }, { name: 'API_PORT', port: 8080 }] };
+    const one = await portsFor('/relay/copies/slice-a', recipe);
+    const two = await portsFor('/relay/copies/slice-b', recipe);
+    assert.deepEqual(await portsFor('/relay/copies/slice-a', recipe), one, 'the same every time it is asked');
+    assert.equal(Number(one.API_PORT), Number(one.PORT) + 1);
+    assert.equal(Math.abs(Number(one.RELAY_PORT_BASE) - Number(two.RELAY_PORT_BASE)) >= 20, true);
+    assert.deepEqual(await portsFor('/relay/copies/slice-a', { ports: [] }), {});
+  });
+
+  test('an agent\'s reply is read for the commands only, and names nothing when it found nothing', () => {
+    const from = { install: ['npm ci'], test: 'npm test', link: ['.venv'], copy: ['.env'], ports: [], data: [], source: 'manifests' as const };
+    assert.deepEqual(recipeFoundIn('Here you go.\n\ninstall: `make deps`\ninstall: make build\ntest: "make check"\nlink: tools/bin, none', from), { ...from, install: ['make deps', 'make build'], test: 'make check', link: ['.venv', 'tools/bin'], source: 'agent' });
+    assert.deepEqual(recipeFoundIn('install: none\ntest: none', from), { ...from, install: [], test: null, source: 'agent' });
+    assert.equal(recipeFoundIn('I could not work it out.', from), undefined);
+    assert.equal(recipeFoundIn('install: <a command>\ntest: <the one command>', from), undefined, 'the question\'s own blanks, said back, name nothing');
+  });
+
+  test('for real: a project whose tests are a script is installed and tested by the shell, and a script that fails is caught with its output', async () => {
+    write('run-tests.sh', 'test -f a.txt && echo "1 passing"\n');
+    write('a.txt', 'original\n');
+    commit('a project tested by a script');
+    write('rules.md', '# Rules\n\ncheck-command: sh run-tests.sh\n', records);
+    runtime = await world.start();
+    await runtime.newCore.set(repo, true);
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed', JSON.stringify(runtime.newCore.baselineOf(repo)));
+    write('run-tests.sh', 'echo "0 passing, 1 failing: the parser"\nexit 3\n');
+    commit('tests that fail');
+    const again = await runtime.newCore.runBaseline(repo);
+    assert.equal(again.state, 'failed');
+    assert.deepEqual(again.missing, ['Its tests do not pass in a fresh copy: `sh run-tests.sh` ended with exit code 3 on the project as it is, before any slice.']);
+    assert.match(again.tail ?? '', /0 passing, 1 failing: the parser/);
+  });
+});

@@ -222,11 +222,11 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   }, [bridge]);
   const chooseTheme = (value: Theme) => (setTheme(value), bridge.host('host.theme.set', { theme: value }));
   // (the app's own: start at log-in, and notifications for what needs the owner)
-  const [appPrefs, setAppPrefs] = useState<{ startAtLogin: boolean; notify: boolean } | null>(null);
+  const [appPrefs, setAppPrefs] = useState<{ startAtLogin: boolean; notify: boolean; newCore?: boolean } | null>(null);
   useEffect(() => {
     void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
   }, [bridge]);
-  const choosePref = (key: 'startAtLogin' | 'notify', on: boolean) => (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
+  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
   const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
@@ -323,6 +323,12 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
             {appPrefs ? (
               <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work. Clicking one opens it.">
                 <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => void choosePref('notify', on)} />
+              </Setting>
+            ) : null}
+            {appPrefs && typeof appPrefs.newCore === 'boolean' ? (
+              // (for this project only: docs/plans/relay-core.md. Off, the project is built and merged as before)
+              <Setting name="Relay’s new core" help="For this project. On: every change is built in a copy, only Relay’s merge writes to the project folder, and nothing is built until the project installs and its tests run in a fresh copy.">
+                <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={(on) => void choosePref('newCore', on)} />
               </Setting>
             ) : null}
             {appPrefs ? (

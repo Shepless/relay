@@ -30,6 +30,8 @@ export class SliceRuns {
       pipeline(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>>;
       /** What the slice's plan says of how it is built: the paths it may change, and the reviewers the Lead named in it. */
       planOf?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[] } | undefined;
+      /** Why a slice of this project does not start, in plain words (the new core: no baseline, no builds); undefined when it may. */
+      held?(cwd: string, specPath: string): string | undefined;
     },
   ) {}
 
@@ -62,6 +64,10 @@ export class SliceRuns {
     const agent = this.deps.agents().find((candidate) => candidate.name === input.agentName);
     if (!agent) {
       return refuse('not_found', `there is no agent named ${input.agentName}`);
+    }
+    const held = this.deps.held?.(input.cwd, input.specPath);
+    if (held) {
+      return refuse('conflict', held);
     }
     // Looked up before this run exists, so it is never its own "earlier run"
     const previous = this.previousFailure(input.specPath);

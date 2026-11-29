@@ -166,8 +166,9 @@ export const hostRequests = {
   'host.theme.get': { params: z.object({}), result: z.object({ theme: z.enum(THEMES).nullable() }) },
   'host.theme.set': { params: z.object({ theme: z.enum(THEMES) }), result: z.object({}) },
   /** The Relay app's own settings (Settings › General): start at log-in, and notifications for what needs the owner. Null inside VS Code. */
-  'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean() }).nullable() },
-  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional() }), result: z.object({}) },
+  // (`newCore`: whether Relay's new core is on for THIS project, docs/plans/relay-core.md; the rest are the app's own)
+  'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean(), newCore: z.boolean().optional() }).nullable() },
+  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional(), newCore: z.boolean().optional() }), result: z.object({}) },
   /** Takes the project shown out of the Relay app, after asking. Its folder is not touched; its records are kept. */
   'host.project.remove': { params: z.object({}), result: z.object({ removed: z.boolean() }) },
   /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */
@@ -213,6 +214,8 @@ export const hostRequests = {
   'host.tests.set': { params: z.object({ fullRunBudget: z.number().int().min(1).max(60).optional(), effortFollowsSize: z.boolean().optional() }), result: z.object({}) },
   /** The owner's answer to the one-time "Set up tests for this project": a Side Request that sets them up, or never asked again. */
   'host.plan.setUpTests': { params: z.object({ answer: z.enum(['add', 'not_now']) }), result: z.object({ problem: z.string().nullable() }) },
+  // The new core's baseline, from the note that says nothing builds (the plan's `core.need`): run it again, or have it put right by a slice
+  'host.plan.baseline': { params: z.object({ do: z.enum(['run', 'fix']) }), result: z.object({ problem: z.string().nullable() }) },
   /** "Let Lead re-plan the slice": its check and its builder could not settle it after two rounds; Lead rewrites its plan, and it is built again from it. */
   'host.plan.replanWithLead': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The owner settles a failure that was theirs to settle (switch back to the branch, allow the tests); then it is tried again. */

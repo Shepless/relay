@@ -71,15 +71,15 @@ export function findExtensionStore(root: string, storage = path.join(os.homedir(
  * The project's store, `~/.relay/projects/<id>/relay.db`. The first time, the extension's store is copied in
  * whole and consistent (SQLite's own VACUUM INTO, read-only on the original, which is never written).
  */
-export function prepareStore(entry: ProjectEntry): { path: string; copiedFrom?: string } {
+export function prepareStore(entry: ProjectEntry): { path: string; copiedFrom?: string; /** The project is new to Relay: it had no store here, and none from the extension. */ fresh: boolean } {
   const target = path.join(projectHome(entry.id), 'relay.db');
   if (fs.existsSync(target)) {
-    return { path: target };
+    return { path: target, fresh: false };
   }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const source = findExtensionStore(entry.root);
   if (!source) {
-    return { path: target };
+    return { path: target, fresh: true };
   }
   const db = new DatabaseSync(source, { readOnly: true });
   try {
@@ -88,7 +88,7 @@ export function prepareStore(entry: ProjectEntry): { path: string; copiedFrom?: 
     db.close();
   }
   forgetExtensionProcesses(target);
-  return { path: target, copiedFrom: source };
+  return { path: target, copiedFrom: source, fresh: false };
 }
 
 /**

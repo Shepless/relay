@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadWorkspaceRoadmap, readSliceSpec } from '../../roadmap/Roadmap';
 import { projectRelative, recordPath, recordsInProject, recordsRoot, useRecordsRoot } from '../../runtime/records';
-import { moveRecordsOutOfProject, RecordsCommitter } from './records';
+import { moveRecordsOutOfProject, RecordsCommitter, removeLeftoverRecords } from './records';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 const IN_PROJECT = (project: string) => path.join(project, '.relay');
@@ -104,6 +104,61 @@ suite('The app: records kept outside the project', () => {
     assert.strictEqual(git(project, 'show', ':.gitignore'), 'node_modules/\ndist/\n# Relay keeps its records outside the project\n.relay/\n', 'what the owner staged is still staged');
     assert.strictEqual(fs.readFileSync(path.join(project, '.gitignore'), 'utf8'), 'node_modules/\ndist/\n*.log\n# Relay keeps its records outside the project\n.relay/\n', 'and what they had not staged is still there');
     assert.strictEqual(git(project, 'status', '--porcelain', '--', '.relay').trim(), '', 'nothing of .relay is left staged or showing');
+  });
+
+  test('records that were tracked, then changed and staged, then changed again: the move leaves none of them staged (tiktok, 2026-11-29)', () => {
+    const project = repo(path.join(tmp, 'project'));
+    write(path.join(project, 'app.txt'), 'the product\n');
+    write(path.join(project, '.relay', 'rules.md'), 'rules\n');
+    write(path.join(project, '.relay', 'knowledge', 'topic.md'), 'topic\n');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'start');
+    // (an entry that differs from both the commit and the file: what git refuses to take out of the index without -f,
+    // and with it every other entry of the same command)
+    write(path.join(project, '.relay', 'rules.md'), 'rules, staged\n');
+    git(project, 'add', '-A');
+    write(path.join(project, '.relay', 'rules.md'), 'rules, changed again\n');
+    write(path.join(project, 'app.txt'), 'the product, staged by the owner\n');
+    git(project, 'add', 'app.txt');
+    const records = path.join(tmp, 'records');
+
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, records), { moved: true, files: 2 });
+    assert.strictEqual(git(project, 'ls-files', '--', '.relay').trim(), '', 'no entry of .relay is left in the index');
+    assert.strictEqual(git(project, 'status', '--porcelain').trim(), 'M  app.txt', 'only what the owner staged is staged');
+    assert.strictEqual(fs.readFileSync(path.join(records, 'rules.md'), 'utf8'), 'rules, changed again\n', 'the records hold the files as they were on the disk');
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay')), false);
+  });
+
+  test('a .relay/ folder found in the project after the move goes only when the records hold every file in it, the same or newer', () => {
+    const project = repo(path.join(tmp, 'project'));
+    write(path.join(project, '.relay', 'rules.md'), 'rules\n');
+    write(path.join(project, '.relay', 'knowledge', 'topic.md'), 'topic\n');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'start');
+    const records = path.join(tmp, 'records');
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, records), { moved: true, files: 2 });
+
+    // Put back by another tool, exactly as the records have it: gone again at the next start
+    write(path.join(project, '.relay', 'rules.md'), 'rules\n');
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, records), { moved: true, files: 2 });
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay')), false);
+
+    // An old copy of a file the records have since moved on from: older, so nothing is lost by removing it
+    write(path.join(project, '.relay', 'rules.md'), 'rules, as they were\n');
+    fs.utimesSync(path.join(project, '.relay', 'rules.md'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+    write(path.join(records, 'rules.md'), 'rules, kept up by Relay\n');
+    assert.deepStrictEqual(removeLeftoverRecords(project, records), { removed: true });
+
+    // A file the records do not have, and one written after the records' copy: the folder stays, and the reason names them
+    write(path.join(project, '.relay', 'notes', 'new.md'), 'only here\n');
+    write(path.join(project, '.relay', 'rules.md'), 'rules, written by another tool since\n');
+    fs.utimesSync(path.join(project, '.relay', 'rules.md'), new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
+    const left = removeLeftoverRecords(project, records);
+    assert.strictEqual(left.removed, false);
+    assert.match((left as { reason: string }).reason, /2 files in it are not in Relay's records, or newer than the records' copy \(notes\/new\.md, rules\.md\)/);
+    assert.strictEqual(fs.readFileSync(path.join(project, '.relay', 'rules.md'), 'utf8'), 'rules, written by another tool since\n');
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, records).moved, false, 'and the move says it is kept, instead of removing it');
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay', 'notes', 'new.md')), true);
   });
 
   test('with a merge under way in the project, the move waits: Relay uses its own copy, and the project is left exactly as it is until the next start', () => {
