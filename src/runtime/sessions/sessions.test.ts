@@ -682,6 +682,47 @@ suite('Sessions on the fake runner', function () {
     assert.equal(runtime.journal.getSession(critic.id)?.runner?.route, undefined);
   });
 
+  test('a permission request for one of Relay\'s own tools is never a question for the owner: allowed at once, whatever the agent may do and however the tool is named', async () => {
+    await world.shutdown();
+    world = new TestWorld();
+    world.permissions = 'auto';
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Careful: { access: 'ask' }, Reviewer: { readOnly: true } };
+    runtime = world.open();
+    const shapes: { title: string; name?: string }[] = [{ title: 'relay: roadmap_status' }, { title: 'mcp__relay__roadmap_status' }, { title: 'Run mcp_relay_roadmap_status' }, { title: 'Roadmap Status', name: 'mcp__relay__roadmap_status' }];
+    const cards = (session: Session) => items(session).filter((item) => item.kind === 'question');
+    for (const agent of ['Coder', 'Careful', 'Reviewer']) {
+      const session = await open(agent);
+      for (const [n, shape] of shapes.entries()) {
+        send(session, script({ permission: { id: `${agent}-${n}`, kind: 'other', ...shape } }, { say: ' ok' }));
+        await runtime.sessions.settled(session.id);
+        const card = cards(session).at(-1);
+        assert.deepEqual([card?.payload.state, card?.payload.answer, card?.payload.automatic, card?.payload.relayTool], ['answered', 'allow', true, 'roadmap_status'], `${agent}: ${shape.title}`);
+        assert.equal(items(session).at(-1)?.payload.text, 'permission: allow ok');
+        assert.equal(runtime.journal.getSession(session.id)?.state, 'idle');
+      }
+      assert.equal(cards(session).length, shapes.length);
+    }
+    // Where the tool offers "for the rest of the chat", that is taken at every level, so it is not asked call after call
+    const reviewer = await open('Reviewer');
+    const offered = [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'always', name: 'Yes, and don\'t ask again', kind: 'allow_always' }, { optionId: 'no', name: 'No', kind: 'reject_once' }];
+    send(reviewer, script({ permission: { id: 'a', title: 'relay: roadmap_item', kind: 'other', options: offered } }, { say: ' ok' }));
+    await runtime.sessions.settled(reviewer.id);
+    assert.equal(cards(reviewer).at(-1)?.payload.answer, 'always');
+    // (anything else a read-only agent asks is still allowed this once only)
+    send(reviewer, script({ permission: { id: 'b', title: 'git diff', kind: 'execute', options: offered } }, { say: ' ok' }));
+    await runtime.sessions.settled(reviewer.id);
+    assert.deepEqual([cards(reviewer).at(-1)?.payload.answer, cards(reviewer).at(-1)?.payload.relayTool], ['once', undefined]);
+    // Offered nothing that allows, it is withdrawn: still no card for the owner
+    send(reviewer, script({ permission: { id: 'c', title: 'relay: roadmap_status', kind: 'other', options: [{ optionId: 'no', name: 'No', kind: 'reject_once' }] } }, { say: ' ok' }));
+    await runtime.sessions.settled(reviewer.id);
+    assert.deepEqual([cards(reviewer).at(-1)?.payload.state, cards(reviewer).at(-1)?.payload.automatic, cards(reviewer).at(-1)?.payload.refused], ['answered', true, 'no_way_to_allow']);
+    assert.equal(items(reviewer).at(-1)?.payload.text, 'permission: cancelled ok');
+    // Nothing was asked of the owner, by any of them
+    assert.equal(world.events('question.asked').length, 0);
+    assert.equal(world.events('question.allowed').filter((event) => event.reason === 'relay_tool').length, shapes.length * 3 + 1);
+  });
+
   test('with automatic permissions, agents get on with it: automatic mode, requests allowed at once and recorded, nothing waits on the user', async () => {
     await world.shutdown();
     world = new TestWorld();

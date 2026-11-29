@@ -16,6 +16,8 @@ export class PermissionRequests {
   request(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     const callId = params.toolCall?.toolCallId;
     const questionId = `perm:${callId ?? 'none'}:${++this.counter}`;
+    // (Claude Code says the tool's own name beside its title: "mcp__relay__roadmap_status")
+    const toolName = (params.toolCall?._meta as { claudeCode?: { toolName?: unknown } } | null | undefined)?.claudeCode?.toolName;
     const options = (params.options ?? []).map((option) => ({ id: option.optionId, label: option.name, kind: option.kind }));
     return new Promise((resolve) => {
       this.waiting.set(questionId, { optionIds: new Set(options.map((option) => option.id)), resolve });
@@ -28,6 +30,7 @@ export class PermissionRequests {
         ...(callId ? { callId } : {}),
         // What kind of action it is (read, edit, execute, ...), when the runner says
         ...(typeof params.toolCall?.kind === 'string' ? { toolKind: params.toolCall.kind } : {}),
+        ...(typeof toolName === 'string' ? { toolName } : {}),
       });
     });
   }

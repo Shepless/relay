@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
 import { idleToClose, type IdleChat } from './idle';
 import { dialectFor } from '../acp/dialects';
-import { decide, modeFor, type Access } from './access';
+import { decide, modeFor, relayTool, type Access } from './access';
 import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
@@ -1266,7 +1266,8 @@ export class SessionManager {
         const asking = this.live.get(sessionId);
         if (asking && payload.questionKind === 'permission') {
           // One rule for every tool: what the agent may do decides, and the decision is recorded on the card
-          const verdict = decide(asking.access, { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title });
+          const asked = { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title, toolName: (payload as { toolName?: string }).toolName };
+          const verdict = decide(asking.access, asked);
           const settle = (option: { id: string } | undefined, more: Record<string, unknown>, reason: string) => {
             journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: option?.id ?? 'refused', ...more } });
             asking.adapter.answerQuestion(payload.questionId, option ? { optionId: option.id } : { cancel: true });
@@ -1275,8 +1276,18 @@ export class SessionManager {
           if (verdict === 'refuse') {
             return settle(payload.options.find((option) => option.kind?.startsWith('reject')), { refused: 'read_only' }, 'read_only');
           }
+          const always = payload.options.find((option) => option.kind === 'allow_always');
+          const anyAllow = payload.options.find((option) => option.kind?.startsWith('allow'));
+          // One of Relay's own tools is never the owner's to allow, whatever the agent may do: allowed for the rest
+          // of the chat where the tool offers that (so it is not asked call after call), and never made a card.
+          // Offered nothing that allows, it is withdrawn and the agent told so; still no card.
+          const own = relayTool(asked);
+          if (own) {
+            const allow = always ?? anyAllow ?? payload.options.find((option) => !option.kind?.startsWith('reject'));
+            return settle(allow, { automatic: true, relayTool: own, ...(allow ? {} : { refused: 'no_way_to_allow' }) }, 'relay_tool');
+          }
           // (auto: for the rest of the chat where the tool offers that; read only: this once)
-          const allow = verdict === 'allow' ? ((asking.access === 'auto' ? payload.options.find((option) => option.kind === 'allow_always') : payload.options.find((option) => option.kind === 'allow_once')) ?? payload.options.find((option) => option.kind?.startsWith('allow'))) : undefined;
+          const allow = verdict === 'allow' ? ((asking.access === 'auto' ? always : payload.options.find((option) => option.kind === 'allow_once')) ?? anyAllow) : undefined;
           if (allow) {
             return settle(allow, { automatic: true }, asking.access === 'read' ? 'read_only_safe' : 'automatic');
           }

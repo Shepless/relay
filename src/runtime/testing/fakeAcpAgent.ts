@@ -7,7 +7,8 @@
  *   {"think": "text"}                      a thought chunk
  *   {"tool": {"id", "title", "kind", "status"}}        a tool call
  *   {"toolUpdate": {"id", "status", "title"}}          an update to it
- *   {"permission": {"id", "title"}}        asks permission, then says `permission: <outcome>`
+ *   {"permission": {"id", "title"}}        asks permission, then says `permission: <outcome>` (with "name", the tool's
+ *                                          own name beside its title; with "options", those instead of Allow and Reject)
  *   {"wait": ms}                           pauses (a cancel ends the pause and the turn)
  *   {"hang": true}                         never returns and ignores cancel
  *   {"helper": true}                       starts a helper process and says `helper: <pid>`
@@ -271,8 +272,8 @@ class FakeAgent implements Agent {
       } else if (step.permission) {
         const response = await this.conn.requestPermission({
           sessionId,
-          toolCall: { toolCallId: step.permission.id, title: step.permission.title ?? 'Edit file', ...(step.permission.kind ? { kind: step.permission.kind } : {}) },
-          options: [
+          toolCall: { toolCallId: step.permission.id, title: step.permission.title ?? 'Edit file', ...(step.permission.kind ? { kind: step.permission.kind } : {}), ...(step.permission.name ? { _meta: { claudeCode: { toolName: step.permission.name } } } : {}) },
+          options: step.permission.options ?? [
             { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
             { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
           ],

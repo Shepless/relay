@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { changesFiles, decide, modeFor } from './access';
+import { changesFiles, decide, modeFor, relayTool } from './access';
 import { dialectFor } from '../acp/dialects';
 
 suite('What an agent may do', () => {
@@ -13,6 +13,31 @@ suite('What an agent may do', () => {
     assert.equal(changesFiles(asked('read', 'Edit a.txt')), false);
     assert.deepEqual(['edit', 'execute', undefined].map((kind) => decide('auto', asked(kind))), ['allow', 'allow', 'allow']);
     assert.deepEqual(['edit', 'read', undefined].map((kind) => decide('ask', asked(kind))), ['ask', 'ask', 'ask']);
+  });
+
+  test('one of Relay\'s own tools is known however the AI tool names it, and allowed at every level; nothing else passes as one', () => {
+    const shapes = ['relay: roadmap_status', 'mcp__relay__roadmap_status', 'Run mcp_relay_roadmap_status', 'relay.roadmap_status', 'relay/roadmap_status', 'roadmap_status (relay MCP Server)', 'Relay: roadmap_status'];
+    assert.deepEqual(shapes.map((title) => relayTool({ title, toolKind: 'other' })), shapes.map(() => 'roadmap_status'));
+    for (const access of ['read', 'auto', 'ask'] as const) {
+      assert.deepEqual(shapes.map((title) => decide(access, { title, toolKind: 'other' })), shapes.map(() => 'allow'), access);
+      assert.equal(decide(access, { title: 'relay: slice_save' }), 'allow', `${access}: with no kind said`);
+    }
+    // (the tool's own name, where the AI tool gives it beside a title that says something else)
+    assert.equal(relayTool({ title: 'Roadmap Status', toolName: 'mcp__relay__roadmap_status' }), 'roadmap_status');
+    assert.equal(decide('ask', { title: 'Roadmap Status', toolName: 'mcp__relay__roadmap_status' }), 'allow');
+    // Another server's tool, a name Relay's server does not have, a command or an edit titled like one: the level decides
+    assert.deepEqual(
+      [
+        { title: 'argus: roadmap_status', toolKind: 'other' },
+        { title: 'mcp__github__create_issue', toolKind: 'other' },
+        { title: 'relay: rm_everything', toolKind: 'other' },
+        { title: 'relay: roadmap_status', toolKind: 'execute' },
+        { title: 'relay: slice_save', toolKind: 'edit' },
+        { title: 'Run relay_status.sh' },
+      ].map((asked) => [relayTool(asked), decide('ask', asked)]),
+      [1, 2, 3, 4, 5, 6].map(() => [undefined, 'ask']),
+    );
+    assert.equal(decide('read', { title: 'relay: slice_save', toolKind: 'edit' }), 'refuse');
   });
 
   test('each AI tool\'s mode follows from the level, by that tool\'s table; never a planning mode', () => {
