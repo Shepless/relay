@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import { rememberedSession } from '../bridge';
-import { Markdown } from '../Markdown';
+import { Markdown, lexing, tokensOf } from '../Markdown';
 import { JobStrip, NowStrip, SHOWN, StartForm, latest } from './ChatView';
 import { NOT_RECALLING, recallStep } from './recall';
 import { factsOf, fingerprintOf } from '../failures';
@@ -12,8 +12,8 @@ import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
-import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts } from './model';
-import { ExchangeView, Lightbox, routeSaid, unsaid } from './Exchange';
+import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, keptHelping, readHelping, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts, type Helping } from './model';
+import { ExchangeView, Lightbox, routeSaid, sameExchange, unsaid } from './Exchange';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { ChatList, FileModal } from '../shell/Sections';
 
@@ -680,5 +680,105 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.match(html, /<b>Are the two active slice builds stuck\?<\/b><span class="k-ci-at">22 Nov<\/span><\/button>/);
     assert.match(html, /<span class="k-ci-sub k-ci-sub-needs">Lead asks you<\/span>/);
     assert.match(html, /<span class="k-ci-sub">Lead is working<\/span>/);
+  });
+});
+
+suite('A chat draws only what changed (docs/plans/performance.md, items 9, 10)', () => {
+  setup(() => {
+    ordinal = 0;
+  });
+
+  test('an exchange whose items did not change is not drawn again when another one grows', () => {
+    const turns = [turn('t1', 1, 'user', 'ended'), turn('t2', 2, 'user', 'running')];
+    const asked = item('user_message', 't1', { text: 'first' });
+    const answered = item('assistant_message', 't1', { text: 'the first answer' });
+    const second = item('user_message', 't2', { text: 'second' });
+    const step = item('tool_call', 't2', { title: 'Run tests', toolKind: 'execute', state: 'running' });
+    const before = exchangesOf(buildTranscript(turns, [asked, answered, second, step]), '/work/project', stepTitle);
+    // (the reply under way grows: its step is written again, a thought arrives)
+    const grown = exchangesOf(buildTranscript(turns, [asked, answered, second, { ...step, revision: 2, payload: { ...step.payload, state: 'completed' } }, item('reasoning', 't2', { text: 'thinking' })]), '/work/project', stepTitle);
+    // (what React asks before drawing a memoised ExchangeView again is this very rule)
+    assert.equal((ExchangeView as unknown as { compare: unknown }).compare, sameExchange);
+    const props = (exchange: (typeof before)[number], more: Partial<ItemActions> = {}) => ({ exchange, actions: { ...actions, ...more }, agent: 'Lead', loopTitles: [] as string[] });
+    // How many of the two would be drawn again: only the one that grew, though every object here is a new one
+    const drawn = [0, 1].filter((index) => !sameExchange(props(before[index]), props(grown[index])));
+    assert.deepEqual(drawn, [1]);
+    assert.equal(before[0].sig, grown[0].sig);
+    assert.notEqual(before[0], grown[0]);
+    // The turn ending draws its exchange again; so does another agent's name or another folder
+    const ended = exchangesOf(buildTranscript([turns[0], { ...turns[1], state: 'ended', endedAt: 5 }], [asked, answered, second, step]), '/work/project', stepTitle);
+    assert.equal(sameExchange(props(before[1]), props(ended[1])), false);
+    assert.equal(sameExchange(props(before[0]), { ...props(grown[0]), agent: 'Coder' }), false);
+    assert.equal(sameExchange(props(before[0]), props(grown[0], { cwd: '/elsewhere' })), false);
+  });
+
+  test("an exchange is drawn again for what it shows from outside its items: helpers' standing, a question moved, a slice's card", () => {
+    const turns = [turn('t1', 1, 'user', 'ended'), turn('t2', 2, 'user', 'ended')];
+    const items = [item('user_message', 't1', { text: 'build it' }), item('notice', 't1', { noticeKind: 'worker', dispatchId: 'd1', agent: 'Coder', title: 'Build' }), item('user_message', 't2', { text: 'and then?' }), item('assistant_message', 't2', { text: 'done' })];
+    const once = exchangesOf(buildTranscript(turns, items), null, stepTitle);
+    const again = exchangesOf(buildTranscript(turns, items), null, stepTitle);
+    const nodes = new Map();
+    const props = (exchange: (typeof once)[number], more: Partial<Parameters<typeof sameExchange>[0]['actions']> = {}) => ({ exchange, actions: { ...actions, nodes, ...more }, agent: 'Lead' });
+    // (its helper moved on: only the exchange that shows a helper is drawn again)
+    assert.equal(sameExchange(props(once[0]), props(again[0])), true);
+    assert.equal(sameExchange(props(once[0]), props(again[0], { nodes: new Map() })), false);
+    assert.equal(sameExchange(props(once[1]), props(again[1], { nodes: new Map() })), true);
+    // (a card of a slice it started: drawn again when the cards change, and only where there is one)
+    const card = () => null;
+    assert.equal(sameExchange(props(once[1], { sliceCard: card }), props(again[1], { sliceCard: () => null })), true);
+    assert.equal(sameExchange(props({ ...once[1], built: ['a.md'] }, { sliceCard: card }), props({ ...again[1], built: ['a.md'] }, { sliceCard: () => null })), false);
+    // (a question still open in the first exchange is shown in the last: both say so in their line)
+    const open = exchangesOf(buildTranscript(turns, [...items.slice(0, 2), item('question', 't1', { questionId: 'q', title: 'Which?', state: 'open', options: [] }), ...items.slice(2)]), null, stepTitle);
+    assert.equal(open[1].questions.length, 1);
+    assert.notEqual(open[1].sig, once[1].sig);
+  });
+
+  test('a text is read into tokens once, however often it is drawn', () => {
+    const text = `# Read once ${Math.random()}\n\nA paragraph with **bold** and a [link](https://example.com).`;
+    const before = lexing.count;
+    const first = renderToStaticMarkup(<Markdown text={text} />);
+    const second = renderToStaticMarkup(<Markdown text={text} />);
+    assert.equal(first, second);
+    assert.equal(lexing.count, before + 1);
+    assert.equal(tokensOf(text), tokensOf(text));
+    assert.equal(lexing.count, before + 1);
+    // (another text is read; the first is still kept)
+    tokensOf(`${text} more`);
+    tokensOf(text);
+    assert.equal(lexing.count, before + 2);
+  });
+
+  test("who helps in a chat is read in one go: no job asked for inside Relay's window, one change of state, none when nothing is new", async () => {
+    const asked: string[] = [];
+    const worker = { dispatchId: 'd1', taskId: 'k1', runId: 'r1', title: 'Build', agent: 'Coder', sessionId: 's2', dispatchState: 'running', taskState: 'running', sessionState: 'working', lastResult: null };
+    const work = { runId: 'r1', root: { children: [] }, loops: [], asking: [] };
+    const bridge = {
+      request: async (name: string) => {
+        asked.push(name);
+        // (a new object each time, as every answer from the engine is)
+        return name === 'session.workers' ? { ok: true, value: [{ ...worker }] } : name === 'session.work' ? { ok: true, value: JSON.parse(JSON.stringify(work)) } : { ok: true, value: { runId: 'r1', nodes: [] } };
+      },
+    } as unknown as Parameters<typeof readHelping>[0];
+    const none: Helping = { workers: [], work: undefined, job: undefined };
+    // Inside Relay's own window: the helpers and the work, and never the job
+    const first = (await readHelping(bridge, 's1', false))(none);
+    assert.deepEqual(asked.sort(), ['session.work', 'session.workers']);
+    assert.equal(first.workers.length, 1);
+    assert.equal(first.job, undefined);
+    // Read again with nothing new: the very same state, so React draws nothing
+    const second = (await readHelping(bridge, 's1', false))(first);
+    assert.equal(second, first);
+    // One thing changed: only that part is new
+    const moved = keptHelping(first, { ...first, workers: [{ ...worker, dispatchState: 'done' }] });
+    assert.notEqual(moved, first);
+    assert.equal(moved.work, first.work);
+    // A chat in a tab of its own draws the job's strip, so it asks for the job
+    asked.length = 0;
+    const tab = (await readHelping(bridge, 's1', true))(none);
+    assert.deepEqual([...asked].sort(), ['job.view', 'session.work', 'session.workers']);
+    assert.ok(tab.job);
+    // What could not be read is kept as it was
+    const failing = { request: async () => ({ ok: false, error: { code: 'internal', issues: [] } }) } as unknown as Parameters<typeof readHelping>[0];
+    assert.equal((await readHelping(failing, 's1', true))(tab), tab);
   });
 });

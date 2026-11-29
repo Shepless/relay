@@ -434,14 +434,7 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
 export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
   const bad = row.status === 'prob';
   // (the list is given a short form of a question; here it is read whole, from the chat it was asked in)
-  const asked = useQuery(bridge, async () => {
-    if (!row.chat?.questionId) {
-      return null;
-    }
-    const answer = await bridge.request('session.transcript', { sessionId: row.chat.sessionId });
-    const item = answer.ok ? answer.value.items.find((candidate) => candidate.kind === 'question' && candidate.payload.questionId === row.chat?.questionId) : undefined;
-    return typeof item?.payload.title === 'string' ? item.payload.title : null;
-  }, { key: [row.chat?.sessionId, row.chat?.questionId] }).value;
+  const asked = useAsked(bridge, row.chat);
   return (
     <>
       <PageTitle>{row.title}</PageTitle>
@@ -480,9 +473,9 @@ function useAsked(bridge: Bridge, chat: { sessionId: string; questionId: string 
         if (!chat?.questionId) {
           return null;
         }
-        const answer = await bridge.request('session.transcript', { sessionId: chat.sessionId });
-        const item = answer.ok ? answer.value.items.find((candidate) => candidate.kind === 'question' && candidate.payload.questionId === chat.questionId) : undefined;
-        return typeof item?.payload.title === 'string' ? item.payload.title : null;
+        // (the one item, by the question's id, which is its item's: not the whole chat for one line of it)
+        const answer = await bridge.request('session.item', { sessionId: chat.sessionId, itemId: chat.questionId });
+        return answer.ok && answer.value.kind === 'question' && typeof answer.value.payload.title === 'string' ? answer.value.payload.title : null;
       },
       { key: [chat?.sessionId, chat?.questionId] },
     ).value ?? null

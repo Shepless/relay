@@ -962,6 +962,7 @@ export class Runtime {
         const session = journal.getSession(params.sessionId);
         return session && { session, turns: journal.listTurns(session.id), items: journal.listItems(session.id, params.afterOrdinal), draft: journal.getDraft(session.id) };
       },
+      'session.item': (params) => journal.getItem(params.sessionId, params.itemId),
       'session.open': async (params) => {
         const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
         const opened = await sessions.open({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });

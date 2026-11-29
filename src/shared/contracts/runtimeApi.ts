@@ -113,6 +113,8 @@ export const runtimeRequests = {
     params: z.object({ sessionId, afterOrdinal: z.number().int().optional() }),
     result: z.object({ session: sessionSchema, turns: z.array(turnSchema), items: z.array(itemSchema), draft: z.string() }),
   },
+  /** One item of a chat, by its id (a question's id is its item's): for reading one thing without the whole chat. */
+  'session.item': { params: z.object({ sessionId, itemId: z.string().min(1) }), result: itemSchema },
   /** Starts a chat with an agent in a folder. */
   'session.open': {
     /** `model` and `effort` are for a plain chat with an AI tool: an agent's chat takes them from its file. */

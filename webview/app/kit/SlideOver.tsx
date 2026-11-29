@@ -12,26 +12,29 @@ export function SlideOver({ label, onClose, children }: { label: string; onClose
   const [actions, setActions] = useState<HTMLElement | null>(null);
   const [shown, setShown] = useState(false);
   const box = useRef<HTMLElement>(null);
+  // (what closes it is read when it is needed: the listeners are put on once, not again each time the page under it draws)
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     let down: { x: number; y: number } | null = null;
     const outside = (target: EventTarget | null) => target instanceof Element && !box.current?.contains(target) && !target.closest('.k-dialog, .k-menu, .k-pswitch-menu, .rl-toast, [role="dialog"], [role="menu"]');
     const press = (event: PointerEvent) => (down = outside(event.target) ? { x: event.clientX, y: event.clientY } : null);
     const lift = (event: PointerEvent) => {
       if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) < 5 && outside(event.target)) {
-        onClose();
+        close.current();
       }
       down = null;
     };
     window.addEventListener('pointerdown', press, true);
     window.addEventListener('pointerup', lift, true);
     return () => (window.removeEventListener('pointerdown', press, true), window.removeEventListener('pointerup', lift, true));
-  }, [onClose]);
+  }, []);
   useEffect(() => {
     const frame = requestAnimationFrame(() => setShown(true));
     const escape = (event: KeyboardEvent) => {
       // (a dialog over it takes Escape first)
       if (event.key === 'Escape' && !document.querySelector('.k-dialog')) {
-        onClose();
+        close.current();
       }
     };
     window.addEventListener('keydown', escape);
@@ -39,7 +42,7 @@ export function SlideOver({ label, onClose, children }: { label: string; onClose
       cancelAnimationFrame(frame);
       window.removeEventListener('keydown', escape);
     };
-  }, [onClose]);
+  }, []);
   return (
     <aside ref={box} className={`k-slide${shown ? ' k-slide-open' : ''}`} aria-label={label}>
       <header className="k-pagebar k-slide-bar">

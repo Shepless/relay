@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useState, type ReactNode } from 'react';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
@@ -49,7 +49,37 @@ const Chevron = () => (
 const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 const text = (item: Item) => (typeof item.payload.text === 'string' ? item.payload.text : '');
 
-export function ExchangeView({ exchange, actions, agent, loopTitles = [] }: { exchange: Exchange; actions: ExchangeActions; agent: string; /** The slices built in this chat, named once in their block: what comes after says only what is new. */ loopTitles?: string[] }) {
+interface ExchangeProps {
+  exchange: Exchange;
+  actions: ExchangeActions;
+  agent: string;
+  /** The slices built in this chat, named once in their block: what comes after says only what is new. */
+  loopTitles?: string[];
+}
+
+/**
+ * Whether an exchange would be drawn the same again: it was made from the same items at the same revisions
+ * (`Exchange.sig`), for the same agent in the same folder; and, only where it shows them, its helpers and builds
+ * stand as they did and its slices' cards are the same. What `actions` does is not compared: the chat hands
+ * `ExchangeView` actions that always do the latest thing (ChatView), so a reply that did not change is not drawn
+ * again when another one grows.
+ */
+export function sameExchange(before: ExchangeProps, next: ExchangeProps): boolean {
+  const a = before.exchange;
+  const b = next.exchange;
+  if (a.sig !== b.sig || a.key !== b.key || before.agent !== next.agent || before.actions.cwd !== next.actions.cwd) {
+    return false;
+  }
+  if ((before.loopTitles ?? []).join('\u0000') !== (next.loopTitles ?? []).join('\u0000')) {
+    return false;
+  }
+  if ((b.helpers.length || b.loops.length) && (before.actions.nodes !== next.actions.nodes || before.actions.loops !== next.actions.loops)) {
+    return false;
+  }
+  return !b.built.length || before.actions.sliceCard === next.actions.sliceCard;
+}
+
+export const ExchangeView = memo(function ExchangeView({ exchange, actions, agent, loopTitles = [] }: ExchangeProps) {
   const { opening, turn } = exchange;
   const running = turn?.state === 'running';
   const queued = turn?.state === 'queued';
@@ -127,7 +157,7 @@ export function ExchangeView({ exchange, actions, agent, loopTitles = [] }: { ex
       ) : null}
     </section>
   );
-}
+}, sameExchange);
 
 /** "on Antigravity · gemini-4-neon: Claude Code is at its weekly Fable limit", from Relay's notice of the move. */
 export function routeSaid(route: string): string {

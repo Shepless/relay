@@ -227,6 +227,8 @@ suite('Runtime', () => {
     const answers = {
       'sessions.list': await runtime.request('sessions.list', {}),
       'session.transcript': transcript,
+      // (one item by its id, for a screen that needs one line of a chat: a question's words)
+      'session.item': await runtime.request('session.item', { sessionId: 'lead', itemId: 'm1' }),
       'runs.list': await runtime.request('runs.list', {}),
       'run.get': got,
       'inbox.list': await runtime.request('inbox.list', { to: 'lead', unreadOnly: true }),
@@ -242,6 +244,7 @@ suite('Runtime', () => {
     }
 
     assert.deepEqual(await runtime.request('run.get', { runId: 'nope' }), { ok: false, error: { code: 'not_found', issues: [] } });
+    assert.deepEqual(await runtime.request('session.item', { sessionId: 'lead', itemId: 'nope' }), { ok: false, error: { code: 'not_found', issues: [] } });
     assert.deepEqual(await runtime.request('run.get', { runId: 7 }), { ok: false, error: { code: 'invalid_params', issues: ['runId: invalid_type'] } });
     assert.deepEqual(await runtime.request('session.transcript', {}), { ok: false, error: { code: 'invalid_params', issues: ['sessionId: invalid_type'] } });
     assert.deepEqual(await runtime.request('toString' as never, {}), { ok: false, error: { code: 'unknown_request', issues: [] } });

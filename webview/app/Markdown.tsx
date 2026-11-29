@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, memo, useContext, useState } from 'react';
 import { marked, type Token, type Tokens } from 'marked';
 import type { ReactNode } from 'react';
 import { fileLink } from './links';
@@ -7,14 +7,39 @@ import { fileLink } from './links';
  * Markdown drawn as React elements from marked's tokens. No HTML string is ever injected: raw HTML
  * in an agent's answer is shown as the text it is. Links are handed to `onLink`; nothing navigates.
  */
-export function Markdown({ text, onLink, imagesFrom, fileLinks = false }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string; /** A link to a file in the project is shown as its name and lines ("siray.service.ts:347–350"), not its whole path (a chat). */ fileLinks?: boolean }) {
+export const Markdown = memo(function Markdown({ text, onLink, imagesFrom, fileLinks = false }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string; /** A link to a file in the project is shown as its name and lines ("siray.service.ts:347–350"), not its whole path (a chat). */ fileLinks?: boolean }) {
   return (
     <ImagesFrom.Provider value={imagesFrom}>
       <FileLinks.Provider value={fileLinks}>
-        <div className="md">{blocks(marked.lexer(text), onLink)}</div>
+        <div className="md">{blocks(tokensOf(text), onLink)}</div>
       </FileLinks.Provider>
     </ImagesFrom.Provider>
   );
+});
+
+/**
+ * A text's tokens, read once: the same text drawn again (a chat redrawn while another reply streams, a reply
+ * folded and opened) is not read again. The last few texts are kept; the oldest goes when another comes.
+ */
+const KEPT = 200;
+const read = new Map<string, Token[]>();
+/** How many texts have been read into tokens (for the tests: one reading per text). */
+export const lexing = { count: 0 };
+export function tokensOf(text: string): Token[] {
+  const kept = read.get(text);
+  if (kept) {
+    // (used again: the last to go)
+    read.delete(text);
+    read.set(text, kept);
+    return kept;
+  }
+  lexing.count++;
+  const tokens = marked.lexer(text);
+  read.set(text, tokens);
+  if (read.size > KEPT) {
+    read.delete(read.keys().next().value as string);
+  }
+  return tokens;
 }
 
 const FileLinks = createContext(false);

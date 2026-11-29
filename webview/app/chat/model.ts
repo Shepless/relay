@@ -1,5 +1,10 @@
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
+import type { Work } from '../../../src/shared/contracts/dashboard';
+import type { JobView } from '../../../src/shared/contracts/jobView';
+import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
+import { sameValue } from '../../../src/shared/patch';
+import type { Bridge } from '../bridge';
 
 /** One turn as the chat draws it. */
 export interface TurnBlock {
@@ -14,6 +19,8 @@ export interface TurnBlock {
   edits: FileChange[];
   /** The part of its turn after the owner steered it (1, 2…): opened by the message they sent while it worked. */
   part?: number;
+  /** Which writing of its changed files this is (the item and its revision), for telling a block that changed. */
+  editsSig?: string;
 }
 
 /**
@@ -49,6 +56,7 @@ export function buildTranscript(turns: Turn[], items: Item[]): TurnBlock[] {
       blockOf.set(item.turnId, next);
     } else if (item.kind === 'edits') {
       block.edits = Array.isArray(item.payload.files) ? (item.payload.files as FileChange[]) : [];
+      block.editsSig = `${item.itemId}:${item.revision}`;
     } else if (item.kind === 'summary') {
       block.summary = item;
     } else {
@@ -154,6 +162,11 @@ export type Opening =
 
 export interface Exchange {
   key: string;
+  /**
+   * What this exchange was made from, in one line: its turn and how it stands, and each of its items with its
+   * revision. Two with the same line draw the same, so one that did not change is not drawn again (`sameExchange`).
+   */
+  sig: string;
   turn: Turn | undefined;
   opening: Opening | undefined;
   steps: Step[];
@@ -239,6 +252,7 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
   /** A question answered in the chat: the next thing the owner says answers it. */
   let asked: string | undefined;
   const take = (target: Exchange, item: Item) => {
+    target.sig += `|${item.itemId}:${item.revision}`;
     if (item.kind === 'tool_call' || item.kind === 'reasoning') {
       const step = stepOf(item, cwd, title);
       if (step) {
@@ -302,10 +316,13 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
       }
       continue;
     }
-    const exchange: Exchange = { key: block.part ? `${block.turn?.id}:${block.part}` : block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [], built: [] };
+    const exchange: Exchange = { key: block.part ? `${block.turn?.id}:${block.part}` : block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, sig: '', turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [], built: [] };
+    exchange.sig = [block.turn ? `${block.turn.id}:${block.turn.state}:${block.turn.startedAt}:${block.turn.endedAt}` : '', route ?? '', block.editsSig ?? '', block.opening ? `${block.opening.itemId}:${block.opening.revision}` : ''].join('|');
     route = undefined;
     if (block.opening) {
       exchange.opening = openingOf(block.opening, block.turn, asked);
+      // (what it answers is part of how it is drawn)
+      exchange.sig += `|re:${exchange.opening.kind === 'you' ? (exchange.opening.answering ?? '') : ''}`;
       if (exchange.opening.kind === 'you') {
         asked = undefined;
       }
@@ -331,11 +348,42 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
   const waiting = out.slice(0, -1).flatMap((exchange) => exchange.questions);
   if (waiting.length && out.length) {
     for (const exchange of out.slice(0, -1)) {
+      // (a question moved out of its exchange changes how that one is drawn, and the one it went to)
+      exchange.sig += exchange.questions.length ? '|asked-below' : '';
       exchange.questions = [];
     }
     out[out.length - 1].questions = [...waiting, ...out[out.length - 1].questions];
+    out[out.length - 1].sig += `|asked:${waiting.map((item) => `${item.itemId}:${item.revision}`).join(',')}`;
   }
   return out;
+}
+
+/** What a chat knows of who helps in it: its helpers, the work as the engine reads it, and (in a tab of its own) its job. */
+export interface Helping {
+  workers: WorkerRow[];
+  work: Work | undefined;
+  job: JobView | undefined;
+}
+type WorkerRow = RuntimeResult<'session.workers'>[number];
+
+/**
+ * Reads who helps in a chat, in one go: the helpers and the work asked for together, and the job only where its
+ * strip is drawn (`withJob`: a chat in a tab of its own; Relay's own window never draws it, so never asks). What
+ * could not be read is kept as it was. The answer is what to make of the chat's reading so far: one change of state,
+ * and none at all when everything says what it said (`keptHelping`).
+ */
+export async function readHelping(bridge: Pick<Bridge, 'request'>, sessionId: string, withJob: boolean): Promise<(before: Helping) => Helping> {
+  const [workers, tree] = await Promise.all([bridge.request('session.workers', { sessionId }), bridge.request('session.work', { sessionId })]);
+  const view = withJob && tree.ok && tree.value.runId ? await bridge.request('job.view', { runId: tree.value.runId }) : undefined;
+  return (before) => keptHelping(before, { workers: workers.ok ? workers.value : before.workers, work: tree.ok ? tree.value : before.work, job: tree.ok ? (view?.ok ? view.value : undefined) : before.job });
+}
+
+/** `next`, with every part that says the same as before being the one from before: nothing that did not change is drawn again. */
+export function keptHelping(before: Helping, next: Helping): Helping {
+  const workers = sameValue(before.workers, next.workers) ? before.workers : next.workers;
+  const work = sameValue(before.work, next.work) ? before.work : next.work;
+  const job = sameValue(before.job, next.job) ? before.job : next.job;
+  return workers === before.workers && work === before.work && job === before.job ? before : { workers, work, job };
 }
 
 function openingOf(item: Item, turn: Turn | undefined, asked: string | undefined): Opening {

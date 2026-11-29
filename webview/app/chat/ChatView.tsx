@@ -5,7 +5,7 @@ import { Menu, Select } from '../kit';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
-import type { LoopStory, Work, WorkNode } from '../../../src/shared/contracts/dashboard';
+import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
@@ -18,7 +18,7 @@ import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptio
 import { Mark as NextMark, statusOfLoop, type Status } from '../next/status';
 import type { TurnBlock } from './model';
 import { TurnView, type WorkerView } from './Items';
-import { buildTranscript, chatStatus, exchangesOf, withOpenQuestionsLast } from './model';
+import { buildTranscript, chatStatus, exchangesOf, readHelping, withOpenQuestionsLast, type Helping } from './model';
 import { ExchangeView, type ExchangeActions } from './Exchange';
 import { stepTitle } from '../../../src/shared/steps';
 
@@ -52,7 +52,6 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   // (renaming is under More: the name being typed, while it is)
   const [renaming, setRenaming] = useState<string | undefined>();
   const [pane, setPane] = useState<string | undefined>();
-  const [job, setJob] = useState<JobView | undefined>();
   const [narrow, setNarrow] = useState(false);
   // (the step last picked in the job strip: several runs of the tests all open the job, only that one shows as chosen)
   const [picked, setPicked] = useState<string | undefined>();
@@ -62,8 +61,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   const [sessionId, setSessionId] = useState(initial);
   const [data, setData] = useState<Data | undefined>();
   const [missing, setMissing] = useState(false);
-  const [workers, setWorkers] = useState<Map<string, WorkerView>>(new Map());
-  const [work, setWork] = useState<Work | undefined>();
+  // Who helps in this chat: read together and kept as one, so a reading that says nothing new draws nothing
+  const [help, setHelp] = useState<Helping>(NO_HELP);
+  const { work, job } = help;
+  const workers = useMemo(() => new Map<string, WorkerView>(help.workers.map((worker) => [worker.dispatchId, worker])), [help.workers]);
   // (how the last thing done here went, shown above the message box)
   const feedback = useFeedback();
   const [icons, setIcons] = useState<Map<string, string>>(new Map());
@@ -104,19 +105,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
 
   const loadWorkers = useCallback(async () => {
     if (sessionId) {
-      const answer = await bridge.request('session.workers', { sessionId });
-      if (answer.ok) {
-        setWorkers(new Map(answer.value.map((worker) => [worker.dispatchId, worker])));
-      }
-      const tree = await bridge.request('session.work', { sessionId });
-      if (tree.ok) {
-        setWork(tree.value);
-        // The job this chat is in charge of, for the strip under its title and the pane beside it
-        const view = !embedded && tree.value.runId ? await bridge.request('job.view', { runId: tree.value.runId }) : undefined;
-        setJob(view?.ok ? view.value : undefined);
-      }
+      // (the job is for the strip under the title of a chat in a tab of its own: Relay's own window draws none)
+      setHelp(await readHelping(bridge, sessionId, !embedded && !inside));
     }
-  }, [bridge, sessionId, embedded]);
+  }, [bridge, sessionId, embedded, !inside]);
 
   useEffect(() => {
     void load();
@@ -181,11 +173,15 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     return undefined;
   }, [data, sessionId]);
 
-  const blocks = useMemo(() => (data ? withOpenQuestionsLast(buildTranscript(data.turns, data.items)) : []), [data]);
+  // (grouped by reply once, for both ways a chat is drawn)
+  const grouped = useMemo(() => (data ? buildTranscript(data.turns, data.items) : []), [data]);
+  const blocks = useMemo(() => withOpenQuestionsLast(grouped), [grouped]);
   const status = useMemo(() => (data ? chatStatus(data.session, data.turns, data.items) : undefined), [data]);
   // (the app's chat: exchanges, as signed off; the latest ones only, as the transcript does)
   const loopTitles = useMemo(() => [...new Set((data?.items ?? []).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop' && typeof item.payload.title === 'string').map((item) => String(item.payload.title)))], [data]);
-  const exchanges = useMemo(() => (data && inside ? exchangesOf(latest(buildTranscript(data.turns, data.items), shown), data.session.cwd, stepTitle) : []), [data, shown, inside]);
+  const exchanges = useMemo(() => (data && inside ? exchangesOf(latest(grouped, shown), data.session.cwd, stepTitle) : []), [grouped, shown, !inside]);
+  // The builds whose cards are in this chat, as one line of their ids: the same line while no card comes or goes
+  const loopCards = useMemo(() => (data?.items ?? []).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop').map((item) => String(item.payload.loopId)).join('\u0000'), [data]);
   const helping = useMemo(() => {
     const nodes = new Map<string, WorkNode>();
     const walk = (node: WorkNode) => {
@@ -198,10 +194,39 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     helperIds.current = new Set([...nodes.values()].map((node) => node.sessionId));
     const loops = new Map((work?.loops ?? []).map((story) => [story.loopId, story]));
     // Only attempts whose card exists in this chat are folded into it
-    const shown = new Set((data?.items ?? []).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop').map((item) => String(item.payload.loopId)));
+    const shown = new Set(loopCards ? loopCards.split('\u0000') : []);
     const inLoop = new Set((work?.loops ?? []).filter((story) => shown.has(story.loopId)).flatMap((story) => story.dispatchIds));
     return { nodes, loops, inLoop };
-  }, [work, data]);
+  }, [work, loopCards]);
+  // What each exchange acts with. Its actions always do the latest thing (through `acts`), so an exchange that did
+  // not change keeps the ones it has and is not drawn again; what it shows from here (its folder, its helpers and
+  // builds, its slices' cards) is compared by `sameExchange`, and a change there does draw it again.
+  const acts = useRef<ExchangeActions | undefined>(undefined);
+  const cwd = data?.session.cwd ?? null;
+  const agentName = data?.session.agentName;
+  const sliceCard = inside?.sliceCard;
+  const exchangeActions = useMemo<ExchangeActions>(() => {
+    const now = () => acts.current as ExchangeActions;
+    return {
+      cwd,
+      agent: agentName,
+      workers,
+      ...helping,
+      sliceCard,
+      openSlice: (specPath) => now().openSlice?.(specPath),
+      openSliceOfRun: (runId) => now().openSliceOfRun?.(runId),
+      openLink: (href) => now().openLink(href),
+      openFile: (path, line) => now().openFile(path, line),
+      openDiff: (path) => now().openDiff(path),
+      answer: (questionId, answer) => now().answer(questionId, answer),
+      signIn: (methodId) => now().signIn?.(methodId),
+      openChat: (id) => now().openChat?.(id),
+      iconOf: (name) => now().iconOf?.(name),
+      stop: (id) => now().stop?.(id),
+      openJob: (runId) => now().openJob?.(runId),
+      preview: (path) => now().preview?.(path),
+    };
+  }, [cwd, agentName, workers, helping, sliceCard]);
 
   const say = (answer: Parameters<typeof feedback.tell>[0]) => feedback.tell(answer);
 
@@ -264,6 +289,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     // (inside Relay a page is shown in its middle, live; a chat in a tab of its own shows it beside itself)
     preview: (path) => (inside ? inside.openFile(path, { cwd: session.cwd ?? undefined, sessionId }) : void bridge.host('host.preview', { sessionId, path })),
   };
+  acts.current = actions;
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
   // The tool's own mode is Relay's to pick, from what the agent may do: it is not offered here
   const shownOptions = options.filter((option) => option.category !== 'permission_mode');
@@ -376,7 +402,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
                 Show earlier messages
               </button>
             ) : null}
-            {exchanges.length ? exchanges.map((exchange) => <ExchangeView key={exchange.key} exchange={exchange} actions={actions} agent={session.agentName} loopTitles={loopTitles} />) : <p className="k-chat-empty">Say what you need.</p>}
+            {exchanges.length ? exchanges.map((exchange) => <ExchangeView key={exchange.key} exchange={exchange} actions={exchangeActions} agent={session.agentName} loopTitles={loopTitles} />) : <p className="k-chat-empty">Say what you need.</p>}
           </div>
         ) : null}
         {!inside && blocks.length > shown ? (
@@ -651,6 +677,7 @@ export function NowStrip({ agent, busy, working, needing, tries, onOpen, onStop,
   return null;
 }
 
+const NO_HELP: Helping = { workers: [], work: undefined, job: undefined };
 /** How many replies a chat draws at first, and how many more each "Show earlier" adds. */
 export const SHOWN = 150;
 /** The latest `count` replies of a chat, in order. */
