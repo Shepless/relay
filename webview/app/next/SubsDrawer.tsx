@@ -5,7 +5,7 @@ import { About, BarActions, Chip, Empty, Label, ListHead } from '../kit';
 import { useState } from 'react';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import { LimitBar, VersionBlock, tightest, type SubscriptionActions } from '../cockpit/Subscriptions';
-import { ago } from '../ui';
+import { ago, useClock } from '../ui';
 import type { Status } from './status';
 
 /** Where one subscription stands: a limit reached is a problem, one nearly reached needs you, agents at work are working. */
@@ -29,6 +29,8 @@ const byFullest = (subs: Subscription[]) => [...subs].sort((a, b) => (tightest(b
  * limit first, with its fullest limit. Every allowance is on its own page, in the middle.
  */
 export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Subscription[] | undefined; selected: string | undefined; onPick(name: string): void; onAdd(): void; reading: boolean }) {
+  // (a limit starts again with time: read against the shared clock, so the list is right without the window drawing again)
+  const now = useClock();
   return (
     <>
       <ListHead title="Subscriptions" action={<Button icon="add" onClick={onAdd}>Add</Button>} />
@@ -37,8 +39,8 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
       {/* (one line each: a dot for how close it is to running out, its name, and its fullest limit; the owner, 2026-11-29) */}
       {byFullest(subs ?? []).map((sub) => {
         const top = tightest(sub.limits);
-        const tone = top ? limitTone(top, Date.now()) : undefined;
-        const status = subStatus(sub);
+        const tone = top ? limitTone(top, now) : undefined;
+        const status = subStatus(sub, now);
         return (
           <button type="button" key={sub.name} className="rl-item rl-item-one" aria-current={selected === sub.name ? 'true' : undefined} onClick={() => onPick(sub.name)}>
             <span className={`k-mark k-mark-${status === 'work' ? 'work' : tone === 'bad' ? 'bad' : tone === 'needs' ? 'needs' : MARK[status]}`} aria-hidden="true" />
@@ -57,7 +59,8 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
  * One subscription's own page: who is signed in, every allowance with when it starts again, who runs on it, its
  * version, its models and how it is started. Its buttons are in the page bar.
  */
-export function SubPage({ sub, now, reading, actions }: { sub: Subscription; now: number; reading: boolean; actions: SubscriptionActions }) {
+export function SubPage({ sub, now: given, reading, actions }: { sub: Subscription; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; reading: boolean; actions: SubscriptionActions }) {
+  const now = useClock(given);
   const read = Math.max(0, ...sub.limits.map((row) => row.updatedAt));
   const reached = sub.limits.filter((row) => limitStanding(row, now) === 'reached');
   const account = sub.account ? [sub.account.label, sub.account.email, sub.account.plan ? `${sub.account.plan} plan` : null].filter(Boolean).join(' · ') : '';

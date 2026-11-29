@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { WorkNode, WorkState } from '../../src/shared/contracts/dashboard';
 
 /** A VS Code codicon, as decoration: the words beside it carry the meaning. */
@@ -43,6 +43,21 @@ export function useNow(active: boolean, everyMs = 1000): number {
     return () => clearInterval(timer);
   }, [active, everyMs]);
   return now;
+}
+
+/**
+ * The time for what says "4 min ago" on Relay's own pages: read again every 20 seconds, here, and handed only to
+ * the pages that print a time (`useClock`). The window around them is not drawn again when it ticks.
+ */
+const Clock = createContext<number | undefined>(undefined);
+export function ClockProvider({ children }: { children: ReactNode }) {
+  const now = useNow(true, 20_000);
+  return <Clock.Provider value={now}>{children}</Clock.Provider>;
+}
+/** The time now, for a page that prints times: the one it is given (a fixed one, in a test or a mock-up), else the shared clock's. */
+export function useClock(given?: number): number {
+  const shared = useContext(Clock);
+  return given ?? shared ?? Date.now();
 }
 
 export function elapsed(since: number, now: number): string {

@@ -1,4 +1,8 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { ChatView } from '../chat/ChatView';
+import { ClockProvider } from '../ui';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
@@ -1341,5 +1345,38 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     assert.match(html, /<span class="k-bar" role="img" aria-label="1 min 40 s of 3 min" title="1 min 40 s of 3 min"><i style="width:56%"><\/i><\/span>/);
     assert.match(html, /<b>Time budget for the full run<\/b>/);
     assert.match(html, /<b>Effort follows the check’s size<\/b>.*?role="switch" class="k-switch" aria-checked="true"/);
+  });
+});
+
+suite("Relay's window draws only what changed (docs/plans/performance.md, item 11)", () => {
+  test('the time is read by the pages that print it, from one clock: the window itself holds none, and a page given a time uses that one', () => {
+    // (the window is not drawn again every 20 seconds: it reads no clock of its own)
+    const shell = fs.readFileSync(path.resolve(__dirname, '../../../../../webview/app/shell/Shell.tsx'), 'utf8');
+    assert.doesNotMatch(shell, /useNow\(/);
+    assert.match(shell, /<ClockProvider>/);
+    const old = new Date(2026, 9, 3, 12, 0).getTime();
+    const list = (at: number, now?: number) => <ChatList rows={[{ id: 'a', title: 'Dashboard', agent: 'Lead', at, slice: undefined, state: 'open' as const }]} selected={undefined} onPick={noop} onNew={noop} now={now} old={0} onDeleteOld={noop} />;
+    // Given a time, that one
+    assert.match(renderToStaticMarkup(list(old, new Date(2026, 10, 27, 15, 0).getTime())), /<span class="k-ci-at">3 Oct<\/span>/);
+    // Given none: the shared clock's, and outside Relay's window the time it is (a day 40 days back reads the same either way)
+    const before = Date.now() - 40 * 24 * 60 * MIN;
+    const said = renderToStaticMarkup(list(before, Date.now()));
+    assert.equal(renderToStaticMarkup(<ClockProvider>{list(before)}</ClockProvider>), said);
+    assert.equal(renderToStaticMarkup(list(before)), said);
+  });
+
+  test('what the window reads from the plan is read once: the feed made from slices and needs already read is the same feed', () => {
+    const acts = { openChat: noop, answer: noop, decide: noop, carryOn: noop };
+    const more = { retry: noop, retryMilestone: noop, commitFirst: noop, setUpTests: noop };
+    const without = { ...plan(), check: null, offerTests: true };
+    const afresh = feedOf(without, undefined, acts, more);
+    const known = feedOf(without, undefined, acts, more, undefined, { entries: entriesOf(without), needs: needsOf(without, undefined) });
+    assert.deepEqual(known.entries, afresh.entries);
+    assert.deepEqual(known.others.map((row) => [row.key, row.title, row.actions.map((action) => action.label)]), afresh.others.map((row) => [row.key, row.title, row.actions.map((action) => action.label)]));
+    assert.ok(known.others.some((row) => row.key === 'project:set_up_tests'));
+  });
+
+  test('a chat is drawn again only for what is its own, not each time the window around it is', () => {
+    assert.equal((ChatView as unknown as { $$typeof: symbol }).$$typeof, Symbol.for('react.memo'));
   });
 });

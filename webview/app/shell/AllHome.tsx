@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useClock } from '../ui';
 import type { Dashboard, Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { chatsAtWork } from '../../../src/shared/needs';
@@ -62,7 +63,8 @@ function Reader({ bridge, row, feedback, onFeed, onOpen }: { bridge: NonNullable
  * project (its milestone under way, what needs the owner, who is at work), then every project's Actions required,
  * Working now and Done this week together, each labelled with its project. A project's card opens it.
  */
-export function AllHome({ rows, feedback, now, onOpen, onAdd }: { rows: ProjectRow[]; feedback: ReturnType<typeof useFeedback>; now: number; onOpen: Open; onAdd(): void }) {
+export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: ProjectRow[]; feedback: ReturnType<typeof useFeedback>; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onOpen: Open; onAdd(): void }) {
+  const now = useClock(given);
   const [feeds, setFeeds] = useState<Record<string, Feed>>({});
   const onFeed = useCallback((id: string, feed: Feed) => setFeeds((current) => ({ ...current, [id]: feed })), []);
   const up = rows.filter((row) => row.up);

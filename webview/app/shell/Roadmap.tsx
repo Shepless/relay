@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { milestoneProgress } from '../../../src/shared/needs';
@@ -133,17 +133,23 @@ export function RoadmapMap(props: RoadmapMapProps) {
   );
 }
 
+/** What the canvas is given that never changes: made once, so the canvas is not handed new ones each time it is drawn. */
+const FIT = { padding: 0.06 };
+const PRO = { hideAttribution: true };
+
 function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, end }: RoadmapMapProps) {
   const flow = useReactFlow();
   const [zoom, setZoom] = useState(1);
   const layout = useMemo(() => mapLayout(milestones), [milestones]);
   const byPath = useMemo(() => new Map(entries.map((entry) => [entry.slice.specPath, entry])), [entries]);
+  // (what is open, as two plain values: the boxes are made again when it changes, not each time the window is drawn)
   const picked = selected?.kind === 'slice' ? selected.specPath : undefined;
+  const shownMilestone = selected?.kind === 'milestone' ? selected.id : undefined;
   const nodes = useMemo((): Node[] => {
     const out: Node[] = [];
     for (const band of layout.bands) {
       const milestone = milestones.find((candidate) => candidate.id === band.id) as PlanMilestone;
-      out.push({ id: `ms:${band.id}`, type: 'milestone', position: { x: band.x, y: band.y }, width: band.w, height: band.h, data: { milestone, current: selected?.kind === 'milestone' && selected.id === band.id }, selectable: false, draggable: false, zIndex: 0 });
+      out.push({ id: `ms:${band.id}`, type: 'milestone', position: { x: band.x, y: band.y }, width: band.w, height: band.h, data: { milestone, current: shownMilestone === band.id }, selectable: false, draggable: false, zIndex: 0 });
       for (const slice of milestone.slices) {
         const entry = byPath.get(slice.specPath);
         const at = layout.at.get(slice.specPath);
@@ -153,7 +159,7 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
       }
     }
     return out;
-  }, [layout, milestones, byPath, picked, selected]);
+  }, [layout, milestones, byPath, picked, shownMilestone]);
   const edges = useMemo((): Edge[] => {
     // (an arrow's head is drawn in a colour of its own, not a token: read from the theme as it is now)
     const style = getComputedStyle(document.documentElement);
@@ -185,13 +191,24 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
     void flow.fitBounds({ x: box.x, y: box.y, width: box.w + covered / Math.max(0.3, flow.getZoom()), height: box.h }, { padding: 0.08, duration: 280 });
   };
   // A milestone opened: the canvas glides to it
-  const shownMilestone = selected?.kind === 'milestone' ? selected.id : undefined;
   useEffect(() => {
     const band = layout.bands.find((one) => one.id === shownMilestone);
     if (band) {
       fit(band);
     }
   }, [shownMilestone]);
+
+  // (the same functions for as long as the canvas is shown; a click reads who to tell when it happens)
+  const told = useRef({ onSlice, onMilestone });
+  told.current = { onSlice, onMilestone };
+  const onMove = useCallback((_event: unknown, viewport: { zoom: number }) => setZoom(viewport.zoom), []);
+  const onNodeClick = useCallback((event: { target: EventTarget | null }, node: Node) => {
+    if (node.type === 'slice') {
+      told.current.onSlice(node.id);
+    } else if ((event.target as HTMLElement).closest('.k-map-msh')) {
+      told.current.onMilestone(node.id.slice('ms:'.length));
+    }
+  }, []);
 
   return (
     <div className="k-map">
@@ -235,7 +252,7 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
           edges={edges}
           nodeTypes={TYPES}
           fitView
-          fitViewOptions={{ padding: 0.06 }}
+          fitViewOptions={FIT}
           minZoom={0.2}
           maxZoom={2}
           panOnScroll
@@ -250,17 +267,11 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
           deleteKeyCode={null}
           selectionKeyCode={null}
           multiSelectionKeyCode={null}
-          proOptions={{ hideAttribution: true }}
-          onMove={(_event, viewport) => setZoom(viewport.zoom)}
+          proOptions={PRO}
+          onMove={onMove}
           // (a click on a slice opens it; on a milestone, only its name does: the rest of its box is canvas to drag.
           // Given here, not on each box: the library lets a box be clicked only when the canvas listens for it)
-          onNodeClick={(event, node) => {
-            if (node.type === 'slice') {
-              onSlice(node.id);
-            } else if ((event.target as HTMLElement).closest('.k-map-msh')) {
-              onMilestone(node.id.slice('ms:'.length));
-            }
-          }}
+          onNodeClick={onNodeClick}
           aria-label="Roadmap"
         />
       </div>

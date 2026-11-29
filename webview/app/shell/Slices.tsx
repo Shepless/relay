@@ -14,7 +14,7 @@ import { Markdown } from '../Markdown';
 import { Chevron, Panel, useHolding } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
 import { useQuery } from '../query';
-import { Icon } from '../ui';
+import { Icon, useClock } from '../ui';
 import { LINK_WORD, PHASE_MEANS, PHASE_NAME, pathFor, tagOf, detailOf, agoOf, checksOf, inGroup, lineOf, linksOf, reachedAt, standingOf, type Phase, type SliceEntry, type Step } from './model';
 import { dayOf } from './Sections';
 
@@ -359,7 +359,8 @@ export const HOME_CLOSED = ['home:next', 'home:done'];
  * done, each a panel that opens and closes (see Panel). Other things that need the owner (a question in a chat, a
  * milestone waiting on "commit first") are under "Needs you" too: it is the one list of what waits on them.
  */
-export function SliceList({ entries, selected, onPick, closed, onToggle, top, others, need, onNeed, onNewChat, now, empty, chats = [], chat, onChat }: { /** Plain chats with an agent at work: under Active, beside the slices being built (the one rule chatsAtWork). */ chats?: Work[]; /** The chat open beside the list. */ chat?: string; onChat?(sessionId: string): void;  entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; /** The panels that are closed, by name ("home:done"); left out, Up next and Done are. */ closed?: ReadonlySet<string>; onToggle?(id: string): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
+export function SliceList({ entries, selected, onPick, closed, onToggle, top, others, need, onNeed, onNewChat, now: given, empty, chats = [], chat, onChat }: { /** Plain chats with an agent at work: under Active, beside the slices being built (the one rule chatsAtWork). */ chats?: Work[]; /** The chat open beside the list. */ chat?: string; onChat?(sessionId: string): void;  entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; /** The panels that are closed, by name ("home:done"); left out, Up next and Done are. */ closed?: ReadonlySet<string>; onToggle?(id: string): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; empty?: ReactNode }) {
+  const now = useClock(given);
   const needs = inGroup(entries, 'needs');
   const active = inGroup(entries, 'active');
   const next = inGroup(entries, 'next');
@@ -1419,7 +1420,8 @@ function ChangesTab({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry;
  * stands, where it belongs, its steps and its checks, with the two things that can be done from there. Change the
  * plan stops it first when it is being built, and opens the chat with the Lead about its plan.
  */
-export function SliceCard({ entry, act, now, onOpen }: { entry: SliceEntry; act: SliceActions; now: number; onOpen(): void }) {
+export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntry; act: SliceActions; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onOpen(): void }) {
+  const now = useClock(given);
   const { slice, milestone, phase } = entry;
   const stands = standingOf(entry);
   const building = phase === 'build' || phase === 'test' || phase === 'review';
@@ -1449,7 +1451,8 @@ export function SliceCard({ entry, act, now, onOpen }: { entry: SliceEntry; act:
 }
 
 /** The slice page: where it is, its title and its one line, and its tabs. */
-export function SlicePage({ bridge, entry, tab, onTab, act, history, now, entries = [], onSlice }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; now: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void }) {
+export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given, entries = [], onSlice }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void }) {
+  const now = useClock(given);
   const { slice, milestone, phase } = entry;
   const links = linksOf(entry, entries);
   const chat = slice.chatId ?? slice.sessionId;

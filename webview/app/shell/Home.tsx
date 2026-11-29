@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { useClock } from '../ui';
 import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { AskDialog, Button } from '../kit';
@@ -303,7 +304,8 @@ export interface ProjectHomeProps {
   chats: Work[];
   /** The product: running and where, or not. */
   product?: { state: string; url: string | null };
-  now: number;
+  /** The time now; left out, the shared clock's (`useClock`). */
+  now?: number;
   onSlice(specPath: string): void;
   onChat(sessionId: string): void;
   onMilestone(id: string): void;
@@ -323,7 +325,8 @@ export interface ProjectHomeProps {
  * was done this week.
  */
 export function HomePage(props: ProjectHomeProps) {
-  const { project, milestones, entries, actions, chats, product, now } = props;
+  const { project, milestones, entries, actions, chats, product } = props;
+  const now = useClock(props.now);
   const working = inGroup(entries, 'active');
   const line = projectLine(milestones, entries, { needs: actions.length, chats: chats.length });
   const next = upNext(milestones, entries);

@@ -2,7 +2,7 @@ import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
 import { Menu, Select } from '../kit';
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
@@ -46,8 +46,12 @@ export interface ChatInside {
 /** The AI tools by the names the owner knows them by, for the chip beside the message box. */
 const TOOL_NAMES: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor' };
 
-/** One chat. Everything it shows is a query result; change events only tell it when to ask again. */
-export function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside }) {
+/**
+ * One chat. Everything it shows is a query result; change events only tell it when to ask again. Drawn again only
+ * for what is its own (its chat, what it reads, what Relay's window hands it): the window around it being drawn
+ * again, for anything else, does not draw the chat.
+ */
+export const ChatView = memo(function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside }) {
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
   // (renaming is under More: the name being typed, while it is)
   const [renaming, setRenaming] = useState<string | undefined>();
@@ -521,7 +525,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * The job at a glance, under the chat's title: each go at a task and each run of the tests, in the

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useClock } from '../ui';
 import { MAIN_TARGET, type ProductService } from '../../../src/shared/contracts/product';
 import type { Bridge } from '../bridge';
 import { ActionBar, PageTitle } from '../inside';
@@ -42,7 +43,8 @@ const toneOf = (state: ProductService['state']) => (state === 'running' ? 'done'
 const serviceSays = (service: ProductService) => (service.state === 'running' ? 'Running' : service.state === 'exited' ? `Stopped${service.exitCode !== null ? ` · exit code ${service.exitCode}` : ''}` : service.state === 'starting' ? 'Starting' : 'Stopped');
 
 /** Product: its one page, and the pages it opens in place (a service, the backups, how it runs). */
-export function ProductPage({ bridge, project, running, services, picked, onPick, act, entries, now }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions; entries: SliceEntry[]; now: number }) {
+export function ProductPage({ bridge, project, running, services, picked, onPick, act, entries, now: given }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions; entries: SliceEntry[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
+  const now = useClock(given);
   const view = running.view;
   if (!view) {
     return <p className="rl-muted rl-mid">Loading…</p>;

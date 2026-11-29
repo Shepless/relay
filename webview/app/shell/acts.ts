@@ -69,13 +69,13 @@ export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
  * Every slice with what its own chat asks, and what needs the owner that is not a slice: a milestone that could not
  * be merged or waits for review, and what free chats ask. The one reading, for a project's Home and Home across all.
  */
-export function feedOf(plan: Plan | undefined, dashboard: Dashboard | undefined, act: InboxActions, roadmap: RoadmapActions, openMilestone?: (id: string) => void): { entries: SliceEntry[]; others: InboxRow[] } {
+export function feedOf(plan: Plan | undefined, dashboard: Dashboard | undefined, act: InboxActions, roadmap: RoadmapActions, openMilestone?: (id: string) => void, /** The plan's slices and what needs the owner, when the caller has already read them from this same plan: not read again. */ known?: { entries: SliceEntry[]; needs: { key: string }[] }): { entries: SliceEntry[]; others: InboxRow[] } {
   const milestoneRows = (plan?.milestones ?? []).filter((milestone) => milestoneWaits(milestone)).map((milestone) => milestoneRow(milestone, roadmap, openMilestone ? () => openMilestone(milestone.id) : undefined));
   // A question asked in a slice's own chat is that slice's: it is shown on the slice, which then waits for the answer.
   // The rest (a milestone to review or merge, a question of a free chat) are listed by themselves
-  const { entries, rest } = withQuestions(entriesOf(plan), chatNeeds({ dashboard }, act));
+  const { entries, rest } = withQuestions(known?.entries ?? entriesOf(plan), chatNeeds({ dashboard }, act));
   // (once, for a project with no tests Relay can run: the need is the one list's, needsOf)
-  const offer = needsOf(plan, undefined).some((need) => need.key === OFFER_TESTS_KEY) && roadmap.setUpTests ? [offerRow(roadmap.setUpTests)] : [];
+  const offer = (known?.needs ?? needsOf(plan, undefined)).some((need) => need.key === OFFER_TESTS_KEY) && roadmap.setUpTests ? [offerRow(roadmap.setUpTests)] : [];
   return { entries, others: [...milestoneRows, ...rest, ...offer] };
 }
 

@@ -1,4 +1,5 @@
 import type { Running } from '../next/RunControl';
+import { useClock } from '../ui';
 import { milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
 import { useEffect, useState } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
@@ -31,7 +32,8 @@ import type { FileHistoryRow } from '../../../src/shared/contracts/slices';
 
 
 /** Chats: every conversation, slice chats and free ones, newest first. */
-export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld, shown = {} }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void; /** Chats whose agent showed a file while the owner was elsewhere, until opened. */ shown?: Record<string, string> }) {
+export function ChatList({ rows, selected, onPick, onNew, now: given, old, onDeleteOld, shown = {} }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; old: number; onDeleteOld(): void; /** Chats whose agent showed a file while the owner was elsewhere, until opened. */ shown?: Record<string, string> }) {
+  const now = useClock(given);
   // (the owner, 2026-11-27, docs/design/mockups/chat.html: one list, newest first; each row its name and when, and a
   // second line only while its agent works or asks something)
   return (
@@ -446,7 +448,8 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
  * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
  * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
  */
-export function MilestonePage({ milestone, entries, actions, more, onSlice, now, run }: { /** The app's one running state: a milestone that waits for the owner's review can be run from its box before they decide. */ run?: Running; milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
+export function MilestonePage({ milestone, entries, actions, more, onSlice, now: given, run }: { /** The app's one running state: a milestone that waits for the owner's review can be run from its box before they decide. */ run?: Running; milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
+  const now = useClock(given);
   const record = milestone.record;
   const { done } = milestoneProgress(milestone);
   // (looked at before it is decided on: its work so far, run the same way as from Home, from the same running state)
@@ -804,7 +807,8 @@ export function LogView({ bridge }: { bridge: Bridge }) {
  * Git: the project's branches as a picture (main, each milestone's branch, each slice's, and where they
  * merged), what was left behind for the owner to decide, then everything Relay did, folded.
  */
-export function GitSection({ bridge, git, act, now, selected, onPick, onCommits }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
+export function GitSection({ bridge, git, act, now: given, selected, onPick, onCommits }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
+  const now = useClock(given);
   const [tab, setTab] = useState<'branches' | 'worktrees'>('branches');
   const worktrees = useView<RuntimeResult<'worktrees.list'>>(bridge, 'worktrees');
   return (
@@ -868,7 +872,8 @@ function Worktrees({ worktrees }: { worktrees: RuntimeResult<'worktrees.list'> |
  * Beside the picture of the branches: what the commit that was clicked changed, file by file, and the
  * slice or milestone it belongs to, one click away.
  */
-export function CommitSide({ bridge, hash, owner, now }: { bridge: Bridge; hash: string; owner?: { label: string; open(): void }; now: number }) {
+export function CommitSide({ bridge, hash, owner, now: given }: { bridge: Bridge; hash: string; owner?: { label: string; open(): void }; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
+  const now = useClock(given);
   const detail = useQuery(bridge, async () => {
     const answer = await bridge.host('host.git.commit', { hash });
     return answer.ok ? answer.value : null;

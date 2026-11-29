@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Bridge, HostResult } from '../bridge';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import { useView } from '../views';
@@ -25,7 +25,7 @@ import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
 import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
-import { useNow } from '../ui';
+import { ClockProvider, useClock } from '../ui';
 import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
@@ -126,7 +126,9 @@ const ICONS: Record<Section | 'collapse', ReactNode> = {
   ),
 };
 
-function RailButton({ icon, label, current, count, onClick, extra }: { icon: keyof typeof ICONS; label: string; current?: boolean; count?: number; onClick(): void; extra?: string }) {
+function RailButton({ icon, label, current, count: given, counted, onClick, extra }: { icon: keyof typeof ICONS; label: string; current?: boolean; count?: number; /** Subscriptions: its count is how many are at or near a limit, which changes with time alone (a limit starts again). Counted here, against the shared clock, so this button is drawn again when it ticks and the window is not. */ counted?: HostResult<'host.subs.get'>; onClick(): void; extra?: string }) {
+  const now = useClock();
+  const count = counted ? counted.filter((sub) => subStatus(sub, now) === 'needs' || subStatus(sub, now) === 'prob').length : given;
   return (
     <button type="button" className={`rl-rb${extra ? ` ${extra}` : ''}`} aria-current={current ? 'page' : undefined} onClick={onClick} title={count ? `${label}: ${count} action${count === 1 ? '' : 's'} required` : label}>
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -142,9 +144,16 @@ function RailButton({ icon, label, current, count, onClick, extra }: { icon: key
 function useWidth(): number {
   const [width, setWidth] = useState(() => (typeof window === 'undefined' ? 1400 : window.innerWidth));
   useEffect(() => {
-    const changed = () => setWidth(window.innerWidth);
+    // (a drag of the window's edge says so many times a frame: read once a frame, and only a new width draws)
+    let frame = 0;
+    const changed = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        setWidth(window.innerWidth);
+      });
+    };
     window.addEventListener('resize', changed);
-    return () => window.removeEventListener('resize', changed);
+    return () => (cancelAnimationFrame(frame), window.removeEventListener('resize', changed));
   }, []);
   return width;
 }
@@ -269,7 +278,28 @@ function useUpdate(): { version: string } | null {
 /** Running in the Relay app, not inside VS Code (src/app/main/preload.ts gives the window `relayApp`). */
 const IN_APP = typeof window !== 'undefined' && 'relayApp' in window;
 
-export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProject }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string; /** Where it opens ("product/how"), in development. */ open?: string; /** The Relay app: the project shown (its id), and whether every project is shown together (A.12). */ projectId?: string; everyProject?: boolean }) {
+interface RootProps {
+  bridge: Bridge;
+  popped?: boolean;
+  /** Relay's own version, shown small at the foot of the rail. */
+  version?: string;
+  /** Where it opens ("product/how"), in development. */
+  open?: string;
+  /** The Relay app: the project shown (its id), and whether every project is shown together (A.12). */
+  projectId?: string;
+  everyProject?: boolean;
+}
+
+/** Relay's window, under the one clock its pages read the time from (so a tick draws those pages, not the window). */
+export function RelayRoot(props: RootProps) {
+  return (
+    <ClockProvider>
+      <Root {...props} />
+    </ClockProvider>
+  );
+}
+
+function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootProps) {
   // Every project together (A.12): Home across them, with the sections that are not one project's (agents, AI tools)
   const every = everyProject === true;
   const update = useUpdate();
@@ -302,7 +332,6 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   const health = useHealth(bridge);
   const team = useTeam(bridge);
   const git = useGit(bridge);
-  const now = useNow(true, 20_000);
 
   const pick = (view: View) => setPlace((current) => go.pick(current, view));
   // A file opens over the whole window, wherever it is opened from (signed off 2026-11-27); anything else in place
@@ -313,13 +342,15 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   const [shownIn, setShownIn] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<{ path: string; sessionId?: string } | null>(null);
   const onChat = useRef<string | undefined>(undefined);
-  const planned = entriesOf(plan.plan);
+  // (each of these is worked out again only when what it is read from changed: the views keep every part that did
+  // not change the same object, so a redraw of the window for anything else reads none of them again)
+  const planned = useMemo(() => entriesOf(plan.plan), [plan.plan]);
   const agents = team?.agents ?? [];
   const topics = knowledge?.topics ?? [];
   // What needs the owner: the one list (src/shared/needs.ts). Home, every count here, the chat list and the agent
   // list read it; the status bar reads the same list in the host. Nothing here decides for itself what waits on them
-  const needs = needsOf(plan.plan, dashboard);
-  const chats = chatRows(sessions ?? [], planned, dashboard, needs);
+  const needs = useMemo(() => needsOf(plan.plan, dashboard), [plan.plan, dashboard]);
+  const chats = useMemo(() => chatRows(sessions ?? [], planned, dashboard, needs), [sessions, planned, dashboard, needs]);
 
   // ⌘0 shows every project, ⌘1 to ⌘9 one of them (the project switcher's keys)
   useEffect(() => {
@@ -380,8 +411,9 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     }
   }, [setup.setup?.openedAt]);
 
-  const act: InboxActions = inboxActs(bridge, feedback, showChat);
-  const roadmap: RoadmapActions = roadmapActs(bridge, feedback);
+  // (made once: each only asks the engine and says how it went, and nothing they hold goes out of date)
+  const act: InboxActions = useMemo(() => inboxActs(bridge, feedback, showChat), [bridge]);
+  const roadmap: RoadmapActions = useMemo(() => roadmapActs(bridge, feedback), [bridge]);
   // (the plan's own actions, with chats and files opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }) };
   // The product's running state, once for the whole app: Home's Run and a slice's review box are both drawn from it
@@ -415,7 +447,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   };
 
   // What needs the owner: each slice with what its chat asks, then a milestone to review or merge and what free chats ask
-  const { entries, others } = feedOf(plan.plan, dashboard, act, roadmap, (id) => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id })));
+  const { entries, others } = useMemo(() => feedOf(plan.plan, dashboard, act, roadmap, (id) => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id })), { entries: planned, needs }), [plan.plan, dashboard, act, roadmap, planned, needs]);
   // (what is drawn is the one list, thing for thing: said out loud in the error log if that is ever not so)
   const drawn = listedKeys(entries, others).sort().join('\n');
   useEffect(() => {
@@ -432,13 +464,13 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     }
     setNeeded(needing);
   }, [needing]);
-  const old = oldChats(chats, now);
+  // (a week old: the hour it is read at changes nothing)
+  const old = useMemo(() => oldChats(chats, Date.now()), [chats]);
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
   const counts: Partial<Record<Section, number>> = {
     // (the same number as the list's own "Needs you")
     slices: every ? (projects?.projects ?? []).reduce((sum, row) => sum + (row.needs ?? 0), 0) : needs.length,
     chats: chats.filter((row) => row.state === 'needs').length,
-    usage: (subs ?? []).filter((sub) => subStatus(sub) === 'needs' || subStatus(sub) === 'prob').length,
     knowledge: proposals.length,
     git: needsDeciding(git).length,
     settings: todo + (health.report?.now.length ?? 0),
@@ -506,23 +538,35 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         (said.bad ? feedback.fail : feedback.done)(said.text);
       }
     });
-  const inside = {
-    started: (id: string) => setPlace((current) => go.swap(current, { kind: 'chat', id })),
-    openChat: showChat,
-    openJob: (runId: string) => open({ kind: 'job', runId }),
-    openFile: (path: string, from: { cwd?: string; line?: number; sessionId?: string }) => open({ kind: 'file', path, ...from }),
-    // (a slice's line or block in a chat opens the slice; a job that builds none opens as the job)
-    openSlice: (specPath: string) => open({ kind: 'slice', specPath, tab: 'overview' }),
-    openSliceOfRun: (runId: string) => {
-      const built = entries.find((entry) => entry.slice.runId === runId || entry.slice.copyRunId === runId || entry.slice.record?.runId === runId);
-      open(built ? { kind: 'slice', specPath: built.slice.specPath, tab: 'overview' } : { kind: 'job', runId });
-    },
-    // (a slice the Lead started from the chat: its card in the reply, from the same plan every screen reads)
-    sliceCard: (specPath: string) => {
+  // What a chat is handed to open things with: the same object while nothing a chat shows from here changed, so the
+  // chat (memoised) is not drawn again each time the window is. Its actions read the latest of what they need
+  // (`latest`); only a slice's card is made again, when the slices or the product's running state changed.
+  const latest = useRef({ entries, sliceAct });
+  latest.current = { entries, sliceAct };
+  // (a slice the Lead started from the chat: its card in the reply, from the same plan every screen reads)
+  const sliceCard = useCallback(
+    (specPath: string) => {
       const entry = entries.find((candidate) => candidate.slice.specPath === specPath.replace(/\\/g, '/'));
-      return entry ? <SliceCard entry={entry} act={sliceAct} now={now} onOpen={() => open({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })} /> : null;
+      return entry ? <SliceCard entry={entry} act={latest.current.sliceAct} onOpen={() => open({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })} /> : null;
     },
-  };
+    [entries, running.view, running.now.state, running.now.target],
+  );
+  const inside = useMemo(
+    () => ({
+      started: (id: string) => setPlace((current) => go.swap(current, { kind: 'chat', id })),
+      openChat: showChat,
+      openJob: (runId: string) => open({ kind: 'job', runId }),
+      openFile: (path: string, from: { cwd?: string; line?: number; sessionId?: string }) => open({ kind: 'file', path, ...from }),
+      // (a slice's line or block in a chat opens the slice; a job that builds none opens as the job)
+      openSlice: (specPath: string) => open({ kind: 'slice', specPath, tab: 'overview' }),
+      openSliceOfRun: (runId: string) => {
+        const built = latest.current.entries.find((entry) => entry.slice.runId === runId || entry.slice.copyRunId === runId || entry.slice.record?.runId === runId);
+        open(built ? { kind: 'slice', specPath: built.slice.specPath, tab: 'overview' } : { kind: 'job', runId });
+      },
+      sliceCard,
+    }),
+    [sliceCard],
+  );
 
   const hasList = LISTED.includes(place.section);
   const picked = base;
@@ -542,11 +586,11 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         onChat={showChat}
         need={picked?.kind === 'need' ? picked.key : picked?.kind === 'milestone' ? `milestone:${picked.id}` : undefined}
         onNeed={(key) => pick(key.startsWith('milestone:') ? { kind: 'milestone', id: key.slice('milestone:'.length) } : { kind: 'need', key })}
-        now={now}
+       
         empty={plan.plan && !plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
       />
     ) : place.section === 'chats' ? (
-      <ChatList rows={chats} shown={shownIn} selected={picked?.kind === 'chat' ? picked.id : undefined} onPick={(id) => pick({ kind: 'chat', id })} onNew={() => pick({ kind: 'chat', id: 'new' })} now={now} old={old.length} onDeleteOld={deleteOld} />
+      <ChatList rows={chats} shown={shownIn} selected={picked?.kind === 'chat' ? picked.id : undefined} onPick={(id) => pick({ kind: 'chat', id })} onNew={() => pick({ kind: 'chat', id: 'new' })} old={old.length} onDeleteOld={deleteOld} />
     ) : place.section === 'usage' ? (
       <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
@@ -568,11 +612,11 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         return <p className="rl-muted rl-mid">{subs && !subs.length ? 'Add an AI tool to start.' : 'Pick a subscription.'}</p>;
       }
       if (place.section === 'git') {
-        return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} />;
+        return <GitSection bridge={bridge} git={git} act={gitAct} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} />;
       }
       if (place.section === 'product') {
         // (running the product has its own section; nothing picked yet, its overview)
-        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} />;
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
@@ -589,9 +633,9 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     }
     switch (view.kind) {
       case 'product':
-        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} />;
       case 'slice':
-        return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} now={now} entries={entries} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
+        return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} entries={entries} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
       case 'need': {
         const row = others.find((candidate) => candidate.key === view.key);
         return row ? <NeedPage bridge={bridge} row={row} /> : null;
@@ -599,7 +643,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       case 'milestone': {
         const milestone = plan.plan?.milestones.find((candidate) => candidate.id === view.id);
         // (on the Roadmap and the Board a milestone's slice opens in the same panel, in its place)
-        return milestone ? <MilestonePage milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={planActions} more={roadmap} run={running} onSlice={(specPath) => (CANVASED.includes(place.section) ? pick : open)({ kind: 'slice', specPath, tab: 'overview' })} now={now} /> : null;
+        return milestone ? <MilestonePage milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={planActions} more={roadmap} run={running} onSlice={(specPath) => (CANVASED.includes(place.section) ? pick : open)({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
       }
       case 'chat':
         return (
@@ -609,7 +653,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         );
       case 'sub': {
         const shown = subs?.find((candidate) => candidate.name === view.name);
-        return shown ? <SubPage sub={shown} now={now} reading={reading} actions={subActions(bridge, readUsage)} /> : <p className="rl-muted rl-mid">Loading…</p>;
+        return shown ? <SubPage sub={shown} reading={reading} actions={subActions(bridge, readUsage)} /> : <p className="rl-muted rl-mid">Loading…</p>;
       }
       case 'agent': {
         const agent = agents.find((candidate) => candidate.name === view.name);
@@ -696,7 +740,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   ) : agentShown ? (
     <AgentSide working={worksOn(dashboard, agentShown.name)} />
   ) : place.section === 'git' && !view && commit ? (
-    <CommitSide bridge={bridge} hash={commit} owner={commitOwner(commit)} now={now} />
+    <CommitSide bridge={bridge} hash={commit} owner={commitOwner(commit)} />
   ) : null;
   // (the context pane has the same bar as the other two, and it says what the pane shows)
   const sideColumn = sideBody ? (
@@ -713,7 +757,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   const canvased = CANVASED.includes(place.section) && !isOver;
   const panelOf = canvased && (base?.kind === 'slice' || base?.kind === 'milestone') ? base : undefined;
   const canvas = !canvased ? null : every && place.section === 'slices' ? (
-    <AllHome rows={projects?.projects ?? []} feedback={feedback} now={now} onOpen={(id, at) => switchTo(id, at)} onAdd={() => projectsApi()?.add()} />
+    <AllHome rows={projects?.projects ?? []} feedback={feedback} onOpen={(id, at) => switchTo(id, at)} onAdd={() => projectsApi()?.add()} />
   ) : !plan.plan ? (
     <p className="rl-muted rl-mid">Loading…</p>
   ) : place.section === 'slices' ? (
@@ -724,7 +768,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       entries={entries}
       chats={chatsAtWork(dashboard)}
       product={running.view?.run ? { state: running.now.state, url: running.view.run.url } : { state: running.now.state, url: null }}
-      now={now}
+     
       onSlice={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
       onChat={showChat}
       onMilestone={(id) => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id }))}
@@ -792,11 +836,11 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   // (each place that can say something; the toast shows the first it has not already let go)
   const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
   const setFull = (full: boolean) => void bridge.host('host.window.full', { full }).then((answer) => feedback.tell(answer));
-  const commands = commandsOf({ entries: every ? [] : entries, chats: every ? [] : chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow, sections: every ? EVERY_PROJECT : undefined });
+  const commands = useMemo(() => commandsOf({ entries: every ? [] : entries, chats: every ? [] : chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow, sections: every ? EVERY_PROJECT : undefined }), [every, entries, chats, narrow]);
   const sectionButtons = (
     <>
       {(every ? SECTIONS.filter(([id]) => EVERY_PROJECT.includes(id)) : SECTIONS).map(([id, label]) => (
-        <RailButton key={id} icon={id} label={label} current={place.section === id} count={counts[id]} onClick={() => setPlace((current) => go.section(current, id))} />
+        <RailButton key={id} icon={id} label={label} current={place.section === id} count={id === 'usage' ? undefined : counts[id]} counted={id === 'usage' ? subs : undefined} onClick={() => setPlace((current) => go.section(current, id))} />
       ))}
     </>
   );
