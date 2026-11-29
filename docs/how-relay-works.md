@@ -592,6 +592,128 @@ ever part of a slice's work.
 On the new core the test command Relay runs for a project is the recipe's (`NewCore.testCommand`, read by
 `Checks.run`), wherever it runs it.
 
+**A copy is ready at once.** How long a copy took to be made ready is measured step by step (`NewCore.prepare`:
+checkout, ports, data, packages) and written to the slice's event list ("copy ready in 1.4 s: checkout 0.9,
+packages 0.3 (from cache), data 0.2"; `copyLine`); over 5 seconds it is logged as `copy.slow` with the slow step.
+The target, when its packages are kept, is under 2 seconds for a small project and 5 for a large one. Four things
+make it so:
+
+- **Packages by clone, never by install, when they are kept** (`InstallCache`, `src/runtime/core/installCache.ts`).
+  A copy's **dependency key** is its lockfiles and manifests, the Node version and the recipe's install commands
+  (`keyOf`). The first copy with a key installs, and what the install left (`node_modules`, `.venv`, `venv`, in each
+  part) is kept under Relay's own folder (`<copies>/.install-cache/<project>/<key>`); every later copy with that
+  key gets it by `cloneTree` (`src/runtime/core/clone.ts`): a copy-on-write clone (`cp -c -R` on APFS,
+  `cp --reflink` elsewhere), else a tree of hard links, else byte by byte; what worked between two volumes is
+  remembered. The baseline is the first copy, so a project's first slice never installs. The five most recently
+  used keys of a project are kept. An install that fills no folder Relay knows of is not kept, and such a project
+  installs in each copy as before.
+- **A copy knows what its packages are for** (`relay-deps` in the copy's own git folder). Before every test run
+  in a slice's copy (`NewCore.ensureInstalled`, from the pipeline's Testing), and whenever a copy is made ready
+  (the merge copy, after the slice is squashed into it), the key is worked out again from the copy's files; when
+  it is not the one installed, Relay installs: from the cache when that key is kept, else the recipe's commands,
+  whose result is then kept. So a slice that adds a dependency has its tests run with it, whether or not its
+  builder installed; it is said in the slice's Activity ("packages changed: installed in 6.2 s"). An install that
+  fails for the slice's own files goes back to its builder with the output, as a failed test run does.
+- **One spare copy** (`NewCore.spare`, `takeSpare`): after each baseline that passes and each merge, one copy at
+  main's commit is made ready beside the others (`<copies>/<project>/spare`), with its packages. A job's copy takes
+  it (`git worktree move`, then its own branch), is given its own ports, and the next spare is made behind it. A
+  spare behind main is checked out at main, and its packages made to fit. A spare is made only by clone (never
+  the reason a project installs), never when the disk has under 5 GB free, removed after a day unused or when the
+  new core is turned off; there is never more than one.
+- **The merge copy is kept** between merges (`keepCopy`): set back to main each time (`checkout -f`, `reset
+  --hard`, `clean -fd`, which leaves what git ignores), so its packages stay installed. It is made afresh after a
+  merge that did not go through.
+
+After a merge that changed the key, main's key is the new one. The merge's own passing tests on the merged result
+were run with it installed, so when the project's files still give the same commands the baseline's record is
+moved on to that commit and nothing is run again (`adoptMerge`); otherwise the baseline is run, and while it runs
+the last one stands, so no slice is held. A lockfile two slices both changed is a clash like any other: it goes to
+the second slice's builder, and the packages are then installed for the lockfile as settled.
+
+**What is never committed as an outside change** (`leftOut` in `core/folder.ts`): a new file that looks like a
+secret (`.env`, `.env.*` but `.env.example`, `*.pem`, `*.key`, `id_rsa*`, `*credentials*.json`) or is larger than
+20 MB. It is left where it is, named in the repository's own `.git/info/exclude` so it neither stops a merge nor
+is committed by the next, and said in the record of what Relay did with git (`outside_left`). What Relay kept of a
+folder before undoing something there (`refs/relay/kept/*`) is removed after 14 days, at each engine start
+(`pruneKept`).
+
+### A slice has six states, and Relay moves it (rule 3)
+
+For a project the new core is on for, a slice's life is the pipeline in `src/runtime/core/pipeline.ts`, started by
+`SliceRuns.start` in place of the review loop. Relay's code moves the slice, from what Relay measures: whether the
+copy changed, an exit code, one verdict field. Agents only produce content.
+
+**The event list.** Everything that happens to such a slice is one row of `slice_log` (store migration 41;
+`SliceLog` in `src/runtime/core/sliceLog.ts`): a state entered, an agent given a step and how that ended, what the
+copy's diff measured, a test run with its exit code and the end of its output, the size of the check and who was
+asked, each verdict with its findings, each step of the merge, what holds it and why, a retry, a note from
+outside. The list is only added to. There is no other record of where the slice is: its state (`stateOf`), what
+holds it (`heldOf`), its tries (`triesOf`), its proof line (`proofOf`), its times (`timesOf`), its one-line
+progress (`progressOf`) and its Activity (`activityOfLog`) are each one pure function of the list, in that file.
+The slice's record keeps its old `state` column in step for the screens there are today, by one map (`shownAs`):
+Building → building, Testing → checking, Checking → reviewing (merging once its check is passed), Merged → done.
+The slice's view carries the new facts as `core` (`sliceViewSchema`).
+
+**Six states and no others:** Planned (no record) → Building → Testing → Checking → Merged, and Released, which
+is its milestone's (`milestoneAllMerged` says when a milestone may be released; the release itself is rule 7).
+**Failed and stopped are not states.** A slice is where it is, with a note of what holds it (`Held`):
+
+| Held as | Meaning | What happens |
+| --- | --- | --- |
+| `baseline` | The project's recipe does not run: its tests cannot start, they fail on main too, a copy cannot be installed | The baseline is run again; the slice carries on by itself when a run that ended after the hold passes. Nobody is asked about the slice |
+| `retrying` | Something Relay tries again by itself (the folder kept changing during the merge, a backup that could not be taken) | Tried again after a minute; after five goes at a merge, the one question |
+| `owner` | Relay has nothing left to try | One plain question in the slice's chat (shown in Needs you), with what Relay tried: Try again, or Stop this slice. Today's screens show the slice as failed, with what holds it as the reason |
+| `stopped` | The owner stopped it | Its work is kept in its copy; building it again carries on there |
+
+**Every move, as built:**
+
+| In | Relay does | Next |
+| --- | --- | --- |
+| Building | The build copy is made when the builder first needs it (`NewCore.prepare`); the builder (Coder) is given the task, the plan's path, its lanes and the knowledge for its files. **Its reply ending is the signal**: nothing has to be reported (`CoreStep`, `Orchestrator.coreTurnEnded`). Relay then measures the copy against where it started (`Worktrees.diff`) | Changed → Testing. Nothing changed → asked again once with a plain note ("You changed nothing: …"); again nothing → Lead re-plans, once; again nothing twice → the one question |
+| Testing | The recipe's test command is run in the copy with the copy's own ports (`Checks.run` with `find: false`: a command is never looked for, and the rules and `worktrees.json` are never rewritten, from inside a slice). A run that passed on exactly these files is not made twice | Exit 0 → Checking. Non-zero → the baseline is asked first whether main fails too (`recipeAtFault`: a baseline proven on main's current commit says no; an older one is run again); if so, held for the baseline. Else the end of the output goes back to the builder, **3 failed runs in all**, then the one question. A command that cannot start → held for the baseline at once |
+| Checking | The size of the check is `riskOf` (unchanged) and its reviewers `reviewersFor` (the one rule, shared with the review loop). Each ends with **one call of the `verdict` tool**: `approve`, `approve_with_fixes` or `changes_needed`, with findings ({text, severity must or small, file, line}). Nothing else is read | All approve → the merge. Any `approve_with_fixes` → the findings go to the builder once, the tests run again, then the merge, with no second check. Any `changes_needed` → the findings go to the builder, the tests run again, and the reviewers that asked look again at their own findings (round 2); still changes → Lead re-plans, once; then the one question |
+| (no verdict) | A reviewer whose reply ends without a verdict is asked once more, in the same chat, for just the verdict; then replaced once by a fallback (what it runs on next, else another model family) | Still none → no objection for a small or normal check, said in its proof ("Critic gave no verdict"); a UI or risky check is held with the one question |
+| Merged | What it does now is recorded first: the builder's `doesNow` if it gave one, else the builder is asked one short question, else the plan's outcome or title. Then the merge of rule 1 (`Runtime.land`, which is `landCore`): a clash or failing tests on the merged result go to the builder in its copy | In the project → Merged, with its commit. Could not be settled → the one question. Blocked → tried again by itself |
+
+Lead re-plans in the slice's own chat: Relay sends it what was measured and what the reviewers still ask for, and
+when that chat's reply ends the slice is built again from the new plan, in the copy it has. A re-plan starts the
+tries from nothing (`planOf`); a slice is re-planned by Relay once in a go.
+
+**`advance`.** The machine is one function, `Pipeline.advance(sliceId)`. It reads the event list and the world
+as it is (does the job have a copy; how does the task of the open step stand in the store; what is the copy's
+fingerprint and was it tested; is the job merged), does the next thing, and writes what happened. It keeps
+nothing in memory that matters, so a step cut short is simply done again:
+
+- it is called when a build begins, when a task, a go or a job of the slice changes, when any reply of its chats
+  ends, when a baseline changes, at every engine start for each slice not merged, and every minute as a safety
+  net (`timing.pipeline`);
+- two advances of one slice never run at once: one asked for while another runs is one more look when that ends;
+- a step given to an agent carries the pipeline's own name for it (`build#3`, kept in the task's options): a task
+  started just before a crash is found again by that name, never given twice;
+- an agent whose go ended badly (Relay restarted, its AI tool did not start or went away, its reply failed) is
+  started again, three times in a row at most; one that ran out of allowance, or failed twice, is started in a
+  new chat on what it runs on next (`nextRouteFor`), in the same copy;
+- an agent sitting idle on its step (its reply was cut off by a usage limit and nothing picked it up) is given up
+  on after a few seconds (`Orchestrator.giveUp`), and the step is given again;
+- the merge is stage 1's, which finds what was already done; a slice found in the project after a crash is
+  recorded as merged, once.
+
+**Act, then tell (rule 5).** Nothing in the pipeline asks the owner anything but the one question of a slice held
+as `owner`. The old "Try again" on a failed slice (`slice.retry`) and the question's own button do the same thing:
+`Pipeline.retry`, which carries on from where the slice is, with its tries started from nothing. Stop is
+`Pipeline.stop_`.
+
+**What an agent is asked to report: nothing.** A builder is told to simply end its reply (`workerPreamble`).
+`report_done` is still accepted; only `doesNow` and each file's `why` are read from it.
+
+**The queue** is the plan's, unchanged: slices are built side by side up to the project's limit when their lanes
+do not meet, and "Build when ready" waits. A slice of the pipeline counts as being built while Relay is at work on
+it, also when no agent is (its tests run, it is merged, it waits for the baseline), and not while it is held for
+the owner or stopped (`Activity.core`, from `Pipeline.atWork`).
+
+Not built yet: knowledge kept up as a step after the merge (decision 7); a reviewer that changes files is not
+set aside as it is in the review loop; the tests run inside the merge are not written to the slice's list.
+
 ## When something fails
 
 The rule is that the owner should never have to work out why something failed or what to do about it.
@@ -751,6 +873,22 @@ added to a screen.
 | Whether a project is ready to build, as one line; the note that says it is not; and the line of a slice that waits for it | `readySaid`, `notReadyNote` and `waitsToBuild` in `src/shared/core.ts`, from the plan's `core` | Settings › General (`ReadyRow`); Relay's note in the project's chat (`suggested`, `host.note.act` in `src/plan/screenRequests.ts`: "Ask Lead to fix it", "Check again", "Not now"; closed by itself when it passes); the plan's slice `line` (`milestoneView`) |
 | What Relay did in the project folder by itself, as it is said afterwards: outside changes committed (once for each commit), the folder put right | `outsideSaid` and `putRightSaid` in `src/shared/core.ts`, from `core.outside` and the `folder_put_right` lines of `git_actions`; left once each by `sayFolder` in `src/plan/screenRequests.ts` | Notes with no buttons in the project's chat |
 | How a slice whose pull request was merged on the remote reaches the project folder: from the remote, never by merging its branch here | `Runtime.landFromRemote`; `moveToRemote` (new core) and `pullForward` (otherwise) in `src/runtime/core/update.ts` | `Runtime.land` (the run's `landing`); when it cannot be done, the slice's reason and a note in the project's chat |
+| Where a slice of the new core is: one of six states, read from its event list | `stateOf` in `src/runtime/core/sliceLog.ts` (table `slice_log`); the old `state` column by `shownAs` | The slice's view (`core.state`), `SliceRecords.where`, every screen through the record |
+| What holds a slice of the new core where it is, and what Relay will do or needs | `heldOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.held`, its `detail` and `progress`), the Board's Failed column (held as `owner`), Needs you (the one question) |
+| A slice's tries (new core): times nothing was changed, failed test runs, the round of its check, re-plans | `triesOf`, with `LIMITS`, in `src/runtime/core/sliceLog.ts` | The pipeline's moves (`afterNoChange`, `afterTestsFailed`, `afterChanges`, `nextAsk`, `noVerdictIs`), the slice's view |
+| A slice's proof line, its times and its one-line progress (new core) | `proofOf`, `timesOf`, `progressOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.proof`, `core.times`, `core.line`) |
+| A slice's Activity (new core) | `activityOfLog` in `src/runtime/core/sliceLog.ts`, from the event list alone | `slice.activity` (`Runtime.coreActivity`) |
+| What moves a slice of the new core, and when | `Pipeline.advance` in `src/runtime/core/pipeline.ts` | The engine's start, every change to the slice's job, a one-minute safety net |
+| How an agent's step in the pipeline ends: a builder's reply ending, a reviewer's one verdict | `CoreStep` and `coreTurnEnded` / `giveVerdict` in `src/runtime/orchestration/Orchestrator.ts`; the `verdict` tool | The pipeline (`watch`), `workerPreamble` |
+| Whether a failed test run is the recipe's fault and not a slice's (new core) | `Pipeline.recipeAtFault`: the baseline on main's current commit | Testing, and the merge's failing tests |
+| Who checks a change of a given size | `reviewersFor` in `src/runtime/review/verdict.ts` | The review loop and the pipeline |
+| Whether a milestone may be released (every slice merged) | `milestoneAllMerged` in `src/runtime/core/sliceLog.ts` | Stage 5's release (not built yet) |
+| A copy's dependency key, whether its packages are kept, and what is installed in a copy | `InstallCache` in `src/runtime/core/installCache.ts` (`keyOf`, `has`, `installedIn`) | `NewCore.prepare` and `ensureInstalled` (every copy; before every test run of a slice) |
+| How a folder is copied: clone, hard links, or bytes | `cloneTree` in `src/runtime/core/clone.ts` | The install cache, a copy's data (`furnish`: never hard links) |
+| How long a copy took to be ready, by step | `NewCore.prepare` (`readiness`), said by `copyLine` | The slice's event list (`copy`), the log (`copy.ready`, `copy.slow` over 5 s) |
+| Whether a project has a spare copy, and when it is made, taken and removed | `NewCore.spare`, `takeSpare`, `removeSpare` | `Worktrees.create` (a job's copy), after each merge and baseline |
+| Whether a merge's own passing tests stand as the baseline for main's new commit | `NewCore.adoptMerge` (the same install and test commands) | `NewCore.merge` |
+| Which new files are never committed as an outside change | `leftOut` in `src/runtime/core/folder.ts`, applied by `commitOutside` | The merge's step a (`tidyFolder`), recorded as `outside_left` |
 | A copy's own ports | `portsFor` in `src/runtime/core/recipe.ts`, given by `NewCore.envFor` | Everything Relay runs in a copy (`Checks.run`, the installs), the copy's env files (`furnish`) |
 | How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 

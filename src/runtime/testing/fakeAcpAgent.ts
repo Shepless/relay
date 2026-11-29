@@ -24,6 +24,9 @@
  *   {"write": {"path", "text"}}            writes a file (relative to the session folder, or absolute)
  *   {"remove": "path"}                     deletes a file
  *
+ * Any step may carry `only` / `unless` (a pattern the prompt must, or must not, match) and `nth` ({file, is: [..]}:
+ * the step runs only on those of the prompts that carry such steps, counted in the file).
+ *
  * In any string of a step, $run, $task, $dispatch, $gate and $message stand for the ids named in
  * the prompt (as Relay's mail and worker preambles name them), and $prompt for the prompt's text.
  *
@@ -233,6 +236,16 @@ class FakeAgent implements Agent {
     for (const marker of markers) {
       fs.writeFileSync(marker, '');
     }
+    // A step may be for prompts that say something only (`only: <a pattern>`), or that do not (`unless: <a pattern>`):
+    // an agent can then do one thing when given a build and another when given the tests' output
+    steps = steps.filter((step) => (typeof step.only === 'string' ? new RegExp(step.only).test(text) : true) && (typeof step.unless === 'string' ? !new RegExp(step.unless).test(text) : true));
+    // And for its nth prompt with such steps only (`nth: { file, is: [1, 2] }`): the file counts them, in whatever process
+    const counters = [...new Set(steps.flatMap((step) => (step.nth && typeof step.nth.file === 'string' ? [step.nth.file as string] : [])))];
+    const counts = new Map(counters.map((file) => [file, (fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) || 0 : 0) + 1]));
+    for (const [file, n] of counts) {
+      fs.writeFileSync(file, String(n));
+    }
+    steps = steps.filter((step) => (step.nth ? (step.nth.is as number[]).includes(counts.get(step.nth.file) ?? 0) : true));
     // Ids named in the prompt, and results saved by earlier steps
     const vars: Record<string, string> = { prompt: text };
     for (const name of ['run', 'task', 'dispatch', 'gate', 'message']) {

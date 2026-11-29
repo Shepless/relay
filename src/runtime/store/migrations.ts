@@ -775,6 +775,39 @@ CREATE TABLE baselines (
 );
 `,
   },
+  {
+    // A slice's event list (docs/plans/relay-core.md, rule 2; `SliceLog` in src/runtime/core/sliceLog.ts): everything
+    // that happens to a slice of a project on the new core, in order, only ever added to. Its state, what holds it, its
+    // tries, its proof, its times and its Activity are all read from these rows; a row is never changed or removed
+    // (but with its slice, when the owner deletes that).
+    version: 41,
+    sql: `
+CREATE TABLE slice_log (
+  slice_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  data_json TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (slice_id, seq)
+);
+`,
+  },
   // (the plan's own tables, from 60: kept in a file of their own, `planMigrations.ts`)
   ...PLAN_MIGRATIONS,
+  {
+    // 41 and 60 were written on two branches. A store that reached 60 before the two were joined never ran 41, since
+    // a version at or below the store's own is passed over: the slice's event list is made here for it. A store that
+    // ran 41 has the table, and this does nothing.
+    version: 61,
+    sql: `
+CREATE TABLE IF NOT EXISTS slice_log (
+  slice_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  data_json TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (slice_id, seq)
+);
+`,
+  },
 ];

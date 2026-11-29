@@ -42,6 +42,8 @@ import { Checks, couldNotStart } from './checks/Checks';
 import { NewCore } from './core/NewCore';
 import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, pullForward, type UpToDate } from './core/update';
+import { Pipeline } from './core/pipeline';
+import { activityOfLog, heldOf, progressOf, proofOf as coreProofOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
@@ -52,7 +54,7 @@ import { SliceRecords } from './slices/SliceRecords';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
-import type { SliceDelivered, SliceRecord } from '../shared/contracts/slices';
+import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
 import { proofOf } from './board/delivered';
 import { revertIn } from './git/revert';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
@@ -178,7 +180,7 @@ export interface RuntimeDeps {
   commandShell?: 'login' | 'none';
   limits?: Partial<OrchestratorLimits>;
   /** Waiting times, shortened in tests. */
-  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number; /** How long after a knowledge check failed it is tried once more (ten minutes). */ upkeepRetryMs?: number };
+  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number; /** How long after a knowledge check failed it is tried once more (ten minutes). */ upkeepRetryMs?: number; /** The new core's pipeline: its safety-net look, how long an agent may sit idle on a step, how long before something blocked is tried again. */ pipeline?: { tickMs?: number; staleMs?: number; retryMs?: number } };
 }
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
@@ -226,6 +228,8 @@ export class Runtime {
   readonly newCore: NewCore;
   readonly receipts: Receipts;
   readonly reviewLoop: ReviewLoop;
+  /** The new core's slice pipeline (docs/plans/relay-core.md, rule 3). */
+  readonly pipeline: Pipeline;
   readonly workflows: Workflows;
   readonly upkeep: Upkeep;
   /** Relay watching itself for the kinds of trouble it has had (see `Health`). */
@@ -527,7 +531,7 @@ export class Runtime {
       : undefined;
     this.git = new GitActivity({ core: this.core, git: deps.git ?? new NodeGitRunner(), log, worktrees: () => this.worktrees, runState: (runId) => this.orchestration.getRun(runId)?.state, runInfo: (runId) => ((run) => (run ? { title: run.objective.split('\n')[0].slice(0, 100), agent: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? null } : undefined))(this.orchestration.getRun(runId)) });
     if (this.worktrees) {
-      this.worktrees.core = { on: (repoRoot) => this.newCore.on(repoRoot), mainOf: (repoRoot) => this.newCore.mainOf(repoRoot), recipeOf: (repoRoot) => this.newCore.recipeOf(repoRoot), prepare: (repoRoot, copy) => this.prepareCopy(repoRoot, copy) };
+      this.worktrees.core = { on: (repoRoot) => this.newCore.on(repoRoot), mainOf: (repoRoot) => this.newCore.mainOf(repoRoot), recipeOf: (repoRoot) => this.newCore.recipeOf(repoRoot), prepare: (repoRoot, copy, checkoutMs) => this.prepareCopy(repoRoot, copy, checkoutMs), takeSpare: (repoRoot, target, branch, start) => this.newCore.takeSpare(repoRoot, target, branch, start) };
       this.worktrees.activity = this.git;
       // A message of Relay's that the project's own rule refuses: an agent writes one that follows it, in a chat of
       // Relay's own that only looks (it may read the rule), opened for that and closed. Never listed anywhere
@@ -753,6 +757,7 @@ export class Runtime {
         return head?.code === 0 ? head.stdout.trim() : undefined;
       },
       ended: (record) => void this.sliceEnded(record).catch(() => log.warn('slice.result_failed', { sliceId: record.id })),
+      ofCore: (record) => this.coreOf(record),
       supersede: (project, specPath, keepRunId) => {
         // An earlier build of the slice, never merged: the merged one replaces it
         for (const run of this.orchestration.listRuns().filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
@@ -821,6 +826,32 @@ export class Runtime {
         }
       },
     });
+    this.pipeline = new Pipeline({
+      core: this.core,
+      store: this.orchestration,
+      journal: this.journal,
+      orchestrator: this.orchestrator,
+      sessions: this.sessions,
+      checks: this.checks,
+      changes: this.changes,
+      git: gitRunner,
+      worktrees: this.worktrees,
+      newCore: this.newCore,
+      log,
+      agents: () => deps.agents?.() ?? [],
+      slice: (sliceId) => this.sliceRecords.byId(sliceId),
+      attach: (run) => this.sliceRecords.attach(run),
+      sync: () => this.sliceRecords.sync(),
+      land: (runId) => this.land(runId),
+      saidDoesNow: (sliceId, text) => this.sliceRecords.saidDoesNow(sliceId, text),
+      tiered: (runId, tier) => void this.sliceRecords.tiered(runId, tier),
+      planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
+      riskRules: deps.riskRules,
+      requiredReviewersFor: deps.requiredReviewersFor,
+      fallbackFor: (session) => deps.nextRouteFor?.(session),
+      timing: deps.timing?.pipeline,
+    });
+    this.activity.core = (runId) => this.pipeline.atWork(runId);
     this.fullRuns = new FullRuns({
       core: this.core,
       commands: this.commands,
@@ -839,7 +870,8 @@ export class Runtime {
       log,
       keptCopy: (worktreeId) => this.worktrees?.get(worktreeId)?.state === 'ready',
       handOver: (worktreeId, runId) => this.worktrees?.handOver(worktreeId, runId),
-      pipeline: (caller, input) => this.reviewLoop.start(caller, input),
+      // (a project on the new core: the slice's life is the six-state pipeline; any other is built, checked and reviewed as before)
+      pipeline: (caller, input) => (this.newCore.on(this.journal.getSession(caller)?.cwd) && input.runId && input.specPath ? this.pipeline.begin(caller, { runId: input.runId, title: input.title, spec: input.spec, builder: input.builder, reviewers: input.reviewers, lanes: input.lanes, specPath: input.specPath }) : this.reviewLoop.start(caller, input)),
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
       // (no baseline, no builds: the new core's rule 4)
       held: (cwd, specPath) => this.newCore.holds(cwd, specPath),
@@ -1447,6 +1479,11 @@ export class Runtime {
         if (held && this.heldBy(held)) {
           this.mergeAnyway.add(held);
         }
+        // (the new core: tried again from where it is held, by its pipeline; nothing is built again by whoever asked)
+        const record = this.sliceRecords.get(params.project, params.specPath);
+        if (record && this.pipeline.owns(record.id)) {
+          return { did: this.pipeline.retry(record.id) ? ('merge' as const) : null };
+        }
         const did = this.sliceRecords.retry(params.project, params.specPath) ?? null;
         // (built again: its last job, failed and left open by its agent in charge, is closed as failed first, as
         // that agent would have, so the new build is not taken for the old one still under way)
@@ -1486,7 +1523,9 @@ export class Runtime {
       'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
       // (the owner stops a build: its agents are stopped, and it is recorded as stopped with its work kept, not failed)
       'slice.stop': async (params) => {
-        const stopping = this.sliceRecords.stopBuild(params.project, params.specPath);
+        const record = this.sliceRecords.get(params.project, params.specPath);
+        const core = record && this.pipeline.owns(record.id) ? this.pipeline.stop_(record.id) : undefined;
+        const stopping = core ?? this.sliceRecords.stopBuild(params.project, params.specPath);
         if ('problem' in stopping) {
           return { problem: stopping.problem };
         }
@@ -1544,7 +1583,7 @@ export class Runtime {
         const said = record.runId ? this.fileChanges.reasons(record.runId) : new Map();
         return found && said.size ? { ...found, files: found.files.map((file) => ((one) => (one ? { ...file, who: one.who, why: one.why } : file))(said.get(file.path))) } : found;
       },
-      'slice.activity': (params) => activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan),
+      'slice.activity': (params) => this.coreActivity(params.project, params.specPath) ?? activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan),
       'file.history': (params) => fileHistory({ fileChanges: this.fileChanges, store: this.orchestration, specOf: (sliceId) => this.sliceRecords.specOf(sliceId) }, params.project, params.path),
       'git.job': async (params) => {
         const run = this.orchestration.getRun(params.runId);
@@ -1904,6 +1943,19 @@ export class Runtime {
     });
   }
 
+  /** The Activity of a slice of the new core: read from its event list alone. Undefined for any other slice. */
+  private coreActivity(project: string, specPath: string): ActivityEntry[] | undefined {
+    const record = this.sliceRecords.get(project, specPath);
+    if (!record || !this.pipeline.owns(record.id)) {
+      return undefined;
+    }
+    const kept = (taskId: string) => {
+      const sessionId = this.orchestration.listDispatches(taskId).at(-1)?.sessionId;
+      return sessionId && this.journal.getSession(sessionId) && !this.journal.isInternal(sessionId) ? sessionId : null;
+    };
+    return activityOfLog(this.pipeline.log.of(record.id), kept);
+  }
+
   private async sliceEnded(record: SliceRecord): Promise<void> {
     if (record.state !== 'done' && record.state !== 'failed') {
       return;
@@ -1977,7 +2029,22 @@ export class Runtime {
       .listLoops(runId)
       .filter((candidate) => candidate.kind === 'review_loop')
       .at(-1);
-    return typeof loop?.config.builder === 'string' ? loop.config.builder : undefined;
+    return typeof loop?.config.builder === 'string' ? loop.config.builder : this.pipeline.builderOf(runId);
+  }
+
+  /** A slice of the new core as its record and its view show it: every part read from its event list (core/sliceLog.ts). */
+  private coreOf(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null } | undefined {
+    // (asked for every slice at every look: only one with a list is the pipeline's)
+    if (!this.pipeline?.owns(record.id)) {
+      return undefined;
+    }
+    const events = this.pipeline.log.of(record.id);
+    const shown = shownAs(events);
+    if (!shown) {
+      return undefined;
+    }
+    const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
+    return { ...shown, view: { state: stateOf(events), held: heldOf(events), line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), times: timesOf(events, this.now()) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null };
   }
 
   /**
@@ -2200,7 +2267,8 @@ export class Runtime {
       if (!run || !this.worktrees || !worktree || worktree.state !== 'ready') {
         return { state: 'nothing' as const, files: [], text: '' };
       }
-      const title = run.objective.split('\n')[0].slice(0, 120);
+      // (a slice of the new core is committed under its own title, not under the words its job was started with)
+      const title = this.pipeline.titleOf(runId) ?? run.objective.split('\n')[0].slice(0, 120);
       // Its pull request was merged on the remote: the folder is brought up to date from there, and nothing is merged here
       const put = this.pullRequests.of(runId);
       if (put?.state === 'merged') {
@@ -2323,8 +2391,8 @@ export class Runtime {
    * the baseline is failing already: the only slice that builds then is the one made to put it right, and it gets
    * its copy as it is.
    */
-  private async prepareCopy(repoRoot: string, copy: string): Promise<{ missing: string } | undefined> {
-    const failed = await this.newCore.prepare(repoRoot, copy);
+  private async prepareCopy(repoRoot: string, copy: string, checkoutMs?: number): Promise<{ missing: string } | undefined> {
+    const failed = await this.newCore.prepare(repoRoot, copy, undefined, checkoutMs);
     if (!failed || !this.newCore.passing(repoRoot)) {
       return undefined;
     }
@@ -2760,6 +2828,8 @@ export class Runtime {
     // Slices are brought in step with what was carried on or cut off, and approved work that was never
     // merged (the window closed first) is merged now
     this.sliceRecords.start();
+    // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
+    this.pipeline.start();
     // Relay's own files written by a job are added the moment that job comes to rest
     this.core.onChange((event) => {
       if (event.table === 'sessions' || event.table === 'turns' || event.table === 'dispatches' || event.table === 'runs' || event.table === 'slices' || event.table === 'milestones') {
@@ -2926,6 +2996,10 @@ export class Runtime {
       if (!run || run.state !== 'active' || !record) {
         continue;
       }
+      // (a slice of the new core is not cut off: its pipeline gives the step to an agent again)
+      if (this.pipeline.ownsRun(runId)) {
+        continue;
+      }
       this.sliceRecords.cutOff(record.project, record.specPath, runId);
       await this.orchestrator.stopRun(runId);
       this.core.log.warn('slice.cut_off', { runId, specPath: record.specPath });
@@ -2944,6 +3018,7 @@ export class Runtime {
     this.usageSoon.clear();
     this.upkeep.stop();
     this.sliceRecords.stop();
+    this.pipeline.stop();
     this.newCore.stop();
     clearTimeout(this.relaySoon);
     clearInterval(this.fullRunTimer);

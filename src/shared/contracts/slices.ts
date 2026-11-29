@@ -133,6 +133,23 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   pullRequest: z.object({ number: z.number().nullable(), url: z.string().nullable(), state: z.enum(['open', 'merged', 'closed']) }).optional(),
   /** Built in a project with no tests Relay can run: it is not proven by tests (D.8), and its check is at least normal. */
   notProven: z.boolean().optional(),
+  /**
+   * For a slice of a project on the new core (docs/plans/relay-core.md, rule 3): what its event list says of it, each
+   * by its one rule in src/runtime/core/sliceLog.ts. Its state is one of six; failed and stopped are not states: it is
+   * where it is, and `held` says what holds it and what Relay will do or needs.
+   */
+  core: z
+    .object({
+      state: z.enum(['planned', 'building', 'testing', 'checking', 'merged', 'released']),
+      held: z.object({ kind: z.enum(['baseline', 'retrying', 'owner', 'stopped']), text: z.string(), will: z.string(), tried: z.array(z.string()), since: z.number() }).nullable(),
+      /** How it is going, in one short line. */
+      line: z.string(),
+      tries: z.object({ noChange: z.number(), testsFailed: z.number(), round: z.number(), replans: z.number(), builds: z.number() }),
+      /** Its proof, in one line: the tests, the check, the commit. */
+      proof: z.string(),
+      times: z.object({ startedAt: z.number().nullable(), mergedAt: z.number().nullable(), building: z.number(), testing: z.number(), checking: z.number(), held: z.number() }),
+    })
+    .optional(),
 });
 export type SliceView = z.infer<typeof sliceViewSchema>;
 

@@ -202,6 +202,8 @@ export interface OutsideCommit {
   commit: string;
   short: string;
   files: string[];
+  /** New files that were not committed, each with why: it looks like a secret, or it is larger than 20 MB. */
+  left?: { file: string; why: 'secret' | 'large' }[];
 }
 
 /**
@@ -215,6 +217,24 @@ export async function commitOutside(given: GitRunner, folder: string): Promise<O
   if (!(await uncommitted(git, folder)).length) {
     return undefined;
   }
+  // A new file that looks like a secret (`.env`, a key, credentials) or is larger than 20 MB is never committed by
+  // Relay: it is left where it is, and named in the repository's own `.git/info/exclude`, so it neither stops the
+  // merge nor is committed by the next one. Said with the commit (`left`)
+  const untracked = (await git.run(folder, ['ls-files', '--others', '--exclude-standard', '-z'], SLOW)).stdout.split('\0').filter(Boolean);
+  const left = untracked.flatMap((file) => ((why) => (why ? [{ file, why }] : []))(leftOut(folder, file)));
+  if (left.length) {
+    const gitDir = await gitDirOf(git, folder);
+    const common = gitDir ? (await text(git, folder, ['rev-parse', '--git-common-dir'])) || gitDir : '';
+    if (common) {
+      const exclude = path.join(path.resolve(folder, common), 'info', 'exclude');
+      fs.mkdirSync(path.dirname(exclude), { recursive: true });
+      const had = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+      fs.writeFileSync(exclude, `${had}${had && !had.endsWith('\n') ? '\n' : ''}${left.map((one) => `/${one.file.replace(/([*?[\\\]!#])/g, '\\$1')}`).join('\n')}\n`);
+    }
+    if (!(await uncommitted(git, folder)).length) {
+      return undefined;
+    }
+  }
   await git.run(folder, ['add', '-A', '--ignore-errors'], SLOW);
   const files = (await git.run(folder, ['diff', '--cached', '--name-only', '-z'])).stdout.split('\0').filter(Boolean);
   if (files.length) {
@@ -225,13 +245,44 @@ export async function commitOutside(given: GitRunner, folder: string): Promise<O
       return { problem: `what was changed in the folder outside Relay could not be committed: ${gitSaid(committed)}` };
     }
   }
-  const left = await uncommitted(git, folder);
-  if (left.length) {
-    return { problem: `${left.length === 1 ? 'a file' : `${left.length} files`} in the folder could not be committed (${left.slice(0, 3).join(', ')}${left.length > 3 ? ', …' : ''})` };
+  const still = await uncommitted(git, folder);
+  if (still.length) {
+    return { problem: `${still.length === 1 ? 'a file' : `${still.length} files`} in the folder could not be committed (${still.slice(0, 3).join(', ')}${still.length > 3 ? ', …' : ''})` };
   }
   if (!files.length) {
     return undefined;
   }
   const commit = await text(git, folder, ['rev-parse', 'HEAD']);
-  return { commit, short: commit.slice(0, 7), files };
+  return { commit, short: commit.slice(0, 7), files, ...(left.length ? { left } : {}) };
+}
+
+/** What Relay kept of a folder before it undid something there (`keep`) is kept this long. */
+const KEPT_DAYS = 14;
+
+/** Removes the `refs/relay/kept/…` of a project that are older than two weeks (their name begins with when they were made). Returns how many went. */
+export async function pruneKept(given: GitRunner, folder: string, now = Date.now()): Promise<number> {
+  const git = hookless(given);
+  const listed = await git.run(folder, ['for-each-ref', '--format=%(refname)', 'refs/relay/kept']);
+  let gone = 0;
+  for (const ref of listed.code === 0 ? listed.stdout.split('\n').map((line) => line.trim()).filter(Boolean) : []) {
+    const made = Number(/^refs\/relay\/kept\/(\d+)-/.exec(ref)?.[1] ?? NaN);
+    if (Number.isFinite(made) && now - made > KEPT_DAYS * 24 * 60 * 60_000 && (await git.run(folder, ['update-ref', '-d', ref])).code === 0) {
+      gone++;
+    }
+  }
+  return gone;
+}
+
+/** A new file that is not to be committed by Relay as an outside change: it looks like a secret, or it is larger than 20 MB. */
+export const OUTSIDE_MAX_BYTES = 20 * 1024 * 1024;
+export function leftOut(folder: string, file: string): 'secret' | 'large' | undefined {
+  const name = path.posix.basename(file.replace(/\\/g, '/'));
+  if ((/^\.env(\..+)?$/.test(name) && name !== '.env.example') || /\.(pem|key)$/i.test(name) || /^id_rsa/.test(name) || /credentials.*\.json$/i.test(name)) {
+    return 'secret';
+  }
+  try {
+    return fs.statSync(path.join(folder, file)).size > OUTSIDE_MAX_BYTES ? 'large' : undefined;
+  } catch {
+    return undefined;
+  }
 }

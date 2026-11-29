@@ -1,17 +1,16 @@
 # Relay's core, rebuilt: plan, build, merge, release without falling over
 
 Status: **the seven decisions answered by the owner (2026-11-29). Built so far (2026-11-29; not yet run with a real
-agent on a real project, a real `gh` or a real release): stage 1 (build copies and the merge) and stage 2 (the
-baseline), switched on per project (off for the projects Relay already has, on for new ones; Settings › General),
-and shown on the screens (Ready to build, Relay's notes); decisions 1 and 7 for every project (nothing gates a
-merge, no workflows, knowledge keeps itself up to date, "Needs you" as below); of stage 5 the release (rule 7,
-decision 5) and pull-request mode (decision 6); and of stage 4 the plan in the store: its tables, the one reader,
-the move (only when the store reads exactly as the files do), every writer, and the pages written from it, for a
-project the new core is on for. It was proved on copies of wan-editor's and tiktok's records (16 milestones, 51
-slices, 334 checks; 14 milestones, 71 slices, 339 checks: identical). What happens to a slice (its state, Activity,
-proof and times) is still the engine's records, not yet the one list of events: that is stage 3 (the pipeline),
-which is being built. The overnight queue is not.** The evidence it
-rests on is in [`relay-core-evidence.md`](relay-core-evidence.md); how what is built works is in
+agent on a real project, a real `gh` or a real release): stage 1 (build copies and the merge), stage 2 (the
+baseline) and stage 3 (the six-state pipeline on the event list), switched on per project (off for the projects
+Relay already has, on for new ones; Settings › General), and shown on the screens (Ready to build, Relay's notes);
+decisions 1 and 7 for every project (nothing gates a merge, no workflows, knowledge keeps itself up to date,
+"Needs you" as below); of stage 5 the release (rule 7, decision 5) and pull-request mode (decision 6); and of
+stage 4 the plan in the store: its tables, the one reader, the move (only when the store reads exactly as the
+files do), every writer, and the pages written from it, for a project the new core is on for. It was proved on
+copies of wan-editor's and tiktok's records (16 milestones, 51 slices, 334 checks; 14 milestones, 71 slices, 339
+checks: identical). The overnight queue is not built.** The evidence it rests on is in
+[`relay-core-evidence.md`](relay-core-evidence.md); how what is built works is in
 [how Relay works](../how-relay-works.md#the-new-core-per-project).
 
 ## What Relay is for

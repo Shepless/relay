@@ -1,0 +1,482 @@
+import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { CommandRunner } from '../commands/CommandRunner';
+import { useRecordsRoot } from '../records';
+import type { Runtime } from '../Runtime';
+import { TestWorld } from '../testing/harness';
+import { activityOfLog, afterChanges, afterNoChange, afterTestsFailed, approvedOf, heldOf, milestoneAllMerged, nextAsk, noVerdictIs, outcomeOf, progressOf, proofOf, shownAs, stateOf, timesOf, triesOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
+
+async function waitFor(what: string, check: () => boolean, ms = 30000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) {
+      assert.fail(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
+/** An event list written by hand: each event one tick after the last. */
+function list(...events: { [K in LogKind]: [K, LogData[K]] }[LogKind][]): LogEvent[] {
+  return events.map(([kind, data], index) => ({ sliceId: 's', seq: index + 1, at: (index + 1) * 1000, kind, data }) as LogEvent);
+}
+const begun: ['begun', LogData['begun']] = ['begun', { runId: 'r', title: 'Tags', builder: 'Coder', spec: 'Build it', specPath: '.relay/milestones/m1/01-tags.md', lanes: [], reviewers: ['Critic'] }];
+const started = (reason: LogData['agent_started']['reason'], n = 1): ['agent_started', LogData['agent_started']] => ['agent_started', { role: 'build', step: `build#${n}`, taskId: `t${n}`, agent: 'Coder', reason }];
+const ended = (n = 1, okay = true): ['agent_ended', LogData['agent_ended']] => ['agent_ended', { role: 'build', step: `build#${n}`, taskId: `t${n}`, agent: 'Coder', ok: okay }];
+const diff = (files: number, reason: LogData['diff']['reason'] = 'build'): ['diff', LogData['diff']] => ['diff', { reason, files, added: files * 3, removed: 0, paths: Array.from({ length: files }, (_, at) => `f${at}.txt`) }];
+const ran = (exit: number, more: Partial<LogData['test']> = {}): ['test', LogData['test']] => ['test', { command: 'npm test', exit, stamp: 'x', ...more }];
+const verdict = (said: LogData['verdict']['verdict'], round = 1, findings: LogData['verdict']['findings'] = []): ['verdict', LogData['verdict']] => ['verdict', { round, key: 'Critic/', agent: 'Critic', verdict: said, findings }];
+
+suite('The new core: a slice read from its event list (pure rules)', () => {
+  test('a slice with no events is planned; its state is the one it last entered', () => {
+    assert.equal(stateOf([]), 'planned');
+    assert.equal(shownAs([]), undefined);
+    const events = list(begun, ['state', { to: 'building', why: 'build' }], started('build'), ended(), diff(2), ['state', { to: 'testing' }]);
+    assert.equal(stateOf(events), 'testing');
+    assert.deepEqual(shownAs(events), { state: 'checking', reason: null });
+  });
+
+  test('the map to today\'s screens: building, checking, reviewing, merging once approved, done; held for the owner shows as failed, stopped as stopped', () => {
+    const building = list(begun, ['state', { to: 'building' }]);
+    assert.deepEqual(shownAs(building), { state: 'building', reason: null });
+    const checking = list(begun, ['state', { to: 'building' }], ['state', { to: 'testing' }], ran(0), ['state', { to: 'checking' }]);
+    assert.deepEqual(shownAs(checking), { state: 'reviewing', reason: null });
+    const approved = [...checking, ...list(['approved', { why: 'approve' }])].map((event, index) => ({ ...event, seq: index + 1 }) as LogEvent);
+    assert.equal(approvedOf(approved), true);
+    assert.deepEqual(shownAs(approved), { state: 'merging', reason: null });
+    const merged = [...approved, ...list(['merge', { step: 'merged', commit: 'abc1234def' }], ['state', { to: 'merged' }])].map((event, index) => ({ ...event, seq: index + 1 }) as LogEvent);
+    assert.deepEqual(shownAs(merged), { state: 'done', reason: null });
+    assert.deepEqual(shownAs(list(begun, ['state', { to: 'building' }], ['held', { kind: 'owner', text: 'Nothing was changed.', will: 'It waits for your answer.', tried: [] }])), { state: 'failed', reason: 'Nothing was changed.' });
+    assert.deepEqual(shownAs(list(begun, ['state', { to: 'building' }], ['held', { kind: 'stopped', text: 'Stopped by you.', will: '', tried: [] }])), { state: 'stopped', reason: null });
+    // (held for the baseline, it is still where it is: Relay has something left to do)
+    assert.deepEqual(shownAs(list(begun, ['state', { to: 'testing' }], ['held', { kind: 'baseline', text: 'Waiting for the baseline.', will: '', tried: [] }])), { state: 'checking', reason: null });
+  });
+
+  test('what holds a slice is the last hold nothing has lifted: a release, a retry, a new build or a move lifts it', () => {
+    const held: ['held', LogData['held']] = ['held', { kind: 'baseline', text: 'Waiting for the baseline.', will: 'It carries on by itself.', tried: [] }];
+    assert.equal(heldOf(list(begun, ['state', { to: 'testing' }], held))?.kind, 'baseline');
+    assert.equal(heldOf(list(begun, ['state', { to: 'testing' }], held, ['released', { why: 'passes again' }])), null);
+    assert.equal(heldOf(list(begun, ['state', { to: 'testing' }], held, ['retried', { by: 'owner', why: '' }])), null);
+    assert.equal(heldOf(list(begun, ['state', { to: 'testing' }], held, ['note', { text: 'said from outside' }]))?.kind, 'baseline', 'a note lifts nothing');
+  });
+
+  test('tries are counted from what Relay measured, in the go it is on; a retry starts them from nothing', () => {
+    const events = list(begun, ['state', { to: 'building' }], started('build'), ended(), diff(0), started('nochange', 2), ended(2), diff(0, 'nochange'));
+    assert.deepEqual(triesOf(events), { noChange: 2, testsFailed: 0, round: 1, replans: 0, builds: 2 });
+    const failing = list(begun, ['state', { to: 'testing' }], ran(1), ran(127, { cannotStart: true }), ran(1), ran(0));
+    assert.equal(triesOf(failing).testsFailed, 2, 'a run that could not start is the recipe\'s, not a try of the slice');
+    assert.equal(triesOf([...failing, ...list(['retried', { by: 'owner', why: '' }])].map((event, index) => ({ ...event, seq: index + 1 }) as LogEvent)).testsFailed, 0);
+    const rounds = list(begun, ['state', { to: 'checking' }], ['round', { round: 1, outcome: 'changes' }]);
+    assert.equal(triesOf(rounds).round, 2);
+  });
+
+  test('every move is a rule of its own: nothing changed, the tests failed, changes asked for, no verdict given', () => {
+    assert.equal(afterNoChange({ noChange: 1, replans: 0 }), 'again');
+    assert.equal(afterNoChange({ noChange: 2, replans: 0 }), 'replan');
+    assert.equal(afterNoChange({ noChange: 2, replans: 1 }), 'ask');
+    assert.equal(afterTestsFailed({ testsFailed: 1 }), 'builder');
+    assert.equal(afterTestsFailed({ testsFailed: 2 }), 'builder');
+    assert.equal(afterTestsFailed({ testsFailed: 3 }), 'ask');
+    assert.equal(afterChanges({ round: 2, replans: 0 }, 1), 'builder');
+    assert.equal(afterChanges({ round: 2, replans: 0 }, 2), 'replan');
+    assert.equal(afterChanges({ round: 2, replans: 1 }, 2), 'ask');
+    assert.deepEqual([0, 1, 2, 3].map(nextAsk), ['review', 'verdict', 'fallback', 'none']);
+    assert.deepEqual(['small', 'normal', 'ui', 'risky'].map(noVerdictIs), ['no_objection', 'no_objection', 'held', 'held']);
+    assert.equal(outcomeOf(['approve', 'approve_with_fixes']), 'fixes');
+    assert.equal(outcomeOf(['approve', 'changes_needed', 'approve_with_fixes']), 'changes');
+    assert.equal(outcomeOf(['approve']), 'approve');
+  });
+
+  test('its proof line, its times, its progress line and its Activity all come from the same list', () => {
+    const events = list(
+      begun,
+      ['state', { to: 'building', why: 'build' }],
+      started('build'),
+      ended(),
+      diff(2),
+      ['state', { to: 'testing' }],
+      ran(0, { passed: 12 }),
+      ['state', { to: 'checking' }],
+      ['check', { round: 1, tier: 'small', why: 'small', seats: [{ agent: 'Critic', shard: '', reason: 'named' }] }],
+      verdict('approve'),
+      ['round', { round: 1, outcome: 'approve' }],
+      ['approved', { why: 'approve' }],
+      ['merge', { step: 'merged', commit: 'abc1234def', files: ['f0.txt', 'f1.txt'] }],
+      ['state', { to: 'merged' }],
+    );
+    assert.equal(proofOf(events), 'tests passed (12) · Small check: Critic approved · merged as abc1234');
+    assert.deepEqual(timesOf(events, 99_000), { startedAt: 1000, mergedAt: 14_000, building: 4000, testing: 2000, checking: 6000, held: 0 });
+    assert.equal(progressOf(events.slice(0, 6)), 'Relay is running the tests');
+    assert.deepEqual(
+      activityOfLog(events).map((entry) => `${entry.step} | ${entry.actors.map((actor) => actor.name).join(', ')} ${entry.text}`),
+      ['Build | Relay handed the build to Coder', 'Build | Coder built it · 2 files +6 −0', 'Test | Relay ran npm test · 12 passed', 'Check: Small | Critic approved', 'Merging | Relay added it to the project as abc1234 · 2 files'],
+    );
+  });
+
+  test('a milestone may be released when every slice of it is merged', () => {
+    assert.equal(milestoneAllMerged(['merged', 'merged']), true);
+    assert.equal(milestoneAllMerged(['merged', 'checking']), false);
+    assert.equal(milestoneAllMerged([]), false);
+  });
+});
+
+const steps = (...list: Record<string, unknown>[]) => list;
+const verdictOf = (said: string, findings?: Record<string, unknown>[], more: Record<string, unknown> = {}) => ({ relay: { tool: 'verdict', args: { verdict: said, ...(findings ? { findings } : {}) } }, ...more });
+const NOT_ASKED = 'what it does now';
+
+/** The project's commands, scripted: each run of the tests takes the next result (the last one repeats); anything else passes. */
+class Tests implements CommandRunner {
+  readonly calls: { cwd: string; command: string }[] = [];
+  results: { code: number | null; tail?: string }[] = [{ code: 0 }];
+  /** Runs when a test run begins (a test holds one open here). */
+  before: ((cwd: string) => Promise<void>) | undefined;
+  async run(input: { cwd: string; command: string }) {
+    this.calls.push({ cwd: input.cwd, command: input.command });
+    await this.before?.(input.cwd);
+    const result = this.results.length > 1 ? (this.results.shift() as { code: number | null; tail?: string }) : this.results[0];
+    return { code: result.code, timedOut: false, tail: result.tail ?? '' };
+  }
+}
+
+/**
+ * The six-state pipeline, driven through the engine with scripted agents on a real repository (docs/plans/relay-core.md,
+ * stage 3). Each case is one of the ways a slice went wrong in the evidence; each ends with the slice Merged, or held
+ * with one plain question, and never anything in between.
+ */
+suite('The new core: the slice pipeline', function () {
+  this.timeout(120000);
+  let world: TestWorld;
+  let runtime: Runtime;
+  let repo: string;
+  let tests: Tests;
+  const SPEC = '.relay/milestones/m1/01-parser.md';
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const subjects = () => git('log', '--format=%s', 'main').split('\n');
+  const read = (file: string) => fs.readFileSync(path.join(repo, file), 'utf8');
+  const marker = (name: string) => path.join(world.dir, name);
+  const record = (specPath = SPEC) => runtime.sliceRecords.get(repo, specPath);
+  const events = (specPath = SPEC) => ((slice) => (slice ? runtime.pipeline.log.of(slice.id) : []))(record(specPath));
+  const kinds = (specPath = SPEC) => events(specPath).map((event) => (event.kind === 'state' ? `→${event.data.to}` : event.kind === 'held' ? `held:${event.data.kind}` : event.kind === 'agent_started' ? `${event.data.role}:${event.data.reason ?? event.data.ask ?? ''}` : event.kind === 'test' ? `test:${event.data.cannotStart ? 'cannot start' : event.data.exit}` : event.kind === 'verdict' ? `verdict:${event.data.verdict}${event.data.assumed ? ' (assumed)' : ''}` : event.kind === 'merge' ? `merge:${event.data.step}` : event.kind === 'replan' ? `replan:${event.data.step}` : event.kind === 'diff' ? `diff:${event.data.files}` : event.kind));
+  const startOn = async () => {
+    world.commands = tests;
+    runtime = await world.start();
+    await runtime.newCore.set(repo, true);
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
+  };
+  const build = async (specPath = SPEC) => {
+    const started = await runtime.request('slice.start', { specPath, cwd: repo, agentName: 'Lead' });
+    assert.equal(started.ok, true, JSON.stringify(started));
+    await waitFor('its record', () => !!record(specPath));
+  };
+  const merged = async (specPath = SPEC, ms = 60000) => {
+    await waitFor(`${specPath} to be merged or held for the owner`, () => stateOf(events(specPath)) === 'merged' || heldOf(events(specPath))?.kind === 'owner', ms);
+    assert.equal(stateOf(events(specPath)), 'merged', kinds(specPath).join(' '));
+    await waitFor('its record to say done', () => record(specPath)?.state === 'done');
+  };
+  const held = async (kind: string, specPath = SPEC) => {
+    await waitFor(`${specPath} to be held (${kind})`, () => heldOf(events(specPath))?.kind === kind || stateOf(events(specPath)) === 'merged');
+    assert.equal(heldOf(events(specPath))?.kind, kind, kinds(specPath).join(' '));
+  };
+  const questions = () => runtime.journal.listSessions().flatMap((session) => runtime.journal.listItems(session.id)).filter((item) => item.kind === 'question' && item.payload.state === 'open');
+
+  setup(() => {
+    world = new TestWorld();
+    world.ticking = true;
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    tests = new Tests();
+    fs.mkdirSync(path.join(world.dir, 'ws'));
+    repo = fs.realpathSync(path.join(world.dir, 'ws'));
+    const records = path.join(fs.realpathSync(world.dir), 'records');
+    useRecordsRoot((project) => (project === repo ? records : path.join(project, '.relay')));
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+    git('config', 'user.email', 'owner@example.test');
+    git('config', 'user.name', 'Owner');
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'scratch', scripts: { test: 'node test.js' } }));
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'original\n');
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'b\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'start');
+    // The builder writes a file and simply ends its reply: nothing is reported. The reviewer gives the one verdict field
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'The parser reads a file and prints its lines.', only: NOT_ASKED });
+    world.agents.Critic.onDispatch = steps(verdictOf('approve'));
+  });
+  teardown(async () => {
+    await runtime?.newCore.settled().catch(() => undefined);
+    await world.shutdown();
+    useRecordsRoot((project) => path.join(project, '.relay'));
+  });
+
+  test('the straight path: built, tested, checked and merged by Relay; the builder reports nothing, and the owner is asked nothing', async () => {
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(kinds(), ['begun', '→building', 'build:build', 'agent_ended', 'copy', 'diff:1', '→testing', 'test:0', '→checking', 'check', 'review:review', 'agent_ended', 'verdict:approve', 'round', 'approved', 'does_now:', 'agent_ended', 'does_now', 'merge:started', 'merge:merged', '→merged']);
+    assert.equal(read('a.txt'), 'built\n');
+    assert.equal(subjects().length, 2, subjects().join(' | '));
+    assert.equal(git('status', '--porcelain'), '');
+    const slice = record();
+    assert.equal(slice?.state, 'done');
+    assert.equal(slice?.doesNow, 'The parser reads a file and prints its lines.');
+    assert.equal(slice?.mergeCommit, git('rev-parse', '--short=7', 'HEAD'));
+    assert.deepEqual(questions(), [], 'nothing was asked');
+    // What the screens read: the view's derived fields, and the Activity, from the list alone
+    const view = (await runtime.request('slices.list', { project: repo })) as { ok: true; value: { core?: { state: string; proof: string } }[] };
+    assert.equal(view.value[0].core?.state, 'merged');
+    assert.match(view.value[0].core?.proof ?? '', /^tests passed · Small check: Critic approved · merged as [0-9a-f]{7}$/);
+    const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
+    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merging']);
+    // The tests ran in the build copy, then on the merged result: never in the project folder
+    assert.equal(tests.calls.some((call) => call.cwd === repo), false);
+  });
+  test('the builder changes nothing: asked again once, then Lead re-plans once, and it is built from the new plan', async () => {
+    const count = marker('coder-count');
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED, nth: { file: count, is: [3, 4, 5, 6] } }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(kinds().filter((kind) => kind !== 'copy').slice(0, 13), ['begun', '→building', 'build:build', 'agent_ended', 'diff:0', 'build:nochange', 'agent_ended', 'diff:0', 'replan:asked', 'replan:done', '→building', 'build:replanned', 'agent_ended']);
+    assert.match(String(events().find((event) => event.kind === 'agent_started' && event.data.reason === 'nochange')?.data && (events().find((event) => event.kind === 'agent_started' && event.data.reason === 'nochange') as LogEvent<'agent_started'>).data.brief), /^You changed nothing:/);
+    // Lead was asked in the slice's own chat, in plain words, and the owner was asked nothing
+    const lead = runtime.orchestration.getRun(record()?.runId as string)?.coordinatorSessionId as string;
+    assert.match(String(runtime.journal.listItems(lead).find((item) => item.kind === 'user_message')?.payload.text), /cannot be finished as it is planned: its builder was asked 2 times and changed nothing/);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('the builder never changes anything: after the re-plan, one plain question; "Try again" carries on from where it is', async () => {
+    const count = marker('coder-count');
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED, nth: { file: count, is: [5, 6, 7] } }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    await build();
+    await held('owner');
+    assert.equal(kinds().filter((kind) => kind === 'diff:0').length, 4);
+    assert.equal(kinds().filter((kind) => kind === 'replan:asked').length, 1, 'Lead re-plans once, never twice');
+    const asked = questions();
+    assert.equal(asked.length, 1);
+    assert.match(String(asked[0].payload.title), /^Relay asked Coder to build "01-parser" 2 times, and had Lead re-plan it in between, and nothing in the project was changed\./);
+    assert.match(String(asked[0].payload.title), /What Relay tried first:\n- Asked Coder to build it, 2 times: nothing was changed\.\n- Had Lead re-plan it once\./);
+    assert.doesNotMatch(String(asked[0].payload.title), /git|branch|commit|worktree/i, 'never a git or code question');
+    // Today's screens: it shows as failed, with what holds it, and it no longer takes a place among the builds under way
+    await waitFor('its record to say failed', () => record()?.state === 'failed');
+    assert.equal(runtime.activeSpecs().length, 0);
+    const view = runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>);
+    assert.equal(view.core?.held?.kind, 'owner');
+    assert.equal(view.core?.state, 'building', 'it is where it is: failed is not a state');
+    // The owner's answer: tried again, from where it is
+    const answered = await runtime.request('session.answer', { sessionId: asked[0].sessionId, questionId: asked[0].itemId, answer: { optionId: 'again' } });
+    assert.equal(answered.ok, true, JSON.stringify(answered));
+    await waitFor('it to carry on', () => heldOf(events())?.kind !== 'owner', 3000).catch(() => assert.fail(`${kinds().join(' ')} | ${JSON.stringify(world.logged.filter((line) => line.level === 'warn').slice(-5))}`));
+    assert.equal(kinds().includes('retried'), true);
+    await merged();
+    assert.equal(subjects().length, 2);
+  });
+
+  test('the tests fail twice, then pass: the end of the output goes back to the builder each time, and no reviewer sees it until they pass', async () => {
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    tests.results = [{ code: 0 }, { code: 1, tail: '1 failing: parser\n' }, { code: 1, tail: '1 failing: parser again\n' }, { code: 0 }];
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:0', '→checking', 'review:review', '→merged']);
+    const fix = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.reason === 'tests');
+    assert.match(fix[0].data.brief ?? '', /1 failing: parser\n/);
+    assert.match(fix[1].data.brief ?? '', /1 failing: parser again\n/);
+    assert.equal(runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).core?.tries.testsFailed, 2);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('the tests fail three times: one plain question, with what Relay tried; the owner\'s Try again gives the builder three more', async () => {
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    tests.results = [{ code: 0 }, { code: 1, tail: 'fails\n' }, { code: 1, tail: 'fails\n' }, { code: 1, tail: 'fails\n' }, { code: 0 }];
+    await startOn();
+    await build();
+    await held('owner');
+    assert.equal(kinds().filter((kind) => kind === 'test:1').length, 3);
+    assert.match(String(questions()[0].payload.title), /^"01-parser" is built, but the project's tests still fail on it after 3 tries by Coder, and they pass on the project without it\./);
+    const failure = runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).failure;
+    assert.equal(failure?.output, 'fails\n');
+    assert.equal(failure?.tried.length, 2);
+    // (the Board's Try again: the same as answering the question)
+    assert.deepEqual((await runtime.request('slice.retry', { project: repo, specPath: SPEC })) as unknown, { ok: true, value: { did: 'merge' } });
+    await merged();
+    assert.deepEqual(questions(), [], 'its question was closed with it');
+  });
+
+  test('the test command cannot start: the recipe\'s fault, not the slice\'s. It waits for the baseline and carries on by itself when that passes', async () => {
+    tests.results = [{ code: 0 }, { code: 127, tail: 'sh: npm: command not found\n' }];
+    await startOn();
+    await build();
+    await held('baseline');
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'failed', 'the baseline was run again, and says so');
+    assert.deepEqual(kinds().filter((kind) => /^(test|build|held)/.test(kind)), ['build:build', 'test:cannot start', 'held:baseline'], kinds().join(' '));
+    assert.equal(record()?.state, 'checking', 'it is where it is, not failed');
+    assert.match(runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).detail, /^Waiting for the baseline\. The project's tests could not be run in its copy: `npm test` could not start\./);
+    assert.deepEqual(questions(), [], 'nobody is asked about a slice for what is the project\'s set-up');
+    assert.equal(fs.existsSync(path.join(path.dirname(repo), 'records', 'rules.md')), false, 'no test command was looked for or written from inside a slice');
+    // The project's set-up is put right (here: the command runs again), and the baseline passes
+    tests.results = [{ code: 0 }];
+    await runtime.newCore.runBaseline(repo);
+    await merged();
+    assert.equal(kinds().includes('released'), true);
+    assert.equal(kinds().some((kind) => kind === 'build:tests'), false, 'its builder was never sent to fix it');
+  });
+
+  test('a failure the project shows without the slice is the recipe\'s too: main is tested again before the builder is asked', async () => {
+    await startOn();
+    // (main moved since the baseline was proven: another tool committed there)
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'b, broken by another tool\n');
+    git('commit', '-q', '-am', 'by another tool');
+    tests.results = [{ code: 1, tail: 'b is broken\n' }, { code: 1, tail: 'b is broken\n' }];
+    await build();
+    await held('baseline');
+    assert.deepEqual(kinds().filter((kind) => /^(test|build|held)/.test(kind)), ['build:build', 'test:1', 'held:baseline']);
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'failed');
+    tests.results = [{ code: 0 }];
+    await runtime.newCore.runBaseline(repo);
+    await merged();
+  });
+
+  test('a reviewer gives no verdict: asked once more for just the verdict, then replaced once; an agent\'s wording never fails a slice', async () => {
+    const count = marker('critic-count');
+    world.agents.Critic.onDispatch = steps({ say: 'Looks fine to me, approved!', nth: { file: count, is: [1, 2] } }, verdictOf('approve', undefined, { nth: { file: count, is: [3] } }));
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(kinds().filter((kind) => /^(review|verdict)/.test(kind)), ['review:review', 'review:verdict', 'review:fallback', 'verdict:approve']);
+    const asks = events().filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review');
+    assert.deepEqual(asks.map((event) => event.data.why ?? 'verdict'), ['no_verdict', 'no_verdict', 'verdict']);
+    assert.equal(asks[0].data.sessionId, asks[1].data.sessionId, 'asked again in the chat that read the work');
+    assert.notEqual(asks[1].data.sessionId, asks[2].data.sessionId, 'the fallback is another chat');
+    assert.deepEqual(questions(), []);
+  });
+
+  test('a reviewer that never gives a verdict is no objection for a small check: said plainly in its proof, and it is merged', async () => {
+    world.agents.Critic.onDispatch = steps({ say: 'I think it is fine.' });
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(kinds().filter((kind) => /^(review|verdict)/.test(kind)), ['review:review', 'review:verdict', 'review:fallback', 'verdict:approve (assumed)']);
+    assert.match(runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).core?.proof ?? '', /Small check: Critic gave no verdict/);
+  });
+
+  test('approve with small fixes: the findings go to the builder once, the tests run again, and it is merged with no second check', async () => {
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    world.agents.Critic.onDispatch = steps(verdictOf('approve_with_fixes', [{ text: 'Name the constant.', severity: 'small', file: 'a.txt', line: 1 }]));
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|verdict|round|approved|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:0', '→checking', 'review:review', 'verdict:approve_with_fixes', 'round', '→building', 'build:small', '→testing', 'test:0', '→checking', 'approved', '→merged']);
+    assert.match((events().find((event) => event.kind === 'agent_started' && event.data.reason === 'small') as LogEvent<'agent_started'>).data.brief ?? '', /1\. \[Small\] a\.txt:1: Name the constant\. \(from Critic\)/);
+  });
+
+  test('changes needed twice: the builder fixes, the same reviewer looks again at its own findings, then Lead re-plans once and it is built again', async () => {
+    const count = marker('critic-count');
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    world.agents.Critic.onDispatch = steps(verdictOf('changes_needed', [{ text: 'It loses the last line.', severity: 'must' }], { nth: { file: count, is: [1, 2] } }), verdictOf('approve', undefined, { nth: { file: count, is: [3] } }));
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(kinds().filter((kind) => /^(build|review|verdict|replan)/.test(kind)), ['build:build', 'review:review', 'verdict:changes_needed', 'build:review', 'review:review', 'verdict:changes_needed', 'replan:asked', 'replan:done', 'build:replanned', 'review:review', 'verdict:approve']);
+    const looks = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'review');
+    assert.match(looks[1].data.brief ?? '', /^Look again at your own points only/);
+    assert.match(looks[1].data.brief ?? '', /It loses the last line\./);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('a clash at the merge goes to the builder in its copy, and the slice is still merged: the owner is asked nothing', async () => {
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    let changed = false;
+    tests.before = async () => {
+      if (!changed) {
+        changed = true;
+        fs.writeFileSync(path.join(repo, 'a.txt'), 'changed outside Relay\n');
+      }
+    };
+    await build();
+    await merged();
+    assert.deepEqual(subjects(), ['01-parser', 'Changes made outside Relay', 'start']);
+    assert.match(read('a.txt'), /^built by /);
+    assert.equal(runtime.orchestration.listTasks(record()?.runId as string).some((task) => task.title.startsWith('Settle a clash')), true);
+    assert.deepEqual(questions(), []);
+  });
+
+  for (const point of ['builder_started', 'agent_ended', 'measured', 'tests_ran', 'reviewer_started', 'verdicts_in', 'merge_started', 'merge_ended']) {
+    test(`a crash at "${point}", then advance: the step is done again safely, the slice ends Merged, and there is one commit on main`, async () => {
+      await startOn();
+      let crashed = 0;
+      runtime.pipeline.crashAt = (at) => at === point && crashed++ === 0;
+      await build();
+      await waitFor('the crash', () => crashed > 0);
+      await runtime.pipeline.quiet();
+      await runtime.pipeline.advance((record() as NonNullable<ReturnType<typeof record>>).id);
+      await merged();
+      assert.deepEqual(subjects(), ['01-parser', 'start'], 'one commit on main');
+      const tasks = runtime.orchestration.listTasks(record()?.runId as string);
+      assert.equal(tasks.filter((task) => task.role === 'build').length, 1, 'the builder was not started twice');
+      assert.equal(tasks.filter((task) => task.role === 'review').length, 1, 'the reviewer was not started twice');
+      assert.equal(kinds().filter((kind) => kind === '→merged').length, 1);
+      assert.equal(kinds().filter((kind) => kind === 'merge:merged').length, 1);
+    });
+  }
+
+  test('Relay is restarted while the builder works: its step is given again at the next start, and the slice is merged', async () => {
+    const count = marker('coder-count');
+    world.agents.Coder.onDispatch = steps({ wait: 60000, nth: { file: count, is: [1] }, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    await build();
+    await waitFor('the builder to be at work', () => fs.existsSync(count));
+    await runtime.shutdown();
+    runtime = await world.start();
+    await merged();
+    assert.equal(events().some((event) => event.kind === 'agent_ended' && !event.data.ok), true, 'the go that was cut off is on record');
+    assert.deepEqual(subjects(), ['01-parser', 'start']);
+  });
+
+  test('the builder runs out of allowance mid-build: the step goes to what it runs on next, in the same copy', async () => {
+    const count = marker('coder-count');
+    world.agents.Coder.onDispatch = steps({ say: 'You have hit your usage limit.', nth: { file: count, is: [1] }, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built\n' }, nth: { file: count, is: [2, 3] }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    world.nextRouteFor = () => ({ runner: 'Other Tool', runnerKind: 'generic', model: 'x', why: 'Coder is out of usage on its first choice, so this runs on Other Tool.', tag: 'fallback', sameTool: false });
+    await startOn();
+    await build();
+    await merged();
+    const goes = events().filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build');
+    assert.deepEqual(goes.map((event) => event.data.why ?? 'ended'), ['out_of_usage', 'ended']);
+    assert.notEqual(goes[0].data.sessionId, goes[1].data.sessionId);
+    assert.equal((runtime.journal.getSession(goes[1].data.sessionId as string)?.runner?.route as { runner?: string } | undefined)?.runner, 'Other Tool');
+    assert.equal(runtime.worktrees?.list().length, 1, 'one copy, for both goes');
+  });
+
+  test('two slices side by side: each in its own copy, both merged, one commit each', async () => {
+    const OTHER = '.relay/milestones/m1/02-other.md';
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, only: '01-parser\\.md' }, { write: { path: 'c.txt', text: 'other\n' }, only: '02-other\\.md' }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    await build();
+    await build(OTHER);
+    assert.equal(runtime.activeSpecs().length, 2);
+    await merged();
+    await merged(OTHER);
+    assert.deepEqual(subjects().sort(), ['01-parser', '02-other', 'start']);
+    assert.equal(read('a.txt'), 'built\n');
+    assert.equal(read('c.txt'), 'other\n');
+    assert.equal(runtime.activeSpecs().length, 0);
+  });
+
+  test('the owner stops a slice: it is held as stopped, its work kept; stopped is not a state', async () => {
+    const count = marker('coder-count');
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, nth: { file: count, is: [1] } }, { wait: 60000 });
+    await startOn();
+    await build();
+    await waitFor('the builder to be at work', () => fs.existsSync(count) && runtime.worktrees?.list().some((copy) => fs.existsSync(path.join(copy.path, 'a.txt')) && fs.readFileSync(path.join(copy.path, 'a.txt'), 'utf8') === 'built\n') === true);
+    const stopped = (await runtime.request('slice.stop', { project: repo, specPath: SPEC })) as { ok: boolean; value: { problem: string | null } };
+    assert.equal(stopped.value.problem, null);
+    await waitFor('its record to say stopped', () => record()?.state === 'stopped');
+    assert.equal(heldOf(events())?.kind, 'stopped');
+    assert.equal(stateOf(events()), 'building');
+    assert.equal(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').length, 1, 'its copy, with its work, is kept');
+  });
+});

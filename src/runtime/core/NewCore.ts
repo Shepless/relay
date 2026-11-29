@@ -9,7 +9,8 @@ import type { GitRunner } from '../git/Git';
 import type { GitActivity } from '../git/GitActivity';
 import type { ProjectState } from '../store/ProjectState';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
-import { NO_HOOKS, unstageRelay } from './folder';
+import { NO_HOOKS, pruneKept, unstageRelay } from './folder';
+import { InstallCache } from './installCache';
 import { forgetMerge, mergeCopyPath, mergeSlice, tidyFolder, type MergeInput, type MergeNote, type MergeResult } from './merge';
 import { furnish, hooksOf, portsFor, recipeAsk, recipeFoundIn, recipeFromManifests, recipeInputs } from './recipe';
 import { watchFolder, type FolderWatch } from './seal';
@@ -82,8 +83,18 @@ export class NewCore {
   private readonly ports = new Map<string, Promise<Record<string, string>>>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private stopped = false;
+  /** Installed packages, kept by the key they were installed for: a copy with a key that is kept runs no install. */
+  readonly cache: InstallCache;
+  /** How each copy was last made ready: how long, step by step. */
+  private readonly readied = new Map<string, Readiness>();
+  /** The spare copy of each project being made now, and when a project's spare was last made or taken. */
+  private readonly sparing = new Map<string, Promise<void>>();
+  private readonly spareUsed = new Map<string, number>();
+  /** Copies that were the spare a moment ago. */
+  private readonly taken = new Set<string>();
 
   constructor(private readonly deps: NewCoreDeps) {
+    this.cache = new InstallCache(deps.home, deps.log);
     for (const [key, value] of Object.entries(deps.state.all())) {
       if (key.startsWith(FLAG) && value && typeof value === 'object') {
         this.flags.set(key.slice(FLAG.length), value as Flag);
@@ -122,6 +133,8 @@ export class NewCore {
     if (on && this.deps.home) {
       await this.mainOf(key);
       void this.runBaseline(key).catch(() => undefined);
+    } else if (this.deps.home) {
+      await this.removeSpare(key);
     }
   }
 
@@ -200,6 +213,7 @@ export class NewCore {
       branch: input.branch,
       message: input.message,
       home: this.deps.home,
+      keepCopy: true,
       furnish: async (copy) => {
         const failed = await this.prepare(project, copy);
         if (failed) {
@@ -216,8 +230,14 @@ export class NewCore {
     });
     this.deps.log.info('core.merge', { project, state: result.state, runId: input.runId ?? '' });
     if (result.state === 'merged') {
-      // (what it merged may have changed what the recipe is worked out from: a lockfile, a manifest)
-      void this.baselineIfDue(project).catch(() => undefined);
+      // What it merged may have changed what the recipe is worked out from (a lockfile, a manifest). When the recipe's
+      // commands are the same, the tests that just passed on the merged result, installed for the new key, are the
+      // proof for main as it now is: the baseline's record is moved on, and nothing is run again. Otherwise it is run
+      if (!input.test || !(await this.adoptMerge(project, result.commit))) {
+        void this.baselineIfDue(project).catch(() => undefined);
+      }
+      // (main moved: the spare copy is brought up to it, ready for the next build)
+      this.spare(project);
     }
     return result;
   }
@@ -331,9 +351,19 @@ export class NewCore {
       for (const [project, flag] of this.flags) {
         if (flag.on && !this.stopped) {
           void this.baselineIfDue(project).catch(() => undefined);
+          // (a spare nobody took for a day is a copy kept for nothing: it goes, and is made again when the project is next built in)
+          if (Date.now() - (this.spareUsed.get(project) ?? Date.now()) > DAY_MS) {
+            void this.removeSpare(project);
+          }
         }
       }
     };
+    // What Relay kept of a folder before it undid something there is kept for two weeks
+    for (const [project, flag] of this.flags) {
+      if (flag.on) {
+        void pruneKept(this.deps.git, project).catch(() => undefined);
+      }
+    }
     look();
     this.timer = setInterval(look, everyMs);
     this.timer.unref?.();
@@ -346,8 +376,8 @@ export class NewCore {
 
   /** Resolves when no baseline is running (tests wait on this). */
   async settled(): Promise<void> {
-    while (this.running.size) {
-      await Promise.allSettled([...this.running.values()]);
+    while (this.running.size || this.sparing.size) {
+      await Promise.allSettled([...this.running.values(), ...this.sparing.values()]);
     }
   }
 
@@ -464,6 +494,8 @@ export class NewCore {
   private passed(project: string, recipe: Recipe, state: 'passed' | 'no_tests', inputs: string, head: string, began: number, hooks: string[]): Baseline {
     this.save(project, { state, recipe, inputs, commit: head.slice(0, 7), tookMs: Date.now() - began, tail: null, missing: [], hooks });
     this.deps.log.info('baseline.finished', { project, state, source: recipe.source, install: recipe.install.length });
+    // (proven buildable: a spare copy is made ready, so the first build takes it at once)
+    this.spare(project);
     return this.baselineOf(project) as Baseline;
   }
 
@@ -499,25 +531,239 @@ export class NewCore {
   }
 
   /**
-   * Makes a fresh copy self-contained, from the recipe (the project's own, unless one is being tried): what it
-   * borrows and is given (`furnish`), its own ports, then each install command in turn. Returns the install that
-   * failed, when one did. Used for every copy of a project the new core is on for: a build's, the merge's, the baseline's.
+   * Makes a copy self-contained, from the recipe (the project's own, unless one is being tried): its own ports, what
+   * it borrows and is given and its data (`furnish`, cloned where the volume can), then its packages (`install`).
+   * Returns the install that failed, when one did. Used for every copy of a project the new core is on for: a
+   * build's, the merge's, the baseline's, the spare. Safe to run again on a copy: what is there is left.
+   *
+   * Each step is timed, and the times are kept for whoever made the copy (`readiness`): a copy whose packages are
+   * kept is to be ready in under 2 seconds for a small project and 5 for a large one. Over 5 seconds, the slow step
+   * is logged.
    */
-  async prepare(project: string, copy: string, trying?: Recipe): Promise<(Tried & { ok: false }) | undefined> {
+  async prepare(project: string, copy: string, trying?: Recipe, checkoutMs?: number): Promise<(Tried & { ok: false }) | undefined> {
     const recipe = trying ?? this.baselineOf(project)?.recipe;
     if (!recipe) {
       return undefined;
     }
-    const env = await this.envFor(copy, project, recipe);
-    await furnish(this.deps.git, real(project), copy, recipe, env);
+    const steps: Readiness['steps'] = checkoutMs !== undefined ? [{ name: 'checkout', ms: checkoutMs }] : [];
+    const timed = async <T>(name: string, work: () => Promise<T>, how?: (value: T) => string | undefined): Promise<T> => {
+      const began = Date.now();
+      const value = await work();
+      steps.push({ name, ms: Date.now() - began, ...(how?.(value) ? { how: how(value) } : {}) });
+      return value;
+    };
+    const env = await timed('ports', () => this.envFor(copy, project, recipe));
+    await timed('data', () => furnish(this.deps.git, real(project), copy, recipe, env));
+    const packages = await timed('packages', () => this.install(project, copy, recipe, env), (done) => ('how' in done ? done.how : undefined));
+    const ms = steps.reduce((sum, step) => sum + step.ms, 0);
+    this.readied.set(copy, { ms, steps, ...(this.taken.delete(copy) ? { spare: true } : {}) });
+    if (ms > 5000) {
+      const slowest = [...steps].sort((a, b) => b.ms - a.ms)[0];
+      this.deps.log.warn('copy.slow', { project, ms, step: slowest.name, stepMs: slowest.ms, how: slowest.how ?? '' });
+    } else {
+      this.deps.log.info('copy.ready', { project, ms });
+    }
+    return 'failed' in packages ? packages.failed : undefined;
+  }
+
+  /** How a copy was last made ready: how long, step by step ("checkout 0.9, packages 0.3 (from cache), data 0.2"). */
+  readiness(copy: string): Readiness | undefined {
+    return this.readied.get(copy);
+  }
+
+  /**
+   * A copy's packages, as its own files ask for them now (its dependency key, `InstallCache.keyOf`): already
+   * installed for that key, nothing is done; kept for that key, they are cloned in and no install runs; else the
+   * recipe's install commands are run, and what they leave is kept under the key for every later copy.
+   */
+  private async install(project: string, copy: string, recipe: Recipe, env: Record<string, string>): Promise<{ how: string } | { failed: Tried & { ok: false } }> {
+    if (!recipe.install.length) {
+      return { how: '' };
+    }
+    const key = this.cache.keyOf(copy, recipe);
+    if (this.cache.installedIn(copy) === key) {
+      return { how: 'already there' };
+    }
+    const cloned = await this.cache.restore(real(project), key, copy);
+    if (cloned) {
+      this.cache.installed(copy, key);
+      return { how: cloned === 'clone' ? 'from cache' : cloned === 'links' ? 'from cache, as links' : 'from cache, copied' };
+    }
     for (const command of recipe.install) {
       const installed = await this.deps.commands.run({ cwd: copy, command, env, timeoutMs: 20 * 60_000 });
       if (installed.code !== 0) {
         const why = couldNotStart(installed.code, installed.tail) ? 'could not start on this computer' : installed.timedOut ? 'did not finish in 20 minutes' : `ended with exit code ${installed.code ?? 'none'}`;
-        return { ok: false, command, output: installed.tail, missing: `It could not be installed in a fresh copy: \`${command}\` ${why}.` };
+        return { failed: { ok: false, command, output: installed.tail, missing: `It could not be installed in a fresh copy: \`${command}\` ${why}.` } };
       }
     }
-    return undefined;
+    this.cache.installed(copy, key);
+    await this.cache.save(real(project), key, copy);
+    return { how: 'installed' };
+  }
+
+  /**
+   * Before anything is run in a copy whose files may have changed since it was made ready (the tests of a slice that
+   * added a dependency, a copy brought up to date on main): its packages are made to fit its files, by Relay. The
+   * tests never depend on whether an agent remembered to install. Says whether anything was done, how, and how long
+   * it took; or the install that failed.
+   */
+  async ensureInstalled(project: string, copy: string): Promise<{ changed: boolean; how?: string; ms: number; failed?: { command: string; output: string } }> {
+    const recipe = this.recipeOf(project);
+    if (!recipe?.install.length || this.cache.installedIn(copy) === this.cache.keyOf(copy, recipe)) {
+      return { changed: false, ms: 0 };
+    }
+    const began = Date.now();
+    const done = await this.install(project, copy, recipe, await this.envFor(copy, project, recipe));
+    const ms = Date.now() - began;
+    this.deps.log.info('copy.packages', { project, ms, how: 'how' in done ? done.how : 'failed' });
+    return 'failed' in done ? { changed: true, ms, failed: { command: done.failed.command, output: done.failed.output } } : { changed: true, how: done.how, ms };
+  }
+
+  /**
+   * A merge changed what the recipe is worked out from, and its own tests passed on the merged result, installed for
+   * the new key. When the project's files still give the same commands, that run is the proof for main as it is now:
+   * the baseline's record is moved on to this commit, and nothing is installed or tested a second time (no slice
+   * waits on a baseline whose answer is already known). False when the commands changed: the baseline is then run.
+   */
+  private async adoptMerge(project: string, commit: string): Promise<boolean> {
+    const baseline = this.baselineOf(project);
+    if (!baseline?.recipe || baseline.state !== 'passed' || this.running.has(project)) {
+      return false;
+    }
+    const now = await recipeFromManifests(this.deps.git, project).catch(() => undefined);
+    const same = (a: Recipe, b: Recipe) => a.test === b.test && a.install.join('\n') === b.install.join('\n');
+    if (!now || (baseline.recipe.source === 'manifests' && !same(now, baseline.recipe))) {
+      return false;
+    }
+    const { core } = this.deps;
+    core.transaction(() => {
+      core.run('UPDATE baselines SET inputs = ?, commit_sha = ?, at = ? WHERE project = ?', recipeInputs(project), commit.slice(0, 7), core.clock.now(), project);
+      core.emit({ table: 'baselines', op: 'update', id: project });
+    });
+    this.deps.log.info('baseline.adopted', { project, commit: commit.slice(0, 7) });
+    return true;
+  }
+
+  // ---- The spare copy ----------------------------------------------------------------------------
+
+  /** Where a project's one spare copy is kept. */
+  private sparePath(project: string): string {
+    return path.join(path.dirname(mergeCopyPath(this.deps.home as string, real(project))), 'spare');
+  }
+
+  /**
+   * Keeps ONE spare build copy of the project ready, at main's current commit, with its packages (rule 4: pressing
+   * Build takes it at once, `takeSpare`, and the next is made behind it). Made after each baseline that passes and
+   * each merge; a spare behind main is brought up to it, or made again. Made only when it can be made fast: its
+   * packages are kept (or the project installs nothing), and the disk has 5 GB free. Never more than one.
+   */
+  spare(project: string): void {
+    const key = real(project);
+    if (this.stopped || !this.deps.home || !this.on(key) || !this.passing(key)) {
+      return;
+    }
+    const under = this.sparing.get(key);
+    const making: Promise<void> = (under ?? Promise.resolve())
+      .then(() => this.makeSpare(key))
+      .catch((error: unknown) => this.deps.log.warn('spare.failed', { project: key, message: error instanceof Error ? error.message : String(error) }))
+      .finally(() => {
+        if (this.sparing.get(key) === making) {
+          this.sparing.delete(key);
+        }
+      });
+    this.sparing.set(key, making);
+  }
+
+  private async makeSpare(project: string): Promise<void> {
+    const { git } = this.deps;
+    const recipe = this.recipeOf(project);
+    const main = await this.mainOf(project);
+    const head = main ? (await git.run(project, ['rev-parse', '-q', '--verify', `refs/heads/${main}^{commit}`])).stdout.trim() : '';
+    if (this.stopped || !recipe || !head) {
+      return;
+    }
+    const free = await fs.promises.statfs(this.deps.home as string).then((stat) => stat.bavail * stat.bsize, () => Infinity);
+    if (free < 5 * 1024 ** 3) {
+      this.deps.log.info('spare.skipped', { project, why: 'disk' });
+      return;
+    }
+    const spare = this.sparePath(project);
+    const began = Date.now();
+    let at = fs.existsSync(path.join(spare, '.git')) ? (await git.run(spare, ['rev-parse', '-q', '--verify', 'HEAD'])).stdout.trim() : '';
+    if (at && at !== head) {
+      // Behind main: brought up to it where it stands (its files moved on, what it was given kept)
+      const moved = await git.run(spare, [...NO_HOOKS, 'checkout', '-q', '--detach', head], { timeoutMs: 10 * 60_000 });
+      at = moved.code === 0 ? head : '';
+    }
+    if (!at) {
+      await this.removeCopy(project, spare);
+      await fs.promises.mkdir(path.dirname(spare), { recursive: true });
+      const added = await git.run(project, [...NO_HOOKS, 'worktree', 'add', '--detach', spare, head], { timeoutMs: 10 * 60_000 });
+      if (added.code !== 0) {
+        return;
+      }
+    }
+    // (only by clone: a spare is never what makes a project install)
+    if (recipe.install.length && this.cache.installedIn(spare) !== this.cache.keyOf(spare, recipe) && !this.cache.has(project, this.cache.keyOf(spare, recipe))) {
+      await this.removeCopy(project, spare);
+      this.deps.log.info('spare.skipped', { project, why: 'packages_not_kept' });
+      return;
+    }
+    const failed = await this.prepare(project, spare, undefined, Date.now() - began);
+    if (failed || this.stopped) {
+      await this.removeCopy(project, spare).catch(() => undefined);
+      return;
+    }
+    this.spareUsed.set(project, Date.now());
+    this.deps.log.info('spare.ready', { project, commit: head.slice(0, 7), ms: Date.now() - began });
+  }
+
+  /**
+   * A new build copy asks for the spare: when one is ready, it becomes the copy at `target`, on the copy's own
+   * `branch` from `start` (brought up to that commit when main has moved since), and the next spare is made behind
+   * it. What the spare was given under its own ports is taken out, to be given again for the copy's. False when
+   * there is no spare to take: the copy is then made as usual.
+   */
+  async takeSpare(project: string, target: string, branch: string, start: string): Promise<boolean> {
+    const key = real(project);
+    const spare = this.deps.home ? this.sparePath(key) : '';
+    const recipe = this.recipeOf(key);
+    // (one being made is not waited for: a build never waits on a spare)
+    if (!spare || !recipe || this.sparing.has(key) || !fs.existsSync(path.join(spare, '.git')) || fs.existsSync(target)) {
+      return false;
+    }
+    const { git } = this.deps;
+    const moved = await git.run(key, ['worktree', 'move', spare, target]);
+    if (moved.code !== 0) {
+      return false;
+    }
+    const out = await git.run(target, [...NO_HOOKS, 'checkout', '-q', '-b', branch, start], { timeoutMs: 10 * 60_000 });
+    if (out.code !== 0) {
+      await this.removeCopy(key, target);
+      return false;
+    }
+    for (const file of recipe.copy) {
+      await fs.promises.rm(path.join(target, file), { force: true }).catch(() => undefined);
+    }
+    this.ports.delete(spare);
+    this.readied.delete(spare);
+    this.spareUsed.set(key, Date.now());
+    this.taken.add(target);
+    this.deps.log.info('spare.taken', { project: key });
+    this.spare(key);
+    return true;
+  }
+
+  /** The project's spare copy is removed (it was idle for a day, or the new core was turned off for it). */
+  async removeSpare(project: string): Promise<void> {
+    const key = real(project);
+    await this.sparing.get(key)?.catch(() => undefined);
+    const spare = this.sparePath(key);
+    if (fs.existsSync(spare)) {
+      await this.removeCopy(key, spare).catch(() => undefined);
+      this.deps.log.info('spare.removed', { project: key });
+    }
+    this.spareUsed.delete(key);
   }
 
   /**
@@ -557,6 +803,14 @@ export class NewCore {
           : null;
     return { on: true, main: this.flags.get(key)?.main ?? null, baseline, need, outside };
   }
+}
+
+/** How a copy was made ready: how long in all, and each step. */
+export interface Readiness {
+  ms: number;
+  /** It was the project's spare copy, kept ready. */
+  spare?: boolean;
+  steps: { name: string; ms: number; how?: string }[];
 }
 
 /** How one go at a recipe went. */

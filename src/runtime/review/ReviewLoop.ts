@@ -13,7 +13,7 @@ import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import { higherTier, isTier, riskOf, type RiskRules, type Tier } from './risk';
-import { loopVerdict, type RequiredReviewer } from './verdict';
+import { loopVerdict, reviewersFor, SECOND_OPINION, type RequiredReviewer } from './verdict';
 
 export interface ReviewLoopInput {
   /** An existing run of the caller's to work in; a new one is made when left out. */
@@ -142,8 +142,6 @@ const coversNote = (items: { n: number }[]) =>
  * returns at once; the build, the tests and the check happen as tasks of the caller's run, and the caller is written
  * to once, when the loop ends. No call waits for it.
  */
-/** The part a second reviewer is given on a risky change. */
-const SECOND_OPINION = 'second opinion';
 /** The file of a covering test, as the builder named it ("notes/tags.test.js › finds tags"). */
 const testFileOf = (test: string) => /^[^\s:#(›]+/.exec(test.trim())?.[0];
 
@@ -797,26 +795,7 @@ export class ReviewLoop {
    * and a second opinion from another model family.
    */
   private reviewersFor(tier: Tier, named: RequiredReviewer[], files: string[], folder: string): RequiredReviewer[] {
-    const list: RequiredReviewer[] = tier === 'small' ? named.slice(0, 1) : [...named];
-    const add = (reviewer: RequiredReviewer) => {
-      if (!list.some((other) => other.agent === reviewer.agent && other.shard === reviewer.shard)) {
-        list.push(reviewer);
-      }
-    };
-    if (tier === 'ui' && this.deps.orchestrator.hasAgent('UIDesigner') && !list.some((reviewer) => reviewer.agent === 'UIDesigner')) {
-      add({ agent: 'UIDesigner', shard: '', reason: 'a change seen on screen' });
-    }
-    if (tier === 'risky') {
-      for (const extra of this.deps.requiredReviewersFor?.(files, folder) ?? []) {
-        if (!list.some((reviewer) => reviewer.agent === extra.agent)) {
-          add({ agent: extra.agent, shard: '', reason: extra.reason });
-        }
-      }
-      if (named[0] && new Set(named.map((reviewer) => reviewer.agent)).size === 1) {
-        add({ agent: named[0].agent, shard: SECOND_OPINION, reason: 'a risky change: a second opinion from another model family' });
-      }
-    }
-    return list;
+    return reviewersFor(tier, named, tier === 'risky' ? (this.deps.requiredReviewersFor?.(files, folder) ?? []) : [], (agent) => this.deps.orchestrator.hasAgent(agent));
   }
 
   /** The builder's answers to the points it was given (D.5): a small one it fixed is settled; a must waits for its reviewer. */

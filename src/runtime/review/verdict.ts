@@ -81,3 +81,34 @@ export function loopVerdict(input: {
   const verdict = !reviewed ? 'unreviewed' : allApprove && checkOk ? 'approved' : 'changes_needed';
   return { verdict, checkPassed, rows };
 }
+
+/** The part a second reviewer is given on a risky change. */
+export const SECOND_OPINION = 'second opinion';
+
+/**
+ * Who checks a change of this size (D.4), the one rule for the old pipeline and the new core's: small, the one quick
+ * evidence check by the first reviewer; normal, the reviewers named; ui, those and the UI designer; risky, those,
+ * every reviewer a path rule requires, and a second opinion from another model family.
+ */
+export function reviewersFor(tier: 'small' | 'normal' | 'ui' | 'risky', named: RequiredReviewer[], required: { agent: string; reason: string }[], hasAgent: (agent: string) => boolean): RequiredReviewer[] {
+  const list: RequiredReviewer[] = tier === 'small' ? named.slice(0, 1) : [...named];
+  const add = (reviewer: RequiredReviewer) => {
+    if (!list.some((other) => other.agent === reviewer.agent && other.shard === reviewer.shard)) {
+      list.push(reviewer);
+    }
+  };
+  if (tier === 'ui' && hasAgent('UIDesigner') && !list.some((reviewer) => reviewer.agent === 'UIDesigner')) {
+    add({ agent: 'UIDesigner', shard: '', reason: 'a change seen on screen' });
+  }
+  if (tier === 'risky') {
+    for (const extra of required) {
+      if (!list.some((reviewer) => reviewer.agent === extra.agent)) {
+        add({ agent: extra.agent, shard: '', reason: extra.reason });
+      }
+    }
+    if (named[0] && new Set(named.map((reviewer) => reviewer.agent)).size === 1) {
+      add({ agent: named[0].agent, shard: SECOND_OPINION, reason: 'a risky change: a second opinion from another model family' });
+    }
+  }
+  return list;
+}

@@ -17,6 +17,13 @@ export const isOpen = (dispatch: Pick<Dispatch, 'state'>): boolean => !isTermina
 export class Activity {
   constructor(private readonly store: OrchestrationStore, private readonly journal: JournalStore) {}
 
+  /**
+   * Set by the runtime for the new core: for a job whose slice is moved by the pipeline, whether Relay is at work on
+   * it (also while no agent is: its tests run, it is being merged, it waits for the baseline) or it rests (held for
+   * the owner, stopped, merged). Undefined for any other job.
+   */
+  core: ((runId: string) => boolean | undefined) | undefined;
+
   /** The goes at tasks in a job that an agent is at right now. */
   working(runId: string): Dispatch[] {
     return this.store.listRunDispatches(runId).filter(isWorking);
@@ -24,7 +31,7 @@ export class Activity {
 
   /** A build, check and review of the job is under way (one cut off by a restart can be left out). */
   building(runId: string, except: ReadonlySet<string> = new Set()): boolean {
-    return this.store.listLoops(runId).some((loop) => loop.state === 'running' && !except.has(loop.id));
+    return this.core?.(runId) === true || this.store.listLoops(runId).some((loop) => loop.state === 'running' && !except.has(loop.id));
   }
 
   /** The job's tests are running. */
@@ -52,6 +59,10 @@ export class Activity {
       .listRuns()
       .filter((run) => run.state === 'active' && run.specPath)
       .filter((run) => {
+        const core = this.core?.(run.id);
+        if (core !== undefined) {
+          return core;
+        }
         const loops = this.store.listLoops(run.id);
         if (loops.length && loops.every((loop) => loop.kind === 'spec_signoff')) {
           return false;

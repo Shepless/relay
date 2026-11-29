@@ -199,3 +199,27 @@ As built, where it differs from the list above:
   earlier messages" both lean on. Neither can be checked without the running app. To build it: draw the picture
   through a portal on the page's body first, then check the scroll in the dev window.
 
+### Build copies (the new core, stage 3; built 2026-11-29)
+
+How long a build copy takes to be ready to work in. Measured on this Mac (APFS), while another test run was using
+the machine, on a scratch repository of 2,000 source files with a stand-in for installed packages of 30,000 files
+in 1,500 folders (60 MB); `cloneTree` and git as Relay calls them. Not yet measured on a real project with a real
+install.
+
+| How the copy gets its packages | Checkout | Packages | Ready in |
+| --- | --- | --- | --- |
+| Cold: installed in the copy (as before; every copy paid this) | 0.2 s | the project's own install: tens of seconds to minutes | install time |
+| Kept, copied byte by byte (a volume that cannot clone or link) | 0.19 s | 7.73 s | 7.9 s |
+| Kept, as hard links (a volume that cannot clone) | 0.22 s | 9.16 s | 9.4 s |
+| Kept, cloned copy-on-write (`cp -c -R`, APFS) | 0.21 s | 4.03 s | 4.2 s |
+| The spare copy taken (`git worktree move`, its own branch) | (done before) | (done before) | 0.08 s |
+
+In the engine tests (a small project, fake runner): a copy that took the spare was ready in well under 2 seconds,
+with "packages: already there"; one made without a spare got its packages "from cache", with no install command
+run. The baseline is the only install of a key.
+
+What this says: with the spare, pressing Build does not wait on a copy at all. Without one (two builds started
+together), a large project's packages are cloned in about 4 seconds: inside the 5-second target, not by much.
+Hard links made one file at a time from Node are slower here than a plain copy; that fallback wants batching
+before it is relied on.
+

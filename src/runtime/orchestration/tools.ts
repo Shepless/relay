@@ -363,6 +363,19 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller, args) => context.procedures.saveDesign(caller, args),
   }),
   tool({
+    name: 'verdict',
+    audience: 'worker',
+    description: 'For a check you were asked to make: give your verdict, once, then end your turn. This is the one thing Relay reads from a check. "approve": it can be added as it is. "approve_with_fixes": only small fixes are left, which the builder makes without another check. "changes_needed": something must change before it is added.',
+    input: z.object({
+      verdict: z.enum(['approve', 'approve_with_fixes', 'changes_needed']),
+      findings: z
+        .array(z.object({ text: z.string().min(1).max(2000).describe('What is wrong and what to do about it.'), severity: z.enum(['must', 'small']).describe('"must": it has to change before the work is added. "small": a small fix, made without another check.'), file: z.string().optional(), line: z.number().int().optional() }))
+        .optional()
+        .describe('Each point you raise, one per entry. None for a plain approval.'),
+    }),
+    run: (context, caller, args) => context.orchestrator.giveVerdict(caller, args),
+  }),
+  tool({
     name: 'report_done',
     audience: 'worker',
     description: 'Report the end of your task, exactly once, even when you could not do it. Then end your turn. If you changed files, give each one\'s reason in changes: one short line per file, saying what you changed in it and why. The owner reads these beside your changes.',
