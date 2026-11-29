@@ -80,12 +80,18 @@ export class TestWorld {
   roadmap = 'Milestone v1: 2 slices';
   /** Set to script what project commands (setup, the check) do, instead of running them. */
   commands: CommandRunner | undefined;
+  /** Start no AI tool by itself until the owner sends a message (RELAY_NO_PROBE=1). */
+  quiet = false;
+  /** What starts processes, when a test counts them. */
+  spawner: ConstructorParameters<typeof Runtime>[0]['spawner'];
 
   /** Opens a runtime on this world's database file; opening twice in a row is "a restart". Its runner is the scripted fake. */
   open(): Runtime {
     const runtime = new Runtime({
       storePath: this.storePath,
       clock: this.clock,
+      quiet: this.quiet,
+      spawner: this.spawner,
       ids: this.ids,
       log: this.log,
       launchFor: (session) => {

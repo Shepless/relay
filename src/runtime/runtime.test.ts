@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import type { ChangeEvent } from '../shared/contracts/runtimeApi';
 import { runtimeRequests } from '../shared/contracts/runtimeApi';
-import { TestWorld } from './testing/harness';
+import { ScriptedCommands, TestWorld } from './testing/harness';
 import { StoreCore, StoreTooNewError, type Outcome } from './store/StoreCore';
 import { MIGRATIONS } from './store/migrations';
 
@@ -292,5 +292,36 @@ suite('Runtime', () => {
     assert.deepEqual(await runtime.request('run.get', { runId: 7 }), { ok: false, error: { code: 'invalid_params', issues: ['runId: invalid_type'] } });
     assert.deepEqual(await runtime.request('session.transcript', {}), { ok: false, error: { code: 'invalid_params', issues: ['sessionId: invalid_type'] } });
     assert.deepEqual(await runtime.request('toString' as never, {}), { ok: false, error: { code: 'unknown_request', issues: [] } });
+  });
+
+  test('a quiet start (RELAY_NO_PROBE=1) starts no process by itself: no reading of a tool, of usage, no upkeep; the owner\'s first message lifts it', async () => {
+    const { NodeProcessSpawner } = await import('./processes/ProcessSpawner');
+    const real = new NodeProcessSpawner();
+    const started: string[] = [];
+    world.spawner = { spawn: (spec) => (started.push(spec.command), real.spawn(spec)) };
+    world.quiet = true;
+    const commands = new ScriptedCommands([{ code: 0 }]);
+    world.commands = commands;
+    const runtime = await world.start();
+    try {
+      assert.equal(runtime.quiet, true);
+      // Everything Relay does without being asked, and what a screen asks for as it opens
+      assert.deepEqual(await runtime.request('runners.probe', { name: 'Lead', runnerKind: 'generic', cwd: world.dir }), { ok: true, value: { read: false } });
+      await runtime.readUsage();
+      assert.equal((await runtime.request('usage.refresh', {})).ok, true);
+      const upkeep = await runtime.request('knowledge.upkeep', { cwd: world.dir, task: { topic: 'ingest', kind: 'quick', agent: 'Lead', title: 'Knowledge: quick check of Ingest', spec: 'Check it.', dir: '.relay/knowledge' } });
+      assert.equal(upkeep.ok, false);
+      assert.deepEqual(started, [], 'no process was started');
+      assert.deepEqual(commands.calls, [], 'no command was run');
+      assert.deepEqual(runtime.journal.listInternalSessions(), [], 'and no chat of Relay\'s own was opened');
+      // The owner writes: from here Relay starts what it needs
+      const sent = await runtime.request('session.start', { agentName: 'Lead', cwd: world.dir, text: 'hello' });
+      assert.equal(sent.ok, true);
+      assert.equal(runtime.quiet, false);
+      assert.ok(started.length > 0, 'the agent the owner wrote to is started');
+    } finally {
+      await world.shutdown();
+      world = new TestWorld();
+    }
   });
 });

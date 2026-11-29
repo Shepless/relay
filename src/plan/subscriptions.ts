@@ -123,6 +123,10 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
   };
 
   const readModels = async (only?: string): Promise<void> => {
+    // (a quiet start, RELAY_NO_PROBE=1: no AI tool is started and the public list is not fetched until the owner writes)
+    if (runtime.quiet) {
+      return;
+    }
     const cwd = cwdNow();
     const set = runners();
     void readVersions();

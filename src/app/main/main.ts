@@ -290,6 +290,12 @@ async function takeOut(one: Engine): Promise<void> {
 function startEngine(entry: ProjectEntry | null): Engine {
   const key = entry?.id ?? '';
   const env: Record<string, string | undefined> = { ...process.env, ...shellEnv, RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: version };
+  // (a quiet start is the app's to ask for, whatever the owner's shell says: see RELAY_APP_SHOT below)
+  if (process.env.RELAY_NO_PROBE === '1') {
+    env.RELAY_NO_PROBE = '1';
+  } else {
+    delete env.RELAY_NO_PROBE;
+  }
   if (entry) {
     env.RELAY_APP_PROJECT = entry.root;
   } else {
@@ -810,6 +816,10 @@ function openWindow(): BrowserWindow {
   });
   void window.loadFile(writePage());
   // (a screenshot for checking the window without a person looking: RELAY_APP_SHOT=<file.png>)
+  // (with RELAY_NO_PROBE=1 beside it, the engines start no AI tool by themselves: nothing reads what a tool offers or
+  // its usage, asks an agent aside, keeps knowledge up to date or times the full test run until the owner sends a
+  // message. A throwaway copy started for a screenshot then starts no AI tool, so macOS does not ask the owner for
+  // file and network permissions on behalf of a development build. It is passed to every engine: startEngine.)
   const shot = process.env.RELAY_APP_SHOT;
   if (shot) {
     // (and what the page logs, for seeing why something did not show)

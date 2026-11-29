@@ -71,6 +71,8 @@ export interface RuntimeDepsOptions {
   /** Overrides of what the settings say (the app holds back until it has taken a project over). */
   continueAfterRestart?: boolean;
   autoMerge?: () => boolean;
+  /** Start no AI tool by itself until the owner sends a message (RELAY_NO_PROBE=1). */
+  quiet?: boolean;
 }
 
 /**
@@ -118,6 +120,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
   return {
       storePath: options.storePath,
       log: options.log,
+      quiet: options.quiet,
       clientInfo: { name: 'relay', version: options.version },
       agents: () =>
         Object.entries(getAgentConfigs())

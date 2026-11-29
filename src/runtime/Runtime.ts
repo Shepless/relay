@@ -89,6 +89,12 @@ export interface RuntimeDeps {
    * continue the chats that were working, with their memory, and let mail start the others. Default true.
    */
   continueAfterRestart?: boolean;
+  /**
+   * Start no AI tool by itself (RELAY_NO_PROBE=1): no reading of what a tool offers, no usage reading, no question
+   * asked aside, no knowledge upkeep and no timed full test run, until the owner sends a message. For a throwaway
+   * copy of the app started for a screenshot check, where a started AI tool makes macOS ask for permissions.
+   */
+  quiet?: boolean;
   /** Approved work of a slice is merged by itself (the default when not given). */
   autoMerge?(): boolean;
   /** When the owner reviews an outcome before it is merged: never (the default when not given), each slice, or each milestone. */
@@ -292,6 +298,8 @@ export class Runtime {
   private readonly runnerKinds: () => string[];
   private readonly recordsHome: string | undefined;
   private stopping = false;
+  /** Nothing is started by Relay itself yet (`RuntimeDeps.quiet`): lifted by the owner's first message. */
+  private quietStart = false;
   private readonly gitRunner: GitRunner;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -302,6 +310,7 @@ export class Runtime {
     this.openProjects = () => deps.projects?.() ?? [];
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
+    this.quietStart = deps.quiet === true;
     this.riskRulesOf = (project) => deps.riskRules?.(project) ?? {};
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
     const inspector = deps.inspector ?? new NodeProcessInspector();
@@ -434,7 +443,7 @@ export class Runtime {
       // A chat of Relay's own on that runner: opened, asked the one command, closed. Never listed anywhere.
       askRunner: async (runnerKind, command, cwd) => {
         const agent = (deps.agents?.() ?? []).find((candidate) => candidate.runnerKind === runnerKind);
-        if (!agent) {
+        if (!agent || this.quietStart) {
           return undefined;
         }
         const opened = await this.sessions.open({ agentName: agent.name, runnerKind, cwd, internal: true });
@@ -1066,6 +1075,10 @@ export class Runtime {
         return set.ok ? journal.getSession(params.sessionId) : set;
       },
       'runners.probe': async (params) => {
+        // (a quiet start: no AI tool is started to be asked what it offers)
+        if (this.quietStart) {
+          return { read: false };
+        }
         if (params.launch) {
           this.trials.set(params.name, params.launch);
         }
@@ -1115,6 +1128,9 @@ export class Runtime {
         return { sessions: ids };
       },
       'knowledge.upkeep': async (params) => {
+        if (this.quietStart) {
+          return refuse('conflict', 'Relay was started to start no AI tool by itself (RELAY_NO_PROBE)');
+        }
         const session = await this.upkeep.startAlone(params.task as UpkeepTask, params.cwd);
         return session ? { sessionId: session.id } : refuse('conflict', 'the agent for this knowledge task could not be started');
       },
@@ -1467,7 +1483,7 @@ export class Runtime {
       'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
       'usage.get': () => ({ limits: this.usage.list() }),
       'usage.refresh': async (params) => {
-        const kinds = params.runnerKind ? [params.runnerKind] : this.runnerKinds();
+        const kinds = this.quietStart ? [] : params.runnerKind ? [params.runnerKind] : this.runnerKinds();
         await Promise.all(kinds.map((kind) => this.usage.refresh(kind, { force: true })));
         return { limits: this.usage.list() };
       },
@@ -1509,6 +1525,10 @@ export class Runtime {
     const checked = validate(contract.params, params);
     if (!checked.ok) {
       return { ok: false, error: { code: 'invalid_params', issues: checked.issues } };
+    }
+    // (the owner wrote something: from here Relay starts what it needs as always)
+    if (name === 'session.send' || name === 'session.start') {
+      this.quietStart = false;
     }
     try {
       const answer = await (this.handlers[name] as (params: unknown) => unknown)(checked.value);
@@ -2215,7 +2235,7 @@ export class Runtime {
   private async askAside(deps: RuntimeDeps, folder: string, text: string): Promise<string | undefined> {
     const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
     const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
-    if (!agent) {
+    if (!agent || this.quietStart) {
       return undefined;
     }
     const opened = await this.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: folder, internal: true, lookOnly: true });
@@ -2243,6 +2263,9 @@ export class Runtime {
    * (Claude Code, with every prompt), the timer, and the reading forced when a reply is cut off by a limit.
    */
   private readUsageWhenQuiet(runnerKind: string): void {
+    if (this.quietStart) {
+      return;
+    }
     clearTimeout(this.usageSoon.get(runnerKind));
     const timer = setTimeout(() => {
       this.usageSoon.delete(runnerKind);
@@ -2259,6 +2282,11 @@ export class Runtime {
     this.usageSoon.set(runnerKind, timer);
   }
 
+  /** Whether Relay is still holding back from starting anything by itself (a quiet start, before the owner's first message). */
+  get quiet(): boolean {
+    return this.quietStart;
+  }
+
   /** How many chats have a reply under way or are being started. */
   working(): number {
     return this.core.get<{ n: number }>("SELECT COUNT(*) AS n FROM sessions WHERE internal = 0 AND state IN ('working', 'starting')")?.n ?? 0;
@@ -2269,6 +2297,9 @@ export class Runtime {
    * tool that has just said its own figures is left alone (`UsageService.refresh`, `background`).
    */
   async readUsage(): Promise<void> {
+    if (this.quietStart) {
+      return;
+    }
     await Promise.all(this.runnerKinds().map((kind) => this.usage.refresh(kind, { background: true })));
   }
 
@@ -2416,6 +2447,9 @@ export class Runtime {
     this.milestones.start();
     // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
     const time = () => {
+      if (this.quietStart) {
+        return;
+      }
       for (const { project } of this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices')) {
         void this.fullRuns.consider(project).catch(() => undefined);
       }
