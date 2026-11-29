@@ -53,6 +53,11 @@ export interface SliceRecordsDeps {
   headOf?(runId: string): Promise<string | undefined>;
   /** A slice has just become done, or failed: its one line is said in its chat and its receipt written. */
   ended?(record: SliceRecord): void;
+  /**
+   * The new core (docs/plans/relay-core.md, rule 2): for a slice whose life is its event list, where it is as these
+   * records show it (`shownAs`) and what its view adds, both read from that list. Undefined for any other slice.
+   */
+  ofCore?(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null } | undefined;
 }
 
 /**
@@ -119,7 +124,7 @@ export class SliceRecords {
     }
     const { core } = this.deps;
     core.transaction(() => {
-      for (const table of ['slice_events', 'slice_checks', 'slice_tasks', 'slice_evidence', 'slice_revisions', 'file_changes']) {
+      for (const table of ['slice_events', 'slice_checks', 'slice_tasks', 'slice_evidence', 'slice_revisions', 'file_changes', 'slice_log']) {
         core.run(`DELETE FROM ${table} WHERE slice_id = ?`, record.id);
       }
       core.run('DELETE FROM slices WHERE id = ?', record.id);
@@ -399,6 +404,16 @@ export class SliceRecords {
       .catch(() => undefined);
   }
 
+  /** What a slice does now, in one sentence, when its pipeline had to ask for it (the new core): kept for the done card. */
+  saidDoesNow(sliceId: string, text: string): void {
+    this.deps.core.run('UPDATE slices SET does_now = ? WHERE id = ?', text.trim(), sliceId);
+  }
+
+  /** A slice's record, by its id. */
+  byId(sliceId: string): SliceRecord | undefined {
+    return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE id = ?`, sliceId);
+  }
+
   /** A clash between a job's work and work merged before it was settled by its builder, or could not be. */
   clashed(runId: string, files: string[], settled: boolean): void {
     const record = this.ofRun(runId);
@@ -462,7 +477,8 @@ export class SliceRecords {
       }
       // Approved, with its work waiting in its worktree: merged now, by the engine
       const approval = this.loopOf(runId)?.id ?? runId;
-      if (next.state === 'merging' && !this.merging.has(runId) && !this.tried.has(approval) && store.landingOf(runId)?.state !== 'adding' && this.deps.autoMerge()) {
+      // (a slice of the new core is merged by its own pipeline, as its next step)
+      if (next.state === 'merging' && !this.deps.ofCore?.(record) && !this.merging.has(runId) && !this.tried.has(approval) && store.landingOf(runId)?.state !== 'adding' && this.deps.autoMerge()) {
         this.merging.add(runId);
         this.tried.add(approval);
         this.deps.log.info('slice.merging', { sliceId: record.id, runId });
@@ -668,6 +684,25 @@ export class SliceRecords {
       : null;
     // (the chat to show for it: the one rule, workChat)
     const chat = record.runId ? workChat({ store, journal: this.deps.journal }, record.runId) : null;
+    // The new core: its line, its tries and what holds it are its event list's (one rule each, in core/sliceLog.ts)
+    const core = this.deps.ofCore?.(record);
+    if (core) {
+      const working = record.state === 'building' || record.state === 'checking' || record.state === 'reviewing' || record.state === 'merging';
+      const line = core.view.held?.text ?? core.view.line;
+      return {
+        ...record,
+        mergeWaits: false,
+        live,
+        progress: working ? { stage: record.state as 'building' | 'checking' | 'reviewing' | 'merging', doing: core.view.held ? `${core.view.held.text} ${core.view.held.will}`.trim() : live ?? (core.view.line || null), since: core.view.times.startedAt ?? record.updatedAt } : null,
+        workChat: chat,
+        detail: record.state === 'done' ? (record.mergeCommit ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}` : 'merged') : record.state === 'failed' ? '' : line,
+        tries: core.view.tries.builds ? { n: core.view.tries.builds, of: Math.max(core.view.tries.builds, 3) } : null,
+        retry: record.state === 'failed' ? 'merge' : null,
+        sentBack: [],
+        failure: record.state === 'failed' ? { owner: null, branch: null, again: 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
+        core: core.view,
+      };
+    }
     return { ...record, mergeWaits, live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
   }
 
@@ -763,6 +798,11 @@ export class SliceRecords {
   private where(record: SliceRecord): { state: SliceState; reason: string | null } {
     const { store, core } = this.deps;
     const runId = record.runId as string;
+    // The new core: where it is is read from its event list, and from nothing else
+    const ofCore = this.deps.ofCore?.(record);
+    if (ofCore) {
+      return { state: ofCore.state, reason: ofCore.reason };
+    }
     const run = store.getRun(runId);
     const failed = (reason: string) => ({ state: 'failed' as const, reason });
     // Marked by hand: what was said of it stands, whatever its job's facts say, until it is built again

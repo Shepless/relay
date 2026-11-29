@@ -21,7 +21,7 @@ import { AS_RELAY, NO_HOOKS, commitOutside, gitDirOf, gitSaid, hookless, keep, p
 
 /** One thing the merge did, for Relay's record of what it does with git (and the screens' line about outside changes). */
 export interface MergeNote {
-  kind: 'outside_changes' | 'folder_put_right' | 'leftovers_unstaged' | 'move_finished';
+  kind: 'outside_changes' | 'outside_left' | 'folder_put_right' | 'leftovers_unstaged' | 'move_finished';
   text: string;
   /** The files, one per line, or what was done, one per line. */
   detail: string | null;
@@ -52,6 +52,8 @@ export interface MergeInput {
   /** Called once the merged result is tested, just before the folder moves (the owner's data is backed up here). A sentence stops the merge. */
   beforeMove?(): Promise<string | null>;
   note?(note: MergeNote): void;
+  /** Keep the merge copy after a merge that went through, to be set back to main and used again by the next (its packages stay installed in it). */
+  keepCopy?: boolean;
   /** Called as each step is reached (tests cut the merge short here, as a crash would). */
   at?(step: 'tidied' | 'merged_in_copy' | 'tested' | 'marked' | 'moved'): void | Promise<void>;
 }
@@ -191,6 +193,11 @@ export async function tidyFolder(input: Pick<MergeInput, 'git' | 'project' | 'ma
   if (outside) {
     const n = outside.files.length;
     note?.({ kind: 'outside_changes', text: `${n} file${n === 1 ? ' was' : 's were'} changed outside Relay; ${n === 1 ? 'it was' : 'they were'} committed as ${outside.short}`, detail: outside.files.join('\n'), ref: outside.short });
+    if (outside.left?.length) {
+      // (said in the same record: what was left out, and why, so nothing goes missing without a word)
+      const m = outside.left.length;
+      note?.({ kind: 'outside_left', text: `${m} new file${m === 1 ? ' was' : 's were'} left out of that commit and will not be committed by Relay: ${outside.left.map((one) => `${one.file} (${one.why === 'secret' ? 'looks like a secret' : 'larger than 20 MB'})`).join(', ')}`, detail: outside.left.map((one) => one.file).join('\n'), ref: outside.short });
+    }
     return { outside: { commit: outside.commit, files: outside.files } };
   }
   return {};
@@ -229,12 +236,19 @@ export async function mergeSlice(input: MergeInput): Promise<MergeResult> {
     }
 
     // b. The merge, worked out in a copy of main
-    await removeCopy(git, project, copy);
-    await fs.promises.mkdir(path.dirname(copy), { recursive: true });
-    const added = await git.run(project, [...NO_HOOKS, 'worktree', 'add', '--detach', copy, base], slow);
-    if (added.code !== 0) {
-      return { state: 'blocked', text: `Relay could not make its merge copy: ${gitSaid(added)}` };
+    // The merge copy is kept between merges of a project, with what it was given and its packages: it is set back to
+    // main as it is now (whatever an earlier merge left in it goes; what git ignores stays). Made when it is not there,
+    // or could not be set back
+    const reused = fs.existsSync(path.join(copy, '.git')) && (await git.run(copy, [...NO_HOOKS, 'checkout', '-q', '-f', '--detach', base], slow)).code === 0 && (await git.run(copy, [...NO_HOOKS, 'reset', '-q', '--hard', base], slow)).code === 0 && (await git.run(copy, ['clean', '-q', '-f', '-d'], slow)).code === 0;
+    if (!reused) {
+      await removeCopy(git, project, copy);
+      await fs.promises.mkdir(path.dirname(copy), { recursive: true });
+      const added = await git.run(project, [...NO_HOOKS, 'worktree', 'add', '--detach', copy, base], slow);
+      if (added.code !== 0) {
+        return { state: 'blocked', text: `Relay could not make its merge copy: ${gitSaid(added)}` };
+      }
     }
+    let keepCopy = false;
     try {
       const squashed = await git.run(copy, [...NO_HOOKS, 'merge', '--squash', tip], slow);
       if (squashed.code !== 0) {
@@ -294,9 +308,14 @@ export async function mergeSlice(input: MergeInput): Promise<MergeResult> {
       await git.run(project, ['update-ref', mergedRef(branch), commit]);
       fs.rmSync(path.join(gitDir, MOVE_FILE), { force: true });
       await git.run(project, ['update-ref', '-d', MOVING_REF]);
+      // (merged: the copy stands at main's new commit, and is kept for the next merge)
+      keepCopy = true;
       return { state: 'merged', commit, files, again: false };
     } finally {
-      await removeCopy(git, project, copy).catch(() => undefined);
+      // Kept after a merge that went through; anything else (a clash left in it, a crash on the way) and it is made afresh next time
+      if (!keepCopy || !input.keepCopy) {
+        await removeCopy(git, project, copy).catch(() => undefined);
+      }
     }
   }
   return { state: 'blocked', text: 'The project folder kept changing while the slice was being merged, so it was not merged. It is tried again.' };

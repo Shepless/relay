@@ -9,6 +9,7 @@ import { worktreeSettingsSchema } from '../../shared/contracts/worktrees';
 import { resolveProjectCheck } from '../checks/projectCheck';
 import type { GitRunner } from '../git/Git';
 import { recordsRoot } from '../records';
+import { cloneTree } from './clone';
 
 /**
  * A project's recipe (docs/plans/relay-core.md, rule 4): how it is installed and tested in a copy of it. Worked out
@@ -52,7 +53,7 @@ const json = (file: string): unknown => {
 };
 
 /** The parts of a project that may have a manifest of their own: its top, and each plain folder in it. */
-function parts(project: string): string[] {
+export function parts(project: string): string[] {
   let entries: fs.Dirent[] = [];
   try {
     entries = fs.readdirSync(project, { withFileTypes: true });
@@ -88,7 +89,7 @@ function nodeInstall(project: string, part: string): string | undefined {
 }
 
 /** The files a recipe is worked out from, by name: the manifests and lockfiles of each part. */
-const MANIFESTS = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'pyproject.toml', 'requirements.txt', 'pytest.ini', 'Makefile', 'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum'];
+export const MANIFESTS = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'pyproject.toml', 'requirements.txt', 'pytest.ini', 'Makefile', 'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum'];
 /** And the records that say how the project is run and tested. */
 const RECORDS = ['rules.md', 'worktrees.json', 'run.json'];
 
@@ -204,7 +205,7 @@ export async function portsFor(copy: string, recipe: Pick<Recipe, 'ports'>): Pro
 
 /**
  * Makes a fresh copy self-contained (rule 4), from the recipe: the folders it borrows are linked, the files it is
- * given are copied (each port they hold changed to the copy's own), and the data the recipe lists is copied. Only
+ * given are copied (each port they hold changed to the copy's own), and the data the recipe lists is cloned (`cloneTree`). Only
  * something git ignores is ever linked or given: what is tracked is in the copy already. What is there already is
  * left as it is, so this can be run again.
  */
@@ -235,7 +236,8 @@ export async function furnish(git: GitRunner, project: string, copy: string, rec
     const source = inside && path.join(project, inside);
     if (inside && source && fs.existsSync(source) && !fs.existsSync(path.join(copy, inside))) {
       await fs.promises.mkdir(path.dirname(path.join(copy, inside)), { recursive: true });
-      await fs.promises.cp(source, path.join(copy, inside), { recursive: true }).catch(() => undefined);
+      // (cloned copy-on-write where the volume can: never byte by byte when it need not be, and never hard links, since data is changed in place)
+      await cloneTree(source, path.join(copy, inside), ['clone', 'copy']).catch(() => undefined);
     }
   }
 }

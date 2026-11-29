@@ -1,10 +1,11 @@
 import * as fs from 'node:fs';
 import { isOpen } from '../activity';
 import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
-import type { Item, Session } from '../../shared/contracts/journal';
+import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
 import type { AgentInfo } from '../../shared/contracts/runtimeApi';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
+import { cutOffByUsage } from '../sessions/limits';
 import type { OwnAnswer, SessionManager, SessionRoute, TurnEnded } from '../sessions/SessionManager';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
@@ -55,6 +56,18 @@ export interface ReportedProof {
   rulings?: { finding: number; state: 'fixed' | 'dropped' | 'open'; why?: string }[];
   /** For a slice's build: what it does now, in one sentence for the owner (stage 5, the done card's "Does now"). */
   doesNow?: string;
+}
+
+/**
+ * A step of the new core's pipeline given to an agent (docs/plans/relay-core.md, rule 3: agents only produce content).
+ * `ends` says how Relay knows it is over: 'turn', the agent's reply ending is the signal and nothing has to be reported
+ * (a builder); 'verdict', it ends with one call of the `verdict` tool, and a reply that ends without one is simply a
+ * reply with no verdict (a reviewer). `step` is the pipeline's own name for the step, kept with the task so that a
+ * step begun before a crash is found again and never given twice.
+ */
+export interface CoreStep {
+  ends: 'turn' | 'verdict';
+  step: string;
 }
 
 /** Mail of these types starts a turn in a session whose turn has ended. `status` only waits to be read. */
@@ -119,7 +132,7 @@ export class Orchestrator {
   }
 
   /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
-  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; /** The size of the check a review is part of: its effort follows it (D.7). */ tier?: Tier; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Folders outside its working folder it may work in too (a knowledge topic kept in Relay's records). */ folders?: string[]; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; /** The size of the check a review is part of: its effort follows it (D.7). */ tier?: Tier; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Folders outside its working folder it may work in too (a knowledge topic kept in Relay's records). */ folders?: string[]; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean; /** A step of the new core's pipeline (`CoreStep`): how its end is known, and the name it is found again by. */ core?: CoreStep }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
     const caller = run.coordinatorSessionId;
     const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
     if (!created.ok) {
@@ -129,8 +142,8 @@ export class Orchestrator {
     // A task that must only look is never given to a chat that may change files: a new chat is opened for it
     const reuse = input.sessionId && input.lookOnly && !this.deps.journal.getSession(input.sessionId)?.runner?.lookOnly ? undefined : input.sessionId;
     const ended = this.observe(taskId);
-    if (input.differFromSession || input.tier || input.route || input.lookOnly || input.mayChange || input.folders?.length) {
-      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, route: input.route, lookOnly: input.lookOnly, mayChange: input.mayChange, folders: input.folders };
+    if (input.differFromSession || input.tier || input.route || input.lookOnly || input.mayChange || input.folders?.length || input.core) {
+      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, route: input.route, lookOnly: input.lookOnly, mayChange: input.mayChange, folders: input.folders, core: input.core };
       this.rivals.set(taskId, options);
       // (kept with the task too: one restarted after the window closed is started the same way)
       this.deps.store.setTaskOptions(taskId, JSON.parse(JSON.stringify(options)) as Record<string, unknown>);
@@ -442,6 +455,8 @@ export class Orchestrator {
           parentSessionId: coordinator.id,
           dispatchId: dispatch.id,
           ...(this.rivals.get(task.id) ?? (this.deps.store.taskOptions(task.id) as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] } | undefined) ?? {}),
+          // (the pipeline's own name for the step is the task's, not the chat's)
+          ...{ core: undefined },
         });
         this.rivals.delete(task.id);
         session = opened.ok ? opened.value : undefined;
@@ -485,7 +500,7 @@ export class Orchestrator {
       to: session.id,
       type: 'dispatch',
       subject: task.title,
-      body: workerPreamble({ run, task, dispatch: store.getDispatch(dispatch.id) as Dispatch, coordinator: coordinator.agentName, followUp: !!reuse && !firstTime }),
+      body: workerPreamble({ run, task, dispatch: store.getDispatch(dispatch.id) as Dispatch, coordinator: coordinator.agentName, followUp: !!reuse && !firstTime, ends: this.coreStep(task.id)?.ends }),
       payload: { taskId: task.id, dispatchId: dispatch.id },
     });
     await this.deliver(message);
@@ -846,6 +861,9 @@ export class Orchestrator {
           return this.deliverPending(session.id);
         }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${turn.stopReason ?? 'unknown reason'}) before it reported. The task is recorded as failed.`, payload: { ...about, reason: turn.stopReason ?? 'turn_failed' } });
+      } else if (this.coreStep(task.id) && !this.isWaiting(session.id, dispatch)) {
+        // A step of the new core's pipeline: the reply ending is the signal, and nothing depends on a report
+        this.coreTurnEnded(session, turn, dispatch, task);
       } else if (!this.isWaiting(session.id, dispatch) && observed) {
         // The first time, it is told so and asked to carry on: an agent that left a command running in the background
         // and ended its turn to wait for it is never woken by that command here, and one that simply stopped short
@@ -875,6 +893,79 @@ export class Orchestrator {
       }
     }
     await this.deliverPending(session.id);
+  }
+
+  /** The pipeline's step a task is, when it is one. */
+  coreStep(taskId: string): CoreStep | undefined {
+    const core = (this.deps.store.taskOptions(taskId) as { core?: CoreStep } | undefined)?.core;
+    return core && (core.ends === 'turn' || core.ends === 'verdict') ? core : undefined;
+  }
+
+  /**
+   * The reply of an agent on a step of the new core's pipeline ended without a report (rule 3). A builder's step is
+   * over: its task is completed, with the end of what it said kept, and Relay measures what it left. A reviewer's
+   * reply without a verdict is closed as that, `no_verdict`: the pipeline asks again. A reply cut short by a usage
+   * limit is neither: it is left open, picked up by the AI tool's next model when it has one, and otherwise found
+   * by the pipeline as an agent that is no longer at its step (`giveUp`).
+   */
+  private coreTurnEnded(session: Session, turn: Turn, dispatch: Dispatch, task: Task): void {
+    const { store, journal } = this.deps;
+    const said = journal
+      .listTurnItems(turn.id)
+      .filter((item) => item.kind === 'assistant_message')
+      .map((item) => String(item.payload.text ?? ''))
+      .join('');
+    if (cutOffByUsage({ state: 'ended', stopReason: turn.stopReason ?? 'end_turn' }, said)) {
+      return;
+    }
+    if (this.coreStep(task.id)?.ends === 'turn') {
+      store.setDispatchState(dispatch.id, 'succeeded', { outcome: 'succeeded' });
+      store.setTaskState(task.id, 'completed', { result: { summary: said.trim().slice(-2000), files: [], dispatchId: dispatch.id, byTurn: true } });
+      this.deps.log.info('dispatch.turn_ended', { runId: task.runId, taskId: task.id, dispatchId: dispatch.id });
+      this.notify(task.id, { kind: 'reported', outcome: 'succeeded', summary: said.trim().slice(-2000), files: [], dispatchId: dispatch.id, sessionId: session.id });
+      return;
+    }
+    store.setDispatchState(dispatch.id, 'failed', { lastError: 'no_verdict' });
+    store.setTaskState(task.id, 'failed', { result: { reason: 'no_verdict', dispatchId: dispatch.id } });
+    this.deps.log.info('dispatch.no_verdict', { runId: task.runId, taskId: task.id, dispatchId: dispatch.id });
+    this.notify(task.id, { kind: 'ended', reason: 'no_verdict' });
+  }
+
+  /**
+   * A reviewer's verdict, through the one small tool for it (`verdict`): the verdict field and its findings, and
+   * nothing else. It is the report of the review task the caller is on; no ids are asked of it.
+   */
+  giveVerdict(caller: string, input: { verdict: 'approve' | 'approve_with_fixes' | 'changes_needed'; findings?: { text: string; severity?: 'must' | 'small'; file?: string; line?: number }[] }): Reply {
+    const dispatch = this.currentDispatch(caller);
+    const task = dispatch && this.deps.store.getTask(dispatch.taskId);
+    if (!dispatch || !task || task.role !== 'review') {
+      return refuse('conflict', 'you are not on a check that waits for a verdict');
+    }
+    const verdict: Verdict = input.verdict === 'approve' ? 'approved' : input.verdict === 'approve_with_fixes' ? 'approved_with_fixes' : 'changes_needed';
+    const summary = input.findings?.length ? input.findings.map((finding) => `- ${finding.text}`).join('\n') : input.verdict.replace(/_/g, ' ');
+    const reported = this.reportDone(caller, { taskId: task.id, dispatchId: dispatch.id, outcome: 'succeeded', summary, verdict, findings: input.findings });
+    return reported.ok ? ok({ verdict: input.verdict, next: 'Your verdict is recorded. End your turn now.' }) : reported;
+  }
+
+  /**
+   * For the pipeline: an agent that is no longer at its step (its AI tool went away, its reply was cut off and
+   * nothing picked it up) is given up on. Its go and its task are closed as failed with the reason, so the step can
+   * be given again. False when the go had already ended.
+   */
+  giveUp(dispatchId: string, reason: string): boolean {
+    const { store } = this.deps;
+    const dispatch = store.getDispatch(dispatchId);
+    if (!dispatch || isTerminal(DISPATCH_TRANSITIONS, dispatch.state) || (dispatch.state !== 'ready' && dispatch.state !== 'starting' && dispatch.state !== 'start_unknown')) {
+      return false;
+    }
+    store.setDispatchState(dispatch.id, dispatch.state === 'ready' ? 'failed' : 'abandoned', { lastError: reason });
+    const task = store.getTask(dispatch.taskId);
+    if (task && (task.state === 'dispatched' || task.state === 'blocked')) {
+      store.setTaskState(task.id, 'failed', { result: { reason, dispatchId: dispatch.id } });
+    }
+    this.notify(dispatch.taskId, { kind: 'ended', reason });
+    this.deps.log.info('dispatch.given_up', { dispatchId, reason });
+    return true;
   }
 
   /** True while the worker has asked something that has not been answered: ending the turn is then right. */

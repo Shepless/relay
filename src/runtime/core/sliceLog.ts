@@ -1,0 +1,571 @@
+import type { ActivityEntry, ActivityKind, ActivityPart, SliceState } from '../../shared/contracts/slices';
+import { CHECK_WORD } from '../../shared/contracts/slices';
+import type { StoreCore } from '../store/StoreCore';
+
+/**
+ * A slice's event list (docs/plans/relay-core.md, rule 2): everything that happens to a slice of a project on the new
+ * core, in the order it happened, only ever added to (`slice_log`). There is no other record of where such a slice
+ * is: its state, what holds it, its tries, its proof, its times and its Activity are each read from this list by one
+ * pure function below, and from nowhere else. The pipeline (`pipeline.ts`) writes it; nothing else does.
+ */
+
+/** The six states of a slice, and no others (rule 3). Failed and stopped are not states: see `Held`. */
+export const CORE_STATES = ['planned', 'building', 'testing', 'checking', 'merged', 'released'] as const;
+export type CoreState = (typeof CORE_STATES)[number];
+
+/** What a reviewer may say: the one verdict field. */
+export const VERDICTS = ['approve', 'approve_with_fixes', 'changes_needed'] as const;
+export type CoreVerdict = (typeof VERDICTS)[number];
+
+export interface CoreFinding {
+  text: string;
+  severity: 'must' | 'small';
+  file?: string;
+  line?: number;
+}
+
+/** A reviewer of one round of a check: an agent, and its part when the check is split. */
+export interface Seat {
+  agent: string;
+  shard: string;
+  reason: string;
+}
+export const seatKey = (seat: Pick<Seat, 'agent' | 'shard'>): string => `${seat.agent}/${seat.shard}`;
+
+/** Why a builder is given the work: the build itself, or what sent it back. */
+export type BuildReason = 'build' | 'nochange' | 'tests' | 'review' | 'small' | 'replanned' | 'clash';
+
+/**
+ * Each kind of event, with what it carries. Ids, counts, names and the end of an output: what Relay measured, and
+ * what an agent gave through a tool. Nothing here is parsed out of an agent's prose.
+ */
+export interface LogData {
+  /** A build of the slice begins on a job (the first, or again after it was stopped): its tries start from nothing. */
+  begun: { runId: string; title: string; builder: string; /** The build task as given, the plan's file, the paths it may change and the reviewers its plan names. */ spec: string; specPath: string; lanes: string[]; reviewers: string[] };
+  /** Its build copy was made ready: how long each step took (milliseconds), and whether its packages came from the cache. */
+  copy: { ms: number; steps: { name: string; ms: number; how?: string }[]; spare?: boolean };
+  /** It entered a state. */
+  state: { to: CoreState; why?: string };
+  /** An agent was given a step of it. `step` names the step so that it is found again, never given twice. */
+  agent_started: { role: 'build' | 'review' | 'does_now'; step: string; taskId: string; agent: string; reason?: BuildReason; round?: number; key?: string; ask?: 'review' | 'verdict' | 'fallback'; stamp?: string; brief?: string };
+  /** Its turn ended (ok), or it never finished (not ok, with why). */
+  agent_ended: { role: 'build' | 'review' | 'does_now'; step: string; taskId: string; agent: string; ok: boolean; why?: string; sessionId?: string; round?: number; key?: string };
+  /** The copy measured against where it started, or against where this fix began. */
+  diff: { reason: BuildReason; files: number; added: number; removed: number; paths: string[] };
+  /** A run of the project's tests by Relay. `exit` 0 passed. `cannotStart`: the command never ran the tests. `none`: the project has no tests. */
+  test: { command: string; exit: number | null; stamp: string; cannotStart?: boolean; none?: boolean; passed?: number | null; failed?: number | null; tail?: string };
+  /** The size of its check and who is asked, decided for a round. */
+  check: { round: number; tier: string; why: string; seats: Seat[] };
+  /** One reviewer's verdict for a round. `assumed`: it gave none, and a small check takes that as no objection. */
+  verdict: { round: number; key: string; agent: string; verdict: CoreVerdict; findings: CoreFinding[]; assumed?: boolean };
+  /** A round of the check is over: what it comes to. */
+  round: { round: number; outcome: 'approve' | 'fixes' | 'changes' };
+  /** Its check is passed: it goes on to the merge. */
+  approved: { why: 'approve' | 'fixes_made' | 'not_reviewed' };
+  /** A step of the merge. */
+  merge: { step: 'started' | 'merged' | 'nothing' | 'blocked' | 'clash' | 'tests_failed'; commit?: string; into?: string; files?: string[]; text?: string };
+  /** Something holds it where it is. */
+  held: { kind: HeldKind; text: string; will: string; tried: string[]; questionId?: string };
+  /** What held it no longer does. */
+  released: { why: string };
+  /** It is tried again from where it is: by the owner's word, or by Relay. Its tries start from nothing. */
+  retried: { by: 'owner' | 'relay'; why: string };
+  /** Lead was asked to re-plan it, and that is done (or could not be asked). */
+  replan: { step: 'asked' | 'done' | 'unavailable'; why: string; turns?: number };
+  /** What it does now, in one sentence: its builder's, or the plan's. */
+  does_now: { text: string; from: 'builder' | 'asked' | 'plan' };
+  /** Something said about it from outside the pipeline. */
+  note: { text: string; by?: string };
+}
+export type LogKind = keyof LogData;
+export type LogEvent<K extends LogKind = LogKind> = { [P in K]: { sliceId: string; seq: number; at: number; kind: P; data: LogData[P] } }[K];
+
+/**
+ * What holds a slice where it is (rule 3: "a slice is where it is, with a note of what is holding it"):
+ * - `baseline`: the project's recipe does not run; it carries on by itself when the baseline passes.
+ * - `retrying`: something Relay tries again by itself (the folder kept changing during the merge).
+ * - `owner`: Relay has nothing left to try; one plain question is with the owner.
+ * - `stopped`: the owner stopped it; its work is kept.
+ */
+export type HeldKind = 'baseline' | 'retrying' | 'owner' | 'stopped';
+export interface Held {
+  kind: HeldKind;
+  /** What holds it, in plain words. */
+  text: string;
+  /** What Relay will do, or what it needs. */
+  will: string;
+  /** What Relay tried first. */
+  tried: string[];
+  since: number;
+  questionId?: string;
+}
+
+/** How many times each thing is tried before the next thing is (rule 3's table). */
+export const LIMITS = {
+  /** A builder that changed nothing is asked again this many times in all; then Lead re-plans. */
+  noChange: 2,
+  /** Runs of the tests that may fail, in all, before the owner is asked. */
+  tests: 3,
+  /** Rounds of the check. */
+  rounds: 2,
+  /** Times Lead re-plans a slice by itself. */
+  replans: 1,
+  /** Times a reviewer is asked (the review, once more for just the verdict, a fallback) before it is taken as giving none. */
+  asks: 3,
+  /** Times an agent that died, was cut off or could not start is started again in a row. */
+  restarts: 3,
+} as const;
+
+const of = <K extends LogKind>(events: readonly LogEvent[], kind: K): LogEvent<K>[] => events.filter((event) => event.kind === kind) as unknown as LogEvent<K>[];
+const last = <K extends LogKind>(events: readonly LogEvent[], kind: K): LogEvent<K> | undefined => of(events, kind).at(-1);
+
+// ---- The one rule for each fact ------------------------------------------------------------------
+
+/** Where a slice is: the state it last entered. With no event it is planned. */
+export function stateOf(events: readonly LogEvent[]): CoreState {
+  return last(events, 'state')?.data.to ?? 'planned';
+}
+
+/** What holds a slice now, or null: the last hold that nothing has lifted since (a release, a retry, a new build, a move). */
+export function heldOf(events: readonly LogEvent[]): Held | null {
+  for (let at = events.length - 1; at >= 0; at--) {
+    const event = events[at];
+    if (event.kind === 'held') {
+      return { ...event.data, since: event.at };
+    }
+    if (event.kind === 'released' || event.kind === 'retried' || event.kind === 'begun' || event.kind === 'state') {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** The events of the go it is on: since its build last began, or was tried again. Tries are counted in these. */
+export function goOf(events: readonly LogEvent[]): LogEvent[] {
+  let from = 0;
+  events.forEach((event, at) => {
+    if (event.kind === 'begun' || event.kind === 'retried') {
+      from = at;
+    }
+  });
+  return events.slice(from);
+}
+
+/** The events since Lead last re-planned it in this go (the whole go when it never did): a new plan is built from the start. */
+export function planOf(events: readonly LogEvent[]): LogEvent[] {
+  const go = goOf(events);
+  let from = 0;
+  go.forEach((event, at) => {
+    if (event.kind === 'replan' && event.data.step === 'done') {
+      from = at;
+    }
+  });
+  return go.slice(from);
+}
+
+/** A slice's tries, in the go it is on: each count is of what Relay measured. */
+export interface Tries {
+  /** Times its builder's turn ended with the copy as it started. */
+  noChange: number;
+  /** Runs of the tests that failed (a run that could not start is the recipe's, and is not counted). */
+  testsFailed: number;
+  /** The round of the check it is in: 1, then 2. */
+  round: number;
+  /** Times Lead re-planned it. */
+  replans: number;
+  /** Times its builder was given the work, in all its goes: the "try" its Activity is headed with. */
+  builds: number;
+}
+export function triesOf(events: readonly LogEvent[]): Tries {
+  const plan = planOf(events);
+  return {
+    noChange: of(plan, 'diff').filter((event) => (event.data.reason === 'build' || event.data.reason === 'nochange' || event.data.reason === 'replanned') && event.data.files === 0).length,
+    testsFailed: of(plan, 'test').filter((event) => event.data.exit !== 0 && !event.data.cannotStart && !event.data.none).length,
+    round: Math.min(LIMITS.rounds, of(plan, 'round').filter((event) => event.data.outcome === 'changes').length + 1),
+    replans: of(goOf(events), 'replan').filter((event) => event.data.step === 'done' || event.data.step === 'unavailable').length,
+    builds: of(events, 'agent_started').filter((event) => event.data.role === 'build').length,
+  };
+}
+
+/** The step an agent was given that has not ended: at most one builder, and one for each reviewer's seat. */
+export function openSteps(events: readonly LogEvent[]): LogEvent<'agent_started'>[] {
+  const ended = new Set(of(events, 'agent_ended').map((event) => event.data.taskId));
+  return of(events, 'agent_started').filter((event) => !ended.has(event.data.taskId));
+}
+
+/** How the last go at a step ended, with how many in a row never finished (died, cut off, not started). */
+export function restartsOf(events: readonly LogEvent[], role: 'build' | 'review' | 'does_now', key?: string): number {
+  let n = 0;
+  for (const event of of(goOf(events), 'agent_ended').filter((one) => one.data.role === role && (key === undefined || one.data.key === key)).reverse()) {
+    if (event.data.ok || event.data.why === 'no_verdict') {
+      break;
+    }
+    n++;
+  }
+  return n;
+}
+
+/** Whether its check is passed and it is on its way into the project (the merge step runs, or is tried again). */
+export function approvedOf(events: readonly LogEvent[]): boolean {
+  const plan = planOf(events);
+  const approved = last(plan, 'approved');
+  // (sent back to its builder since, by the merge's own tests or a clash: it is still approved; a new round of the check is not asked for)
+  return !!approved && stateOf(events) === 'checking';
+}
+
+/** What a round of verdicts comes to: any changes needed, else any small fixes, else approved. */
+export function outcomeOf(verdicts: readonly CoreVerdict[]): 'approve' | 'fixes' | 'changes' {
+  return verdicts.includes('changes_needed') ? 'changes' : verdicts.includes('approve_with_fixes') ? 'fixes' : 'approve';
+}
+
+/** What Relay does when its builder's turn ended with nothing changed (rule 3: asked again, then Lead re-plans once, then one question). */
+export function afterNoChange(tries: Pick<Tries, 'noChange' | 'replans'>): 'again' | 'replan' | 'ask' {
+  return tries.noChange < LIMITS.noChange ? 'again' : tries.replans < LIMITS.replans ? 'replan' : 'ask';
+}
+
+/** What Relay does when the tests failed on what its builder left (3 tries in all, then one question). */
+export function afterTestsFailed(tries: Pick<Tries, 'testsFailed'>): 'builder' | 'ask' {
+  return tries.testsFailed < LIMITS.tests ? 'builder' : 'ask';
+}
+
+/** What Relay does when a round of the check asks for changes (2 rounds, then Lead re-plans once, then one question). */
+export function afterChanges(tries: Pick<Tries, 'round' | 'replans'>, round: number): 'builder' | 'replan' | 'ask' {
+  return round < LIMITS.rounds ? 'builder' : tries.replans < LIMITS.replans ? 'replan' : 'ask';
+}
+
+/** What a reviewer that gave no verdict is asked next: once more for just the verdict, then a fallback, then nothing more. */
+export function nextAsk(asked: number): 'review' | 'verdict' | 'fallback' | 'none' {
+  return asked === 0 ? 'review' : asked === 1 ? 'verdict' : asked === 2 ? 'fallback' : 'none';
+}
+
+/** A check with no verdict at all, after every ask: no objection for a small or normal one; a UI or risky one is held. */
+export function noVerdictIs(tier: string): 'no_objection' | 'held' {
+  return tier === 'ui' || tier === 'risky' ? 'held' : 'no_objection';
+}
+
+/** The findings its builder is to deal with now: the last round's, from the reviewers that raised any. */
+export function findingsOf(events: readonly LogEvent[], round: number): (CoreFinding & { agent: string; n: number })[] {
+  const plan = planOf(events);
+  let n = 0;
+  return of(plan, 'verdict')
+    .filter((event) => event.data.round === round)
+    .flatMap((event) => event.data.findings.map((finding) => ({ ...finding, agent: event.data.agent, n: ++n })));
+}
+
+/**
+ * A slice's proof, in one line: the tests Relay ran, who checked it and what they said, and the commit it is in.
+ * Each part is there only once it is true.
+ */
+export function proofOf(events: readonly LogEvent[]): string {
+  const plan = planOf(events);
+  const test = of(plan, 'test').filter((event) => event.data.exit === 0 || event.data.none).at(-1);
+  const check = last(plan, 'check');
+  const verdicts = check ? of(plan, 'verdict').filter((event) => event.data.round === last(plan, 'verdict')?.data.round) : [];
+  const merged = of(events, 'merge').filter((event) => event.data.step === 'merged').at(-1);
+  const said = (verdict: LogEvent<'verdict'>) => `${verdict.data.agent} ${verdict.data.assumed ? 'gave no verdict' : verdict.data.verdict === 'approve' ? 'approved' : verdict.data.verdict === 'approve_with_fixes' ? 'approved with small fixes' : 'asked for changes'}`;
+  return [
+    test ? (test.data.none ? 'no tests in this project' : `tests passed${typeof test.data.passed === 'number' ? ` (${test.data.passed})` : ''}`) : '',
+    check ? (verdicts.length ? `${(CHECK_WORD as Record<string, string>)[check.data.tier] ?? check.data.tier} check: ${verdicts.map(said).join(', ')}` : '') : last(plan, 'approved')?.data.why === 'not_reviewed' ? 'not reviewed' : '',
+    merged ? `merged${merged.data.commit ? ` as ${merged.data.commit.slice(0, 7)}` : ''}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** A slice's times: when it began, when it was merged, and how long it has been in each state and held (milliseconds). */
+export interface Times {
+  startedAt: number | null;
+  mergedAt: number | null;
+  building: number;
+  testing: number;
+  checking: number;
+  held: number;
+}
+export function timesOf(events: readonly LogEvent[], now: number): Times {
+  const times: Times = { startedAt: last(events, 'begun') ? of(events, 'begun')[0].at : null, mergedAt: null, building: 0, testing: 0, checking: 0, held: 0 };
+  let state: CoreState = 'planned';
+  let since = 0;
+  let heldSince: number | null = null;
+  const close = (at: number) => {
+    if (state === 'building' || state === 'testing' || state === 'checking') {
+      times[state] += Math.max(0, at - since);
+    }
+  };
+  const lift = (at: number) => {
+    if (heldSince !== null) {
+      times.held += Math.max(0, at - heldSince);
+      heldSince = null;
+    }
+  };
+  for (const event of events) {
+    if (event.kind === 'state') {
+      close(event.at);
+      lift(event.at);
+      state = event.data.to;
+      since = event.at;
+      if (state === 'merged') {
+        times.mergedAt = event.at;
+      }
+    } else if (event.kind === 'held') {
+      heldSince ??= event.at;
+    } else if (event.kind === 'released' || event.kind === 'retried' || event.kind === 'begun') {
+      lift(event.at);
+    }
+  }
+  close(now);
+  lift(now);
+  return times;
+}
+
+/** How a slice is going, in one short line: what holds it, else what is being done in its state. */
+export function progressOf(events: readonly LogEvent[]): string {
+  const held = heldOf(events);
+  if (held) {
+    return held.text;
+  }
+  const state = stateOf(events);
+  const tries = triesOf(events);
+  const open = openSteps(events);
+  const builder = open.find((step) => step.data.role === 'build');
+  if (state === 'building') {
+    const why = builder?.data.reason;
+    return why === 'tests' ? `fixing the failing tests · try ${tries.testsFailed + 1} of ${LIMITS.tests}` : why === 'review' ? 'fixing what the check asked for' : why === 'small' ? 'making the small fixes of its check' : why === 'nochange' ? 'asked again: nothing was changed' : why === 'replanned' ? 'building from the new plan' : why === 'clash' ? 'settling a clash' : last(goOf(events), 'replan')?.data.step === 'asked' ? 'Lead is re-planning it' : '';
+  }
+  if (state === 'testing') {
+    return `Relay is running the tests${tries.testsFailed ? ` · try ${tries.testsFailed + 1} of ${LIMITS.tests}` : ''}`;
+  }
+  if (state === 'checking') {
+    return approvedOf(events) ? 'merging' : `being checked${tries.round > 1 ? ' · round 2' : ''}`;
+  }
+  return '';
+}
+
+/**
+ * The slice's state as the screens there are today read it (the `state` column of its record): one rule for the
+ * map. Building → building; Testing → checking; Checking → reviewing, and merging once its check is passed; Merged →
+ * done. A slice held with nothing left for Relay to try shows as failed, with what holds it as the reason; one the
+ * owner stopped shows as stopped. Held for any other reason it stays where it is, and its line says what holds it.
+ */
+export function shownAs(events: readonly LogEvent[]): { state: SliceState; reason: string | null } | undefined {
+  const state = stateOf(events);
+  if (state === 'planned') {
+    return undefined;
+  }
+  if (state === 'merged' || state === 'released') {
+    return { state: 'done', reason: null };
+  }
+  const held = heldOf(events);
+  if (held?.kind === 'owner') {
+    return { state: 'failed', reason: held.text };
+  }
+  if (held?.kind === 'stopped') {
+    return { state: 'stopped', reason: null };
+  }
+  return { state: state === 'building' ? 'building' : state === 'testing' ? 'checking' : approvedOf(events) ? 'merging' : 'reviewing', reason: null };
+}
+
+/** Whether every slice of a milestone is merged: the milestone may then be released (rule 7; the release itself is built elsewhere). */
+export function milestoneAllMerged(states: readonly CoreState[]): boolean {
+  return states.length > 0 && states.every((state) => state === 'merged' || state === 'released');
+}
+
+// ---- The Activity ---------------------------------------------------------------------------------
+
+const RELAY = { name: 'Relay', sessionId: null };
+const YOU = { name: 'You', sessionId: null };
+const words = (text: string): ActivityPart => ({ words: text });
+const name = (text: string): ActivityPart => ({ name: text });
+const plainOf = (parts: ActivityPart[]) => parts.map((part) => ('words' in part ? part.words : 'name' in part ? part.name : 'code' in part ? part.code : 'commit' in part ? part.commit : `+${part.added} −${part.removed}`)).join('');
+const filesWord = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
+
+/**
+ * A slice's Activity, read from its event list alone: each thing that happened, under the step it happened in, in
+ * order. The same after a restart and after its chats are deleted. `sessionOf` says which chat an agent's step was
+ * in, while that chat is kept.
+ */
+export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: string) => string | null = () => null): ActivityEntry[] {
+  const out: ActivityEntry[] = [];
+  let builds = 0;
+  let tier = '';
+  let round = 1;
+  let state: CoreState = 'planned';
+  const checkStep = () => `Check${(CHECK_WORD as Record<string, string>)[tier] ? `: ${(CHECK_WORD as Record<string, string>)[tier]}` : ''}${round > 1 ? ` · round ${round}` : ''}`;
+  const stepNow = () => (state === 'testing' ? 'Test' : state === 'checking' ? checkStep() : state === 'merged' ? 'Merging' : 'Build');
+  const add = (at: number, step: string, kind: ActivityKind, actors: ActivityEntry['actors'], parts: ActivityPart[], detail: ActivityEntry['detail'] = null, links: ActivityEntry['links'] = {}) =>
+    out.push({ at, step, try: Math.max(1, builds), kind, actors, parts, text: plainOf(parts), detail, links });
+  let approved = false;
+  for (const event of events) {
+    const at = event.at;
+    switch (event.kind) {
+      case 'begun':
+        approved = false;
+        break;
+      case 'state':
+        state = event.data.to;
+        approved = false;
+        break;
+      case 'agent_started': {
+        const { role, agent, reason, brief } = event.data;
+        const detail = brief ? { text: brief } : null;
+        if (role === 'build') {
+          builds++;
+          const said =
+            reason === 'tests' ? [words('sent it back to '), name(agent), words(' with the end of the tests\' output')] : reason === 'review' ? [words('sent it back to '), name(agent), words(' with what the check found')] : reason === 'small' ? [words('gave the small fixes to '), name(agent)] : reason === 'nochange' ? [words('asked '), name(agent), words(' again: nothing was changed')] : reason === 'replanned' ? [words('handed the new plan to '), name(agent)] : reason === 'clash' ? [words('asked '), name(agent), words(' to settle a clash')] : [words('handed the build to '), name(agent)];
+          add(at, reason === 'tests' ? 'Test' : reason === 'review' || reason === 'small' ? checkStep() : 'Build', reason && reason !== 'build' && reason !== 'replanned' ? 'sentback' : 'handover', [RELAY], said, detail);
+        } else if (role === 'review') {
+          round = event.data.round ?? round;
+          const ask = event.data.ask;
+          add(at, checkStep(), 'handover', [RELAY], ask === 'verdict' ? [words('asked '), name(agent), words(' once more, for just its verdict')] : ask === 'fallback' ? [words('gave the check to '), name(agent), words(' instead: no verdict was given')] : round > 1 ? [words('asked '), name(agent), words(' to look again at its own findings')] : [words('handed the check to '), name(agent)], detail);
+        } else {
+          add(at, checkStep(), 'note', [RELAY], [words('asked '), name(agent), words(' what it does now, in one sentence')]);
+        }
+        break;
+      }
+      case 'agent_ended':
+        if (!event.data.ok && event.data.why !== 'no_verdict') {
+          add(at, event.data.role === 'review' ? checkStep() : stepNow(), 'note', [RELAY], [name(event.data.agent), words(` did not finish (${plainWhy(event.data.why)}); Relay carries on`)]);
+        } else if (!event.data.ok) {
+          add(at, checkStep(), 'note', [{ name: event.data.agent, sessionId: sessionOf(event.data.taskId) }], [words('ended without a verdict')]);
+        }
+        break;
+      case 'diff': {
+        const builder = events.filter((one): one is LogEvent<'agent_ended'> => one.kind === 'agent_ended' && one.data.role === 'build' && one.seq < event.seq).at(-1);
+        const actor = { name: builder?.data.agent ?? 'Its builder', sessionId: builder ? sessionOf(builder.data.taskId) : null };
+        const { reason, files, added, removed } = event.data;
+        const did = files === 0 ? 'changed nothing' : reason === 'tests' ? 'fixed the failing tests' : reason === 'review' ? 'made the changes the check asked for' : reason === 'small' ? 'made the small fixes' : reason === 'clash' ? 'settled the clash' : 'built it';
+        add(at, reason === 'small' || reason === 'review' ? checkStep() : 'Build', files === 0 ? 'note' : 'built', [actor], [words(did), ...(files ? [words(` · ${filesWord(files)} `), { added, removed }] : [])], files ? { files: event.data.paths.map((path) => ({ path, added: 0, removed: 0, why: null })) } : null);
+        break;
+      }
+      case 'test': {
+        const { command, exit, cannotStart, none, passed, failed, tail } = event.data;
+        const step = approved ? 'Merging' : 'Test';
+        if (none) {
+          add(at, step, 'note', [RELAY], [words('ran no tests: this project has none')]);
+        } else if (cannotStart) {
+          add(at, step, 'failed', [RELAY], [words('could not run '), { code: command }, words(': that is the project\'s set-up, not this slice')], tail ? { text: `\`\`\`\n${tail.slice(-1500)}\n\`\`\`` } : null);
+        } else {
+          add(at, step, exit === 0 ? 'passed' : 'failed', [RELAY], [words('ran '), { code: command }, words(exit === 0 ? (typeof passed === 'number' ? ` · ${passed} passed` : ' · passed') : typeof failed === 'number' ? ` · ${failed} failed` : ` · failed (exit code ${exit ?? 'none'})`)], exit !== 0 && tail ? { text: `\`\`\`\n${tail.slice(-1500)}\n\`\`\`` } : null);
+        }
+        break;
+      }
+      case 'check':
+        tier = event.data.tier;
+        round = event.data.round;
+        break;
+      case 'verdict': {
+        round = event.data.round;
+        const { verdict, findings, agent, assumed } = event.data;
+        const musts = findings.filter((finding) => finding.severity === 'must').length;
+        const smalls = findings.length - musts;
+        const actor = { name: agent, sessionId: null };
+        if (assumed) {
+          add(at, checkStep(), 'note', [RELAY], [name(agent), words(' gave no verdict, asked three ways: taken as no objection')]);
+        } else {
+          add(at, checkStep(), verdict === 'approve' ? 'approved' : verdict === 'approve_with_fixes' ? 'withfixes' : 'asked', [actor], [words(verdict === 'approve' ? 'approved' : verdict === 'approve_with_fixes' ? `approved with ${smalls || findings.length} small fix${(smalls || findings.length) === 1 ? '' : 'es'}` : `asked for changes${findings.length ? ` · ${[musts ? `${musts} must` : '', smalls ? `${smalls} small` : ''].filter(Boolean).join(', ')}` : ''}`)], findings.length ? { findings: findings.map((finding) => ({ severity: finding.severity, where: finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ''}` : null, text: finding.text, state: 'open' as const, answer: null, ruling: null })) } : null);
+        }
+        break;
+      }
+      case 'approved':
+        approved = true;
+        if (event.data.why === 'not_reviewed') {
+          add(at, 'Check', 'note', [RELAY], [words('nobody was there to check it: built and tested, not reviewed')]);
+        }
+        break;
+      case 'merge': {
+        const { step, commit, files, text } = event.data;
+        if (step === 'merged') {
+          add(at, 'Merging', 'added', [RELAY], commit ? [words('added it to the project as '), { commit: commit.slice(0, 7) }, ...(files?.length ? [words(` · ${filesWord(files.length)}`)] : [])] : [words('added it to the project')], null, commit ? { commit } : {});
+        } else if (step === 'nothing') {
+          add(at, 'Merging', 'added', [RELAY], [words('found all of it in the project already')]);
+        } else if (step !== 'started') {
+          add(at, 'Merging', 'note', [RELAY], [words(step === 'clash' ? `a clash with work merged before it${files?.length ? `, in ${files.slice(0, 3).join(', ')}` : ''}, could not be settled` : step === 'tests_failed' ? 'the tests fail on the merged result' : (text ?? 'could not merge it yet'))], step === 'tests_failed' && text ? { text: `\`\`\`\n${text.slice(-1500)}\n\`\`\`` } : null);
+        }
+        break;
+      }
+      case 'held':
+        // (stopped by the owner is theirs; everything else is Relay saying what holds it and what it will do)
+        add(at, stepNow(), event.data.kind === 'owner' ? 'failed' : 'note', [event.data.kind === 'stopped' ? YOU : RELAY], [words(event.data.kind === 'stopped' ? 'stopped its build; its work is kept' : `${lowerFirst(event.data.text)}${event.data.will ? ` ${event.data.will}` : ''}`)], event.data.tried.length ? { text: `What Relay tried first:\n${event.data.tried.map((line) => `- ${line}`).join('\n')}` } : null);
+        break;
+      case 'released':
+        add(at, stepNow(), 'note', [RELAY], [words(`carried on: ${event.data.why}`)]);
+        break;
+      case 'retried':
+        add(at, stepNow(), 'note', [event.data.by === 'owner' ? YOU : RELAY], [words(event.data.by === 'owner' ? `said to try again${event.data.why ? `: ${event.data.why}` : ''}` : `tried it again: ${event.data.why}`)]);
+        break;
+      case 'replan':
+        if (event.data.step === 'asked') {
+          add(at, stepNow(), 'note', [RELAY], [words('asked '), name('Lead'), words(` to re-plan it: ${event.data.why}`)]);
+        } else {
+          add(at, stepNow(), 'note', [event.data.step === 'done' ? { name: 'Lead', sessionId: null } : RELAY], [words(event.data.step === 'done' ? 're-planned it' : 'could not ask Lead to re-plan it')]);
+        }
+        break;
+      case 'note':
+        add(at, stepNow(), 'note', [event.data.by ? { name: event.data.by, sessionId: null } : RELAY], [words(event.data.text)]);
+        break;
+      case 'copy':
+        add(at, 'Build', 'note', [RELAY], [words(copyLine(event.data))]);
+        break;
+      case 'does_now':
+      case 'round':
+        break;
+    }
+  }
+  return out;
+}
+
+/** How a copy was made ready, in a line: "copy ready in 1.4 s: checkout 0.9, packages 0.3 (from cache), data 0.2". */
+export function copyLine(copy: LogData['copy']): string {
+  const seconds = (ms: number) => (ms / 1000).toFixed(1);
+  const steps = copy.steps.filter((step) => step.ms >= 50 || step.how).map((step) => `${step.name} ${seconds(step.ms)}${step.how ? ` (${step.how})` : ''}`);
+  return `copy ready in ${seconds(copy.ms)} s${copy.spare ? ' (a spare kept ready)' : ''}${steps.length ? `: ${steps.join(', ')}` : ''}`;
+}
+
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+/** Why an agent did not finish, in plain words. */
+function plainWhy(why: string | undefined): string {
+  return why === 'out_of_usage' ? 'it ran out of usage' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'stopped' ? 'it was stopped' : why === 'gone' ? 'its AI tool went away' : 'its reply failed';
+}
+
+// ---- The table ------------------------------------------------------------------------------------
+
+/** The event list in the store: read whole for one slice, and only ever added to. */
+export class SliceLog {
+  constructor(private readonly core: StoreCore) {}
+
+  /** Everything that happened to a slice, oldest first. */
+  of(sliceId: string): LogEvent[] {
+    return this.core
+      .all<{ sliceId: string; seq: number; at: number; kind: string; data: string }>('SELECT slice_id AS sliceId, seq, at, kind, data_json AS data FROM slice_log WHERE slice_id = ? ORDER BY seq', sliceId)
+      .map((row) => ({ ...row, data: JSON.parse(row.data) as never }) as LogEvent);
+  }
+
+  /** Adds one event to a slice's list, and tells whoever listens that the slice changed. */
+  add<K extends LogKind>(sliceId: string, kind: K, data: LogData[K], runId?: string | null): LogEvent<K> {
+    const { core } = this;
+    return core.transaction(() => {
+      const seq = (core.get<{ n: number }>('SELECT coalesce(max(seq), 0) AS n FROM slice_log WHERE slice_id = ?', sliceId)?.n ?? 0) + 1;
+      const at = core.clock.now();
+      core.run('INSERT INTO slice_log (slice_id, seq, at, kind, data_json) VALUES (?, ?, ?, ?, ?)', sliceId, seq, at, kind, JSON.stringify(data));
+      core.emit({ table: 'slices', op: 'update', id: sliceId, ...(runId ? { runId } : {}) });
+      return { sliceId, seq, at, kind, data } as LogEvent<K>;
+    });
+  }
+
+  /** The slices that have a list and are not merged: the ones the pipeline still has to move. */
+  unfinished(): string[] {
+    return this.core
+      .all<{ sliceId: string }>('SELECT DISTINCT slice_id AS sliceId FROM slice_log')
+      .map((row) => row.sliceId)
+      .filter((sliceId) => !['merged', 'released'].includes(stateOf(this.of(sliceId))));
+  }
+
+  /** Whether a slice has a list at all: it is then the pipeline's, whatever its project's switch says now. */
+  has(sliceId: string): boolean {
+    return !!this.core.get('SELECT 1 FROM slice_log WHERE slice_id = ? LIMIT 1', sliceId);
+  }
+
+  /** Forgets a slice the owner deleted. */
+  forget(sliceId: string): void {
+    this.core.run('DELETE FROM slice_log WHERE slice_id = ?', sliceId);
+  }
+}

@@ -58,7 +58,7 @@ export class Worktrees {
    * cut from the project's main branch, made self-contained from the project's recipe (`prepare`: what it is linked
    * and given, its own install), and none of the project's hooks run for anything Relay commits or merges in it.
    */
-  core: { on(repoRoot: string): boolean; mainOf(repoRoot: string): Promise<string | undefined>; recipeOf(repoRoot: string): { link: string[]; copy: string[] } | undefined; prepare(repoRoot: string, copy: string): Promise<{ missing: string } | undefined> } | undefined;
+  core: { on(repoRoot: string): boolean; mainOf(repoRoot: string): Promise<string | undefined>; recipeOf(repoRoot: string): { link: string[]; copy: string[] } | undefined; prepare(repoRoot: string, copy: string, checkoutMs?: number): Promise<{ missing: string } | undefined>; /** The project's spare copy, when one is ready, becomes the copy at `target` on `branch` (see `NewCore.takeSpare`). */ takeSpare?(repoRoot: string, target: string, branch: string, start: string): Promise<boolean> } | undefined;
 
   /** Messages already reworded for a project's rule, so the same one is not asked for twice. */
   private readonly reworded = new Map<string, string>();
@@ -385,6 +385,8 @@ export class Worktrees {
     let existing = false;
     let start = head.stdout.trim();
     let target = '';
+    let spare = false;
+    const adding = Date.now();
     const fail = (step: string): Outcome<Worktree> => {
       this.step(id, step);
       this.move(id, 'failed');
@@ -423,6 +425,11 @@ export class Worktrees {
       });
       log.info('worktree.creating', facts);
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      // (the new core keeps one spare copy ready, at main with its packages: a job's copy takes it, and is there at once)
+      if (hookless && kind === 'job' && !into && (await this.core?.takeSpare?.(repoRoot, target, branch, start).catch(() => false))) {
+        spare = true;
+        return { code: 0, stdout: '', stderr: '' };
+      }
       return git.run(repoRoot, [...(hookless ? NO_HOOKS : []), ...(existing && kind === 'milestone' ? ['worktree', 'add', target, branch] : ['worktree', 'add', '-b', branch, target, start])]);
     });
     if (added.code !== 0) {
@@ -432,7 +439,7 @@ export class Worktrees {
       // The new core: the copy is made self-contained from the project's recipe, and nobody is asked. An install
       // that fails here is the recipe's fault, not the slice's: the copy is not left behind
       this.step(id, 'setup');
-      const unready = await this.core.prepare(repoRoot, target);
+      const unready = await this.core.prepare(repoRoot, target, Date.now() - adding);
       if (unready) {
         await this.queued(repoRoot, async () => {
           await git.run(repoRoot, ['worktree', 'remove', '--force', target]);
@@ -451,7 +458,7 @@ export class Worktrees {
       this.step(id, 'done');
       this.move(id, 'ready');
       log.info('worktree.ready', { ...facts, step: 'done' });
-      this.note(this.get(id) as Worktree, 'copy', 'copy_made', `Made a copy of the project for a job, on its own branch, from ${start.slice(0, 7)}`, { ref: branch });
+      this.note(this.get(id) as Worktree, 'copy', 'copy_made', `${spare ? 'Took the spare copy of the project' : 'Made a copy of the project'} for a job, on its own branch, from ${start.slice(0, 7)}`, { ref: branch });
       return ok(this.get(id) as Worktree);
     }
 
