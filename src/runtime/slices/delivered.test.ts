@@ -61,7 +61,7 @@ suite('Delivered: a done slice, what it does now, its proof, and whether it was 
     assert.match(runtime.orchestration.listTasks(runId)[0].spec, /give doesNow \(required\): one plain sentence for the owner on what the project does now/);
     assert.equal(runtime.sliceRecords.get(repo, spec)?.doesNow, 'a.txt says it was built.');
     const shown = () => runtime.delivered(repo, spec, { met: 1, total: 1 }, { run: null, backups: [] });
-    assert.deepEqual(shown(), { doesNow: 'a.txt says it was built.', proof: 'all 4 tests pass · 1 of 1 checks proven · checked by Critic, nothing to fix', where: 'In your project', seen: false, restore: null });
+    assert.deepEqual(shown(), { doesNow: 'a.txt says it was built.', proof: 'all 4 tests pass · 1 of 1 check proven · checked by Critic, nothing to fix', where: 'In your project', seen: false, restore: null });
     // (while the product runs from the project, it is live in it)
     assert.equal(runtime.delivered(repo, spec, { met: 1, total: 1 }, { run: { target: 'main', state: 'running', url: null, reason: null, copied: false, startedAt: 1 }, backups: [] })?.where, 'Live in your running product');
     assert.equal(runtime.sliceRecords.seen(repo, spec), true);

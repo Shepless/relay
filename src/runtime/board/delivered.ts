@@ -37,7 +37,7 @@ export function proofOf(store: OrchestrationStore, runId: string, checks: { met:
             ? `all ${counted} tests pass`
             : 'the tests pass'
         : '';
-  const proven = checks.total ? `${checks.met} of ${checks.total} checks proven` : '';
+  const proven = checks.total ? `${checks.met} of ${checks.total} ${checks.total === 1 ? 'check' : 'checks'} proven` : '';
   const who = [...new Set(store.listReviews(runId).filter((review) => review.shard !== 'spec' && (!loop || review.createdAt >= loop.createdAt)).map((review) => review.reviewerAgent))];
   const fixed = loop ? store.listFindings({ loopId: loop.id }).filter((finding) => finding.state === 'fixed') : [];
   const fixes = fixed.length ? `${fixed.length} ${fixed.every((finding) => finding.severity === 'small') ? 'small ' : ''}fix${fixed.length === 1 ? '' : 'es'} made` : 'nothing to fix';

@@ -914,6 +914,17 @@ button.k-file:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.k-file-one {
+  padding-block: var(--k-s-1);
+}
+.k-file-one .k-file-name {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  font-weight: 500;
+}
+.k-file-in {
+  color: var(--k-muted);
+}
 .k-file-gone {
   text-decoration: line-through;
 }
