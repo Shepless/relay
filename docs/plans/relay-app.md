@@ -1042,6 +1042,11 @@ Confirmed by the owner on 2026-11-29, when stage 4 was gone through:
    ("Check: Small"), not on Board cards or Home.
 10. **Effort follows the size (D.7), on by default:** the quick evidence check fast and low, Risky reviews high; the
     owner's own model choice for an agent wins; turned off again if small slices start failing more.
+11. **The mock-up is signed off** (2026-11-29): `docs/design/mockups/proven-by-tests.html`. With it: the step
+    "Code Review" is named **Check** on the steps row (a small slice gets only a quick evidence check); **Settings ›
+    Tests** is a third tab beside General and Approvals (the full run against its budget, the budget, and the
+    effort switch); a check's covering test and Relay's run of it are shown on Evidence; the stuck card on Home is
+    "Couldn't settle" with Let Lead re-plan the slice and Stop the slice.
 
 ## Part E: Delivered and in progress
 
