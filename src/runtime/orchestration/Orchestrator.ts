@@ -5,7 +5,7 @@ import type { Item, Session } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
 import type { AgentInfo } from '../../shared/contracts/runtimeApi';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
-import type { SessionManager, SessionRoute, TurnEnded } from '../sessions/SessionManager';
+import type { OwnAnswer, SessionManager, SessionRoute, TurnEnded } from '../sessions/SessionManager';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
@@ -86,6 +86,7 @@ export class Orchestrator {
     deps.sessions.onTurnEnded((ended) => this.later(this.turnEnded(ended)));
     deps.sessions.onOpened((session) => this.later(this.deliverPending(session.id)));
     deps.sessions.onRuntimeAnswer((sessionId, question, answer) => this.userAnswered(sessionId, question, 'optionId' in answer ? answer.optionId : 'text' in answer ? answer.text : undefined));
+    deps.sessions.onOwnAnswers((sessionId, answers) => this.ownAnswered(sessionId, answers));
   }
 
   /** Resolves when nothing started in the background is still under way. For tests and shutdown. */
@@ -692,7 +693,7 @@ export class Orchestrator {
     }
   }
 
-  /** The user answered a card Relay put up for a tool: a gate, or a question of the agent's own. */
+  /** The user answered a card Relay put up for a tool: a decision that blocks a task (a gate). */
   private userAnswered(sessionId: string, question: Item, answer: string | undefined): void {
     if (answer === undefined) {
       return;
@@ -709,15 +710,34 @@ export class Orchestrator {
         return; // unblock() already wrote to the coordinator
       }
     }
+    // (an agent's own question does not come here: its answers are told together, see `ownAnswered`)
     this.later(this.wake(sessionId, `The user answered "${String(question.payload.title ?? '')}":\n\n${answer}`, 'user'));
   }
 
+  /**
+   * The owner answered an agent's own questions: one alone as it always was told; several together as one message,
+   * a part for each in the order asked, one they skipped said as skipped. One message starts one reply.
+   */
+  private ownAnswered(sessionId: string, answers: OwnAnswer[]): void {
+    const title = (entry: OwnAnswer) => String(entry.question.payload.title ?? '');
+    const [only] = answers;
+    if (answers.length === 1 && only.answer !== undefined) {
+      this.later(this.wake(sessionId, `The user answered "${title(only)}":\n\n${only.answer}`, 'user'));
+      return;
+    }
+    const given = answers.filter((entry) => entry.answer !== undefined).length;
+    const parts = answers.map((entry, index) => `${index + 1}. "${title(entry)}"\n${entry.answer !== undefined ? `Answer: ${entry.answer}` : 'Skipped: the user gave no answer to this one. Do not take an answer for granted; ask it again only if you cannot go on without it.'}`);
+    const lead = answers.length === 1 ? 'The user skipped your question, without answering it:' : given ? `The user answered your ${answers.length} questions together${given < answers.length ? ` (${given} answered, ${answers.length - given} skipped)` : ''}:` : `The user skipped all ${answers.length} of your questions, without answering them:`;
+    this.later(this.wake(sessionId, `${lead}\n\n${parts.join('\n\n')}`, 'user', answers.map((entry) => ({ question: title(entry), answer: entry.answer ?? null }))));
+  }
+
   /** A question to the user, from any agent. Returns at once; the answer starts a new turn. */
-  askUser(caller: string, input: { question: string; options?: string[] }): Reply {
+  askUser(caller: string, input: { question: string; options?: string[]; details?: string[] }): Reply {
     const asked = this.deps.sessions.askUser(caller, {
       title: input.question,
       questionKind: input.options?.length ? 'choice' : 'text',
-      options: (input.options ?? []).map((option) => ({ id: option, label: option })),
+      // (a line on what choosing it means, when the agent gave one: shown quietly under the choice)
+      options: (input.options ?? []).map((option, index) => ({ id: option, label: option, ...(input.details?.[index]?.trim() ? { description: input.details[index].trim() } : {}) })),
     });
     return asked.ok ? ok({ questionId: asked.value.itemId, next: 'Asked. End your turn; the user\'s answer will arrive as a new message.' }) : asked;
   }
@@ -976,12 +996,12 @@ export class Orchestrator {
   }
 
   /** Starts a turn in a session with a message that is not mail between agents (the user's answer to a card). */
-  private async wake(sessionId: string, text: string, from: string): Promise<void> {
+  private async wake(sessionId: string, text: string, from: string, answers?: { question: string; answer: string | null }[]): Promise<void> {
     const { sessions } = this.deps;
     if (!sessions.isLive(sessionId) && !(sessions.wasRetired(sessionId) && (await sessions.resume(sessionId)).ok)) {
       return;
     }
-    sessions.send(sessionId, { source: 'system', text, from });
+    sessions.send(sessionId, { source: 'system', text, from, ...(answers ? { answers } : {}) });
   }
 
   // Lookups

@@ -118,7 +118,15 @@ export const needsYouSchema = z.object({
   /** For an answer: the question to answer. For a decision: the gate and its choices. */
   questionId: z.string().nullable(),
   gateId: z.string().nullable(),
-  options: z.array(z.object({ id: z.string(), label: z.string() })),
+  /** The answers offered, each with a line on what choosing it means when the agent gave one. */
+  options: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().optional() })),
+  /** For an answer: the question as it was asked, whole (`text` is its first line, cut short). */
+  question: z.string().optional(),
+  /**
+   * The agent's own question (its `ask_user`), not a card that guards something: it can be answered in the owner's
+   * own words, and several of one agent's open at once are answered together, as one deck.
+   */
+  own: z.boolean().optional(),
 });
 export type NeedsYou = z.infer<typeof needsYouSchema>;
 

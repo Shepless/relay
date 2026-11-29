@@ -452,8 +452,12 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'ask_user',
     audience: 'any',
-    description: 'Ask the user a question, shown as a card in the chat. Returns at once: end your turn, and their answer arrives as a new message. Never wait in a loop.',
-    input: z.object({ question: z.string().min(1), options: z.array(z.string().min(1)).optional().describe('Choices to offer. Leave out for a free-text answer.') }),
+    description: 'Ask the user a question, shown as a card in the chat. Returns at once: end your turn, and their answer arrives as a new message. Never wait in a loop. Several questions asked before you end your turn are answered together: you get one message with every answer (one the user skipped is said as skipped).',
+    input: z.object({
+      question: z.string().min(1),
+      options: z.array(z.string().min(1)).optional().describe('Choices to offer. Leave out for a free-text answer.'),
+      details: z.array(z.string()).optional().describe('One short line for each choice, in the same order, on what choosing it means. Leave out when the choices speak for themselves.'),
+    }),
     run: (context, caller, args) => context.orchestrator.askUser(caller, args),
   }),
   tool({

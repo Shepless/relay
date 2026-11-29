@@ -7,6 +7,7 @@ import { decide, modeFor, relayTool, type Access } from './access';
 import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
+import { ownQuestion } from '../../shared/questions';
 import { splitSummary } from '../../shared/summary';
 import type { Changes } from '../changes/Changes';
 import type { Tier } from '../review/risk';
@@ -145,6 +146,12 @@ function partsOf(payload: Record<string, unknown>): PromptPart[] {
   return parts;
 }
 
+/** The owner's answer to one of an agent's own questions: the option's id or their words; undefined when they skipped it. */
+export interface OwnAnswer {
+  question: Item;
+  answer: string | undefined;
+}
+
 /** What a chat is made from. */
 export interface OpenInput {
   id?: string;
@@ -172,6 +179,8 @@ export interface SendInput {
   from?: string;
   images?: { mimeType: string; data: string }[];
   files?: { path: string; name: string }[];
+  /** The owner's answers this message carries, one per question (null: skipped), for the chat to show a line each. */
+  answers?: { question: string; answer: string | null }[];
 }
 
 export class SessionManager {
@@ -179,6 +188,7 @@ export class SessionManager {
   private readonly turnListeners = new Set<(ended: TurnEnded) => void>();
   private readonly openListeners = new Set<(session: Session) => void>();
   private readonly answerListeners = new Set<(sessionId: string, question: Item, answer: QuestionAnswer) => void>();
+  private readonly ownListeners = new Set<(sessionId: string, answers: OwnAnswer[]) => void>();
   /** Sessions closed only to free memory: mail may start them again without the user. */
   private readonly retired = new Set<string>();
 
@@ -202,6 +212,15 @@ export class SessionManager {
     return () => this.answerListeners.delete(listener);
   }
 
+  /**
+   * Called with the owner's answers to an agent's own questions (`ownQuestion`), once every one of them that was
+   * open is settled: all of them together, in the order they were asked. One question alone is a list of one.
+   */
+  onOwnAnswers(listener: (sessionId: string, answers: OwnAnswer[]) => void): () => void {
+    this.ownListeners.add(listener);
+    return () => this.ownListeners.delete(listener);
+  }
+
   /** Marks chats as closed for no reason of the user's (they sat idle, or the host restarted): mail may start them again. */
   markRetired(sessionIds: string[]): void {
     for (const id of sessionIds) {
@@ -218,7 +237,7 @@ export class SessionManager {
    * Asks the user something on a session's behalf, from a tool rather than from the runner. The card
    * stays open after the asking turn ends; the answer is handed to `onRuntimeAnswer` listeners.
    */
-  askUser(sessionId: string, question: { title: string; options: { id: string; label: string }[]; questionKind?: 'choice' | 'text'; context?: Record<string, unknown> }): Outcome<Item> {
+  askUser(sessionId: string, question: { title: string; options: { id: string; label: string; description?: string }[]; questionKind?: 'choice' | 'text'; context?: Record<string, unknown> }): Outcome<Item> {
     const { journal } = this.deps;
     if (!journal.getSession(sessionId)) {
       return refuse('not_found', `sessions ${sessionId} does not exist`);
@@ -652,6 +671,7 @@ export class SessionManager {
         ...(input.from ? { from: input.from } : {}),
         ...(input.images?.length ? { images: input.images } : {}),
         ...(input.files?.length ? { files: input.files.map((file) => ({ path: file.path, name: file.name })) } : {}),
+        ...(input.answers?.length ? { answers: input.answers } : {}),
       },
     });
     // (who began the chat: the owner, or Relay itself (a slice's build, knowledge upkeep). The Chats list is the owner's)
@@ -782,14 +802,22 @@ export class SessionManager {
       return refuse('conflict', `the runner did not accept that answer to question ${questionId}`);
     }
     const cancelled = 'cancel' in answer;
+    // An agent's own question: its answer is kept until every question of its that is open is settled, and they are
+    // told to it together (`deliverOwn`). Answered one at a time, each answer started a reply of its own, and the
+    // agent carried on before the rest were answered
+    const own = fromRuntime && ownQuestion(item);
     const updated = journal.upsertItem({
       sessionId,
       itemId: questionId,
       kind: 'question',
       mode: 'merge',
-      payload: cancelled ? { state: 'cancelled' } : { state: 'answered', answer: 'optionId' in answer ? answer.optionId : answer.text },
+      payload: { ...(cancelled ? { state: 'cancelled' } : { state: 'answered', answer: 'optionId' in answer ? answer.optionId : answer.text }), ...(own ? { undelivered: true } : {}) },
     });
     this.settleNeedsUser(sessionId);
+    if (own) {
+      this.deliverOwn(sessionId);
+      return updated;
+    }
     if (fromRuntime && updated.ok) {
       for (const listener of [...this.answerListeners]) {
         try {
@@ -800,6 +828,71 @@ export class SessionManager {
       }
     }
     return updated;
+  }
+
+  /**
+   * The owner's answers to several of an agent's own questions, given together (the deck): each is answered, or
+   * skipped, and the agent is told all of them in one message. Every question named must be one of its own, still
+   * open; nothing is settled unless all of them can be.
+   */
+  answerAll(sessionId: string, answers: { questionId: string; answer: QuestionAnswer | { skip: true } }[]): Outcome<{ answered: number; skipped: number }> {
+    const { journal } = this.deps;
+    const items = answers.map((entry) => journal.getItem(sessionId, entry.questionId));
+    for (const [index, item] of items.entries()) {
+      const given = answers[index].answer;
+      if (!item || item.kind !== 'question' || !ownQuestion(item)) {
+        return refuse('not_found', `question ${answers[index].questionId} of session ${sessionId} is not one of the agent's own questions`);
+      }
+      if (item.payload.state !== 'open') {
+        return refuse('illegal_transition', `question ${item.itemId} was already ${String(item.payload.state)}`);
+      }
+      const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string }[]) : [];
+      if ('optionId' in given && !options.some((option) => option.id === given.optionId)) {
+        return refuse('conflict', `question ${item.itemId} has no option ${given.optionId}`);
+      }
+    }
+    let answered = 0;
+    for (const [index, item] of (items as Item[]).entries()) {
+      const given = answers[index].answer;
+      const skipped = 'skip' in given || 'cancel' in given;
+      answered += skipped ? 0 : 1;
+      journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { ...(skipped ? { state: 'cancelled', skipped: true } : { state: 'answered', answer: 'optionId' in given ? given.optionId : (given as { text: string }).text }), undelivered: true } });
+    }
+    this.settleNeedsUser(sessionId);
+    // (told even when every one was skipped: the agent waits to hear, and is told that nothing was answered)
+    this.deliverOwn(sessionId, true);
+    return ok({ answered, skipped: answers.length - answered });
+  }
+
+  /**
+   * Tells an agent the owner's answers to its own questions, once none of them is still open: every answer not yet
+   * told, together, in the order asked. A question the owner set aside is told as skipped beside the answers; one
+   * set aside with nothing answered is not told at all (as a lone dismissed question never was), unless `always`.
+   */
+  private deliverOwn(sessionId: string, always = false): void {
+    const { journal } = this.deps;
+    const mine = journal.listItems(sessionId).filter((item) => item.kind === 'question' && ownQuestion(item));
+    if (mine.some((item) => item.payload.state === 'open')) {
+      return;
+    }
+    const waiting = mine.filter((item) => item.payload.undelivered === true);
+    if (!waiting.length) {
+      return;
+    }
+    for (const item of waiting) {
+      journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { undelivered: false } });
+    }
+    const answers: OwnAnswer[] = waiting.map((item) => ({ question: item, answer: item.payload.state === 'answered' ? String(item.payload.answer ?? '') : undefined }));
+    if (!always && answers.every((entry) => entry.answer === undefined)) {
+      return;
+    }
+    for (const listener of [...this.ownListeners]) {
+      try {
+        listener(sessionId, answers);
+      } catch {
+        this.deps.log.warn('question.listener_failed', { sessionId, questionId: waiting[0].itemId });
+      }
+    }
   }
 
   async setOption(sessionId: string, optionId: string, value: string): Promise<Outcome<RunnerOption[]>> {
@@ -1355,7 +1448,12 @@ export class SessionManager {
    * on a job, consent to run a command) stay open: only their own buttons settle them.
    */
   private answeredInChat(sessionId: string, text: string): void {
-    const mine = this.openQuestions(sessionId).filter((item) => item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && !item.payload.upkeep && !item.payload.workflow && typeof item.payload.gateId !== 'string');
+    const mine = this.openQuestions(sessionId).filter(ownQuestion);
+    // A message answers one question. With several open it settles none of them: each keeps its card, to be answered
+    // on it (they were all set aside by the one message, or all "answered" with the same words: the owner, 2026-11-29)
+    if (mine.length > 1) {
+      return;
+    }
     for (const question of mine) {
       const free = !Array.isArray(question.payload.options) || question.payload.options.length === 0;
       this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: free ? { state: 'answered', answer: text, inChat: true } : { state: 'cancelled', inChat: true } });
@@ -1363,6 +1461,8 @@ export class SessionManager {
     if (mine.length) {
       this.deps.log.info('question.answered_in_chat', { sessionId, count: mine.length });
       this.settleNeedsUser(sessionId);
+      // (answers given on other cards before this one was answered here are told now: nothing is left open)
+      this.deliverOwn(sessionId);
     }
   }
 

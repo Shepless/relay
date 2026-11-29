@@ -230,6 +230,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       openFile: (path, line) => now().openFile(path, line),
       openDiff: (path) => now().openDiff(path),
       answer: (questionId, answer) => now().answer(questionId, answer),
+      answers: (answers) => now().answers?.(answers),
       note: (id, action) => now().note?.(id, action),
       signIn: (methodId) => now().signIn?.(methodId),
       openChat: (id) => now().openChat?.(id),
@@ -288,6 +289,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         say(reply);
       });
     },
+    // (the deck's Send: every answer in one request, so the agent is told them together)
+    answers: (answers) => void bridge.request('session.answers', { sessionId, answers }).then(say),
     // (a button of one of Relay's notes: done by the host, which then says on the note what was chosen; agent files are looked at under Agents)
     note: (id, action) => (action === 'team' ? inside?.openAgents?.() : void bridge.host('host.note.act', { id, action }).then(say)),
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),

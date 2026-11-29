@@ -8,7 +8,7 @@ import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { ActivityEntry, SliceEvent } from '../../../src/shared/contracts/slices';
-import { agentsAsking, chatsAsking, chatsAtWork, needsOf } from '../../../src/shared/needs';
+import { agentsAsking, asksOf, chatsAsking, chatsAtWork, needsOf } from '../../../src/shared/needs';
 import { feedOf } from './acts';
 import { matchCommands } from '../next/CommandBar';
 import { RunControl, runningOf, type Asked } from '../next/RunControl';
@@ -780,6 +780,65 @@ suite('The full layout: chats, agents and knowledge', () => {
     rows[1].actions[0].run();
     rows[1].open?.();
     assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);
+  });
+
+  test('one question is answered on its card: who asks and the question itself, its answers one to a row and never cut, and the owner’s own words (screen A2b)', () => {
+    const calls: string[] = [];
+    const act = { openChat: (id: string) => void calls.push(`open:${id}`), answer: (_need: unknown, optionId: string) => void calls.push(`answer:${optionId}`), say: (_need: unknown, text: string) => void calls.push(`say:${text}`), decide: (_need: unknown, option: string) => void calls.push(`decide:${option}`), carryOn: noop } as never;
+    const long = 'Now that you know why the side-hip crease carries past your red line, would you like to test a clean fix for it now or move to Step 4 (Auto-Clavicle) first?';
+    const one = { kind: 'answer' as const, text: `${long.slice(0, 139)}…`, question: long, own: true, agent: 'Lead', sessionId: 'chat-3', chatId: 'chat-3', runId: 'run-3', questionId: 'q1', gateId: null, options: [{ id: 'fix', label: 'Test a clean fix for this side-hip crease right now (before Step 4)' }, { id: 'park', label: 'Good to know — park hips for Phase 3 and move to Step 4 (Auto-Clavicle Shoulder Lift) next', description: 'Nothing changes in the rig today' }] };
+    const asked = slice('03-grid.md', 'Scrapbook grid', 'Build', { record: record('building', { runId: 'run-3' }) as never, chatId: 'chat-3' });
+    const withAsked = plan(milestone({ slices: [asked] }));
+    const board = dashboard({ needsYou: [one] });
+    const { entries: drawn, rest } = withQuestions(entriesOf(withAsked), chatNeeds({ dashboard: board }, act));
+    assert.deepEqual(rest, []);
+    const [card] = homeActions(drawn, rest, { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop });
+    assert.deepEqual([card.kind, card.where, card.title, card.why, card.buttons, card.ask?.who, card.ask?.text], ['question', 'v1 · 03', 'Scrapbook grid', '', [], 'Lead', long]);
+    const html = renderToStaticMarkup(<ActionCards actions={[card]} />);
+    assert.equal(
+      html,
+      '<div class="k-acards"><article class="k-acard k-act k-act-question" aria-label="Question: Scrapbook grid"><div class="k-acard-head"><span class="k-actpill k-act-question">Question</span><span class="k-acard-where">v1 · 03</span></div>' +
+        '<button type="button" class="k-acard-title">Scrapbook grid</button>' +
+        `<p class="k-acard-q" title="${long}"><span class="k-acard-who">Lead asks</span> ${long}</p>` +
+        '<div class="k-ask-opts"><button type="button" class="k-ask-opt"><kbd>1</kbd><span>Test a clean fix for this side-hip crease right now (before Step 4)</span></button>' +
+        '<button type="button" class="k-ask-opt"><kbd>2</kbd><span>Good to know — park hips for Phase 3 and move to Step 4 (Auto-Clavicle Shoulder Lift) next<small>Nothing changes in the rig today</small></span></button></div>' +
+        '<div class="k-own"><input class="k-input k-ask-own" type="text" placeholder="Something else…" aria-label="Your own answer" value=""/><button type="button" class="k-btn k-btn-sm" disabled="">Send</button></div></article></div>',
+    );
+    // (never the old card: "Lead asks" as its only words, and its answers as buttons side by side, cut short)
+    assert.doesNotMatch(html, /k-acard-do|k-acard-why/);
+    card.ask?.pick('park');
+    card.ask?.say?.('Show me the weight heatmap first');
+    assert.deepEqual(calls, ['answer:park', 'say:Show me the weight heatmap first']);
+    // A question of a chat that builds no slice is named by its chat; a decision on a job has its answers as rows too, and no box
+    const free = dashboard({ needsYou: [{ ...one, sessionId: 'free', chatId: 'free', runId: null }, { ...one, kind: 'decision', own: undefined, agent: 'Critic', sessionId: 'crit', chatId: 'free', questionId: null, gateId: 'g1', question: undefined, text: 'Release now?', options: [{ id: 'yes', label: 'yes' }] }], yourTurn: [{ ...(work('free', 'Lead', 'idle') as object), title: 'Pose Editor Issues' } as never] });
+    const cards = homeActions([], chatNeeds({ dashboard: free }, act), { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop });
+    assert.deepEqual(cards.map((one) => [one.where, one.title, one.ask?.who, one.ask?.text, !!one.ask?.say]), [['Chat', 'Pose Editor Issues', 'Lead', long, true], ['Chat', 'Pose Editor Issues', 'Critic', 'Release now?', false]]);
+    assert.doesNotMatch(renderToStaticMarkup(<ActionCards actions={[cards[1]]} />), /k-own/);
+    cards[1].ask?.pick('yes');
+    assert.equal(calls.at(-1), 'decide:yes');
+  });
+
+  test('several questions one agent asks at once are one thing in the list and one card: "3 questions from Lead." with Answer, which opens its chat (screen A2)', () => {
+    const calls: string[] = [];
+    const act = { openChat: (id: string) => void calls.push(`open:${id}`), answer: noop, say: noop, decide: noop, carryOn: noop } as never;
+    const q = (id: string, sessionId: string, more: Record<string, unknown> = {}) => ({ kind: 'answer' as const, text: `Question ${id}?`, question: `Question ${id}?`, own: true, agent: 'Lead', sessionId, chatId: sessionId, runId: sessionId === 'chat-3' ? 'run-3' : null, questionId: id, gateId: null, options: [{ id: 'a', label: 'A' }], ...more });
+    const asked = slice('03-grid.md', 'Scrapbook grid', 'Build', { record: record('building', { runId: 'run-3' }) as never, chatId: 'chat-3' });
+    const withAsked = plan(milestone({ slices: [asked] }));
+    // (three from the slice's agent; two from a free chat; one alone from another; and a card that guards something, asked beside the three)
+    const board = dashboard({ needsYou: [q('q1', 'chat-3'), q('q2', 'chat-3'), q('keep', 'chat-3', { own: undefined, text: 'Keep the changes?' }), q('q3', 'chat-3'), q('f1', 'free'), q('f2', 'free'), q('s1', 'solo')] });
+    assert.deepEqual(asksOf(board).map((one) => [one.key, one.deck?.map((ask) => ask.questionId)]), [['need:chat-3:questions', ['q1', 'q2', 'q3']], ['need:chat-3:keep', undefined], ['need:free:questions', ['f1', 'f2']], ['need:solo:s1', undefined]]);
+    const needs = needsOf(withAsked, board);
+    assert.deepEqual(needs.map((need) => [need.key, need.deck?.length]), [['slice:.relay/milestones/v1/03-grid.md', 3], ['need:chat-3:keep', undefined], ['need:free:questions', 2], ['need:solo:s1', undefined]]);
+    // Drawn, it is that list thing for thing
+    const { entries: drawn, rest } = withQuestions(entriesOf(withAsked), chatNeeds({ dashboard: board }, act));
+    assert.deepEqual(listedKeys(drawn, rest).sort(), needs.map((need) => need.key).sort());
+    const cards = homeActions(drawn, rest, { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: () => void calls.push('open the slice') });
+    assert.deepEqual(cards.map((card) => [card.title, card.why, card.buttons.map((button) => button.label), !!card.ask]), [['Scrapbook grid', '3 questions from Lead.', ['Answer'], false], ['Lead asks', '', [], true], ['Lead asks', '2 questions from Lead.', ['Answer'], false], ['Lead asks', '', [], true]]);
+    assert.match(renderToStaticMarkup(<ActionCards actions={[cards[0]]} />), /<span class="k-actpill k-act-question">Question<\/span><span class="k-acard-where">v1 · 03<\/span><\/div><button type="button" class="k-acard-title">Scrapbook grid<\/button><p class="k-acard-why">3 questions from Lead\.<\/p><div class="k-acard-do"><button type="button" class="k-btn k-btn-primary k-btn-sm">Answer<\/button><\/div><\/article>/);
+    // Answer, and the card's title, open the chat the questions were asked in: they are answered there, together
+    cards[0].buttons[0].run?.();
+    cards[0].open?.();
+    assert.deepEqual(calls, ['open:chat-3', 'open:chat-3']);
   });
 
   test('a plain chat is in the workflow: at work it is under Home\'s Active; work in a job\'s copy is never something to add (the \'add\' need is gone: work goes in only as a slice)', () => {

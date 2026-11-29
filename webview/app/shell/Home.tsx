@@ -5,7 +5,7 @@ import { AskDialog, Button } from '../kit';
 import type { InboxRow } from '../next/Needs';
 import { NEED_KINDS, type NeedKind } from '../../../src/shared/needs';
 import { hueOf, initialsOf } from '../projects';
-import { ACTION_WORD, actionOf, agoOf, cellOf, linksOf, progressOf, tagOf, type ActionKind, type SliceEntry } from './model';
+import { ACTION_WORD, actionOf, agoOf, cellOf, linksOf, progressOf, tagOf, type ActionKind, type QuestionAsk, type SliceEntry } from './model';
 import { workingLine } from './Slices';
 
 /** One thing the owner has to do: of which kind, about what, why, and the buttons that do it right there. */
@@ -20,6 +20,11 @@ export interface HomeAction {
   why: string;
   buttons: { label: string; primary?: boolean; run?(): void; /** Asks for the owner's words first (Ask for changes). */ ask?: { title: string; prompt: string; run(text: string): void } }[];
   open?(): void;
+  /**
+   * A question, answered on the card: who asks and the question itself, its answers one to a row, and (for an
+   * agent's own question) a box for the owner's own words. In place of `why` and `buttons`.
+   */
+  ask?: QuestionAsk;
 }
 
 /** The order the kinds are shown in: what is stuck first, then what an agent waits on, then the owner's yes. */
@@ -49,7 +54,9 @@ export function homeActions(
       const said = sides.map((side) => `${side.reviewer} still wants: ${sentence(side.wants)}${side.says ? ` ${side.builder} says: ${sentence(side.says)}` : ''}`).join(' ');
       out.push({ ...base, word: 'Couldn’t settle', why: `Two rounds of checking weren’t enough.${said ? ` ${said}` : ''}`, buttons: [{ label: 'Let Lead re-plan the slice', primary: true, run: () => act.replan?.(slice.specPath) }, { label: 'Stop the slice', run: () => act.stop?.(slice.specPath) }] });
     } else if (kind === 'question' && entry.question) {
-      out.push({ ...base, why: entry.question.title, buttons: entry.question.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })) });
+      const { question } = entry;
+      // (one question is answered on its card; several at once are one card, "3 questions from Lead.", answered together in their chat)
+      out.push(question.ask ? { ...base, why: '', buttons: [], ask: question.ask } : { ...base, ...(question.deck ? { open: question.open ?? base.open } : {}), why: question.deck ? (question.meta ?? '') : question.title, buttons: question.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })) });
     } else if (kind === 'plan') {
       out.push({ ...base, why: slice.status === 'drifted' ? 'Its plan changed after you agreed it.' : 'Are its checks the right ones? Agreeing does not start a build.', buttons: [{ label: 'Agree the plan', primary: true, run: () => act.agree(slice.specPath) }, ...(act.refine ? [{ label: 'Review plan', run: () => act.refine?.(slice.specPath) }] : [])] });
     } else if (kind === 'failed') {
@@ -71,7 +78,8 @@ export function homeActions(
   }
   for (const row of others) {
     const kind: ActionKind = row.key.startsWith('milestone:') ? (row.status === 'prob' ? 'failed' : 'review') : 'question';
-    out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') ? 'Milestone' : 'Chat', title: row.title, why: row.meta ?? '', buttons: row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open });
+    // (a question of a chat's is named by its chat, and answered on its card like a slice's)
+    out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') ? 'Milestone' : 'Chat', title: row.ask || row.deck ? (row.chatTitle ?? row.title) : row.title, why: row.ask ? '' : (row.meta ?? ''), buttons: row.ask ? [] : row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open, ...(row.ask ? { ask: row.ask } : {}) });
   }
   return out.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
@@ -165,6 +173,7 @@ export function ActionCards({ actions, projects }: { actions: (HomeAction & { pr
             ) : (
               <b className="k-acard-title">{action.title}</b>
             )}
+            {action.ask ? <AskOnCard ask={action.ask} /> : null}
             {action.why ? <p className="k-acard-why">{action.why}</p> : null}
             {action.buttons.length ? (
               <div className="k-acard-do">
@@ -191,6 +200,46 @@ export function ActionCards({ actions, projects }: { actions: (HomeAction & { pr
             }
           }}
         />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * A question on its card (the owner, 2026-11-29, docs/design/mockups/first-use-fixes.html, screen A2b): who asks and
+ * the question itself (to four lines, then "…"; the whole of it on hover), its answers one to a row, each the full
+ * width and wrapping, numbered as the chat's card numbers them, with what choosing it means quietly under it; and,
+ * for an agent's own question, "Something else…" with Send. Never buttons side by side, cut short.
+ */
+function AskOnCard({ ask }: { ask: QuestionAsk }) {
+  const [own, setOwn] = useState('');
+  const say = ask.say;
+  const send = () => (own.trim() && say ? (say(own.trim()), setOwn('')) : undefined);
+  return (
+    <>
+      <p className="k-acard-q" title={ask.text}>
+        <span className="k-acard-who">{ask.who} asks</span> {ask.text}
+      </p>
+      {ask.options.length ? (
+        <div className="k-ask-opts">
+          {ask.options.map((option, index) => (
+            <button key={option.id} type="button" className="k-ask-opt" onClick={() => ask.pick(option.id)}>
+              {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
+              <span>
+                {option.label}
+                {option.description ? <small>{option.description}</small> : null}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {say ? (
+        <div className="k-own">
+          <input className="k-input k-ask-own" type="text" placeholder={ask.options.length ? 'Something else…' : 'Your answer'} aria-label="Your own answer" value={own} onChange={(event) => setOwn(event.target.value)} onKeyDown={(event) => (event.key === 'Enter' && !event.nativeEvent.isComposing ? send() : undefined)} />
+          <Button size="sm" disabled={!own.trim()} onClick={send}>
+            Send
+          </Button>
+        </div>
       ) : null}
     </>
   );

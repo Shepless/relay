@@ -34,6 +34,15 @@ export const phaseOf: (slice: Pick<PlanSlice, 'record' | 'checked'>) => Phase = 
 /** Where a slice is listed: it needs the owner, it is being worked on, it can be started, it is done, or it waits its turn. */
 export type Group = 'needs' | 'active' | 'next' | 'done' | 'later';
 
+/** One question as a card answers it: who asks, the question whole, its answers, and (an agent's own question) the owner's own words. */
+export interface QuestionAsk {
+  who: string;
+  text: string;
+  options: { id: string; label: string; description?: string }[];
+  pick(optionId: string): void;
+  say?(text: string): void;
+}
+
 export interface SliceEntry {
   slice: PlanSlice;
   milestone: PlanMilestone;
@@ -46,7 +55,7 @@ export interface SliceEntry {
   /** The owner reviews each slice's outcome before it is merged. */
   reviewed?: boolean;
   /** Something an agent of its job asks the owner: the slice waits for that answer, whatever else its record says. */
-  question?: { key: string; title: string; meta?: string; actions: { label: string; run(): void }[]; open?(): void; chat?: { sessionId: string; questionId: string | null } };
+  question?: { key: string; title: string; meta?: string; actions: { label: string; run(): void }[]; open?(): void; chat?: { sessionId: string; questionId: string | null }; /** The question, to answer in place (see `InboxRow.ask`). */ ask?: QuestionAsk; /** Several questions at once: how many. Answered together, in the chat they were asked in. */ deck?: number };
 }
 
 /**

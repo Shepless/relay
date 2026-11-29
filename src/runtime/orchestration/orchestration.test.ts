@@ -629,9 +629,9 @@ suite('Orchestration', function () {
       await sessions.settled(lead.id);
     };
 
-    // Free text and a choice both open: one typed message answers the first and sets the second aside
+    // One question open, to answer in words: a typed message answers it. (A decision on a job is open beside it: that
+    // is no question of the agent's own, and a message never settles it)
     const free = ask('Which port?');
-    const choice = ask('Tabs or spaces?', ['tabs', 'spaces']);
     const { taskId } = runWithTask(lead);
     const { gateId } = value(orchestrator.gateCreate(lead.id, { taskId, question: 'Release now?', options: ['yes', 'no'] })) as { gateId: string };
     const gateCard = journal.listItems(lead.id).find((item) => item.payload.gateId === gateId)?.itemId as string;
@@ -640,9 +640,27 @@ suite('Orchestration', function () {
     value(sessions.send(lead.id, { source: 'user', text: 'Use 8080, and you choose the style.' }));
     await quiet();
     assert.deepEqual([card(free)?.state, card(free)?.answer, card(free)?.inChat], ['answered', 'Use 8080, and you choose the style.', true]);
-    assert.deepEqual([card(choice)?.state, card(choice)?.inChat], ['cancelled', true]);
     // (the message is the turn: no second "the user answered" message follows it)
     assert.equal(turns(), before + 1);
+    // One question open, with choices: a typed message sets it aside (the agent reads the message itself)
+    const choice = ask('Tabs or spaces?', ['tabs', 'spaces']);
+    value(sessions.send(lead.id, { source: 'user', text: 'You choose the style.' }));
+    await quiet();
+    assert.deepEqual([card(choice)?.state, card(choice)?.inChat], ['cancelled', true]);
+    assert.equal(turns(), before + 2);
+    // Several open at once: one message settles none of them, where it used to answer the first with its words and
+    // set every other aside (the owner, 2026-11-29). They are answered on their cards, and told together
+    const [port, style] = [ask('Which port, then?'), ask('Tabs or spaces, then?', ['tabs', 'spaces'])];
+    value(sessions.send(lead.id, { source: 'user', text: 'Hold on, why does the port matter?' }));
+    await quiet();
+    assert.deepEqual([card(port)?.state, card(style)?.state, card(port)?.inChat, card(style)?.inChat], ['open', 'open', undefined, undefined]);
+    value(sessions.answer(lead.id, port, { text: '8080' }));
+    await quiet();
+    assert.equal(turns(), before + 3, 'one answered, one open: the agent is not told yet');
+    value(sessions.answer(lead.id, style, { optionId: 'tabs' }));
+    await quiet();
+    assert.equal(turns(), before + 4);
+    assert.match(String(journal.listItems(lead.id).filter((item) => item.kind === 'user_message').at(-1)?.payload.text), /^The user answered your 2 questions together:\n\n1\. "Which port, then\?"\nAnswer: 8080\n\n2\. "Tabs or spaces, then\?"\nAnswer: tabs$/);
     // The decision still waits on its own buttons, so the chat still says it is waiting
     assert.deepEqual([card(gateCard)?.state, stateOf(), runtime.orchestration.getGate(gateId)?.state], ['open', 'needs_user', 'open']);
     value(sessions.answer(lead.id, gateCard, { optionId: 'yes' }));

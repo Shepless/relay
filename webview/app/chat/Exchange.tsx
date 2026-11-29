@@ -2,6 +2,9 @@ import { Fragment, memo, useEffect, useState, type ReactNode } from 'react';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { noteOf } from '../../../src/shared/notes';
+import { ownQuestion } from '../../../src/shared/questions';
+import { Button } from '../kit';
+import { Deck } from './Deck';
 import { RelayNote } from '../kit';
 import { Markdown } from '../Markdown';
 import { STATE, useNow } from '../ui';
@@ -87,6 +90,10 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
   const queued = turn?.state === 'queued';
   const replied = running || exchange.shown.length > 0 || exchange.built.length > 0 || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
   const quiet = opening?.kind === 'report' || opening?.kind === 'kickoff' || opening?.kind === 'task';
+  // Several questions of the agent's own, open at once, are one deck, answered together; a card that guards
+  // something (a permission, a decision) is always by itself
+  const own = exchange.questions.filter(ownQuestion);
+  const deck = own.length > 1 ? own : [];
   // A note from Relay is the whole exchange: what it suggests, and its buttons (or what became of it)
   const note = exchange.note ? noteOf(exchange.note) : undefined;
   if (note) {
@@ -173,9 +180,13 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
                   <span>{text(item)}</span>
                 </a>
               ))}
-              {exchange.questions.map((item) => (
-                <Ask key={item.itemId} item={item} actions={actions} agent={agent} />
-              ))}
+              {exchange.questions
+                .filter((item) => !deck.includes(item))
+                .map((item) => (
+                  // (1 to 9 answer a question only when it is the one question there: never several at once)
+                  <Ask key={item.itemId} item={item} actions={actions} agent={agent} keys={exchange.questions.length === 1} />
+                ))}
+              {deck.length ? <Deck key={deck[0].itemId} questions={deck} agent={agent} onSend={(answers) => actions.answers?.(answers)} /> : null}
               <Files exchange={exchange} actions={actions} quiet={quiet} />
             </>
           )}
@@ -222,8 +233,19 @@ function OpeningView({ opening, queued, actions, agent, loopTitles }: { opening:
   return (
     <div className="k-you">
       {opening.answering ? (
-        <span className="k-you-re" title={opening.answering}>
+        <span className="k-you-re" title={opening.answers && opening.answers.length > 1 ? `${agent}’s ${opening.answering}` : opening.answering}>
           ↩ Answering {agent}: {opening.answering}
+        </span>
+      ) : null}
+      {/* (several questions answered together: one message, a line per answer) */}
+      {opening.answers ? (
+        <span className="k-answers">
+          {opening.answers.map((entry, index) => (
+            <span key={index} className="k-ans">
+              <span className="k-ans-q">{entry.question}</span>
+              <span className="k-ans-a">{entry.answer ?? 'Skipped'}</span>
+            </span>
+          ))}
         </span>
       ) : null}
       {opening.text}
@@ -365,14 +387,17 @@ function Helpers({ exchange, actions }: { exchange: Exchange; actions: ExchangeA
 
 /**
  * What the agent asks: at the end of its reply, in the question colour, each answer a full-width row (1 to 9 on the
- * keyboard answers too). The only buttons in a chat.
+ * keyboard answers too, while it is the one question there). An agent's own question also has a box for the owner's
+ * own words, with Send. The only buttons in a chat.
  */
-function Ask({ item, actions, agent }: { item: Item; actions: ExchangeActions; agent: string }) {
-  const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string; label: string }[]) : [];
+function Ask({ item, actions, agent, keys = true }: { item: Item; actions: ExchangeActions; agent: string; keys?: boolean }) {
+  const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string; label: string; description?: string }[]) : [];
   const questionId = String(item.payload.questionId);
-  const own = item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && !item.payload.upkeep && typeof item.payload.gateId !== 'string';
+  const own = ownQuestion(item);
+  const [typed, setTyped] = useState('');
+  const send = () => (typed.trim() ? actions.answer(questionId, { text: typed.trim() }) : undefined);
   useEffect(() => {
-    if (!options.length) {
+    if (!options.length || !keys) {
       return;
     }
     const key = (event: KeyboardEvent) => {
@@ -385,7 +410,7 @@ function Ask({ item, actions, agent }: { item: Item; actions: ExchangeActions; a
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [questionId, options.length]);
+  }, [questionId, options.length, keys]);
   return (
     <div className="k-ask" role="group" aria-label={`${agent} asks`}>
       <div className="k-ask-head">{item.payload.questionKind === 'permission' ? 'Permission needed' : `${agent} asks`}</div>
@@ -395,12 +420,24 @@ function Ask({ item, actions, agent }: { item: Item; actions: ExchangeActions; a
           {options.map((option, index) => (
             <button key={option.id} type="button" className="k-ask-opt" onClick={() => actions.answer(questionId, { optionId: option.id })}>
               {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
-              <span>{option.label}</span>
+              <span>
+                {option.label}
+                {option.description ? <small>{option.description}</small> : null}
+              </span>
             </button>
           ))}
         </div>
       ) : null}
-      {own || !options.length ? <div className="k-ask-hint">{options.length ? 'Or write your own answer below.' : 'Answer below.'}</div> : null}
+      {own ? (
+        <div className="k-own">
+          <input className="k-input k-ask-own" type="text" placeholder={options.length ? 'Something else…' : 'Your answer'} aria-label="Your own answer" value={typed} onChange={(event) => setTyped(event.target.value)} onKeyDown={(event) => (event.key === 'Enter' && !event.nativeEvent.isComposing ? (event.preventDefault(), send()) : undefined)} />
+          <Button size="sm" disabled={!typed.trim()} onClick={send}>
+            Send
+          </Button>
+        </div>
+      ) : !options.length ? (
+        <div className="k-ask-hint">Answer below.</div>
+      ) : null}
     </div>
   );
 }

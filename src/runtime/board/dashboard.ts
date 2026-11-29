@@ -1,4 +1,5 @@
 import { nodeSays } from './says';
+import { ownQuestion } from '../../shared/questions';
 import { stepTitle } from '../../shared/steps';
 import { chatTitle } from '../../shared/title';
 import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode, WorkState } from '../../shared/contracts/dashboard';
@@ -166,7 +167,10 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         runId: attempt?.task.runId ?? null,
         questionId: question.itemId,
         gateId: null,
-        options: (Array.isArray(question.payload.options) ? (question.payload.options as { id: string; label: string }[]) : []).map((option) => ({ id: option.id, label: option.label })),
+        options: (Array.isArray(question.payload.options) ? (question.payload.options as { id: string; label: string; description?: unknown }[]) : []).map((option) => ({ id: option.id, label: option.label, ...(typeof option.description === 'string' ? { description: option.description } : {}) })),
+        // (the question whole, for its card; and whether it is the agent's own: answered in words too, and several are one deck)
+        question: String(question.payload.title ?? '').slice(0, 4000),
+        ...(ownQuestion(question) ? { own: true } : {}),
       }, question.createdAt);
     }
     // (an agent that is shown as waiting for the owner is always listed as needing them, even when the question it

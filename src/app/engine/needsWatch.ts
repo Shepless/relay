@@ -21,8 +21,9 @@ export function noticeOf(need: Need, plan: Plan | undefined, project: string): N
   const slice = need.specPath ? plan?.milestones.flatMap((milestone) => milestone.slices).find((one) => one.specPath === need.specPath) : undefined;
   const title = `Relay · ${project}`;
   if (need.ask && (need.why === 'answer' || need.why === 'decision')) {
-    const said = need.ask.text.split('\n')[0].slice(0, 160);
-    return { title, body: `${need.ask.agent} ${need.why === 'answer' ? 'asks' : 'needs a decision'}: ${said}`, open: slice ? { kind: 'slice', specPath: slice.specPath } : { kind: 'chat', sessionId: need.ask.chatId } };
+    // (several questions at once are one thing to answer: said as how many)
+    const said = need.deck ? `${need.deck.length} questions` : need.ask.text.split('\n')[0].slice(0, 160);
+    return { title, body: need.deck ? `${need.ask.agent} asks ${said}` : `${need.ask.agent} ${need.why === 'answer' ? 'asks' : 'needs a decision'}: ${said}`, open: slice ? { kind: 'slice', specPath: slice.specPath } : { kind: 'chat', sessionId: need.ask.chatId } };
   }
   if (need.why === 'agree' && slice) {
     return { title, body: `Plan to agree: ${slice.title}`, open: { kind: 'slice', specPath: slice.specPath } };

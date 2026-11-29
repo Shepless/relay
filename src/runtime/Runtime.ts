@@ -1054,6 +1054,7 @@ export class Runtime {
         return waiting.ok ? { waiting: waiting.value } : waiting;
       },
       'session.answer': (params) => sessions.answer(params.sessionId, params.questionId, params.answer),
+      'session.answers': (params) => sessions.answerAll(params.sessionId, params.answers),
       'session.setOption': async (params) => {
         const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
         return set.ok ? journal.getSession(params.sessionId) : set;

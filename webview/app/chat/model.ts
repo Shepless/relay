@@ -157,7 +157,7 @@ export interface Step {
 }
 
 export type Opening =
-  | { kind: 'you'; item: Item; text: string; /** The question this answers, when it answers one. */ answering?: string }
+  | { kind: 'you'; item: Item; text: string; /** The question this answers, when it answers one. */ answering?: string; /** Several questions answered together (the deck): a line each, one that was skipped with no answer. */ answers?: { question: string; answer: string | null }[] }
   | { kind: 'report'; item: Item; text: string }
   | { kind: 'task'; item: Item; text: string }
   | { kind: 'kickoff'; item: Item; specPath: string | undefined; text: string };
@@ -406,8 +406,14 @@ function openingOf(item: Item, turn: Turn | undefined, asked: string | undefined
   if (source === 'dispatch') {
     return { kind: 'task', item, text: text.split('\n')[0].replace(/^\[\w+\]\s*/, '') };
   }
-  if (source === 'system') {
+  // (what the owner answered on a card is theirs, though Relay words it for the agent: their answer, and what it answers)
+  const answered = source === 'system' && item.payload.from === 'user';
+  if (source === 'system' && !answered) {
     return { kind: 'kickoff', item, specPath: KICKOFF.exec(text)?.[1], text: text.split('\n')[0] };
+  }
+  const answers = Array.isArray(item.payload.answers) ? (item.payload.answers as { question: string; answer: string | null }[]).filter((entry) => typeof entry?.question === 'string') : [];
+  if (answers.length) {
+    return { kind: 'you', item, text: '', answering: answers.length === 1 ? answers[0].question : `${answers.length} questions`, answers };
   }
   const answer = ANSWERED.exec(text);
   return answer ? { kind: 'you', item, text: answer[2].trim(), answering: answer[1] } : { kind: 'you', item, text, answering: asked };

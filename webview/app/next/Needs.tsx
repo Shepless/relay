@@ -1,4 +1,4 @@
-import { askKey, projectAsks } from '../../../src/shared/needs';
+import { asksOf } from '../../../src/shared/needs';
 import { Button } from '../Button';
 import type { Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
 import { Mark, Pip, type Status, type Step } from './status';
@@ -16,6 +16,15 @@ export interface InboxRow {
   open?(): void;
   /** Waits on something else first. */
   locked?: boolean;
+  /**
+   * What is asked, to be answered in place: who asks, the question whole, its answers (each with a line on what it
+   * means, when the agent gave one), and, for an agent's own question, the owner's own words.
+   */
+  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void; say?(text: string): void };
+  /** Several questions of one agent's, open at once: how many. They are answered together, in its chat. */
+  deck?: number;
+  /** The chat it was asked in, by its name, where the row is not a slice's. */
+  chatTitle?: string;
   /** A question: the chat it was asked in and its id there, so it can be shown whole (the list has a short form). */
   chat?: { sessionId: string; questionId: string | null; /** The chat the question belongs to (the owner's own chat with the agent in charge). */ chatId?: string; /** The job it was asked in, when it was asked in one. */ runId?: string | null; /** A question or a decision to answer (not a chat that was cut off or failed). */ asks?: boolean };
 }
@@ -24,6 +33,8 @@ export interface InboxRow {
 export interface InboxActions {
   openChat(sessionId: string): void;
   answer(need: NeedsYou, optionId: string): void;
+  /** An answer in the owner's own words, to an agent's own question. */
+  say?(need: NeedsYou, text: string): void;
   decide(need: NeedsYou, option: string): void;
   carryOn(need: NeedsYou): void;
 }
@@ -37,22 +48,29 @@ const NEEDS_LEAD: Record<NeedsYou['kind'], string> = { answer: 'asks', decision:
 export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): InboxRow[] {
   const rows: InboxRow[] = [];
   const { dashboard } = input;
-  // (what the agent in charge asks in the project's own chat is answered in that conversation: never a row)
-  const inProject = new Set(projectAsks(dashboard));
-  for (const need of (dashboard?.needsYou ?? []).filter((one) => !inProject.has(one))) {
+  const titles = new Map([...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? [])].map((work) => [work.sessionId, work.title]));
+  // (which things are asked, and which questions are one deck, is the one rule: asksOf. What the agent in charge asks
+  // in the project's own chat is answered in that conversation: never a row)
+  for (const { key, ask: need, deck } of asksOf(dashboard)) {
+    const chat = { sessionId: need.sessionId, questionId: deck ? null : need.questionId, chatId: need.chatId, runId: need.runId, asks: need.kind === 'answer' || need.kind === 'decision' };
+    const chatTitle = titles.get(need.chatId);
+    if (deck) {
+      // Several questions at once: one row, answered together in the chat they were asked in
+      rows.push({ key, status: 'needs', title: `${need.agent} asks`, meta: `${deck.length} questions from ${need.agent}.`, deck: deck.length, actions: [{ label: 'Answer', run: () => act.openChat(need.sessionId) }], open: () => act.openChat(need.sessionId), chat, ...(chatTitle ? { chatTitle } : {}) });
+      continue;
+    }
+    const pick = (optionId: string) => (need.kind === 'decision' ? act.decide(need, optionId) : act.answer(need, optionId));
+    const say = act.say;
     rows.push({
-      key: askKey(need),
+      key,
       status: need.kind === 'failed' || need.kind === 'cut_off' ? 'prob' : 'needs',
       title: `${need.agent} ${NEEDS_LEAD[need.kind]}`,
       meta: need.text,
-      actions:
-        need.kind === 'answer'
-          ? need.options.map((option) => ({ label: option.label, run: () => act.answer(need, option.id) }))
-          : need.kind === 'decision'
-            ? need.options.map((option) => ({ label: option.label, run: () => act.decide(need, option.id) }))
-            : [{ label: 'Carry on', run: () => act.carryOn(need) }],
+      actions: need.kind === 'answer' || need.kind === 'decision' ? need.options.map((option) => ({ label: option.label, run: () => pick(option.id) })) : [{ label: 'Carry on', run: () => act.carryOn(need) }],
+      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { who: need.agent, text: need.question ?? need.text, options: need.options, pick, ...(need.own && need.kind === 'answer' && say ? { say: (text: string) => say(need, text) } : {}) } } : {}),
+      ...(chatTitle ? { chatTitle } : {}),
       open: () => act.openChat(need.chatId),
-      chat: { sessionId: need.sessionId, questionId: need.questionId, chatId: need.chatId, runId: need.runId, asks: need.kind === 'answer' || need.kind === 'decision' },
+      chat,
     });
   }
   return [...rows.filter((row) => row.status === 'prob'), ...rows.filter((row) => row.status !== 'prob')];

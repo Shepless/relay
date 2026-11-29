@@ -21,6 +21,8 @@ export interface Need {
   milestoneId?: string;
   /** What an agent asks, when that is what is waited on: a slice whose own job asks carries it too. */
   ask?: NeedsYou;
+  /** Several questions of one agent's own, open at once: one thing to answer, together (`ask` is the first of them). */
+  deck?: NeedsYou[];
 }
 
 export const SLICE_STATE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed', stopped: 'stopped' } as const;
@@ -99,6 +101,30 @@ export function milestoneStanding(milestone: Pick<PlanMilestone, 'slices' | 'rec
 /** The key of something an agent asks: the same in the list and on every row made from it. */
 export const askKey = (need: Pick<NeedsYou, 'sessionId' | 'questionId' | 'gateId' | 'kind'>): string => `need:${need.sessionId}:${need.questionId ?? need.gateId ?? need.kind}`;
 
+/** The key of several questions one agent asks at once: one thing in the list, whichever of them is first. */
+export const deckKey = (sessionId: string): string => `need:${sessionId}:questions`;
+
+/**
+ * What agents ask, each thing once, in the order asked: one by one, except that several questions of one agent's
+ * own that are open at once (`own`: asked with its `ask_user`, not a card that guards something) are one thing, a
+ * deck, answered together. Never what the agent in charge asks in the project's own chat (`projectAsks`).
+ */
+export function asksOf(dashboard: Dashboard | undefined): { key: string; ask: NeedsYou; deck?: NeedsYou[] }[] {
+  const own = new Set(dashboard?.projectChats ?? []);
+  const asks = (dashboard?.needsYou ?? []).filter((ask) => !own.has(ask.sessionId));
+  const together = (ask: NeedsYou) => (ask.own === true && ask.kind === 'answer' ? asks.filter((other) => other.own === true && other.kind === 'answer' && other.sessionId === ask.sessionId) : [ask]);
+  const out: { key: string; ask: NeedsYou; deck?: NeedsYou[] }[] = [];
+  for (const ask of asks) {
+    const deck = together(ask);
+    if (deck.length < 2) {
+      out.push({ key: askKey(ask), ask });
+    } else if (deck[0] === ask) {
+      out.push({ key: deckKey(ask.sessionId), ask, deck });
+    }
+  }
+  return out;
+}
+
 /** Something asked, as far as tying it to a slice goes. */
 export interface Asked {
   key: string;
@@ -149,8 +175,7 @@ export const needsCount = (needs: Need[], dashboard: Dashboard | undefined): num
  * (`projectAsks`), and what Relay itself suggests is a note in that chat.
  */
 export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined): Need[] {
-  const own = new Set(dashboard?.projectChats ?? []);
-  const asks = (dashboard?.needsYou ?? []).filter((ask) => !own.has(ask.sessionId)).map((ask) => ({ key: askKey(ask), chatId: ask.chatId, runId: ask.runId, asks: ask.kind === 'answer' || ask.kind === 'decision', ask }));
+  const asks = asksOf(dashboard).map(({ key, ask, deck }) => ({ key, chatId: ask.chatId, runId: ask.runId, asks: ask.kind === 'answer' || ask.kind === 'decision', ask, deck }));
   const slices = (plan?.milestones ?? []).flatMap((milestone) => milestone.slices);
   const tied = asksOfSlices(slices, asks);
   const needs: Need[] = [];
@@ -158,7 +183,7 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
     const asked = asks.find((candidate) => candidate.key === tied.get(slice.specPath));
     const why = asked ? asked.ask.kind : slicePhase(slice) === 'done' ? null : sliceWaits(slice, plan?.planReview ?? 'required');
     if (why) {
-      needs.push({ key: `slice:${slice.specPath}`, about: 'slice', why, specPath: slice.specPath, ...(asked ? { ask: asked.ask } : {}) });
+      needs.push({ key: `slice:${slice.specPath}`, about: 'slice', why, specPath: slice.specPath, ...(asked ? { ask: asked.ask, ...(asked.deck ? { deck: asked.deck } : {}) } : {}) });
     }
   }
   for (const milestone of plan?.milestones ?? []) {
@@ -169,7 +194,7 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   }
   const taken = new Set(tied.values());
   for (const asked of asks.filter((candidate) => !taken.has(candidate.key))) {
-    needs.push({ key: asked.key, about: 'chat', why: asked.ask.kind, ask: asked.ask });
+    needs.push({ key: asked.key, about: 'chat', why: asked.ask.kind, ask: asked.ask, ...(asked.deck ? { deck: asked.deck } : {}) });
   }
   return needs;
 }

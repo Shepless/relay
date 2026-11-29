@@ -183,6 +183,14 @@ export const runtimeRequests = {
     params: z.object({ sessionId, questionId: z.string().min(1), answer: questionAnswerSchema }),
     result: itemSchema,
   },
+  /**
+   * The owner's answers to several questions of an agent's own, given together: each is answered (an option, or
+   * their words) or skipped, and the agent is told all of them in one message.
+   */
+  'session.answers': {
+    params: z.object({ sessionId, answers: z.array(z.object({ questionId: z.string().min(1), answer: z.union([questionAnswerSchema, z.object({ skip: z.literal(true) })]) })).min(1) }),
+    result: z.object({ answered: z.number(), skipped: z.number() }),
+  },
   'session.setOption': {
     params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
     result: sessionSchema,

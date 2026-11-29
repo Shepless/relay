@@ -18,6 +18,7 @@ import { mergeTranscript } from './transcript';
 import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { EarlierChats, FileModal } from '../shell/Sections';
+import { DECK_START, Deck, deckBack, deckGo, deckNext, deckPick, deckSent, type DeckState } from './Deck';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
 let ordinal = 0;
@@ -567,7 +568,13 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.ok(html.indexOf('All three investigations') < html.indexOf('k-ask'), 'the question comes after the answer');
     assert.match(html, /<div class="k-ask-head">Lead asks<\/div>/);
     assert.equal(count(html, 'class="k-ask-opt"'), 2);
-    assert.equal(count(html, '<button'), 2, 'the only buttons are its answers');
+    // (its own question: under its answers, a box for the owner's own words, with Send; "Or write your own answer below." is gone)
+    assert.match(html, /<\/div><div class="k-own"><input class="k-input k-ask-own" type="text" placeholder="Something else…" aria-label="Your own answer" value=""\/><button type="button" class="k-btn k-btn-sm" disabled="">Send<\/button><\/div><\/div>/);
+    assert.doesNotMatch(html, /Or write your own answer below/);
+    assert.equal(count(html, '<button'), 3, 'the only buttons are its answers, and Send for the owner’s own');
+    // A card that guards something (a decision on a job) takes only its own buttons: no box
+    const guard = exchangesOf(buildTranscript([t2], [item('user_message', 't2', { text: 'go' }), ask('open', { gateId: 'g1' })]), null, stepTitle);
+    assert.doesNotMatch(renderToStaticMarkup(<ExchangeView exchange={guard[0]} actions={actions} agent="Lead" />), /k-own|k-ask-own/);
     // Answered in the chat: the card goes, and the next thing the owner says answers it
     const answered = exchangesOf(buildTranscript([t2, t3], [item('user_message', 't2', { text: 'go' }), ask('cancelled', { inChat: true }), item('user_message', 't3', { text: 'Lets build these out as a milestone' })]), null, stepTitle);
     assert.deepEqual([answered[0].questions.length, answered[1].opening?.kind === 'you' && answered[1].opening.answering], [0, 'How would you like to proceed with these 5 Pose Studio fix slices?']);
@@ -575,6 +582,82 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     // Answered on the card: the agent is told "The user answered …", and the owner sees their answer and its question
     const card = exchangesOf(buildTranscript([t3], [item('user_message', 't3', { text: 'The user answered "Which approach do you want?":\n\nTest a few prompt styles first' })]), null, stepTitle);
     assert.deepEqual(card[0].opening?.kind === 'you' && [card[0].opening.text, card[0].opening.answering], ['Test a few prompt styles first', 'Which approach do you want?']);
+    // (as the engine writes it: a message from Relay, in the owner's name. It is the owner's answer, never "Relay asked Lead …")
+    const t4 = turn('t4', 4, 'system', 'ended');
+    const real = exchangesOf(buildTranscript([t4], [item('user_message', 't4', { text: 'The user answered "Which approach do you want?":\n\nTest a few prompt styles first', source: 'system', from: 'user' })]), null, stepTitle);
+    assert.deepEqual(real[0].opening?.kind === 'you' && [real[0].opening.text, real[0].opening.answering], ['Test a few prompt styles first', 'Which approach do you want?']);
+    assert.match(renderToStaticMarkup(<ExchangeView exchange={real[0]} actions={actions} agent="Lead" />), /^<section class="k-ex" data-turn="t4"><div class="k-you"><span class="k-you-re" title="Which approach do you want\?">↩ Answering Lead: Which approach do you want\?<\/span>Test a few prompt styles first/);
+    // (Relay's own request to a chat is still its quiet line)
+    const kick = exchangesOf(buildTranscript([t4], [item('user_message', 't4', { text: 'Build the roadmap slice specified in .relay/milestones/M1/01-a.md', source: 'system' })]), null, stepTitle);
+    assert.equal(kick[0].opening?.kind, 'kickoff');
+  });
+
+  test('several questions at once are one deck: one at a time, each answer kept, Back, Skip or Next, the answers to look over, and one Send (screens B1 to B4)', () => {
+    const t2 = turn('t2', 2, 'user', 'ended');
+    const q = (id: string, title: string, options: string[], more: Record<string, unknown> = {}) => item('question', 't2', { questionKind: options.length ? 'choice' : 'text', title, options: options.map((label) => ({ id: label, label })), state: 'open', origin: 'runtime', questionId: id, ...more }, { itemId: id });
+    const q1 = q('q1', 'Ready to restart `wan-editor-backend-dev`?', ['Yes — sync latest DB and restart now', 'No — I will restart the containers myself when ready']);
+    const q2 = q('q2', 'Which characters should the rig be checked on?', ['Tammy and Amazon', 'Every character']);
+    const q3 = q('q3', 'Existing T-pose characters must come out the same. Add a test that fails if one changes?', ['Yes', 'No']);
+    const ids = ['q1', 'q2', 'q3'];
+    // How it moves, as plain steps: a picked answer moves on by itself; what is typed is kept by Next (or Enter); an
+    // empty box skips; Back keeps everything
+    const picked = deckPick(DECK_START, ids, 'Yes — sync latest DB and restart now');
+    assert.deepEqual(picked, { at: 1, answers: { q1: { optionId: 'Yes — sync latest DB and restart now' } } });
+    const typed = deckNext(picked, ids, '  Tammy and Black Alpha: one female, one male ');
+    assert.deepEqual([typed.at, typed.answers.q2], [2, { text: 'Tammy and Black Alpha: one female, one male' }]);
+    const skipped = deckNext(typed, ids, '');
+    assert.deepEqual([skipped.at, skipped.answers.q3], [3, undefined], 'past the last question: the answers to look over');
+    assert.deepEqual(deckBack(skipped).at, 2);
+    assert.deepEqual(deckBack(deckBack(deckBack(deckBack(skipped)))).at, 0, 'never before the first');
+    assert.deepEqual(deckGo(skipped, 1).answers, skipped.answers, 'going back to change one keeps the others');
+    // (an answer typed before, with the box emptied: taken back; an answer picked before, with an empty box: kept)
+    assert.equal(deckNext(deckGo(skipped, 1), ids, '').answers.q2, undefined);
+    assert.deepEqual(deckNext(deckGo(skipped, 0), ids, '').answers.q1, { optionId: 'Yes — sync latest DB and restart now' });
+    assert.deepEqual(deckSent(skipped, ids), [
+      { questionId: 'q1', answer: { optionId: 'Yes — sync latest DB and restart now' } },
+      { questionId: 'q2', answer: { text: 'Tammy and Black Alpha: one female, one male' } },
+      { questionId: 'q3', answer: { skip: true } },
+    ]);
+
+    // In the chat they are one card, not three; a card that guards something stays by itself beside it
+    const exchange = exchangesOf(buildTranscript([t2], [item('user_message', 't2', { text: 'go' }), item('assistant_message', 't2', { text: 'Before I build this I need three answers.' }), q1, q2, q3]), null, stepTitle)[0];
+    const inChat = renderToStaticMarkup(<ExchangeView exchange={exchange} actions={actions} agent="Lead" />);
+    assert.equal(count(inChat, 'class="k-ask k-deck"'), 1);
+    assert.equal(count(inChat, 'class="k-ask"'), 0);
+    const deck = (initial: DeckState) => renderToStaticMarkup(<Deck questions={[q1, q2, q3]} agent="Lead" onSend={() => undefined} initial={initial} />);
+    // B1: question 1 of 3, not answered: its answers numbered, the box under them, and Skip (no Back on the first)
+    assert.equal(
+      deck(DECK_START),
+      '<div class="k-ask k-deck" role="group" aria-label="Lead asks, question 1 of 3"><div class="k-ask-head k-deck-head"><span>Lead asks</span><span class="k-deck-n">1 of 3</span></div>' +
+        '<div class="k-ask-q">Ready to restart `wan-editor-backend-dev`?</div>' +
+        '<div class="k-ask-opts"><button type="button" class="k-ask-opt"><kbd>1</kbd><span>Yes — sync latest DB and restart now</span></button><button type="button" class="k-ask-opt"><kbd>2</kbd><span>No — I will restart the containers myself when ready</span></button>' +
+        '<input class="k-input k-ask-own" type="text" placeholder="Something else…" aria-label="Your own answer" value=""/></div>' +
+        '<div class="k-deck-nav"><span class="k-grow"></span><button type="button" class="k-btn k-btn-sm">Skip</button></div></div>',
+    );
+    // B2: question 2 of 3, 1 answered; typed into the box (kept by going on): Back, and Next where Skip was
+    const second = deck(typed.at === 2 ? deckGo(typed, 1) : typed);
+    assert.match(second, /aria-label="Lead asks, question 2 of 3">.*<span class="k-deck-n">2 of 3 · 2 answered<\/span>/);
+    assert.match(second, /<input class="k-input k-ask-own" type="text" placeholder="Something else…" aria-label="Your own answer" value="Tammy and Black Alpha: one female, one male"\/><\/div><div class="k-deck-nav"><button type="button" class="k-btn k-btn-sm">Back<\/button><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-primary k-btn-sm" title="Keeps your answer and goes on \(Enter\)">Next<\/button><\/div>/);
+    assert.match(deck(picked), /<span class="k-deck-n">2 of 3 · 1 answered<\/span>.*>Skip<\/button>/, 'not answered yet: Skip');
+    // (a question answered by one of its own answers shows which, when it is looked at again)
+    assert.match(deck(deckGo(skipped, 0)), /<button type="button" class="k-ask-opt" aria-pressed="true"><kbd>1<\/kbd><span>Yes — sync latest DB and restart now<\/span><\/button><button type="button" class="k-ask-opt"><kbd>2<\/kbd>.*>Next<\/button>/);
+    // B3: your answers, each to change with a click, the skipped one said, and Send
+    assert.equal(
+      deck(skipped),
+      '<div class="k-ask k-deck" role="group" aria-label="Lead asks, your answers"><div class="k-ask-head k-deck-head"><span>Lead asks</span><span class="k-deck-n">Your answers · 2 of 3</span></div><div class="k-rev">' +
+        '<button type="button" class="k-rev-row" title="Change this answer"><span class="k-rev-n">1</span><span class="k-rev-q">Ready to restart `wan-editor-backend-dev`?</span><span class="k-rev-a">Yes — sync latest DB and restart now</span></button>' +
+        '<button type="button" class="k-rev-row" title="Change this answer"><span class="k-rev-n">2</span><span class="k-rev-q">Which characters should the rig be checked on?</span><span class="k-rev-a">Tammy and Black Alpha: one female, one male</span></button>' +
+        '<button type="button" class="k-rev-row" title="Change this answer"><span class="k-rev-n">3</span><span class="k-rev-q">Existing T-pose characters must come out the same. Add a test that fails if one changes?</span><span class="k-rev-a"><span class="k-chip">Skipped</span></span></button>' +
+        '</div><div class="k-deck-nav"><button type="button" class="k-btn k-btn-sm">Back</button><span class="k-grow"></span><button type="button" class="k-btn k-btn-primary k-btn-sm">Send</button></div></div>',
+    );
+    // B4: sent, they are one message of the owner's in the chat, a line per answer
+    const t5 = turn('t5', 5, 'system', 'ended');
+    const sent = exchangesOf(buildTranscript([t5], [item('user_message', 't5', { text: 'The user answered your 3 questions together (2 answered, 1 skipped): …', source: 'system', from: 'user', answers: [{ question: 'Ready to restart?', answer: 'Yes' }, { question: 'Which characters?', answer: 'Tammy and Black Alpha' }, { question: 'Add a test?', answer: null }] }, { createdAt: new Date(2026, 10, 24, 23, 34).getTime() })]), null, stepTitle);
+    assert.match(
+      renderToStaticMarkup(<ExchangeView exchange={sent[0]} actions={actions} agent="Lead" />),
+      /^<section class="k-ex" data-turn="t5"><div class="k-you"><span class="k-you-re" title="Lead’s 3 questions">↩ Answering Lead: 3 questions<\/span><span class="k-answers"><span class="k-ans"><span class="k-ans-q">Ready to restart\?<\/span><span class="k-ans-a">Yes<\/span><\/span><span class="k-ans"><span class="k-ans-q">Which characters\?<\/span><span class="k-ans-a">Tammy and Black Alpha<\/span><\/span><span class="k-ans"><span class="k-ans-q">Add a test\?<\/span><span class="k-ans-a">Skipped<\/span><\/span><\/span><span class="k-you-t">[^<]+<\/span><\/div><\/section>$/,
+    );
+    assert.doesNotMatch(renderToStaticMarkup(<ExchangeView exchange={sent[0]} actions={actions} agent="Lead" />), /The user answered your/, 'Relay’s wording for the agent is not shown to the owner');
   });
 
   test('a note from Relay stands by itself in the thread: who and when, what it says, its buttons and "Not now"; at rest, one line on what became of it', () => {

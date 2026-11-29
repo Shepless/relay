@@ -20,6 +20,7 @@ export function inboxActs(bridge: Bridge, feedback: Feedback, openChat: (session
   return {
     openChat,
     answer: (need, optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => told(answer)),
+    say: (need, text) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { text } }).then((answer) => told(answer)),
     decide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => told(answer)),
     carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
   };
