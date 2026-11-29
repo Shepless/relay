@@ -31,6 +31,8 @@ export const sliceRecordSchema = z.object({
   stamp: z.string().nullable().optional(),
   /** How big a check its build gets, as `riskOf` (src/runtime/review/risk.ts) decided it: null until it is decided. */
   tier: z.enum(['small', 'normal', 'ui', 'risky']).nullable().optional(),
+  /** What it does now, in one sentence, as its builder said in its last report (`doesNow`): the done card's "Does now". */
+  doesNow: z.string().nullable().optional(),
 });
 export type SliceRecord = z.infer<typeof sliceRecordSchema>;
 
@@ -44,6 +46,20 @@ export const sliceProgressSchema = z.object({
   since: z.number(),
 });
 export type SliceProgress = z.infer<typeof sliceProgressSchema>;
+
+/**
+ * A done slice as the owner is shown it (Part E, the done card; `Runtime.delivered`): what it does now, its proof in
+ * a line, where it is, whether the owner has opened it since, and the backup of their data made just before it was
+ * added (what Revert offers to put back).
+ */
+export const sliceDeliveredSchema = z.object({
+  doesNow: z.string().nullable(),
+  proof: z.string(),
+  where: z.string(),
+  seen: z.boolean(),
+  restore: z.object({ id: z.string(), at: z.number() }).nullable(),
+});
+export type SliceDelivered = z.infer<typeof sliceDeliveredSchema>;
 
 /** The size of a slice's check, in the one word every screen says it in (the badge, the Activity's Check step). */
 export const CHECK_WORD = { small: 'Small', normal: 'Normal', ui: 'UI', risky: 'Risky' } as const;

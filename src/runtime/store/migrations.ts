@@ -643,4 +643,18 @@ CREATE TABLE test_runs (
 CREATE INDEX test_runs_project ON test_runs (project, started_at);
 `,
   },
+  {
+    // Delivered (stage 5, Part E): what a done slice does now, in its builder's one sentence; and when the owner first
+    // opened each done slice, so Home's Done rows show which they have not looked at yet. Slices done before this are
+    // taken as seen: the owner is not handed a dot on every one at once.
+    version: 29,
+    sql: `
+ALTER TABLE slices ADD COLUMN does_now TEXT;
+CREATE TABLE delivered_seen (
+  slice_id TEXT PRIMARY KEY,
+  seen_at INTEGER NOT NULL
+);
+INSERT INTO delivered_seen (slice_id, seen_at) SELECT id, COALESCE(merged_at, updated_at) FROM slices WHERE state = 'done';
+`,
+  },
 ];

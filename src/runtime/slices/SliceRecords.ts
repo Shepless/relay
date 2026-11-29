@@ -7,7 +7,7 @@ import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 
 const COLUMNS = `id, project, spec_path AS specPath, state, reason, run_id AS runId, merge_commit AS mergeCommit, merged_into AS mergedInto,
-  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt, stamp, tier`;
+  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt, stamp, tier, does_now AS doesNow`;
 
 /** How long a slice's chat may take to start its build before a quiet chat means it never will. */
 const STARTING_MS = 3 * 60_000;
@@ -152,6 +152,25 @@ export class SliceRecords {
     const record = this.get(project, specPath);
     const rows = record ? this.deps.core.all<Omit<SliceCheck, 'evidence'> & { evidence: string }>('SELECT check_id AS checkId, n, status, reason, evidence, spec, ruled_by AS ruledBy, ruled_at AS ruledAt, stamp FROM slice_checks WHERE slice_id = ? ORDER BY n', record.id) : [];
     return rows.map((row) => ({ ...row, evidence: JSON.parse(row.evidence) as string[] }));
+  }
+
+  /** When the owner first opened a done slice; null while they have not (Part E: its dot on Home). */
+  seenAt(sliceId: string): number | null {
+    return this.deps.core.get<{ at: number }>('SELECT seen_at AS at FROM delivered_seen WHERE slice_id = ?', sliceId)?.at ?? null;
+  }
+
+  /** The owner opened a done slice: its dot on Home clears, for good. False when it is not done. */
+  seen(project: string, specPath: string): boolean {
+    const record = this.get(project, specPath);
+    if (!record || record.state !== 'done') {
+      return false;
+    }
+    const { core } = this.deps;
+    if (this.seenAt(record.id) === null) {
+      core.run('INSERT OR IGNORE INTO delivered_seen (slice_id, seen_at) VALUES (?, ?)', record.id, core.clock.now());
+      core.emit({ table: 'slices', op: 'update', id: record.id });
+    }
+    return true;
   }
 
   /** The tasks of a slice's plan its builder has ticked as done, by their number in the plan's list. */
@@ -807,6 +826,14 @@ export class SliceRecords {
       // (marked by hand: by whoever said so; stopped: by the owner; anything else Relay moved)
       const by = this.markOf(now);
       this.note(record, 'state', state, reason ?? (marked ? markedLine(marked) : merged || this.sentBackText(record, state)), by && (state === 'stopped' || by.as === state) ? (by.by === 'you' ? 'owner' : by.by || 'relay') : 'relay');
+    }
+    // (what it does now, in its builder's own sentence, kept on the record once its build is approved: the done card's "Does now")
+    if ((state === 'merging' || state === 'awaiting' || state === 'done') && record.runId) {
+      const said = this.deps.store.listTasks(record.runId).filter((task) => task.role === 'build' && typeof (task.result as { doesNow?: unknown } | null)?.doesNow === 'string').at(-1);
+      const doesNow = said ? String((said.result as { doesNow: string }).doesNow).trim() : '';
+      if (doesNow && doesNow !== record.doesNow) {
+        core.run('UPDATE slices SET does_now = ? WHERE id = ?', doesNow, record.id);
+      }
     }
     // (a revision is put up the moment its build is approved: for the owner to review, or to be merged)
     if ((state === 'merging' || state === 'awaiting') && record.state !== 'merging' && record.state !== 'awaiting' && record.runId) {

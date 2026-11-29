@@ -110,6 +110,8 @@ interface LoopProgress {
 /** At most two looks of the check (D.2): after that, the owner decides between a new plan and stopping. */
 const CHECK_LOOKS = 2;
 
+/** What the owner reads on the done slice (stage 5): the builder's one sentence on what the project does now. */
+const DOES_NOW_NOTE = 'When you report it done, give doesNow (required): one plain sentence for the owner on what the project does now, for example "Each note has a Delete button, and Undo brings it back for 8 seconds". Say what it does, not what you did.';
 const BUILDER_NOTE = 'Relay runs the project check itself after you report, on exactly what you leave in the folder. Do not run the full project check yourself; run only what you need while working.';
 /** How an acceptance item's standing is written, so Relay can read it: by the reviewers in their review, or when asked afterwards. */
 const ACCEPTANCE_FORM =
@@ -406,7 +408,7 @@ export class ReviewLoop {
     const proven = planChecks?.items.filter((item) => item.proof === 'tests' && !isWholeSuite(item)) ?? [];
     const suite = planChecks?.items.filter((item) => isWholeSuite(item)) ?? [];
     const suiteNote = suite.length && hasCheck ? `Check${suite.length === 1 ? '' : 's'} ${suite.map((item) => item.n).join(', ')} ${suite.length === 1 ? 'says' : 'say'} the project's tests pass: Relay's own run of them proves ${suite.length === 1 ? 'it' : 'them'}, so name no covering test for ${suite.length === 1 ? 'it' : 'them'}.` : '';
-    let buildSpec = [input.spec, specNote, tasksNote, evidenceNote, proven.length && hasCheck ? coversNote(proven) : '', suiteNote, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
+    let buildSpec = [input.spec, specPath ? DOES_NOW_NOTE : '', specNote, tasksNote, evidenceNote, proven.length && hasCheck ? coversNote(proven) : '', suiteNote, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
     let buildTitle = input.title;
     let reviewedStamp = resumed?.reviewedStamp;
     // Approved before the restart: nothing is built or reviewed again; only what was left is finished

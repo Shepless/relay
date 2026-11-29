@@ -199,7 +199,7 @@ export function ActionCards({ actions, projects }: { actions: (HomeAction & { pr
 }
 
 /** One row of Home's lists: a mark, what it is, a line under it, and when (or a button) at its end. */
-function Row({ tone, project, n, title, line, end, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: string; line: string; end?: ReactNode; onOpen?(): void }) {
+function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: string; line: string; end?: ReactNode; /** Its line is a sentence, which may take two lines. */ says?: boolean; onOpen?(): void }) {
   return (
     <div className="k-hrow" role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={(event) => (onOpen && event.key === 'Enter' ? onOpen() : undefined)}>
       <span className={`k-map-dot k-map-dot-${tone}`} aria-hidden="true" />
@@ -209,7 +209,7 @@ function Row({ tone, project, n, title, line, end, onOpen }: { tone: string; pro
         {title}
       </span>
       <span className="k-hrow-end">{end}</span>
-      <span className="k-hrow-s">{line}</span>
+      <span className={`k-hrow-s${says ? ' k-hrow-says' : ''}`}>{line}</span>
     </div>
   );
 }
@@ -233,7 +233,11 @@ export function WorkingRows({ rows, now, empty }: { rows: { project?: ProjectTag
   );
 }
 
-/** Done in the last seven days, merged last first: where it went in. */
+/**
+ * Done in the last seven days, merged last first (Part E; the signed-off mock-up, screen A): each its title, what it
+ * does now in one sentence, and when, with a dot before the time until the owner has opened it. Its proof, files
+ * and where it is are on its page's done card; the commit is on its page's top line.
+ */
 export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: SliceEntry; open(): void }[]; now: number }) {
   if (!rows.length) {
     return <p className="k-hempty">Nothing finished in the last 7 days.</p>;
@@ -241,7 +245,7 @@ export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: S
   return (
     <div className="k-hrows">
       {rows.map(({ project, entry, open }) => {
-        const commit = entry.slice.record?.mergeCommit;
+        const delivered = entry.slice.delivered;
         return (
           <Row
             key={`${project?.id ?? ''}:${entry.slice.specPath}`}
@@ -249,8 +253,15 @@ export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: S
             project={project}
             n={`${tagOf(entry.milestone.id)} · ${entry.n}`}
             title={entry.slice.title}
-            line={commit ? `Merged as ${commit.slice(0, 7)}` : 'Done'}
-            end={agoOf(entry.slice.record?.mergedAt ?? entry.at ?? now, now)}
+            // (its builder's sentence; a slice done before there was one says what was asked)
+            line={delivered?.doesNow ?? entry.slice.outcome ?? 'Done'}
+            says
+            end={
+              <>
+                {delivered && !delivered.seen ? <span className="k-hrow-new" title="New: you haven’t opened it yet" /> : null}
+                {agoOf(entry.slice.record?.mergedAt ?? entry.at ?? now, now)}
+              </>
+            }
             onOpen={open}
           />
         );

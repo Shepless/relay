@@ -72,6 +72,7 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.plan.stop': async ({ specPath, ask }: { specPath: string; ask?: boolean }) => ({ problem: await plan.stopSlice(specPath, ask) }),
     'host.plan.buildWhenReady': async ({ specPath }: { specPath: string }) => plan.buildWhenReady(specPath),
     'host.plan.unqueue': async ({ specPath }: { specPath: string }) => (plan.unqueue(specPath), {}),
+    'host.plan.seen': async ({ specPath }: { specPath: string }) => (plan.seen(specPath), {}),
     'host.plan.requestChanges': async ({ specPath, text }: { specPath: string; text: string }) => ({ problem: await plan.requestSliceChanges(specPath, text) }),
     'host.slice.notes': async ({ specPath, text }: { specPath: string; text: string }) => plan.sliceNotes(specPath, text),
     'host.slice.changes': async ({ specPath }: { specPath: string }) => {

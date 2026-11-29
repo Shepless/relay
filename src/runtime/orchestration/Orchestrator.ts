@@ -53,6 +53,8 @@ export interface ReportedProof {
   findings?: { text: string; severity?: 'must' | 'small'; file?: string; line?: number }[];
   answers?: { finding: number; answer: 'fixed' | 'disputed'; why?: string }[];
   rulings?: { finding: number; state: 'fixed' | 'dropped' | 'open'; why?: string }[];
+  /** For a slice's build: what it does now, in one sentence for the owner (stage 5, the done card's "Does now"). */
+  doesNow?: string;
 }
 
 /** Mail of these types starts a turn in a session whose turn has ended. `status` only waits to be read. */
@@ -511,7 +513,7 @@ export class Orchestrator {
     // Only the active dispatch may finish its task, and a reported failure is never a completion
     // (a file named with a reason counts as named among its files too)
     const files = [...new Set([...(input.files ?? []), ...(input.changes ?? []).map((change) => change.file)])];
-    const result = { summary: input.summary, files, dispatchId: dispatch.id, ...(input.changes?.length ? { changes: input.changes } : {}), ...(input.verdict ? { verdict: input.verdict } : {}), ...(input.covers?.length ? { covers: input.covers } : {}), ...(input.findings?.length ? { findings: input.findings } : {}), ...(input.answers?.length ? { answers: input.answers } : {}), ...(input.rulings?.length ? { rulings: input.rulings } : {}) };
+    const result = { summary: input.summary, files, dispatchId: dispatch.id, ...(input.changes?.length ? { changes: input.changes } : {}), ...(input.verdict ? { verdict: input.verdict } : {}), ...(input.covers?.length ? { covers: input.covers } : {}), ...(input.findings?.length ? { findings: input.findings } : {}), ...(input.answers?.length ? { answers: input.answers } : {}), ...(input.rulings?.length ? { rulings: input.rulings } : {}), ...(input.doesNow?.trim() ? { doesNow: input.doesNow.trim() } : {}) };
     if (task.state === 'dispatched' || task.state === 'blocked') {
       if (task.state === 'blocked') {
         store.setTaskState(task.id, 'dispatched');

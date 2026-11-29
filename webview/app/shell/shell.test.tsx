@@ -13,7 +13,7 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { mapLayout } from './Roadmap';
-import { ActionCards, HomePage, WorkingRows, homeActions } from './Home';
+import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions } from './Home';
 import { switchKey } from './ProjectSwitch';
 import { initialsOf } from '../projects';
 import { AgentList, AgentSide, ChatList, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, TopicSide } from './Sections';
@@ -1071,7 +1071,8 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     for (const part of ['Actions required', 'Working now', 'Up next', 'Milestones', 'Done in the last 7 days']) {
       assert.ok(html.includes(`aria-label="${part}"`), part);
     }
-    assert.match(html, /Merged as 3f2a91c/);
+    // (the commit is on the slice's own page, not on Home: stage 5)
+    assert.doesNotMatch(html, /Merged as/);
   });
 
   test('a project\'s square has two letters that tell projects apart; ⌘ and a digit picks a project', () => {
@@ -1132,6 +1133,31 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
     assert.match(html, /<span class="k-hrow-end">4 min<\/span><span class="k-hrow-s">Check · Coder: fixing 2 findings<\/span>/);
     assert.match(html, /<span class="k-hrow-end">1 h 10 min<\/span><span class="k-hrow-s">Testing<\/span>/);
     assert.doesNotMatch(html, /usually|ago/);
+  });
+
+  const done = (seen: boolean, doesNow: string | null, extra: Partial<PlanSlice> = {}) => {
+    const one = entry('01');
+    return { ...one, slice: { ...one.slice, outcome: 'I can see the core backend.', delivered: { doesNow, proof: '3 new tests, all 47 pass · 7 of 7 checks proven · checked by Reviewer and UIDesigner, 2 small fixes made', where: 'Live in your running product', seen, restore: null }, ...extra } };
+  };
+
+  test('Done in the last 7 days: the title, what it does now and the time, with a dot until it is opened; no commit', () => {
+    const html = renderToStaticMarkup(<DoneRows rows={[{ entry: done(false, 'It answers every request.'), open: noop }, { entry: done(true, null), open: noop }]} now={NOW} />);
+    assert.match(html, /<span class="k-hrow-n">v1 · 01<\/span>Core backend<\/span><span class="k-hrow-end"><span class="k-hrow-new" title="New: you haven’t opened it yet"><\/span>2h ago<\/span><span class="k-hrow-s k-hrow-says">It answers every request\.<\/span>/);
+    // (opened: no dot; done before there was a sentence: what was asked)
+    assert.match(html, /<span class="k-hrow-end">2h ago<\/span><span class="k-hrow-s k-hrow-says">I can see the core backend\.<\/span>/);
+    assert.equal((html.match(/k-hrow-new/g) ?? []).length, 1);
+    assert.doesNotMatch(html, /Merged as|3f2a91c/);
+  });
+
+  test('a done slice\'s Overview opens with its done card: Asked, Does now, Proof, Where; Asked is not also under the title', () => {
+    const seen: string[] = [];
+    const page = (one: ReturnType<typeof done>) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab="overview" onTab={noop} act={{ ...sliceAct, seen: (specPath) => void seen.push(specPath) }} history={[]} now={NOW} />);
+    const html = page(done(false, 'It answers every request.'));
+    assert.match(html, /<section class="k-box rl-done" aria-label="Done"><dl class="k-facts"><div style="display:contents"><dt>Asked<\/dt><dd>I can see the core backend\.<\/dd><\/div><div style="display:contents"><dt>Does now<\/dt><dd>It answers every request\.<\/dd><\/div><div style="display:contents"><dt>Proof<\/dt><dd>3 new tests, all 47 pass · 7 of 7 checks proven · checked by Reviewer and UIDesigner, 2 small fixes made<\/dd><\/div><div style="display:contents"><dt>Where<\/dt><dd>Live in your running product<\/dd><\/div><\/dl>/);
+    assert.equal((html.match(/I can see the core backend/g) ?? []).length, 1, 'Asked once, in the card');
+    assert.doesNotMatch(html, /k-lede/);
+    // (the commit stays on the page's top line)
+    assert.match(html, /<code class="k-code">3f2a91c<\/code>/);
   });
 });
 

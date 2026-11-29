@@ -196,8 +196,10 @@ const FRONT = /^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
  * it was agreed, stays: a plan changed after it was agreed then reads as changed, and is agreed again.
  * Refused when the plan does not say what it is for, what done means and the work in order.
  */
-export function withPlan(existing: string | undefined, title: string, plan: string): Edited {
-  const front = existing ? (FRONT.exec(existing)?.[0] ?? '') : '';
+export function withPlan(existing: string | undefined, title: string, plan: string, meta?: Record<string, string>): Edited {
+  // (a new plan may carry front matter Relay writes: what it follows or reverts, stage 5)
+  const given = Object.entries(meta ?? {}).filter(([, value]) => value);
+  const front = existing ? (FRONT.exec(existing)?.[0] ?? '') : given.length ? `---\n${given.map(([key, value]) => `${key}: ${value}`).join('\n')}\n---\n` : '';
   const body = plan.replace(/\r\n/g, '\n').replace(FRONT, '').trim();
   const text = `${front}${/^#\s+\S/m.test(body) ? '' : `# ${title}\n\n`}${body}\n`;
   const spec = parseSliceSpec(text, 'plan.md');
@@ -277,6 +279,8 @@ export interface SliceSave extends SliceEdit {
   /** The slice to change, by its plan's path or its file's name. Left out: a new one. */
   slice?: string;
   plan?: string;
+  /** Front matter for a new slice's plan, written by Relay (`follows`, `reverts`, `restore-data`): never an agent's. */
+  meta?: Record<string, string>;
 }
 
 /**
@@ -328,7 +332,7 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
     } catch {
       return { problem: 'its plan could not be read' };
     }
-    const plan = withPlan(before, title, input.plan);
+    const plan = withPlan(before, title, input.plan, before ? undefined : input.meta);
     if ('problem' in plan) {
       return { problem: `${plan.problem}.\n\n${SLICE_PLAN_FORMAT}` };
     }

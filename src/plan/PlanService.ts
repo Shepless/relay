@@ -340,6 +340,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
   const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number): Plan['milestones'][number] => {
           // The engine's own record of each slice that has been started: the only truth about where it is
           const records = new Map(runtime.sliceRecords.list(root).map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
+          // (the product, read once and only when a slice of the milestone is done: where each done slice is)
+          let read: ReturnType<typeof runtime.product.view> | undefined;
+          const product = () => (read ??= runtime.product.view(root));
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
@@ -426,6 +429,10 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
                 evidence: record ? runtime.sliceRecords.evidence(root, slice.specPath).map((entry) => (entry.kind === 'review' && entry.result !== 'passed' ? { ...entry, text: whyNotMet(entry.text || null) } : entry)) : [],
                 revisions: record ? runtime.sliceRecords.revisions(root, slice.specPath) : [],
                 tasks: (slice.spec?.tasks ?? []).map((task, index) => ({ text: task.text, done: task.checked || ticked.has(index + 1) || (!!record && record.state === 'done') })),
+                // (done: its card, from the engine's one reading; the product is read once for the milestone)
+                delivered: record?.state === 'done' ? runtime.delivered(root, slice.specPath, { met: (slice.spec?.acceptance ?? []).filter((item) => ruled.get(item.id)?.status === 'met').length, total: slice.spec?.acceptance.length ?? 0 }, product()) : null,
+                follows: slice.spec?.follows ?? null,
+                reverts: slice.spec?.reverts ?? null,
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,
                 landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string } | null => {
@@ -1381,6 +1388,13 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       changed();
       return { problem: null, queued: true };
+    },
+    /** The owner opened a done slice: its dot on Home clears (stage 5, Part E). */
+    seen(specPath: string): void {
+      const root = rootOf();
+      if (root && runtime.sliceRecords.seen(root, specPath)) {
+        changed();
+      }
     },
     /** Takes a slice out of the queue: it waits for the owner's Build again. */
     unqueue(specPath: string): void {

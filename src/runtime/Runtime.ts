@@ -1,4 +1,4 @@
-import { sliceTarget } from '../shared/contracts/product';
+import { MAIN_TARGET, sliceTarget, type ProductView } from '../shared/contracts/product';
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
@@ -43,7 +43,8 @@ import { SliceRecords } from './slices/SliceRecords';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
-import type { OutcomeReview, SliceRecord } from '../shared/contracts/slices';
+import type { OutcomeReview, SliceDelivered, SliceRecord } from '../shared/contracts/slices';
+import { proofOf } from './board/delivered';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
 import { ProductRuns } from './product/ProductRuns';
 import { UsageService } from './usage/UsageService';
@@ -203,6 +204,30 @@ export class Runtime {
    */
   now(): number {
     return this.core.clock.now();
+  }
+
+  /**
+   * A done slice as the owner is shown it (Part E, the done card and Home's Done row): what it does now (its builder's
+   * sentence), its proof (`proofOf`, the one rule), where it is ("Live in your running product" while the product runs
+   * from the project, else "In your project"), whether the owner has opened it since, and the backup of their data
+   * made just before it was added (B.3a), which Revert offers to put back. Null when it is not done.
+   */
+  delivered(project: string, specPath: string, checks: { met: number; total: number }, product: Pick<ProductView, 'run' | 'backups'>): SliceDelivered | null {
+    const record = this.sliceRecords.get(project, specPath);
+    if (!record || record.state !== 'done') {
+      return null;
+    }
+    const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
+    // (the backup Relay took as it added this slice's job: named after the job, taken before its merge)
+    const title = run?.objective.split('\n')[0].slice(0, 120);
+    const backup = title ? (product.backups ?? []).find((one) => one.why === `before "${title}" reaches the product` && one.at <= (record.mergedAt ?? record.updatedAt)) : undefined;
+    return {
+      doesNow: record.doesNow ?? null,
+      proof: run ? proofOf(this.orchestration, run.id, checks) : '',
+      where: product.run?.state === 'running' && product.run.target === MAIN_TARGET ? 'Live in your running product' : 'In your project',
+      seen: this.sliceRecords.seenAt(record.id) !== null,
+      restore: backup ? { id: backup.id, at: backup.at } : null,
+    };
   }
 
   /**

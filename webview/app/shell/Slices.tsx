@@ -1,13 +1,13 @@
 import { sliceTarget } from '../../../src/shared/contracts/product';
 import type { Running } from '../next/RunControl';
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { ActivityEntry, ActivityKind, ActivityPart, Failure, SentBack, SliceEvent, SliceKnowledge } from '../../../src/shared/contracts/slices';
 import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Box, Changes, CheckBadge, Code, Delta, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
+import { About, BarActions, Box, Changes, CheckBadge, Code, Delta, Empty, Facts, FileRow, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -58,6 +58,8 @@ export interface SliceActions {
   stop?(specPath: string): void;
   /** The owner's notes on lines of its change, sent together; resolves once sent (true) or refused. */
   notes?(specPath: string, text: string): Promise<boolean>;
+  /** The owner opened a done slice: its dot on Home clears. */
+  seen?(specPath: string): void;
 }
 
 /**
@@ -590,8 +592,8 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
     ) : null;
   }
   if (phase === 'done') {
-    // (nothing to say on a done slice's Overview: its steps say it is merged)
-    return null;
+    // (what it does now, its proof and where it is: the done card)
+    return <DoneCard bridge={bridge} entry={entry} act={act} />;
   }
   if (entry.group === 'needs') {
     // (approved, and merging by itself is turned off)
@@ -607,6 +609,39 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
   }
   // (being built, tested, reviewed or merged: nothing is said here, the steps above the tabs say it (the owner, 2026-11-27))
   return null;
+}
+
+/**
+ * A done slice's card, at the top of its Overview (Part E; the signed-off mock-up, screen B): what was asked (its
+ * plan's Outcome, beside what it does now so the two can be compared), what it does now, its proof, where it is,
+ * and its files, each opening its change. Read from the engine's one reading (`delivered`); nothing worked out here.
+ */
+function DoneCard({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry; act: SliceActions }) {
+  const { slice } = entry;
+  const delivered = slice.delivered;
+  const changes = useView<SliceChanges | null>(bridge, `changes:${slice.specPath}`);
+  const files = changes?.from === 'merge' ? changes.files : [];
+  const rows: [string, ReactNode][] = [
+    ...(slice.outcome ? [['Asked', slice.outcome] as [string, ReactNode]] : []),
+    ...(delivered?.doesNow ? [['Does now', delivered.doesNow] as [string, ReactNode]] : []),
+    ...(delivered?.proof ? [['Proof', delivered.proof] as [string, ReactNode]] : []),
+    ...(delivered ? [['Where', delivered.where] as [string, ReactNode]] : []),
+  ];
+  return (
+    <section className="k-box rl-done" aria-label="Done">
+      <Facts rows={rows} />
+      {files.length ? (
+        <>
+          <Label>Files</Label>
+          <div className="k-files">
+            {files.map((file) => (
+              <FileRow key={file.path} path={file.path} added={file.binary ? null : file.added} removed={file.binary ? null : file.removed} from={file.from ?? undefined} status={file.status === 'added' ? 'added' : file.status === 'removed' ? 'deleted' : 'modified'} title="Open its change" onClick={() => act.openFile(file.path)} />
+            ))}
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
 }
 
 /** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, and its plan as written. */
@@ -1369,6 +1404,13 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
   const chat = slice.chatId ?? slice.sessionId;
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
   const stands = standingOf(entry);
+  // (opening a done slice the owner has not looked at yet clears its dot on Home)
+  const unseen = phase === 'done' && slice.delivered?.seen === false;
+  useEffect(() => {
+    if (unseen) {
+      act.seen?.(slice.specPath);
+    }
+  }, [slice.specPath, unseen]);
   return (
     <>
       <PageTitle>{slice.title}</PageTitle>
@@ -1401,7 +1443,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
         chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
         heading={slice.title}
       >
-        {slice.outcome || lineOf(slice)}
+        {phase === 'done' && slice.delivered ? null : slice.outcome || lineOf(slice)}
       </About>
       <Steps entry={entry} history={history} now={now} />
       <div className="k-tabs" role="tablist">
