@@ -532,6 +532,85 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual(items(other).filter((item) => item.kind === 'notice'), []);
   });
 
+  test("a message to a closed chat is in the chat before its agent is live, and is sent once it is; a second one sent meanwhile waits behind it, in order", async () => {
+    const coder = await open('Coder');
+    send(coder, script({ say: 'one' }));
+    await runtime.sessions.settled(coder.id);
+    value(await runtime.sessions.close(coder.id));
+    assert.equal(state(coder), 'stopped');
+    // The request answers with the turn written; the agent is only starting
+    const second = value((await runtime.request('session.send', { sessionId: coder.id, text: script({ say: 'two' }) })) as Outcome<Turn>);
+    assert.equal(second.state, 'queued');
+    assert.deepEqual([runtime.sessions.isLive(coder.id), state(coder)], [false, 'starting']);
+    const transcript = value((await runtime.request('session.transcript', { sessionId: coder.id })) as Outcome<{ turns: Turn[]; items: Item[] }>);
+    assert.deepEqual(transcript.turns.map((turn) => turn.state), ['ended', 'queued']);
+    assert.equal(transcript.items.at(-1)?.turnId, second.id);
+    assert.equal(transcript.items.at(-1)?.kind, 'user_message');
+    // Another message while it starts: queued behind the first, not refused
+    const third = value((await runtime.request('session.send', { sessionId: coder.id, text: script({ say: 'three' }) })) as Outcome<Turn>);
+    assert.deepEqual([third.state, third.ordinal > second.ordinal, runtime.sessions.isLive(coder.id)], ['queued', true, false]);
+    // (interrupting is for an agent at work: one still starting has nothing to interrupt)
+    assert.equal((await runtime.request('session.interrupt', { sessionId: coder.id, text: 'now' })).ok, false);
+    await runtime.sessions.settled(coder.id);
+    assert.equal(items(coder).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('|'), 'one|two|three');
+    assert.deepEqual(runtime.journal.listTurns(coder.id).map((turn) => turn.state), ['ended', 'ended', 'ended']);
+    assert.equal(state(coder), 'idle');
+    // One start, for both messages
+    assert.equal(world.logged.filter((entry) => entry.event === 'session.opened' && entry.facts.sessionId === coder.id).length, 2);
+    // A chat that failed or was cut off is the owner's to resume: a message to it is still refused, and nothing is written
+    value(runtime.journal.setSessionState(coder.id, 'failed'));
+    await runtime.sessions.close(coder.id);
+    assert.deepEqual([state(coder), runtime.sessions.isLive(coder.id)], ['failed', false]);
+    const before = items(coder).length;
+    assert.equal((await runtime.request('session.send', { sessionId: coder.id, text: 'y' })).ok, false);
+    assert.equal(items(coder).length, before);
+  });
+
+  test("a start that fails while a message waits is tried once more, then said on that turn with what was tried; the message is kept, and goes when the chat is resumed", async () => {
+    const coder = await open('Coder');
+    send(coder, script({ say: 'one' }));
+    await runtime.sessions.settled(coder.id);
+    value(await runtime.sessions.close(coder.id));
+    world.fakeArgs = ['--fail-start'];
+    const waiting = value((await runtime.request('session.send', { sessionId: coder.id, text: script({ say: 'two' }) })) as Outcome<Turn>);
+    await runtime.sessions.settled(coder.id);
+    assert.equal(state(coder), 'failed');
+    assert.equal(world.logged.filter((entry) => entry.event === 'session.open_retried').length, 1);
+    const notice = items(coder).find((item) => item.kind === 'notice' && item.payload.noticeKind === 'runner_start_failed');
+    assert.deepEqual([notice?.turnId, notice?.payload.unsent, notice?.payload.tried, notice?.hidden], [waiting.id, true, 2, false]);
+    assert.equal(typeof notice?.payload.text, 'string');
+    // The message is kept, as it was written
+    assert.equal(runtime.journal.getTurn(waiting.id)?.state, 'queued');
+    // Its AI tool works again; the owner resumes the chat: the message that waited is sent, and the failure is no longer said
+    world.fakeArgs = [];
+    value((await runtime.request('session.resume', { sessionId: coder.id })) as Outcome<Session>);
+    await runtime.sessions.settled(coder.id);
+    assert.equal(items(coder).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('|'), 'one|two');
+    assert.equal(runtime.journal.getItem(coder.id, notice?.itemId ?? '')?.hidden, true);
+    assert.equal(runtime.journal.getTurn(waiting.id)?.state, 'ended');
+  });
+
+  test("a new chat with a first message: the chat and the message are there at once, its agent starts behind them, and what was picked for it is set before the message goes", async () => {
+    world.fakeArgs = ['--options'];
+    const started = value((await runtime.request('session.start', { agentName: 'Coder', cwd: world.dir, model: 'Fast', text: script({ say: 'hello' }) })) as Outcome<Session>);
+    assert.deepEqual([started.state, runtime.sessions.isLive(started.id)], ['starting', false]);
+    assert.deepEqual(runtime.journal.listTurns(started.id).map((turn) => [turn.source, turn.state]), [['user', 'queued']]);
+    assert.deepEqual(items(started).map((item) => item.kind), ['user_message']);
+    await runtime.sessions.settled(started.id);
+    assert.deepEqual(runtime.journal.listTurns(started.id).map((turn) => turn.state), ['ended']);
+    assert.ok(items(started).some((item) => item.kind === 'assistant_message' && item.payload.text === 'hello'));
+    const model = ((runtime.journal.getSession(started.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'model');
+    assert.equal(model?.current, 'fake-fast');
+    assert.equal(runtime.journal.getSession(started.id)?.runner?.byOwner, true);
+    // One that cannot start: the chat is there with the message, and why is said on it
+    world.fakeArgs = ['--fail-start'];
+    const failed = value((await runtime.request('session.start', { agentName: 'Coder', cwd: world.dir, text: 'hi' })) as Outcome<Session>);
+    await runtime.sessions.settled(failed.id);
+    assert.equal(state(failed), 'failed');
+    const turn = runtime.journal.listTurns(failed.id)[0];
+    assert.deepEqual(items(failed).map((item) => [item.kind, item.turnId === turn.id, item.payload.unsent ?? null]), [['user_message', true, null], ['notice', true, true]]);
+  });
+
   test('a chat marked done closes its agent at once; a message to it starts the agent again and opens the chat', async () => {
     const coder = await open('Coder');
     send(coder, script({ say: 'done' }));

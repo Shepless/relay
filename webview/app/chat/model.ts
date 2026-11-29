@@ -95,7 +95,8 @@ export function chatStatus(session: Session, turns: Turn[], items: Item[]): Chat
     busy,
     queued,
     openQuestions: items.filter((item) => item.kind === 'question' && item.payload.state === 'open').length,
-    held: !busy && queued > 0 && !needsResume && !closed,
+    // (a message waiting for the chat's agent to start is not waiting for the owner: it goes when the agent is live)
+    held: !busy && queued > 0 && !needsResume && !closed && session.state !== 'starting',
     needsResume,
     closed,
   };

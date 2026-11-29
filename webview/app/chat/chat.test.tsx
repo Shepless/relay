@@ -13,7 +13,7 @@ import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
 import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, keptHelping, readHelping, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts, type Helping } from './model';
-import { ExchangeView, Lightbox, routeSaid, sameExchange, unsaid } from './Exchange';
+import { ExchangeView, Lightbox, noticeSaid, routeSaid, sameExchange, unsaid } from './Exchange';
 import { mergeTranscript } from './transcript';
 import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
@@ -707,6 +707,11 @@ suite('A chat draws only what changed (docs/plans/performance.md, items 9, 10)',
     assert.deepEqual(drawn, [1]);
     assert.equal(before[0].sig, grown[0].sig);
     assert.notEqual(before[0], grown[0]);
+    // Measured (docs/plans/performance.md): in a chat of 150 exchanges, one is drawn when the last one's reply grows
+    const many = Array.from({ length: 150 }, (_, index) => ({ turn: turn(`m${index}`, index + 1, 'user', index === 149 ? 'running' : 'ended'), asked: item('user_message', `m${index}`, { text: `question ${index}` }), said: item('assistant_message', `m${index}`, { text: `answer ${index}` }) }));
+    const long = (last: Item) => exchangesOf(buildTranscript(many.map((one) => one.turn), many.flatMap((one, index) => [one.asked, index === 149 ? last : one.said])), '/work/project', stepTitle);
+    const [was, is] = [long(many[149].said), long({ ...many[149].said, revision: 2, payload: { text: 'answer 149, growing' } })];
+    assert.deepEqual([was.length, was.filter((exchange, index) => !sameExchange(props(exchange), props(is[index]))).length], [150, 1]);
     // The turn ending draws its exchange again; so does another agent's name or another folder
     const ended = exchangesOf(buildTranscript([turns[0], { ...turns[1], state: 'ended', endedAt: 5 }], [asked, answered, second, step]), '/work/project', stepTitle);
     assert.equal(sameExchange(props(before[1]), props(ended[1])), false);
@@ -876,5 +881,42 @@ suite('An open chat reads only what changed (docs/plans/performance.md, item 9c 
     // (anything that is not a step is as it was: the very same object)
     assert.equal(slimItem(items[0]), items[0]);
     assert.ok(JSON.stringify(slim).length < JSON.stringify(items).length / 10);
+  });
+});
+
+suite("The owner's message shows at once (docs/plans/performance.md, item 8)", () => {
+  setup(() => {
+    ordinal = 0;
+  });
+
+  test('a message waiting for its chat to start is in the chat, said to be waiting; it is not held for the owner to continue', () => {
+    const turns = [turn('t1', 1, 'user', 'queued')];
+    const items = [item('user_message', 't1', { text: 'build the grid' })];
+    const html = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, items), null, stepTitle)[0]} actions={actions} agent="Lead" />);
+    assert.match(html, /<div class="k-you">build the grid<span class="k-you-t">Waiting to send<\/span><\/div>/);
+    assert.doesNotMatch(html, /k-reply|k-ev/);
+    // (starting: the message goes by itself when the agent is live; nothing asks the owner to continue)
+    assert.deepEqual([chatStatus(session('starting'), turns, items).held, chatStatus(session('starting'), turns, items).queued], [false, 1]);
+    // (an agent that is live with a message held, after a stop: that one is the owner's to continue, as before)
+    assert.equal(chatStatus(session('idle'), turns, items).held, true);
+  });
+
+  test('a start that failed is said on the waiting message, with what was tried and that the message is kept; signing in is offered there', () => {
+    const turns = [turn('t1', 1, 'user', 'queued')];
+    const asked = item('user_message', 't1', { text: 'build the grid' });
+    const failed = item('notice', 't1', { noticeKind: 'runner_start_failed', text: 'spawn claude-code-acp ENOENT.', unsent: true, tried: 2 });
+    const html = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, [asked, failed]), null, stepTitle)[0]} actions={actions} agent="Lead" />);
+    assert.match(html, /Waiting to send<\/span><\/div><div class="k-ev k-ev-bad"><i aria-hidden="true"><\/i><span>Relay tried twice to start this chat&#x27;s AI tool and it did not start: spawn claude-code-acp ENOENT\. Your message is kept: it is sent when the chat&#x27;s agent is started again\.<\/span><\/div>/);
+    assert.doesNotMatch(html, /Retry|Try again/);
+    assert.equal(noticeSaid(item('notice', 't1', { noticeKind: 'resume_busy', unsent: true, tried: 1 })), "Relay tried once to start this chat's AI tool and it did not start: its earlier conversation is still in use by its AI tool. Your message is kept: it is sent when the chat's agent is started again.");
+    // (the same notice with no message waiting is said as it always was)
+    assert.equal(noticeSaid(item('notice', null, { noticeKind: 'runner_start_failed', text: 'no such tool' })), "The agent's AI tool could not be started: no such tool");
+    // Its AI tool needs a sign-in first: the ways to sign in, under the message
+    const signIn = item('notice', 't1', { noticeKind: 'sign_in_needed', methods: [{ id: 'login', name: 'Log in with your account' }], unsent: true });
+    const asks = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, [asked, signIn]), null, stepTitle)[0]} actions={actions} agent="Lead" />);
+    assert.match(asks, /Waiting to send<\/span><\/div><div class="k-ask" role="group" aria-label="Sign in needed">.*<span>Log in with your account<\/span>/);
+    // A notice that is not about this message's start is not drawn under a waiting message (as before)
+    const other = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, [asked, item('notice', 't1', { noticeKind: 'runner_exited' })]), null, stepTitle)[0]} actions={actions} agent="Lead" />);
+    assert.doesNotMatch(other, /k-ev|k-ask/);
   });
 });

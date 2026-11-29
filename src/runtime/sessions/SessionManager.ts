@@ -140,6 +140,35 @@ function partsOf(payload: Record<string, unknown>): PromptPart[] {
   return parts;
 }
 
+/** What a chat is made from. */
+export interface OpenInput {
+  id?: string;
+  agentName: string;
+  runnerKind: string;
+  cwd: string;
+  worktreeId?: string | null;
+  parentSessionId?: string | null;
+  dispatchId?: string | null;
+  internal?: boolean;
+  differFromSession?: string;
+  secondOpinion?: boolean;
+  tier?: Tier;
+  route?: SessionRoute;
+  lookOnly?: boolean;
+  mayChange?: boolean;
+  /** Folders outside `cwd` it may work in too, told to its AI tool each time it starts. */
+  folders?: string[];
+}
+
+/** One message to a chat, whatever it is from. */
+export interface SendInput {
+  source: TurnSource;
+  text: string;
+  from?: string;
+  images?: { mimeType: string; data: string }[];
+  files?: { path: string; name: string }[];
+}
+
 export class SessionManager {
   private readonly live = new Map<string, Live>();
   private readonly turnListeners = new Set<(ended: TurnEnded) => void>();
@@ -210,7 +239,12 @@ export class SessionManager {
   }
 
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
-  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean; tier?: Tier; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; /** Folders outside `cwd` it may work in too, told to its AI tool each time it starts. */ folders?: string[] }): Promise<Outcome<Session>> {
+  async open(input: OpenInput): Promise<Outcome<Session>> {
+    return this.start(this.create(input), undefined);
+  }
+
+  /** Writes a chat's row, with where it runs and what it may do: `starting`, its runner not started yet. */
+  private create(input: OpenInput): Session {
     // Decided once, when the chat is made: a chat that is continued later stays where it started
     // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
     const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier }));
@@ -231,7 +265,44 @@ export class SessionManager {
     if (folders?.length) {
       this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), folders } });
     }
-    return this.start(this.deps.journal.getSession(session.id) as Session, undefined);
+    return this.deps.journal.getSession(session.id) as Session;
+  }
+
+  /**
+   * Starts a chat with the owner's first message already in it: the chat's row, the turn and the message are written
+   * and this returns; the agent is started behind it, and the message is sent the moment it is live (a new chat's
+   * message shows at once, not after the seconds its AI tool takes to start). `ready` runs once, when the agent is
+   * first live and before the message goes: what the owner picked for it (its model). A start that fails is said on
+   * the waiting turn (see `startRunner`), and the message is kept for when the chat is started again.
+   */
+  openWith(input: OpenInput, first: SendInput, ready?: (sessionId: string) => Promise<void>): Outcome<Session> {
+    if (this.frozen) {
+      return refuse('conflict', 'Relay is closing');
+    }
+    const session = this.create(input);
+    const recorded = this.record(session.id, first);
+    if (!recorded.ok) {
+      return recorded;
+    }
+    this.waiting.add(session.id);
+    if (ready) {
+      this.onceLive.set(session.id, () => ready(session.id));
+    }
+    this.track(session.id, this.start(session, undefined));
+    return ok(this.deps.journal.getSession(session.id) as Session);
+  }
+
+  /** Chats with a message waiting for their agent to be started: it is sent the moment the agent is live. */
+  private readonly waiting = new Set<string>();
+  /** What is done once, when a new chat's agent is first live, before its first message goes. */
+  private readonly onceLive = new Map<string, () => Promise<void>>();
+  /** Starts under way for a waiting message, by chat: `settled` waits for them. */
+  private readonly wakes = new Map<string, Promise<unknown>>();
+
+  private track(sessionId: string, started: Promise<unknown>): void {
+    const done = started.catch(() => undefined);
+    this.wakes.set(sessionId, done);
+    void done.finally(() => this.wakes.get(sessionId) === done && this.wakes.delete(sessionId));
   }
 
   /**
@@ -286,7 +357,7 @@ export class SessionManager {
     return started;
   }
 
-  private async startRunner(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
+  private async startRunner(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string, attempt = 1): Promise<Outcome<Session>> {
     const { journal, log } = this.deps;
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
     const internal = journal.isInternal(session.id);
@@ -339,6 +410,12 @@ export class SessionManager {
       if (!internal) {
         await this.applySettings(session, live, opened.options);
       }
+      // (a new chat's own settings, once, before its first message goes)
+      const once = this.onceLive.get(session.id);
+      if (once) {
+        this.onceLive.delete(session.id);
+        await once().catch(() => undefined);
+      }
       void adapter.exited.then(() => {
         live.gone = true;
         return this.runnerExited(session.id, live);
@@ -355,6 +432,8 @@ export class SessionManager {
           }
         }
       }
+      // A message that was waiting for this chat to start is sent now
+      this.sendWaiting(session.id, live);
       return idle;
     } catch (error) {
       if (this.frozen) {
@@ -364,13 +443,24 @@ export class SessionManager {
         return refuse('conflict', 'Relay is closing');
       }
       log.warn('session.open_failed', facts);
+      // A message waits for this start (the owner sent it to a closed or a new chat): what went wrong is said on
+      // that turn, with what was tried, and the message is kept for when the chat is started again
+      const unsent = this.waiting.has(session.id) ? journal.queuedTurns(session.id)[0] : undefined;
+      const plain = !(error instanceof SignInNeededError) && !(error instanceof Error && error.name === 'SessionBusyError');
+      if (unsent && plain && attempt === 1) {
+        // (tried once more before anything is said: a start that fails for a passing reason is not the owner's to deal with)
+        await this.deps.registry.closeSession(session.id);
+        log.info('session.open_retried', facts);
+        return this.startRunner(session, earlierRunnerSessionId, authenticate, 2);
+      }
       journal.upsertItem({
         sessionId: session.id,
+        turnId: unsent?.id ?? null,
         kind: 'notice',
         payload:
           error instanceof SignInNeededError
-            ? { noticeKind: 'sign_in_needed', methods: error.methods, text: error.message }
-            : { noticeKind: error instanceof Error && error.name === 'SessionBusyError' ? 'resume_busy' : 'runner_start_failed', text: error instanceof Error ? error.message : String(error) },
+            ? { noticeKind: 'sign_in_needed', methods: error.methods, text: error.message, ...(unsent ? { unsent: true } : {}) }
+            : { noticeKind: plain ? 'runner_start_failed' : 'resume_busy', text: error instanceof Error ? error.message : String(error), ...(unsent ? { unsent: true, tried: attempt } : {}) },
       });
       await this.deps.registry.closeSession(session.id);
       const failed = journal.setSessionState(session.id, 'failed');
@@ -433,12 +523,101 @@ export class SessionManager {
    * Records a turn and its opening message, whatever started it. It runs at once when the session
    * is free; otherwise it is queued, visibly, and runs when the turn before it ends.
    */
-  send(sessionId: string, input: { source: TurnSource; text: string; from?: string; images?: { mimeType: string; data: string }[]; files?: { path: string; name: string }[] }): Outcome<Turn> {
-    const { journal } = this.deps;
+  send(sessionId: string, input: SendInput): Outcome<Turn> {
     const live = this.live.get(sessionId);
     if (!live || live.closing) {
       return refuse('conflict', `session ${sessionId} is not running; resume it first`);
     }
+    const recorded = this.record(sessionId, input);
+    if (!recorded.ok) {
+      return recorded;
+    }
+    if (input.source === 'user') {
+      live.held = false; // the user speaking again lets the queue move
+    }
+    this.pump(sessionId, live);
+    return ok(this.deps.journal.getTurn(recorded.value.id) as Turn);
+  }
+
+  /**
+   * The owner's message to a chat, whether or not its agent is running. A chat that is live takes it as `send`
+   * does. One whose agent was closed (it sat idle, the chat was marked done), is being closed, or is still being
+   * started has the turn and the message written at once, so the chat shows them; its agent is started behind
+   * that, and the turn is sent the moment it is live. Messages sent meanwhile wait behind it, in order. A chat that
+   * failed or was cut off is the owner's to resume: nothing is sent to it from here.
+   */
+  sendWhenLive(sessionId: string, input: SendInput): Outcome<Turn> {
+    const live = this.live.get(sessionId);
+    const session = this.deps.journal.getSession(sessionId);
+    if (!session) {
+      // (a chat that is not there is refused in the words a message to it always was)
+      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
+    }
+    // (a chat whose AI tool is up but still being set up, its model say, is not live yet: a reply begun now would run
+    // in a chat that still reads `starting`. Its message waits the moment more, and goes with the rest)
+    if (live && !live.closing && session.state !== 'starting') {
+      return this.send(sessionId, input);
+    }
+    // (still being started: its AI tool is up, a message already waits for it, or the owner resumed it. A helper
+    // Relay has only begun to start for its task is not the owner's to write to yet, as before)
+    const starting = session.state === 'starting' && (!!live || this.waiting.has(sessionId) || this.resuming.has(sessionId));
+    if (this.frozen || !(live?.closing || session.state === 'stopped' || starting)) {
+      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
+    }
+    const recorded = this.record(sessionId, input);
+    if (!recorded.ok) {
+      return recorded;
+    }
+    this.waiting.add(sessionId);
+    this.wake(sessionId);
+    return ok(this.deps.journal.getTurn(recorded.value.id) as Turn);
+  }
+
+  /** Has the agent of a chat with a message waiting started: now, or as soon as a close under way is done. */
+  private wake(sessionId: string): void {
+    const begin = (): void => {
+      if (!this.waiting.has(sessionId) || this.frozen) {
+        return;
+      }
+      // (a start already under way sends what waits when it is live: see `startRunner`)
+      if (this.deps.journal.getSession(sessionId)?.state === 'starting') {
+        return;
+      }
+      const live = this.live.get(sessionId);
+      if (live && !live.closing) {
+        this.sendWaiting(sessionId, live);
+        return;
+      }
+      this.track(sessionId, this.resume(sessionId));
+    };
+    const closing = this.closings.get(sessionId);
+    if (closing) {
+      this.track(sessionId, closing.then(begin, begin));
+    } else {
+      begin();
+    }
+  }
+
+  /** The chat is live: what waited for it is sent, in the order it was written. What was said of a failed start is put away. */
+  private sendWaiting(sessionId: string, live: Live): void {
+    if (!this.waiting.delete(sessionId)) {
+      return;
+    }
+    const { journal } = this.deps;
+    for (const turn of journal.queuedTurns(sessionId)) {
+      for (const item of journal.listTurnItems(turn.id)) {
+        if (item.kind === 'notice' && item.payload.unsent === true && !item.hidden) {
+          journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'notice', payload: item.payload, hidden: true });
+        }
+      }
+    }
+    live.held = false;
+    this.pump(sessionId, live);
+  }
+
+  /** Writes a turn and its opening message into a chat, and what follows from a message for the chat itself (its name, who began it). Nothing is sent. */
+  private record(sessionId: string, input: SendInput): Outcome<Turn> {
+    const { journal } = this.deps;
     // A message to a chat that was marked done opens it again: the one place that happens
     if (journal.getSession(sessionId)?.doneAt) {
       journal.setDone(sessionId, null);
@@ -475,11 +654,9 @@ export class SessionManager {
       if (session && !session.parentSessionId && typeof session.runner?.autoTitle !== 'string' && titleFrom(input.text)) {
         journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoTitle: titleFrom(input.text) } });
       }
-      live.held = false; // the user speaking again lets the queue move
       this.answeredInChat(sessionId, input.text);
     }
-    this.pump(sessionId, live);
-    return ok(journal.getTurn(created.value.id) as Turn);
+    return created;
   }
 
   /** Lets turns that a stop or a restart left queued run. Returns how many were waiting. */
@@ -756,6 +933,15 @@ export class SessionManager {
   /** Resolves when the session has no turn running and nothing it will run next. */
   async settled(sessionId: string): Promise<void> {
     for (;;) {
+      // (a message waiting for the chat's agent to start: the start first, then what it sends)
+      const waking = this.wakes.get(sessionId);
+      if (waking) {
+        await waking;
+        if (this.wakes.get(sessionId) === waking) {
+          this.wakes.delete(sessionId);
+        }
+        continue;
+      }
       const pumping = this.live.get(sessionId)?.pumping;
       if (!pumping) {
         return;

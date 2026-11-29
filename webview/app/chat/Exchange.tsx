@@ -88,6 +88,21 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
   return (
     <section className="k-ex" data-turn={turn?.id}>
       {opening ? <OpeningView opening={opening} queued={queued} actions={actions} agent={agent} loopTitles={loopTitles} /> : null}
+      {/* (a message still waiting for its chat's agent to start has no reply yet: why the agent did not start, or the sign-in it needs, is said under it) */}
+      {queued
+        ? exchange.notes
+            .filter((item) => item.kind === 'notice' && item.payload.unsent === true)
+            .map((item) =>
+              item.payload.noticeKind === 'sign_in_needed' ? (
+                <NoteLine key={item.itemId} item={item} actions={actions} />
+              ) : (
+                <div key={item.itemId} className="k-ev k-ev-bad">
+                  <i aria-hidden="true" />
+                  <span>{noticeSaid(item)}</span>
+                </div>
+              ),
+            )
+        : null}
       {replied && !queued ? (
         <div className="k-reply">
           <div className="k-rhead">
@@ -430,6 +445,11 @@ export function noticeSaid(item: Item): string {
   const detail = text(item);
   if (kind === 'setting_unavailable' || kind === 'setting_refused') {
     return `Its AI tool does not offer ${String(item.payload.setting)} "${String(item.payload.wanted)}" here, so it runs on the tool's own choice`;
+  }
+  // A start that failed while the owner's message waited for it: what Relay tried, why, and that the message is kept
+  if (item.payload.unsent === true && (kind === 'runner_start_failed' || kind === 'resume_busy')) {
+    const why = kind === 'resume_busy' ? 'its earlier conversation is still in use by its AI tool' : detail;
+    return `Relay tried ${item.payload.tried === 2 ? 'twice' : 'once'} to start this chat's AI tool and it did not start${why ? `: ${why.replace(/\.$/, '')}` : ''}. Your message is kept: it is sent when the chat's agent is started again.`;
   }
   const known = NOTICES[kind];
   return known ? `${known}${reason ? `: ${reason}` : detail ? `: ${detail}` : ''}` : detail || kind;

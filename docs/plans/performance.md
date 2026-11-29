@@ -158,3 +158,44 @@ As built, where it differs from the list above:
   anything that follows it; only the chunks after it are gathered.
 - Item 7: slow builds go to the log (`views.slow_build`), not to Health: a Health note per slow build would put a
   warning in front of the owner several times a second.
+
+### Batch 2 (built 2026-11-29)
+
+Measured in tests and on the fake runner, not yet in the running app:
+
+- Exchanges drawn when the reply under way grows, in a chat of 150 exchanges: 1 (the one that grew), where every
+  one of the 150 was drawn before (chat.test, `sameExchange`). A text is read into tokens once however often it is
+  drawn, where it was read on every draw.
+- A transcript answer, for a made-up chat sized after the store measured above (30 turns, 420 items, 12 commands of
+  2.6 KB output a turn): 1,209 KB whole as before; 167 KB as the app's chat now first reads it (steps slim); 7.6 KB
+  for each reading while a reply streams (the items written since, plus the session and its 30 turns), where each
+  frame carried the whole 1,209 KB.
+- A message to a closed chat, on the fake runner (5 runs, the machine busy with a test run): the request answered in
+  7 ms (median; 7 to 23) with the turn and the message in the chat, while its agent took 237 ms (202 to 303) to be
+  live. A new chat with a first message: answered in 14 ms (11 to 23), live at 250 ms (204 to 373). Before, both
+  answered only when the agent was live; with Claude Code that is the 1.5 s + 0.9 s measured above.
+- Who helps in a chat: 2 requests a reading inside the app (the helpers and the work, asked together), where there
+  were 3 one after another with a change of state each; no change of state when the reading says what it said.
+- Not measured (needs the running app): frames while a long reply streams, and how often the window is drawn at rest.
+
+As built, where it differs from the list above:
+
+- Item 8: a new chat started with no message still waits for its agent before it opens (there is nothing to show
+  yet, and a start that fails is said on the start page as before). Relay tries a failed start once more itself
+  before saying anything, when a message is waiting. A chat that failed or was cut off still refuses a message until
+  the owner resumes it. A chat cut off by a restart while it was still starting for its first message is started
+  again and the message sent, without being told "you were cut off".
+- Item 9c: the key is `afterUpdatedAt`, at or since (two writes can share a millisecond); batch 1's gathered
+  `streamItem` writes raise both `updated_at` and the revision. The doubt check is the chat's count of items and the
+  sum of their revisions, sent with every answer; a part that does not add up reads the whole chat. No item is ever
+  removed from a chat that still exists; a hidden one comes as changed, with `hidden`.
+- Item 9d: slim is asked for only by the app's chat; a chat in a tab of its own reads steps whole.
+- Item 11: the clock is one context (`ClockProvider`); the pages that print times read it (`useClock`), and so do the
+  rail's buttons (the Subscriptions count changes with time alone). Roadmap: the boxes are made again when the plan
+  or the pick changes, not on each draw; the canvas is handed the same options and functions each time.
+- Item 12 (`content-visibility` on `.k-ex`) is not built. It puts paint containment on each exchange, which would
+  clip the full-size picture a message opens (a `position: fixed` box inside the exchange) to that exchange, and
+  it makes the height of exchanges not yet drawn a guess, which the scroll to the end on opening a chat and "Show
+  earlier messages" both lean on. Neither can be checked without the running app. To build it: draw the picture
+  through a portal on the page's body first, then check the scroll in the dev window.
+

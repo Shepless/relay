@@ -94,6 +94,24 @@ suite('Carrying on after a restart', function () {
     world.fakeArgs = [];
   });
 
+  test("a chat still being started for the owner's message when Relay went away is started after the restart and the message sent; it is not told it was cut off", async () => {
+    // (as a host that died while the agent was starting leaves it: the chat `starting`, its message written and waiting)
+    const first = world.open();
+    const fresh = first.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir });
+    const waiting = value(first.journal.createTurn({ sessionId: fresh.id, source: 'user' }));
+    first.journal.upsertItem({ sessionId: fresh.id, turnId: waiting.id, kind: 'user_message', payload: { text: JSON.stringify({ steps: [{ say: 'hello' }] }) } });
+    assert.equal(first.journal.getSession(fresh.id)?.state, 'starting');
+    first.close();
+    world.continueAfterRestart = true;
+    const runtime: Runtime = await world.start();
+    await runtime.sessions.settled(fresh.id);
+    assert.deepEqual(runtime.journal.listTurns(fresh.id).map((turn) => [turn.source, turn.state]), [['user', 'ended']]);
+    const items = runtime.journal.listItems(fresh.id);
+    assert.ok(items.some((item) => item.kind === 'assistant_message' && item.payload.text === 'hello'));
+    assert.deepEqual(items.filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), []);
+    assert.equal(runtime.journal.getSession(fresh.id)?.state, 'idle');
+  });
+
   test('a worker that was cut off is continued with its memory, told to pick up where it left off, and the job goes on', async () => {
     const { lead, worker, runId, taskId, dispatchId } = await cutOff(false);
     world.continueAfterRestart = true;

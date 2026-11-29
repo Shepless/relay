@@ -128,7 +128,27 @@ export const runtimeRequests = {
     params: z.object({ agentName: z.string().min(1), cwd: z.string().min(1), model: z.string().optional(), effort: z.string().optional() }),
     result: sessionSchema,
   },
-  /** The user's message. Runs at once, or is queued behind the running turn. */
+  /**
+   * Starts a chat with the owner's first message in it. Answers as soon as the chat and the message are written
+   * (the session is `starting`, the turn `queued`); its agent is started behind that, and the message is sent the
+   * moment it is live. A start that fails is said on that turn, and the message is kept.
+   */
+  'session.start': {
+    params: z.object({
+      agentName: z.string().min(1),
+      cwd: z.string().min(1),
+      model: z.string().optional(),
+      effort: z.string().optional(),
+      text: z.string(),
+      images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(),
+      files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional(),
+    }),
+    result: sessionSchema,
+  },
+  /**
+   * The user's message. Runs at once, or is queued behind the running turn. To a chat whose agent was closed, or is
+   * still being started, it is written at once and sent when the agent is live.
+   */
   'session.send': {
     params: z.object({
       sessionId,

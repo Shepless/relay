@@ -956,6 +956,17 @@ export class Runtime {
       return next;
     };
     const startingSlices = new Set<string>();
+    // What the user picked for a plain chat with an AI tool, when the tool offers it
+    const picked = async (sessionId: string, wants: { model?: string; effort?: string }): Promise<void> => {
+      for (const [category, wanted] of [['model', wants.model], ['effort', wants.effort]] as const) {
+        const options = (journal.getSession(sessionId)?.runner?.options ?? []) as { id: string; category: string; current: string | null; values: { id: string; label: string }[] }[];
+        const option = options.find((candidate) => candidate.category === category);
+        const value = wanted && option?.values.find((candidate) => candidate.id === wanted || candidate.id.toLowerCase() === wanted.toLowerCase() || candidate.label.toLowerCase() === wanted.toLowerCase());
+        if (option && value && option.current !== value.id) {
+          await sessions.setOption(sessionId, option.id, value.id);
+        }
+      }
+    };
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
       'sessions.list': () => journal.listSessions(),
@@ -975,30 +986,18 @@ export class Runtime {
         if (!opened.ok) {
           return opened;
         }
-        // What the user picked for a plain chat with an AI tool, when the tool offers it
-        for (const [category, wanted] of [['model', params.model], ['effort', params.effort]] as const) {
-          const options = (journal.getSession(opened.value.id)?.runner?.options ?? []) as { id: string; category: string; current: string | null; values: { id: string; label: string }[] }[];
-          const option = options.find((candidate) => candidate.category === category);
-          const value = wanted && option?.values.find((candidate) => candidate.id === wanted || candidate.id.toLowerCase() === wanted.toLowerCase() || candidate.label.toLowerCase() === wanted.toLowerCase());
-          if (option && value && option.current !== value.id) {
-            await sessions.setOption(opened.value.id, option.id, value.id);
-          }
-        }
+        await picked(opened.value.id, params);
         return journal.getSession(opened.value.id) as Session;
       },
-      'session.send': async (params) => {
-        // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message,
-        // once a close still under way (the chat was marked done a moment ago) is done
-        await sessions.closed(params.sessionId);
-        const session = journal.getSession(params.sessionId);
-        if (session && session.state === 'stopped' && !sessions.isLive(session.id)) {
-          const resumed = await sessions.resume(session.id);
-          if (!resumed.ok) {
-            return resumed;
-          }
-        }
-        return sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images, files: params.files });
+      // A new chat with its first message: the chat and the message are written and this answers; its agent is
+      // started behind it and the message goes when it is live (what the owner picked for it is set first)
+      'session.start': (params) => {
+        const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
+        return sessions.openWith({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd }, { source: 'user', text: params.text, images: params.images, files: params.files }, (sessionId) => picked(sessionId, params));
       },
+      // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message: the
+      // message is in the chat at once, and is sent when its agent is live (`sendWhenLive`)
+      'session.send': (params) => sessions.sendWhenLive(params.sessionId, { source: 'user', text: params.text, images: params.images, files: params.files }),
       'workflows.list': (params) => {
         const session = journal.getSession(params.sessionId);
         return session ? (deps.workflowsFor?.(session.cwd) ?? []).map((workflow) => ({ command: workflow.command, name: workflow.name, description: workflow.description ?? '', stages: workflow.stages.map((stage) => stage.name) })) : undefined;
@@ -2409,6 +2408,19 @@ export class Runtime {
         // (its last reply that ran: one still queued behind it is sent when it carries on)
         const last = this.journal.listTurns(sessionId).filter((turn) => turn.state !== 'queued').at(-1);
         if (last && last.state !== 'interrupted' && !this.journal.listTurns(sessionId).some((turn) => turn.state === 'queued')) {
+          return;
+        }
+        // Its agent was still being started for a message of the owner's when Relay went away (a new chat's first
+        // message, or one to a chat that had been closed): no reply was cut off, so it is not told one was. It is
+        // started, and the message that waited is sent
+        if ((!last || last.state !== 'interrupted') && !dispatch && !session.parentSessionId) {
+          const resumed = await this.sessions.resume(sessionId);
+          if (!resumed.ok) {
+            this.core.log.warn('runtime.continue_failed', { sessionId });
+            return;
+          }
+          this.sessions.continueQueue(sessionId);
+          this.core.log.info('runtime.continued', { sessionId, dispatchId: null });
           return;
         }
         // A helper that is no longer on any task (it was given up, or handed to a fresh chat) has nothing

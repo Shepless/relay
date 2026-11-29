@@ -837,24 +837,19 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
     recall.sent(text);
     setProblem(undefined);
     const plain = agents.find((candidate) => candidate.name === agent)?.plain === true;
-    const answer = await bridge.request('session.open', { agentName: agent, cwd: folder, ...(plain && model ? { model } : {}), ...(plain && effort ? { effort } : {}) });
+    const wants = { agentName: agent, cwd: folder, ...(plain && model ? { model } : {}), ...(plain && effort ? { effort } : {}) };
+    // With a first message: the chat opens at once with the message in it, and its agent starts behind it (the
+    // message goes when it is live; a start that fails is said on the message). Without one there is nothing to
+    // show yet: the chat opens when its agent has started, and a start that fails is said here.
+    const first = text.trim() || images.length || attached.files.length;
+    const answer = first
+      ? await bridge.request('session.start', { ...wants, text: text.trim(), images: images.length ? images : undefined, files: attached.files.length ? attached.files : undefined })
+      : await bridge.request('session.open', wants);
+    setStarting(false);
     if (!answer.ok) {
-      setStarting(false);
       setProblem(answer.error.issues[0] || 'The agent could not be started.');
       return;
     }
-    if (text.trim() || images.length || attached.files.length) {
-      const sent = await bridge.request('session.send', { sessionId: answer.value.id, text: text.trim(), images: images.length ? images : undefined, files: attached.files.length ? attached.files : undefined });
-      if (!sent.ok) {
-        // (the chat is open, but the message did not go: it stays here, with what was attached, to try again)
-        await bridge.request('session.setDraft', { sessionId: answer.value.id, text: text.trim() });
-        setStarting(false);
-        setProblem(`The chat started, but the first message could not be sent: ${sent.error.issues[0] || sent.error.code}. It is kept in the chat's message box.`);
-        onStarted(answer.value.id);
-        return;
-      }
-    }
-    setStarting(false);
     onStarted(answer.value.id);
   };
 
