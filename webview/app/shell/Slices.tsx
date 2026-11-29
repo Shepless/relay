@@ -521,8 +521,9 @@ function SliceQuestion({ bridge, entry }: { bridge: Bridge; entry: SliceEntry })
 
 function Waiting({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; /** A slice reverts it (being built, or in): its Revert is not offered again. */ reverted?: boolean }) {
   const { slice, phase } = entry;
-  const chat = slice.chatId ?? slice.sessionId;
-  const chatButton = chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null;
+  // (the chat of whoever works on it, or last had something to show: the engine's one rule, `workChat`. None: no button)
+  const work = slice.record?.workChat ?? null;
+  const chatButton = work ? <Button title={`Opens ${work.agent}'s chat`} onClick={() => act.openChat(work.sessionId)}>Open its work</Button> : null;
   const unmet = (slice.checks ?? []).filter((check) => check.status === 'not-met' || check.status === 'unknown');
   // (asked something by its own job: that comes before anything its record says, even "failed")
   if (entry.question && phase !== 'done') {
@@ -1455,7 +1456,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given,
   const now = useClock(given);
   const { slice, milestone, phase } = entry;
   const links = linksOf(entry, entries);
-  const chat = slice.chatId ?? slice.sessionId;
+  const work = slice.record?.workChat ?? null;
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
   const stands = standingOf(entry);
   // (opening a done slice the owner has not looked at yet clears its dot on Home)
@@ -1475,7 +1476,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given,
           actions={[
             // (a chat with Lead about this slice's plan, to talk it through or have it changed; not once it is done)
             slice.hasSpec && act.refine && phase !== 'done' ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this plan: talk it through, or say what you want changed', run: () => act.refine?.(slice.specPath) } : null,
-            chat ? { label: 'Open its chat', run: () => act.openChat(chat) } : null,
+            // (the chat of whoever works on it now, else the one that last had something to show; none, no button: `workChat`)
+            work ? { label: 'Open its work', title: `Opens ${work.agent}'s chat`, run: () => act.openChat(work.sessionId) } : null,
             // (a failed slice whose plan was changed since, by Review plan or Fix it with Lead, is agreed here too: Try again builds it only once it is)
             (phase === 'plan' || phase === 'failed') && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') && { label: 'Agree the plan', primary: true, title: 'Agrees its outcome and its checks. It does not start a build', run: () => act.agree(slice.specPath) },
             // (an agreed plan, or a stopped build: built now if it can be, else as soon as it can; one already asked for can be taken back)

@@ -119,6 +119,11 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   live: z.string().nullable().optional(),
   /** How it is going while it is at work: its stage, what is being done, since when (`sliceProgress`, the one rule). */
   progress: sliceProgressSchema.nullable().optional(),
+  /**
+   * The chat to show for it ("Open its work"): whoever is working on it now, else the one that last wrote something
+   * the owner can see (`workChat`, the one rule). Null: no chat of its job holds anything to see.
+   */
+  workChat: z.object({ sessionId: z.string(), agent: z.string() }).nullable().optional(),
   /** What Retry would do: merge what is already approved again, or build it again. Null when it has not failed. */
   retry: z.enum(['merge', 'build']).nullable(),
   /** Each time its tests or its code review sent it back to its builder, oldest first. */

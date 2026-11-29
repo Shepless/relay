@@ -69,9 +69,9 @@ for itself:
 | Agent | **Edit this agent** (the team map is in the Agents list's bar, beside New agent) | |
 | Editing an agent | Edit the file, **Save** | Reset to default, Delete this agent |
 | Editing a knowledge topic | Quick check, **Save** | Research in depth, Delete this topic |
-| Slice, plan to agree | Review plan, **Agree the plan** | Open its chat, Delete |
-| Slice, being built | Review plan, Open its chat | |
-| Slice, done or failed | Review plan, Open its chat | Its receipt, Delete |
+| Slice, plan to agree | Review plan, **Agree the plan** | Delete |
+| Slice, being built | Review plan, Open its work (the chat of whoever works on it; not offered while no chat of its job holds anything to see) | |
+| Slice, done or failed | Review plan, Open its work | Its receipt, Delete |
 | Milestone with a slice ready | Review plan, **Build slice 04** | The other ready slices, Delete |
 | Milestone to plan | Review plan, **Plan its slices** | Delete |
 | Subscription | Sign in, **Read usage again** | Edit how it is started, Remove |

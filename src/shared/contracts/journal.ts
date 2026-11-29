@@ -51,6 +51,11 @@ export const sessionSchema = z.object({
   updatedAt: z.number(),
   /** When the user marked this chat as done; null while it is open. A message to it opens it again. */
   doneAt: z.number().nullable(),
+  /**
+   * Whether it holds anything the owner can see (`JournalStore.lastShown`), said by the list of chats. A chat with
+   * nothing to show (one Relay opened for a job and has not written to yet) is in no list.
+   */
+  shows: z.boolean().optional(),
 });
 export type Session = z.infer<typeof sessionSchema>;
 

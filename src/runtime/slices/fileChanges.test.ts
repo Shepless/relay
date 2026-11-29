@@ -223,4 +223,39 @@ suite('The record of the work: each file changed, by whom, for which task, and w
     await waitFor('no live line once it is no longer being built', () => runtime.sliceRecords.get(repo, spec)?.state === 'merging');
     assert.equal(live(), null);
   });
+  test('the chat to show for a slice: whoever works on it now, else whoever last wrote something to see; a chat with nothing to show is never offered, nor listed', async () => {
+    world.permissions = 'auto';
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.agents.Coder.onDispatch = [{ tool: { id: 'edit', title: 'Edit a.txt', kind: 'edit', status: 'in_progress' } }, { wait: 1200 }, report()];
+    world.agents.Critic.onDispatch = [{ tool: { id: 'read', title: 'Read a.txt', kind: 'read', status: 'in_progress' } }, { wait: 1200 }, report({ verdict: 'approved' })];
+    runtime = await world.start();
+    const lead = await open();
+    const listed = async () => value((await runtime.request('sessions.list', {})) as Outcome<Session[]>);
+    // What can be seen: never a notice, a hidden item or a permission Relay settled by itself
+    runtime.journal.upsertItem({ sessionId: lead.id, kind: 'notice', payload: { noticeKind: 'worker', agent: 'Coder' } });
+    runtime.journal.upsertItem({ sessionId: lead.id, kind: 'assistant_message', hidden: true, payload: { text: 'not shown' } });
+    runtime.journal.upsertItem({ sessionId: lead.id, itemId: 'perm:1', kind: 'question', payload: { questionId: 'perm:1', questionKind: 'permission', title: 'relay: roadmap_status', options: [], state: 'answered', automatic: true } });
+    assert.equal(runtime.journal.lastShown(lead.id), null);
+    assert.equal((await listed()).find((session) => session.id === lead.id)?.shows, false);
+    const { loopId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec })) as { loopId: string };
+    const shown = () => ((record) => (record ? (runtime.sliceRecords.view(record).workChat ?? null) : null))(runtime.sliceRecords.get(repo, spec));
+    const agentOf = (id: string | undefined) => (id ? runtime.journal.getSession(id)?.agentName : undefined);
+    // While it is built: its builder's chat, not the agent in charge's, which holds nothing yet
+    await waitFor('the builder\'s chat to be the one to show', () => shown()?.agent === 'Coder');
+    assert.equal(agentOf(shown()?.sessionId), 'Coder');
+    assert.notEqual(shown()?.sessionId, lead.id);
+    // While it is checked: the reviewer's
+    await waitFor('the reviewer\'s chat to be the one to show', () => shown()?.agent === 'Critic');
+    await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    await waitFor('it to be no longer being built', () => runtime.sliceRecords.get(repo, spec)?.state === 'merging');
+    await waitFor('every chat of the job to be at rest', () => !runtime.journal.listSessions().some((session) => runtime.journal.runningTurn(session.id) || runtime.journal.queuedTurns(session.id).length));
+    // At rest: the chat that last wrote something to see, of all the job's chats
+    const run = runtime.sliceRecords.get(repo, spec)?.runId as string;
+    const chats = [...new Set([...runtime.orchestration.listRunDispatches(run).map((go) => go.sessionId as string), lead.id])];
+    const newest = chats.map((id) => ({ id, at: runtime.journal.lastShown(id) ?? -1 })).sort((a, b) => b.at - a.at)[0];
+    assert.equal(newest.at > 0, true);
+    assert.deepEqual(shown(), { sessionId: newest.id, agent: agentOf(newest.id) });
+    // (and each chat in the list says whether it holds anything to see)
+    assert.deepEqual((await listed()).filter((session) => session.shows === false).map((session) => session.id), chats.filter((id) => runtime.journal.lastShown(id) === null));
+  });
 });

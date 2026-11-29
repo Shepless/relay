@@ -321,6 +321,22 @@ export class JournalStore {
     return this.core.get<{ items: number; revisions: number }>('SELECT COUNT(*) AS items, COALESCE(SUM(revision), 0) AS revisions FROM items WHERE session_id = ?', sessionId) as { items: number; revisions: number };
   }
 
+  /**
+   * When the newest thing in a chat that the owner can see was written; null for a chat with nothing to show. The one
+   * rule for "can be seen": a message, a reply, a step, changed files or a question that was asked. Never a notice
+   * (drawn only inside a reply, and a chat that holds nothing else is a blank page), never a hidden item, never a
+   * permission Relay settled by itself.
+   */
+  lastShown(sessionId: string): number | null {
+    return (
+      this.core.get<{ at: number }>(
+        `SELECT updated_at AS at FROM items WHERE session_id = ? AND hidden = 0 AND kind IN ('user_message', 'assistant_message', 'reasoning', 'tool_call', 'edits', 'question')
+           AND NOT (kind = 'question' AND json_extract(payload_json, '$.automatic') = 1) ORDER BY ordinal DESC LIMIT 1`,
+        sessionId,
+      )?.at ?? null
+    );
+  }
+
   /** The session's queued turns, oldest first. */
   queuedTurns(sessionId: string): Turn[] {
     return this.core.all<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'queued' ORDER BY ordinal`, sessionId);

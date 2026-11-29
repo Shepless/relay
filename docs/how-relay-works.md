@@ -107,6 +107,10 @@ each start. The tools are listed in `orchestration/tools.ts`. The ones that matt
 is a review), `task_done` (tick a task of the plan), `evidence_record` (show something for one check) and
 `ask_user` (a question for the owner).
 
+An AI tool may ask before it calls a tool. A call of one of Relay's own tools is never the owner's to allow: Relay
+answers the request itself, at every access level (`relayTool` in `sessions/access.ts`). Who may call which tool, and
+what each refuses, is the tool server's own rule (`toolsFor`).
+
 ### What an agent in a chat can do with Relay
 
 An agent the owner talks to can work the roadmap, the product and the project as the owner does from the
@@ -459,6 +463,9 @@ added to a screen.
 | What the app's chat is sent of a step (a tool call): its title, kind, state, where, and the few words of its input a line is drawn from; never what the tool was given in full or gave back | `slimItem` in `src/shared/slim.ts`, asked for with `slim` on `session.transcript` | `ChatView` inside Relay's window (a chat in a tab of its own reads steps whole) |
 | When the owner's message is in the chat, and when it is sent: written at once (the turn `queued`, the chat `starting`) whether or not its agent is running; sent the moment the agent is live and set up (its model chosen), in the order written. A new chat with a first message is made the same way (`session.start`). A chat that failed or was cut off is the owner's to resume: a message to it is refused | `SessionManager.sendWhenLive` and `openWith` (`record` writes, `wake` starts, `sendWaiting` sends); `startRunner` sends what waited when it is live | `session.send` and `session.start`; the chat shows the message as "Waiting to send", and no "queued message is waiting" while it starts (`chatStatus.held`) |
 | A start that fails while a message waits for it: tried once more by Relay first (not a sign-in, not a conversation still in use); then said on the waiting turn, with how often it was tried and why (`unsent`, `tried` on the notice), and the message is kept. Put away once the message has gone | `SessionManager.startRunner` (the notice), `sendWaiting` (put away); the words by `noticeSaid` in `webview/app/chat/Exchange.tsx` | The line under the waiting message; the message box's Resume starts the agent again and the message goes |
+| The chat to show for a slice ("Open its work"): the chat of whoever is in the middle of a reply for its job (the builder while it builds or fixes, a reviewer while it is checked, else the agent in charge); else the one that last wrote something the owner can see; else none, and then there is no button. Relay runs a slice's build itself, so the agent in charge's chat is offered only once it holds something | `workChat` in `src/runtime/board/workChat.ts`, given on the slice's record as `workChat` | The slice's page: its bar, and its "Waiting on you" box |
+| Whether a chat holds anything the owner can see: a message, a reply, a step, changed files or a question that was asked. Never a notice alone, a hidden item, or a permission Relay settled by itself | `JournalStore.lastShown`; said on each chat of `sessions.list` as `shows` | The Chats list (`chatRows`: a chat with nothing to show is not listed), `workChat` |
+| What becomes of an AI tool's permission request: one of Relay's own tools (however the AI tool names it: "relay: roadmap_status", "mcp__relay__roadmap_status", "Run mcp_relay_roadmap_status") is allowed at every level, for the rest of the chat where that is offered, and is never a question for the owner; otherwise Read only is refused what changes files and allowed the rest this once, Auto is allowed, Asks is a card | `decide` and `relayTool` in `src/runtime/sessions/access.ts`, applied where requests arrive (`SessionManager.sinkFor`) | Every chat, on every AI tool |
 | How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its

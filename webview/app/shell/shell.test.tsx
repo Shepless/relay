@@ -36,9 +36,9 @@ const NOW = new Date(2026, 10, 20, 18, 0).getTime();
 const record = (state: 'building' | 'checking' | 'reviewing' | 'awaiting' | 'merging' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({ id: `rec-${state}`, project: '/w', specPath: 'x', state, reason: null, runId: `run-${state}`, mergeCommit: null, mergedInto: null, mergedAt: null, createdAt: NOW - 60 * MIN, updatedAt: NOW - 3 * MIN, detail: '', tries: null, retry: null, ...extra });
 const slice = (file: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${file}`, specFile: file, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 4 }, report: null, landing: null, noTests: false, runId: null, sessionId: null, line, ...extra });
 const slices = [
-  slice('01-core.md', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: NOW - 120 * MIN, updatedAt: NOW - 120 * MIN }) as never, chatId: 'chat-1' }),
-  slice('02-queue.md', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', { record: record('merging', { detail: 'settling a clash in index.ts, then the tests again', updatedAt: NOW - 1 * MIN }) as never, chatId: 'chat-2' }),
-  slice('03-grid.md', 'Scrapbook grid', 'Failed · the tests still fail after 3 tries (npm test)', { record: record('failed', { reason: 'the tests still fail after 3 tries (npm test)', retry: 'build', tries: { n: 3, of: 3 }, updatedAt: NOW - 12 * MIN }) as never, chatId: 'chat-3' }),
+  slice('01-core.md', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: NOW - 120 * MIN, updatedAt: NOW - 120 * MIN, workChat: { sessionId: 'chat-1', agent: 'Lead' } }) as never, chatId: 'chat-1' }),
+  slice('02-queue.md', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', { record: record('merging', { detail: 'settling a clash in index.ts, then the tests again', updatedAt: NOW - 1 * MIN, workChat: { sessionId: 'coder-2', agent: 'Coder' } }) as never, chatId: 'chat-2' }),
+  slice('03-grid.md', 'Scrapbook grid', 'Failed · the tests still fail after 3 tries (npm test)', { record: record('failed', { reason: 'the tests still fail after 3 tries (npm test)', retry: 'build', tries: { n: 3, of: 3 }, updatedAt: NOW - 12 * MIN, workChat: { sessionId: 'coder-3', agent: 'Coder' } }) as never, chatId: 'chat-3' }),
   slice('04-prompts.md', 'Prompts', 'Plan · agreed, ready to build'),
   slice('05-arcs.md', 'Arcs', 'Plan · to agree', { status: 'draft' }),
   slice('06-voices.md', 'Voices', 'Plan · waits for Prompts', { blockedOn: ['Prompts'] }),
@@ -360,7 +360,7 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   test('the page: its phase, its milestone and branch, its number and title, its one line, its steps and its tabs', () => {
     const html = page('02', 'overview', history);
-    assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn">Open its chat<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-work">Merging<\/span><span class="k-hint">Foundation · slice 02 <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>(?!<h1)/);
+    assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn" title="Opens Coder\&#x27;s chat">Open its work<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-work">Merging<\/span><span class="k-hint">Foundation · slice 02 <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>(?!<h1)/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
     assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Evidence:false', 'Changes:false', 'Activity:false', 'Git:false', 'Knowledge:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
@@ -380,7 +380,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     const failed = page('03');
     assert.match(failed, /<div class="k-about"><div class="k-line"><span class="k-chip k-chip-bad">Failed<\/span>/);
     // A failure is never a line and a Retry: Lead can be given it, and "Try again" says what it runs
-    assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="k-box k-box-bad rl-failure">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3>.*>Fix it with Lead<\/button>.*>Try again<\/button>.*>Open its chat<\/button>/);
+    assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="k-box k-box-bad rl-failure">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3>.*>Fix it with Lead<\/button>.*>Try again<\/button>.*>Open its work<\/button>/);
     assert.doesNotMatch(failed, />Retry<\/button>/);
     const failing = (failure: Record<string, unknown>, more: Record<string, unknown> = {}) =>
       renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('03'), slice: { ...slices[2], record: { ...(slices[2].record as object), ...more, failure: { owner: null, branch: null, again: 'Trying again builds it again, with what went wrong told to its builder.', output: null, tried: [], ...failure } } as never } }} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
@@ -401,7 +401,12 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(agree, /<footer class="editor-actions">.*>Agree the plan<\/button><\/footer>/);
     assert.match(agree, /<section class="k-box k-box-needs"><h3>Waiting on you: agree its plan<\/h3>.*Are its checks the right ones\? Agreeing does not start anything: you start the build from the Roadmap\./);
     assert.equal((agree.match(/>Agree the plan<\/button>/g) ?? []).length, 1);
-    assert.doesNotMatch(agree, /Open its chat/, 'it has no chat yet');
+    assert.doesNotMatch(agree, /Open its (chat|work)/, 'it has no chat yet');
+    // A slice whose job's chats hold nothing to see yet (Relay runs its build; the agent in charge was told nothing):
+    // no button, never a way to a blank chat. The chat it is run from is not offered in its place
+    const blank = renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('02'), slice: { ...entry('02').slice, record: { ...entry('02').slice.record, workChat: null } as never } }} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
+    assert.doesNotMatch(blank, /Open its (chat|work)/);
+    assert.equal((page('02').match(/Open its work/g) ?? []).length, 1, 'once on the page');
     const ready = page('04');
     // Building is started from the Roadmap: never from here, and never by agreeing
     assert.match(ready, /<h3>Ready to build<\/h3>.*Start it with Build, on its row in the Roadmap\./);
@@ -697,6 +702,8 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.match(html, />Delete chats older than a week · 1<\/button>$/);
     // A chat Relay began (a slice's build, knowledge upkeep) is not the owner's: it opens from its slice or topic
     assert.deepEqual(chatRows([session('mine'), session('relays', { runner: { title: 'Chat relays', byOwner: false } })], entries, asking, needsOf(undefined, asking)).map((row) => row.id), ['mine']);
+    // A chat with nothing to show in it (the engine says which) is not listed: the chat Relay opened for a slice's job, before anything is said in it
+    assert.deepEqual(chatRows([session('mine', { shows: true }), session('blank', { shows: false }), session('older-engine')], entries, asking, needsOf(undefined, asking)).map((row) => row.id).sort(), ['mine', 'older-engine']);
     assert.match(renderToStaticMarkup(<ChatList rows={[]} selected={undefined} onPick={noop} onNew={noop} now={NOW} old={0} onDeleteOld={noop} />), /No chats yet\. New chat starts one with Lead\./);
     assert.deepEqual(deletedSaid({ deleted: 3, kept: [], problem: null }), { text: 'Deleted 3 chats.', bad: false });
     assert.deepEqual(deletedSaid({ deleted: 1, kept: ['PDF: Writer is still working in this chat. Stop it first.'], problem: null }), { text: 'Deleted 1 chat. Not deleted: PDF: Writer is still working in this chat. Stop it first.', bad: true });
@@ -1245,6 +1252,7 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
                 reason: 'two rounds of checking were not enough',
                 retry: 'build',
                 tier: 'normal',
+                workChat: { sessionId: 'coder-4', agent: 'Coder' },
                 failure: { owner: 'settle', branch: null, again: 'Re-planning makes a new revision of its plan with Lead, then builds it again. You are not asked to judge the code.', output: null, tried: [], sides: [{ reviewer: 'Reviewer', wants: 'Save the draft at most once every 300 ms.', builder: 'Coder', says: 'A delay loses the last characters typed before a reload.' }] },
               }) as never,
               chatId: 'chat-4',
@@ -1267,14 +1275,14 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     assert.match(html, /<article class="k-acard k-act k-act-question" aria-label="Couldn’t settle: Keep a note you haven’t added yet"><div class="k-acard-head"><span class="k-actpill k-act-question">Couldn’t settle<\/span>/);
   });
 
-  test('its Overview box: Needs you after 2 rounds of checking, where they stand, the two buttons and its chat; its size as the check badge in its top line', () => {
+  test('its Overview box: Needs you after 2 rounds of checking, where they stand, the two buttons and its work; its size as the check badge in its top line', () => {
     const asked: string[] = [];
     const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={settled()} tab="overview" onTab={noop} act={{ ...sliceAct, replan: (specPath: string) => void asked.push(`replan ${specPath}`), stop: noop } as SliceActions} history={[]} now={NOW} />);
     assert.match(html, /<span class="k-hint">Foundation · slice 04 <span class="k-check k-check-normal" title="Normal check: its reviewers read the change"><span class="k-check-bars" aria-hidden="true"><i class="on"><\/i><i class="on"><\/i><i><\/i><i><\/i><\/span>Normal check<\/span> <code class="k-code">milestone\/v1<\/code>/);
     assert.match(html, /<span class="k-chip k-chip-needs">Needs you<\/span>/);
     assert.match(html, /<section class="k-box k-box-needs rl-failure"><div class="k-line"><span class="k-chip k-chip-accent k-chip-needs">Needs you<\/span><span class="k-hint">after 2 rounds of checking<\/span><\/div><h3>Two rounds of checking were not enough\.<\/h3>/);
     assert.match(html, /<span>Where they stand<\/span><\/div><div class="rl-tried-row"><b>Reviewer still wants<\/b>.*?Save the draft at most once every 300 ms\..*?<b>Coder says<\/b>/);
-    assert.match(html, /<button type="button" class="k-btn k-btn-primary" title="Lead gets the slice, the findings and both sides[^"]*">Let Lead re-plan the slice<\/button><button type="button" class="k-btn" title="Marks it stopped; its copy is kept until you delete the slice">Stop the slice<\/button><button type="button" class="k-btn">Open its chat<\/button><\/div><p class="rl-muted">Re-planning makes a new revision of its plan with Lead, then builds it again\. You are not asked to judge the code\.<\/p>/);
+    assert.match(html, /<button type="button" class="k-btn k-btn-primary" title="Lead gets the slice, the findings and both sides[^"]*">Let Lead re-plan the slice<\/button><button type="button" class="k-btn" title="Marks it stopped; its copy is kept until you delete the slice">Stop the slice<\/button><button type="button" class="k-btn" title="Opens Coder\&#x27;s chat">Open its work<\/button><\/div><p class="rl-muted">Re-planning makes a new revision of its plan with Lead, then builds it again\. You are not asked to judge the code\.<\/p>/);
     assert.doesNotMatch(html, /Try again|Fix it with Lead/);
     // The step is named Check, with what it asks first
     assert.match(html, /title="One independent check, sized to the change\. Its first question: does each check have a test that really proves it, and did it pass\?[^"]*"/);

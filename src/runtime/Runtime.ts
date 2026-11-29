@@ -969,7 +969,8 @@ export class Runtime {
     };
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
-      'sessions.list': () => journal.listSessions(),
+      // (each says whether it holds anything to see: the chat list leaves out one that does not)
+      'sessions.list': () => journal.listSessions().map((session) => ({ ...session, shows: journal.lastShown(session.id) !== null })),
       'session.transcript': (params) => {
         const session = journal.getSession(params.sessionId);
         if (!session) {
