@@ -29,6 +29,8 @@ export const sliceRecordSchema = z.object({
   updatedAt: z.number(),
   /** The code it is at now: a fingerprint of its files as they were last built, tested or reviewed. */
   stamp: z.string().nullable().optional(),
+  /** How big a check its build gets, as `riskOf` (src/runtime/review/risk.ts) decided it: null until it is decided. */
+  tier: z.enum(['small', 'normal', 'ui', 'risky']).nullable().optional(),
 });
 export type SliceRecord = z.infer<typeof sliceRecordSchema>;
 

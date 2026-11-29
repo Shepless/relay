@@ -589,4 +589,12 @@ ALTER TABLE slice_events ADD COLUMN actor TEXT NOT NULL DEFAULT 'relay';
 ALTER TABLE git_actions ADD COLUMN actor TEXT NOT NULL DEFAULT 'relay';
 `,
   },
+  {
+    // How big a check a slice's build gets (stage 4, proven by tests): small, normal, ui or risky, as `riskOf` decided it
+    // before the build and again after it (the higher counts). Kept so the thresholds can be tuned from real results.
+    version: 26,
+    sql: `
+ALTER TABLE slices ADD COLUMN tier TEXT;
+`,
+  },
 ];

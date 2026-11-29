@@ -11,6 +11,7 @@ import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
+import { higherTier, isTier, riskOf, type RiskRules, type Tier } from './risk';
 import { loopVerdict, type RequiredReviewer } from './verdict';
 
 export interface ReviewLoopInput {
@@ -67,6 +68,10 @@ export interface ReviewLoopDeps {
    * (brief, section 12). Each comes with the rule that named it.
    */
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+  /** What the project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
+  riskRules?(project: string): RiskRules;
+  /** Told the size of a slice's check each time it is decided: before the build, then after it (the higher counts). */
+  onTier?(run: Run, tier: Tier): void;
 }
 
 /** Where a loop is, saved at every step so that a restart can pick it up. */
@@ -326,7 +331,11 @@ export class ReviewLoop {
         await changes.pin(folder, `loops/${loopId}`, base);
       }
     }
-    const config = () => (store.getLoop(loopId) as Loop).config as { reviewers: RequiredReviewer[]; checkRequired: boolean; lanes: string[]; specPath: string; builder: string };
+    const config = () => (store.getLoop(loopId) as Loop).config as { reviewers: RequiredReviewer[]; checkRequired: boolean; lanes: string[]; specPath: string; builder: string; tier?: Tier };
+    // The size of its check, decided before the build from its lanes (and again after it, from the change)
+    if (!isTier(config().tier)) {
+      await this.decideTier(loopId, run, input);
+    }
     const maxRounds = (store.getLoop(loopId) as Loop).maxRounds;
     let builderSession = resumed?.builderSession;
     const criticSessions = new Map<string, string>(Object.entries(resumed?.criticSessions ?? {}));
@@ -439,6 +448,7 @@ export class ReviewLoop {
 
       // 4. Reviews, in parallel: the reviewers named, plus any a path rule requires for what changed
       const files = await this.changedFiles(run);
+      await this.decideTier(loopId, run, input, true);
       const passed = store.listChecks(run.id).filter((check) => check.state === 'passed' && check.treeStamp === stamp).at(-1);
       let required: RequiredReviewer[];
       let reviews: { reviewer: RequiredReviewer; key: string; taskId?: string; ended: Promise<TaskEvent> }[];
@@ -619,6 +629,24 @@ export class ReviewLoop {
       buildSpec = [findings.length ? 'The reviewers ask for changes. Make them, then report again.' : 'The work changed after it was reviewed, so it must be reviewed again. Report when it is ready.', ...findings, note].join('\n\n');
       phase = 'build';
     }
+  }
+
+  /**
+   * How big a check this build gets (`riskOf`, D.4): from its lanes before the build, and from what it changed after;
+   * the higher counts. Kept on the loop and told to the slice.
+   */
+  private async decideTier(loopId: string, run: Run, input: ReviewLoopInput, built = false): Promise<Tier> {
+    const { store } = this.deps;
+    const project = this.projectOf(run);
+    const rules: RiskRules = { ...(this.deps.riskRules?.(project) ?? {}), noTests: !resolveProjectCheck(project, input.check).command, namedReviewers: input.reviewers.length };
+    const change = built ? { files: await this.changedLines(run) } : { files: (input.lanes ?? []).map((path) => ({ path })), planned: true };
+    const before = (store.getLoop(loopId) as Loop).config.tier;
+    const tier = higherTier(isTier(before) ? before : undefined, riskOf(change, rules).tier);
+    if (tier !== before) {
+      store.setLoopConfigFlag(loopId, 'tier', tier);
+    }
+    this.deps.onTier?.(run, tier);
+    return tier;
   }
 
   /** Stops early with a decision for the coordinator, instead of using up rounds that cannot help. */
@@ -808,6 +836,13 @@ export class ReviewLoop {
     const current = this.deps.store.getRun(run.id) as Run;
     const worktree = current.worktreeId ? this.deps.worktrees?.get(current.worktreeId) : undefined;
     return worktree?.state === 'ready' ? worktree.path : (this.deps.journal.getSession(run.coordinatorSessionId)?.cwd ?? process.cwd());
+  }
+
+  /** What the job changed, with each file's lines. */
+  private async changedLines(run: Run): Promise<{ path: string; added: number; removed: number }[]> {
+    const current = this.deps.store.getRun(run.id) as Run;
+    const diff = current.worktreeId ? await this.deps.worktrees?.diff(current.worktreeId) : undefined;
+    return diff?.ok ? diff.value.map((file) => ({ path: file.path, added: file.added ?? 0, removed: file.removed ?? 0 })) : [];
   }
 
   private async changedFiles(run: Run): Promise<string[]> {

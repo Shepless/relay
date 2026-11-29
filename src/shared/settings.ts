@@ -10,6 +10,7 @@ export const DEFAULTS = {
   'plan.buildAtOnce': 4,
   'plan.review': 'required',
   'review.outcome': 'never',
+  'review.effortFollowsSize': true,
   'plan.addWhenChecked': true,
   'plan.tickWhenDone': true,
   'health.watch': true,
@@ -30,7 +31,7 @@ type Widen<T> = T extends boolean ? boolean : T extends number ? number : T exte
 export type SettingValue<K extends SettingKey> = Widen<(typeof DEFAULTS)[K]>;
 
 /** The settings that belong to one project (in the app: the project's own settings file, over the global one). */
-export const PROJECT_KEYS: readonly SettingKey[] = ['plan.review', 'review.outcome', 'plan.buildAtOnce', 'plan.addWhenChecked', 'plan.tickWhenDone'];
+export const PROJECT_KEYS: readonly SettingKey[] = ['plan.review', 'review.outcome', 'plan.buildAtOnce', 'plan.addWhenChecked', 'plan.tickWhenDone', 'review.effortFollowsSize'];
 
 const clamp = (value: number, low: number, high: number, fallback: number) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback);
 const DAY = 24 * 60 * 60 * 1000;
@@ -54,6 +55,8 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     /** When the owner reviews an outcome before it is merged: never, each slice, or each milestone. */
     outcomeReview: (): 'never' | 'slice' => (setting('review.outcome') === 'slice' || setting('review.outcome') === 'milestone' ? 'slice' : 'never'),
     tickWhenDone: () => setting('plan.tickWhenDone'),
+    /** A check's agents think as hard as its size asks (D.7): the quick evidence check fast and low, a Risky one high. */
+    effortFollowsSize: () => setting('review.effortFollowsSize') !== false,
     healthWatch: () => setting('health.watch'),
     checkKnowledgeSources: () => setting('knowledge.checkSources'),
     upkeep: () => {

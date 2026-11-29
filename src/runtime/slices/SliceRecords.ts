@@ -6,7 +6,7 @@ import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 
 const COLUMNS = `id, project, spec_path AS specPath, state, reason, run_id AS runId, merge_commit AS mergeCommit, merged_into AS mergedInto,
-  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt, stamp`;
+  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt, stamp, tier`;
 
 /** How long a slice's chat may take to start its build before a quiet chat means it never will. */
 const STARTING_MS = 3 * 60_000;
@@ -168,6 +168,19 @@ export class SliceRecords {
     const { core } = this.deps;
     core.run('INSERT OR IGNORE INTO slice_tasks (slice_id, n, done_by, done_at) VALUES (?, ?, ?, ?)', record.id, n, by, core.clock.now());
     core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+    return true;
+  }
+
+  /** How big a check the slice's build gets, as its pipeline decided it (before the build, then after it). False when the job is not a slice's. */
+  tiered(runId: string, tier: NonNullable<SliceRecord['tier']>): boolean {
+    const record = this.ofRun(runId);
+    if (!record || this.stopped) {
+      return false;
+    }
+    if (record.tier !== tier) {
+      this.deps.core.run('UPDATE slices SET tier = ? WHERE id = ?', tier, record.id);
+      this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+    }
     return true;
   }
 
@@ -379,7 +392,7 @@ export class SliceRecords {
       // (its evidence and its revisions are kept: evidence from older code is shown as older, and the next approval is the next revision)
       core.run('DELETE FROM slice_checks WHERE slice_id = ?', existing.id);
       core.run('DELETE FROM slice_tasks WHERE slice_id = ?', existing.id);
-      core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, marked_json = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
+      core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, marked_json = NULL, tier = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
     } else {
       core.run('INSERT INTO slices (id, project, spec_path, state, run_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', core.ids.next(), project, specPath, 'building', run.id, now, now);
     }

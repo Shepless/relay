@@ -645,6 +645,8 @@ suite('Review loop, checks and receipts', function () {
       ),
     );
     assert.match(read('a.txt'), /^built by /);
+    // Its check was sized from the change (one file, one line, tested): small
+    assert.equal(record.tier, 'small');
     assert.equal(sliceLine(runtime.sliceRecords.view(record)), `Done · merged into main as ${record.mergeCommit}`);
     assert.equal(runtime.holdsWork(runId), false);
     // The Plan is given the same record
@@ -660,6 +662,26 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([moves[0], moves.at(-1), new Set(moves).size === moves.length, history.every((event) => event.kind === 'state')], ['building', 'done', true, true]);
     assert.equal(history.at(-1)?.text, `merged into main as ${record.mergeCommit}`);
     assert.deepEqual(value((await runtime.request('slice.history', { project: repo, specPath: 'no/such.md' })) as Outcome<SliceEvent[]>), []);
+  });
+
+  test('the size of a slice\'s check is decided before its build, from its lanes, and again after it, from the change: the higher counts, and is kept on the slice', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    const spec = '.relay/milestones/v1/parser.md';
+    runtime = await world.start();
+    const lead = await open();
+    const tiers: (string | null | undefined)[] = [];
+    runtime.onChange((event) => {
+      const tier = event.table === 'slices' ? runtime.sliceRecords.get(repo, spec)?.tier : undefined;
+      if (tier && tiers.at(-1) !== tier) {
+        tiers.push(tier);
+      }
+    });
+    // (its lanes are a screen's: UI before anything is built, though the change itself is one small file)
+    const { loopId } = start(lead, { specPath: spec, lanes: ['webview/**'] });
+    await ended(loopId);
+    assert.deepEqual(tiers, ['ui']);
+    assert.equal(loopOf(loopId)?.config.tier, 'ui');
   });
 
   test('a slice is built once at a time, whichever chat asks: a second build of one under way is refused, and says where the first is', async () => {

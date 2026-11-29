@@ -25,6 +25,7 @@ import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegist
 import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
 import { SessionManager, type AgentSettings, type SessionRoute } from './sessions/SessionManager';
+import type { RiskRules, Tier } from './review/risk';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
@@ -92,7 +93,7 @@ export interface RuntimeDeps {
   /** Where a chat whose reply was cut off by a usage limit could carry on. */
   nextRouteFor?(session: Session): (SessionRoute & { sameTool: boolean }) | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }): SessionRoute | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
@@ -123,6 +124,8 @@ export interface RuntimeDeps {
   roadmapStatus?(folder: string): string;
   /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+  /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
+  riskRules?(project: string): RiskRules;
   /** Knowledge packs whose review is overdue. */
   stalePacks?(folder: string): string[];
   /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
@@ -569,6 +572,8 @@ export class Runtime {
       worktrees: this.worktrees,
       log,
       requiredReviewersFor: deps.requiredReviewersFor,
+      riskRules: deps.riskRules,
+      onTier: (run, tier) => void this.sliceRecords.tiered(run.id, tier),
     });
     this.workflows = new Workflows({
       store: this.orchestration,

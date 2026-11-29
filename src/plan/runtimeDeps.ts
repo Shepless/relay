@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getAgentConfigs, variantName } from '../config/AgentConfig';
+import { listBuiltinAgentStatuses } from '../config/Builtins';
 import { upkeepHost } from '../host/knowledgeUpkeep';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { portOwner } from '../runtime/product/portOwner';
 import { recordsRoot } from '../runtime/records';
+import { effortFor } from '../runtime/review/risk';
 import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
 import { CHECK_KIND_WORD, SLICE_PLAN_FORMAT, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
@@ -13,10 +15,11 @@ import { listRunReceipts } from '../roadmap/Receipts';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import type { readSettings } from '../shared/settings';
-import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
+import { areaOwners, areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { appendNote, createArea } from '../team/Knowledge';
 import { fitKnowledge } from '../team/KnowledgeInjection';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
+import { isFastTierModel, routeOrder } from '../team/ModelRouting';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { relayDir } from '../utils/RelayHome';
 import { workspaceFolders } from '../utils/Workspace';
@@ -83,6 +86,12 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
     const own = configs[session.agentName];
     return typeof routed === 'string' && own?.definition && routed !== own.definition.agent ? (configs[variantName(session.agentName, routed)] ?? own) : own;
   };
+  /**
+   * Whether the owner chose an agent's model themselves: it is not the model Relay ships it with (an agent of their
+   * own, or a built-in whose model they changed). Their choice wins over the effort a check's size asks for (D.7).
+   */
+  const shipped = new Map(listBuiltinAgentStatuses(options.installRoot).map((status) => [status.name, /^model:\s*(.+?)\s*$/m.exec(status.shippedText)?.[1]]));
+  const ownModel = (agentName: string, model: string | undefined) => !shipped.has(agentName) || shipped.get(agentName) !== model;
   /** What the route picker needs to know about an agent: its options, the AI tools set up, and their usage. */
   const routeQuestion = (agentName: string) => {
     const configs = getAgentConfigs();
@@ -232,6 +241,12 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         }
         return required;
       },
+      // The size of a check (D.4) reads the same path rules, and the paths of the topics the UI designer looks after
+      riskRules: () => {
+        const areas = projectAreas();
+        const ui = new Set([...areaOwners().entries()].filter(([, owners]) => owners.includes('UIDesigner')).map(([name]) => name));
+        return { reviewed: areas.filter((area) => (area.requireReview ?? []).length).flatMap((area) => area.include), uiPaths: areas.filter((area) => ui.has(area.name)).flatMap((area) => area.include) };
+      },
       // A window reload or close mid-job does not end the job: Relay carries on when the window is back
       // (always: the setting that turned it off was removed, 2026-11-27; tests may still turn it off)
       continueAfterRestart: options.continueAfterRestart ?? true,
@@ -273,6 +288,19 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
         const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
         const pick = pickRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } });
+        // A check's effort follows its size (D.7), unless the owner chose this agent's model themselves
+        const sized = settings.effortFollowsSize() && !ownModel(agentName, definition.model) ? effortFor('review', need.tier) : undefined;
+        if (sized?.fast) {
+          // (the agent's own fast option first, else a fast model the team uses on its own AI tool)
+          const listed = routeOrder(definition, question.runners).find((route) => question.runners.includes(route.runner) && isFastTierModel(route.model));
+          const fast = listed ?? ((model) => model && { runner: definition.agent, model })(question.modelsOf(definition.agent).find((model) => isFastTierModel(model)));
+          const on = fast || { runner: pick?.runner ?? definition.agent, model: pick?.model ?? definition.model };
+          return { runner: on.runner, runnerKind: kindOf(on.runner), model: on.model, effort: 'low', why: `A quick evidence check: ${definition.name} runs on ${[on.runner, on.model].filter(Boolean).join(' · ')} at low effort.`, tag: 'quick evidence check' };
+        }
+        if (sized?.effort) {
+          const on = pick ?? { runner: definition.agent, model: definition.model, why: '', tag: '' };
+          return { ...on, runnerKind: kindOf(on.runner), effort: sized.effort, why: `${on.why ? `${on.why} ` : ''}A risky change is checked at high effort.`, tag: on.tag || 'a risky change, at high effort' };
+        }
         return pick && { ...pick, runnerKind: kindOf(pick.runner) };
       },
       // Where a chat carries on when a usage limit cut its reply off: the agent's next option with room
