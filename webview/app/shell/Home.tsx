@@ -72,7 +72,7 @@ export function homeActions(
   for (const row of others) {
     // (the one-time offer to set up the project's tests is a suggestion, in the plan kind's colour)
     const offer = row.key === OFFER_TESTS_KEY;
-    const kind: ActionKind = offer ? 'plan' : row.key.startsWith('add:') ? 'review' : row.key.startsWith('milestone:') ? (row.status === 'prob' ? 'failed' : 'review') : 'question';
+    const kind: ActionKind = offer ? 'plan' : row.key.startsWith('milestone:') ? (row.status === 'prob' ? 'failed' : 'review') : 'question';
     out.push({ key: row.key, kind, ...(offer ? { word: 'Suggestion' } : {}), where: offer ? 'This project' : row.key.startsWith('milestone:') ? 'Milestone' : 'Chat', title: row.title, why: row.meta ?? '', buttons: row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open });
   }
   return out.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));

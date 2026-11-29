@@ -1160,6 +1160,13 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
     assert.match(html, /<code class="k-code">3f2a91c<\/code>/);
   });
 
+  test('Needs you is only decisions (needsOf): a slice to settle (re-plan or stop) and the tests offer are in it; a done slice, seen or not, never is; there is no work to add', () => {
+    const settle = slice('09-settle.md', 'Settle', 'Failed', { record: record('failed', { reason: 'two rounds of checking were not enough', failure: { owner: 'settle', branch: null, again: '', output: null, tried: [] } }) as never });
+    const unseen = { ...slices[0], delivered: { doesNow: 'It works.', proof: '', where: 'In your project', seen: false, restore: null } };
+    const needs = needsOf({ ...plan(milestone({ slices: [unseen, settle] })), offerTests: true }, undefined);
+    assert.deepEqual(needs.map((need) => [need.key, need.why]), [['slice:.relay/milestones/v1/09-settle.md', 'settle'], ['project:set_up_tests', 'set_up_tests']]);
+  });
+
   test('Revert: beside Request changes on the done card, hidden while a revert of it is being built; its dialog asks about the data only when there was a backup, "No" chosen', () => {
     const page = (one: ReturnType<typeof done>, all: SliceEntry[] = []) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab="overview" onTab={noop} act={{ ...sliceAct, changeDone: noop, revert: noop }} history={[]} now={NOW} entries={all} onSlice={noop} />);
     const original = done(true, 'It answers.');

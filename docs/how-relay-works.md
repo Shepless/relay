@@ -411,7 +411,7 @@ added to a screen.
 
 | The fact | Decided in | Read by |
 |---|---|---|
-| What needs the owner | `needsOf` in `src/shared/needs.ts` | Home's "Needs you", the rail counts, the chat and agent lists, milestone cards, the VS Code status bar |
+| What needs the owner: only decisions. A slice that failed, whose plan is theirs to agree, that waits for their review or a merge only they can start, or that its check and its builder could not settle (`settle`: let Lead re-plan it, or stop it); a milestone to review or merge; a commit to make first; the one-time offer to set up the project's tests (`set_up_tests`); what an agent asks. Never work to add (everything comes in as a slice), and never a done slice, opened or not (its dot is on Home's Done row) | `needsOf` in `src/shared/needs.ts` | Home's "Needs you", the rail counts, the chat and agent lists, milestone cards, the VS Code status bar |
 | Where a slice is, and whether it waits on the owner | `slicePhase` and `sliceWaits` in `src/shared/needs.ts` | Home, the Roadmap, the slice page |
 | A slice's word, colour and mark | `standingOf` and `markOf` in `webview/app/shell/model.ts`, on top of the two above | Every row and page that shows a slice |
 | How far a milestone is, and how it stands | `milestoneProgress` and `milestoneStanding` in `src/shared/needs.ts` | The Roadmap, the milestone page, and the host when it builds the plan |
