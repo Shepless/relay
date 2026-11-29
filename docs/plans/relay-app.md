@@ -1036,6 +1036,13 @@ more than a few minutes.
 7. **Projects with no tests get a one-time offer** to set them up.
 8. **Screen changes wait for both the Reviewer and the UIDesigner.**
 
+Confirmed by the owner on 2026-11-29, when stage 4 was gone through:
+
+9. **The check's size is shown quietly on the slice:** one word on its page and at the Check step of its Activity
+   ("Check: Small"), not on Board cards or Home.
+10. **Effort follows the size (D.7), on by default:** the quick evidence check fast and low, Risky reviews high; the
+    owner's own model choice for an agent wins; turned off again if small slices start failing more.
+
 ## Part E: Delivered and in progress
 
 ### What the owner sees
