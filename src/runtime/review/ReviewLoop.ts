@@ -110,6 +110,8 @@ interface LoopProgress {
 /** At most two looks of the check (D.2): after that, the owner decides between a new plan and stopping. */
 const CHECK_LOOKS = 2;
 
+/** What the owner reads on the done slice (stage 5): the builder's one sentence on what the project does now. */
+const DOES_NOW_NOTE = 'When you report it done, give doesNow (required): one plain sentence for the owner on what the project does now, for example "Each note has a Delete button, and Undo brings it back for 8 seconds". Say what it does, not what you did.';
 const BUILDER_NOTE = 'Relay runs the project check itself after you report, on exactly what you leave in the folder. Do not run the full project check yourself; run only what you need while working.';
 /** How an acceptance item's standing is written, so Relay can read it: by the reviewers in their review, or when asked afterwards. */
 const ACCEPTANCE_FORM =
@@ -144,6 +146,19 @@ const coversNote = (items: { n: number }[]) =>
 const SECOND_OPINION = 'second opinion';
 /** The file of a covering test, as the builder named it ("notes/tags.test.js › finds tags"). */
 const testFileOf = (test: string) => /^[^\s:#(›]+/.exec(test.trim())?.[0];
+
+/**
+ * A check that says the project's whole suite passes ("The project's tests pass", id suite-green): no one test covers
+ * it, so Relay's own passing run of the suite is what proves it (stage 5, decision 9). The one rule; it is never ruled
+ * not met for a missing covering test.
+ */
+export function isWholeSuite(item: { text?: string; id?: string }): boolean {
+  if (item.id && /^(suite|suite-green|suite-passes|all-tests|all-tests-pass|tests-pass|tests-green|full-suite|whole-suite)$/i.test(item.id)) {
+    return true;
+  }
+  const text = (item.text ?? '').toLowerCase().replace(/[’`]/g, "'");
+  return /\b(all (of )?(the )?((project'?s?|existing) )?tests|(the )?(project'?s?|whole|full|entire|existing) (test suite|tests|suite)|the test suite|the tests)( all)?( still)? (pass|passes|are green|is green|stay green|keep passing)\b/.test(text);
+}
 
 export class ReviewLoop {
   private readonly running = new Set<Promise<void>>();
@@ -390,8 +405,10 @@ export class ReviewLoop {
     const planChecks = this.acceptanceOf(run, specPath);
     const evidenceNote = planChecks ? `The plan's checks, by number:\n${planChecks.items.map(listed).join('\n')}\n\nWhen you have something that shows one of them is met (a test you wrote and ran, what you saw when you ran it), record it with evidence_record, giving the check's number.` : '';
     // Each check proved by tests gets the test that proves it (D.3), when Relay can run the tests
-    const proven = planChecks?.items.filter((item) => item.proof === 'tests') ?? [];
-    let buildSpec = [input.spec, specNote, tasksNote, evidenceNote, proven.length && hasCheck ? coversNote(proven) : '', input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
+    const proven = planChecks?.items.filter((item) => item.proof === 'tests' && !isWholeSuite(item)) ?? [];
+    const suite = planChecks?.items.filter((item) => isWholeSuite(item)) ?? [];
+    const suiteNote = suite.length && hasCheck ? `Check${suite.length === 1 ? '' : 's'} ${suite.map((item) => item.n).join(', ')} ${suite.length === 1 ? 'says' : 'say'} the project's tests pass: Relay's own run of them proves ${suite.length === 1 ? 'it' : 'them'}, so name no covering test for ${suite.length === 1 ? 'it' : 'them'}.` : '';
+    let buildSpec = [input.spec, specPath ? DOES_NOW_NOTE : '', specNote, tasksNote, evidenceNote, proven.length && hasCheck ? coversNote(proven) : '', suiteNote, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
     let buildTitle = input.title;
     let reviewedStamp = resumed?.reviewedStamp;
     // Approved before the restart: nothing is built or reviewed again; only what was left is finished
@@ -515,7 +532,7 @@ export class ReviewLoop {
       const covers = this.coversOf(loopId, run);
       const ranLine = passed ? `Relay ran the project check on this exact state and it passed (\`${passed.command}\`${passed.passCount !== null ? `, ${passed.passCount} passed` : ''}). Do not run it again.` : 'Relay knows no command that runs this project\'s tests, so it ran none. Check for yourself that the tests covering this change pass, and say what you ran.';
       const coversLine = accepting?.items.some((item) => item.proof === 'tests') ? (covers.length ? `The builder's covering tests:\n${covers.map((cover) => `- check ${cover.item}: ${cover.test} (${cover.reused ? 'reused' : 'new'})`).join('\n')}` : 'The builder named no covering tests.') : '';
-      const acceptingNote = accepting ? [`This is a slice of the roadmap, with acceptance items. Go through each one against the files as they are. ${ACCEPTANCE_FORM}`, 'Check every item you are able to check, running the product when an item is about what is seen in it; say UNKNOWN only for an item you have no way to check. An item that is not met means your verdict is "changes_needed".', `Acceptance items:\n${accepting.items.map(listed).join('\n')}`, accepting.items.some((item) => item.proof === 'tests') ? 'An item marked "proof: tests" is met only when a test covers it and passed in Relay\'s run: name that test file as its evidence.' : ''].filter(Boolean).join('\n\n') : '';
+      const acceptingNote = accepting ? [`This is a slice of the roadmap, with acceptance items. Go through each one against the files as they are. ${ACCEPTANCE_FORM}`, 'Check every item you are able to check, running the product when an item is about what is seen in it; say UNKNOWN only for an item you have no way to check. An item that is not met means your verdict is "changes_needed".', `Acceptance items:\n${accepting.items.map(listed).join('\n')}`, accepting.items.some((item) => item.proof === 'tests') ? 'An item marked "proof: tests" is met only when a test covers it and passed in Relay\'s run: name that test file as its evidence. An item that says the project\'s tests pass is met by Relay\'s passing run itself.' : ''].filter(Boolean).join('\n\n') : '';
       const changedLines = tier === 'small' && look === 1 ? await this.changedLines(run) : [];
       // What each reviewer is asked, worked out before any is started (a second look is given the change since it looked)
       const specs = new Map<string, string>();
@@ -855,11 +872,16 @@ export class ReviewLoop {
    * A check proved by tests is met only when a test covers it and that test passed in Relay's own run (D.3): the rule
    * the builder's prompt used to ask for, enforced. The covering test is then part of its evidence.
    */
-  private proven(ruling: AcceptanceRuling, items: { n: number; proof?: string }[], covers: NonNullable<ReportedProof['covers']>, folder: string, ranAndPassed: boolean): AcceptanceRuling {
+  private proven(ruling: AcceptanceRuling, items: { n: number; text?: string; id?: string; proof?: string }[], covers: NonNullable<ReportedProof['covers']>, folder: string, ranAndPassed: boolean): AcceptanceRuling {
     return {
       ...ruling,
       results: ruling.results.map((row) => {
-        if (items.find((item) => item.n === row.n)?.proof !== 'tests' || row.status !== 'met') {
+        const item = items.find((one) => one.n === row.n);
+        // (the whole suite passing is proved by Relay's own passing run of it, not by one covering test: decision 9)
+        if (item && isWholeSuite(item)) {
+          return ranAndPassed ? { n: row.n, hash: row.hash, status: 'met' as const, evidence: row.evidence, ...(row.by ? { by: row.by } : {}) } : row.status === 'met' ? { ...row, status: 'not-met' as const, reason: 'check-not-passed' } : row;
+        }
+        if (item?.proof !== 'tests' || row.status !== 'met') {
           return row;
         }
         const cover = covers.find((one) => one.item === row.n);
@@ -1066,9 +1088,10 @@ export class ReviewLoop {
   }
 
   /** The covering tests of the checks met by them: each is told to the slice as its check's evidence. */
-  private covered(run: Run, ruling: AcceptanceRuling, items: { n: number; proof?: string }[], covers: NonNullable<ReportedProof['covers']>, stamp: string): void {
+  private covered(run: Run, ruling: AcceptanceRuling, items: { n: number; text?: string; id?: string; proof?: string }[], covers: NonNullable<ReportedProof['covers']>, stamp: string): void {
     const rows = ruling.results.flatMap((row) => {
-      const cover = row.status === 'met' && items.find((item) => item.n === row.n)?.proof === 'tests' ? covers.find((one) => one.item === row.n) : undefined;
+      const item = items.find((one) => one.n === row.n);
+      const cover = row.status === 'met' && item?.proof === 'tests' && !isWholeSuite(item) ? covers.find((one) => one.item === row.n) : undefined;
       const file = cover ? testFileOf(cover.test) : undefined;
       return cover && file ? [{ n: row.n, test: cover.test, reused: cover.reused, file }] : [];
     });

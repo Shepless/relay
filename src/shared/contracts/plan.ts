@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { failureSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
+import { failureSchema, sliceDeliveredSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 
 /**
  * The Plan tab's picture (design, section 11): the project's roadmap as milestones and the slices
@@ -64,6 +64,11 @@ export const planSliceSchema = z.object({
   tasks: z.array(z.object({ text: z.string(), done: z.boolean() })).optional(),
   /** The chat its job is, or was, run from, while that chat is still kept. */
   chatId: z.string().nullable().optional(),
+  /** Done: what it does now, its proof, where it is, whether it was opened since (`Runtime.delivered`). */
+  delivered: sliceDeliveredSchema.nullable().optional(),
+  /** The done slice it changes (Request changes) or takes back out (Revert), by its plan's path: its plan's `follows:` and `reverts:`. */
+  follows: z.string().nullable().optional(),
+  reverts: z.string().nullable().optional(),
   /** The job whose own copy of the project holds its work (building it now, or built and not yet added): its git is shown from this. */
   copyRunId: z.string().nullable().optional(),
 });

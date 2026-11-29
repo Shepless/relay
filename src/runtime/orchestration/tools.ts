@@ -401,6 +401,11 @@ export const TOOLS: readonly Tool[] = [
         .array(z.object({ finding: z.number().int().describe('The point\'s number, as you were given it.'), answer: z.enum(['fixed', 'disputed']), why: z.string().max(1000).optional().describe('For a disputed point: why it should not change.') }))
         .optional()
         .describe('For a fix task only: your answer to each point you were given.'),
+      doesNow: z
+        .string()
+        .max(300)
+        .optional()
+        .describe('For a slice\'s build task, required when it succeeded: what the project does now, in one plain sentence for the owner ("Each note has a Delete button, and Undo brings it back for 8 seconds"). Not what you did; what it does.'),
     }),
     run: (context, caller, args) => context.orchestrator.reportDone(caller, args),
   }),

@@ -13,7 +13,7 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { mapLayout } from './Roadmap';
-import { ActionCards, HomePage, WorkingRows, homeActions } from './Home';
+import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions } from './Home';
 import { switchKey } from './ProjectSwitch';
 import { initialsOf } from '../projects';
 import { AgentList, AgentSide, ChatList, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, TopicSide } from './Sections';
@@ -23,8 +23,8 @@ import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
-import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
-import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry } from './model';
+import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
+import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -1071,7 +1071,8 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     for (const part of ['Actions required', 'Working now', 'Up next', 'Milestones', 'Done in the last 7 days']) {
       assert.ok(html.includes(`aria-label="${part}"`), part);
     }
-    assert.match(html, /Merged as 3f2a91c/);
+    // (the commit is on the slice's own page, not on Home: stage 5)
+    assert.doesNotMatch(html, /Merged as/);
   });
 
   test('a project\'s square has two letters that tell projects apart; ⌘ and a digit picks a project', () => {
@@ -1086,7 +1087,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
 suite('Full visibility (stage 3, the signed-off mock-up)', () => {
   const live = (n: string, line: string) => {
     const one = entry(n);
-    return { ...one, slice: { ...one.slice, record: { ...(one.slice.record as object), live: line } as never } };
+    return { ...one, slice: { ...one.slice, record: { ...(one.slice.record as object), live: line, progress: { stage: 'building', doing: line, since: NOW - 12 * MIN } } as never } };
   };
 
   test('Changes: each file\'s reason under its path, "no reason given" when there is none, and a quiet History beside Open', () => {
@@ -1117,10 +1118,85 @@ suite('Full visibility (stage 3, the signed-off mock-up)', () => {
 
   test('the live line: Home\'s Working row says what its agent is doing, with one time on the row; the Board\'s card says it too', () => {
     const html = renderToStaticMarkup(<WorkingRows rows={[{ entry: live('07', 'Coder: Edit notes/app.js'), open: noop }]} now={NOW} empty="" />);
-    assert.match(html, /<span class="k-hrow-s">Building · Try 2 of 3, fixing what the review asked for · Coder: Edit notes\/app\.js<\/span>/);
-    assert.equal((html.match(/ago|just now/g) ?? []).length, 1, 'one time on the row');
+    assert.match(html, /<span class="k-hrow-s">Building · Coder: Edit notes\/app\.js<\/span>/);
+    assert.equal((html.match(/\d+ min|ago|just now/g) ?? []).length, 1, 'one time on the row');
     const board = renderToStaticMarkup(<Board milestones={[milestone()]} entries={[live('07', 'Coder: Edit notes/app.js')]} act={{} as never} />);
-    assert.match(board, /<span class="k-bcard-live">try 2 of 3, fixing what the review asked for · Coder: Edit notes\/app\.js<\/span>/);
+    assert.match(board, /<span class="k-bcard-live">Coder: Edit notes\/app\.js<\/span>/);
+  });
+});
+
+suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/delivered.html)', () => {
+  test('Working now: the stage as the app says it, what is being done, and how long it has been going; no "usually takes"', () => {
+    const one = entry('07');
+    const working = (progress: object) => ({ ...one, slice: { ...one.slice, record: { ...(one.slice.record as object), progress } as never } });
+    const html = renderToStaticMarkup(<WorkingRows rows={[{ entry: working({ stage: 'reviewing', doing: 'Coder: fixing 2 findings', since: NOW - 4 * MIN }), open: noop }, { entry: working({ stage: 'checking', doing: null, since: NOW - 70 * MIN }), open: noop }]} now={NOW} empty="" />);
+    assert.match(html, /<span class="k-hrow-end">4 min<\/span><span class="k-hrow-s">Check · Coder: fixing 2 findings<\/span>/);
+    assert.match(html, /<span class="k-hrow-end">1 h 10 min<\/span><span class="k-hrow-s">Testing<\/span>/);
+    assert.doesNotMatch(html, /usually|ago/);
+  });
+
+  const done = (seen: boolean, doesNow: string | null, extra: Partial<PlanSlice> = {}) => {
+    const one = entry('01');
+    return { ...one, slice: { ...one.slice, outcome: 'I can see the core backend.', delivered: { doesNow, proof: '3 new tests, all 47 pass · 7 of 7 checks proven · checked by Reviewer and UIDesigner, 2 small fixes made', where: 'Live in your running product', seen, restore: null }, ...extra } };
+  };
+
+  test('Done in the last 7 days: the title, what it does now and the time, with a dot until it is opened; no commit', () => {
+    const html = renderToStaticMarkup(<DoneRows rows={[{ entry: done(false, 'It answers every request.'), open: noop }, { entry: done(true, null), open: noop }]} now={NOW} />);
+    assert.match(html, /<span class="k-hrow-n">v1 · 01<\/span>Core backend<\/span><span class="k-hrow-end"><span class="k-hrow-new" title="New: you haven’t opened it yet"><\/span>2h ago<\/span><span class="k-hrow-s k-hrow-says">It answers every request\.<\/span>/);
+    // (opened: no dot; done before there was a sentence: what was asked)
+    assert.match(html, /<span class="k-hrow-end">2h ago<\/span><span class="k-hrow-s k-hrow-says">I can see the core backend\.<\/span>/);
+    assert.equal((html.match(/k-hrow-new/g) ?? []).length, 1);
+    assert.doesNotMatch(html, /Merged as|3f2a91c/);
+  });
+
+  test('a done slice\'s Overview opens with its done card: Asked, Does now, Proof, Where; Asked is not also under the title', () => {
+    const seen: string[] = [];
+    const page = (one: ReturnType<typeof done>) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab="overview" onTab={noop} act={{ ...sliceAct, seen: (specPath) => void seen.push(specPath) }} history={[]} now={NOW} />);
+    const html = page(done(false, 'It answers every request.'));
+    assert.match(html, /<section class="k-box rl-done" aria-label="Done"><dl class="k-facts"><div style="display:contents"><dt>Asked<\/dt><dd>I can see the core backend\.<\/dd><\/div><div style="display:contents"><dt>Does now<\/dt><dd>It answers every request\.<\/dd><\/div><div style="display:contents"><dt>Proof<\/dt><dd>3 new tests, all 47 pass · 7 of 7 checks proven · checked by Reviewer and UIDesigner, 2 small fixes made<\/dd><\/div><div style="display:contents"><dt>Where<\/dt><dd>Live in your running product<\/dd><\/div><\/dl>/);
+    assert.equal((html.match(/I can see the core backend/g) ?? []).length, 1, 'Asked once, in the card');
+    assert.doesNotMatch(html, /k-lede/);
+    // (the commit stays on the page's top line)
+    assert.match(html, /<code class="k-code">3f2a91c<\/code>/);
+  });
+
+  test('Needs you is only decisions (needsOf): a slice to settle (re-plan or stop) and the tests offer are in it; a done slice, seen or not, never is; there is no work to add', () => {
+    const settle = slice('09-settle.md', 'Settle', 'Failed', { record: record('failed', { reason: 'two rounds of checking were not enough', failure: { owner: 'settle', branch: null, again: '', output: null, tried: [] } }) as never });
+    const unseen = { ...slices[0], delivered: { doesNow: 'It works.', proof: '', where: 'In your project', seen: false, restore: null } };
+    const needs = needsOf({ ...plan(milestone({ slices: [unseen, settle] })), offerTests: true }, undefined);
+    assert.deepEqual(needs.map((need) => [need.key, need.why]), [['slice:.relay/milestones/v1/09-settle.md', 'settle'], ['project:set_up_tests', 'set_up_tests']]);
+  });
+
+  test('Revert: beside Request changes on the done card, hidden while a revert of it is being built; its dialog asks about the data only when there was a backup, "No" chosen', () => {
+    const page = (one: ReturnType<typeof done>, all: SliceEntry[] = []) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab="overview" onTab={noop} act={{ ...sliceAct, changeDone: noop, revert: noop }} history={[]} now={NOW} entries={all} onSlice={noop} />);
+    const original = done(true, 'It answers.');
+    assert.match(page(original), /<div class="k-line"><button type="button" class="k-btn">Request changes<\/button><button type="button" class="k-btn">Revert<\/button><\/div>/);
+    const reverting = { ...entry('07'), n: '09', slice: { ...entry('07').slice, specPath: '.relay/milestones/v1/09-revert.md', title: 'Revert Core backend', reverts: original.slice.specPath } };
+    const html = page(original, [original, reverting]);
+    assert.match(html, /k-follow">Reverted by 09 · Revert Core backend</);
+    assert.doesNotMatch(html, />Revert<\/button>/);
+    assert.match(html, /k-chip-done">Done</, 'the original stays done');
+    const plain = renderToStaticMarkup(<RevertDialog title="Core backend" restoreAt={null} onAnswer={noop} />);
+    assert.match(plain, /<div class="k-dialog" role="dialog" aria-modal="true" aria-label="Revert Core backend\?"><h2 class="k-dialog-title">Revert Core backend\?<\/h2><p class="k-dialog-text">This makes a new slice that removes its changes from your project\.<\/p><div class="k-dialog-actions"><button type="button" class="k-btn">Cancel<\/button><button type="button" class="k-btn k-btn-primary">Revert<\/button><\/div>/);
+    const data = renderToStaticMarkup(<RevertDialog title="Core backend" restoreAt={NOW - 5 * MIN} onAnswer={noop} />);
+    assert.match(data, /class="k-dialog k-dialog-wide"/);
+    assert.match(data, /<div class="k-label"><span>Also restore your data from before this slice\?<\/span><\/div><div class="k-stack" role="radiogroup" aria-label="Also restore your data from before this slice\?"><button type="button" role="radio" class="k-choice" aria-checked="true"><span class="k-choice-dot" aria-hidden="true"><\/span><b>No, keep my data as it is<\/b>/);
+    assert.match(data, /aria-checked="false"><span class="k-choice-dot" aria-hidden="true"><\/span><b>Yes, restore it<\/b><span>Your data goes back to the backup made at [^,]+, just before this slice was added\. Anything you changed since then is lost\.<\/span>/);
+    assert.doesNotMatch(data, /k-btn-danger/, 'the main colour, not red');
+  });
+
+  test('Request changes: a button on the done card; its box can\'t be sent empty and says what Send does; the two slices link to each other', () => {
+    const page = (one: ReturnType<typeof done>, all: SliceEntry[] = []) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab="overview" onTab={noop} act={{ ...sliceAct, changeDone: noop }} history={[]} now={NOW} entries={all} onSlice={noop} />);
+    assert.match(page(done(true, 'It answers.')), /<div class="k-line"><button type="button" class="k-btn">Request changes<\/button><\/div><\/section>/);
+    const box = renderToStaticMarkup(<WordsBox send="Send" hint="It becomes a new slice in Foundation, built straight away." onSend={noop} onCancel={noop} />);
+    assert.match(box, /^<textarea class="rl-review-text" aria-label="What should change" placeholder="What should change\? Say it in your own words\." rows="4" autofocus=""><\/textarea><p class="k-hint">It becomes a new slice in Foundation, built straight away\.<\/p><div class="k-line"><button type="button" class="k-btn k-btn-primary" disabled="">Send<\/button><button type="button" class="k-btn">Cancel<\/button><\/div>$/);
+    // (the new slice follows the done one; each page links to the other)
+    const original = done(true, 'It answers.');
+    const changes = { ...entry('04'), n: '09', slice: { ...entry('04').slice, specPath: '.relay/milestones/v1/09-changes.md', title: 'Changes to Core backend', follows: original.slice.specPath } };
+    const all = [original, changes];
+    assert.deepEqual(linksOf(original, all).map((link) => [link.kind, link.entry.n]), [['followedBy', '09']]);
+    assert.match(page(original, all), /<span class="k-chip k-chip-done">Done<\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm k-follow">Followed by 09 · Changes to Core backend<span class="codicon codicon-arrow-right" aria-hidden="true"><\/span><\/button><\/div>/);
+    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={changes} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} entries={all} />), /k-follow">Follows 01 · Core backend<span class="codicon codicon-arrow-right"/);
   });
 });
 

@@ -213,6 +213,54 @@ suite('The plan, wherever Relay runs', () => {
     assert.strictEqual(loadWorkspaceRoadmap(root).milestones.find((milestone) => milestone.id === 'side-requests')?.slices.length, 1);
   });
 
+  test('Request changes on a done slice: a new slice "Changes to …" in its milestone, following it, the owner\'s words its brief, agreed and built at once; never sent empty', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const plan = createPlan(env(root), runtime, () => undefined);
+    const handlers = planRequests(plan, { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    const original = '.relay/milestones/m1/01-a.md';
+    const ask = (text: string) => handlers['host.plan.changeDone']({ specPath: original, text }) as Promise<{ problem: string | null; specPath: string | null }>;
+    assert.match(String((await ask('show the sum in bold')).problem), /Only a done slice/);
+    (runtime as unknown as { core: { run(sql: string, ...params: unknown[]): void } }).core.run("INSERT INTO slices (id, project, spec_path, state, run_id, merge_commit, merged_at, created_at, updated_at) VALUES ('s1', ?, ?, 'done', 'r1', 'abc1234', 1, 1, 1)", root, original);
+    assert.match(String((await ask('   ')).problem), /Say what should change first/);
+    const sent = await ask('show the sum in bold');
+    assert.equal(sent.specPath, '.relay/milestones/m1/02-changes-to-add-numbers.md');
+    // (built at once: with no agent to build it in this test, the build itself is what says no)
+    assert.match(String(sent.problem), /no agent named Lead/);
+    const made = loadWorkspaceRoadmap(root).milestones[0].slices.find((slice) => slice.specPath === sent.specPath);
+    assert.equal(made?.title, 'Changes to Add numbers');
+    assert.equal(made?.spec?.follows, original);
+    assert.equal(made?.spec?.outcome, 'Show the sum in bold.');
+    assert.deepStrictEqual(made?.spec?.acceptance.map((item) => [item.id, item.text]), [['asked', 'Show the sum in bold.'], ['suite-green', "The project's tests pass"]]);
+    assert.equal(made?.status, 'agreed', 'agreed by the asking');
+    const shown = (await handlers['host.plan.get']()) as { milestones: { slices: { specPath: string; follows?: string | null }[] }[] };
+    assert.equal(shown.milestones[0].slices.find((slice) => slice.specPath === sent.specPath)?.follows, original);
+  });
+
+  test('Revert a done slice: a new slice "Revert …" in its milestone, its one check the tests, built at once; never twice, never without its commit, and the data only with its backup', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const handlers = planRequests(createPlan(env(root), runtime, () => undefined), { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    const original = '.relay/milestones/m1/01-a.md';
+    const revert = (restore = false) => handlers['host.plan.revert']({ specPath: original, restore }) as Promise<{ problem: string | null; specPath: string | null }>;
+    assert.match(String((await revert()).problem), /Only a done slice/);
+    const core = (runtime as unknown as { core: { run(sql: string, ...params: unknown[]): void } }).core;
+    core.run("INSERT INTO slices (id, project, spec_path, state, run_id, merge_commit, merged_at, created_at, updated_at) VALUES ('s1', ?, ?, 'done', 'r1', NULL, 1, 1, 1)", root, original);
+    assert.match(String((await revert()).problem), /no record of the commit that added it/);
+    core.run("UPDATE slices SET merge_commit = 'abc1234' WHERE id = 's1'");
+    assert.match(String((await revert(true)).problem), /backup of your data from before this slice is not there/);
+    const made = await revert();
+    assert.equal(made.specPath, '.relay/milestones/m1/02-revert-add-numbers.md');
+    assert.match(String(made.problem), /no agent named Lead/, 'built at once');
+    const slice = loadWorkspaceRoadmap(root).milestones[0].slices.find((one) => one.specPath === made.specPath);
+    assert.equal(slice?.title, 'Revert Add numbers');
+    assert.equal(slice?.spec?.reverts, original);
+    assert.equal(slice?.spec?.restoreData, undefined);
+    assert.deepStrictEqual(slice?.spec?.acceptance.map((item) => [item.id, item.text]), [['suite-green', "The project's tests pass"]]);
+    assert.match(String(slice?.spec?.tasks[0]?.text), /Relay reverts the commit that added it \(`abc1234`\)/);
+    assert.match(String((await revert()).problem), /already being reverted/);
+  });
+
   test('a slice built because the owner asked for it in a chat counts as agreed by the asking; one built from a helper\'s chat is the owner\'s to agree', async () => {
     const root = path.join(tmp, 'project');
     roadmapIn(path.join(root, '.relay'));

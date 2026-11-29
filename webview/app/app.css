@@ -5165,6 +5165,10 @@ body.vscode-high-contrast .gg-l1 {
   margin: 0;
   font-size: var(--k-t-md);
 }
+/* The done card's facts: the names quiet, the values readable at full width (stage 5) */
+.rl-done .k-facts {
+  row-gap: var(--k-s-2);
+}
 .rl-review-text {
   width: 100%;
   box-sizing: border-box;

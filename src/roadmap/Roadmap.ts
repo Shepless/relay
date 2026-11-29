@@ -115,6 +115,12 @@ export interface SliceSpec {
   outcome?: string;
   /** Its `## Tasks` list. */
   tasks: PlanTask[];
+  /** The done slice it changes, by its plan's path (`follows:`, made by Request changes, stage 5). */
+  follows?: string;
+  /** The done slice it takes back out, by its plan's path (`reverts:`, made by Revert, stage 5). */
+  reverts?: string;
+  /** For a revert: the backup of the owner's data to put back once it is added (`restore-data:`, the owner's choice). */
+  restoreData?: string;
   /** Fingerprint of the body (front matter left out, acceptance ticks ignored). */
   bodyHash: string;
   errors: string[];
@@ -258,6 +264,9 @@ export function parseSliceSpec(text: string, filePath: string): SliceSpec {
     agreedHash: meta['agreed-hash'] || undefined,
     lanes: parseList(meta.lanes),
     reviewers: parseList(meta.reviewers),
+    ...(meta.follows ? { follows: posix(meta.follows) } : {}),
+    ...(meta.reverts ? { reverts: posix(meta.reverts) } : {}),
+    ...(meta['restore-data'] ? { restoreData: meta['restore-data'] } : {}),
     acceptance,
     ...(outcome ?? opening ? { outcome: outcome ?? opening } : {}),
     tasks,

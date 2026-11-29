@@ -30,6 +30,8 @@ export class RunFolders {
       sessions: SessionManager;
       consents: Consents;
       log: RuntimeLog;
+      /** Called once a job's own copy is made, before any agent works in it (a Revert slice's revert is made here, stage 5). */
+      prepared?(run: Run, folder: string): Promise<void>;
       /** The milestones of the slice workflow: a job for a slice works on `slice/<name>`, cut from and merged into its milestone's own worktree. */
       milestones?: () => Milestones | undefined;
     },
@@ -83,6 +85,7 @@ export class RunFolders {
     }
     if (runId) {
       this.deps.store.setRunWorktree(runId, made.value.id);
+      await this.deps.prepared?.(run, made.value.path).catch((error: unknown) => this.deps.log.warn('worktree.prepare_failed', { runId, message: error instanceof Error ? error.message : String(error) }));
     }
     if (made.value.step === 'setup_needs_consent') {
       const setup = worktrees.settingsOf(made.value.repoRoot).setup as string;

@@ -591,7 +591,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       case 'product':
         return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => pick({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
       case 'slice':
-        return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} now={now} /> : null;
+        return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} now={now} entries={entries} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
       case 'need': {
         const row = others.find((candidate) => candidate.key === view.key);
         return row ? <NeedPage bridge={bridge} row={row} /> : null;

@@ -216,6 +216,9 @@ suite('The record of the work: each file changed, by whom, for which task, and w
     const { loopId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec })) as { loopId: string };
     const live = () => ((record) => (record ? runtime.sliceRecords.view(record).live : undefined))(runtime.sliceRecords.get(repo, spec));
     await waitFor('the builder to be at work', () => live() === 'Coder: Edit a.txt');
+    // (its progress, the one rule: its stage, the same live line, and since its job began)
+    const record = runtime.sliceRecords.get(repo, spec);
+    assert.deepEqual(record && runtime.sliceRecords.view(record).progress, { stage: 'building', doing: 'Coder: Edit a.txt', since: runtime.orchestration.getRun(record?.runId ?? '')?.createdAt });
     await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
     await waitFor('no live line once it is no longer being built', () => runtime.sliceRecords.get(repo, spec)?.state === 'merging');
     assert.equal(live(), null);

@@ -1221,6 +1221,24 @@ Confirmed by the owner on 2026-11-28, when stage 2 was gone through:
 5. **Unseen done slices have a dot,** cleared when opened.
 6. **No Run it button:** every slice is in the project, and the running product shows it through live reload.
 7. **Product is its own section of each project** (B.3b), replacing Home's run box and Settings' Run the product tab.
+8. **The mock-up, [`docs/design/mockups/delivered.html`](../design/mockups/delivered.html), signed off (owner,
+   2026-11-29).** What it settles beyond the above:
+   - **Home's Done rows** carry the title, the one-sentence outcome and the time, with an accent dot before the
+     time while unseen. Proof, files and where it is are on the slice page's done card only; "Merged as <commit>"
+     leaves Home (the commit stays on the slice page's top line). Where it is is not repeated on Home: its
+     "Product running" pill already says it.
+   - **The done card** (top of a done slice's Overview): Asked (the plan's outcome, moved there from under the
+     title), Does now, Proof, Where, its files; Request changes and Revert. No Activity link (the tab is just above).
+   - **Request changes** reuses the review card's text box, Send and Cancel, with one hint line; the new slice is
+     "Changes to <title>" in the same milestone, building at once. "Follows" / "Followed by" / "Reverted by" are a
+     quiet link on the line under the page's bar, on both pages.
+   - **Revert** asks in one dialog; when the slice changed the owner's data, two choices in it, "No, keep my data as
+     it is" chosen by default. Its button is the main colour, not red. While a revert is building, the original's
+     Revert is hidden. The revert slice goes in the same milestone.
+   - **The working row:** the stage word as the app says it ("Check"), the live line, the elapsed time.
+9. **"The tests pass" is never a check with a missing covering test** (found by the mock-up: every done Pocket
+   Notes slice read "6 of 7 checks proven"): fixed in this stage.
+10. **"Ask for changes" (before a slice goes in) and "Request changes" (after) keep their two names.**
 
 ### Stage 1 in steps
 

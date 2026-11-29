@@ -340,6 +340,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
   const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number): Plan['milestones'][number] => {
           // The engine's own record of each slice that has been started: the only truth about where it is
           const records = new Map(runtime.sliceRecords.list(root).map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
+          // (the product, read once and only when a slice of the milestone is done: where each done slice is)
+          let read: ReturnType<typeof runtime.product.view> | undefined;
+          const product = () => (read ??= runtime.product.view(root));
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
@@ -426,6 +429,10 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
                 evidence: record ? runtime.sliceRecords.evidence(root, slice.specPath).map((entry) => (entry.kind === 'review' && entry.result !== 'passed' ? { ...entry, text: whyNotMet(entry.text || null) } : entry)) : [],
                 revisions: record ? runtime.sliceRecords.revisions(root, slice.specPath) : [],
                 tasks: (slice.spec?.tasks ?? []).map((task, index) => ({ text: task.text, done: task.checked || ticked.has(index + 1) || (!!record && record.state === 'done') })),
+                // (done: its card, from the engine's one reading; the product is read once for the milestone)
+                delivered: record?.state === 'done' ? runtime.delivered(root, slice.specPath, { met: (slice.spec?.acceptance ?? []).filter((item) => ruled.get(item.id)?.status === 'met').length, total: slice.spec?.acceptance.length ?? 0 }, product()) : null,
+                follows: slice.spec?.follows ?? null,
+                reverts: slice.spec?.reverts ?? null,
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,
                 landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string } | null => {
@@ -1381,6 +1388,108 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       changed();
       return { problem: null, queued: true };
+    },
+    /**
+     * Request changes on a done slice (stage 5, Part E; the mock-up's screen C): a new slice "Changes to <title>" in
+     * the same milestone, with the owner's words as its brief and `follows:` the slice it changes, agreed by the
+     * asking and built at once, as a chat request is. Nothing goes to an agent before the owner has said what they want.
+     */
+    async changeDone(specPath: string, text: string): Promise<{ problem: string | null; specPath: string | null }> {
+      const root = rootOf();
+      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
+      const words = text.replace(/\s+/g, ' ').trim();
+      if (!root || !found) {
+        return { problem: `${specPath} is not a slice of this project's roadmap.`, specPath: null };
+      }
+      if (runtime.sliceRecords.get(root, specPath)?.state !== 'done') {
+        return { problem: 'Only a done slice can have changes requested this way.', specPath: null };
+      }
+      if (!words) {
+        return { problem: 'Say what should change first.', specPath: null };
+      }
+      const { title } = found.slice;
+      const asked = `${words.charAt(0).toUpperCase()}${words.slice(1)}${/[.!?]$/.test(words) ? '' : '.'}`;
+      const plan = [
+        '## Outcome',
+        '',
+        asked,
+        '',
+        `This changes "${title}" (${found.slice.specPath}), which is in the project: everything else it does stays as it is.`,
+        '',
+        '## Acceptance',
+        '',
+        `- [ ] ${asked.replace(/[()]/g, '')} (id: asked)`,
+        "- [ ] The project's tests pass (proof: tests | id: suite-green)",
+        '',
+        '## Tasks',
+        '',
+        `- [ ] Read the plan of "${title}" and the code it added`,
+        '- [ ] Make the change asked for, and nothing else',
+      ].join('\n');
+      return this.buildNow(root, { milestone: found.milestone.id, title: `Changes to ${title}`, lanes: found.slice.lanes, plan, meta: { follows: found.slice.specPath } });
+    },
+    /**
+     * Revert a done slice (stage 5, Part E; the mock-up's screen D): a new slice "Revert <title>" in the same milestone,
+     * its one check that the project's tests pass. Its copy has the commit Relay recorded when adding the slice
+     * reverted in it before its builder starts (`Runtime.revertIfAsked`); a clash is settled by its builder. It is
+     * tested and added like any slice: history is never rewritten. With `restore`, the backup of the owner's data
+     * from just before the slice was added is put back once the revert is in.
+     */
+    async revertDone(specPath: string, restore: boolean): Promise<{ problem: string | null; specPath: string | null }> {
+      const root = rootOf();
+      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
+      if (!root || !found) {
+        return { problem: `${specPath} is not a slice of this project's roadmap.`, specPath: null };
+      }
+      const record = runtime.sliceRecords.get(root, specPath);
+      if (record?.state !== 'done') {
+        return { problem: 'Only a done slice can be reverted.', specPath: null };
+      }
+      if (!record.mergeCommit) {
+        return { problem: 'Relay has no record of the commit that added it, so it cannot revert it. Ask Lead for a slice that undoes it.', specPath: null };
+      }
+      if (load(root).roadmap.milestones.some((milestone) => milestone.slices.some((slice) => slice.spec?.reverts === specPath))) {
+        return { problem: 'It is already being reverted.', specPath: null };
+      }
+      const backup = restore ? runtime.delivered(root, specPath, { met: 0, total: 0 }, runtime.product.view(root))?.restore : undefined;
+      if (restore && !backup) {
+        return { problem: 'The backup of your data from before this slice is not there any more, so nothing was reverted.', specPath: null };
+      }
+      const { title } = found.slice;
+      const plan = [
+        '## Outcome',
+        '',
+        `What "${title}" added is taken back out of the project; nothing else changes.`,
+        '',
+        '## Acceptance',
+        '',
+        "- [ ] The project's tests pass (proof: tests | id: suite-green)",
+        '',
+        '## Tasks',
+        '',
+        `- [ ] Relay reverts the commit that added it (\`${record.mergeCommit}\`) in this slice's copy before you start: settle any clash git left there, keeping the revert, and change nothing else`,
+      ].join('\n');
+      return this.buildNow(root, { milestone: found.milestone.id, title: `Revert ${title}`, lanes: found.slice.lanes, plan, meta: { reverts: specPath, ...(backup ? { 'restore-data': backup.id } : {}) } });
+    },
+    /** A slice Relay writes for the owner (Request changes, Revert): saved, agreed by their asking, and built now, or as soon as it can be. */
+    async buildNow(root: string, input: SliceInput): Promise<{ problem: string | null; specPath: string | null }> {
+      const saved = await this.saveSlice(input, 'you');
+      if (saved.problem || !saved.specPath) {
+        return { problem: saved.problem ?? 'The new slice could not be saved.', specPath: null };
+      }
+      const agreed = agreeSpec(root, saved.specPath);
+      if (agreed) {
+        return { problem: agreed, specPath: saved.specPath };
+      }
+      const started = await this.buildWhenReady(saved.specPath);
+      return { problem: started.problem, specPath: saved.specPath };
+    },
+    /** The owner opened a done slice: its dot on Home clears (stage 5, Part E). */
+    seen(specPath: string): void {
+      const root = rootOf();
+      if (root && runtime.sliceRecords.seen(root, specPath)) {
+        changed();
+      }
     },
     /** Takes a slice out of the queue: it waits for the owner's Build again. */
     unqueue(specPath: string): void {

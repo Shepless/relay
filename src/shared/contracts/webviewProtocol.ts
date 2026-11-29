@@ -183,6 +183,12 @@ export const hostRequests = {
   'host.plan.stop': { params: z.object({ specPath: z.string().min(1), ask: z.boolean().optional() }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.buildWhenReady': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), queued: z.boolean() }) },
   'host.plan.unqueue': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
+  /** The owner opened a done slice: its dot on Home clears (stage 5). */
+  'host.plan.seen': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
+  /** Request changes on a done slice: a new slice "Changes to <title>" that follows it, in its milestone, built at once (stage 5). */
+  /** Revert a done slice: a new slice that takes its changes back out, built at once; with `restore`, the owner's data from before it is put back once it is in (stage 5). */
+  'host.plan.revert': { params: z.object({ specPath: z.string().min(1), restore: z.boolean() }), result: z.object({ problem: z.string().nullable(), specPath: z.string().nullable() }) },
+  'host.plan.changeDone': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), specPath: z.string().nullable() }) },
   'host.plan.requestChanges': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.approveMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.milestoneChanges': { params: z.object({ id: z.string().min(1), title: z.string(), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },

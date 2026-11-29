@@ -42,7 +42,7 @@ export function roadmapActs(bridge: Bridge, feedback: Feedback): RoadmapActions 
 }
 
 /** A slice's own actions that go to the engine (opening things is the screen's own). */
-export type SliceEngineActs = Pick<SliceActions, 'remove' | 'approve' | 'requestChanges' | 'fix' | 'settle' | 'replan' | 'refine' | 'notes' | 'buildWhenReady' | 'unqueue' | 'stop' | 'setAside'>;
+export type SliceEngineActs = Pick<SliceActions, 'remove' | 'approve' | 'requestChanges' | 'fix' | 'settle' | 'replan' | 'refine' | 'notes' | 'buildWhenReady' | 'unqueue' | 'stop' | 'setAside' | 'seen' | 'changeDone' | 'revert'>;
 export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
   return {
     remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
@@ -58,6 +58,10 @@ export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
     unqueue: (specPath) => void bridge.host('host.plan.unqueue', { specPath }).then((answer) => feedback.tell(answer, 'Taken out of the queue.')),
     stop: (specPath) => void bridge.host('host.plan.stop', { specPath, ask: true }).then((answer) => feedback.tell(answer)),
     setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
+    // (said nothing of: it only clears a dot)
+    seen: (specPath) => void bridge.host('host.plan.seen', { specPath }),
+    revert: (specPath, restore) => void bridge.host('host.plan.revert', { specPath, restore }).then((answer) => feedback.tell(answer, restore ? 'Reverting it in a new slice. Your data goes back once it is in.' : 'Reverting it in a new slice.')),
+    changeDone: (specPath, text) => void bridge.host('host.plan.changeDone', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent. It is a new slice, being built now.')),
   };
 }
 

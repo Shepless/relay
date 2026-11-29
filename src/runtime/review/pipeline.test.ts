@@ -7,6 +7,7 @@ import type { ActivityEntry, SliceRecord } from '../../shared/contracts/slices';
 import type { Runtime } from '../Runtime';
 import { StoreCore, type Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
+import { isWholeSuite } from './ReviewLoop';
 
 async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -123,6 +124,32 @@ suite('The pipeline: build, tests, a check sized to the change', function () {
     assert.match(check.spec, /A check with no such test, or a test that does not prove its check, is a "must" finding\./);
     // The Coder was asked to prove each such check with a test, reusing first, and to name it
     assert.match(runtime.orchestration.listTasks(runId)[0].spec, /Prove each check marked "proof: tests" \(1, 2\) with a test\. For each, first look for an existing test that covers it/);
+  });
+
+  test('a check that the whole suite passes is met by Relay\'s own passing run, never ruled missing its covering test (stage 5, decision 9)', async () => {
+    world.acceptance = {
+      items: () => ({ spec: 'plan-1', items: [{ n: 1, text: 'a.txt is written', id: 'written', proof: 'tests' }, { n: 2, text: 'The project\'s tests pass', id: 'suite-green', proof: 'tests' }] }),
+      rule: ({ reply }) => ({ spec: 'plan-1', verifier: '', results: [1, 2].map((n) => (new RegExp(`ACCEPTANCE ${n}: MET`).test(reply) ? { n, hash: `h${n}`, status: 'met' as const, evidence: [] as string[] } : { n, hash: `h${n}`, status: 'unknown' as const, reason: 'no-claim', evidence: [] as string[] })) }),
+    };
+    // The Coder names the suite's command as the "test" of check 2, as an agent does; the reviewer leaves it unknown
+    world.agents.Coder.onDispatch = [{ write: { path: 'a.test.txt', text: 'it is written\n' } }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt', 'a.test.txt'], covers: [{ item: 1, test: 'a.test.txt', reused: false }, { item: 2, test: 'npm test', reused: true }] })];
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved', summary: 'ACCEPTANCE 1: MET (evidence: a.txt)' })];
+    runtime = await world.start();
+    const { loopId, runId } = start(await open());
+    await ended(loopId);
+    assert.deepEqual(runtime.sliceRecords.checks(repo, spec).map((check) => [check.checkId, check.status, check.reason]), [
+      ['written', 'met', null],
+      ['suite-green', 'met', null],
+    ]);
+    // The Coder is not asked to name a test for it
+    const built = runtime.orchestration.listTasks(runId)[0].spec;
+    assert.match(built, /Prove each check marked "proof: tests" \(1\) with a test/);
+    assert.match(built, /Check 2 says the project's tests pass: Relay's own run of them proves it, so name no covering test for it\./);
+    // The one rule, on the words a plan uses
+    assert.deepEqual(
+      ['The project\'s tests pass', 'All tests still pass', 'The whole test suite passes', 'the existing tests pass with this change', 'The delete tests pass', 'A first test covers what the project already does, and passes'].map((text) => isWholeSuite({ text })),
+      [true, true, true, true, false, false],
+    );
   });
 
   test('approved with small fixes: the Coder makes them, the tests run, and it is accepted with no second check', async () => {

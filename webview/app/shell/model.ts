@@ -516,6 +516,41 @@ export function upNext(milestones: PlanMilestone[], entries: SliceEntry[], max =
   return rows.slice(0, max);
 }
 
+/**
+ * How slices are linked (stage 5): the done slice one changes (Request changes makes it, `follows:`) or takes back
+ * out (Revert, `reverts:`), and, from the other side, those that follow or revert it. Each shown as a quiet link on
+ * the line under both pages' bar.
+ */
+export type SliceLinkKind = 'follows' | 'reverts' | 'followedBy' | 'revertedBy';
+export const LINK_WORD: Record<SliceLinkKind, string> = { follows: 'Follows', reverts: 'Reverts', followedBy: 'Followed by', revertedBy: 'Reverted by' };
+export function linksOf(entry: Pick<SliceEntry, 'slice'>, entries: SliceEntry[]): { kind: SliceLinkKind; entry: SliceEntry }[] {
+  const { slice } = entry;
+  const to = (kind: 'follows' | 'reverts', specPath: string | null | undefined) => entries.filter((one) => !!specPath && one.slice.specPath === specPath).map((one) => ({ kind, entry: one }));
+  return [
+    ...to('follows', slice.follows),
+    ...to('reverts', slice.reverts),
+    ...entries.filter((one) => one.slice.follows === slice.specPath).map((one) => ({ kind: 'followedBy' as const, entry: one })),
+    ...entries.filter((one) => one.slice.reverts === slice.specPath).map((one) => ({ kind: 'revertedBy' as const, entry: one })),
+  ];
+}
+
+/** How long something has been going, in a few characters ("4 min", "1 h 12 min"). Never an estimate of what is left. */
+export function lastedOf(since: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - since) / 60_000);
+  return minutes < 60 ? `${Math.max(1, minutes)} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+}
+
+/**
+ * A slice at work, as Home's Working row says it (Part E; stage 5 decision 8): its stage in the word the app says it
+ * in ("Check"), what is being done in it ("Coder: fixing 2 findings"), and how long it has been going ("4 min"). Read
+ * from the engine's one rule (`sliceProgress`, on its record as `progress`); the Board's card says the same doing.
+ */
+export function progressOf(entry: SliceEntry, now: number): { line: string; doing: string | null; lasted: string | null } {
+  const progress = entry.slice.record?.progress;
+  const word = standingOf(progress ? { ...entry, phase: STATE_PHASE[progress.stage] } : entry).word;
+  return { line: [word, progress?.doing].filter(Boolean).join(' · '), doing: progress?.doing ?? null, lasted: progress ? lastedOf(progress.since, now) : null };
+}
+
 /** Done in the last seven days (Home, the owner's decision 2026-11-26), merged last first. */
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {

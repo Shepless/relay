@@ -135,6 +135,7 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `PaneBar`, `PageBar`, `BarActions`, `About` | The bar at the top of a pane; the middle pane's; a page's actions laid out by the one rule; what opens the page under the bar. |
 | `Bar` | How far something is. |
 | `Code`, `Delta`, `FileRow` | A commit or branch name; lines added and removed; one changed file. |
+| `k-hrow-says`, `k-hrow-new` | Home's Done row (stage 5): its line is the slice's one sentence of what it does now, up to two lines; a small dot in Relay's accent before the time while the owner has not opened it. Classes only. |
 | `k-card`, `k-pop`, `k-compose` | Surfaces for a thing with parts of its own: a bordered card with no padding, what opens over the page from a button, and where a message is written. Classes only. |
 | `Empty`, `Hint` | "Nothing here", in a line; small print. |
 | `Line`, `Stack` | Things side by side; things one under another. |
