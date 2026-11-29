@@ -1080,6 +1080,36 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       return problem;
     },
+    /**
+     * "Let Lead re-plan the slice" (D.2): after two rounds its check and its builder could not settle, Lead is given the
+     * slice, each point still open and both sides of it. It rewrites the plan as a new revision; when its chat has
+     * finished, the slice is built again from the new plan, from the start.
+     */
+    async replanWithLead(specPath: string): Promise<string | null> {
+      const root = rootOf();
+      const slice = root ? runtime.sliceRecords.get(root, specPath) : undefined;
+      const failure = slice ? runtime.sliceRecords.view(slice).failure : undefined;
+      if (!root || !slice || failure?.owner !== 'settle') {
+        return 'Its check and its builder have not given up on it, so there is nothing to re-plan.';
+      }
+      const title = findSlice(load(root).roadmap, specPath)?.slice.title || specPath;
+      const at = runtime.now();
+      const problem = await ask(
+        [
+          `The slice "${title}" (${specPath}) was checked twice, and its reviewers and its builder could not settle what is left. Where they stand:`,
+          (failure.sides ?? []).map((side) => `- ${side.reviewer} wants: ${side.wants}\n  The builder says: ${side.coder ?? 'nothing against it, but it is still not settled'}`).join('\n'),
+          'Re-plan the slice so it can be finished: read its plan, decide what it should do about each point, and rewrite the plan with slice_save as a new revision (its checks and tasks as they should now be). Do not build anything, and do not edit the code.',
+          'Then tell me, in plain words, what you changed in the plan and why. When you have finished, Relay builds the slice again from the new plan.',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        `Re-plan: ${title}`,
+      );
+      if (!problem && asked) {
+        handed.set(`slice:${specPath}`, { sessionId: asked, at, again: () => this.retry(specPath) });
+      }
+      return problem;
+    },
     /** The owner settles a failure that was theirs to settle, from its card: switches back to the branch, or allows the tests. Then it is tried again. */
     async settleFailure(target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }): Promise<string | null> {
       const root = rootOf();

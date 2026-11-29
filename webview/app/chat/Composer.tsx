@@ -286,7 +286,7 @@ export function Composer(props: {
         </button>
         <details className="who-pick" ref={who} open={whoOpen} onToggle={(event) => setWhoOpen(event.currentTarget.open)}>
           {/* Who answers, on which tool and model: one chip, its switches one click away */}
-          <summary className="k-ghost" title="Who answers, on which model, how hard it thinks, and how careful">
+          <summary className="k-ghost" title="Who answers, on which model, and how hard it thinks">
             <span className="k-av k-av-sm" aria-hidden="true">
               {agent.charAt(0).toUpperCase()}
             </span>
@@ -506,18 +506,15 @@ export function AttachButton({ onPick }: { onPick(): void }) {
   );
 }
 
-/** What each level of "How careful" does, said under the choice. */
-const CAREFUL_SAYS: Record<string, string> = { fast: 'Built and tested.', balanced: 'Built, tested and reviewed.', thorough: 'Built, tested, reviewed, and a second opinion from another model family.' };
-
 /**
  * The chat's options as one panel (signed off 2026-11-27, docs/design/mockups/chat-files-options.html): who and on
- * which tool at its top; the model as a list to pick from; how hard it thinks and how careful as choices side by side
- * (how careful says what it does); anything on or off as a switch; anything else as a list.
+ * which tool at its top; the model as a list to pick from; how hard it thinks as choices side by side; anything on or
+ * off as a switch; anything else as a list. (How careful a build is was removed with stage 4: Relay sizes the check.)
  */
 function OptionsPanel({ agent, tool, options, onOption }: { agent: string; tool?: string; options: RunnerOptionView[]; onOption(optionId: string, value: string): void }) {
   const onOff = (option: RunnerOptionView) => option.values.length === 2 && option.values.every((choice) => /^(on|off|true|false)$/i.test(choice.id));
-  const order = (option: RunnerOptionView) => (option.category === 'model' ? 0 : option.category === 'effort' || option.category === 'thought_level' ? 1 : option.id === 'relay:careful' ? 2 : onOff(option) ? 3 : 4);
-  const name = (option: RunnerOptionView) => (option.id === 'relay:careful' ? 'How careful' : option.category === 'model' ? 'Model' : option.category === 'thought_level' || /thinking/i.test(option.label) ? 'Thinking' : option.category === 'effort' ? 'Effort' : option.label);
+  const order = (option: RunnerOptionView) => (option.category === 'model' ? 0 : option.category === 'effort' || option.category === 'thought_level' ? 1 : onOff(option) ? 3 : 4);
+  const name = (option: RunnerOptionView) => (option.category === 'model' ? 'Model' : option.category === 'thought_level' || /thinking/i.test(option.label) ? 'Thinking' : option.category === 'effort' ? 'Effort' : option.label);
   return (
     <div className="k-opts" role="dialog" aria-label={`${agent}'s options`}>
       <div className="k-opts-head">
@@ -547,9 +544,9 @@ function OptionsPanel({ agent, tool, options, onOption }: { agent: string; tool?
             </div>
           );
         }
-        if (option.category === 'effort' || option.category === 'thought_level' || option.id === 'relay:careful') {
+        if (option.category === 'effort' || option.category === 'thought_level') {
           return (
-            <div key={option.id} className={`k-opt${option.id === 'relay:careful' ? ' k-opt-col' : ''}`}>
+            <div key={option.id} className="k-opt">
               <span className="k-opt-name">{said}</span>
               <div>
                 <div className="k-seg" role="radiogroup" aria-label={said}>
@@ -559,7 +556,6 @@ function OptionsPanel({ agent, tool, options, onOption }: { agent: string; tool?
                     </button>
                   ))}
                 </div>
-                {option.id === 'relay:careful' && option.current && CAREFUL_SAYS[option.current] ? <small>{CAREFUL_SAYS[option.current]}</small> : null}
               </div>
             </div>
           );

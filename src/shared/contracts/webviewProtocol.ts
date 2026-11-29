@@ -191,6 +191,8 @@ export const hostRequests = {
   /** "Commit first": asks for a commit message, commits the user's uncommitted changes with it, and the merge that waited carries on. */
   /** "Fix it with Lead": hands a failed slice or milestone to the agent in charge, with what failed, the output and what was tried; tried again by itself after. */
   'host.plan.fixWithLead': { params: z.object({ milestoneId: z.string().optional(), specPath: z.string().optional() }), result: z.object({ problem: z.string().nullable() }) },
+  /** "Let Lead re-plan the slice": its check and its builder could not settle it after two rounds; Lead rewrites its plan, and it is built again from it. */
+  'host.plan.replanWithLead': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The owner settles a failure that was theirs to settle (switch back to the branch, allow the tests); then it is tried again. */
   'host.plan.settleFailure': { params: z.object({ milestoneId: z.string().optional(), specPath: z.string().optional(), action: z.enum(['switch', 'allow']) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.commitFirst': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },

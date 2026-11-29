@@ -167,6 +167,37 @@ export const reviewSchema = z.object({
 });
 export type Review = z.infer<typeof reviewSchema>;
 
+/**
+ * One point a reviewer raised in a check (stage 4, D.5): a `must` (it has to change before the slice is added) or a
+ * `small` fix (made by the Coder without another check). The Coder answers it, fixed or disputed with why; a must is
+ * settled only by the reviewer that raised it, in its next look: fixed, or dropped (with why). The owner is never asked.
+ */
+export const FINDING_STATES = ['open', 'fixed', 'disputed', 'dropped'] as const;
+export const reviewFindingSchema = z.object({
+  id: z.number(),
+  runId: z.string(),
+  loopId: z.string(),
+  reviewerAgent: z.string(),
+  shard: z.string(),
+  /** The look of the check it was raised in: 1, or 2 for a reviewer looking again. */
+  round: z.number(),
+  text: z.string(),
+  severity: z.enum(['must', 'small']),
+  file: z.string().nullable(),
+  line: z.number().nullable(),
+  state: z.enum(FINDING_STATES),
+  /** What the Coder said of it: fixed, or disputed (with why). Null until it has answered. */
+  answer: z.enum(['fixed', 'disputed']).nullable(),
+  answerWhy: z.string().nullable(),
+  /** Why the reviewer dropped it, or kept it, when it ruled on it. */
+  ruling: z.string().nullable(),
+  /** The code it was raised on. */
+  treeStamp: z.string().nullable(),
+  createdAt: z.number(),
+  settledAt: z.number().nullable(),
+});
+export type ReviewFinding = z.infer<typeof reviewFindingSchema>;
+
 export const processSchema = z.object({
   id: z.string(),
   pid: z.number(),

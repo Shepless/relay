@@ -124,6 +124,8 @@ export interface RuntimeDeps {
   roadmapStatus?(folder: string): string;
   /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+  /** How a slice's plan says it is built: its title, the paths it may change, and the reviewers the Lead named in it. */
+  slicePlan?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[] } | undefined;
   /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
   riskRules?(project: string): RiskRules;
   /** Knowledge packs whose review is overdue. */
@@ -624,6 +626,8 @@ export class Runtime {
       log,
       keptCopy: (worktreeId) => this.worktrees?.get(worktreeId)?.state === 'ready',
       handOver: (worktreeId, runId) => this.worktrees?.handOver(worktreeId, runId),
+      pipeline: (caller, input) => this.reviewLoop.start(caller, input),
+      planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
     });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
@@ -1029,10 +1033,6 @@ export class Runtime {
         const session = journal.getSession(params.sessionId);
         // (an empty title goes back to what was first asked)
         return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), title: params.title.trim().slice(0, 80) } }) : undefined;
-      },
-      'session.setCareful': (params) => {
-        const session = journal.getSession(params.sessionId);
-        return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), careful: params.level } }) : undefined;
       },
       'session.close': (params) => sessions.close(params.sessionId),
       'session.resume': (params) => sessions.resume(params.sessionId),

@@ -655,21 +655,21 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.match(modal, /<b>mockup\.html<\/b><span class="k-fpath" title="[^"]+">design\/dashboard-layout<\/span>.*title="Open it elsewhere">⋯<\/button>.*title="Close \(Esc\)">✕<\/button><\/header>/);
   });
 
-  test('the chat options are one panel: who and on what, the model as a list, effort and how careful as choices, on or off as a switch', () => {
+  test('the chat options are one panel: who and on what, the model as a list, effort as choices, on or off as a switch; how careful is gone (Relay sizes the check)', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const options = [
       { id: 'mode', category: 'other', label: 'Agent', current: 'default', values: [{ id: 'default', label: 'Default' }, { id: 'web-fetch', label: 'web-fetch' }] },
       { id: 'fast', category: 'other', label: 'Fast mode', current: 'off', values: [{ id: 'on', label: 'On' }, { id: 'off', label: 'Off' }] },
-      { id: 'relay:careful', category: 'other', label: 'How careful', current: 'balanced', values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] },
       { id: 'effort', category: 'effort', label: 'Effort', current: 'medium', values: [{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium' }] },
       { id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] },
     ] as Parameters<typeof Composer>[0]['options'];
     const html = renderToStaticMarkup(<Composer bridge={none} cwd="/work" agent="Lead" tool="Claude Code" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={options} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} />);
     assert.match(html, /<div class="k-opts" role="dialog" aria-label="Lead&#x27;s options"><div class="k-opts-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span>on Claude Code<\/span><\/div>/);
     const names = [...html.matchAll(/<span class="k-opt-name">([^<]+)<\/span>/g)].map((match) => match[1]);
-    assert.deepEqual(names, ['Model', 'Effort', 'How careful', 'Fast mode', 'Agent']);
+    assert.deepEqual(names, ['Model', 'Effort', 'Fast mode', 'Agent']);
     assert.match(html, /<button type="button" role="radio" aria-checked="true">Medium<\/button>/);
-    assert.match(html, /<small>Built, tested and reviewed\.<\/small>/);
+    assert.doesNotMatch(html, /How careful|Thoughtful|<small>/);
+    assert.match(html, /title="Who answers, on which model, and how hard it thinks"/);
     assert.match(html, /role="switch" class="k-switch" aria-checked="false" aria-label="Fast mode"/);
   });
 

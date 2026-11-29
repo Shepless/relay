@@ -45,7 +45,7 @@ which reports each committed change to the store. Parameters are checked against
 - `src/runtime/store/StoreCore.ts` is the only connection and the only writer. It runs transactions and hands
   each committed change to listeners. Most of the engine reacts to those change events.
 - **Migrations are forward-only** (`src/runtime/store/migrations.ts`). Each has a version number. A released
-  migration is never edited; a change to the schema is a new entry with the next number. There are 26 today. A
+  migration is never edited; a change to the schema is a new entry with the next number. There are 27 today. A
   database written by a newer Relay is left untouched and reported.
 - `src/runtime/store/transitions.ts` lists, for chats, turns, jobs, tasks, test runs, review loops, processes
   and worktrees, which state may follow which. A move that is not listed is refused. Slices and milestones are
@@ -198,29 +198,45 @@ Each change of state is written to `slice_events`, which is the slice's timeline
 
 ### The review loop
 
-`ReviewLoop.start()` returns at once. The loop then runs as tasks of the job, saving where it is at every step
-so a restart can pick it up. One try goes like this:
+A slice's build is started by Relay itself (`SliceRuns.start`): the agent in charge's chat is opened for the job, and
+the pipeline starts at once, with the Coder as builder and the reviewers the plan names (`reviewers:` in its front
+matter). Nobody is asked to start it; the agent in charge is told when it ends. `ReviewLoop.start()` returns at once.
+The loop then runs as tasks of the job, saving where it is at every step so a restart can pick it up. It goes like
+this:
 
-1. **Build.** The builder is given the task, with the plan's checks and tasks. On a later try, the same builder
-   chat is given what failed.
-2. **Test.** Relay runs the project's tests on what the builder left, and records the result with the tree
-   stamp of the files it ran on. If they fail, the slice goes back to step 1 as the next try.
-3. **Review.** The reviewers read the code, in parallel, and each reports `approved` or `changes_needed` and
-   where each check stands. If anyone asks for changes, the slice goes back to step 1 as the next try.
-4. **Accept.** Once every reviewer approves, the checks are ruled on, the work is committed on the slice's
-   branch, and the receipt is written. The loop ends `approved`.
+1. **Build.** The builder is given the task, with the plan's checks and tasks. For each check proved by tests it
+   names the test that proves it, reusing an existing test first (`report_done` with `covers`). On a later try, the
+   same builder chat is given what failed, or the points to fix, each by number, to answer fixed or disputed.
+2. **Tests.** Relay runs the project's tests on what the builder left, and records the result with the tree stamp
+   of the files it ran on. If they fail, the work goes straight back to the builder with the end of the output, with
+   no reviewer involved; after three failed runs in a row the owner decides.
+3. **Check.** One check, sized to the change by `riskOf` (`review/risk.ts`): small, one quick evidence check by the
+   first reviewer on a fast model at low effort; normal, the reviewers named; ui, those and the UIDesigner, both
+   waited for; risky, those, every reviewer a path rule requires, and a second opinion. Every check starts with the
+   evidence: does each check have a test that really proves it, and did it pass? Each reviewer reports `approved`,
+   `approved_with_fixes` or `changes_needed`, with its points as `findings` (`must` or `small`), kept in
+   `review_findings`.
+   - `approved_with_fixes`: the builder makes the small fixes, the tests run, and it is accepted with no second check.
+   - `changes_needed`: the builder answers each point (fixed, or disputed with why); after the tests, only the
+     reviewers with musts still open look again, at their own points with the builder's answers and the change since,
+     and rule on each (fixed, dropped, or still open). A reviewer that approved is not asked again.
+   - Musts still open after the second look: the loop ends `unsettled`, and the owner chooses between "Let Lead
+     re-plan the slice" (Lead rewrites the plan; it is built again from it) and "Stop the slice".
+4. **Accept.** Once the check approves, the checks are ruled on, the work is committed on the slice's branch, and the
+   receipt is written. The loop ends `approved`. A check proved by tests is met only when its covering test exists
+   and passed in Relay's own run on that code.
 
 Details that matter:
 
-- **Tries.** The number of tries comes from the agent in charge (`maxRounds` in its file), three when it says
-  nothing, never more than ten. When they run out the loop ends, and the slice is failed with the reason ("the
-  tests still fail after 3 tries", "the reviewers still ask for changes after 3 tries").
-- **Who reviews** depends on how careful the chat is set to be: nobody on quick (built and tested only), the
-  reviewers named on balanced, and those plus a second opinion on thoughtful. Path rules can add a reviewer.
+- **Tries.** Failed test runs in a row are limited by the agent in charge (`maxRounds` in its file), three when it
+  says nothing, never more than ten. The check has at most two looks.
+- **Who checks it** is decided by the size of the change, before the build from its lanes and after it from the
+  change (the higher counts), and kept on the slice (`slices.tier`). The chat's old Quick / Balanced / Thoughtful
+  setting is gone.
 - **Other ways it ends early:** the builder changed nothing when asked to fix it, the builder said it could not
   do the work, the tests were not allowed to run, or a reviewer kept giving no verdict.
 - **A reviewer that changes files** when it is read only is not counted, whatever it said.
-- **A project with no test command** is built and reviewed without tests, and the chat says so.
+- **A project with no test command** is built and checked without tests, and the chat says so.
 
 ### Checks, evidence and revisions
 
@@ -407,6 +423,7 @@ added to a screen.
 | What a slice's agent at work is doing this minute | `liveStep` in `src/runtime/board/activity.ts`, given on the slice's record as `live` | Home's Working rows, the Board's cards |
 | Who changed a file of a slice and why | `FileChanges.reasons` in `src/runtime/slices/FileChanges.ts` | The slice's one commit, its Changes tab |
 | How big a check a slice gets (small, normal, ui, risky) | `riskOf` in `src/runtime/review/risk.ts`, before the build from its lanes and after it from the change (the higher counts) | The review loop (who checks it), the slice's record (`tier`), the slice's page |
+| Where each point a check raised stands (open, fixed, disputed, dropped) | `ReviewLoop` (`answered`, `raised`), in `review_findings`; `loopVerdict` counts a reviewer whose musts are all settled as approving | The loop, the receipt, the slice's failure (`sides`), its Activity |
 | How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its

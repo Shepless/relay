@@ -510,7 +510,9 @@ export class SliceRecords {
    */
   stopBuild(project: string, specPath: string): { runId: string } | { problem: string } {
     const record = this.get(project, specPath);
-    if (!record?.runId || !['building', 'checking', 'reviewing'].includes(record.state)) {
+    // (one its check and its builder could not settle is the owner's to stop too: its copy is kept until they delete the slice)
+    const unsettled = record?.state === 'failed' && !!record.runId && this.loopOf(record.runId)?.endedReason === 'unsettled';
+    if (!record?.runId || (!unsettled && !['building', 'checking', 'reviewing'].includes(record.state))) {
       return { problem: record?.state === 'merging' ? 'It is being merged now, so it cannot be stopped.' : record?.state === 'awaiting' ? 'It waits for your approval: approve it, or ask for changes.' : 'It is not being built, so there is nothing to stop.' };
     }
     const marked: Marked = { as: 'stopped', reason: 'stopped by you; its work is kept', by: 'you', at: this.deps.core.clock.now(), runId: record.runId };
@@ -657,8 +659,12 @@ export class SliceRecords {
     const loop = record.runId ? this.loopOf(record.runId) : undefined;
     const merge = this.retryOf(record) === 'merge';
     const lastCheck = record.runId ? store.listChecks(record.runId).at(-1) : undefined;
+    // (after two rounds of the check: the owner chooses between a new plan and stopping, never between two readings of the code)
+    const unsettled = !merge && loop?.endedReason === 'unsettled';
     const owner =
-      landing?.state === 'in_the_way'
+      unsettled
+        ? ('settle' as const)
+        : landing?.state === 'in_the_way'
         ? ('commit' as const)
         : landing?.state === 'refused' || loop?.endedReason === 'check_refused'
           ? ('allow' as const)
@@ -668,10 +674,11 @@ export class SliceRecords {
     return {
       owner,
       branch: null,
-      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
+      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : unsettled ? 'Lead rewrites its plan with what the check and the builder said, and it is built again from the new plan.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
       // (the tests on the combined work, or the last tests of a build that did not get through)
       output: landing?.state === 'tests_failed' ? landing.text || null : !merge && lastCheck && lastCheck.state !== 'passed' ? (lastCheck.tail ?? null) : null,
       tried: landing?.tried ?? [],
+      ...(unsettled && loop ? { sides: store.listFindings({ loopId: loop.id }).filter((finding) => finding.severity === 'must' && (finding.state === 'open' || finding.state === 'disputed')).map((finding) => ({ reviewer: finding.reviewerAgent, wants: finding.text, coder: finding.answer === 'disputed' ? (finding.answerWhy ?? '') : null })) } : {}),
     };
   }
 
@@ -799,6 +806,8 @@ function whyNotApproved(loop: Loop, check: Check | undefined, builderSaid?: stri
       return 'the tests were not allowed to run';
     case 'no_verdict':
       return 'a reviewer gave no verdict';
+    case 'unsettled':
+      return 'its check and its builder could not settle it after 2 rounds';
     case 'builder_failed': {
       // (its first sentence, without the line breaks and code marks of a report)
       const first = (builderSaid ?? '').replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';

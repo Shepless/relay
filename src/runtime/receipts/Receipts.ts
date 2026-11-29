@@ -12,7 +12,7 @@ import type { Worktrees } from '../worktrees/Worktrees';
 import { recordsRoot } from '../records';
 
 export interface ReceiptData {
-  /** The loop ended approved with nobody asked to review it (the chat was set to quick). */
+  /** The loop ended approved with nobody there to check it. */
   quick?: boolean;
   title: string;
   date: string;
@@ -113,7 +113,8 @@ export class Receipts {
     const lanes = config.lanes ?? [];
     const inside = lanes.length ? files.filter((file) => lanes.some((lane) => inLane(file, lane))) : files;
     const checks = store.listChecks(run.id);
-    const verdict = loopVerdict({ reviews: store.listReviews(run.id), checks, required: config.reviewers ?? [], stamp: now ?? '', checkRequired: config.checkRequired ?? checks.length > 0 });
+    // (with what its check found, as the loop judged it: a header never disagrees with how the build ended)
+    const verdict = loopVerdict({ reviews: store.listReviews(run.id), checks, required: config.reviewers ?? [], stamp: now ?? '', checkRequired: config.checkRequired ?? checks.length > 0, findings: loop && loop.kind === 'review_loop' ? store.listFindings({ loopId: loop.id }) : undefined });
     const head = await git.run(folder, ['rev-parse', 'HEAD']);
     const spec = (run.specPath ?? config.specPath ?? '').replace(/\\/g, '/');
     return {
@@ -142,7 +143,7 @@ export class Receipts {
   render(data: ReceiptData): string {
     const sha = (value: string | undefined) => (value && /^[0-9a-f]{7,40}$/i.test(value) ? value : 'none');
     const files = [...data.filesInside, ...data.filesOutside].sort();
-    // (a chat set to quick: built and tested, and nobody was asked to review. With passing tests that is "clean"; without, it stays unreviewed.)
+    // (nobody there to check it: built and tested only. With passing tests that is "clean"; without, it stays unreviewed.)
     const verdict = data.verdict.verdict === 'changes_needed' ? 'changes-needed' : data.verdict.verdict === 'unreviewed' && data.quick && data.verdict.checkPassed === true ? 'clean' : data.verdict.verdict;
     const check = data.verdict.checkPassed;
     const head = [

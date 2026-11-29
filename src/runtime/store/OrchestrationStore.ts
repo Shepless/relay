@@ -14,6 +14,7 @@ import type {
   ProcessRecord,
   ProcessState,
   Review,
+  ReviewFinding,
   ReviewVerdict,
   Run,
   RunState,
@@ -48,6 +49,8 @@ const CHECK_COLUMNS = `id, run_id AS runId, command, tree_stamp AS treeStamp, st
   pass_count AS passCount, fail_count AS failCount, started_at AS startedAt, ended_at AS endedAt, tail`;
 const REVIEW_COLUMNS = `id, run_id AS runId, dispatch_id AS dispatchId, reviewer_agent AS reviewerAgent, shard, round,
   verdict, tree_stamp AS treeStamp, reason, said, created_at AS createdAt`;
+const FINDING_COLUMNS = `id, run_id AS runId, loop_id AS loopId, reviewer_agent AS reviewerAgent, shard, round, text, severity, file, line, state, answer,
+  answer_why AS answerWhy, ruling, tree_stamp AS treeStamp, created_at AS createdAt, settled_at AS settledAt`;
 const LOOP_COLUMNS = `id, run_id AS runId, caller_session_id AS callerSessionId, kind, title, state, round, max_rounds AS maxRounds,
   config_json AS configJson, ended_reason AS endedReason, receipt_path AS receiptPath, created_at AS createdAt, ended_at AS endedAt`;
 const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS commandHash, session_id AS sessionId, state,
@@ -511,6 +514,40 @@ export class OrchestrationStore {
       this.core.emit({ table: 'reviews', op: 'insert', id, runId: input.runId });
       return this.core.get<Review>(`SELECT ${REVIEW_COLUMNS} FROM reviews WHERE id = ?`, id) as Review;
     });
+  }
+
+  /** A point a reviewer raised in a check (D.5). */
+  recordFinding(input: { runId: string; loopId: string; reviewerAgent: string; shard: string; round: number; text: string; severity: 'must' | 'small'; file?: string | null; line?: number | null; treeStamp?: string | null }): ReviewFinding {
+    return this.core.transaction(() => {
+      this.core.run(
+        'INSERT INTO review_findings (run_id, loop_id, reviewer_agent, shard, round, text, severity, file, line, tree_stamp, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        input.runId, input.loopId, input.reviewerAgent, input.shard, input.round, input.text.slice(0, 4000), input.severity, input.file ?? null, input.line ?? null, input.treeStamp ?? null, this.core.clock.now(),
+      );
+      const row = this.core.get<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE id = (SELECT max(id) FROM review_findings)`) as ReviewFinding;
+      this.core.emit({ table: 'review_findings', op: 'insert', id: String(row.id), runId: input.runId });
+      return row;
+    });
+  }
+
+  /** What one build-and-review's checks found, oldest first (or a whole job's, by its run). */
+  listFindings(by: { loopId: string } | { runId: string }): ReviewFinding[] {
+    return 'loopId' in by
+      ? this.core.all<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE loop_id = ? ORDER BY id`, by.loopId)
+      : this.core.all<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE run_id = ? ORDER BY id`, by.runId);
+  }
+
+  /** The Coder's answer to a finding, or how it was settled. A finding that is fixed or dropped is settled for good. */
+  setFinding(id: number, change: { state?: ReviewFinding['state']; answer?: 'fixed' | 'disputed'; answerWhy?: string | null; ruling?: string | null }): void {
+    const row = this.core.get<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE id = ?`, id);
+    if (!row || row.state === 'fixed' || row.state === 'dropped') {
+      return;
+    }
+    const state = change.state ?? row.state;
+    this.core.run(
+      'UPDATE review_findings SET state = ?, answer = ?, answer_why = ?, ruling = ?, settled_at = ? WHERE id = ?',
+      state, change.answer ?? row.answer, change.answerWhy !== undefined ? change.answerWhy : row.answerWhy, change.ruling !== undefined ? change.ruling : row.ruling, state === 'fixed' || state === 'dropped' ? this.core.clock.now() : null, id,
+    );
+    this.core.emit({ table: 'review_findings', op: 'update', id: String(id), runId: row.runId });
   }
 
   listReviews(runId: string): Review[] {

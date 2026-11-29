@@ -42,6 +42,7 @@ export const STORE_TABLES = [
   'product_runs',
   'project_state',
   'file_changes',
+  'review_findings',
 ] as const;
 export type StoreTable = (typeof STORE_TABLES)[number];
 
@@ -175,8 +176,6 @@ export const runtimeRequests = {
   'session.setDone': { params: z.object({ sessionId, done: z.boolean() }), result: sessionSchema },
   /** Names a chat, so it can be told from the others. An empty title goes back to what was first asked. */
   'session.setTitle': { params: z.object({ sessionId, title: z.string().max(200) }), result: sessionSchema },
-  /** How thoughtful work started from this chat is: quick (built and tested), balanced (and reviewed), thoughtful (and a second opinion). */
-  'session.setCareful': { params: z.object({ sessionId, level: z.enum(['fast', 'balanced', 'thorough']) }), result: sessionSchema },
   'session.close': { params: sessionOnly, result: sessionSchema },
   'session.resume': { params: sessionOnly, result: sessionSchema },
   /** Signs in to the chat's AI tool with the method chosen on its sign-in card, then starts the chat. */

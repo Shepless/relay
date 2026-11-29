@@ -41,9 +41,10 @@ export type SliceRecord = z.infer<typeof sliceRecordSchema>;
 export const failureSchema = z.object({
   /**
    * What only the owner can do about it, when it is theirs to settle: switch back to a branch, commit their own
-   * changes, allow the tests, or have it built again. Null when an agent can look into it.
+   * changes, allow the tests, have it built again, or settle what its check and its builder could not after two
+   * rounds (let Lead re-plan the slice, or stop it). Null when an agent can look into it.
    */
-  owner: z.enum(['switch', 'commit', 'allow', 'rebuild']).nullable(),
+  owner: z.enum(['switch', 'commit', 'allow', 'rebuild', 'settle']).nullable(),
   /** The branch to switch back to, for 'switch'. */
   branch: z.string().nullable(),
   /** What trying again runs, in a sentence. */
@@ -52,6 +53,8 @@ export const failureSchema = z.object({
   output: z.string().nullable(),
   /** What Relay had an agent try before the owner was asked, each in the agent's own words (the cause first). */
   tried: z.array(z.object({ agent: z.string(), said: z.string() })),
+  /** For 'settle': where they stand, each point still open with what its reviewer wants and what the builder says (null: it said nothing against it). */
+  sides: z.array(z.object({ reviewer: z.string(), wants: z.string(), coder: z.string().nullable() })).optional(),
 });
 export type Failure = z.infer<typeof failureSchema>;
 

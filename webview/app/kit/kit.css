@@ -3758,7 +3758,7 @@ details.k-ev pre {
   cursor: pointer;
 }
 
-/* The chat's options, one panel above its chip: who and on what, the model, how hard it thinks and how careful */
+/* The chat's options, one panel above its chip: who and on what, the model, how hard it thinks */
 .who-pick {
   position: relative;
 }
@@ -3802,21 +3802,9 @@ details.k-ev pre {
 .k-opt > .k-select > .k-select-btn {
   width: 100%;
 }
-.k-opt-col {
-  align-items: start;
-}
-.k-opt-col small {
-  display: block;
-  margin-top: 5px;
-  font-size: var(--k-t-xs);
-  color: var(--k-faint);
-}
 .k-opt-name {
   font-size: var(--k-t-row);
   color: var(--k-muted);
-}
-.k-opt-col > .k-opt-name {
-  padding-top: 5px;
 }
 .k-seg {
   display: flex;

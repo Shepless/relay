@@ -597,4 +597,32 @@ ALTER TABLE git_actions ADD COLUMN actor TEXT NOT NULL DEFAULT 'relay';
 ALTER TABLE slices ADD COLUMN tier TEXT;
 `,
   },
+  {
+    // What a check found (stage 4, D.5): each point a reviewer raised, must or small, with the Coder's answer (fixed, or
+    // disputed with why) and how it was settled. Only the reviewer that raised a point settles it.
+    version: 27,
+    sql: `
+CREATE TABLE review_findings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  loop_id TEXT NOT NULL,
+  reviewer_agent TEXT NOT NULL,
+  shard TEXT NOT NULL DEFAULT '',
+  round INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  file TEXT,
+  line INTEGER,
+  state TEXT NOT NULL DEFAULT 'open',
+  answer TEXT,
+  answer_why TEXT,
+  ruling TEXT,
+  tree_stamp TEXT,
+  created_at INTEGER NOT NULL,
+  settled_at INTEGER
+);
+CREATE INDEX review_findings_loop ON review_findings (loop_id, id);
+CREATE INDEX review_findings_run ON review_findings (run_id, id);
+`,
+  },
 ];

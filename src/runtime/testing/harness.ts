@@ -67,6 +67,10 @@ export class TestWorld {
   records = false;
   settings: Record<string, { model?: string; effort?: string; access?: 'read' | 'auto' | 'ask'; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
+  /** What a slice's plan says of how it is built: here its reviewer is Critic unless a test says otherwise. */
+  slicePlan: (cwd: string, specPath: string) => { title?: string; lanes: string[]; reviewers: string[] } | undefined = () => ({ lanes: [], reviewers: ['Critic'] });
+  /** What a project says about its paths, for the size of a check. */
+  riskRules: (project: string) => import('../review/risk').RiskRules = () => ({});
   /** Reviewers a path rule requires for a set of changed files. */
   requiredReviewers: (files: string[]) => { agent: string; reason: string }[] = () => [];
   /** What listens on each port of "this computer", for a product's start. */
@@ -109,6 +113,8 @@ export class TestWorld {
       commands: this.commands,
       commandShell: 'none',
       requiredReviewersFor: (files) => this.requiredReviewers(files),
+      slicePlan: (cwd, specPath) => this.slicePlan(cwd, specPath),
+      riskRules: (project) => this.riskRules(project),
       roadmapStatus: () => this.roadmap,
       preambleFor: () => this.preamble,
       settingsFor: (session) => this.settings[session.agentName],

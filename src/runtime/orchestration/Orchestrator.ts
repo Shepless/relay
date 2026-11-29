@@ -41,8 +41,19 @@ type Reply = Outcome<Record<string, unknown>>;
 
 /** How a task a runtime procedure is waiting on came to rest. */
 export type TaskEvent =
-  | { kind: 'reported'; outcome: DispatchOutcome; summary: string; files: string[]; verdict?: 'approved' | 'changes_needed'; dispatchId: string; sessionId: string }
+  | { kind: 'reported'; outcome: DispatchOutcome; summary: string; files: string[]; verdict?: Verdict; dispatchId: string; sessionId: string }
   | { kind: 'ended'; reason: string };
+
+/** A reviewer's verdict: approved, approved with small fixes the builder makes without another check, or changes needed. */
+export type Verdict = 'approved' | 'approved_with_fixes' | 'changes_needed';
+
+/** What a report adds for a check (D.3, D.5): the tests that prove the checks, the points raised, the builder's answers and the reviewer's rulings. Kept on the task's result. */
+export interface ReportedProof {
+  covers?: { item: number; test: string; reused: boolean }[];
+  findings?: { text: string; severity?: 'must' | 'small'; file?: string; line?: number }[];
+  answers?: { finding: number; answer: 'fixed' | 'disputed'; why?: string }[];
+  rulings?: { finding: number; state: 'fixed' | 'dropped' | 'open'; why?: string }[];
+}
 
 /** Mail of these types starts a turn in a session whose turn has ended. `status` only waits to be read. */
 const WAKES: ReadonlySet<MessageType> = new Set(['dispatch', 'worker_done', 'question', 'answer', 'escalation', 'decision_gate']);
@@ -115,7 +126,7 @@ export class Orchestrator {
     // A task that must only look is never given to a chat that may change files: a new chat is opened for it
     const reuse = input.sessionId && input.lookOnly && !this.deps.journal.getSession(input.sessionId)?.runner?.lookOnly ? undefined : input.sessionId;
     const ended = this.observe(taskId);
-    if (input.differFromSession || input.route || input.lookOnly || input.mayChange || input.folders?.length) {
+    if (input.differFromSession || input.tier || input.route || input.lookOnly || input.mayChange || input.folders?.length) {
       const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, route: input.route, lookOnly: input.lookOnly, mayChange: input.mayChange, folders: input.folders };
       this.rivals.set(taskId, options);
       // (kept with the task too: one restarted after the window closed is started the same way)
@@ -333,6 +344,11 @@ export class Orchestrator {
    * Whether the agent in a chat may give work to another agent: its file's `handoffs` says who.
    * An agent with no file may ask anyone.
    */
+  /** Whether the team has an agent of this name. */
+  hasAgent(agent: string): boolean {
+    return this.deps.agents().some((candidate) => candidate.name === agent);
+  }
+
   mayGive(caller: string, agent: string): Outcome<true> {
     const from = this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName);
     if (!from?.handoffs || from.handoffs.includes(agent)) {
@@ -473,7 +489,7 @@ export class Orchestrator {
   }
 
   /** The worker's one report for its dispatch. */
-  reportDone(caller: string, input: { taskId: string; dispatchId: string; outcome: DispatchOutcome; summary: string; files?: string[]; /** Each file's reason, one short line: kept with the record of what it changed (FileChanges). */ changes?: { file: string; why: string }[]; verdict?: 'approved' | 'changes_needed' }): Reply {
+  reportDone(caller: string, input: { taskId: string; dispatchId: string; outcome: DispatchOutcome; summary: string; files?: string[]; /** Each file's reason, one short line: kept with the record of what it changed (FileChanges). */ changes?: { file: string; why: string }[]; verdict?: Verdict } & ReportedProof): Reply {
     const { store } = this.deps;
     const dispatch = store.getDispatch(input.dispatchId);
     if (!dispatch || dispatch.taskId !== input.taskId) {
@@ -489,13 +505,13 @@ export class Orchestrator {
     const task = store.getTask(dispatch.taskId) as Task;
     const run = store.getRun(task.runId) as Run;
     if (task.role === 'review' && input.outcome === 'succeeded' && !input.verdict) {
-      return refuse('conflict', 'this is a review task: report it with a verdict, "approved" or "changes_needed"');
+      return refuse('conflict', 'this is a review task: report it with a verdict, "approved", "approved_with_fixes" or "changes_needed"');
     }
     store.setDispatchState(dispatch.id, input.outcome, { outcome: input.outcome });
     // Only the active dispatch may finish its task, and a reported failure is never a completion
     // (a file named with a reason counts as named among its files too)
     const files = [...new Set([...(input.files ?? []), ...(input.changes ?? []).map((change) => change.file)])];
-    const result = { summary: input.summary, files, dispatchId: dispatch.id, ...(input.changes?.length ? { changes: input.changes } : {}), ...(input.verdict ? { verdict: input.verdict } : {}) };
+    const result = { summary: input.summary, files, dispatchId: dispatch.id, ...(input.changes?.length ? { changes: input.changes } : {}), ...(input.verdict ? { verdict: input.verdict } : {}), ...(input.covers?.length ? { covers: input.covers } : {}), ...(input.findings?.length ? { findings: input.findings } : {}), ...(input.answers?.length ? { answers: input.answers } : {}), ...(input.rulings?.length ? { rulings: input.rulings } : {}) };
     if (task.state === 'dispatched' || task.state === 'blocked') {
       if (task.state === 'blocked') {
         store.setTaskState(task.id, 'dispatched');

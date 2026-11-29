@@ -319,7 +319,7 @@ export function loopStory(loop: Loop, store: OrchestrationStore, tasks: Task[]):
       ...said.map((review) => `${review.reviewerAgent}${review.shard ? ` (${review.shard})` : ''} ${VERDICT[review.verdict] ?? review.verdict}`),
     ].filter(Boolean);
     if (attempt === loop.round && loop.endedReason === 'not_reviewed') {
-      parts.push('not reviewed (quick)');
+      parts.push('not reviewed');
     }
     if (parts.length) {
       lines.push({ attempt, text: parts.join(' · ') });

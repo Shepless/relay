@@ -11,10 +11,11 @@ export interface Need {
   key: string;
   about: 'slice' | 'milestone' | 'chat';
   /**
-   * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a commit to make first,
-   * or what an agent asks (an answer, a decision, a chat that was cut off or stopped).
+   * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a slice its check and its
+   * builder could not settle (a new plan, or stop it), a commit to make first, or what an agent asks (an answer, a
+   * decision, a chat that was cut off or stopped).
    */
-  why: 'agree' | 'review' | 'merge' | 'failed' | 'commit' | NeedsYou['kind'];
+  why: 'agree' | 'review' | 'merge' | 'failed' | 'settle' | 'commit' | NeedsYou['kind'];
   specPath?: string;
   milestoneId?: string;
   /** What an agent asks, when that is what is waited on: a slice whose own job asks carries it too. */
@@ -34,10 +35,11 @@ export function slicePhase(slice: Pick<PlanSlice, 'record' | 'checked'>): SliceP
  * review, it is approved with merging by itself turned off, or its plan is theirs to agree (whether or not it
  * also waits for another slice: agreeing it now is what lets it start when its turn comes).
  */
-export function sliceWaits(slice: Pick<PlanSlice, 'record' | 'checked' | 'hasSpec' | 'status'>, review: 'required' | 'off' = 'required'): 'failed' | 'review' | 'merge' | 'agree' | null {
+export function sliceWaits(slice: Pick<PlanSlice, 'record' | 'checked' | 'hasSpec' | 'status'>, review: 'required' | 'off' = 'required'): 'failed' | 'settle' | 'review' | 'merge' | 'agree' | null {
   const phase = slicePhase(slice);
   if (phase === 'failed') {
-    return 'failed';
+    // (its check and its builder could not settle it: not a failure to fix, a choice between a new plan and stopping)
+    return slice.record?.failure?.owner === 'settle' ? 'settle' : 'failed';
   }
   if (phase === 'yours') {
     return 'review';
@@ -184,7 +186,7 @@ export type NeedKind = 'failed' | 'question' | 'review' | 'plan';
 /** Most pressing first: what is stuck, what an agent waits on, then the owner's yes. */
 export const NEED_KINDS: NeedKind[] = ['failed', 'question', 'review', 'plan'];
 export function needKindOf(need: Need): NeedKind {
-  if (need.about === 'chat' || need.ask) {
+  if (need.about === 'chat' || need.ask || need.why === 'settle') {
     return 'question';
   }
   return need.why === 'failed' ? 'failed' : need.why === 'agree' ? 'plan' : 'review';
