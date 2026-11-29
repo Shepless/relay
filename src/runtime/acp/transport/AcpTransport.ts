@@ -7,7 +7,8 @@ type Stream = ReturnType<typeof ndJsonStream>;
 
 /**
  * The wire to a runner: newline-delimited JSON over the child's stdin and stdout. Every message is
- * logged by direction, method and id only. Message contents never reach the log.
+ * logged by direction, method and id only, except the stream of a reply (`session/update`, some seventy a
+ * turn, each of which would be a line): the turn's start and end are logged. Message contents never reach the log.
  */
 export function openTransport(child: ChildHandle, log: RuntimeLog, facts: LogFacts): Stream {
   const stream = ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>);
@@ -18,6 +19,10 @@ export function openTransport(child: ChildHandle, log: RuntimeLog, facts: LogFac
     new TransformStream({
       transform(message: unknown, controller: TransformStreamDefaultController) {
         const shape = message as { method?: unknown; id?: unknown; error?: { code?: unknown } } | null;
+        if (direction === 'recv' && shape?.method === 'session/update') {
+          controller.enqueue(message);
+          return;
+        }
         log.info('acp.message', {
           ...facts,
           direction,

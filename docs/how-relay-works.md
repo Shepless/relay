@@ -45,13 +45,21 @@ which reports each committed change to the store. Parameters are checked against
 - `src/runtime/store/StoreCore.ts` is the only connection and the only writer. It runs transactions and hands
   each committed change to listeners. Most of the engine reacts to those change events.
 - **Migrations are forward-only** (`src/runtime/store/migrations.ts`). Each has a version number. A released
-  migration is never edited; a change to the schema is a new entry with the next number. There are 28 today. A
+  migration is never edited; a change to the schema is a new entry with the next number. There are 30 today. A
   database written by a newer Relay is left untouched and reported.
 - `src/runtime/store/transitions.ts` lists, for chats, turns, jobs, tasks, test runs, review loops, processes
   and worktrees, which state may follow which. A move that is not listed is refused. Slices and milestones are
   not in this file: a slice's state is worked out from other facts, as described below.
 - `JournalStore.ts` holds chats (sessions, turns and the items shown in a chat). `OrchestrationStore.ts` holds
   jobs and what happens in them.
+- Each SQL statement is made ready once and kept (`StoreCore.statement`). A reply's text is written as it streams
+  at most every 50 ms (`Timeline`, `STREAM_WRITE_MS`): its first chunk at once, the rest gathered, and whatever is
+  held before a tool call, a question, a steer and the end of the turn. A gathered write is one UPDATE with nothing
+  read back (`JournalStore.streamItem`).
+- A chat of Relay's own (a usage reading, a question asked aside) takes no snapshot of its folder and is removed
+  from the store when it has answered (`deleteInternalChats`); the newest reading of what each AI tool offers is the
+  one such chat kept. What earlier versions left behind is cleared once at start, only where it is proved to be a
+  reading's leftover (`pruneLeftovers` in `src/runtime/changes/leftovers.ts`).
 
 ### Words the code uses
 
@@ -374,7 +382,10 @@ contracts):
 - `health/Health.ts` reads the store for signs of trouble: work stuck in a running state, an agent silent
   mid-reply, jobs never closed, worktrees or processes left behind, warnings that keep coming back. What it
   finds is ids, counts and times only. `relay.health.watch` turns it off.
-- The log holds ids, counts, states and file paths. It never holds what the owner or an agent wrote.
+- The log holds ids, counts, states and file paths. It never holds what the owner or an agent wrote. The app's
+  engine keeps its log file open (`src/app/engine/log.ts`). The stream of a reply (`session/update`) is not logged
+  message by message; a view that takes over 20 ms to make is (`views.slow_build`, at most a line per view every
+  ten seconds, with how many were slow and the worst).
 
 ## The host
 
@@ -439,6 +450,8 @@ added to a screen.
 | Where each point a check raised stands (open, fixed, disputed, dropped) | `ReviewLoop` (`answered`, `raised`), in `review_findings`; `loopVerdict` counts a reviewer whose musts are all settled as approving | The loop, the receipt, the slice's failure (`sides`), its Activity |
 | When the full test run is timed (idle, at most once a day, again after a milestone is done), and whether it is over its budget | `FullRuns` in `src/runtime/checks/FullRuns.ts`, in `test_runs`; the command is `full-check-command:` in the rules (`resolveFullCheck`), else the check command | Settings › Tests; over budget, the one Side Request it files |
 | Whether a project is offered, once, to have its tests set up | `offerTests` on the plan (no test command found, not yet answered), a need of its own in `needsOf` | Home's Actions required |
+| Which idle chats are closed to free their AI tools' memory: a helper whose job is over; a chat idle for 30 minutes; past the 5 most recently used, the rest. Never one with a reply running, a message waiting or a question open, one in charge of an open job, or a helper on its task | `idleToClose` in `src/runtime/sessions/idle.ts`; who is spared by `SessionManager.trimIdle` and `Runtime.trimIdle` | The app's engine, every minute. A closed chat keeps its history; a message or mail starts it again |
+| When usage and models are read without being asked: on the timers (5 and 15 minutes) only by the project that reads for all, while the window shows or an agent works, and at once on coming back to the window when over 15 minutes old; after a reply, once no reply has ended for 30 s and nothing works; at once when a reply is cut off by a limit | The timers: `watchReadings` in `src/app/engine/readings.ts` (the main process says whether the window shows, `tellAttended`). After a reply and on a cut-off: `Runtime.readUsageWhenQuiet` and `onUsageLimit`. How often a tool is really asked: `UsageService.refresh` (once a minute; on the timer not within 5 minutes of the tool saying its own figures, unless its full reading is 15 minutes old) | The app's engine; routing and Subscriptions read `UsageService.list` |
 | How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its

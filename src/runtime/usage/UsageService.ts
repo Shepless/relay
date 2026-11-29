@@ -8,6 +8,11 @@ import { parseAntigravityUsage } from './antigravityUsage';
 import { claudeRateLimitEvent, limitLabel, parseUsageMarkdown } from './claudeUsage';
 import { readCodexRateLimits } from './codexUsage';
 
+/** An AI tool that said its own figures this recently is not asked on the timer… */
+export const PUSHED_FRESH_MS = 5 * 60_000;
+/** …unless its last full reading is older than this: what it says by itself is one limit at a time. */
+export const FULL_READ_MS = 15 * 60_000;
+
 export interface UsageDeps {
   core: StoreCore;
   commands: CommandRunner;
@@ -39,6 +44,8 @@ export interface UsageDeps {
  */
 export class UsageService {
   private readonly lastRead = new Map<string, number>();
+  /** When each runner last said its own figures (Claude Code's limit events). */
+  private readonly lastPushed = new Map<string, number>();
   private readonly reading = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: UsageDeps) {}
@@ -99,6 +106,7 @@ export class UsageService {
     if (method === '_claude/sdkMessage') {
       const limit = claudeRateLimitEvent(params);
       if (limit) {
+        this.lastPushed.set(runnerKind, this.deps.core.clock.now());
         this.note(runnerKind, [limit]);
       }
     }
@@ -107,14 +115,22 @@ export class UsageService {
   /**
    * Reads a runner's limits from its own source, at most once per interval unless forced. Safe to
    * call often (after every reply, on a timer): a reading already under way is joined, not repeated.
+   *
+   * `background` (the timer): a runner that said its own figures in the last five minutes is not asked, unless its
+   * last full reading is over fifteen minutes old. A reading can mean starting the AI tool (Claude Code's `/usage`),
+   * which is not worth doing every five minutes for figures it has just given.
    */
-  refresh(runnerKind: string, options: { force?: boolean } = {}): Promise<void> {
+  refresh(runnerKind: string, options: { force?: boolean; background?: boolean } = {}): Promise<void> {
     const running = this.reading.get(runnerKind);
     if (running) {
       return running;
     }
     const now = this.deps.core.clock.now();
-    if (!options.force && now - (this.lastRead.get(runnerKind) ?? -Infinity) < (this.deps.minIntervalMs ?? 60_000)) {
+    const last = this.lastRead.get(runnerKind) ?? -Infinity;
+    if (!options.force && now - last < (this.deps.minIntervalMs ?? 60_000)) {
+      return Promise.resolve();
+    }
+    if (!options.force && options.background && now - (this.lastPushed.get(runnerKind) ?? -Infinity) < PUSHED_FRESH_MS && now - last < FULL_READ_MS) {
       return Promise.resolve();
     }
     this.lastRead.set(runnerKind, now);

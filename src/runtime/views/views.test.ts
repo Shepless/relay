@@ -23,6 +23,35 @@ suite('Screens that are always current: views made once in the engine', () => {
     hub.dispose();
   });
 
+  test('a view that takes over 20 ms to make is noted in the log with how long; a quick one is not, and a slow one not more than every ten seconds', async () => {
+    let now = 1000;
+    let takes = 5;
+    const noted: { event: string; facts: unknown }[] = [];
+    const hub = new ViewHub({ plan: { build: () => ((now += takes), { at: now }), tables: ['slices'], everyMs: 0 } }, { warn: () => undefined, info: (event, facts) => void noted.push({ event, facts }) }, () => now);
+    hub.watch('plan', () => undefined);
+    await settle(5);
+    assert.deepEqual(noted, [], '5 ms: not slow');
+    const again = async () => {
+      hub.changed({ table: 'slices' });
+      await settle(10);
+    };
+    takes = 20;
+    await again();
+    assert.deepEqual(noted, [], '20 ms is the limit, not over it');
+    takes = 45;
+    await again();
+    assert.deepEqual(noted, [{ event: 'views.slow_build', facts: { view: 'plan', ms: 45, builds: 1, worstMs: 45 } }]);
+    takes = 80;
+    await again();
+    takes = 30;
+    await again();
+    assert.equal(noted.length, 1, 'slow again within ten seconds: counted, not a line each');
+    now += 10_000;
+    await again();
+    assert.deepEqual(noted[1], { event: 'views.slow_build', facts: { view: 'plan', ms: 30, builds: 3, worstMs: 80 } });
+    hub.dispose();
+  });
+
   test('made once however many windows watch; nothing sent when nothing changed', async () => {
     let builds = 0;
     const hub = new ViewHub({ home: { build: () => (builds++, { n: 1 }), tables: 'all', everyMs: 5 } });

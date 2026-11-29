@@ -5,12 +5,18 @@ import type { AcpDialect } from '../dialects';
 
 type Update = Record<string, unknown> & { sessionUpdate?: unknown };
 
+/** A message's text is written at most this often while it streams: the chunks that arrive in between go in one write. */
+export const STREAM_WRITE_MS = 50;
+
 const TOOL_STATES: Record<string, string> = { pending: 'pending', in_progress: 'running', completed: 'completed', failed: 'failed' };
 
 /**
  * Turns the runner's stream of session updates into journal items (brief, section 7.1).
  *
- * - Message and thought chunks are gathered into one item per unbroken run of the same kind.
+ * - Message and thought chunks are gathered into one item per unbroken run of the same kind. Its first chunk is
+ *   written at once (the item takes its place in the transcript, and the first words show); the chunks after it are
+ *   written together, at most every `STREAM_WRITE_MS`, and whatever is still held is written before anything else is
+ *   (a tool call, a question, a steer, the turn's end: see `flush`).
  * - A tool call is one item keyed by its call id: the call and every later update write the same
  *   item, so a re-sent or updated call never makes a second row.
  * - An update Relay does not know is counted in the log by kind and otherwise ignored; a malformed
@@ -21,7 +27,10 @@ export class Timeline {
   muted = false;
   private turnId = 'none';
   private segments = 0;
-  private open: { kind: 'assistant_message' | 'reasoning'; itemId: string; text: string; blocks: unknown[]; messageId: string | undefined } | undefined;
+  private open: { kind: 'assistant_message' | 'reasoning'; itemId: string; text: string; blocks: unknown[]; messageId: string | undefined; /** Chunks have arrived that are not written yet. */ held: boolean } | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  /** How many chunks arrived, and how many writes they made (for tests and timing). */
+  readonly counts = { chunks: 0, writes: 0 };
 
   constructor(
     private readonly sink: SessionSink,
@@ -29,17 +38,44 @@ export class Timeline {
     private readonly log: RuntimeLog,
     private readonly facts: LogFacts,
     private readonly onOptionsUpdate: (update: Update) => void,
+    private readonly writeEveryMs = STREAM_WRITE_MS,
   ) {}
 
   beginTurn(turnId: string): void {
+    this.close();
     this.turnId = turnId;
     this.segments = 0;
-    this.open = undefined;
   }
 
   /** What streams from now on starts new items: the owner steered the reply, and what follows answers that. */
   cut(): void {
+    this.close();
+  }
+
+  /**
+   * Writes the text that is still held. Called before anything that must come after it or reads it: a tool call, a
+   * question, a steer, and the end of the turn (the summary is lifted from the text as stored).
+   */
+  flush(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const open = this.open;
+    if (!open?.held) {
+      return;
+    }
+    open.held = false;
+    this.counts.writes += 1;
+    this.sink.item({ itemId: open.itemId, kind: open.kind, payload: this.payloadOf(open), mode: 'replace', streamed: true });
+  }
+
+  /** The run of chunks is over: what is held is written, and the next chunk starts a new item. */
+  private close(): void {
+    this.flush();
     this.open = undefined;
+  }
+
+  private payloadOf(open: NonNullable<Timeline['open']>): Record<string, unknown> {
+    return { text: open.text, ...(open.blocks.length ? { blocks: open.blocks } : {}) };
   }
 
   handle(update: unknown): void {
@@ -58,7 +94,7 @@ export class Timeline {
         case 'tool_call_update':
           return this.toolCall(known);
         case 'plan':
-          this.open = undefined;
+          this.close();
           return this.sink.item({ itemId: `${this.turnId}:plan`, kind: 'notice', payload: { noticeKind: 'plan', entries: known.entries ?? [] } });
         case 'config_option_update':
         case 'current_mode_update':
@@ -82,20 +118,40 @@ export class Timeline {
     const content = update.content as { type?: unknown; text?: unknown } | undefined;
     const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
     const messageId = typeof update.messageId === 'string' ? update.messageId : undefined;
-    if (!this.open || this.open.kind !== kind || this.open.messageId !== messageId) {
+    this.counts.chunks += 1;
+    const first = !this.open || this.open.kind !== kind || this.open.messageId !== messageId;
+    if (!this.open || first) {
+      this.close();
       const itemId = messageId ? `msg:${messageId}:${kind}` : `${this.turnId}:${kind === 'reasoning' ? 'r' : 'm'}${++this.segments}`;
-      this.open = { kind, itemId, text: '', blocks: [], messageId };
+      this.open = { kind, itemId, text: '', blocks: [], messageId, held: false };
     }
     this.open.text += text;
     if (content && content.type !== 'text') {
       // Not text (an image, a resource link): kept as sent, beside the text
       this.open.blocks.push(content);
     }
-    this.write(this.open.itemId, kind, { text: this.open.text, ...(this.open.blocks.length ? { blocks: this.open.blocks } : {}) }, 'replace');
+    if (first) {
+      // The first of a run is written at once: the item is in its place before anything that follows it
+      this.counts.writes += 1;
+      this.write(this.open.itemId, kind, this.payloadOf(this.open), 'replace');
+      return;
+    }
+    // The rest are gathered: a write per chunk rewrote the whole text each time, some forty times a message
+    this.open.held = true;
+    this.timer ??= setTimeout(() => {
+      this.timer = undefined;
+      try {
+        this.flush();
+      } catch {
+        // (Relay closing as it fired: the store is shut, and what was held goes with the reply that was cut off)
+        this.log.warn('acp.update_failed', { ...this.facts, turnId: this.turnId, kind: 'held_text' });
+      }
+    }, this.writeEveryMs);
+    this.timer.unref?.();
   }
 
   private toolCall(update: Update): void {
-    this.open = undefined;
+    this.close();
     const callId = update.toolCallId;
     if (typeof callId !== 'string' || !callId) {
       this.log.warn('acp.update_failed', { ...this.facts, turnId: this.turnId, kind: 'tool_call_without_id' });

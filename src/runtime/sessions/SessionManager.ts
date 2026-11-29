@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
+import { idleToClose, type IdleChat } from './idle';
 import { dialectFor } from '../acp/dialects';
 import { decide, modeFor, type Access } from './access';
 import { titleFrom, titleFromSummary } from '../../shared/title';
@@ -672,6 +673,33 @@ export class SessionManager {
     return journal.setSessionState(sessionId, 'stopped');
   }
 
+  /**
+   * Closes the idle chats `idleToClose` names (see idle.ts: the one rule for which stay warm), to free their runners'
+   * memory. Never one with a reply running, a message waiting or a question open, nor one of Relay's own, nor one
+   * `spare` says is in the middle of work. They are marked as closed for sitting idle, so mail starts them again.
+   */
+  async trimIdle(policy: { keep?: number; maxIdleMs?: number; spare?(session: Session): boolean; finished?(session: Session): boolean } = {}): Promise<string[]> {
+    const idle: IdleChat[] = [];
+    for (const [sessionId, live] of this.live) {
+      const session = this.deps.journal.getSession(sessionId);
+      if (!session || session.state !== 'idle' || live.turnId || live.pumping || live.closing || this.deps.journal.queuedTurns(sessionId).length > 0 || this.deps.journal.isInternal(sessionId) || policy.spare?.(session)) {
+        continue;
+      }
+      idle.push({ id: sessionId, lastActivity: live.lastActivity, finished: policy.finished?.(session) === true });
+    }
+    const closing = idleToClose(idle, this.deps.clock.now(), policy.keep, policy.maxIdleMs);
+    await Promise.all(
+      closing.map(async (sessionId) => {
+        await this.close(sessionId);
+        this.retired.add(sessionId);
+      }),
+    );
+    if (closing.length) {
+      this.deps.log.info('sessions.trimmed', { closed: closing.length, live: this.live.size });
+    }
+    return closing;
+  }
+
   /** Closes sessions that have been idle for longer than `maxIdleMs`. Their journals stay. */
   async retireIdle(maxIdleMs: number): Promise<string[]> {
     const now = this.deps.clock.now();
@@ -763,7 +791,8 @@ export class SessionManager {
       live.stopRequested = false;
       journal.setSessionState(sessionId, 'working');
       log.info('turn.started', { sessionId, turnId: next.id, source: next.source, ordinal: next.ordinal });
-      const folder = journal.getSession(sessionId)?.cwd;
+      // (a chat of Relay's own, reading usage in a scratch folder, changes nothing: no snapshot, and so no record kept of its folder)
+      const folder = journal.isInternal(sessionId) ? undefined : journal.getSession(sessionId)?.cwd;
       const before = folder ? await this.deps.changes?.snapshot(folder, { sessionId, turnId: next.id }) : undefined;
       // An agent working in a job's own copy: the project folder is watched too, for files it writes there by mistake
       const project = journal.getSession(sessionId)?.worktreeId ? this.deps.projectOf?.(journal.getSession(sessionId) as Session) : undefined;
@@ -1039,8 +1068,13 @@ export class SessionManager {
   private sinkFor(sessionId: string): SessionSink {
     const { journal } = this.deps;
     return {
-      item: (input) => {
-        journal.upsertItem({ sessionId, turnId: this.live.get(sessionId)?.turnId ?? null, ...input });
+      item: ({ streamed, ...input }) => {
+        const turnId = this.live.get(sessionId)?.turnId ?? null;
+        if (streamed && input.itemId) {
+          journal.streamItem({ sessionId, turnId, itemId: input.itemId, kind: input.kind, payload: input.payload });
+        } else {
+          journal.upsertItem({ sessionId, turnId, ...input });
+        }
       },
       question: (payload: QuestionPayload) => {
         const asking = this.live.get(sessionId);

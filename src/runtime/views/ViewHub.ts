@@ -18,6 +18,11 @@ export interface ViewDef<T = unknown> {
   refreshMs?: number;
 }
 
+/** A view that takes longer than this to make is noted in the log, with how long (docs/plans/performance.md, item 7). */
+export const SLOW_BUILD_MS = 20;
+/** One line per view at most this often, with how many slow builds there were since the last and the worst of them. */
+const SLOW_NOTE_MS = 10_000;
+
 /** What a window is sent: the whole view when it starts watching, then only what changed, each with its version. */
 export type ViewMessage = { type: 'view'; view: string; version: number; value: unknown } | { type: 'view'; view: string; version: number; patch: PatchOp[] };
 
@@ -39,6 +44,8 @@ interface Live {
   /** A first build that failed, or had nothing yet, is tried again while watched. */
   retry?: ReturnType<typeof setTimeout>;
   last: number;
+  /** Slow builds not yet in the log: how many, the worst, and when the last line was written. */
+  slow?: { count: number; worstMs: number; notedAt: number };
 }
 
 /**
@@ -54,7 +61,7 @@ export class ViewHub {
 
   constructor(
     defs: Record<string, ViewDef>,
-    private readonly log: { warn(event: string, facts?: unknown): void } = { warn: () => undefined },
+    private readonly log: { warn(event: string, facts?: unknown): void; info?(event: string, facts?: unknown): void } = { warn: () => undefined },
     private readonly now: () => number = Date.now,
   ) {
     for (const [name, def] of Object.entries(defs)) {
@@ -169,6 +176,20 @@ export class ViewHub {
     }, wait);
   }
 
+  /** Notes a build that was slow: the first at once, then a line every ten seconds while they keep being slow. */
+  private timed(name: string, view: Live, ms: number): void {
+    if (ms <= SLOW_BUILD_MS) {
+      return;
+    }
+    const slow = (view.slow ??= { count: 0, worstMs: 0, notedAt: -Infinity });
+    slow.count += 1;
+    slow.worstMs = Math.max(slow.worstMs, ms);
+    if (this.now() - slow.notedAt >= SLOW_NOTE_MS) {
+      this.log.info?.('views.slow_build', { view: name, ms, builds: slow.count, worstMs: slow.worstMs });
+      view.slow = { count: 0, worstMs: 0, notedAt: this.now() };
+    }
+  }
+
   /** A view that could not be made (or had nothing yet) and is still to be shown: tried again in a few seconds. */
   private tryAgain(name: string, view: Live): void {
     if (!view.watchers.size || view.retry || view.value !== undefined) {
@@ -200,6 +221,7 @@ export class ViewHub {
       let next: unknown;
       try {
         next = await view.def.build(view.of);
+        this.timed(name, view, this.now() - view.last);
       } catch (error) {
         this.log.warn('views.build_failed', { view: name, message: error instanceof Error ? error.message : String(error) });
         this.tryAgain(name, view);

@@ -130,3 +130,31 @@ measure before and after where a number is claimed, and write the numbers under 
 ## Measured after
 
 (filled in by each batch)
+
+### Batch 1 (built 2026-11-29)
+
+Measured in tests on the fake runner, not yet in the running app:
+
+- Item writes per assistant message: 41 chunks sent back to back are 2 writes (the first chunk, then the rest
+  together), where they were 41. 41 chunks 25 ms apart (a one-second message) are 21 writes: the 50 ms window halves
+  them, no more. Each gathered write is one UPDATE; before, each was a transaction with three reads.
+- Statements made ready for one such turn (a message in, 41 chunks out, the turn ended): 13, with 42 uses of one
+  already made; before, all 55 were made afresh.
+- Not measured yet (needs the app run for a day): idle memory with chats closed, the count of agents started by
+  readings, and `~/.relay/records` after the one-time clearing (5,972 repos on 2026-11-29 before it).
+
+As built, where it differs from the list above:
+
+- Item 1: the five warm places are counted among idle chats only; a chat at work, waiting on the owner, in charge of
+  an open job or on a task is neither counted nor closed. A helper is "finished" when no open job has a task of its.
+- Item 2: on the timer, a tool that said its own figures in the last 5 minutes is not asked unless its full reading
+  is 15 minutes old (what Claude Code pushes is one limit at a time). The main process now tells the engines whether
+  the window shows or any project works (`attended`).
+- Item 3: the newest reading of what each AI tool offers is a chat of Relay's own that is kept on purpose
+  (`runners.probe`); only usage readings and questions asked aside are removed after use. The one-time clearing
+  removes a record only when a row of Relay's own names a `relay-usage-XXXXXX` folder directly in the temporary
+  folder that is gone, and the record pins nothing. Records with no such row (from another store) are left.
+- Item 5: the first chunk of each message is written at once, so the item is in its place in the transcript before
+  anything that follows it; only the chunks after it are gathered.
+- Item 7: slow builds go to the log (`views.slow_build`), not to Health: a Health note per slow build would put a
+  warning in front of the owner several times a second.

@@ -94,6 +94,45 @@ suite('Usage, sign-in and what a job costs', function () {
     await waitFor('the later reading', () => runtime.usage.list().find((row) => row.runnerKind === 'codex')?.usedPercent === 51);
   });
 
+  test('after a reply usage is read only once replies have stopped and nothing works; the timer leaves a tool alone that has just said its own figures; a cut-off reads at once', async () => {
+    world.usageQuietMs = 250;
+    world.codexUsage = [{ label: 'Weekly limit', usedPercent: 12 }];
+    runtime = await world.start();
+    const codexNow = () => runtime.usage.list().find((row) => row.runnerKind === 'codex' && row.label === 'Weekly limit')?.usedPercent;
+    const codex = await open('Coder', 'codex');
+    const busy = await open('Lead', 'generic');
+    // Another agent is still at work when Codex's reply ends: no reading yet, however long ago the reply ended
+    runtime.sessions.send(busy.id, { source: 'user', text: script({ wait: 900 }, { say: 'done' }) });
+    runtime.sessions.send(codex.id, { source: 'user', text: 'hello' });
+    await runtime.sessions.settled(codex.id);
+    assert.equal(codexNow(), undefined, 'not read the moment the reply ended');
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    assert.equal(runtime.working(), 1);
+    assert.equal(codexNow(), undefined, 'not read while an agent works');
+    // Quiet again: read by itself
+    await runtime.sessions.settled(busy.id);
+    await waitFor('the reading once it is quiet', () => codexNow() === 12);
+
+    // The timer's reading: a tool that said its own figures in the last five minutes is not asked again…
+    world.time += 61_000;
+    world.codexUsage = [{ label: 'Weekly limit', usedPercent: 50 }];
+    runtime.usage.notification('codex', '_claude/sdkMessage', { message: { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.4, status: 'allowed' } } });
+    await runtime.usage.refresh('codex', { background: true });
+    assert.equal(codexNow(), 12);
+    // …a reply cut off by a limit still reads at once, whatever was said or read a moment ago (as `onUsageLimit` asks)…
+    const forced = await runtime.request('usage.refresh', { runnerKind: 'codex' });
+    assert.equal(forced.ok && forced.value.limits.find((row) => row.runnerKind === 'codex' && row.label === 'Weekly limit')?.usedPercent, 50);
+    // …and once its full reading is fifteen minutes old, the timer reads it though it keeps saying its own
+    world.codexUsage = [{ label: 'Weekly limit', usedPercent: 70 }];
+    world.time += 14 * 60_000;
+    runtime.usage.notification('codex', '_claude/sdkMessage', { message: { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.5, status: 'allowed' } } });
+    await runtime.usage.refresh('codex', { background: true });
+    assert.equal(codexNow(), 50);
+    world.time += 61_000;
+    await runtime.usage.refresh('codex', { background: true });
+    assert.equal(codexNow(), 70);
+  });
+
   test('Claude\'s limit events are read as percentages with their window and reset time', () => {
     const event = (info: Record<string, unknown>) => claudeRateLimitEvent({ message: { type: 'rate_limit_event', rate_limit_info: info } });
     assert.deepEqual(event({ rateLimitType: 'five_hour', utilization: 0.5, resetsAt: 1_795_000_000 }), { label: '5-hour limit', usedPercent: 50, resetsAt: 1_795_000_000_000, status: undefined });

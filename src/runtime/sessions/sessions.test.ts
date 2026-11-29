@@ -744,6 +744,21 @@ suite('Sessions on the fake runner', function () {
     assert.equal(JSON.stringify(world.logged).includes('a1'), false);
   });
 
+  test('a reply streamed in many chunks is stored whole, its summary lifted from all of it, and the stream itself is not logged line by line', async () => {
+    const session = await open();
+    const words = Array.from({ length: 40 }, (_, n) => `word${n} `);
+    send(session, script(...words.map((say) => ({ say })), { say: '\n\n**Requested → Done**\n- A story: told.' }));
+    await runtime.sessions.settled(session.id);
+    const reply = items(session).filter((item) => item.kind === 'assistant_message');
+    assert.deepEqual(reply.map((item) => item.payload.text), [words.join('').trimEnd()]);
+    assert.equal(items(session).filter((item) => item.kind === 'summary').length, 1);
+    // (41 chunks arrived; the log has the turn's start and end, and the requests, but no line per chunk)
+    const wire = world.events('acp.message');
+    assert.equal(wire.filter((facts) => facts.method === 'session/update').length, 0);
+    assert.ok(wire.some((facts) => facts.method === 'session/prompt' && facts.direction === 'send'));
+    assert.equal(world.events('turn.returned').length, 1);
+  });
+
   test('idle sessions are retired after the timeout; busy and recently used ones are not', async () => {
     const old = await open('Old');
     const busy = await open('Busy');

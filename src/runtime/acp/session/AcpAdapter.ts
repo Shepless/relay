@@ -86,7 +86,8 @@ export class AcpAdapter implements RunnerAdapter {
     const client = new AcpClient(
       {
         update: (update) => this.timeline.handle(update),
-        permission: (params) => this.permissions.request(params),
+        // (what the agent said before asking is written first: the question comes after it)
+        permission: (params) => (this.timeline.flush(), this.permissions.request(params)),
         notification: (method, params) => {
           deps.log.info('acp.notification', { ...this.facts, method });
           deps.onNotification?.(method, params);
@@ -208,6 +209,8 @@ export class AcpAdapter implements RunnerAdapter {
       end = turnEndFromError(error, this.stopRequested, this.gone);
     }
     this.turnRunning = false;
+    // The last of the reply's text is written before the turn is reported over: its summary is read from the store
+    this.timeline.flush();
     // Whatever was still being asked belongs to a turn that is over
     this.permissions.cancelAll();
     this.deps.log.info('turn.returned', { ...facts, state: end.state, stopReason: end.stopReason });

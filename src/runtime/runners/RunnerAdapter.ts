@@ -92,7 +92,8 @@ export interface TurnEnd {
 
 /** Where an adapter reports. Calls made while a turn runs belong to that turn. */
 export interface SessionSink {
-  item(input: { itemId?: string; kind: ItemKind; payload: Record<string, unknown>; mode?: 'replace' | 'merge'; hidden?: boolean }): void;
+  /** `streamed`: the growing text of an item already written once; written as it is, with nothing read back. */
+  item(input: { itemId?: string; kind: ItemKind; payload: Record<string, unknown>; mode?: 'replace' | 'merge'; hidden?: boolean; streamed?: boolean }): void;
   /** The runner needs the user: recorded as a question item, and the session shows as needing them. */
   question(payload: QuestionPayload): void;
   /** A question the runner no longer waits on (the turn was stopped, or the runner withdrew it). */

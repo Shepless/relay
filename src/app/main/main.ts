@@ -121,6 +121,7 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     if (reader && reader !== from) {
       from.child.postMessage({ type: 'reader', reader: false });
     }
+    tellAttended(from);
     chooseReader();
   } else if (message?.type === 'prefs') {
     // The app's own settings: its theme, whether it starts at log-in (the installed app only: a dev run would add Electron itself)
@@ -143,6 +144,7 @@ function doForEngine(message: EngineMessage, from: Engine): void {
   } else if (message?.type === 'working' && typeof (message as { count?: unknown }).count === 'number') {
     from.working = (message as { count: number }).count;
     tellProjects();
+    tellAttended();
   } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
     shareReading((message as { reading: { kind?: unknown } }).reading, from);
   } else if (message?.type === 'removeProject' && from.entry) {
@@ -223,6 +225,23 @@ function chooseReader(): void {
       one.child.postMessage({ type: 'reader', reader: one === reader });
     }
   }
+}
+/**
+ * Whether the window is showing or any project's agents are at work. The engines read the AI tools' usage and models
+ * on their timers only then (src/app/engine/readings.ts): told to an engine when it comes up, and to all when it changes.
+ */
+let attended: boolean | undefined;
+function tellAttended(to?: Engine): void {
+  const now = BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isVisible() && !window.isMinimized()) || [...engines.values()].some((one) => one.working > 0);
+  if (now !== attended) {
+    attended = now;
+    for (const one of engines.values()) {
+      if (one.up && one !== to) {
+        one.child.postMessage({ type: 'attended', attended: now });
+      }
+    }
+  }
+  to?.child.postMessage({ type: 'attended', attended: now });
 }
 function shareReading(reading: { kind?: unknown; runnerKind?: unknown; name?: unknown }, from: Engine): void {
   readings.set(`${String(reading.kind)}:${String(reading.runnerKind ?? reading.name)}`, reading);
@@ -778,6 +797,10 @@ function openWindow(): BrowserWindow {
       void window.loadFile(writePage());
     }
   });
+  // (shown, hidden, put in the Dock or brought back: the engines are told whether anyone is looking)
+  for (const change of ['show', 'hide', 'minimize', 'restore'] as const) {
+    window.on(change as 'show', () => tellAttended());
+  }
   // Closing the window hides it: Relay keeps running in the menu bar, and agents keep working (A.10)
   window.on('close', (event) => {
     if (!quitting && !process.env.RELAY_APP_SHOT) {

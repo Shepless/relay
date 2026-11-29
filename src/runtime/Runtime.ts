@@ -10,7 +10,9 @@ import { buildJobView } from './board/jobView';
 import type { Proposal } from '../shared/contracts/runtimeApi';
 import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
 import type { TaskKnowledge } from './orchestration/knowledge';
-import { chatTree, deleteChat } from './store/deleteChat';
+import { chatTree, deleteChat, deleteInternalChats } from './store/deleteChat';
+import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
+import { pruneLeftovers } from './changes/leftovers';
 import { titleFrom, titleFromSummary } from '../shared/title';
 import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { relativeInside } from '../shared/contracts/changes';
@@ -151,7 +153,7 @@ export interface RuntimeDeps {
   commandShell?: 'login' | 'none';
   limits?: Partial<OrchestratorLimits>;
   /** Waiting times, shortened in tests. */
-  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number };
+  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number };
 }
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
@@ -272,6 +274,13 @@ export class Runtime {
   /** The full test run and its time budget (D.6). */
   readonly fullRuns: FullRuns;
   private fullRunTimer: NodeJS.Timeout | undefined;
+  /** The reading of each AI tool's usage that waits for replies to stop coming (see `readUsageWhenQuiet`). */
+  private readonly usageSoon = new Map<string, NodeJS.Timeout>();
+  private readonly usageQuietMs: number;
+  /** The kinds of AI tool the team's agents run on. */
+  private readonly runnerKinds: () => string[];
+  private readonly recordsHome: string | undefined;
+  private stopping = false;
   private readonly gitRunner: GitRunner;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -308,6 +317,9 @@ export class Runtime {
       pollMs: deps.timing?.pollMs ?? 50,
     });
     this.changes = new Changes(deps.git ?? new NodeGitRunner(), log, deps.recordsHome);
+    this.recordsHome = deps.recordsHome;
+    this.usageQuietMs = deps.timing?.usageQuietMs ?? 30_000;
+    this.runnerKinds = () => [...new Set((deps.agents?.() ?? []).map((agent) => agent.runnerKind))];
     this.sessions = new SessionManager({
       changes: this.changes,
       // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
@@ -417,11 +429,15 @@ export class Runtime {
             .join('\n');
         } finally {
           await this.sessions.close(opened.value.id);
+          // (read and done with: nothing of it is kept)
+          deleteInternalChats(this.core, [opened.value.id]);
         }
       },
     });
-    // After every reply, the runner's limits are read again (at most once a minute): routing must not use stale numbers
-    this.sessions.onTurnEnded(({ session }) => void this.usage.refresh(session.runnerKind));
+    // After a reply, the runner's limits are read again (at most once a minute), once replies have stopped coming:
+    // routing must not use stale numbers, and a reading must not start an AI tool of its own after every reply of a
+    // busy job. (Not after a reply in a chat of Relay's own: the reading itself is one.)
+    this.sessions.onTurnEnded(({ session }) => !this.journal.isInternal(session.id) && this.readUsageWhenQuiet(session.runnerKind));
     this.fileChanges = new FileChanges({ core: this.core, store: this.orchestration, journal: this.journal, log });
     this.sessions.onTurnEnded(({ session, turn }) => this.fileChanges.turnEnded(session, turn));
     this.worktrees = deps.worktreesHome
@@ -1395,7 +1411,7 @@ export class Runtime {
       'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
       'usage.get': () => ({ limits: this.usage.list() }),
       'usage.refresh': async (params) => {
-        const kinds = params.runnerKind ? [params.runnerKind] : [...new Set((deps.agents?.() ?? []).map((agent) => agent.runnerKind))];
+        const kinds = params.runnerKind ? [params.runnerKind] : this.runnerKinds();
         await Promise.all(kinds.map((kind) => this.usage.refresh(kind, { force: true })));
         return { limits: this.usage.list() };
       },
@@ -2160,7 +2176,76 @@ export class Runtime {
         .join('\n');
     } finally {
       await this.sessions.close(opened.value.id);
+      // (asked and answered: nothing of it is kept)
+      deleteInternalChats(this.core, [opened.value.id]);
     }
+  }
+
+  /**
+   * Reads a runner's usage once no reply has ended for a while (30 s) and nothing is at work: while agents work, each
+   * reply's end would otherwise start a reading. Until then the figures come from what the AI tool says by itself
+   * (Claude Code, with every prompt), the timer, and the reading forced when a reply is cut off by a limit.
+   */
+  private readUsageWhenQuiet(runnerKind: string): void {
+    clearTimeout(this.usageSoon.get(runnerKind));
+    const timer = setTimeout(() => {
+      this.usageSoon.delete(runnerKind);
+      if (this.stopping) {
+        return;
+      }
+      if (this.working() > 0) {
+        this.readUsageWhenQuiet(runnerKind);
+        return;
+      }
+      void this.usage.refresh(runnerKind);
+    }, this.usageQuietMs);
+    timer.unref?.();
+    this.usageSoon.set(runnerKind, timer);
+  }
+
+  /** How many chats have a reply under way or are being started. */
+  working(): number {
+    return this.core.get<{ n: number }>("SELECT COUNT(*) AS n FROM sessions WHERE internal = 0 AND state IN ('working', 'starting')")?.n ?? 0;
+  }
+
+  /**
+   * The timer's reading of every AI tool's usage: not forced, so one read within the minute is not read again, and a
+   * tool that has just said its own figures is left alone (`UsageService.refresh`, `background`).
+   */
+  async readUsage(): Promise<void> {
+    await Promise.all(this.runnerKinds().map((kind) => this.usage.refresh(kind, { background: true })));
+  }
+
+  /**
+   * Closes idle chats to free their AI tools' memory: which, by the one rule in `sessions/idle.ts`. Never a chat in
+   * the middle of work: one in charge of a job that is still open (its helpers report to it), or a helper still on
+   * its task. A helper whose job is over is closed. Called every minute by the app's engine.
+   */
+  async trimIdle(policy: { keep?: number; maxIdleMs?: number } = {}): Promise<string[]> {
+    const active = this.orchestration.listRuns().filter((run) => run.state === 'active');
+    const inCharge = new Set(active.map((run) => run.coordinatorSessionId));
+    const onTask = new Set<string>();
+    const inJob = new Set<string>();
+    for (const run of active) {
+      for (const dispatch of this.orchestration.listRunDispatches(run.id)) {
+        if (dispatch.sessionId) {
+          inJob.add(dispatch.sessionId);
+          if (!isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
+            onTask.add(dispatch.sessionId);
+          }
+        }
+      }
+    }
+    return this.sessions.trimIdle({
+      ...policy,
+      spare: (session) => inCharge.has(session.id) || onTask.has(session.id),
+      finished: (session) => !!session.parentSessionId && !inJob.has(session.id),
+    });
+  }
+
+  /** Clears what usage readings left behind before they stopped leaving anything (see `pruneLeftovers`). Once, at start. */
+  pruneLeftovers(): Promise<{ rows: number; records: number }> {
+    return pruneLeftovers({ core: this.core, recordsHome: this.recordsHome, isLive: (id) => this.sessions.isLive(id), stopped: () => this.stopping, log: this.core.log });
   }
 
   /** Whether a chat, or any agent it handed work to, is still working. */
@@ -2404,6 +2489,9 @@ export class Runtime {
 
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
+    this.stopping = true;
+    this.usageSoon.forEach((timer) => clearTimeout(timer));
+    this.usageSoon.clear();
     this.sliceRecords.stop();
     clearTimeout(this.relaySoon);
     clearInterval(this.fullRunTimer);

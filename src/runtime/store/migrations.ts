@@ -657,4 +657,12 @@ CREATE TABLE delivered_seen (
 INSERT INTO delivered_seen (slice_id, seen_at) SELECT id, COALESCE(merged_at, updated_at) FROM slices WHERE state = 'done';
 `,
   },
+  {
+    // A reply's items are read by their turn many times a reply (its summary, its questions, what it ran): found by
+    // an index, not by reading every item in the store (docs/plans/performance.md, item 4).
+    version: 30,
+    sql: `
+CREATE INDEX items_turn ON items (turn_id, ordinal);
+`,
+  },
 ];

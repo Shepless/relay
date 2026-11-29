@@ -7,7 +7,7 @@ import type { HostRequestName } from '../shared/contracts/webviewProtocol';
  * Each is made by the very handler that answers the screen's request for it, so nothing about what a screen says
  * moves here: only how often it is made (once, for every window) and how much of it is sent (what changed).
  */
-export function screenViews(parts: { runtime: Runtime; handler(name: HostRequestName): ((params: object) => Promise<unknown>) | undefined }, log?: { warn(event: string, facts?: unknown): void }): ViewHub {
+export function screenViews(parts: { runtime: Runtime; handler(name: HostRequestName): ((params: object) => Promise<unknown>) | undefined }, log?: { warn(event: string, facts?: unknown): void; info?(event: string, facts?: unknown): void }): ViewHub {
   const { runtime } = parts;
   const runtimeValue = async (name: 'dashboard.get' | 'proposals.list' | 'sessions.list') => {
     const answer = await runtime.request(name, {});

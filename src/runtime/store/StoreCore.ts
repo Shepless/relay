@@ -1,4 +1,4 @@
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { ChangeEvent } from '../../shared/contracts/runtimeApi';
 import { MIGRATIONS, type Migration } from './migrations';
@@ -47,6 +47,9 @@ export interface StoreOptions {
 
 type Row = Record<string, unknown>;
 
+/** How many statements are kept ready. Most SQL here is fixed text; what is built per call (a list of ids) must not pile up. */
+const STATEMENTS_KEPT = 400;
+
 /**
  * The one connection to the workspace's SQLite database, and the only writer. Opens it in WAL mode,
  * brings the schema forward, runs transactions, and hands committed changes to listeners.
@@ -60,6 +63,10 @@ export class StoreCore {
   private pending: ChangeEvent[] = [];
   private depth = 0;
   private closed = false;
+  /** Each statement, made ready once and used again: the same SQL text is asked thousands of times while agents work. */
+  private readonly statements = new Map<string, StatementSync>();
+  /** How many statements were made ready, and how many times one already made was used again (for tests and timing). */
+  readonly prepares = { made: 0, reused: 0 };
 
   constructor(options: StoreOptions) {
     this.clock = options.clock ?? { now: () => Date.now() };
@@ -168,18 +175,34 @@ export class StoreCore {
     return () => this.listeners.delete(listener);
   }
 
+  /** The statement for this SQL, made ready the first time it is asked and kept (the oldest dropped past the limit). */
+  private statement(sql: string): StatementSync {
+    const kept = this.statements.get(sql);
+    if (kept) {
+      this.prepares.reused += 1;
+      return kept;
+    }
+    const made = this.db.prepare(sql);
+    this.prepares.made += 1;
+    if (this.statements.size >= STATEMENTS_KEPT) {
+      this.statements.delete(this.statements.keys().next().value as string);
+    }
+    this.statements.set(sql, made);
+    return made;
+  }
+
   get<T = Row>(sql: string, ...params: SQLInputValue[]): T | undefined {
     // (node:sqlite rows have no prototype; callers get ordinary objects)
-    const row = this.db.prepare(sql).get(...params);
+    const row = this.statement(sql).get(...params);
     return row && ({ ...row } as T);
   }
 
   all<T = Row>(sql: string, ...params: SQLInputValue[]): T[] {
-    return this.db.prepare(sql).all(...params).map((row) => ({ ...row }) as T);
+    return this.statement(sql).all(...params).map((row) => ({ ...row }) as T);
   }
 
   run(sql: string, ...params: SQLInputValue[]): { changes: number; lastInsertRowid: number } {
-    const result = this.db.prepare(sql).run(...params);
+    const result = this.statement(sql).run(...params);
     return { changes: Number(result.changes), lastInsertRowid: Number(result.lastInsertRowid) };
   }
 
@@ -239,6 +262,7 @@ export class StoreCore {
     if (!this.closed) {
       this.closed = true;
       this.listeners.clear();
+      this.statements.clear();
       this.db.close();
     }
   }

@@ -35,6 +35,8 @@ export class TestWorld {
   agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[]; handoffs?: string[]; maxRounds?: number }> = { Lead: {}, Coder: {}, Critic: {} };
   packs: KnowledgePack[] = [];
   resumeBusyWaitMs: number | undefined;
+  /** How long after a reply usage is read: at once here, unless a test is about the wait. */
+  usageQuietMs = 0;
   /** Tests see what a restart leaves behind unless they set this (the product's default is to carry on). */
   continueAfterRestart = false;
   /** Whether an approved slice is merged by the engine itself. The product's default is yes; here a test says so, since most tests of merging drive it step by step. */
@@ -127,7 +129,7 @@ export class TestWorld {
       continueAfterRestart: this.continueAfterRestart,
       runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),
       readCodexUsage: async () => this.codexUsage,
-      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs },
+      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs, usageQuietMs: this.usageQuietMs },
     });
     this.opened.push(runtime);
     return runtime;

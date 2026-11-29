@@ -14,8 +14,9 @@ export function chatTree(core: StoreCore, sessionId: string): string[] {
 }
 
 /**
- * Deletes a chat for good: its messages and the chats of the agents that helped in it. It is the one place rows are
- * removed; everything else in the store only ever moves state. One transaction: all of it goes or none.
+ * Deletes a chat for good: its messages and the chats of the agents that helped in it. This file is the one place rows
+ * are removed (here, and `deleteInternalChats` below); everything else in the store only ever moves state. One
+ * transaction: all of it goes or none.
  *
  * The record of the work stays with its slice (stage 3, full visibility): the jobs the chats ran, their tasks, goes at
  * them, reviews, test runs, build-and-reviews, evidence and the files changed. A job still open is stopped, as nothing
@@ -68,5 +69,41 @@ export function deleteChat(core: StoreCore, sessionId: string): { sessions: numb
       core.emit({ table: 'runs', op: 'update', id, runId: id });
     }
     return { sessions: sessions.length, runs: runs.length };
+  });
+}
+
+/**
+ * Removes chats of Relay's own once they have been used (one that read usage, or asked an agent something aside):
+ * their rows, messages and process records. Only a chat marked as Relay's own that nothing else in the store names is
+ * removed: never a chat the owner had, and never the empty row kept for a deleted chat that a job still names. The
+ * newest reading of what each AI tool offers is such a chat too, and is kept by whoever made it (`runners.probe`).
+ */
+export function deleteInternalChats(core: StoreCore, sessionIds: string[]): number {
+  if (!sessionIds.length) {
+    return 0;
+  }
+  return core.transaction(() => {
+    const marks = sessionIds.map(() => '?').join(', ');
+    const free = core
+      .all<{ id: string }>(
+        `SELECT id FROM sessions s WHERE s.internal = 1 AND s.id IN (${marks})
+           AND NOT EXISTS (SELECT 1 FROM runs WHERE coordinator_session_id = s.id)
+           AND NOT EXISTS (SELECT 1 FROM loops WHERE caller_session_id = s.id)
+           AND NOT EXISTS (SELECT 1 FROM dispatches WHERE session_id = s.id)
+           AND NOT EXISTS (SELECT 1 FROM sessions WHERE parent_session_id = s.id)`,
+        ...sessionIds,
+      )
+      .map((row) => row.id);
+    for (const id of free) {
+      for (const table of ['items', 'turns', 'drafts', 'knowledge_deliveries', 'processes']) {
+        core.run(`DELETE FROM ${table} WHERE session_id = ?`, id);
+      }
+      core.run('DELETE FROM sessions WHERE id = ?', id);
+    }
+    if (free.length) {
+      // (no list shows them; said once, for what is read from Relay's own chats: what each AI tool offers)
+      core.emit({ table: 'sessions', op: 'update', id: 'internal' });
+    }
+    return free.length;
   });
 }

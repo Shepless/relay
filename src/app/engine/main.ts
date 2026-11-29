@@ -26,6 +26,8 @@ import { useWorkspace } from '../../utils/Workspace';
 import { moveRecordsOutOfProject, recordsImported, RecordsCommitter } from './records';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
 import { readSettings } from '../../shared/settings';
+import { logTo } from './log';
+import { watchReadings } from './readings';
 
 /**
  * Relay's engine as its own process (docs/plans/relay-app.md, A.1 and A.2): started by the app's main process as
@@ -59,24 +61,6 @@ const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
  */
 const TAKEN_OVER = process.env.RELAY_APP_TAKE_OVER !== '0';
 
-/** The log is kept to 5 MB: past that it is moved to `relay.log.1` (one older log kept) and a new one begun. */
-const LOG_LIMIT = 5 * 1024 * 1024;
-
-function logTo(file: string) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const write = (level: string) => (event: string, facts?: unknown) => {
-    try {
-      if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_LIMIT) {
-        fs.renameSync(file, `${file}.1`);
-      }
-      fs.appendFileSync(file, `${new Date().toISOString()} ${level} ${event}${facts ? ' ' + JSON.stringify(facts) : ''}\n`);
-    } catch {
-      // (a log that can't be written never stops the engine)
-    }
-  };
-  return { info: write('info'), warn: write('warn') };
-}
-
 function pickProject(): ProjectEntry | undefined {
   const named = process.env.RELAY_APP_PROJECT;
   if (named) {
@@ -104,6 +88,8 @@ let busyNow = () => 0;
  */
 let reader = false;
 let readNow: () => void = () => undefined;
+/** Whether the window is showing or any project is at work, as the main process says (see readings.ts). */
+let attend: (on: boolean) => void = () => undefined;
 let takeReading: (reading: SharedReading) => void = () => undefined;
 /** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
 let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
@@ -213,6 +199,8 @@ parent?.on('message', (event) => {
     if (reader && !was) {
       readNow();
     }
+  } else if (message?.type === 'attended') {
+    attend((event.data as { attended?: unknown }).attended === true);
   } else if (message?.type === 'reading') {
     takeReading((event.data as { reading: SharedReading }).reading);
   } else if (message?.type === 'quit') {
@@ -295,9 +283,7 @@ async function main(): Promise<void> {
       () => runtime,
     ),
   );
-  // Usage is read every five minutes, as the extension does, by the project that reads for all (A.12); what any
-  // project reads is shared with the others through the main process
-  const usageTimer = setInterval(() => reader && void runtime.request('usage.refresh', {}), 5 * 60_000);
+  // (what any project reads of the AI tools is shared with the others through the main process)
   runtime.shareReading = (reading) => parent?.postMessage({ type: 'reading', reading });
   takeReading = (reading) => runtime.takeReading(reading);
   // (the first time: what the extension remembered for this folder comes across too)
@@ -339,14 +325,18 @@ async function main(): Promise<void> {
   const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
   const health = healthHost(env, runtime, () => tell('health'));
   noteHealth = (finding) => health.note(finding);
-  // What each AI tool offers is read every 15 minutes (as in the extension), by the project that reads for all; it
-  // and the usage are read at once when this project is made the one
-  const reading = setInterval(() => reader && void subs.readModels(), 15 * 60_000);
-  env.onDispose(() => clearInterval(reading));
-  readNow = () => {
-    void subs.readModels();
-    setTimeout(() => void runtime.request('usage.refresh', {}), 10_000);
-  };
+  // Usage is read every five minutes and what each AI tool offers every fifteen, by the project that reads for all
+  // (A.12), while the window shows or agents work (readings.ts); both are read at once when this project is made the one
+  const readings = watchReadings({ reader: () => reader, working: () => runtime.working(), readUsage: () => void runtime.readUsage(), readModels: () => void subs.readModels() });
+  env.onDispose(() => readings.stop());
+  readNow = () => readings.madeReader();
+  attend = (on) => readings.attend(on);
+  // Idle chats are closed to free their AI tools' memory, looked at every minute (runtime/sessions/idle.ts: which)
+  const trimming = setInterval(() => void runtime.trimIdle().catch(() => undefined), 60_000);
+  env.onDispose(() => clearInterval(trimming));
+  // What usage readings left behind before they stopped leaving anything is cleared, once, a moment after the start
+  const pruning = setTimeout(() => void runtime.pruneLeftovers().catch((error: unknown) => projectLog.warn('app.prune_failed', { message: error instanceof Error ? error.message : String(error) })), 20_000);
+  env.onDispose(() => clearTimeout(pruning));
   // Relay's own actions, as agents are given them: the same as the extension's
   runtime.relayActions = agentTools(runtime, plan, () => entry.root, knowledge, health, async (file, sessionId) => {
     const full = path.isAbsolute(file) ? file : path.resolve(entry.root, file);
@@ -406,7 +396,6 @@ async function main(): Promise<void> {
   tellWorking();
 
   quit = async () => {
-    clearInterval(usageTimer);
     clearInterval(working);
     questions.cancelAll();
     stopNeeds();

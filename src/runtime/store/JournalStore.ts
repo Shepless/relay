@@ -274,6 +274,27 @@ export class JournalStore {
     });
   }
 
+  /**
+   * A streamed write: the text of a message or a thought as it grows, many times a reply. One UPDATE, with nothing
+   * read first and nothing read back. An item that is not there yet (or is of another kind) goes through `upsertItem`,
+   * which makes the row in its place in the transcript, or refuses.
+   */
+  streamItem(input: { sessionId: string; itemId: string; turnId?: string | null; kind: ItemKind; payload: Record<string, unknown> }): void {
+    const changed = this.core.run(
+      'UPDATE items SET payload_json = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND item_id = ? AND kind = ?',
+      JSON.stringify(input.payload),
+      this.core.clock.now(),
+      input.sessionId,
+      input.itemId,
+      input.kind,
+    );
+    if (changed.changes === 0) {
+      this.upsertItem(input);
+      return;
+    }
+    this.core.emit({ table: 'items', op: 'update', id: input.itemId, sessionId: input.sessionId });
+  }
+
   getItem(sessionId: string, itemId: string): Item | undefined {
     const row = this.core.get<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND item_id = ?`, sessionId, itemId);
     return row && toItem(row);
