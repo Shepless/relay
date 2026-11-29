@@ -62,6 +62,8 @@ export function SubPage({ sub, now, reading, actions }: { sub: Subscription; now
   const reached = sub.limits.filter((row) => limitStanding(row, now) === 'reached');
   const account = sub.account ? [sub.account.label, sub.account.email, sub.account.plan ? `${sub.account.plan} plan` : null].filter(Boolean).join(' · ') : '';
   const status = subStatus(sub, now);
+  // (its chip in the colour of its fullest bar: amber from 75%, red from 90%)
+  const fullest = tightest(sub.limits);
   // (it answers for itself: an account, usage read, or its models: it needs no signing in)
   const signedIn = !!sub.account || sub.limits.length > 0 || sub.models.length > 0;
   const [allModels, setAllModels] = useState(false);
@@ -79,7 +81,7 @@ export function SubPage({ sub, now, reading, actions }: { sub: Subscription; now
           ]}
         />
       </ActionBar>
-      <About chip={<Chip big tone={status === 'prob' ? 'bad' : status === 'needs' ? 'needs' : status === 'work' ? 'work' : status === 'done' ? 'done' : 'quiet'} spin={status === 'work'}>{status === 'prob' ? 'Used up' : status === 'needs' ? 'Nearly used up' : status === 'work' ? `${sub.working} working` : status === 'done' ? 'Ready' : 'Not read yet'}</Chip>} where={sub.limits.length ? `Read ${ago(read, now)}` : undefined}>
+      <About chip={<Chip big tone={status === 'prob' ? 'bad' : status === 'needs' ? (fullest && limitTone(fullest, now) === 'bad' ? 'bad' : 'needs') : status === 'work' ? 'work' : status === 'done' ? 'done' : 'quiet'} spin={status === 'work'}>{status === 'prob' ? 'Used up' : status === 'needs' ? 'Nearly used up' : status === 'work' ? `${sub.working} working` : status === 'done' ? 'Ready' : 'Not read yet'}</Chip>} where={sub.limits.length ? `Read ${ago(read, now)}` : undefined}>
         {account || undefined}
       </About>
       {reached.length ? (

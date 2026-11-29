@@ -304,6 +304,9 @@ suite('The redesign: the subscriptions drawer', () => {
     const row = (usedPercent: number, resetsAt: number | null = null) => ({ usedPercent, resetsAt, status: null });
     assert.deepEqual([10, 74, 75, 89, 90, 100].map((used) => limitTone(row(used), 0)), [undefined, undefined, 'needs', 'needs', 'bad', 'bad']);
     assert.equal(limitTone(row(95, 10), 20), undefined);
+    // (the tool's chip says Nearly used up from the same 75%, in its fullest bar's colour)
+    assert.equal(subStatus(sub('Codex', [{ label: 'Weekly', usedPercent: 76 }]), 0), 'needs');
+    assert.match(renderToStaticMarkup(<SubPage sub={sub('Codex', [{ label: 'Weekly', usedPercent: 92 }])} now={0} reading={false} actions={actions} />), /<span class="k-chip k-chip-bad k-chip-lg">Nearly used up<\/span>/);
   });
 });
 
