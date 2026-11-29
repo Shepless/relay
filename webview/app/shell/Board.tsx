@@ -177,8 +177,8 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
 function Card({ entry, waiting, current, lifted, onOpen, onAgree, onOnly, onLift, onDrop }: { entry: SliceEntry; /** Dropped here, waiting for Relay to move it: faded, and not dragged again. */ waiting: boolean; current: boolean; lifted: boolean; onOpen(): void; onAgree(): void; onOnly(): void; onLift(): void; onDrop(): void }) {
   const stands = standingOf(entry);
   const action = actionOf(entry);
-  // (how far it is, then what its agent at work is doing this minute: liveStep, the one rule Home reads too)
-  const live = entry.phase === 'build' || entry.phase === 'test' || entry.phase === 'review' || entry.phase === 'merging' ? [entry.slice.record?.detail === 'starting' ? '' : entry.slice.record?.detail, entry.slice.record?.live].filter(Boolean).join(' · ') : null;
+  // (what is being done in it this minute: the one rule Home's Working row reads too, sliceProgress; its stage is the chip)
+  const live = entry.slice.record?.progress?.doing ?? null;
   return (
     <div
       className={`k-bcard${action ? ` k-act k-act-${action}` : ''}${current ? ' k-bcard-current' : ''}${lifted ? ' k-bcard-lifted' : ''}${waiting ? ' k-bcard-waiting' : ''}`}

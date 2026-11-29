@@ -516,6 +516,23 @@ export function upNext(milestones: PlanMilestone[], entries: SliceEntry[], max =
   return rows.slice(0, max);
 }
 
+/** How long something has been going, in a few characters ("4 min", "1 h 12 min"). Never an estimate of what is left. */
+export function lastedOf(since: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - since) / 60_000);
+  return minutes < 60 ? `${Math.max(1, minutes)} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+}
+
+/**
+ * A slice at work, as Home's Working row says it (Part E; stage 5 decision 8): its stage in the word the app says it
+ * in ("Check"), what is being done in it ("Coder: fixing 2 findings"), and how long it has been going ("4 min"). Read
+ * from the engine's one rule (`sliceProgress`, on its record as `progress`); the Board's card says the same doing.
+ */
+export function progressOf(entry: SliceEntry, now: number): { line: string; doing: string | null; lasted: string | null } {
+  const progress = entry.slice.record?.progress;
+  const word = standingOf(progress ? { ...entry, phase: STATE_PHASE[progress.stage] } : entry).word;
+  return { line: [word, progress?.doing].filter(Boolean).join(' · '), doing: progress?.doing ?? null, lasted: progress ? lastedOf(progress.since, now) : null };
+}
+
 /** Done in the last seven days (Home, the owner's decision 2026-11-26), merged last first. */
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {

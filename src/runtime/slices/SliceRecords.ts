@@ -1,6 +1,7 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
 import type { Failure, OutcomeReview, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
 import { liveStep } from '../board/activity';
+import { sliceProgress } from '../board/progress';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -630,7 +631,22 @@ export class SliceRecords {
     const mergeWaits = record.state === 'merging' && !(record.runId && store.landingOf(record.runId)?.state === 'adding') && !this.deps.autoMerge();
     // (what its agent at work is doing this minute: the one rule, liveStep)
     const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: this.deps.journal }, record.runId) : null;
-    return { ...record, mergeWaits, live, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
+    // (how it is going while it is at work: the one rule, sliceProgress)
+    const saved = loop?.config.progress as { phase?: string; fixingSmall?: boolean } | undefined;
+    const progress = record.runId
+      ? sliceProgress({
+          state: record.state,
+          startedAt: store.getRun(record.runId)?.createdAt ?? record.updatedAt,
+          phase: saved?.phase,
+          fixingSmall: saved?.fixingSmall,
+          builder: typeof loop?.config.builder === 'string' ? loop.config.builder : undefined,
+          sentBack: sentBack.at(-1),
+          openFindings: loop ? store.listFindings({ loopId: loop.id }).filter((finding) => finding.state === 'open' && !finding.answer).length : 0,
+          live,
+          adding: store.landingOf(record.runId)?.state === 'adding' ? (store.landingOf(record.runId)?.text ?? null) : null,
+        })
+      : null;
+    return { ...record, mergeWaits, live, progress, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
   }
 
   /**

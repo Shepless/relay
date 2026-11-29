@@ -1086,7 +1086,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
 suite('Full visibility (stage 3, the signed-off mock-up)', () => {
   const live = (n: string, line: string) => {
     const one = entry(n);
-    return { ...one, slice: { ...one.slice, record: { ...(one.slice.record as object), live: line } as never } };
+    return { ...one, slice: { ...one.slice, record: { ...(one.slice.record as object), live: line, progress: { stage: 'building', doing: line, since: NOW - 12 * MIN } } as never } };
   };
 
   test('Changes: each file\'s reason under its path, "no reason given" when there is none, and a quiet History beside Open', () => {
@@ -1117,10 +1117,21 @@ suite('Full visibility (stage 3, the signed-off mock-up)', () => {
 
   test('the live line: Home\'s Working row says what its agent is doing, with one time on the row; the Board\'s card says it too', () => {
     const html = renderToStaticMarkup(<WorkingRows rows={[{ entry: live('07', 'Coder: Edit notes/app.js'), open: noop }]} now={NOW} empty="" />);
-    assert.match(html, /<span class="k-hrow-s">Building · Try 2 of 3, fixing what the review asked for · Coder: Edit notes\/app\.js<\/span>/);
-    assert.equal((html.match(/ago|just now/g) ?? []).length, 1, 'one time on the row');
+    assert.match(html, /<span class="k-hrow-s">Building · Coder: Edit notes\/app\.js<\/span>/);
+    assert.equal((html.match(/\d+ min|ago|just now/g) ?? []).length, 1, 'one time on the row');
     const board = renderToStaticMarkup(<Board milestones={[milestone()]} entries={[live('07', 'Coder: Edit notes/app.js')]} act={{} as never} />);
-    assert.match(board, /<span class="k-bcard-live">try 2 of 3, fixing what the review asked for · Coder: Edit notes\/app\.js<\/span>/);
+    assert.match(board, /<span class="k-bcard-live">Coder: Edit notes\/app\.js<\/span>/);
+  });
+});
+
+suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/delivered.html)', () => {
+  test('Working now: the stage as the app says it, what is being done, and how long it has been going; no "usually takes"', () => {
+    const one = entry('07');
+    const working = (progress: object) => ({ ...one, slice: { ...one.slice, record: { ...(one.slice.record as object), progress } as never } });
+    const html = renderToStaticMarkup(<WorkingRows rows={[{ entry: working({ stage: 'reviewing', doing: 'Coder: fixing 2 findings', since: NOW - 4 * MIN }), open: noop }, { entry: working({ stage: 'checking', doing: null, since: NOW - 70 * MIN }), open: noop }]} now={NOW} empty="" />);
+    assert.match(html, /<span class="k-hrow-end">4 min<\/span><span class="k-hrow-s">Check · Coder: fixing 2 findings<\/span>/);
+    assert.match(html, /<span class="k-hrow-end">1 h 10 min<\/span><span class="k-hrow-s">Testing<\/span>/);
+    assert.doesNotMatch(html, /usually|ago/);
   });
 });
 

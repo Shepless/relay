@@ -5,7 +5,7 @@ import { AskDialog, Button } from '../kit';
 import type { InboxRow } from '../next/Needs';
 import { NEED_KINDS, OFFER_TESTS_KEY, type NeedKind } from '../../../src/shared/needs';
 import { hueOf, initialsOf } from '../projects';
-import { ACTION_WORD, actionOf, agoOf, cellOf, detailOf, doneThisWeek, inGroup, milestoneLine, projectLine, standingOf, tagOf, upNext, type ActionKind, type SliceEntry } from './model';
+import { ACTION_WORD, actionOf, agoOf, cellOf, doneThisWeek, inGroup, milestoneLine, progressOf, projectLine, tagOf, upNext, type ActionKind, type SliceEntry } from './model';
 import { workingLine } from './Slices';
 
 /** One thing the owner has to do: of which kind, about what, why, and the buttons that do it right there. */
@@ -223,7 +223,8 @@ export function WorkingRows({ rows, now, empty }: { rows: { project?: ProjectTag
     <div className="k-hrows">
       {rows.map(({ project, entry, chat, open }) =>
         entry ? (
-          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${entry.milestone.id} · ${entry.n}`} title={entry.slice.title} line={[standingOf(entry).word, detailOf(entry), entry.slice.record?.live].filter(Boolean).join(' · ')} end={entry.at ? agoOf(entry.at, now) : null} onOpen={open} />
+          // (its stage, what is being done in it, and how long it has been going: the one rule, progressOf; no "usually takes")
+          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${entry.milestone.id} · ${entry.n}`} title={entry.slice.title} line={progressOf(entry, now).line} end={progressOf(entry, now).lasted} onOpen={open} />
         ) : chat ? (
           <Row key={`${project?.id ?? ''}:${chat.sessionId}`} tone="work" project={project} n="Chat" title={chat.title} line={workingLine(chat.root) ?? `${chat.root.agent}: working`} end={agoOf(chat.startedAt, now)} onOpen={open} />
         ) : null,

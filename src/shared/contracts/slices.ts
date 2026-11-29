@@ -34,6 +34,17 @@ export const sliceRecordSchema = z.object({
 });
 export type SliceRecord = z.infer<typeof sliceRecordSchema>;
 
+/**
+ * How a slice at work is going (`sliceProgress`, src/runtime/board/progress.ts): the stage it is in, what is being
+ * done in it this minute, and when its build began. Null when it is not at work.
+ */
+export const sliceProgressSchema = z.object({
+  stage: z.enum(['building', 'checking', 'reviewing', 'merging']),
+  doing: z.string().nullable(),
+  since: z.number(),
+});
+export type SliceProgress = z.infer<typeof sliceProgressSchema>;
+
 /** The size of a slice's check, in the one word every screen says it in (the badge, the Activity's Check step). */
 export const CHECK_WORD = { small: 'Small', normal: 'Normal', ui: 'UI', risky: 'Risky' } as const;
 export type CheckSize = keyof typeof CHECK_WORD;
@@ -90,6 +101,8 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   tries: z.object({ n: z.number(), of: z.number() }).nullable(),
   /** What its agent at work is doing this minute ("Coder: Edit notes/app.js"): `liveStep`, the one rule. Null when none is at work. */
   live: z.string().nullable().optional(),
+  /** How it is going while it is at work: its stage, what is being done, since when (`sliceProgress`, the one rule). */
+  progress: sliceProgressSchema.nullable().optional(),
   /** What Retry would do: merge what is already approved again, or build it again. Null when it has not failed. */
   retry: z.enum(['merge', 'build']).nullable(),
   /** Each time its tests or its code review sent it back to its builder, oldest first. */
