@@ -538,7 +538,10 @@ export class Orchestrator {
     }
     this.readyTasks(run.id);
     this.deps.log.info('dispatch.reported', { runId: run.id, taskId: task.id, dispatchId: dispatch.id, outcome: input.outcome, files: (input.files ?? []).length });
-    if (this.notify(task.id, { kind: 'reported', outcome: input.outcome, summary: input.summary, files: input.files ?? [], verdict: input.verdict, dispatchId: dispatch.id, sessionId: caller })) {
+    // (a step of the new core's pipeline is Relay's own to follow: its record changing is the signal. The chat in charge
+    // is never woken for it, whether or not this run of Relay is the one that gave the step, so a builder that reports
+    // after a restart costs no reply of Lead's and leaves it nothing to act on)
+    if (this.notify(task.id, { kind: 'reported', outcome: input.outcome, summary: input.summary, files: input.files ?? [], verdict: input.verdict, dispatchId: dispatch.id, sessionId: caller }) || this.coreStep(task.id)) {
       return ok({ dispatchId: dispatch.id, state: input.outcome, next: 'Reported. End your turn now.' });
     }
     const ready = this.deps.store.listTasks(run.id).filter((candidate) => candidate.state === 'ready');
@@ -857,7 +860,7 @@ export class Orchestrator {
       } else if (turn.state === 'failed' || session.state === 'failed') {
         store.setDispatchState(dispatch.id, 'failed', { lastError: turn.stopReason ?? 'turn_failed' });
         store.setTaskState(task.id, 'failed', { result: { reason: turn.stopReason ?? 'turn_failed', dispatchId: dispatch.id } });
-        if (this.notify(task.id, { kind: 'ended', reason: turn.stopReason ?? 'turn_failed' })) {
+        if (this.notify(task.id, { kind: 'ended', reason: turn.stopReason ?? 'turn_failed' }) || this.coreStep(task.id)) {
           return this.deliverPending(session.id);
         }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${turn.stopReason ?? 'unknown reason'}) before it reported. The task is recorded as failed.`, payload: { ...about, reason: turn.stopReason ?? 'turn_failed' } });
@@ -966,6 +969,32 @@ export class Orchestrator {
     this.notify(dispatch.taskId, { kind: 'ended', reason });
     this.deps.log.info('dispatch.given_up', { dispatchId, reason });
     return true;
+  }
+
+  /**
+   * For the pipeline: what a worker whose reply has ended is waiting on, when it is waiting and has not walked away.
+   * `lead`: a question it asked the chat in charge that has no answer yet (the question's message is given). `owner`:
+   * anything else that is open (a card of its own to the owner, a gate, a question that went up to the owner).
+   */
+  waitingOn(sessionId: string, dispatch: Dispatch): { on: 'owner' } | { on: 'lead'; question: Message } | undefined {
+    if (!this.isWaiting(sessionId, dispatch)) {
+      return undefined;
+    }
+    const { store, journal } = this.deps;
+    const task = store.getTask(dispatch.taskId) as Task;
+    const run = store.getRun(task.runId) as Run;
+    const answered = store.inbox(sessionId).filter((message) => message.type === 'answer');
+    const question = store.inbox(run.coordinatorSessionId).filter((message) => message.type === 'question' && message.from === sessionId && !answered.some((answer) => answer.sequence > message.sequence)).at(-1);
+    const cards = store.listRunGates(task.runId).some((gate) => gate.taskId === task.id && gate.state === 'open') || [sessionId, run.coordinatorSessionId].some((chat) => journal.listItems(chat).some((item) => item.kind === 'question' && item.payload.state === 'open'));
+    return question && !cards ? { on: 'lead', question } : { on: 'owner' };
+  }
+
+  /**
+   * For the pipeline: a worker's question that the chat in charge did not answer is answered by Relay, so the worker
+   * is never left waiting on nobody: it is told to decide the matter itself and carry on.
+   */
+  answerForLead(question: Message, body: string): void {
+    this.send({ runId: question.runId, from: 'relay', to: question.from, type: 'answer', subject: `Re: ${question.subject}`, body, payload: question.payload, threadId: question.threadId ?? question.id });
   }
 
   /** True while the worker has asked something that has not been answered: ending the turn is then right. */

@@ -394,9 +394,17 @@ always be fast-forwarded along, and makes Revert a plain `git revert` of one com
 When it does not go through (`Runtime.landCore`):
 
 - **A clash** goes to the slice's builder, in its copy: main is brought into the copy with the clash left marked,
-  the builder settles it (`settleClash`), and the merge is worked out again. Never to the owner.
+  the builder settles it (`settleClash`), and the merge is worked out again. Never to the owner. A clash that was
+  settled is a line in the slice's list ("it changes notes/notes.js, which work merged before it changed too:
+  Coder settled the clash in its own copy"; `Pipeline.mergeNoted`).
 - **Tests that fail on the merged result** go to the builder with the output, in its copy brought up to date on
   main first (`repair`), twice. Then the slice says so, with the output and what was tried.
+- **Both are steps of the pipeline like the build itself** (`Runtime.coreStepFor`): the builder's reply ending is
+  the signal, and nothing has to be reported. Whether the clash is settled is measured (`Worktrees.settled`);
+  whether the failure is fixed is the tests, run again. What the builder said is its account, nothing more.
+- **Every run of the tests on the merged result is in the slice's list** (a `test` event marked `merged`;
+  `Pipeline.mergeTested`), under Merging in its Activity ("Relay ran `npm test` on the merged result · 61
+  passed"). It is not one of the builder's three tries.
 - **A merge copy that cannot be made ready** (an install that fails) is the recipe's fault, not the slice's: the
   slice's work is kept, and the baseline is run again.
 
@@ -544,8 +552,9 @@ is its milestone's (`milestoneAllMerged` says when a milestone may be released; 
 | Building | The build copy is made when the builder first needs it (`NewCore.prepare`); the builder (Coder) is given the task, the plan's path, its lanes and the knowledge for its files. **Its reply ending is the signal**: nothing has to be reported (`CoreStep`, `Orchestrator.coreTurnEnded`). Relay then measures the copy against where it started (`Worktrees.diff`) | Changed → Testing. Nothing changed → asked again once with a plain note ("You changed nothing: …"); again nothing → Lead re-plans, once; again nothing twice → the one question |
 | Testing | The recipe's test command is run in the copy with the copy's own ports (`Checks.run` with `find: false`: a command is never looked for, and the rules and `worktrees.json` are never rewritten, from inside a slice). A run that passed on exactly these files is not made twice | Exit 0 → Checking. Non-zero → the baseline is asked first whether main fails too (`recipeAtFault`: a baseline proven on main's current commit says no; an older one is run again); if so, held for the baseline. Else the end of the output goes back to the builder, **3 failed runs in all**, then the one question. A command that cannot start → held for the baseline at once |
 | Checking | The size of the check is `riskOf` (unchanged) and its reviewers `reviewersFor` (the one rule, shared with the review loop). Each ends with **one call of the `verdict` tool**: `approve`, `approve_with_fixes` or `changes_needed`, with findings ({text, severity must or small, file, line}). Nothing else is read | All approve → the merge. Any `approve_with_fixes` → the findings go to the builder once, the tests run again, then the merge, with no second check. Any `changes_needed` → the findings go to the builder, the tests run again, and the reviewers that asked look again at their own findings (round 2); still changes → Lead re-plans, once; then the one question |
+| (a reviewer changed files) | A check only looks: what was tested is what is merged. When the verdicts are in, the copy is measured against the state the tests passed on, and every file that differs is put back as it was then (`Pipeline.setAside`). A read-only reviewer's edits were already put back by its own chat; this is for one that is not read only | Said in the slice's list ("2 files were changed in its copy during its check (…): put back as they were when the tests passed"). Its verdict stands |
 | (no verdict) | A reviewer whose reply ends without a verdict is asked once more, in the same chat, for just the verdict; then replaced once by a fallback (what it runs on next, else another model family) | Still none → no objection for a small or normal check, said in its proof ("Critic gave no verdict"); a UI or risky check is held with the one question |
-| Merged | What it does now is recorded first: the builder's `doesNow` if it gave one, else the builder is asked one short question, else the plan's outcome or title. Then the merge of rule 1 (`Runtime.land`, which is `landCore`): a clash or failing tests on the merged result go to the builder in its copy | In the project → Merged, with its commit. Could not be settled → the one question. Blocked → tried again by itself |
+| Merged | What it does now is recorded first: the builder's `doesNow` if it gave one, else the builder is asked one short question, else the plan's own Outcome (`slicePlan` gives it; its title only when the plan has no Outcome). Then the merge of rule 1 (`Runtime.land`, which is `landCore`): a clash or failing tests on the merged result go to the builder in its copy | In the project → Merged, with its commit. Could not be settled → the one question. Blocked → tried again by itself |
 
 Lead re-plans in the slice's own chat: Relay sends it what was measured and what the reviewers still ask for, and
 when that chat's reply ends the slice is built again from the new plan, in the copy it has. A re-plan starts the
@@ -567,6 +576,18 @@ nothing in memory that matters, so a step cut short is simply done again:
   new chat on what it runs on next (`nextRouteFor`), in the same copy;
 - an agent sitting idle on its step (its reply was cut off by a usage limit and nothing picked it up) is given up
   on after a few seconds (`Orchestrator.giveUp`), and the step is given again;
+- **an agent that ended its reply to wait for an answer is not idle** (`Orchestrator.waitingOn`). One that asked
+  the owner (`ask_user`) waits as long as that takes. One that asked Lead (`ask`) is answered by Lead's chat, which
+  the question wakes; when that chat is at rest and two minutes have passed with no answer, Relay answers in its
+  place ("Nobody could answer your question in time. Decide it yourself, the way that fits the slice's plan
+  best…"; `Orchestrator.answerForLead`, `timing.pipeline.answerMs`), so nobody waits on nobody;
+- **Lead's chat is never woken for a step of the pipeline.** A builder that calls `report_done` all the same, or
+  whose reply fails, changes its task's record, which is all the pipeline reads; no `worker_done` or failure is
+  sent to the chat in charge, whether or not this run of Relay gave the step. After a restart that chat is not
+  started again for the job either, and an agent carried on from where it was cut off is told to end as it was
+  first told: with its reply, or its one verdict;
+- how a copy was made ready is kept with the copy (`relay-ready.json` in its own git folder), so a slice whose
+  build was cut off by a restart still says it;
 - the merge is stage 1's, which finds what was already done; a slice found in the project after a crash is
   recorded as merged, once.
 
@@ -583,8 +604,17 @@ do not meet, and "Build when ready" waits. A slice of the pipeline counts as bei
 it, also when no agent is (its tests run, it is merged, it waits for the baseline), and not while it is held for
 the owner or stopped (`Activity.core`, from `Pipeline.atWork`).
 
-Not built yet: knowledge kept up as a step after the merge (decision 7); a reviewer that changes files is not
-set aside as it is in the review loop; the tests run inside the merge are not written to the slice's list.
+Not built yet: knowledge kept up as a step after the merge (decision 7).
+
+**Proved with real agents.** `scripts/live-core.mjs` runs all of this with real agents on a frozen copy of a real
+project, through the app's own engine bundle started outside the app (`scripts/live-core-engine.cjs`), in a
+throwaway Relay home: the baseline for real, then slices built to Merged in six scenarios (the straight path with
+two slices side by side, a folder changed by another tool, the engine killed mid-build, a slice that adds a
+dependency, a project in the old state with staged `.relay/` leftovers, a clash with an outside change). What it
+says is measured from git and the store, never taken from an agent: one commit per slice with its title, the
+tests passing on a fresh clone of main, the folder clean, the slice's list reading Building → Testing → Checking
+→ Merged, Lead never woken. It spends allowance, so it is not part of `npm test`. What the first runs found is
+in [the plan](plans/relay-core.md#proved-with-a-real-agent-2026-11-2930).
 
 ## When something fails
 

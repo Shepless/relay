@@ -38,7 +38,7 @@ export class TestWorld {
   /** How long after a reply usage is read: at once here, unless a test is about the wait. */
   usageQuietMs = 0;
   /** The new core's pipeline, quick here: an idle agent is given up on, and something blocked tried again, in a moment. */
-  pipelineTiming: { tickMs?: number; staleMs?: number; retryMs?: number } = { staleMs: 250, retryMs: 300 };
+  pipelineTiming: { tickMs?: number; staleMs?: number; retryMs?: number; answerMs?: number } = { staleMs: 250, retryMs: 300, answerMs: 600 };
   /** Tests see what a restart leaves behind unless they set this (the product's default is to carry on). */
   continueAfterRestart = false;
   /** Whether an approved slice is merged by the engine itself. The product's default is yes; here a test says so, since most tests of merging drive it step by step. */
@@ -72,7 +72,7 @@ export class TestWorld {
   settings: Record<string, { model?: string; effort?: string; access?: 'read' | 'auto' | 'ask'; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
   /** What a slice's plan says of how it is built: here its reviewer is Critic unless a test says otherwise. */
-  slicePlan: (cwd: string, specPath: string) => { title?: string; lanes: string[]; reviewers: string[]; reverts?: string; restoreData?: string } | undefined = () => ({ lanes: [], reviewers: ['Critic'] });
+  slicePlan: (cwd: string, specPath: string) => { title?: string; outcome?: string; lanes: string[]; reviewers: string[]; reverts?: string; restoreData?: string } | undefined = () => ({ lanes: [], reviewers: ['Critic'] });
   /** What a project says about its paths, for the size of a check. */
   riskRules: (project: string) => import('../review/risk').RiskRules = () => ({});
   /** Reviewers a path rule requires for a set of changed files. */

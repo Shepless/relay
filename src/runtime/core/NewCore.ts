@@ -556,7 +556,9 @@ export class NewCore {
     await timed('data', () => furnish(this.deps.git, real(project), copy, recipe, env));
     const packages = await timed('packages', () => this.install(project, copy, recipe, env), (done) => ('how' in done ? done.how : undefined));
     const ms = steps.reduce((sum, step) => sum + step.ms, 0);
-    this.readied.set(copy, { ms, steps, ...(this.taken.delete(copy) ? { spare: true } : {}) });
+    const how: Readiness = { ms, steps, ...(this.taken.delete(copy) ? { spare: true } : {}) };
+    this.readied.set(copy, how);
+    this.cache.readied(copy, how);
     if (ms > 5000) {
       const slowest = [...steps].sort((a, b) => b.ms - a.ms)[0];
       this.deps.log.warn('copy.slow', { project, ms, step: slowest.name, stepMs: slowest.ms, how: slowest.how ?? '' });
@@ -568,7 +570,9 @@ export class NewCore {
 
   /** How a copy was last made ready: how long, step by step ("checkout 0.9, packages 0.3 (from cache), data 0.2"). */
   readiness(copy: string): Readiness | undefined {
-    return this.readied.get(copy);
+    // (asked after a restart, it is read from the copy itself: a slice whose build was cut off still says how its copy was made)
+    const kept = this.readied.get(copy) ?? (this.cache.readiedOf(copy) as Readiness | undefined);
+    return kept && typeof kept.ms === 'number' && Array.isArray(kept.steps) ? kept : undefined;
   }
 
   /**

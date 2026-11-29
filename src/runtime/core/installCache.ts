@@ -97,6 +97,27 @@ export class InstallCache {
     }
   }
 
+  /** How a copy was made ready, kept with the copy (in its own git folder) so it is still known after Relay restarts. */
+  readied(copy: string, how: unknown): void {
+    const dir = this.gitDirOf(copy);
+    try {
+      if (dir) {
+        fs.writeFileSync(path.join(dir, 'relay-ready.json'), JSON.stringify(how));
+      }
+    } catch {
+      // (only a measurement: a copy whose git folder cannot be written still builds)
+    }
+  }
+
+  readiedOf(copy: string): unknown {
+    const dir = this.gitDirOf(copy);
+    try {
+      return dir ? JSON.parse(fs.readFileSync(path.join(dir, 'relay-ready.json'), 'utf8')) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** The installed folders a copy has now: in each of its parts, the ones an install fills. */
   private foldersIn(copy: string): string[] {
     return parts(copy).flatMap((part) =>

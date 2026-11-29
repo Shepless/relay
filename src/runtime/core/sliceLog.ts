@@ -52,8 +52,8 @@ export interface LogData {
   agent_ended: { role: 'build' | 'review' | 'does_now'; step: string; taskId: string; agent: string; ok: boolean; why?: string; sessionId?: string; round?: number; key?: string };
   /** The copy measured against where it started, or against where this fix began. */
   diff: { reason: BuildReason; files: number; added: number; removed: number; paths: string[] };
-  /** A run of the project's tests by Relay. `exit` 0 passed. `cannotStart`: the command never ran the tests. `none`: the project has no tests. */
-  test: { command: string; exit: number | null; stamp: string; cannotStart?: boolean; none?: boolean; passed?: number | null; failed?: number | null; tail?: string };
+  /** A run of the project's tests by Relay, on its builder's copy or (`merged`) on the merged result. `exit` 0 passed. `cannotStart`: the command never ran the tests. `none`: the project has no tests. */
+  test: { command: string; exit: number | null; stamp: string; cannotStart?: boolean; none?: boolean; passed?: number | null; failed?: number | null; tail?: string; /** Run on the merged result, in the merge copy (the merge's step c): not a try of its builder's. */ merged?: boolean };
   /** The size of its check and who is asked, decided for a round. */
   check: { round: number; tier: string; why: string; seats: Seat[] };
   /** One reviewer's verdict for a round. `assumed`: it gave none, and a small check takes that as no objection. */
@@ -180,7 +180,7 @@ export function triesOf(events: readonly LogEvent[]): Tries {
   const plan = planOf(events);
   return {
     noChange: of(plan, 'diff').filter((event) => (event.data.reason === 'build' || event.data.reason === 'nochange' || event.data.reason === 'replanned') && event.data.files === 0).length,
-    testsFailed: of(plan, 'test').filter((event) => event.data.exit !== 0 && !event.data.cannotStart && !event.data.none).length,
+    testsFailed: of(plan, 'test').filter((event) => event.data.exit !== 0 && !event.data.cannotStart && !event.data.none && !event.data.merged).length,
     round: Math.min(LIMITS.rounds, of(plan, 'round').filter((event) => event.data.outcome === 'changes').length + 1),
     replans: of(goOf(events), 'replan').filter((event) => event.data.step === 'done' || event.data.step === 'unavailable').length,
     builds: of(events, 'agent_started').filter((event) => event.data.role === 'build').length,
@@ -437,14 +437,15 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
         break;
       }
       case 'test': {
-        const { command, exit, cannotStart, none, passed, failed, tail } = event.data;
-        const step = approved ? 'Merging' : 'Test';
+        const { command, exit, cannotStart, none, passed, failed, tail, merged } = event.data;
+        const step = approved || merged ? 'Merging' : 'Test';
+        const where = merged ? ' on the merged result' : '';
         if (none) {
           add(at, step, 'note', [RELAY], [words('ran no tests: this project has none')]);
         } else if (cannotStart) {
-          add(at, step, 'failed', [RELAY], [words('could not run '), { code: command }, words(': that is the project\'s set-up, not this slice')], tail ? { text: `\`\`\`\n${tail.slice(-1500)}\n\`\`\`` } : null);
+          add(at, step, 'failed', [RELAY], [words('could not run '), { code: command }, words(`${where}: that is the project's set-up, not this slice`)], tail ? { text: `\`\`\`\n${tail.slice(-1500)}\n\`\`\`` } : null);
         } else {
-          add(at, step, exit === 0 ? 'passed' : 'failed', [RELAY], [words('ran '), { code: command }, words(exit === 0 ? (typeof passed === 'number' ? ` · ${passed} passed` : ' · passed') : typeof failed === 'number' ? ` · ${failed} failed` : ` · failed (exit code ${exit ?? 'none'})`)], exit !== 0 && tail ? { text: `\`\`\`\n${tail.slice(-1500)}\n\`\`\`` } : null);
+          add(at, step, exit === 0 ? 'passed' : 'failed', [RELAY], [words('ran '), { code: command }, words(`${where}${exit === 0 ? (typeof passed === 'number' ? ` · ${passed} passed` : ' · passed') : typeof failed === 'number' ? ` · ${failed} failed` : ` · failed (exit code ${exit ?? 'none'})`}`)], exit !== 0 && tail ? { text: `\`\`\`\n${tail.slice(-1500)}\n\`\`\`` } : null);
         }
         break;
       }

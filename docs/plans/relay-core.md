@@ -2,7 +2,8 @@
 
 Status: **the seven decisions answered by the owner (2026-11-29). Stages 1 (build copies and the merge), 2 (the
 baseline) and 3 (the six-state pipeline on the event list) are built on `feat/core`, switched on per project (off for the projects Relay already has, on for new ones; Settings ›
-General). Not yet run with a real agent on a real project. Built stage by stage, each with a mock-up first where
+General). Run with real agents on frozen copies of Pocket Notes (2026-11-29, below); not yet on a frozen copy of
+wan-editor or argus. Built stage by stage, each with a mock-up first where
 a screen changes, as the app plan was.** The evidence it rests on is in [`relay-core-evidence.md`](relay-core-evidence.md).
 How what is built works is in [how Relay works](../how-relay-works.md#the-new-core-per-project).
 
@@ -165,6 +166,105 @@ Behind the screens there is today, one project switched over at a time, each abl
 
 Order of projects: the three sandboxes, tiktok, wan-editor, argus last. The nightly real run starts in stage 1 and
 grows with each stage.
+
+## Proved with a real agent (2026-11-29/30)
+
+`scripts/live-core.mjs`, on `feat/core`, the evening of 2026-11-29 (22:46 to 23:09 UTC). Real agents: Coder on
+Claude Code (sonnet, low effort, set in the throwaway home), Reviewer and UIDesigner as shipped (Antigravity,
+gemini-4-carbon). The engine was the app's own bundle, started outside the app on a throwaway Relay home; each
+scenario on its own frozen copy of Pocket Notes (`relay-sandbox-notes` at c1d7815, cloned locally, its remote
+removed). Eight slices were built in all; every one reached Merged at the first go, with no hold and nothing asked
+of the owner.
+
+| Scenario | Slice | Result | To Merged | Build | Test | Check | Copy ready | Replies (time at work) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| dirty | Count the words in a note | PASS | 33 s | 16 s | 0.4 s | 17 s | 0.1 s | Coder 2 (15 s), Reviewer 1 (12 s) |
+| straight | Show a count of notes in the heading | PASS | 184 s | 25 s | 1.3 s | 158 s | 0.1 s | Coder 2 (22 s), Reviewer 1 (145 s), UIDesigner 1 (25 s) |
+| straight | Tidy the spaces in a note when it is saved | PASS | 49 s | 21 s | 1.6 s | 26 s | 0.2 s | Coder 2 (16 s), Reviewer 1 (13 s) |
+| crash | The first letters of a note | PASS | 52 s | 32 s | 0.5 s | 19 s | not said | Coder 2 (26 s), Reviewer 1 (16 s), and Lead 1 (see 1) |
+| dependency | A link name for a note | merged; one check of the script's own was wrong (see 6) | 179 s | 19 s | 1.0 s | 159 s | 0.0 s | Coder 2 (18 s), Reviewer 1 (155 s) |
+| upgrade | Find a note that shouts | PASS | 32 s | 16 s | 0.3 s | 16 s | 0.0 s | Coder 2 (14 s), Reviewer 1 (12 s) |
+| clash (after the fixes) | Count the pinned notes | PASS | 57 s | 16 s | 0.3 s | 41 s | 0.0 s | Coder 3 (35 s), Reviewer 1 (15 s) |
+| crash (after the fixes) | The first letters of a note | PASS | 40 s | 21 s | 0.2 s | 19 s | not printed | Coder 3 (20 s), Reviewer 1 (14 s) |
+
+- **The baseline** ran for real in every scenario: 0.2 to 0.5 s for Pocket Notes as it is (nothing to install,
+  `node --test notes/`, 56 tests), 1.2 s with a real `npm ci`. The recipe came from the project's own files each
+  time; no agent was asked.
+- **Measured, not trusted**, after every scenario: main has exactly one commit per slice, titled with the slice's
+  title, changing only files in its lanes, with a test that proves it; the project's tests pass on a fresh clone
+  of main; the folder is clean and on main, with no branch and no `.relay/` left; the slice's list reads Building
+  → Testing → Checking → Merged with no hold.
+- **dirty:** an edit to a tracked file, an untracked file and a staged file, written into the folder while the
+  slice was being checked, were committed as "Changes made outside Relay" (3 files, in Relay's name) and said
+  afterwards; nothing was lost.
+- **crash:** the engine was killed with SIGKILL one step into the build. Started again, the builder's chat was
+  picked up where it was, and the slice was merged with one commit.
+- **dependency:** the slice added a `file:` package to `package.json` and the lockfile. Relay saw the packages
+  change and installed in its copy before the tests ("packages changed: installed in 0.7 s"); the merged result
+  was tested with it; the baseline's record moved on without a second run; the next build's copy had the package
+  from the kept set, in 27 ms. No network.
+- **upgrade:** the project started in the old state (`.relay/` tracked, then moved out the old way: git refused
+  `git rm --cached` and five `.relay/` entries were left staged, with `.relay/` still in the folder), with a
+  store from before the new core, so the new core was off. The start put the folder right; the new core was
+  switched on; the baseline passed; the slice was merged with no refusal.
+- **clash:** while the slice was checked, another tool added a function of its own at the same place of the same
+  file and its name to the same line. The outside change was committed, and the builder settled the clash in its
+  own copy in one reply; main holds both, working.
+- **What the watch list asked.** A real builder ends its reply without `report_done`: 8 of 8. Real reviewers
+  call the `verdict` tool: 9 of 9, the first time asked. The idle rule was never tripped by a real agent, but see
+  4. Copies were ready in 0.0 to 0.2 s; a real 848 MB `node_modules` (27,000 files) clones copy-on-write in 3.6 s
+  on this machine, measured apart. No extra baseline ran after a merge.
+- **Cost:** the AI tools report no tokens or price for a reply, only how full the context is. A slice took two
+  short replies of Coder's and one of each reviewer's.
+
+### What it found, and what was done
+
+1. **A builder that reports wakes Lead for nothing (seen: crash).** After the restart the builder was told "report
+   with report_done", the old protocol; it did; with nobody of this run of Relay waiting on the task, the report
+   was mailed to the chat in charge, and Lead made a reply with nothing to do. On the owner's own agents that is
+   a reply of Lead's most expensive model for a slice, and a Lead with something to act on. *Fixed:* a step of
+   the pipeline never mails the chat in charge, whoever gave it; a builder carried on after a restart is told to
+   simply end its reply. The real run now fails when Lead makes a reply and nothing was re-planned.
+2. **The start after a crash took 22 s (seen: crash).** Lead's chat, which had never been used, was started again
+   "to be there when its helpers report", and its resume failed twice. *Fixed:* a job of the pipeline does not
+   have its chat started at a restart. Measured after: 2 s.
+3. **The merge still depended on a report (found from 8 of 8 builders reporting nothing; reproduced with a
+   scripted agent).** Tests failing on the merged result went to the builder, and its fix counted only if it
+   called `report_done`: one that fixed it and ended its reply left the slice held for the owner. A clash waited
+   for a report too, and told the builder off for not giving one. *Fixed:* both are steps that end with the
+   reply; what was left is measured. Proved live by the clash scenario: settled in one reply.
+4. **An agent that waits for an answer was taken for an idle one (found from the watch list; reproduced with a
+   scripted agent; no real builder asked anything).** A builder that asks Lead with `ask` and ends its reply, as
+   it is told to, was given up on after 5 seconds, given the build again, and after three goes the slice was held
+   for the owner. *Fixed:* waiting for an answer is not idle; when Lead's chat is at rest and gave none, Relay
+   answers in its place after two minutes.
+5. **After a restart a slice no longer said how its copy was made ready (seen: crash).** It was kept in memory
+   only. *Fixed:* it is kept with the copy.
+6. **The script's own check of the kept packages looked in the wrong folder** (dependency). Corrected, and
+   measured again on the run that was kept: the new set holds the package, and so does the next build's copy.
+7. **Closed while here (stage 3's known gaps):** the tests run on the merged result are in the slice's list; a
+   reviewer that changes files has them put back as they were tested; "does now" falls back to the plan's
+   Outcome, never its title.
+
+Each fix has a test with a scripted agent that does what the real one did (`pipeline.test.ts`).
+
+### What is not proven
+
+- **The owner's real projects.** Nothing here ran on wan-editor, argus or tiktok. The baseline on a real project
+  (a real install of size, tests that need settings, ports or data) is where 8 of 9 failed test runs in the
+  evidence came from, and it has only been proved on Pocket Notes. `node scripts/live-core.mjs straight --dry
+  --source <project> --records <its records>` runs just the baseline on a frozen copy, with no agent, unless the
+  project's own files give no recipe that passes, when Lead is asked.
+- **The paths a slice takes when something goes wrong, with a real agent:** tests that fail after a build,
+  changes asked for by a reviewer, small fixes, a re-plan by Lead, a reviewer that gives no verdict, an agent out
+  of allowance, tests failing on the merged result. Each is proved with a scripted agent only. Eight small, clear
+  slices gave none of them the chance.
+- **Lead planning the slices.** The plans were written as files, in today's format.
+- **The branch that will be released.** This ran on `feat/core`. The other branch has since merged stages 1 and 2
+  and changed what gates a merge; the merged build has to be run through this script before it is trusted.
+- **The screens.** The script asks the engine what a window asks; no window was open.
+- Not changed: a slice's commit lists each file with "no reason given" when its builder reports nothing, which
+  is now every file of every slice.
 
 ## Decisions (owner, 2026-11-29)
 

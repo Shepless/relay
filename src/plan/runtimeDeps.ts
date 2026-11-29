@@ -190,7 +190,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
             return undefined;
           }
         })();
-        return { title: spec.title || listed?.title, lanes: spec.lanes.length ? spec.lanes : (listed?.lanes ?? []), reviewers: spec.reviewers, ...(spec.reverts ? { reverts: spec.reverts } : {}), ...(spec.restoreData ? { restoreData: spec.restoreData } : {}) };
+        return { title: spec.title || listed?.title, ...(spec.outcome ? { outcome: spec.outcome } : {}), lanes: spec.lanes.length ? spec.lanes : (listed?.lanes ?? []), reviewers: spec.reviewers, ...(spec.reverts ? { reverts: spec.reverts } : {}), ...(spec.restoreData ? { restoreData: spec.restoreData } : {}) };
       },
       // Reviewers approved a spec: it is marked as agreed, unless it was edited after they read it
       specApproved: ({ root, specPath, specText }) => {

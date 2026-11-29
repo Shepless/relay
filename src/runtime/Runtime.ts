@@ -139,7 +139,7 @@ export interface RuntimeDeps {
   /** A project's budget for its full test run, in minutes (`tests.fullRunBudget`). */
   fullRunBudget?(project: string): number;
   /** How a slice's plan says it is built: its title, the paths it may change, and the reviewers the Lead named in it. */
-  slicePlan?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[]; /** The done slice it takes back out (Revert, stage 5). */ reverts?: string; /** The backup of the owner's data to put back once it is in. */ restoreData?: string } | undefined;
+  slicePlan?(cwd: string, specPath: string): { title?: string; /** Its plan's Outcome, in the owner's words: what "does now" says when its builder gave nothing. */ outcome?: string; lanes: string[]; reviewers: string[]; /** The done slice it takes back out (Revert, stage 5). */ reverts?: string; /** The backup of the owner's data to put back once it is in. */ restoreData?: string } | undefined;
   /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
   riskRules?(project: string): RiskRules;
   /** Knowledge packs whose review is overdue. */
@@ -160,7 +160,7 @@ export interface RuntimeDeps {
   commandShell?: 'login' | 'none';
   limits?: Partial<OrchestratorLimits>;
   /** Waiting times, shortened in tests. */
-  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number; /** The new core's pipeline: its safety-net look, how long an agent may sit idle on a step, how long before something blocked is tried again. */ pipeline?: { tickMs?: number; staleMs?: number; retryMs?: number } };
+  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number; /** The new core's pipeline: its safety-net look, how long an agent may sit idle on a step, how long before something blocked is tried again. */ pipeline?: { tickMs?: number; staleMs?: number; retryMs?: number; answerMs?: number } };
 }
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
@@ -1984,17 +1984,21 @@ export class Runtime {
       return true; // (it no longer clashes)
     }
     const files = kept.value.clash;
+    // (a slice of the new core: its reply ending is the signal, as for its build. Nothing depends on a report: what it
+    // left is measured, `Worktrees.settled`)
+    const core = this.coreStepFor(input.run, 'clash');
     const started = this.orchestrator.startTask(input.run, {
       title: `Settle a clash: ${input.what}`,
       spec: [
         `Other work was merged before this was, and both changed ${files.join(', ')}. A merge of that work is under way in this folder: ${files.length === 1 ? 'that file holds' : 'those files hold'} git's conflict markers (<<<<<<<, =======, >>>>>>>).`,
         'Settle each clash so that what BOTH changes were for is kept, and remove every marker. Change nothing else, and do not start the work again.',
         'When the files are right, stage them with `git add` and finish the merge with `git commit --no-edit`. Relay then runs the tests and merges it.',
-        'Report with report_done when it is done, or when you cannot settle it (say why in your summary).',
+        core ? 'Then end your reply. If you cannot settle it, say why in your reply.' : 'Report with report_done when it is done, or when you cannot settle it (say why in your summary).',
       ].join('\n\n'),
       role: 'other',
       agent: input.agent,
       whileMerging: input.whileMerging,
+      ...(core ? { core } : {}),
     });
     if (started.ok) {
       const event = await started.value.ended;
@@ -2014,18 +2018,24 @@ export class Runtime {
    * it could not be asked or did not report.
    */
   private async repair(input: { run: Run; agent: string; what: string; command: string; output: string; whileMerging?: boolean }): Promise<string | null> {
+    // (a slice of the new core: its reply ending is the signal, and what it said is its account. The tests, run again,
+    // are what says whether it is fixed: an agent that fixes it and reports nothing has still fixed it)
+    const core = this.coreStepFor(input.run, 'repair');
     const started = this.orchestrator.startTask(input.run, {
       title: `Fix a failure: ${input.what}`,
       spec: [
         `The tests fail on ${input.what}, as it stands in this folder (\`${input.command}\`). It is not merged until they pass.`,
         'Find the cause first. It may be the code. It may also be this folder itself: packages that are missing or half installed, a shared folder that was replaced by a copy, a file the tests need that is not here. Fix whichever it is, here in this folder. Do not start the work again, and change no more than the fix needs.',
         `The end of the output:\n\n\`\`\`\n${input.output.slice(-4000)}\n\`\`\``,
-        'Commit any code you change. Then report with report_done. Begin your summary with one plain sentence that says what the cause was, then say what you did. If you cannot fix it, say what the cause is and what the owner would have to do.',
-        'Relay runs the tests again when you report.',
+        core
+          ? 'Then end your reply with one plain sentence that says what the cause was, and what you did. If you cannot fix it, say what the cause is and what the owner would have to do.'
+          : 'Commit any code you change. Then report with report_done. Begin your summary with one plain sentence that says what the cause was, then say what you did. If you cannot fix it, say what the cause is and what the owner would have to do.',
+        core ? 'Relay runs the tests again when your reply ends.' : 'Relay runs the tests again when you report.',
       ].join('\n\n'),
       role: 'other',
       agent: input.agent,
       whileMerging: input.whileMerging,
+      ...(core ? { core } : {}),
     });
     if (!started.ok) {
       return null;
@@ -2036,7 +2046,23 @@ export class Runtime {
       await this.sessions.settled(sessionId);
     }
     this.core.log.info('failure.repair_ended', { runId: input.run.id, reported: event.kind === 'reported' });
+    if (core && event.kind === 'reported') {
+      return event.summary.trim().slice(0, 1500) || 'It ended its reply without saying what the cause was.';
+    }
     return event.kind === 'reported' && event.summary.trim() ? event.summary.trim().slice(0, 1500) : null;
+  }
+
+  /**
+   * For a job of the new core's pipeline: the step an agent is given while its slice is being merged (a clash to
+   * settle, a failure on the merged result to fix), named so that each is its own, and ended by its reply ending
+   * (docs/plans/relay-core.md, rule 3). Undefined for any other job, which reports as before.
+   */
+  private coreStepFor(run: Run, what: 'clash' | 'repair'): { ends: 'turn'; step: string } | undefined {
+    if (!this.pipeline.ownsRun(run.id)) {
+      return undefined;
+    }
+    const n = this.orchestration.listTasks(run.id).filter((task) => this.orchestrator.coreStep(task.id)?.step.startsWith(`${what}#`)).length + 1;
+    return { ends: 'turn', step: `${what}#${n}` };
   }
 
   private readonly openProjects: () => string[];
@@ -2346,6 +2372,8 @@ export class Runtime {
       this.orchestration.setLanding(runId, { state: 'adding', files: clash, text: `settling a clash in ${named}, then the tests again` });
       const settled = await this.settleClash({ run, worktreeId: worktree.id, agent: builder, what: title, files: clash, whileMerging: true });
       this.sliceRecords.clashed(runId, clash, settled);
+      // (said in the slice's own list: a clash that was settled is otherwise seen nowhere)
+      this.pipeline.mergeNoted(runId, settled ? `it changes ${named}, which work merged before it changed too: ${builder} settled the clash in its own copy` : `it changes ${named}, which work merged before it changed too: ${builder} could not settle the clash`);
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       return settled;
     };
@@ -2359,6 +2387,11 @@ export class Runtime {
         runId,
         test: async (copy) => {
           const checked = await this.checks.run({ runId, cwd: copy, askSessionId: run.coordinatorSessionId, project, find: false });
+          // (what was run on the merged result is in the slice's own list: its Activity says it, under Merging)
+          if (checked.kind === 'ran') {
+            const check = checked.check;
+            this.pipeline.mergeTested(runId, { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp ?? '', passed: check.passCount, failed: check.failCount, ...(check.state === 'not_started' ? { cannotStart: true } : {}), ...(check.state === 'passed' ? {} : { tail: checked.tail.slice(-4000) }) });
+          }
           if (checked.kind === 'ran' && checked.check.state === 'not_started') {
             // (the command cannot even start in a fresh copy: the recipe's fault, not the slice's. The baseline is run again, and says so)
             void this.newCore.runBaseline(project).catch(() => undefined);
@@ -2714,7 +2747,8 @@ export class Runtime {
             ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
             '',
             'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
-            ...(dispatch && task ? [`When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`] : []),
+            // (a step of the new core's pipeline ends as it was told at first: with its reply, or its one verdict)
+            ...(dispatch && task ? [((ends) => (ends === 'turn' ? 'When you are done, simply end your reply: there is nothing you have to report.' : ends === 'verdict' ? 'End with ONE call of the `verdict` tool, then end your reply.' : `When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`))(this.orchestrator.coreStep(task.id)?.ends)] : []),
           ].join('\n'),
         });
         this.sessions.continueQueue(sessionId);
@@ -2729,6 +2763,9 @@ export class Runtime {
       this.orchestration
         .listRuns()
         .filter((run) => run.state === 'active')
+        // (a slice of the new core is followed by its pipeline, not by its chat: nobody reports to that chat, so it is
+        // not started for it. Starting it held the whole start back by 20 seconds after a crash, 2026-11-29)
+        .filter((run) => !this.pipeline.ownsRun(run.id))
         .filter((run) => this.activity.busy(run.id, cut))
         .map((run) => run.coordinatorSessionId),
     );
