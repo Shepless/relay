@@ -20,7 +20,7 @@ import { ActionCards, DoneRows, WorkingRows, homeActions, withCode } from './Hom
 import { DONE_SHOWN, ProjectPage, runSaid } from './Project';
 import { switchKey } from './ProjectSwitch';
 import { initialsOf } from '../projects';
-import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, topicStanding } from './Sections';
+import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { Changes, FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
@@ -1573,6 +1573,36 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     assert.match(html, /<span class="k-bar" role="img" aria-label="1 min 40 s of 3 min" title="1 min 40 s of 3 min"><i style="width:56%"><\/i><\/span>/);
     assert.match(html, /<b>Time budget for the full run<\/b>/);
     assert.match(html, /<b>Effort follows the check’s size<\/b>.*?role="switch" class="k-switch" aria-checked="true"/);
+  });
+});
+
+suite('Settings › General: Ready to build (docs/plans/relay-core.md, rule 4)', () => {
+  const base = { running: false, recipe: null, at: NOW - 120 * MIN, tookMs: 23_000, commit: 'b194f10', tail: null, missing: [] as string[], hooks: [] };
+  const need = (working: boolean, missing: string[] = []) => ({ kind: 'set-up' as const, text: '', missing, output: null, working });
+  const row = (core: Parameters<typeof ReadyRow>[0]['core']) => renderToStaticMarkup(<ReadyRow core={core} now={NOW} onDo={noop} />);
+
+  test('ready: one line with when it was checked and how long it took, and Check again', () => {
+    const html = row({ on: true, main: 'main', baseline: { ...base, state: 'passed' }, need: null, outside: [] });
+    assert.match(html, /<b>Ready to build<\/b><span>Checked 2h ago · installs and its tests pass in 23 s<\/span>/);
+    assert.deepEqual([...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((found) => found[1]), ['Check again']);
+    assert.doesNotMatch(html, /k-spin/);
+  });
+
+  test('being checked: a spinner and no buttons; not ready: what is missing in plain words, "Ask Lead to fix it" and "Check again"', () => {
+    const checking = row({ on: true, main: 'main', baseline: null, need: need(true), outside: [] });
+    assert.match(checking, /<b>Checking it can be built…<\/b>/);
+    assert.match(checking, /class="k-spin"/);
+    assert.doesNotMatch(checking, /<button/);
+    const missing = 'It could not be installed in a fresh copy: `npm ci` ended with exit code 1.';
+    const failed = row({ on: true, main: 'main', baseline: { ...base, state: 'failed', missing: [missing] }, need: need(false, [missing]), outside: [] });
+    assert.match(failed, /<b>Not ready<\/b><span>It could not be installed in a fresh copy: `npm ci` ended with exit code 1\.<\/span>/);
+    assert.deepEqual([...failed.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((found) => found[1]), ['Ask Lead to fix it', 'Check again']);
+    // (while it is checked again the buttons give way to the spinner)
+    assert.doesNotMatch(row({ on: true, main: 'main', baseline: { ...base, state: 'failed', missing: [missing] }, need: need(true, [missing]), outside: [] }), /<button/);
+  });
+
+  test('with the new core off there is no row', () => {
+    assert.equal(row(undefined), '');
   });
 });
 

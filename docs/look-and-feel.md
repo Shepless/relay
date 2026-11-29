@@ -162,6 +162,9 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
 - **The agent's memory** is in the message box's own row, after who answers: a small bar and "Lead's memory: 62%
   used", then a quiet "Start fresh". Plain to 75%, amber from 75%, red from 90%, as the usage bars. An AI tool that
   reports nothing shows neither.
+- **What Relay says of the new core is a note too**, never a card: that the project cannot be built yet (what is
+  missing, "Ask Lead to fix it", "Check again", "Not now"; it closes by itself once it can), and, with no buttons,
+  what Relay did in the folder by itself ("2 files were changed outside Relay and committed as b194f10: …").
 - **Where the agent was started fresh** is one quiet line of Relay's across the thread, a rule either side; what
   came before stays above it.
 - **A chat opens at its end**, on the newest message.
@@ -272,6 +275,9 @@ Grey is "still to come". Relay's indigo marks what is selected, and the one prim
 - **Plain words, the owner's side of the screen.** "Merged into your branch", not "landed". No jargon the owner did
   not use first.
 - **A button says what happens:** "Release", "Not yet", "Fix it with Lead", "Try the release again", "Carry on now", "Build it again", "Drop the slice".
+- **Whether a project can be built is one line**, in Settings › General under "Relay's new core": "Ready to build ·
+  checked 2h ago · installs and its tests pass in 23 s", "Checking it can be built…", or "Not ready" and what is
+  missing. A slice that waits for it says "Waiting until the project can be built: see Relay's note".
 - **"Needs you" is short.** It holds exactly: a question (yellow), a milestone ready to release (teal, "Release"), a usage limit that stopped work (violet, "Usage limit") and a failure Relay could not settle (red). Never a
   suggestion of Relay's own: that is a note in the conversation. A "Needs you" page shows the thing to decide, never
   chat history.

@@ -1,0 +1,100 @@
+import type { CoreView, OutsideChange } from './contracts/core';
+
+/**
+ * The new core as it is said to the owner (docs/plans/relay-core.md, rules 1 and 4): THE sentences, read by
+ * Settings › General, by Relay's notes in the project's chat and by a waiting slice's line. No screen words these
+ * for itself.
+ */
+
+/** How long something took, in a few characters: "9 s", "2 min", "1 h 05 min". */
+export function tookSaid(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 90) {
+    return `${seconds} s`;
+  }
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
+}
+
+/** How long ago, in a few characters ("just now", "14m ago", "3h ago", "2d ago"). */
+const ago = (at: number, now: number): string => {
+  const minutes = Math.floor(Math.max(0, now - at) / 60_000);
+  return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 60 * 24 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / (60 * 24))}d ago`;
+};
+
+export interface ReadySaid {
+  /** `checking`: a first check is under way. `ready`: it can be built. `not_ready`: it cannot, and why. */
+  state: 'checking' | 'ready' | 'not_ready';
+  /** The one line: "Ready to build · checked 2h ago · installs and its 47 tests… pass in 23 s". */
+  text: string;
+  /** The same line in two parts, for a row with a name and a line under it: "Ready to build", and the rest. */
+  head: string;
+  rest: string;
+  /** A check is under way now (the first, or one asked for again). */
+  working: boolean;
+}
+
+/**
+ * Whether a project is ready to build, in one line, from its baseline (rule 4). Undefined while the new core is off
+ * for it: nothing is said then.
+ */
+export function readySaid(core: CoreView | undefined | null, now: number): ReadySaid | undefined {
+  if (!core?.on) {
+    return undefined;
+  }
+  const { baseline } = core;
+  const working = !!baseline?.running || !!core.need?.working;
+  if (!baseline || baseline.state === 'none') {
+    return { state: 'checking', text: 'Checking it can be built…', head: 'Checking it can be built…', rest: '', working: true };
+  }
+  if (baseline.state === 'failed') {
+    const missing = baseline.missing.join(' ') || 'It could not be installed and tested in a fresh copy.';
+    return { state: 'not_ready', text: `Not ready: ${missing}`, head: 'Not ready', rest: missing, working };
+  }
+  const took = baseline.tookMs !== null ? ` in ${tookSaid(baseline.tookMs)}` : '';
+  const how = baseline.state === 'no_tests' ? `installs${took}; it has no tests` : `installs and its tests pass${took}`;
+  const rest = [...(baseline.at !== null ? [`checked ${ago(baseline.at, now)}`] : []), how].join(' · ');
+  return { state: 'ready', text: `Ready to build · ${rest}`, head: 'Ready to build', rest: `${rest.charAt(0).toUpperCase()}${rest.slice(1)}`, working };
+}
+
+/** The note Relay leaves when a project cannot be built: what is missing, and that nothing is built until it is put right. */
+export function notReadyNote(core: CoreView | undefined | null): string | undefined {
+  const need = core?.on ? core.need : null;
+  if (!need || core?.baseline?.state !== 'failed') {
+    return undefined;
+  }
+  return `Relay cannot build in this project yet. ${need.missing.join(' ') || 'It could not be installed and tested in a fresh copy.'} Nothing is built until that is put right; slices you start wait, and start by themselves once it is.`;
+}
+
+/** Why a slice the owner asked to build has not started, as the end of its own line ("Plan · waiting until…"), when the reason is that the project cannot be built yet. */
+export function waitsToBuild(core: CoreView | undefined | null): string | undefined {
+  if (!core?.on || !core.need) {
+    return undefined;
+  }
+  return core.baseline?.state === 'failed' ? 'waiting until the project can be built: see Relay’s note' : 'waiting until Relay has checked the project can be built';
+}
+
+/** A list of files in a line: the first five, a file in the same folder as the one before it by its name alone, then "and 3 more". */
+export function filesSaid(files: string[], shown = 5): string {
+  const names = files.slice(0, shown).map((file, index) => {
+    const slash = file.lastIndexOf('/');
+    const before = index > 0 ? files[index - 1] : '';
+    return slash >= 0 && before.slice(0, before.lastIndexOf('/') + 1) === file.slice(0, slash + 1) ? file.slice(slash + 1) : file;
+  });
+  return `${names.join(', ')}${files.length > shown ? ` and ${files.length - shown} more` : ''}`;
+}
+
+/** What was changed in the project folder outside Relay, as its note says it: "2 files were changed outside Relay and committed as b194f10: backend/app/x.py, y.py". */
+export function outsideSaid(change: Pick<OutsideChange, 'files' | 'commit'>): string {
+  const n = change.files.length;
+  return `${n} file${n === 1 ? ' was' : 's were'} changed outside Relay and committed${change.commit ? ` as ${change.commit}` : ''}${n ? `: ${filesSaid(change.files)}` : ''}.`;
+}
+
+/**
+ * What Relay did to put the project folder right, as its note says it, from its record of it (`folder_put_right`:
+ * each thing done as a sentence, and where the files as they were found are kept).
+ */
+export function putRightSaid(action: { text: string; detail: string | null }): string {
+  const did = action.text.trim().replace(/\.$/, '');
+  return `Relay put the project folder right before merging. ${did}.${action.detail ? ` ${action.detail.trim().replace(/\.$/, '')}.` : ''}`;
+}

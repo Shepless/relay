@@ -9,6 +9,7 @@ import { dryRunSaid } from '../runtime/release/recipe';
 import type { Runtime } from '../runtime/Runtime';
 import type { SetupItem } from '../shared/contracts/projectSetup';
 import type { TopicEdit } from '../shared/contracts/knowledge';
+import { notReadyNote, outsideSaid, putRightSaid, readySaid } from '../shared/core';
 import type { NoteAction } from '../shared/notes';
 import { milestoneProgress } from '../shared/needs';
 import { SIDE_REQUESTS } from '../shared/contracts/slices';
@@ -18,7 +19,7 @@ import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefini
 import type { healthHost } from './health';
 import type { HostEnv } from './hostEnv';
 import type { knowledgeHost } from './knowledge';
-import type { createPlan } from './PlanService';
+import { BASELINE_FIX, type createPlan } from './PlanService';
 import type { subscriptionsHost } from './subscriptions';
 import type { teamHost } from './team';
 
@@ -40,6 +41,10 @@ export interface ScreenParts {
 const TESTS_NOTE = 'tests';
 /** The note that asks how the project is released (docs/plans/relay-core.md, rule 7), once it has a milestone whose every slice is merged. */
 const RELEASE_NOTE = 'release';
+/** The note that says the project cannot be built yet (docs/plans/relay-core.md, rule 4): one for each thing found missing. */
+const BASELINE_NOTE = 'baseline:';
+/** What Relay did in the project folder by itself is said for this long after it happened, and not when it is found later than that. */
+const SAID_FOR_MS = 2 * 24 * 60 * 60_000;
 /** Buttons that ask the owner something first: cancelled, nothing was chosen. */
 const ASKS_FIRST = new Set(['setCheck']);
 /** What Relay did for a button, where how the project now stands does not say it. */
@@ -172,6 +177,13 @@ export function screenRequests(parts: ScreenParts) {
         item: 'release' as SetupItem['id'],
       });
     }
+    // The project cannot be built yet (the new core's baseline failed): said once for each thing found missing, with
+    // the two things that can be done about it. Not a card in "Needs you": nothing is asked, and Relay can have it fixed
+    const core = plan.get().core;
+    const notReady = notReadyNote(core);
+    if (notReady) {
+      out.set(`${BASELINE_NOTE}${createHash('sha1').update((core?.need?.missing ?? []).join('\n')).digest('hex').slice(0, 8)}`, { text: notReady, actions: [{ id: 'baselineFix', label: 'Ask Lead to fix it' }, { id: 'baselineRun', label: 'Check again' }], item: 'baseline' as SetupItem['id'] });
+    }
     for (const item of items.filter((candidate) => candidate.state === 'todo')) {
       if (item.id === 'check' && !suggestCheck(project)) {
         // (no command, and none that looks like one: the project has no tests Relay can run. Offered once, with the
@@ -188,10 +200,37 @@ export function screenRequests(parts: ScreenParts) {
   };
   /** How the thing a note was about stands now, in a sentence: said when the owner chose a button, and when it went away by itself. */
   const standsNow = async (project: string, item: SetupItem['id']): Promise<string | undefined> => {
+    if ((item as string) === 'baseline') {
+      const ready = readySaid(plan.get().core, Date.now());
+      return ready?.state === 'ready' ? `${ready.text}.` : undefined;
+    }
     const now = (await setupOf(project)).items.find((candidate) => candidate.id === item);
     return now && now.state !== 'todo' ? now.detail : undefined;
   };
   const itemOfNote = (id: string): SetupItem['id'] => (id === TESTS_NOTE ? 'check' : (id.split(':')[0] as SetupItem['id']));
+  /**
+   * What Relay did in the project folder by itself, said afterwards as notes with no buttons (rule 1: it acts, then
+   * tells): what was changed there outside Relay and committed, once for each such commit, and when the folder had
+   * to be put right (another branch checked out, a merge left half way). Oldest first, as they happened.
+   */
+  const sayFolder = (project: string): void => {
+    const since = Date.now() - SAID_FOR_MS;
+    const said: { id: string; at: number; text: string }[] = (plan.get().core?.outside ?? []).map((change) => ({ id: `outside:${change.commit ?? change.at}`, at: change.at, text: outsideSaid(change) }));
+    let folder = project;
+    try {
+      folder = fs.realpathSync(project);
+    } catch {
+      // (the folder is gone: nothing was done in it)
+    }
+    if (runtime.newCore.on(project)) {
+      said.push(...runtime.git.list(folder, 200).filter((action) => action.kind === 'folder_put_right').slice(0, 5).map((action) => ({ id: `putright:${action.id}`, at: action.at, text: putRightSaid(action) })));
+    }
+    for (const note of said.filter((candidate) => candidate.at >= since).sort((a, b) => a.at - b.at)) {
+      if (runtime.projectChats.post(project, { id: note.id, text: note.text, actions: [] }, env.leadAgent())) {
+        runtime.projectChats.settle(project, note.id, { state: 'done' });
+      }
+    }
+  };
   let syncing: Promise<void> = Promise.resolve();
   /**
    * Brings Relay's notes in the project's chat up to date: each new suggestion is left once; a waiting note whose
@@ -204,6 +243,7 @@ export function screenRequests(parts: ScreenParts) {
         return;
       }
       const wanted = await suggested(project);
+      sayFolder(project);
       for (const [id, note] of wanted) {
         runtime.projectChats.post(project, { id, text: note.text, actions: note.actions }, env.leadAgent());
       }
@@ -249,6 +289,15 @@ export function screenRequests(parts: ScreenParts) {
         }
         runtime.projectChats.settle(project, id, { state: 'done', chose: chosen.label.replace(/`/g, ''), did: set.said });
         return { problem: null };
+      }
+      // (the project cannot be built yet. "Check again" leaves the note waiting: it closes by itself once the project
+      // can be built, and stays while the same thing is missing. "Ask Lead to fix it" is the slice that puts it right)
+      if (id.startsWith(BASELINE_NOTE)) {
+        const problem = await plan.baseline(action === 'baselineRun' ? 'run' : 'fix');
+        if (!problem && action === 'baselineFix') {
+          runtime.projectChats.settle(project, id, { state: 'done', chose: chosen.label, did: `Relay added "${BASELINE_FIX}" to Side Requests, and it is built first: it is the one slice that may build until the project can be.` });
+        }
+        return { problem };
       }
       const problem = await fix(action);
       const stands = await standsNow(project, itemOfNote(id));

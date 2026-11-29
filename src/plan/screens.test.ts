@@ -202,6 +202,118 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.deepStrictEqual(window.sent.main, [{ type: 'removeProject' }]);
   });
 
+  test('turning Relay\'s new core on or off says what will happen in one plain sentence first, in the app\'s own dialog; cancelled, nothing changes', async () => {
+    const { root, env } = inTheApp();
+    await runtime.shutdown();
+    runtime = new Runtime({ storePath: path.join(tmp, 'core.db'), worktreesHome: path.join(tmp, 'copies'), commands: { run: async () => ({ code: 0, timedOut: false, tail: '' }) } });
+    const asked: { message: string; detail?: string; action: string }[] = [];
+    let answer = false;
+    const h = windowRequests({ ...env, confirm: async (question) => (asked.push(question), answer) }, runtime, windowOut().out, tmp);
+    const on = async () => ((await h['host.app.get']()) as { newCore?: boolean }).newCore;
+    await h['host.app.set']({ newCore: true });
+    assert.deepStrictEqual(asked, [{ message: 'Turn on Relay’s new core for this project?', detail: 'Relay checks this project can be installed and tested in a fresh copy, then builds and merges every slice in copies of its own. You can turn it off again.', action: 'Turn it on' }]);
+    assert.strictEqual(await on(), false, 'not agreed: it stays off');
+    answer = true;
+    await h['host.app.set']({ newCore: true });
+    assert.strictEqual(await on(), true);
+    assert.strictEqual(runtime.newCore.on(root), true);
+    // (set to what it already is: nothing to agree to. Another setting changed: nothing is asked about the core)
+    await h['host.app.set']({ newCore: true });
+    await h['host.app.set']({ notify: false });
+    assert.strictEqual(asked.length, 2);
+    answer = false;
+    await h['host.app.set']({ newCore: false });
+    assert.deepStrictEqual(asked[2], { message: 'Turn off Relay’s new core for this project?', detail: 'Relay builds and merges this project as it did before, in the project folder’s own branches. Slices being built now finish the way they started. You can turn it on again.', action: 'Turn it off' });
+    assert.strictEqual(await on(), true, 'not agreed: it stays on');
+    answer = true;
+    await h['host.app.set']({ newCore: false });
+    assert.strictEqual(await on(), false);
+    await runtime.newCore.settled();
+  });
+
+  suite('the new core on the screens: what Relay says of a project that cannot be built, and of what it did in the folder', () => {
+    const SPEC = '.relay/milestones/m1/01-a.md';
+    const MISSING = 'Its tests do not pass in a fresh copy: `npm test` ended with exit code 1 on the project as it is, before any slice.';
+    let passes = false;
+    /** A project in git with a test command and a one-slice roadmap, on the new core, its first check done. */
+    const onTheCore = async () => {
+      await runtime.shutdown();
+      passes = false;
+      runtime = new Runtime({ storePath: path.join(tmp, 'core.db'), worktreesHome: path.join(tmp, 'copies'), commands: { run: async () => ({ code: passes ? 0 : 1, timedOut: false, tail: passes ? '' : '1 failing\n' }) } });
+      const made = inTheApp();
+      const { root, records } = made;
+      const file = (name: string, text: string) => (fs.mkdirSync(path.dirname(path.join(records, name)), { recursive: true }), fs.writeFileSync(path.join(records, name), text));
+      file('roadmap.md', '# Roadmap\n\n## m1: First\n- Status: active\n- Purpose: try it\n');
+      file('milestones/m1/roadmap.md', '---\ntitle: First\nmilestone: m1\n---\n\n- [ ] 01-a.md — Add numbers\n');
+      file('milestones/m1/01-a.md', '---\ntitle: Add numbers\nmilestone: m1\nslice: 1\n---\n\n## Outcome\nIt adds.\n\n## Acceptance\n- [ ] 2 + 3 shows 5 (proof: tests)\n\n## Tasks\n- [ ] Add it\n');
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'scratch', scripts: { test: 'node --test' } }));
+      execFileSync('git', ['add', '.'], { cwd: root });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one'], { cwd: root });
+      await runtime.newCore.set(root, true);
+      await runtime.newCore.settled();
+      return made;
+    };
+    const ours = (root: string, prefix: string) => runtime.projectChats.notes(root).filter((note) => note.id.startsWith(prefix));
+    const lineOf = (plan: ReturnType<typeof inTheApp>['plan']) => plan.get().milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.specPath === SPEC)?.line;
+
+    test('it cannot be built: said once, as a note with "Ask Lead to fix it" and "Check again", never a card; a slice asked for waits and says so on its own line; the note closes by itself when it can be built', async () => {
+      const { root, plan, screens } = await onTheCore();
+      await screens.syncNotes();
+      const [note] = ours(root, 'baseline:');
+      assert.deepStrictEqual([note.text, note.state, note.actions.map((action) => action.label)], [`Relay cannot build in this project yet. ${MISSING} Nothing is built until that is put right; slices you start wait, and start by themselves once it is.`, 'open', ['Ask Lead to fix it', 'Check again']]);
+      const { needsOf } = await import('../shared/needs');
+      assert.deepStrictEqual(needsOf(plan.get(), undefined), [], 'nothing is asked of the owner: it is not in "Needs you"');
+      // A slice asked for does not fail and is not refused: it waits, and its own line says for what
+      assert.deepStrictEqual(await plan.buildWhenReady(SPEC), { problem: null, queued: true });
+      assert.strictEqual(lineOf(plan), 'Plan · waiting until the project can be built: see Relay’s note');
+      assert.strictEqual(runtime.sliceRecords.get(root, SPEC), undefined, 'it was never started, so it did not fail');
+      // Looked at again, and checked again while the same thing is missing: still the one note, still waiting
+      await screens.syncNotes();
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: note.id, action: 'baselineRun' }), { problem: null });
+      await runtime.newCore.settled();
+      await screens.syncNotes();
+      assert.deepStrictEqual(ours(root, 'baseline:').map((left) => [left.id, left.state]), [[note.id, 'open']]);
+      // It is put right: checked again, the note closes by itself and says how things stand; the slice no longer waits for it
+      passes = true;
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: note.id, action: 'baselineRun' }), { problem: null });
+      await runtime.newCore.settled();
+      await screens.syncNotes();
+      const [closed] = ours(root, 'baseline:');
+      assert.strictEqual(closed.state, 'gone');
+      assert.match(closed.did ?? '', /^Ready to build · checked just now · installs and its tests pass in \d+ s\.$/);
+      await plan.drain();
+      assert.doesNotMatch(lineOf(plan) ?? '', /waiting until/);
+    });
+
+    test('"Ask Lead to fix it": the slice that puts it right is added to Side Requests once, and the note says so; "Not now" puts the note away', async () => {
+      const { root, plan, screens } = await onTheCore();
+      await screens.syncNotes();
+      const [note] = ours(root, 'baseline:');
+      assert.deepStrictEqual(await screens.handlers['host.note.act']({ id: note.id, action: 'baselineFix' }), { problem: null });
+      const [done] = ours(root, 'baseline:');
+      assert.deepStrictEqual([done.state, done.chose, done.did], ['done', 'Ask Lead to fix it', 'Relay added "Make the project install and pass its tests in a fresh copy" to Side Requests, and it is built first: it is the one slice that may build until the project can be.']);
+      const fixes = () => plan.get().milestones.flatMap((milestone) => milestone.slices).filter((slice) => slice.title === 'Make the project install and pass its tests in a fresh copy');
+      assert.strictEqual(fixes().length, 1);
+      assert.strictEqual(runtime.newCore.holds(root, fixes()[0].specPath), undefined, 'it is the one slice let through');
+      // (asked for again, from Settings: the same slice, not a second one)
+      assert.strictEqual(await plan.baseline('fix'), null);
+      assert.strictEqual(fixes().length, 1);
+      // A note at rest is not left again while the same thing is missing
+      await screens.syncNotes();
+      assert.strictEqual(ours(root, 'baseline:').length, 1);
+    });
+
+    test('what Relay did in the folder by itself is said afterwards, once each, as notes with no buttons: what was changed outside Relay and committed, and the folder put right', async () => {
+      const { root, screens } = await onTheCore();
+      runtime.git.record({ repoRoot: root, place: 'checkout', kind: 'folder_put_right', outcome: 'note', text: 'Gave up a merge that was left half way in the folder. Returned the folder from the branch x to main; x is kept', detail: 'The files as they were found are kept as refs/relay/kept/1-abc1234' });
+      runtime.git.record({ repoRoot: root, place: 'checkout', kind: 'outside_changes', outcome: 'note', text: '2 files were changed outside Relay; they were committed as b194f10', detail: 'backend/app/x.py\nbackend/app/y.py', ref: 'b194f10' });
+      await screens.syncNotes();
+      await screens.syncNotes();
+      assert.deepStrictEqual(ours(root, 'outside:').map((note) => [note.id, note.text, note.state, note.actions, note.chose]), [['outside:b194f10', '2 files were changed outside Relay and committed as b194f10: backend/app/x.py, y.py.', 'done', [], undefined]]);
+      assert.deepStrictEqual(ours(root, 'putright:').map((note) => [note.text, note.state, note.actions]), [['Relay put the project folder right before merging. Gave up a merge that was left half way in the folder. Returned the folder from the branch x to main; x is kept. The files as they were found are kept as refs/relay/kept/1-abc1234.', 'done', []]]);
+    });
+  });
+
   test('the app shows a file in its own viewer, and says where it looked for one that is nowhere', async () => {
     const { root, env } = inTheApp();
     fs.mkdirSync(path.join(root, 'docs'), { recursive: true });

@@ -45,14 +45,9 @@ which reports each committed change to the store. Parameters are checked against
 - `src/runtime/store/StoreCore.ts` is the only connection and the only writer. It runs transactions and hands
   each committed change to listeners. Most of the engine reacts to those change events.
 - **Migrations are forward-only** (`src/runtime/store/migrations.ts`). Each has a version number. A released
-<<<<<<< HEAD
-  migration is never edited; a change to the schema is a new entry with the next number. There are 35 today. A
-  database written by a newer Relay is left untouched and reported.
-=======
-  migration is never edited; a change to the schema is a new entry with a higher number. There are 33 today, the
-  newest numbered 40: versions are applied in the order of their numbers, so a gap is fine (33 to 39 were left for
-  work under way on another branch). A database written by a newer Relay is left untouched and reported.
->>>>>>> 0d66b5d
+  migration is never edited; a change to the schema is a new entry with a higher number. Versions are applied in the
+  order of their numbers, so a gap is fine (36 to 39 and 41 to 59 were left for work under way on other branches; the
+  plan's tables are 60). A database written by a newer Relay is left untouched and reported.
 - `src/runtime/store/transitions.ts` lists, for chats, turns, jobs, tasks, test runs, review loops, processes
   and worktrees, which state may follow which. A move that is not listed is refused. Slices and milestones are
   not in this file: a slice's state is worked out from other facts, as described below.
@@ -362,7 +357,6 @@ stage 2 a milestone is a group of slices: each slice is merged straight into the
 
 A milestone that is given more slices later is opened again, on a fresh branch.
 
-<<<<<<< HEAD
 ## Release
 
 Release is the last step of the same pipeline (docs/plans/relay-core.md, rule 7).
@@ -396,9 +390,21 @@ and its check is `PullRequests.open`: its branch is pushed and `gh pr create` op
 what was asked, what it does now, its proof and its files with their reasons (it ends with the "Generated with
 Claude Code" line only where the project's own history has it). The slice says "Pull request open" and waits on
 nobody. `PullRequests.check` looks at each open one every few minutes (`gh pr view --json
-state,mergedAt,mergeCommit`): merged, the slice is merged by the engine's own merge (`Runtime.landPullRequest`);
-closed without being merged, the slice fails with that reason, and offers "Build it again" or "Drop the slice".
-=======
+state,mergedAt,mergeCommit`): closed without being merged, the slice fails with that reason, and offers "Build it
+again" or "Drop the slice". Merged, the commit that holds its work was made on the remote, so **the project folder is
+brought up to date from the remote and the slice's branch is not merged here a second time**
+(`Runtime.landFromRemote`, `src/runtime/core/update.ts`). The slice is merged at the remote's merge commit.
+
+- **On the new core** (`moveToRemote`): the remote's branch is fetched; the folder is put right and what was changed
+  in it outside Relay is committed, by the merge's own `tidyFolder`; then main is fast-forwarded to the remote's
+  commit in one step, noted first as the merge notes its own move, so a crash during it is finished at the next go
+  (`finishMove`). Where the folder holds commits the remote does not (outside changes Relay committed), the two are
+  brought together in a copy first and the folder moves to that.
+- **Otherwise** (`pullForward`): `git pull --ff-only`, and only when nothing in the folder is uncommitted.
+- **When it cannot be done** (uncommitted changes on the old core, a clash with outside changes, merged into another
+  branch than the project's, the remote not reachable) the folder is left as it is, and why is said in plain words on
+  the slice and in a note of Relay's in the project's chat.
+
 ## The new core (per project)
 
 Relay's middle is being rebuilt ([the plan](plans/relay-core.md)), one project at a time. Everything in this
@@ -456,8 +462,11 @@ When it does not go through (`Runtime.landCore`):
 
 **Outside changes are said afterwards.** Each thing the merge did in the folder is a line in Relay's record of
 git (`git_actions`: `outside_changes`, `folder_put_right`, `leftovers_unstaged`, `move_finished`). The plan's
-`core.outside` gives the last few outside changes as the line a screen shows: "2 files were changed outside
-Relay; they were committed as b194f10", with the files.
+`core.outside` gives the last few outside changes. Each is said once, as a note of Relay's in the project's chat
+with no buttons (`sayFolder` in `src/plan/screenRequests.ts`, worded by `outsideSaid` in `src/shared/core.ts`): "2
+files were changed outside Relay and committed as b194f10: backend/app/x.py, y.py" (the first five, then "and 3
+more"). So is the folder being put right (`putRightSaid`): what Relay gave up or returned, and where the files as
+they were found are kept. Only what happened in the last two days is said.
 
 ### A project is proven buildable before anything builds (rule 4)
 
@@ -493,11 +502,25 @@ hooks that are switched on (Relay's commits skip them: what they check belongs i
   is worked out from changes (`recipeInputs`: every manifest and lockfile of the project, and the three records
   files; looked at at start, every hour, and after every merge), and at most once a day otherwise (`NewCore.due`).
 - **No baseline, no builds** (`NewCore.holds`). A slice of a project with no passing baseline does not start:
-  `SliceRuns.start` refuses it in the engine, and the plan refuses the build with the same sentence. Why is said
-  once, as the project-level need `core.need` on the plan (`kind: 'set-up'`, the text, what is missing, the
-  output), for the Project page to show as a note from Relay. It offers two things (`host.plan.baseline`): run it
-  again, or have it put right by a slice in Side Requests, "Make the project install and pass its tests in a
-  fresh copy", which is the one slice let through while the baseline fails (`NewCore.exempt`).
+  `SliceRuns.start` refuses it in the engine, and the plan holds the build with the same sentence. Why is the
+  project-level need `core.need` on the plan (`kind: 'set-up'`, the text, what is missing, the output).
+- **How it is said** is one set of sentences, in `src/shared/core.ts`, and no screen words its own:
+  - **Settings › General, under "Relay's new core"** (`ReadyRow`, from `readySaid`): "Ready to build · checked 2h ago
+    · installs and its tests pass in 23 s", "Checking it can be built…" with a spinner, or "Not ready" with what is
+    missing, and the buttons "Ask Lead to fix it" and "Check again". (The baseline keeps one time for the whole run
+    and no count of tests, so neither is said separately.)
+  - **A note of Relay's in the project's chat** (`notReadyNote`, left by `suggested` in
+    `src/plan/screenRequests.ts`), once for each thing found missing, never a card in "Needs you": "Ask Lead to fix
+    it" (`host.plan.baseline`, `fix`: the slice in Side Requests "Make the project install and pass its tests in a
+    fresh copy", made once, started at once, and the one slice let through while the baseline fails,
+    `NewCore.exempt`), "Check again" (`run`; the note stays while the same thing is missing) and "Not now". It closes
+    by itself when the baseline passes, saying how things stand.
+  - **A slice the owner asked to build** is not refused and does not fail: it is queued (Build when ready), and its
+    own line says "Plan · waiting until the project can be built: see Relay's note" (`waitsToBuild`, on the plan's
+    slice as `line`). It starts by itself when the baseline passes (the plan drains its queue on a change to
+    `baselines`).
+- **Turning the new core on or off** (Settings › General) says what will happen in one plain sentence first, in the
+  app's own dialog (`CORE_ON`, `CORE_OFF` in `src/app/engine/windowRequests.ts`); cancelled, nothing changes.
 - **A project with no tests** passes with "installs and has no tests" (`no_tests`). It is built; the one-time
   offer to have tests set up (`offerTests`) is made from that, not from a guess at its files.
 - **A re-run that fails** stops new builds and says so. It fails nothing that is already being built.
@@ -517,7 +540,6 @@ ever part of a slice's work.
 
 On the new core the test command Relay runs for a project is the recipe's (`NewCore.testCommand`, read by
 `Checks.run`), wherever it runs it.
->>>>>>> 0d66b5d
 
 ## When something fails
 
@@ -646,13 +668,8 @@ added to a screen.
 | Whether a check says the project's whole suite passes ("The project's tests pass", id `suite-green`), and so is proved by Relay's own passing run, not by one covering test | `isWholeSuite` in `src/runtime/review/ReviewLoop.ts`, applied by `ReviewLoop.proven` | The builder's task (it names no covering test for it), the check's ruling, the slice's Evidence and its proof line |
 | Where each point a check raised stands (open, fixed, disputed, dropped) | `ReviewLoop` (`answered`, `raised`), in `review_findings`; `loopVerdict` counts a reviewer whose musts are all settled as approving | The loop, the receipt, the slice's failure (`sides`), its Activity |
 | When the full test run is timed (idle, at most once a day, again after a milestone is done), and whether it is over its budget | `FullRuns` in `src/runtime/checks/FullRuns.ts`, in `test_runs`; the command is `full-check-command:` in the rules (`resolveFullCheck`), else the check command | Settings › Tests; over budget, the one Side Request it files |
-<<<<<<< HEAD
-| Whether a project is offered, once, to have its tests set up | `offerTests` on the plan (no test command found, not yet answered) | The note Relay leaves in the project's chat (see Relay's notes, above): never a need |
+| Whether a project is offered, once, to have its tests set up | `offerTests` on the plan (no test command found, or on the new core a baseline of "installs and has no tests"; not yet answered) | The note Relay leaves in the project's chat (see Relay's notes, above): never a need |
 | Which idle chats are closed to free their AI tools' memory: a helper whose job is over; a chat idle for 30 minutes; past the 5 most recently used, the rest (the project's own chat is not counted among the five, and is closed only for sitting idle). Never one with a reply running, a message waiting or a question open, one in charge of an open job, or a helper on its task | `idleToClose` in `src/runtime/sessions/idle.ts`; who is spared by `SessionManager.trimIdle` and `Runtime.trimIdle` | The app's engine, every minute. A closed chat keeps its history; a message or mail starts it again |
-=======
-| Whether a project is offered, once, to have its tests set up | `offerTests` on the plan (no test command found, or on the new core a baseline of "installs and has no tests"; not yet answered), a need of its own in `needsOf` | Home's Actions required |
-| Which idle chats are closed to free their AI tools' memory: a helper whose job is over; a chat idle for 30 minutes; past the 5 most recently used, the rest. Never one with a reply running, a message waiting or a question open, one in charge of an open job, or a helper on its task | `idleToClose` in `src/runtime/sessions/idle.ts`; who is spared by `SessionManager.trimIdle` and `Runtime.trimIdle` | The app's engine, every minute. A closed chat keeps its history; a message or mail starts it again |
->>>>>>> 0d66b5d
 | When usage and models are read without being asked: on the timers (5 and 15 minutes) only by the project that reads for all, while the window shows or an agent works, and at once on coming back to the window when over 15 minutes old; after a reply, once no reply has ended for 30 s and nothing works; at once when a reply is cut off by a limit | The timers: `watchReadings` in `src/app/engine/readings.ts` (the main process says whether the window shows, `tellAttended`). After a reply and on a cut-off: `Runtime.readUsageWhenQuiet` and `onUsageLimit`. How often a tool is really asked: `UsageService.refresh` (once a minute; on the timer not within 5 minutes of the tool saying its own figures, unless its full reading is 15 minutes old) | The app's engine; routing and Subscriptions read `UsageService.list` |
 | Whether an exchange of a chat is drawn again: only when it was made from other items or revisions (`Exchange.sig`, written by `exchangesOf`), its agent or folder changed, or (only where it shows them) its helpers, builds or slice cards changed. Never because another reply grew | `sameExchange` in `webview/app/chat/Exchange.tsx`; the chat hands each exchange actions that always do the latest thing (`exchangeActions` in `ChatView.tsx`) | `ExchangeView` (the app's chat) |
 | Who helps in a chat, as the chat holds it: read in one go, one change of state, and none when it says what it said; the job only for a chat in a tab of its own | `readHelping` and `keptHelping` in `webview/app/chat/model.ts` | `ChatView` |
@@ -676,7 +693,10 @@ added to a screen.
 | Whether a `.relay/` folder found in a project may be taken off the disk (every file in it is in the records, the same or older) | `removeLeftoverRecords` in `src/app/engine/records.ts` | The records' move, at every start |
 | A project's recipe (new core): how it is installed and tested in a copy, what a copy is given, its ports and data | `recipeFromManifests` in `src/runtime/core/recipe.ts`, else an agent's, confirmed by Relay's own run (`NewCore.runBaseline`); kept on the baseline's record | Every copy (`NewCore.prepare`), every test run (`NewCore.testCommand` in `Checks.run`), the merge copy |
 | Whether a project is proven buildable (new core): its one baseline record | `NewCore.runBaseline`, in `baselines`; when it is run again by `NewCore.due` (`recipeInputs`) | `NewCore.holds`, the plan's `core.baseline` |
-| Why a slice does not start for want of a baseline, and the project-level need that says so once (`set-up`) | `NewCore.holds` and `NewCore.view` (`core.need`); the slice let through to put it right by `NewCore.exempt` | `SliceRuns.start` (the engine's refusal), the plan's `buildOne`, the Project page's note (to be wired) |
+| Why a slice does not start for want of a baseline, and the project-level need that says so once (`set-up`) | `NewCore.holds` and `NewCore.view` (`core.need`); the slice let through to put it right by `NewCore.exempt` | `SliceRuns.start` (the engine's refusal), the plan's `buildOne` |
+| Whether a project is ready to build, as one line; the note that says it is not; and the line of a slice that waits for it | `readySaid`, `notReadyNote` and `waitsToBuild` in `src/shared/core.ts`, from the plan's `core` | Settings › General (`ReadyRow`); Relay's note in the project's chat (`suggested`, `host.note.act` in `src/plan/screenRequests.ts`: "Ask Lead to fix it", "Check again", "Not now"; closed by itself when it passes); the plan's slice `line` (`milestoneView`) |
+| What Relay did in the project folder by itself, as it is said afterwards: outside changes committed (once for each commit), the folder put right | `outsideSaid` and `putRightSaid` in `src/shared/core.ts`, from `core.outside` and the `folder_put_right` lines of `git_actions`; left once each by `sayFolder` in `src/plan/screenRequests.ts` | Notes with no buttons in the project's chat |
+| How a slice whose pull request was merged on the remote reaches the project folder: from the remote, never by merging its branch here | `Runtime.landFromRemote`; `moveToRemote` (new core) and `pullForward` (otherwise) in `src/runtime/core/update.ts` | `Runtime.land` (the run's `landing`); when it cannot be done, the slice's reason and a note in the project's chat |
 | A copy's own ports | `portsFor` in `src/runtime/core/recipe.ts`, given by `NewCore.envFor` | Everything Relay runs in a copy (`Checks.run`, the installs), the copy's env files (`furnish`) |
 | How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 

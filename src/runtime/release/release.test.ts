@@ -305,11 +305,33 @@ suite('Release is the last step, and pull-request mode', function () {
     // Looked at while it is open: nothing changes. Merged there: the slice is merged, and the folder has its work
     await runtime.pullRequests.check();
     assert.equal(slice(A)?.state, 'merging');
-    gh.set('{"state":"MERGED","mergedAt":"2026-11-29T20:00:00Z","mergeCommit":{"oid":"abc1234def"}}');
+    // (merged on the remote as a host does it: its branch squashed onto the remote's main, by somebody else's clone)
+    const host = path.join(fs.realpathSync(world.dir), 'host');
+    execFileSync('git', ['clone', '-q', remote, host]);
+    const atHost = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Host', '-c', 'user.email=host@localhost', ...args], { cwd: host, encoding: 'utf8' }).trim();
+    atHost('merge', '-q', '--squash', `origin/${pr?.branch}`);
+    atHost('commit', '-q', '-m', 'Add the sum (#7)');
+    atHost('push', '-q', 'origin', 'main');
+    const oid = atHost('rev-parse', 'HEAD');
+    gh.set(JSON.stringify({ state: 'MERGED', mergedAt: '2026-11-29T20:00:00Z', mergeCommit: { oid } }));
+    // The owner is in the middle of something in the folder: nothing of theirs is written over, and why is said, on the slice and in a note
+    write('a.txt', 'being edited\n');
     await runtime.pullRequests.check();
+    await waitFor('the slice to say why it is not in', () => slice(A)?.state === 'failed');
+    const why = 'Its pull request was merged on the remote, but the project folder has changes that are not committed (a.txt), so Relay did not bring it up to date: it never writes over them.';
+    assert.equal(runtime.orchestration.landingOf(runId)?.text, why);
+    assert.deepEqual(runtime.projectChats.notes(repo).filter((note) => note.id.startsWith('pr-not-in:')).map((note) => [note.text, note.state, note.actions]), [[`"Add the sum": ${why}`, 'done', []]]);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'being edited\n');
+    // Put back, and tried again: the folder is moved forward to the remote's commit, and the slice is merged AT it;
+    // its branch is not merged here a second time, so the project's main is exactly its remote's
+    git('checkout', '-q', '--', 'a.txt');
+    value((await runtime.request('slice.retry', { project: repo, specPath: A })) as Outcome<unknown>);
     await waitFor('the slice to be merged', () => slice(A)?.state === 'done');
-    assert.deepEqual([runtime.pullRequests.of(runId)?.state, runtime.pullRequests.of(runId)?.mergeCommit], ['merged', 'abc1234def']);
+    assert.deepEqual([runtime.pullRequests.of(runId)?.state, runtime.pullRequests.of(runId)?.mergeCommit], ['merged', oid]);
     assert.equal(fs.readdirSync(repo).some((name) => name.startsWith('built-')), true);
+    assert.equal(git('rev-parse', 'HEAD').trim(), oid);
+    assert.equal(git('rev-parse', 'HEAD').trim(), there('rev-parse', 'main').trim());
+    assert.equal(runtime.sliceRecords.view(slice(A) as SliceRecord).mergeCommit, oid.slice(0, 7));
     assert.ok(gh.calls().some((call) => call === 'pr view 7 --json state,mergedAt,mergeCommit'));
   });
 

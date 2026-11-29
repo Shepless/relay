@@ -659,7 +659,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} />;
       }
       if (place.section === 'settings') {
-        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
+        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
         />;
       }
       const nothing: Partial<Record<Section, string>> = {

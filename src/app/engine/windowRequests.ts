@@ -20,6 +20,10 @@ export interface AppPrefs {
   notify: boolean;
 }
 
+/** Turning Relay's new core on or off for a project (docs/plans/relay-core.md): what will happen, said in one plain sentence before it does. */
+export const CORE_ON = { message: 'Turn on Relay’s new core for this project?', detail: 'Relay checks this project can be installed and tested in a fresh copy, then builds and merges every slice in copies of its own. You can turn it off again.', action: 'Turn it on' };
+export const CORE_OFF = { message: 'Turn off Relay’s new core for this project?', detail: 'Relay builds and merges this project as it did before, in the project folder’s own branches. Slices being built now finish the way they started. You can turn it on again.', action: 'Turn it off' };
+
 /**
  * The screens' requests about the window itself, answered by the app (docs/plans/relay-app.md, A.3): in the app
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
@@ -89,8 +93,12 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
       }
       // (Relay's new core, for this project: the one switch, kept in its store by `NewCore.set`)
       const root = env.root();
-      if (typeof chosen.newCore === 'boolean' && root) {
-        await runtime.newCore.set(root, chosen.newCore);
+      if (typeof chosen.newCore === 'boolean' && root && chosen.newCore !== runtime.newCore.on(root)) {
+        // (what will happen is said in one plain sentence first, in the app's own dialog; cancelled, nothing changes)
+        const said = chosen.newCore ? CORE_ON : CORE_OFF;
+        if (await env.confirm({ message: said.message, detail: said.detail, action: said.action })) {
+          await runtime.newCore.set(root, chosen.newCore);
+        }
       }
       return {};
     },

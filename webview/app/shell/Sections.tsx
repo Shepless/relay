@@ -2,6 +2,8 @@ import { Markdown } from '../Markdown';
 import { useClock } from '../ui';
 import { milestoneProgress, milestoneStanding } from '../../../src/shared/needs';
 import { useEffect, useState } from 'react';
+import { readySaid } from '../../../src/shared/core';
+import type { CoreView } from '../../../src/shared/contracts/core';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { HealthReport } from '../../../src/shared/contracts/health';
 import type { KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
@@ -23,7 +25,8 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates, modelName } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Switch, Tabs } from '../kit';
+import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs } from '../kit';
+import { Feedback, useFeedback } from '../feedback';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
 import { agoOf, tagOf, type ChatRow, type SliceEntry } from './model';
@@ -196,8 +199,31 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
   );
 }
 
+/**
+ * Ready to build (docs/plans/relay-core.md, rule 4): whether the project can be installed and tested in a fresh copy,
+ * as one row under "Relay's new core". Its words are THE sentence (`readySaid`), which Relay's note in the project's
+ * chat is made from too; what can be done about it is beside it. Nothing is shown while the new core is off.
+ */
+export function ReadyRow({ core, now, onDo }: { core: CoreView | undefined; now: number; onDo(what: 'run' | 'fix'): void }) {
+  const ready = readySaid(core, now);
+  if (!ready) {
+    return null;
+  }
+  return (
+    <Setting name={ready.head} help={ready.rest || undefined}>
+      <div className="k-line">
+        {ready.working ? <Spinner label="Checking" /> : null}
+        {ready.state === 'not_ready' && !ready.working ? <Button onClick={() => onDo('fix')}>Ask Lead to fix it</Button> : null}
+        {ready.state !== 'checking' && !ready.working ? <Button onClick={() => onDo('run')}>Check again</Button> : null}
+      </div>
+    </Setting>
+  );
+}
+
 /** Settings: what is left to set up in this project and what Relay noticed about itself, and what the owner has allowed. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
-export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
+export function SettingsSection({ bridge, setup, health, core, now: given, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
+  const now = useClock(given);
+  const feedback = useFeedback();
   // How work leaves Relay, for this project: release by itself, pull requests in place of merging, and how it is released
   const [leaving, setLeaving] = useState<HostResult<'host.release.settings'> | undefined>();
   const [leavingSaid, setLeavingSaid] = useState<{ pullRequests?: string; recipe?: string }>({});
@@ -226,7 +252,10 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   useEffect(() => {
     void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
   }, [bridge]);
-  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
+  const readPrefs = () => void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
+  // (the new core is turned on or off only once the owner has agreed to what it does, in a dialog: the switch shows what was really set)
+  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => (key === 'newCore' ? void bridge.host('host.app.set', { [key]: on }).then(readPrefs) : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on })));
+  const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
   const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
@@ -331,12 +360,14 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
                 <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={(on) => void choosePref('newCore', on)} />
               </Setting>
             ) : null}
+            {appPrefs?.newCore ? <ReadyRow core={core} now={now} onDo={baseline} /> : null}
             {appPrefs ? (
               <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
                 <Button onClick={() => void bridge.host('host.project.remove', {})}>Remove…</Button>
               </Setting>
             ) : null}
           </Settings>
+          <Feedback said={feedback.said} />
         </div>
       ) : tab === 'tests' ? (
         <TestsTab bridge={bridge} now={Date.now()} />

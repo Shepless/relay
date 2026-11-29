@@ -13,6 +13,7 @@ import { OFFER_KEY } from '../runtime/checks/FullRuns';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
+import { waitsToBuild } from '../shared/core';
 import { MAIN_TARGET, type ProductService, type ProductView } from '../shared/contracts/product';
 import type { readSettings } from '../shared/settings';
 import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
@@ -46,6 +47,8 @@ export interface PlanEnv {
 }
 
 /** How a project's records are named to an agent: `.relay/…` while they are in the project, their real folder otherwise. */
+/** The slice Relay offers when a project cannot be installed and tested in a fresh copy: the one slice that may build until it can. */
+export const BASELINE_FIX = 'Make the project install and pass its tests in a fresh copy';
 const recordsShown = (root: string) => (recordsInProject(root) ? '.relay' : recordsRoot(root));
 
 /**
@@ -70,7 +73,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
   const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), settleLater(), void gitLater(), drainLater()), 400));
   env.onDispose(env.watchRecords(touched));
   // (a job starting or ending changes which slices are being built)
-  env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops') && touched()));
+  // (`baselines`: a project that can now be built starts the slices that waited for that)
+  env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'baselines') && touched()));
 
   // Build when ready (the owner, 2026-11-27): the slices the owner asked to build, in the order asked, each started by
   // itself as soon as it can be (what it needs is in, there is a free build slot, nothing under way shares its files)
@@ -349,6 +353,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
           // (the product, read once and only when a slice of the milestone is done: where each done slice is)
           let read: ReturnType<typeof runtime.product.view> | undefined;
           const product = () => (read ??= runtime.product.view(root));
+          // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`)
+          const core = runtime.newCore.view(root);
+          const held = (specPath: string): string | undefined => (core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
@@ -407,6 +414,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
                   ? 'Done'
                   : waitsFor.length
                     ? `Plan · waits for ${waitsFor.join(', ')}`
+                    : // (asked to be built, and held only because the project cannot be built yet: said on its own line, never as a failure)
+                      queue.includes(slice.specPath) && held(slice.specPath)
+                      ? `Plan · ${held(slice.specPath)}`
                     : !slice.spec
                       ? 'Plan · its spec is not written yet'
                       : 'Plan · ready to build';
@@ -1156,10 +1166,17 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       if (baseline?.state !== 'failed') {
         return 'Nothing is missing: the project installs and its tests run in a fresh copy.';
       }
+      // (asked for a second time, from the note and from Settings: the slice that is already there is the one, and it is started)
+      const have = load(root).roadmap.milestones.find((milestone) => milestone.id === SIDE_REQUESTS.id)?.slices.find((slice) => slice.title === BASELINE_FIX && !slice.checked && runtime.sliceRecords.get(root, slice.specPath)?.state !== 'done');
+      if (have) {
+        runtime.newCore.exempt(root, have.specPath);
+        await this.buildWhenReady(have.specPath);
+        return null;
+      }
       const saved = await this.saveSlice(
         {
           milestone: SIDE_REQUESTS.id,
-          title: 'Make the project install and pass its tests in a fresh copy',
+          title: BASELINE_FIX,
           plan: [
             '## Outcome',
             '',
@@ -1182,6 +1199,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return saved.problem ?? 'The slice could not be saved.';
       }
       runtime.newCore.exempt(root, saved.specPath);
+      // (asking for it was the go-ahead: it is built now, or as soon as it can be)
+      await this.buildWhenReady(saved.specPath);
       changed();
       return null;
     },

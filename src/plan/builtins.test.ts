@@ -34,6 +34,37 @@ suite('The built-in team', () => {
     assert.deepEqual(definitions.get('Lead')?.handoffs, ['Architect', 'UIDesigner', 'Coder', 'Reviewer', 'Researcher', 'Writer', 'Security']);
   });
 
+  test('Lead\'s instructions follow the design: every change is a slice, nothing gates a merge, the release is the owner\'s go, no git or code question, decisions written down; an unedited copy of the version before is brought up to date, an edited one is left', () => {
+    const shipped = fs.readFileSync(path.join(resources, 'team-defaults', 'Lead.agent.md'), 'utf8');
+    for (const said of [/Every change to the project is a slice on the roadmap/, /You plan, answer and coordinate/, /Nothing waits for anyone before a merge/, /their one go-ahead is the release, which is theirs alone: you never release/, /Never ask them a git or code question/, /written down where the team will find it, not left in this chat/, /In the project folder you only read/]) {
+      assert.match(shipped, said);
+    }
+    // (what the design took away is not asked for any more: a plan signed off by other agents, a gate, a workflow)
+    assert.doesNotMatch(shipped, /spec_signoff_start|gate_create|\/research|\/paidrun|signed off with/);
+    // The version before this one, as Relay wrote it and nobody changed it: updated at the next start
+    const before = fs.readFileSync(path.resolve(resources, '..', 'src', 'plan', 'fixtures', 'Lead.before-2026-11-29.agent.md'), 'utf8');
+    fs.mkdirSync(agents(), { recursive: true });
+    for (const name of fs.readdirSync(path.join(resources, 'team-defaults'))) {
+      fs.copyFileSync(path.join(resources, 'team-defaults', name), path.join(agents(), name));
+    }
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), before);
+    syncBuiltins(resources, relay);
+    assert.equal(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), shipped);
+    // Only its model changed by the owner: the model is kept, and the instructions are brought up to date
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), before.replace('model: fable', 'model: opus'));
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    const kept = fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8');
+    assert.match(kept, /^model: opus$/m);
+    assert.match(kept, /Nothing waits for anyone before a merge/);
+    // Its instructions changed by the owner: theirs, left exactly as they are
+    const theirs = before.replace('You lead the team.', 'You lead my team, my way.');
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), theirs);
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    assert.equal(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), theirs);
+  });
+
   test('a Tester Relay wrote and nobody changed is removed; one the owner changed stays, as their own agent', () => {
     syncBuiltins(resources, relay);
     const tester = '---\nname: Tester\nagent: Claude Code\n---\nYou are the Tester.\n';

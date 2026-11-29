@@ -40,6 +40,7 @@ import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks, couldNotStart } from './checks/Checks';
 import { NewCore } from './core/NewCore';
+import { moveToRemote, pullForward, type UpToDate } from './core/update';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
@@ -74,7 +75,7 @@ import type { LimitStop } from '../shared/contracts/dashboard';
 import { stoppedByLimit } from './usage/stopped';
 import { Releases } from './release/Releases';
 import { PullRequests, type Exec } from './release/PullRequests';
-import type { ReleaseRecipe } from './release/recipe';
+import { remoteOf, type ReleaseRecipe } from './release/recipe';
 
 /** What the runtime is given instead of reaching for it, so tests can replace each one. */
 export interface RuntimeDeps {
@@ -274,6 +275,8 @@ export class Runtime {
   /** Pull-request mode: a slice's work put up for the project's own checks, in place of being merged by Relay. */
   readonly pullRequests: PullRequests;
   private readonly pullRequestMode: (project: string) => boolean;
+  /** Relay's own folder for copies of projects (the new core's merge and update copies are made in it). */
+  private readonly copiesHome: string | undefined;
   private releaseSoon: NodeJS.Timeout | undefined;
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
@@ -465,6 +468,7 @@ export class Runtime {
 
     this.consents = new Consents(this.core, deps.permissions !== 'ask');
     this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login');
+    this.copiesHome = deps.worktreesHome;
     this.newCore = new NewCore({
       core: this.core,
       state: this.projectState,
@@ -2193,6 +2197,11 @@ export class Runtime {
         return { state: 'nothing' as const, files: [], text: '' };
       }
       const title = run.objective.split('\n')[0].slice(0, 120);
+      // Its pull request was merged on the remote: the folder is brought up to date from there, and nothing is merged here
+      const put = this.pullRequests.of(runId);
+      if (put?.state === 'merged') {
+        return this.landFromRemote(run, worktree, title, put.mergeCommit);
+      }
       // The new core's merge, for a project it is on for: nothing below is asked of that project
       if (this.newCore.on(worktree.repoRoot)) {
         return this.landCore(run, worktree, title);
@@ -2503,8 +2512,39 @@ export class Runtime {
    * recorded as merged, by the engine's own merge of the slice's branch.
    */
   private landPullRequest(runId: string): Promise<LandResult> {
-    // (core stage 1 replaces this call)
+    // (in its turn, like any merge: `landNow` sees that its pull request is merged, and goes to `landFromRemote`)
     return this.land(runId);
+  }
+
+  /**
+   * The last step of pull-request mode: the commit that holds the slice's work was made on the remote, so the project
+   * folder is brought up to date FROM the remote and the slice's branch is not merged a second time (`core/update.ts`).
+   * On the new core the folder is put right and moved forward by the core's own folder move; otherwise a plain
+   * `git pull --ff-only`, only when nothing in the folder is uncommitted. The slice is merged at the remote's commit.
+   * When it cannot be done the folder is left as it is, and why is said on the slice and in a note of Relay's.
+   */
+  private async landFromRemote(run: Run, worktree: Worktree, title: string, mergeCommit: string | null): Promise<LandResult> {
+    const project = worktree.repoRoot;
+    const remote = await remoteOf(this.gitRunner, project);
+    const main = this.newCore.on(project) ? await this.newCore.mainOf(project) : undefined;
+    const result: UpToDate = !remote
+      ? { state: 'blocked', text: 'Its pull request was merged, but this project no longer has a remote to bring the project folder up to date from.' }
+      : main && this.copiesHome
+        ? await moveToRemote({ git: this.gitRunner, project, main, home: this.copiesHome, remote, mergeCommit, branch: worktree.branch, note: (note) => this.git.record({ repoRoot: project, place: 'checkout', kind: note.kind, outcome: 'note', text: note.text, detail: note.detail, ref: note.ref, runId: run.id }) })
+        : await pullForward({ git: this.gitRunner, project, remote, mergeCommit });
+    this.core.log.info('run.landed_from_remote', { runId: run.id, state: result.state, core: !!main });
+    if (result.state === 'blocked') {
+      // (said once for each reason, as a note with no buttons: the slice itself carries what can be done)
+      const id = `pr-not-in:${run.id}:${createHash('sha1').update(result.text).digest('hex').slice(0, 8)}`;
+      if (this.projectChats.post(project, { id, text: `"${title}": ${result.text}`, actions: [] })) {
+        this.projectChats.settle(project, id, { state: 'done' });
+      }
+      return { state: 'blocked', files: [], text: result.text };
+    }
+    // (its copy holds nothing that is not in the project now: its work came in from the remote)
+    await this.worktrees?.remove(worktree.id, { discard: true }).catch(() => undefined);
+    const into = main ?? (await this.gitRunner.run(project, ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim();
+    return { state: 'added', files: result.files, text: '', commit: result.commit.slice(0, 7), into };
   }
 
   /** The usage limits that have stopped work, as they stand now: the one rule, `stoppedByLimit`. */
