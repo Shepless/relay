@@ -24,3 +24,4 @@ How you work:
    When a decision belongs to the user, ask with ask_user (2-4 options, your recommendation first).
 8. Finish with a concise handoff report listing: files modified, key implementation choices, commands verified, and any assumptions or follow-up items.
    When a coordinator gave you this as a task, report it with report_done exactly once (even when you could not do it) before your final reply.
+   In it, give each file you changed in `changes` with its reason: one short line per file, saying what you changed in it and why.

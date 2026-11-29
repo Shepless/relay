@@ -10,7 +10,7 @@ export const THEMES = ['original', 'graphite', 'midnight', 'carbon'] as const;
 export type Theme = (typeof THEMES)[number];
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
-import { sliceEventSchema, sliceKnowledgeSchema } from './slices';
+import { activityEntrySchema, fileHistoryRowSchema, sliceEventSchema, sliceKnowledgeSchema } from './slices';
 import { productServiceSchema, productViewSchema } from './product';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
@@ -150,6 +150,10 @@ export const hostRequests = {
   /** Retry of a failed slice: its approved work is merged again, or it is built again. */
   /** What happened to a slice and when, oldest first (its timeline). */
   'host.plan.history': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
+  /** A slice's Activity: what happened to it, in order, under its steps. */
+  'host.slice.activity': { params: z.object({ specPath: z.string().min(1) }), result: z.array(activityEntrySchema) },
+  /** A file's history: which slices and agents changed it, when and why, newest first. */
+  'host.file.history': { params: z.object({ path: z.string().min(1) }), result: z.array(fileHistoryRowSchema) },
   /** The knowledge given to the agents that worked on a slice, each with its topic's title. */
   'host.plan.knowledge': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceKnowledgeSchema) },
   /**

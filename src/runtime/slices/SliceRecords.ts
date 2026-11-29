@@ -1,5 +1,6 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
 import type { Failure, OutcomeReview, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
+import { liveStep } from '../board/activity';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -116,12 +117,17 @@ export class SliceRecords {
     }
     const { core } = this.deps;
     core.transaction(() => {
-      for (const table of ['slice_events', 'slice_checks', 'slice_tasks', 'slice_evidence', 'slice_revisions']) {
+      for (const table of ['slice_events', 'slice_checks', 'slice_tasks', 'slice_evidence', 'slice_revisions', 'file_changes']) {
         core.run(`DELETE FROM ${table} WHERE slice_id = ?`, record.id);
       }
       core.run('DELETE FROM slices WHERE id = ?', record.id);
     });
     core.emit({ table: 'slices', op: 'update', id: record.id });
+  }
+
+  /** The plan a slice record is for, by the record's id. */
+  specOf(sliceId: string): string | undefined {
+    return this.deps.core.get<{ specPath: string }>('SELECT spec_path AS specPath FROM slices WHERE id = ?', sliceId)?.specPath;
   }
 
   list(project: string): SliceRecord[] {
@@ -136,7 +142,7 @@ export class SliceRecords {
   history(project: string, specPath: string): SliceEvent[] {
     const record = this.get(project, specPath);
     return record
-      ? this.deps.core.all<SliceEvent>('SELECT seq, slice_id AS sliceId, run_id AS runId, at, kind, state, text FROM slice_events WHERE slice_id = ? ORDER BY seq', record.id)
+      ? this.deps.core.all<SliceEvent>('SELECT seq, slice_id AS sliceId, run_id AS runId, at, kind, state, text, actor FROM slice_events WHERE slice_id = ? ORDER BY seq', record.id)
       : [];
   }
 
@@ -259,7 +265,7 @@ export class SliceRecords {
     }
     const { core } = this.deps;
     core.run("UPDATE slice_revisions SET outcome = 'approved', outcome_at = ?, outcome_text = NULL WHERE slice_id = ? AND n = ?", core.clock.now(), record.id, revision.n);
-    this.note(record, 'review', null, `you approved the outcome of R${revision.n}`);
+    this.note(record, 'review', null, `you approved the outcome of R${revision.n}`, 'owner');
     this.sync();
     return revision.n;
   }
@@ -276,7 +282,7 @@ export class SliceRecords {
     }
     const { core } = this.deps;
     core.run("UPDATE slice_revisions SET outcome = 'changes', outcome_at = ?, outcome_text = ? WHERE slice_id = ? AND n = ?", core.clock.now(), text, record.id, revision.n);
-    this.note(record, 'review', null, `you asked for changes to R${revision.n}: ${text.split('\n')[0].slice(0, 160)}`);
+    this.note(record, 'review', null, `you asked for changes to R${revision.n}: ${text.split('\n')[0].slice(0, 160)}`, 'owner');
     core.emit({ table: 'slices', op: 'update', id: record.id, runId: record.runId });
     return { runId: record.runId, n: revision.n };
   }
@@ -592,7 +598,9 @@ export class SliceRecords {
     const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
     // (said after what it is doing, so anything that reads how its line begins still reads the same)
     const mergeWaits = record.state === 'merging' && !(record.runId && store.landingOf(record.runId)?.state === 'adding') && !this.deps.autoMerge();
-    return { ...record, mergeWaits, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
+    // (what its agent at work is doing this minute: the one rule, liveStep)
+    const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: this.deps.journal }, record.runId) : null;
+    return { ...record, mergeWaits, live, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
   }
 
   /**
@@ -620,9 +628,9 @@ export class SliceRecords {
     });
   }
 
-  private note(record: SliceRecord, kind: SliceEvent['kind'], state: SliceState | null, text: string): void {
+  private note(record: SliceRecord, kind: SliceEvent['kind'], state: SliceState | null, text: string, actor = 'relay'): void {
     const { core } = this.deps;
-    core.run('INSERT INTO slice_events (slice_id, run_id, at, kind, state, text) VALUES (?, ?, ?, ?, ?, ?)', record.id, record.runId, core.clock.now(), kind, state, text);
+    core.run('INSERT INTO slice_events (slice_id, run_id, at, kind, state, text, actor) VALUES (?, ?, ?, ?, ?, ?, ?)', record.id, record.runId, core.clock.now(), kind, state, text, actor);
   }
 
   /**
@@ -745,7 +753,9 @@ export class SliceRecords {
       const now = this.get(record.project, record.specPath) as SliceRecord;
       const merged = state === 'done' && now.mergeCommit ? `merged into ${now.mergedInto ?? 'your branch'} as ${now.mergeCommit}` : '';
       const marked = state === 'done' ? this.markOf(now) : undefined;
-      this.note(record, 'state', state, reason ?? (marked ? markedLine(marked) : merged || this.sentBackText(record, state)));
+      // (marked by hand: by whoever said so; stopped: by the owner; anything else Relay moved)
+      const by = this.markOf(now);
+      this.note(record, 'state', state, reason ?? (marked ? markedLine(marked) : merged || this.sentBackText(record, state)), by && (state === 'stopped' || by.as === state) ? (by.by === 'you' ? 'owner' : by.by || 'relay') : 'relay');
     }
     // (a revision is put up the moment its build is approved: for the owner to review, or to be merged)
     if ((state === 'merging' || state === 'awaiting') && record.state !== 'merging' && record.state !== 'awaiting' && record.runId) {

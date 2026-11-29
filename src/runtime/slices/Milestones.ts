@@ -288,7 +288,7 @@ export class Milestones {
       }
       if (committed.code === 0) {
         const commit = (await git.run(repoRoot, ['rev-parse', '--short', 'HEAD'])).stdout.trim();
-        this.deps.activity().record({ repoRoot, place: 'checkout', kind: 'committed', text: 'Committed your uncommitted changes, as you asked, so the milestone could be merged', ref: commit });
+        this.deps.activity().record({ repoRoot, place: 'checkout', kind: 'committed', text: 'Committed your uncommitted changes, as you asked, so the milestone could be merged', ref: commit, actor: 'owner' });
       }
       return null;
     });

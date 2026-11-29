@@ -30,7 +30,7 @@ export function notesText(files: ChangedFile[], notes: Record<string, string>): 
  * red, with a few around them. Click a line to write a note to the agent that made it; the notes wait in a tray
  * at the foot and go together. Every file starts closed, and opens with a click.
  */
-export function Changes({ files, notes, onNotes, send, onOpen, empty }: { files: ChangedFile[]; /** The notes written so far, by line (noteKey). */ notes: Record<string, string>; onNotes(notes: Record<string, string>): void; /** Where the notes go, and its button's words ("Send to the Coder"). Left out: no notes can be written. */ send?: { label: string; to: string; run(text: string): void }; /** A file's name: opens it in Relay's viewer. */ onOpen?(path: string): void; empty?: string }) {
+export function Changes({ files, notes, onNotes, send, onOpen, onHistory, empty, head = true }: { files: ChangedFile[]; /** The notes written so far, by line (noteKey). */ notes: Record<string, string>; onNotes(notes: Record<string, string>): void; /** Where the notes go, and its button's words ("Send to the Coder"). Left out: no notes can be written. */ send?: { label: string; to: string; run(text: string): void }; /** A file's name: opens it in Relay's viewer. */ onOpen?(path: string): void; /** Opens a file's history: which slices and agents changed it, when and why. */ onHistory?(path: string): void; empty?: string; /** Its head (how many files and lines): left out where the line above already says it (a slice's Activity). */ head?: boolean }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [writing, setWriting] = useState<{ key: string; text: string } | null>(null);
   if (!files.length) {
@@ -51,16 +51,18 @@ export function Changes({ files, notes, onNotes, send, onOpen, empty }: { files:
   };
   return (
     <div className="k-changes">
-      <div className="k-changes-head">
-        <span className="k-label-text">
-          {files.length} file{files.length === 1 ? '' : 's'}
-        </span>
-        <span className="k-delta">
-          <span className="k-delta-add">+{added}</span>
-          <span className="k-delta-del">−{removed}</span>
-        </span>
-        {send ? <span className="k-changes-hint">Click a line to write a note to the agent that made it.</span> : null}
-      </div>
+      {head ? (
+        <div className="k-changes-head">
+          <span className="k-label-text">
+            {files.length} file{files.length === 1 ? '' : 's'}
+          </span>
+          <span className="k-delta">
+            <span className="k-delta-add">+{added}</span>
+            <span className="k-delta-del">−{removed}</span>
+          </span>
+          {send ? <span className="k-changes-hint">Click a line to write a note to the agent that made it.</span> : null}
+        </div>
+      ) : null}
       {files.map((file) => {
         const shown = open[file.path] ?? false;
         return (
@@ -81,11 +83,26 @@ export function Changes({ files, notes, onNotes, send, onOpen, empty }: { files:
                     <span className="k-delta-del">−{file.removed}</span>
                   </span>
                 )}
-                <span className="k-diff-who">{file.who ? `${file.who}${file.why ? ` · ${file.why}` : ''}` : 'Not committed yet: still being worked on'}</span>
+                {/* (who and why; who left out (empty) where the line above says it; a file not explained says so) */}
+                <span className="k-diff-who">
+                  {file.who === null ? (
+                    'Not committed yet: still being worked on'
+                  ) : (
+                    <>
+                      {file.who ? `${file.who} · ` : ''}
+                      {file.why ?? <span className="rl-muted">no reason given</span>}
+                    </>
+                  )}
+                </span>
               </button>
               {onOpen && file.status !== 'removed' ? (
                 <Button variant="quiet" title="Opens the file as it is now in Relay's viewer" onClick={() => onOpen(file.path)}>
                   Open
+                </Button>
+              ) : null}
+              {onHistory ? (
+                <Button variant="quiet" title="Which slices and agents changed it, when and why" onClick={() => onHistory(file.path)}>
+                  History
                 </Button>
               ) : null}
             </div>

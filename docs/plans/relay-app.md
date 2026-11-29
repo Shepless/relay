@@ -1,6 +1,6 @@
 # Relay as an app: the plan
 
-Status: **stage 1 (part A) built on `feat/app`, being tried by the owner on the sandbox projects; stage 2 (part B) built on `feat/one-kind-of-work`, 2026-11-28, to be tried; parts C to E not started. Relay is released once, as v1.0.0, when all five parts are built; argus is tried only then (owner, 2026-11-28).** It replaces the earlier draft "Making Relay fast"
+Status: **stage 1 (part A) built on `feat/app`, being tried by the owner on the sandbox projects; stage 2 (part B) and stage 3 (part C) built and tried by the owner, merged into `main` (2026-11-28/29); parts D and E not started. Relay is released once, as v1.0.0, when all five parts are built; argus is tried only then (owner, 2026-11-28).** It replaces the earlier draft "Making Relay fast"
 from the same day. When the owner agrees a part, what it decides moves into the three main documents as it is
 built (see [Keeping them true](../README.md#keeping-them-true)), and this plan moves to `docs/history/`.
 

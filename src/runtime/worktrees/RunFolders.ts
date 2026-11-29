@@ -7,6 +7,7 @@ import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { RuntimeLog } from '../store/StoreCore';
 import type { Milestones } from '../slices/Milestones';
+import { isWorking } from '../activity';
 import type { Worktrees } from './Worktrees';
 
 export type WorktreeChoice = 'run' | 'current' | 'new';
@@ -46,6 +47,11 @@ export class RunFolders {
     const existing = this.deps.store.getRun(run.id)?.worktreeId;
     const known = existing ? this.deps.worktrees.get(existing) : undefined;
     if (known?.state === 'ready') {
+      // One writer at a time in a copy (stage 3, C.1): two agents changing it at once would have their changes mixed
+      const writer = this.writes(input.task) ? this.writerIn(run, known.id, input.task.id) : undefined;
+      if (writer) {
+        throw new Error(`${writer} is already changing files in this job's copy. Only one agent may change it at a time: give this task once ${writer} has reported, or to a reviewer that only reads.`);
+      }
       return { cwd: this.inside(known.repoRoot, known.path, here.cwd), worktreeId: known.id };
     }
     let pending = this.creating.get(run.id);
@@ -91,6 +97,23 @@ export class RunFolders {
       });
     }
     return { cwd: this.inside(made.value.repoRoot, made.value.path, here.cwd), worktreeId: made.value.id };
+  }
+
+  /** An agent given this task may change files: anything but a review, or a task given to look only. */
+  private writes(task: Task): boolean {
+    const options = this.deps.store.taskOptions(task.id) as { lookOnly?: boolean } | undefined;
+    return task.role !== 'review' && !options?.lookOnly;
+  }
+
+  /** The agent at work in a job's copy that may change files, other than on `except`: there can be only one. */
+  private writerIn(run: Run, worktreeId: string, except: string): string | undefined {
+    const { store, journal } = this.deps;
+    const at = store.listRunDispatches(run.id).find((dispatch) => {
+      const task = dispatch.taskId === except ? undefined : store.getTask(dispatch.taskId);
+      const session = dispatch.sessionId ? journal.getSession(dispatch.sessionId) : undefined;
+      return !!task && isWorking(dispatch) && session?.worktreeId === worktreeId && this.writes(task);
+    });
+    return at?.agentName;
   }
 
   /** The coordinator's folder, carried over into the worktree (a chat can run in a subfolder of its repository). */

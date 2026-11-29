@@ -214,7 +214,7 @@ export function WorkingRows({ rows, now, empty }: { rows: { project?: ProjectTag
     <div className="k-hrows">
       {rows.map(({ project, entry, chat, open }) =>
         entry ? (
-          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${entry.milestone.id} · ${entry.n}`} title={entry.slice.title} line={[standingOf(entry).word, detailOf(entry)].filter(Boolean).join(' · ')} end={entry.at ? agoOf(entry.at, now) : null} onOpen={open} />
+          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${entry.milestone.id} · ${entry.n}`} title={entry.slice.title} line={[standingOf(entry).word, detailOf(entry), entry.slice.record?.live].filter(Boolean).join(' · ')} end={entry.at ? agoOf(entry.at, now) : null} onOpen={open} />
         ) : chat ? (
           <Row key={`${project?.id ?? ''}:${chat.sessionId}`} tone="work" project={project} n="Chat" title={chat.title} line={workingLine(chat.root) ?? `${chat.root.agent}: working`} end={agoOf(chat.startedAt, now)} onOpen={open} />
         ) : null,

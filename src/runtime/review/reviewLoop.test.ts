@@ -143,7 +143,7 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(fs.readFileSync(loop?.receiptPath as string, 'utf8'), receipt);
   });
 
-  test('deleting a chat removes it, its helpers and its jobs\' records for good; the files and other chats are untouched', async () => {
+  test('deleting a chat removes it and its helpers for good, not its jobs\' records; the files and other chats are untouched', async () => {
     world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }]);
     world.permissions = 'auto';
     runtime = await world.start();
@@ -165,9 +165,10 @@ suite('Review loop, checks and receipts', function () {
     const removed = await runtime.request('session.delete', { sessionId: lead.id });
     assert.deepEqual(removed.ok && removed.value.sessions.sort(), [lead.id, ...helpers].sort());
     assert.deepEqual(runtime.journal.listSessions().map((session) => session.id), [other.id]);
-    assert.deepEqual([runtime.orchestration.getRun(runId), runtime.orchestration.getLoop(loopId), runtime.orchestration.listRuns().length, runtime.journal.listItems(lead.id).length], [undefined, undefined, 0, 0]);
-    // The job's separate copy of the project is kept, without its job, and the project's files are as they were
-    assert.deepEqual([runtime.worktrees?.get(worktreeId)?.state, runtime.worktrees?.get(worktreeId)?.runId], ['ready', null]);
+    // (the record of the work stays with its slice: the job (stopped, as nothing is left to carry it on), its build-and-review and what was done in it)
+    assert.deepEqual([runtime.orchestration.getRun(runId)?.state, runtime.orchestration.getLoop(loopId)?.state, runtime.orchestration.listRuns().length, runtime.journal.listItems(lead.id).length], ['stopped', 'approved', 1, 0]);
+    // The job's separate copy of the project is kept, with its job, and the project's files are as they were
+    assert.deepEqual([runtime.worktrees?.get(worktreeId)?.state, runtime.worktrees?.get(worktreeId)?.runId], ['ready', runId]);
     assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
     // The other chat is whole, and the Dashboard still builds
     assert.equal(runtime.journal.listItems(other.id).length > 0, true);

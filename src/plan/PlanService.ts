@@ -754,6 +754,23 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         ].join('\n\n'),
         'Work out how to run this project',
       ),
+    /** A slice's Activity, with its plan as agreed (the engine's activityOf; the plan is read here, where the plans are). */
+    async activity(specPath: string) {
+      const root = rootOf();
+      if (!root) {
+        return [];
+      }
+      const spec = findSlice(load(root).roadmap, specPath)?.slice.spec;
+      const text = this.spec(specPath);
+      const answer = await runtime.request('slice.activity', { project: root, specPath, ...(text !== null ? { plan: { text, checks: spec?.acceptance.length ?? 0, agreed: !!spec?.agreedHash } } : {}) });
+      return answer.ok ? answer.value : [];
+    },
+    /** Which slices and agents changed a file of the project, when and why, newest first. */
+    async fileHistory(file: string) {
+      const root = rootOf();
+      const answer = root ? await runtime.request('file.history', { project: root, path: path.isAbsolute(file) ? path.relative(root, file).replace(/\\/g, '/') : file }) : undefined;
+      return answer?.ok ? answer.value : [];
+    },
     /** What happened to a slice and when, oldest first. */
     async history(specPath: string) {
       const root = rootOf();
