@@ -80,12 +80,17 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
     'host.window.full': async () => ({ problem: null }),
     'host.theme.get': async () => ({ theme: theme.get() }),
     'host.theme.set': async ({ theme: chosen }: { theme: Theme }) => (theme.set(chosen), {}),
-    'host.app.get': async () => prefs.get(),
-    'host.app.set': async (chosen: Partial<AppPrefs>) => {
+    'host.app.get': async () => ({ ...prefs.get(), newCore: runtime.newCore.on(env.root()) }),
+    'host.app.set': async (chosen: Partial<AppPrefs> & { newCore?: boolean }) => {
       for (const key of ['startAtLogin', 'notify'] as const) {
         if (typeof chosen[key] === 'boolean') {
           prefs.set(key, chosen[key]);
         }
+      }
+      // (Relay's new core, for this project: the one switch, kept in its store by `NewCore.set`)
+      const root = env.root();
+      if (typeof chosen.newCore === 'boolean' && root) {
+        await runtime.newCore.set(root, chosen.newCore);
       }
       return {};
     },

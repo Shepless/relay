@@ -515,7 +515,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         planReview: settings.planReview(),
         outcomeReview: settings.outcomeReview(),
         check: resolveProjectCheck(root).command ?? null,
-        offerTests: !resolveProjectCheck(root).command && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
+        // (on the new core "no tests" is what the baseline found, not a guess from the files: it installs, and has none)
+        offerTests: (runtime.newCore.on(root) ? runtime.newCore.baselineOf(root)?.state === 'no_tests' : !resolveProjectCheck(root).command) && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
+        core: runtime.newCore.view(root),
         news,
         recent,
         // (a slice listed before its spec is written is shown on its row, not as a fault)
@@ -558,6 +560,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       // (built and checked, with its work still on its way into the project: a second build would clash with it)
       if (finished.some((entry) => entry.specPath === slice.specPath && !landedOf(entry) && holdsWork(entry.runId))) {
         return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.', needsAgreement: null };
+      }
+      // The new core: no baseline, no builds. Said here once, in plain words, with what is missing (the plan's `core.need`)
+      const held = runtime.newCore.holds(root, slice.specPath);
+      if (held) {
+        return { problem: held, needsAgreement: null, waits: true };
       }
       // Builds that share the folder would write over each other; builds with their own copy are limited in number
       const under = runtime.activeSpecs().length;

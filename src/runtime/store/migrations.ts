@@ -692,4 +692,28 @@ CREATE TABLE project_chats (
 );
 `,
   },
+  {
+    // The new core's baseline (docs/plans/relay-core.md, rule 4; `NewCore`): ONE record for each project, written over
+    // by each run. The recipe that was run (install, test, what a copy is given, ports, data), how it went, when, how
+    // long, the end of the output, and the fingerprint of what the recipe was worked out from (`inputs`: when that
+    // changes, it is run again). `running_since` is set while a run is under way; the rest is the last finished one.
+    // (Numbered from 40: the versions below it are left for work under way on another branch; a gap is fine, versions
+    // are applied in order of their number.)
+    version: 40,
+    sql: `
+CREATE TABLE baselines (
+  project TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  recipe_json TEXT,
+  inputs TEXT,
+  commit_sha TEXT,
+  at INTEGER,
+  took_ms INTEGER,
+  tail TEXT,
+  missing_json TEXT NOT NULL DEFAULT '[]',
+  hooks_json TEXT NOT NULL DEFAULT '[]',
+  running_since INTEGER
+);
+`,
+  },
 ];

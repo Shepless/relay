@@ -96,7 +96,8 @@ export class RecordsCommitter {
  *    `.relay/` line in `.gitignore`. The commit is built from the project's last commit on an index of its own, so
  *    nothing the owner staged or changed goes into it, and none of the project's hooks run.
  * 3. The owner's own index and `.gitignore` are brought to match, keeping what they had staged or edited.
- * 4. Only then is `.relay/` taken off the disk.
+ * 4. Only then is `.relay/` taken off the disk, and only when every file in it is in the records, the same or older
+ *    (`removeLeftoverRecords`): a `.relay/` another tool wrote in since is left where it is, and said in the log.
  */
 export function moveRecordsOutOfProject(project: string, dir: string): { moved: true; files: number } | { moved: false; reason: string } {
   const source = path.join(project, '.relay');
@@ -155,8 +156,10 @@ export function moveRecordsOutOfProject(project: string, dir: string): { moved: 
         fs.rmSync(index, { force: true });
       }
       // 3. The owner's own index and .gitignore, to match: what they staged or edited is kept, with the same two changes
+      // (`-f`: without it git refuses an entry that differs from both the commit and the file, and leaves them ALL
+      // staged; with `--cached` it only ever touches the index. What is left anyway is looked for at every start)
       if (tracked) {
-        tryGit(project, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', '.relay']);
+        tryGit(project, ['rm', '-r', '-q', '-f', '--cached', '--ignore-unmatch', '--', '.relay']);
       }
       if (ignoreAfter !== headIgnore) {
         const staged = tryGit(project, [`show`, ':.gitignore']);
@@ -172,9 +175,53 @@ export function moveRecordsOutOfProject(project: string, dir: string): { moved: 
     }
   }
 
-  // 4. Off the disk, last of all
+  // 4. Off the disk, last of all, and only what the records hold
+  const left = removeLeftoverRecords(project, dir);
+  return left.removed ? { moved: true, files } : { moved: false, reason: `the project's .relay/ is kept: ${left.reason}` };
+}
+
+/**
+ * Takes a `.relay/` folder off the project's disk once Relay's own copy of the records is in use: only when every
+ * file in it is in the records too, the same or older there is nothing to lose (the records' copy is as new or
+ * newer). A file the records do not have, or one that differs and was written after the records' copy (another tool
+ * wrote there since the move), keeps the whole folder where it is, and the reason says which.
+ */
+export function removeLeftoverRecords(project: string, dir: string): { removed: true } | { removed: false; reason: string } {
+  const source = path.join(project, '.relay');
+  if (!fs.existsSync(source)) {
+    return { removed: true };
+  }
+  if (!recordsImported(dir)) {
+    return { removed: false, reason: 'Relay has no copy of the records yet' };
+  }
+  const unsafe: string[] = [];
+  const walk = (folder: string): void => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const from = path.join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== '.git') {
+          walk(from);
+        }
+        continue;
+      }
+      const rel = path.relative(source, from);
+      const kept = path.join(dir, rel);
+      try {
+        const same = fs.existsSync(kept) && fs.readFileSync(kept).equals(fs.readFileSync(from));
+        if (!same && !(fs.existsSync(kept) && fs.statSync(from).mtimeMs <= fs.statSync(kept).mtimeMs)) {
+          unsafe.push(rel.split(path.sep).join('/'));
+        }
+      } catch {
+        unsafe.push(rel.split(path.sep).join('/'));
+      }
+    }
+  };
+  walk(source);
+  if (unsafe.length) {
+    return { removed: false, reason: `${unsafe.length === 1 ? 'a file in it is' : `${unsafe.length} files in it are`} not in Relay's records, or newer than the records' copy (${unsafe.slice(0, 3).join(', ')}${unsafe.length > 3 ? ', …' : ''})` };
+  }
   fs.rmSync(source, { recursive: true, force: true });
-  return { moved: true, files };
+  return { removed: true };
 }
 
 /** Relay's own copy of a project's records has been made (its folder holds a commit). */

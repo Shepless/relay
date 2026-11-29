@@ -173,8 +173,9 @@ export const hostRequests = {
   'host.theme.get': { params: z.object({}), result: z.object({ theme: z.enum(THEMES).nullable() }) },
   'host.theme.set': { params: z.object({ theme: z.enum(THEMES) }), result: z.object({}) },
   /** The Relay app's own settings (Settings › General): start at log-in, and notifications for what needs the owner. Null inside VS Code. */
-  'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean() }).nullable() },
-  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional() }), result: z.object({}) },
+  // (`newCore`: whether Relay's new core is on for THIS project, docs/plans/relay-core.md; the rest are the app's own)
+  'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean(), newCore: z.boolean().optional() }).nullable() },
+  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional(), newCore: z.boolean().optional() }), result: z.object({}) },
   /** Takes the project shown out of the Relay app, after asking. Its folder is not touched; its records are kept. */
   'host.project.remove': { params: z.object({}), result: z.object({ removed: z.boolean() }) },
   /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */

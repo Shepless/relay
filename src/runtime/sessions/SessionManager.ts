@@ -9,6 +9,7 @@ import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/ite
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
 import { ownQuestion } from '../../shared/questions';
 import { splitSummary } from '../../shared/summary';
+import type { FileChange } from '../../shared/contracts/changes';
 import type { Changes } from '../changes/Changes';
 import type { Tier } from '../review/risk';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
@@ -36,6 +37,15 @@ export interface SessionManagerDeps {
   preambleFor?(session: Session): string | undefined;
   /** For an agent working in a job's own copy of the project: the project folder the copy was made from. */
   projectOf?(session: Session): string | undefined;
+  /**
+   * The new core (docs/plans/relay-core.md, rule 1): no agent writes in the project folder. `looksOnly` says a chat
+   * is held to read only because its folder is the project folder; `watch`, called before each of its replies,
+   * gives what puts back after it the files its own steps changed there (`runtime/core/seal.ts`).
+   */
+  projectFolder?: {
+    looksOnly(session: Session): boolean;
+    watch(session: Session, folder: string): Promise<((input: { before: string; files: FileChange[]; steps: string[] }) => Promise<{ back: string[]; left: FileChange[] }>) | undefined>;
+  };
   mcpServersFor?(session: Session): McpServerSpec[];
   /**
    * What the session's agent file asks for: the model, effort and mode to run on, and whether the
@@ -518,7 +528,10 @@ export class SessionManager {
     }
     const runner = this.deps.journal.getSession(session.id)?.runner;
     const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
-    live.access = runner?.lookOnly ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions === 'ask' ? 'ask' : 'auto';
+    // (in the project folder of a project on the new core every chat only looks, whatever its agent may usually do;
+    // one given work that changes files outside it, knowledge kept in Relay's records, keeps its level and is watched)
+    const sealed = !runner?.mayChange && this.deps.projectFolder?.looksOnly(this.deps.journal.getSession(session.id) ?? session) === true;
+    live.access = runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions === 'ask' ? 'ask' : 'auto';
     live.readOnly = live.access === 'read';
     let options = reported;
     const apply = async (category: RunnerOption['category'], value: string | undefined, name: string) => {
@@ -1095,6 +1108,9 @@ export class SessionManager {
       if (before) {
         journal.setTurnTree(next.id, 'before', before);
       }
+      // A chat in the project folder of a project on the new core: what its steps change there is put back after the reply
+      const asked = journal.getSession(sessionId);
+      const watch = folder && before && asked && !asked.worktreeId ? await this.deps.projectFolder?.watch(asked, folder).catch(() => undefined) : undefined;
 
       // (a stop that arrived while the snapshot was taken is honoured without bothering the runner)
       const prompt = this.promptFor(sessionId, next, live);
@@ -1110,7 +1126,22 @@ export class SessionManager {
         const after = await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id });
         if (after) {
           journal.setTurnTree(next.id, 'after', after);
-          const files = await this.deps.changes.diff(folder, before, after);
+          let files = await this.deps.changes.diff(folder, before, after);
+          if (watch && files.length) {
+            const steps = journal
+              .listTurnItems(next.id)
+              .filter((item) => item.kind === 'tool_call')
+              .map((item) => JSON.stringify(item.payload).replace(/\\\\/g, '/'));
+            const done = await watch({ before, files, steps });
+            if (done.back.length) {
+              journal.setTurnTree(next.id, 'after', (await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id })) ?? after);
+              journal.upsertItem({ sessionId, itemId: `${next.id}:project-folder`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_put_back', files: done.back, projectFolder: true } });
+              this.deps.guarded?.(sessionId);
+              log.warn('session.project_folder_put_back', { sessionId, turnId: next.id, files: done.back.length });
+            }
+            // (what is left is what no step named: said as a change in the folder, and committed as one made outside Relay at the next merge)
+            files = done.left;
+          }
           // A read-only agent that changed files anyway, in a job's own copy of the project: nobody
           // else works there during its reply, so the files are simply put back as they were.
           const putBack = files.length > 0 && live.readOnly && !!journal.getSession(sessionId)?.worktreeId;

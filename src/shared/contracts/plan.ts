@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { coreViewSchema } from './core';
 import { failureSchema, sliceDeliveredSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 
 /**
@@ -129,6 +130,8 @@ export const planSchema = z.object({
    * answered it (Add it makes a Side Request; Not now is never asked again).
    */
   offerTests: z.boolean().optional(),
+  /** The new core, when it is on for this project: its baseline, why nothing builds when nothing can, and what was changed outside Relay. */
+  core: coreViewSchema.optional(),
   /** Slices that were built and checked a short while ago, newest first, each with what can be built next. */
   news: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable(), next: z.object({ specPath: z.string(), title: z.string() }).nullable() })),
   /** The last few slices built and checked, newest first, whenever that was and whatever milestone: the Dashboard's Recently completed. */

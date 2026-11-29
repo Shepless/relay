@@ -294,6 +294,17 @@ async function main(): Promise<void> {
     }
     projectLog.info('app.state_imported', { keys: Object.keys(state).length });
   }
+  // Relay's own leftovers in the project's index (`.relay/` entries the records' move left staged) are looked for at
+  // every start, for every project whose records are outside it, and taken out: they stopped every merge (tiktok, 2026-11-29)
+  if (ownRecords) {
+    const unstaged = await runtime.newCore.unstageLeftovers(entry.root);
+    if (unstaged) {
+      projectLog.info('app.records_unstaged', { entries: unstaged });
+    }
+  }
+  // The new core (docs/plans/relay-core.md): on for a project added to Relay from now on, off for one Relay already
+  // had, until the owner says otherwise in Settings › General. Said once; never changed here after
+  await runtime.newCore.decideDefault(entry.root, store.fresh);
   await runtime.start();
   projectLog.info('app.engine_started', { project: entry.root });
 
