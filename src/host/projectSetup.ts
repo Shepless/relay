@@ -2,6 +2,7 @@ import { git, gitText } from '../runtime/git/Git';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveProjectCheck } from '../runtime/checks/projectCheck';
+import { recordsInProject, recordsRoot } from '../runtime/records';
 import type { SetupItem } from '../shared/contracts/projectSetup';
 
 /**
@@ -45,7 +46,7 @@ export async function inspectProject(root: string, facts: { agentErrors: string[
 function checkItem(root: string): SetupItem {
   const known = resolveProjectCheck(root);
   if (known.command) {
-    return { id: 'check', state: 'ok', title: 'Tests', detail: `Relay tests each build with \`${known.command}\`${known.source === 'rules' ? ' (from .relay/rules.md)' : ' (found in the project\'s files)'}.`, actions: [] };
+    return { id: 'check', state: 'ok', title: 'Tests', detail: `Relay tests each build with \`${known.command}\`${known.source === 'rules' ? (recordsInProject(root) ? ' (from .relay/rules.md)' : ' (from this project\'s rules)') : ' (found in the project\'s files)'}.`, actions: [] };
   }
   const suggested = suggestCheck(root);
   return suggested
@@ -119,7 +120,7 @@ export async function copiesNeeded(root: string): Promise<{ link: string[]; copy
 
 function readCopies(root: string): { link: string[]; copy: string[]; rest: Record<string, unknown> } {
   try {
-    const parsed = JSON.parse(read(path.join(root, '.relay', 'worktrees.json')) || '{}') as Record<string, unknown>;
+    const parsed = JSON.parse(read(path.join(recordsRoot(root), 'worktrees.json')) || '{}') as Record<string, unknown>;
     const list = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
     return { link: list(parsed.link), copy: list(parsed.copy), rest: parsed };
   } catch {
@@ -141,13 +142,13 @@ async function copiesItem(root: string): Promise<SetupItem> {
   return { id: 'copies', state: 'todo', title: 'Copies for builds', detail: `Each build works in its own copy of the project, made from git, so it would be missing ${list(missing)}. Without ${missing.length === 1 ? 'it' : 'them'} its tests cannot run.`, actions: [{ id: 'writeCopies', label: 'Give copies what they need' }] };
 }
 
-/** Writes what a copy needs into `.relay/worktrees.json`, keeping what is there already. */
+/** Writes what a copy needs into the records' `worktrees.json` (wherever the records are kept), keeping what is there already. */
 export async function fixCopies(root: string): Promise<void> {
   const needed = await copiesNeeded(root);
   const have = readCopies(root);
   const next = { ...have.rest, link: [...new Set([...have.link, ...needed.link])], copy: [...new Set([...have.copy, ...needed.copy])] };
-  fs.mkdirSync(path.join(root, '.relay'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.relay', 'worktrees.json'), `${JSON.stringify(next, null, 2)}\n`);
+  fs.mkdirSync(recordsRoot(root), { recursive: true });
+  fs.writeFileSync(path.join(recordsRoot(root), 'worktrees.json'), `${JSON.stringify(next, null, 2)}\n`);
 }
 
 // ---- A roadmap ----------------------------------------------------------------------------------
@@ -160,7 +161,8 @@ export function planDocument(root: string): string | undefined {
 }
 
 function roadmapItem(root: string): SetupItem {
-  if (fs.existsSync(path.join(root, '.relay', 'roadmap.md'))) {
+  // (the records: in the app they are kept outside the project, and its own `.relay/` says nothing)
+  if (fs.existsSync(path.join(recordsRoot(root), 'roadmap.md'))) {
     return { id: 'roadmap', state: 'ok', title: 'Roadmap', detail: 'Relay\'s Roadmap shows this project\'s roadmap.', actions: [] };
   }
   const plan = planDocument(root);
@@ -189,7 +191,7 @@ async function currentBranch(root: string): Promise<string | undefined> {
 
 /** The project's rules ask for each change on a branch of its own. */
 function wantsBranches(root: string): boolean {
-  return /(own|separate|new|feature) branch|branch per (change|task|feature)|every change on (its|a)/i.test(read(path.join(root, '.relay', 'rules.md')));
+  return /(own|separate|new|feature) branch|branch per (change|task|feature)|every change on (its|a)/i.test(read(path.join(recordsRoot(root), 'rules.md')));
 }
 
 /** Makes a branch from where the project is, and checks it out (the user's own changes come along). */

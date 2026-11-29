@@ -125,6 +125,46 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.notStrictEqual(answer.problem, "That topic is not one of this project's own.");
   });
 
+  test('a project whose roadmap is in the records outside it is not offered one, whatever plan document it keeps', async () => {
+    const { root, records } = inTheApp();
+    fs.writeFileSync(path.join(root, 'IMPLEMENTATION_PLAN.md'), '# The plan\n');
+    const { inspectProject } = await import('../host/projectSetup');
+    const before = (await inspectProject(root, { agentErrors: [], buildAtOnce: 2 })).find((item) => item.id === 'roadmap');
+    assert.deepStrictEqual(before?.actions.map((action) => action.id), ['roadmapFrom'], 'with no roadmap, the plan document is offered');
+    fs.mkdirSync(records, { recursive: true });
+    fs.writeFileSync(path.join(records, 'roadmap.md'), '# Roadmap\n\n## m1: First\n\n- status: active\n');
+    const after = (await inspectProject(root, { agentErrors: [], buildAtOnce: 2 })).find((item) => item.id === 'roadmap');
+    assert.strictEqual(after?.state, 'ok');
+    assert.deepStrictEqual(after?.actions, []);
+    // (and a `.relay/roadmap.md` left in the project itself says nothing in the app)
+    fs.rmSync(path.join(records, 'roadmap.md'));
+    fs.mkdirSync(path.join(root, '.relay'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.relay', 'roadmap.md'), '# Old\n');
+    assert.strictEqual((await inspectProject(root, { agentErrors: [], buildAtOnce: 2 })).find((item) => item.id === 'roadmap')?.state, 'todo');
+  });
+
+  test('what a build\'s copy needs is read from, and written to, the records outside the project', async () => {
+    const { root, records } = inTheApp();
+    const { fixCopies, inspectProject } = await import('../host/projectSetup');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root });
+    fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n.env\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'start');
+    fs.mkdirSync(path.join(root, 'node_modules', 'left-pad'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'node_modules', 'left-pad', 'index.js'), '');
+    fs.writeFileSync(path.join(root, '.env'), 'KEY=1\n');
+    const copies = async () => (await inspectProject(root, { agentErrors: [], buildAtOnce: 2 })).find((item) => item.id === 'copies');
+    assert.strictEqual((await copies())?.state, 'todo');
+    // (what the records already say is kept, and read: the folder is not asked for twice)
+    fs.mkdirSync(records, { recursive: true });
+    fs.writeFileSync(path.join(records, 'worktrees.json'), JSON.stringify({ link: ['node_modules'], setup: ['npm ci'] }));
+    assert.match((await copies())?.detail ?? '', /missing \.env\./);
+    await fixCopies(root);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(records, 'worktrees.json'), 'utf8')), { link: ['node_modules'], setup: ['npm ci'], copy: ['.env'] });
+    assert.strictEqual(fs.existsSync(path.join(root, '.relay')), false, 'nothing written into the project');
+    assert.strictEqual((await copies())?.state, 'ok');
+  });
+
   test('opening the setup card tells the screens', () => {
     const { screens } = inTheApp();
     screens.openSetup();
