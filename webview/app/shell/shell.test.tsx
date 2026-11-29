@@ -21,7 +21,7 @@ import { movedFrom } from '../next/GitPanel';
 import { Changes, FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
-import { ProductList, ProductPage, type ProductPick } from './Product';
+import { ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
 import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
@@ -564,9 +564,9 @@ suite('The plan: outcome, checks and tasks', () => {
 suite('The full layout: getting around', () => {
   const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
 
-  test('the rail has nine sections, Home first, with Settings last; five of them have a list, and Home, the Roadmap and the Board are drawn on the whole middle', () => {
+  test('the rail has nine sections, Home first, with Settings last; four of them have a list, and Home, the Roadmap and the Board are drawn on the whole middle', () => {
     assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Product', 'Roadmap', 'Board', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
-    assert.deepEqual(LISTED, ['product', 'chats', 'agents', 'usage', 'knowledge']);
+    assert.deepEqual(LISTED, ['chats', 'agents', 'usage', 'knowledge']);
     assert.deepEqual(CANVASED, ['slices', 'roadmap', 'board']);
     // (closing the panel over them puts what was picked there away)
     assert.equal(shown(go.unpick(go.pick(go.section(START, 'roadmap'), sliceView('a.md')))), undefined);
@@ -888,18 +888,26 @@ suite('Product (the approved design)', () => {
   ];
   const page = (run: never, picked: ProductPick = { page: 'overview' }, list = services) => renderToStaticMarkup(<ProductPage bridge={bridge} project="argus" running={run} services={list} picked={picked} onPick={noop} act={act} entries={entries} now={NOW} />);
 
-  test('Overview: running at its address, with Open in browser, Restart and Stop; a stopped service said; its services as tiles', () => {
+  test('one page (the owner, 2026-11-29): its state once, as its name with its address, and Open in browser, Restart and Stop; a stopped service said; its services one line each', () => {
     const html = page(running('running'));
     assert.match(html, /<footer class="editor-actions">.*>Open in browser<\/button>.*>Restart<\/button>.*Stop<\/button><\/footer>/);
-    assert.match(html, /argus · the running product.*<h1 class="k-heading">Running at 127\.0\.0\.1:3000<\/h1>/);
+    assert.match(html, /<h1 class="k-page-title">Running<\/h1><span class="k-line"><code[^>]*>127\.0\.0\.1:3000<\/code><span class="rl-muted">since /);
+    assert.doesNotMatch(html, /the running product|What’s in it/);
+    assert.equal((html.match(/>Running</g) ?? []).length, 3, 'the product once, and its two services that run');
     assert.match(html, /<h3>backup-trial stopped<\/h3>.*See its log/);
-    assert.equal((html.match(/class="rl-tile"/g) ?? []).length, 3);
-    assert.match(html, /What’s in it, newest first/);
+    assert.match(html, /<span class="rl-mono">web<\/span><span class="rl-mono">:3000<\/span><span class="rl-muted">Running<\/span>/);
+    assert.match(html, /Your data.*No backups yet\..*>Backups<\/button>.*How it runs.*From your project folder, with its own start command, at 127\.0\.0\.1:3000\..*>Details<\/button>/);
   });
 
-  test('Overview: stopped, Start is the one main button; a start that failed says why and offers what it printed', () => {
-    assert.match(page(running('stopped')), /<h1 class="k-heading">Stopped<\/h1>.*Start it to try your project as it is now/);
-    assert.match(page(running('stopped')), /class="k-btn k-btn-primary"[^>]*>.*Start<\/button>/);
+  test('stopped: Start is the one main button; what came in since it last ran, in Home\'s Done look; a start that failed says why', () => {
+    const stopped = page(running('stopped'));
+    assert.match(stopped, /<h1 class="k-page-title">Stopped<\/h1>.*Start it to try argus as it is now/);
+    assert.match(stopped, /class="k-btn k-btn-primary"[^>]*>.*Start<\/button>/);
+    // (never run: what was added in the last 7 days)
+    assert.match(stopped, /Added in the last 7 days.*class="k-hrows".*Core backend/);
+    // (stopped after a run: what came in since then; nothing new, no part)
+    const ranLater = running('stopped', { run: { target: 'main', state: 'stopped', url: null, reason: null, copied: false, startedAt: NOW } });
+    assert.doesNotMatch(page(ranLater), /New since it last ran|Added in the last/);
     assert.match(page(running('failed')), /<h3>It did not start: port 3000 is in use<\/h3>.*See what it printed/);
   });
 
@@ -912,12 +920,6 @@ suite('Product (the approved design)', () => {
     assert.match(service, /<h3>Stopped · exit code 1<\/h3>.*Log · newest last.*role="switch"/);
   });
 
-  test("Product's list: Overview, Your data, Set-up and Services; the one open is marked", () => {
-    const html = renderToStaticMarkup(<ProductList running={running('running')} services={services} backups={[]} picked={{ page: 'service', name: 'db' }} onPick={noop} />);
-    assert.match(html, /Overview.*Running at 127\.0\.0\.1:3000 · since.*Your data.*Backups.*None yet.*Set-up.*How it runs.*docker compose up -d.*Services.*2 of 3 running/);
-    assert.equal((html.match(/aria-current="true"/g) ?? []).length, 1);
-    assert.match(html, /aria-current="true"[^>]*><span class="rl-dot rl-dot-done"[^>]*><\/span><b class="rl-mono">db<\/b>/);
-  });
 });
 
 suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {

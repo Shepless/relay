@@ -19,7 +19,7 @@ import type { GitCommit } from '../../../src/shared/contracts/git';
 import type { InboxActions } from '../next/Needs';
 import type { RoadmapActions } from '../next/Roadmap';
 import { useRunning } from '../next/RunControl';
-import { ProductList, ProductPage, type ProductActions, type ProductPick } from './Product';
+import { ProductPage, type ProductActions, type ProductPick } from './Product';
 import type { ProductService } from '../../../src/shared/contracts/product';
 import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
 import { AgentEditor } from '../team/AgentEditor';
@@ -45,7 +45,8 @@ export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'chats' | 'ag
 /** (in the approved design's order; running the product has its own section, Product) */
 export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['product', 'Product'], ['roadmap', 'Roadmap'], ['board', 'Board'], ['chats', 'Chats'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['agents', 'Agents'], ['usage', 'Subscriptions']];
 /** The sections with a list beside what is selected; the rest take the width. */
-export const LISTED: Section[] = ['product', 'chats', 'agents', 'usage', 'knowledge'];
+// (Product is one page with no list: the owner, 2026-11-29)
+export const LISTED: Section[] = ['chats', 'agents', 'usage', 'knowledge'];
 /** The sections drawn on the whole middle, what is opened on them sliding over their right (the owner, 2026-11-27). */
 export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
 
@@ -475,7 +476,8 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     }
     return undefined;
   })();
-  const base = ((picked) => (picked && there(picked) ? picked : first))(place.picked[place.section]);
+  // (Product has no list: its pages open in place over its one page, never as a pick)
+  const base = ((picked) => (picked && there(picked) && place.section !== 'product' ? picked : first))(place.picked[place.section]);
   const view = [...place.over].reverse().find(there) ?? base;
   const isOver = place.over.some(there);
 
@@ -543,8 +545,6 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         now={now}
         empty={plan.plan && !plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
       />
-    ) : place.section === 'product' ? (
-      <ProductList running={running} services={productServices ?? []} backups={running.view?.backups ?? []} picked={picked?.kind === 'product' ? picked : { page: 'overview' }} onPick={(chosen) => pick({ kind: 'product', ...chosen })} />
     ) : place.section === 'chats' ? (
       <ChatList rows={chats} shown={shownIn} selected={picked?.kind === 'chat' ? picked.id : undefined} onPick={(id) => pick({ kind: 'chat', id })} onNew={() => pick({ kind: 'chat', id: 'new' })} now={now} old={old.length} onDeleteOld={deleteOld} />
     ) : place.section === 'usage' ? (
@@ -572,7 +572,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       }
       if (place.section === 'product') {
         // (running the product has its own section; nothing picked yet, its overview)
-        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => pick({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
@@ -589,7 +589,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     }
     switch (view.kind) {
       case 'product':
-        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => pick({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
       case 'slice':
         return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} now={now} entries={entries} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
       case 'need': {
