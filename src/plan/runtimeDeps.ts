@@ -271,6 +271,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       // Approved work of a slice is merged by the engine itself (the setting can turn this off)
       autoMerge: () => (options.autoMerge ? options.autoMerge() : settings.addWhenChecked()),
       outcomeReview: () => settings.outcomeReview(),
+      fullRunBudget: () => settings.fullRunBudget(),
       // The project's roadmap as its files say it now: which milestone a slice belongs to, and when a milestone's slices are all done
       roadmapFor: (project) => {
         try {

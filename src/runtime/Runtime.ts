@@ -38,6 +38,7 @@ import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
+import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory } from './board/activity';
@@ -124,6 +125,8 @@ export interface RuntimeDeps {
   roadmapStatus?(folder: string): string;
   /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+  /** A project's budget for its full test run, in minutes (`tests.fullRunBudget`). */
+  fullRunBudget?(project: string): number;
   /** How a slice's plan says it is built: its title, the paths it may change, and the reviewers the Lead named in it. */
   slicePlan?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[] } | undefined;
   /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
@@ -228,6 +231,9 @@ export class Runtime {
   private readonly core: StoreCore;
   /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
   readonly projectState: ProjectState;
+  /** The full test run and its time budget (D.6). */
+  readonly fullRuns: FullRuns;
+  private fullRunTimer: NodeJS.Timeout | undefined;
   private readonly gitRunner: GitRunner;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -617,6 +623,16 @@ export class Runtime {
           }
         }
       },
+    });
+    this.fullRuns = new FullRuns({
+      core: this.core,
+      commands: this.commands,
+      consents: this.consents,
+      state: this.projectState,
+      log,
+      budgetMinutes: (project) => deps.fullRunBudget?.(project) ?? 3,
+      busy: (project) => this.sliceRecords.list(project).some((record) => ['building', 'checking', 'reviewing', 'merging'].includes(record.state)),
+      sliceState: (project, specPath) => this.sliceRecords.get(project, specPath)?.state,
     });
     this.slices = new SliceRuns({
       store: this.orchestration,
@@ -1177,6 +1193,7 @@ export class Runtime {
           startingSlices.delete(spec);
         }
       },
+      'tests.standing': (params) => this.fullRuns.standing(params.project),
       'slices.list': (params) => this.sliceRecords.list(params.project).map((record) => this.sliceRecords.view(record)),
       'slice.history': (params) => this.sliceRecords.history(params.project, params.specPath),
       'slice.evidence': (params) => ({ evidence: this.sliceRecords.evidence(params.project, params.specPath), revisions: this.sliceRecords.revisions(params.project, params.specPath) }),
@@ -2177,6 +2194,14 @@ export class Runtime {
     });
     void this.keepRelayFolder().catch(() => undefined);
     this.milestones.start();
+    // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
+    const time = () => {
+      for (const { project } of this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices')) {
+        void this.fullRuns.consider(project).catch(() => undefined);
+      }
+    };
+    this.fullRunTimer = setInterval(time, 10 * 60_000);
+    this.fullRunTimer.unref?.();
     return report;
   }
 
@@ -2304,6 +2329,7 @@ export class Runtime {
   async shutdown(): Promise<void> {
     this.sliceRecords.stop();
     clearTimeout(this.relaySoon);
+    clearInterval(this.fullRunTimer);
     this.milestones.stop();
     this.toolServer.stop();
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop

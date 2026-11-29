@@ -45,7 +45,7 @@ which reports each committed change to the store. Parameters are checked against
 - `src/runtime/store/StoreCore.ts` is the only connection and the only writer. It runs transactions and hands
   each committed change to listeners. Most of the engine reacts to those change events.
 - **Migrations are forward-only** (`src/runtime/store/migrations.ts`). Each has a version number. A released
-  migration is never edited; a change to the schema is a new entry with the next number. There are 27 today. A
+  migration is never edited; a change to the schema is a new entry with the next number. There are 28 today. A
   database written by a newer Relay is left untouched and reported.
 - `src/runtime/store/transitions.ts` lists, for chats, turns, jobs, tasks, test runs, review loops, processes
   and worktrees, which state may follow which. A move that is not listed is refused. Slices and milestones are
@@ -236,7 +236,13 @@ Details that matter:
 - **Other ways it ends early:** the builder changed nothing when asked to fix it, the builder said it could not
   do the work, the tests were not allowed to run, or a reviewer kept giving no verdict.
 - **A reviewer that changes files** when it is read only is not counted, whatever it said.
-- **A project with no test command** is built and checked without tests, and the chat says so.
+- **A project with no test command** is built and checked without tests, and the chat says so. Its slices are
+  "not proven by tests", get at least a normal check, and the owner is offered once to have tests set up (a Side
+  Request; Not now is never asked again).
+- **The full test run** (`full-check-command:` in the rules, else the check command) is timed by Relay when nothing is
+  being built, at most once a day and again after a milestone is done, in `test_runs`. It never holds a slice up.
+  Over its budget (`tests.fullRunBudget`, 3 minutes unless the project says otherwise) Relay files one Side Request,
+  "Bring the test run back under N minutes", and no second while that one is not done.
 
 ### Checks, evidence and revisions
 
@@ -424,6 +430,8 @@ added to a screen.
 | Who changed a file of a slice and why | `FileChanges.reasons` in `src/runtime/slices/FileChanges.ts` | The slice's one commit, its Changes tab |
 | How big a check a slice gets (small, normal, ui, risky) | `riskOf` in `src/runtime/review/risk.ts`, before the build from its lanes and after it from the change (the higher counts) | The review loop (who checks it), the slice's record (`tier`), the slice's page |
 | Where each point a check raised stands (open, fixed, disputed, dropped) | `ReviewLoop` (`answered`, `raised`), in `review_findings`; `loopVerdict` counts a reviewer whose musts are all settled as approving | The loop, the receipt, the slice's failure (`sides`), its Activity |
+| When the full test run is timed (idle, at most once a day, again after a milestone is done), and whether it is over its budget | `FullRuns` in `src/runtime/checks/FullRuns.ts`, in `test_runs`; the command is `full-check-command:` in the rules (`resolveFullCheck`), else the check command | Settings › Tests; over budget, the one Side Request it files |
+| Whether a project is offered, once, to have its tests set up | `offerTests` on the plan (no test command found, not yet answered), a need of its own in `needsOf` | Home's Actions required |
 | How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its

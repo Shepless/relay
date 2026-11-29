@@ -615,7 +615,7 @@ export class SliceRecords {
     const mergeWaits = record.state === 'merging' && !(record.runId && store.landingOf(record.runId)?.state === 'adding') && !this.deps.autoMerge();
     // (what its agent at work is doing this minute: the one rule, liveStep)
     const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: this.deps.journal }, record.runId) : null;
-    return { ...record, mergeWaits, live, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
+    return { ...record, mergeWaits, live, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
   }
 
   /**

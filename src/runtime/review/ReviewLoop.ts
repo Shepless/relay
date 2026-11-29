@@ -885,6 +885,10 @@ export class ReviewLoop {
     const ruled = built ? change.files.map((file) => file.path).filter((path) => this.deps.requiredReviewersFor?.([path], this.folderOf(run)).length) : [];
     const rules: RiskRules = { ...own, reviewed: [...(own.reviewed ?? []), ...ruled], noTests: !resolveProjectCheck(project, input.check).command, namedReviewers: input.reviewers.length };
     const before = (store.getLoop(loopId) as Loop).config.tier;
+    // (a project with no tests Relay can run: its slices are not proven by tests, said on the slice, D.8)
+    if (rules.noTests !== ((store.getLoop(loopId) as Loop).config.noTests === true)) {
+      store.setLoopConfigFlag(loopId, 'noTests', rules.noTests === true);
+    }
     const tier = higherTier(isTier(before) ? before : undefined, riskOf(change, rules).tier);
     if (tier !== before) {
       store.setLoopConfigFlag(loopId, 'tier', tier);

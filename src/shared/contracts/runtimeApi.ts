@@ -221,6 +221,16 @@ export const runtimeRequests = {
   /** Starts a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff. */
   'slice.start': { params: z.object({ specPath: z.string().min(1), cwd: z.string().min(1), agentName: z.string().min(1) }), result: z.object({ sessionId: z.string(), runId: z.string() }) },
   /** The engine's record of each slice of a project that has been started: the only truth about where a slice is. One with no record is planned. */
+  /** The project's full test run against its budget (D.6): the last timed run, the budget, the command. */
+  'tests.standing': {
+    params: z.object({ project: z.string().min(1) }),
+    result: z.object({
+      last: z.object({ id: z.string(), project: z.string(), command: z.string(), startedAt: z.number(), endedAt: z.number().nullable(), passed: z.number().nullable(), failed: z.number().nullable(), slowest: z.array(z.object({ name: z.string(), ms: z.number() })) }).nullable(),
+      budgetMinutes: z.number(),
+      command: z.string().nullable(),
+      over: z.boolean(),
+    }),
+  },
   'slices.list': { params: z.object({ project: z.string().min(1) }), result: z.array(sliceViewSchema) },
   /** What happened to a slice and when, oldest first: each move, each clash, each retry. */
   'slice.history': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },

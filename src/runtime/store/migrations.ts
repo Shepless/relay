@@ -625,4 +625,22 @@ CREATE INDEX review_findings_loop ON review_findings (loop_id, id);
 CREATE INDEX review_findings_run ON review_findings (run_id, id);
 `,
   },
+  {
+    // The full test run, timed by Relay when the project is idle (stage 4, D.6), so the suite never grows into a slow
+    // release: its command, how long it took, how many passed and failed, and its slowest tests when the runner says.
+    version: 28,
+    sql: `
+CREATE TABLE test_runs (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  command TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  passed INTEGER,
+  failed INTEGER,
+  slowest_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX test_runs_project ON test_runs (project, started_at);
+`,
+  },
 ];

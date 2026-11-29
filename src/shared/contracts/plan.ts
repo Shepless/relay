@@ -109,6 +109,11 @@ export const planSchema = z.object({
   limit: z.number(),
   /** The command Relay runs to test a build of this project, or null when it knows none (builds are then not tested by Relay). */
   check: z.string().nullable(),
+  /**
+   * The one-time offer to set up tests (D.8): the project has no test command Relay can find, and the owner has not yet
+   * answered it (Add it makes a Side Request; Not now is never asked again).
+   */
+  offerTests: z.boolean().optional(),
   /** Slices that were built and checked a short while ago, newest first, each with what can be built next. */
   news: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable(), next: z.object({ specPath: z.string(), title: z.string() }).nullable() })),
   /** The last few slices built and checked, newest first, whenever that was and whatever milestone: the Dashboard's Recently completed. */

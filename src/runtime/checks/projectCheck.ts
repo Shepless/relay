@@ -68,6 +68,22 @@ function detectNodeTestCommand(cwd: string): string | undefined {
 }
 
 /**
+ * The command that runs a project's whole test suite (D.6): the `full-check-command:` line of its `.relay/rules.md`,
+ * found as the check command is, else its check command.
+ */
+export function resolveFullCheck(cwd: string): ResolvedProjectCheck {
+  const rulesText = readText(nodePath.join(recordsRoot(cwd), 'rules.md'));
+  for (const line of rulesText.split(/\r?\n/)) {
+    const m = /^full-check-command\s*:\s*(.+)$/i.exec(line.trimEnd());
+    const cmd = m ? stripWrapping(m[1].replace(/\s+#.*$/, '')) : '';
+    if (cmd) {
+      return cmd.toLowerCase() === 'none' ? { command: undefined, source: 'rules', label: 'none' } : { command: cmd, source: 'rules', label: cmd };
+    }
+  }
+  return resolveProjectCheck(cwd);
+}
+
+/**
  * Resolve the check command for `cwd`.
  * - `'none'` disables checking explicitly.
  * - Any other non-`'auto'` explicit command is used verbatim.

@@ -9,6 +9,7 @@ import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, mil
 import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
 import { hadLastWord } from '../roadmap/Finished';
+import { OFFER_KEY } from '../runtime/checks/FullRuns';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
@@ -495,6 +496,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         planReview: settings.planReview(),
         outcomeReview: settings.outcomeReview(),
         check: resolveProjectCheck(root).command ?? null,
+        offerTests: !resolveProjectCheck(root).command && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
         news,
         recent,
         // (a slice listed before its spec is written is shown on its row, not as a fault)
@@ -1110,6 +1112,47 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       return problem;
     },
+    /**
+     * The owner's answer to "Set up tests for this project" (D.8): Add it saves a Side Request that sets them up;
+     * Not now is remembered, and it is never offered again.
+     */
+    async setUpTests(answer: 'add' | 'not_now'): Promise<string | null> {
+      const root = rootOf();
+      if (!root) {
+        return 'Open a project folder first.';
+      }
+      if (answer === 'add') {
+        const saved = await this.saveSlice(
+          {
+            milestone: SIDE_REQUESTS.id,
+            title: 'Set up tests for this project',
+            plan: [
+              '## Outcome',
+              '',
+              "The project has tests that Relay runs on every slice, so its slices are proven by tests.",
+              '',
+              '## Acceptance',
+              '',
+              "- [ ] One command runs the project's tests, named as `check-command:` in its rules (proof: by hand | id: check-command)",
+              "- [ ] A first test covers what the project already does, and passes (proof: tests | id: first-test)",
+              '',
+              '## Tasks',
+              '',
+              '- [ ] Choose the test runner the project\'s language usually uses, with no real network and nothing slow',
+              '- [ ] Write a first test of what the project already does',
+              "- [ ] Name the command that runs them as `check-command:` in the project's rules",
+            ].join('\n'),
+          },
+          'Relay',
+        );
+        if (saved.problem) {
+          return saved.problem;
+        }
+      }
+      runtime.projectState.set(`${OFFER_KEY}:${root}`, answer === 'add' ? 'added' : 'not_now');
+      changed();
+      return null;
+    },
     /** The owner settles a failure that was theirs to settle, from its card: switches back to the branch, or allows the tests. Then it is tried again. */
     async settleFailure(target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }): Promise<string | null> {
       const root = rootOf();
@@ -1387,5 +1430,14 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
     },
   };
   drainLater = () => void service.drain();
+  // A Side Request the engine files by itself (the full test run over its budget, D.6) is saved as any slice is
+  runtime.fullRuns.fileRequest = async (project, slice) => {
+    const root = rootOf();
+    if (!root || path.resolve(project) !== path.resolve(root)) {
+      return { problem: `${project} is not this project` };
+    }
+    const saved = await service.saveSlice({ milestone: SIDE_REQUESTS.id, title: slice.title, plan: slice.plan }, 'Relay');
+    return saved.problem || !saved.specPath ? { problem: saved.problem ?? 'it was not saved' } : { specPath: saved.specPath };
+  };
   return service;
 }

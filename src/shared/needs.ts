@@ -9,13 +9,13 @@ import type { Plan, PlanMilestone, PlanSlice } from './contracts/plan';
 export interface Need {
   /** The same key wherever it is listed: `slice:<plan>`, `milestone:<id>`, or `need:<chat>:<what>` for what an agent asks. */
   key: string;
-  about: 'slice' | 'milestone' | 'chat';
+  about: 'slice' | 'milestone' | 'chat' | 'project';
   /**
    * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a slice its check and its
-   * builder could not settle (a new plan, or stop it), a commit to make first, or what an agent asks (an answer, a
-   * decision, a chat that was cut off or stopped).
+   * builder could not settle (a new plan, or stop it), a commit to make first, the one-time offer to set up the
+   * project's tests, or what an agent asks (an answer, a decision, a chat that was cut off or stopped).
    */
-  why: 'agree' | 'review' | 'merge' | 'failed' | 'settle' | 'commit' | NeedsYou['kind'];
+  why: 'agree' | 'review' | 'merge' | 'failed' | 'settle' | 'commit' | 'set_up_tests' | NeedsYou['kind'];
   specPath?: string;
   milestoneId?: string;
   /** What an agent asks, when that is what is waited on: a slice whose own job asks carries it too. */
@@ -152,6 +152,10 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   for (const asked of asks.filter((candidate) => !taken.has(candidate.key))) {
     needs.push({ key: asked.key, about: 'chat', why: asked.ask.kind, ask: asked.ask });
   }
+  // (once, for a project with no tests Relay can run: never again after Not now)
+  if (plan?.offerTests) {
+    needs.push({ key: 'project:set_up_tests', about: 'project', why: 'set_up_tests' });
+  }
   return needs;
 }
 
@@ -189,7 +193,7 @@ export function needKindOf(need: Need): NeedKind {
   if (need.about === 'chat' || need.ask || need.why === 'settle') {
     return 'question';
   }
-  return need.why === 'failed' ? 'failed' : need.why === 'agree' ? 'plan' : 'review';
+  return need.why === 'failed' ? 'failed' : need.why === 'agree' || need.why === 'set_up_tests' ? 'plan' : 'review';
 }
 
 /** How many needs there are of each kind. */

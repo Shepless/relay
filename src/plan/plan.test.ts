@@ -75,6 +75,26 @@ suite('The plan, wherever Relay runs', () => {
     assert.deepStrictEqual(await milestonesOf(root, env(root)), [['m1', [['.relay/milestones/m1/01-a.md', 'Add numbers']]]]);
   });
 
+  test('a project with no tests is offered, once, to have them set up: Add it saves a Side Request; Not now is never asked again', async () => {
+    const root = path.join(tmp, 'project');
+    roadmapIn(path.join(root, '.relay'));
+    const plan = createPlan(env(root), runtime, () => undefined);
+    const handlers = planRequests(plan, { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    const offered = async () => ((await handlers['host.plan.get']()) as { offerTests?: boolean }).offerTests;
+    assert.strictEqual(await offered(), true);
+    assert.deepStrictEqual(await handlers['host.plan.setUpTests']({ answer: 'add' }), { problem: null });
+    assert.strictEqual(await offered(), false);
+    assert.ok(loadWorkspaceRoadmap(root).milestones.some((m) => m.slices.some((slice) => slice.title === 'Set up tests for this project')));
+    // (in another project, Not now: never offered again)
+    const other = path.join(tmp, 'other');
+    execFileSync('git', ['init', '-q', '-b', 'main', other]);
+    roadmapIn(path.join(other, '.relay'));
+    const otherHandlers = planRequests(createPlan(env(other), runtime, () => undefined), { runtime, root: () => other, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    assert.deepStrictEqual(await otherHandlers['host.plan.setUpTests']({ answer: 'not_now' }), { problem: null });
+    assert.strictEqual(((await otherHandlers['host.plan.get']()) as { offerTests?: boolean }).offerTests, false);
+    assert.ok(!loadWorkspaceRoadmap(other).milestones.some((m) => m.slices.some((slice) => slice.title === 'Set up tests for this project')));
+  });
+
   test('in the app the same plan is read from the records outside the project, with the same names', async () => {
     const root = path.join(tmp, 'project');
     const records = path.join(tmp, 'records');

@@ -92,6 +92,8 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   sentBack: z.array(sentBackSchema).optional(),
   /** What its failure carries, when it has failed. */
   failure: failureSchema.nullable().optional(),
+  /** Built in a project with no tests Relay can run: it is not proven by tests (D.8), and its check is at least normal. */
+  notProven: z.boolean().optional(),
 });
 export type SliceView = z.infer<typeof sliceViewSchema>;
 
