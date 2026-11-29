@@ -34,8 +34,10 @@ export const subscriptionSchema = z.object({
     /** What the last update did, in plain words, and the version to go back to if it can be undone. */
     note: z.object({ text: z.string(), bad: z.boolean(), undo: z.string().nullable() }).nullable(),
   }),
-  /** The agents that run on it, or fall back to it. */
+  /** The agents that run on it. */
   agents: z.array(z.string()),
+  /** The agents that run on another tool and fall back to this one when theirs runs out. */
+  fallbacks: z.array(z.string()).optional(),
 });
 export type Subscription = z.infer<typeof subscriptionSchema>;
 

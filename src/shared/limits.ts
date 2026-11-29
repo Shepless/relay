@@ -15,5 +15,19 @@ export function limitStanding(row: Pick<UsageRow, 'usedPercent' | 'resetsAt' | '
   return row.status === 'rejected' || row.usedPercent >= 100 ? 'reached' : row.usedPercent >= NEAR_PERCENT ? 'near' : 'ok';
 }
 
-/** The colour of a limit's bar, from how it stands: red when reached, amber when near. */
-export const limitTone = (row: Pick<UsageRow, 'usedPercent' | 'resetsAt' | 'status'>, now: number): 'bad' | 'needs' | undefined => ({ reached: 'bad', near: 'needs', ok: undefined } as const)[limitStanding(row, now)];
+/** A bar turns amber from here, and red from FULL_PERCENT, before the limit is near or reached (the owner, 2026-11-29). */
+export const FILLING_PERCENT = 75;
+export const FULL_PERCENT = 90;
+
+/** The colour of a limit's bar: red when reached or from 90%, amber from 75%, plain below. */
+export const limitTone = (row: Pick<UsageRow, 'usedPercent' | 'resetsAt' | 'status'>, now: number): 'bad' | 'needs' | undefined => {
+  const stands = limitStanding(row, now);
+  if (stands === 'reached') {
+    return 'bad';
+  }
+  // (one whose time to start again has passed is free again: plain)
+  if (row.resetsAt && row.resetsAt <= now) {
+    return undefined;
+  }
+  return row.usedPercent >= FULL_PERCENT ? 'bad' : row.usedPercent >= FILLING_PERCENT ? 'needs' : undefined;
+};

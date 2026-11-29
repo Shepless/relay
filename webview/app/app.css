@@ -775,7 +775,8 @@ body.vscode-high-contrast {
 .bar > i {
   display: block;
   height: 100%;
-  background: var(--done);
+  /* (plain until it fills: amber from 75%, red from 90%, src/shared/limits.ts) */
+  background: color-mix(in srgb, var(--r-fg) 55%, transparent);
 }
 .bar.high > i {
   background: var(--waiting);
@@ -4019,6 +4020,12 @@ button.composer-file {
   text-align: left;
   width: 100%;
   flex: none;
+}
+.rl-tone-needs {
+  color: var(--waiting);
+}
+.rl-tone-bad {
+  color: var(--failed);
 }
 .rl-item-one {
   align-items: center;
