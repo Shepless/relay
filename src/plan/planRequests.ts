@@ -14,7 +14,7 @@ export interface PlanRequestDeps {
   /** Tells the screens the plan changed. */
   changed(): void;
   /** Saves a setting the owner chose on a screen. */
-  writeSetting(key: 'plan.review' | 'review.outcome' | 'tests.fullRunBudget' | 'review.effortFollowsSize', value: string | number | boolean): Promise<void>;
+  writeSetting(key: 'tests.fullRunBudget' | 'review.effortFollowsSize', value: string | number | boolean): Promise<void>;
   /** The settings as they are now, where the screens show a setting's value (Settings › Tests). */
   settings?: Pick<ReturnType<typeof readSettings>, 'effortFollowsSize'>;
   /** The knowledge topics' names as the Knowledge screen shows them. */
@@ -29,10 +29,9 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
   const { runtime } = deps;
   return {
     'host.plan.get': async () => plan.get(),
-    'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
+    'host.plan.build': async ({ specPath }: { specPath: string }) => plan.build(specPath),
     'host.plan.reviewMilestone': async ({ id }: { id: string }) => ({ problem: await plan.reviewMilestone(id) }),
     'host.plan.refine': async ({ specPath }: { specPath: string }) => ({ problem: await plan.refine(specPath) }),
-    'host.plan.review': async ({ specPath }: { specPath: string }) => ({ problem: await plan.review(specPath) }),
     'host.plan.buildReady': async ({ id }: { id: string }) => plan.buildReady(id),
     'host.plan.land': async ({ specPath }: { specPath: string }) => ({ problem: await plan.land(specPath) }),
     'host.plan.fixLanding': async ({ specPath }: { specPath: string }) => ({ problem: await plan.fixLanding(specPath) }),
@@ -59,39 +58,22 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
       const titles = deps.topicTitles();
       return given?.ok ? given.value.map((row) => ({ ...row, title: titles.get(row.topic) ?? row.topic, known: titles.has(row.topic) })) : [];
     },
-    'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
-      await deps.writeSetting('plan.review', review);
-      deps.changed();
-      return {};
-    },
     'host.plan.deleteSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.deleteSlice(specPath) }),
     'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
     'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
     'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
-    'host.plan.approveSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.approveSlice(specPath) }),
     'host.plan.stop': async ({ specPath, ask }: { specPath: string; ask?: boolean }) => ({ problem: await plan.stopSlice(specPath, ask) }),
     'host.plan.buildWhenReady': async ({ specPath }: { specPath: string }) => plan.buildWhenReady(specPath),
     'host.plan.unqueue': async ({ specPath }: { specPath: string }) => (plan.unqueue(specPath), {}),
     'host.plan.seen': async ({ specPath }: { specPath: string }) => (plan.seen(specPath), {}),
     'host.plan.revert': async ({ specPath, restore }: { specPath: string; restore: boolean }) => plan.revertDone(specPath, restore),
     'host.plan.changeDone': async ({ specPath, text }: { specPath: string; text: string }) => plan.changeDone(specPath, text),
-    'host.plan.requestChanges': async ({ specPath, text }: { specPath: string; text: string }) => ({ problem: await plan.requestSliceChanges(specPath, text) }),
     'host.slice.notes': async ({ specPath, text }: { specPath: string; text: string }) => plan.sliceNotes(specPath, text),
     'host.slice.changes': async ({ specPath }: { specPath: string }) => {
       const root = deps.root();
       const changes = root ? await runtime.request('slice.changes', { project: root, specPath }) : undefined;
       const go = plan.notesGo(specPath);
       return changes?.ok && changes.value ? { ...changes.value, notes: go ? { label: go.label, to: go.to } : null } : null;
-    },
-    'host.plan.approveMilestone': async ({ id }: { id: string }) => ({ problem: await plan.approveMilestone(id) }),
-    'host.plan.milestoneChanges': async ({ id, title, text }: { id: string; title: string; text: string }) => ({ problem: await plan.milestoneChanges(id, title, text) }),
-    'host.plan.setOutcomeReview': async ({ review }: { review: 'never' | 'slice' | 'milestone' }) => {
-      await deps.writeSetting('review.outcome', review);
-      // (a slice or a milestone that waited, or would now wait, is looked at again at once)
-      runtime.sliceRecords.sync();
-      void runtime.milestones.sync();
-      deps.changed();
-      return {};
     },
     'host.plan.fixWithLead': async (target: { milestoneId?: string; specPath?: string }) => ({ problem: await plan.fixWithLead(target) }),
     // Settings › Tests (D.6, D.7): the full run against its budget, and whether effort follows the check's size
@@ -116,7 +98,6 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
     'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),
     'host.plan.dismiss': async ({ specPath }: { specPath: string }) => (plan.dismiss(specPath), {}),
-    'host.plan.agree': async ({ specPath }: { specPath: string }) => ({ problem: plan.agree(specPath) }),
     'host.plan.tick': async ({ specPath, checked }: { specPath: string; checked: boolean }) => ({ problem: plan.tick(specPath, checked) }),
     'host.plan.milestone': async ({ id, title }: { id: string; title: string }) => ({ problem: await plan.planMilestone(id, title) }),
     'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),

@@ -37,6 +37,10 @@ export interface InboxActions {
   say?(need: NeedsYou, text: string): void;
   decide(need: NeedsYou, option: string): void;
   carryOn(need: NeedsYou): void;
+  /** Carries on the chats a usage limit stopped, on one AI tool. */
+  carryOnLimit?(runnerKind: string): void;
+  /** Opens Subscriptions, where each AI tool's usage is. */
+  openUsage?(): void;
 }
 
 const NEEDS_LEAD: Record<NeedsYou['kind'], string> = { answer: 'asks', decision: 'needs your decision', cut_off: 'was cut off', failed: 'has a problem' };

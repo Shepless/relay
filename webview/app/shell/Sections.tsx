@@ -1,6 +1,5 @@
-import type { Running } from '../next/RunControl';
 import { useClock } from '../ui';
-import { milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
+import { milestoneProgress, milestoneStanding } from '../../../src/shared/needs';
 import { useEffect, useState } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { HealthReport } from '../../../src/shared/contracts/health';
@@ -21,7 +20,7 @@ import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/g
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import { liveStates, modelName } from '../team/TeamTab';
-import { Dot, FailureCard, Num, SliceItem, ReviewCard, StatusDot, runToReview } from './Slices';
+import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
 import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Switch, Tabs } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
@@ -196,15 +195,8 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
   );
 }
 
-/** Settings: what is left to set up in this project and what Relay noticed about itself, and when the owner approves. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
+/** Settings: what is left to set up in this project and what Relay noticed about itself, and what the owner has allowed. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
 export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
-  const [review, setReview] = useState<'required' | 'off' | undefined>();
-  const [outcome, setOutcome] = useState<'never' | 'slice' | 'milestone' | undefined>();
-  useEffect(() => {
-    void bridge.host('host.window.get', {}).then((answer) => answer.ok && (setReview(answer.value.planReview), setOutcome(answer.value.outcomeReview)));
-  }, [bridge]);
-  const chooseReview = (value: 'required' | 'off') => (setReview(value), void bridge.host('host.plan.setReview', { review: value }));
-  const chooseOutcome = (value: 'never' | 'slice' | 'milestone') => (setOutcome(value), void bridge.host('host.plan.setOutcomeReview', { review: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
   // The app's theme (null inside VS Code, whose own theme decides): General is shown only when there is one to pick
   const [theme, setTheme] = useState<Theme | null>(null);
@@ -312,7 +304,7 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
               />
             </Setting>
             {appPrefs ? (
-              <Setting name="Notifications" help="Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle. Clicking one opens it.">
+              <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work. Clicking one opens it.">
                 <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => void choosePref('notify', on)} />
               </Setting>
             ) : null}
@@ -327,31 +319,6 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
         <TestsTab bridge={bridge} now={Date.now()} />
       ) : tab === 'approvals' ? (
         <div className="k-stack rl-narrowcol">
-          {/* (each setting one row, as in General: the help says what the chosen option means) */}
-          <Settings>
-            <Setting name="Agree each plan before it is built" help={REVIEW_MEANS[review ?? 'required']}>
-              <Select
-                label="Agree each plan before it is built"
-                value={review ?? 'required'}
-                onChange={(value) => chooseReview(value as 'required' | 'off')}
-                options={[
-                  { value: 'required', label: 'Yes' },
-                  { value: 'off', label: 'No' },
-                ]}
-              />
-            </Setting>
-            <Setting name="Approve the work yourself" help={OUTCOME_MEANS[outcome ?? 'never']}>
-              <Select
-                label="Approve the work yourself"
-                value={outcome === 'milestone' ? 'slice' : (outcome ?? 'never')}
-                onChange={(value) => chooseOutcome(value as 'never' | 'slice' | 'milestone')}
-                options={[
-                  { value: 'never', label: 'Never: added by itself' },
-                  { value: 'slice', label: 'Each slice' },
-                ]}
-              />
-            </Setting>
-          </Settings>
           <div className="k-label">
             <span>Things you have allowed</span>
             <b>{data?.answers.length || ''}</b>
@@ -377,18 +344,6 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
     </>
   );
 }
-
-/** What each choice of the two approvals settings means, said under the setting. */
-const REVIEW_MEANS: Record<'required' | 'off', string> = {
-  required: "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap.",
-  off: 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.',
-};
-const OUTCOME_MEANS: Record<'never' | 'slice' | 'milestone', string> = {
-  never: "Nothing waits for you. A slice goes into your project by itself once Relay's reviewers approve it.",
-  slice: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, which puts it into your project, or ask for changes. You are not asked to read code.',
-  // (an older value, read as each slice)
-  milestone: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, which puts it into your project, or ask for changes. You are not asked to read code.',
-};
 
 type SettingsTab = 'general' | 'approvals' | 'tests';
 const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['tests', 'Tests']];
@@ -444,15 +399,13 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
  * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
  * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
  */
-export function MilestonePage({ milestone, entries, actions, more, onSlice, now: given, run }: { /** The app's one running state: a milestone that waits for the owner's review can be run from its box before they decide. */ run?: Running; milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
+export function MilestonePage({ milestone, entries, actions, more, onSlice, now: given }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
   const now = useClock(given);
   const record = milestone.record;
   const { done } = milestoneProgress(milestone);
-  // (looked at before it is decided on: its work so far, run the same way as from Home, from the same running state)
-  const shown = runToReview(run, milestone.id, { kind: 'milestone', name: 'this milestone', runs: `Runs this milestone's work so far (every slice merged into it), on a copy of your content: it is not merged into your branch yet.`, stops: 'It stops when you approve.' });
   const stands = milestoneStanding(milestone, milestone.status);
   const into = record?.baseBranch ?? 'your branch';
-  const commitFirst = milestoneWaits(milestone) === 'commit';
+  const commitFirst = record?.failure?.owner === 'commit';
   // (what can be started now, here as well as on its row in the list)
   const ready = entries.filter((entry) => milestone.ready.includes(entry.slice.specPath) && entry.phase === 'plan');
   return (
@@ -466,7 +419,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
             more.reviewMilestone ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this milestone: what it is for, its slices and their plans', run: () => more.reviewMilestone?.(milestone.id) } : null,
             milestone.planning ? { label: 'Open its chat', run: () => actions.openChat(milestone.planning as string) } : null,
             !entries.length && !milestone.planning && milestone.canPlan ? { label: 'Plan its slices', primary: true, run: () => actions.planMilestone(milestone.id, milestone.title) } : null,
-            ...ready.map((entry, index) => ({ label: `Build slice ${entry.n}`, primary: index === 0, rare: index > 0, title: `Builds ${entry.slice.title} on its own branch, tests it, has it reviewed and merges it into this milestone`, run: () => actions.build(entry.slice.specPath, false) })),
+            ...ready.map((entry, index) => ({ label: `Build slice ${entry.n}`, primary: index === 0, rare: index > 0, title: `Builds ${entry.slice.title} on its own branch, tests it, has it checked and merges it`, run: () => actions.build(entry.slice.specPath) })),
             more.deleteMilestone && record?.state !== 'merging' ? { label: 'Delete', danger: true, title: 'Removes it from the roadmap with its slice plans, after asking once', run: () => more.deleteMilestone?.(milestone.id) } : null,
           ]}
         />
@@ -490,18 +443,8 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
       {!entries.length ? (
         <section className="k-box">
           <h3>{milestone.planning ? 'Being broken into slices now' : 'Not broken into slices yet'}</h3>
-          <p className="rl-muted">Lead and the Architect write its slices, each with what it is for and its checks. They appear here by themselves; nothing is built until you agree a slice and start it.</p>
+          <p className="rl-muted">Lead and the Architect write its slices, each with what it is for and its checks. They appear here by themselves; nothing is built until you start it.</p>
         </section>
-      ) : record?.state === 'awaiting' ? (
-        <>
-          <h2 className="rl-s">Waiting on you</h2>
-          <ReviewCard title="Does the milestone do what you asked?" approve="Approve the milestone" onApprove={() => more.approveMilestone?.(milestone.id)} onChanges={(text) => more.milestoneChanges?.(milestone.id, milestone.title, text)} sendTo="Lead" first={shown?.button}>
-            <p className="rl-muted">
-              Every slice is done and merged into <code>{record.branch}</code>. Approving merges the milestone into <code>{into}</code> by itself, once it is brought up to date with it and the tests pass. Asking for changes has Lead plan them as new slices of this milestone. Each slice below has its own evidence.
-            </p>
-            {shown?.line}
-          </ReviewCard>
-        </>
       ) : record?.state === 'failed' ? (
         <>
           <h2 className="rl-s">Waiting on you</h2>

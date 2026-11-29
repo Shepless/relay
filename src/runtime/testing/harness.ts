@@ -37,12 +37,12 @@ export class TestWorld {
   resumeBusyWaitMs: number | undefined;
   /** How long after a reply usage is read: at once here, unless a test is about the wait. */
   usageQuietMs = 0;
+  /** How long after a knowledge check failed it is tried once more: a moment here. */
+  upkeepRetryMs = 100;
   /** Tests see what a restart leaves behind unless they set this (the product's default is to carry on). */
   continueAfterRestart = false;
   /** Whether an approved slice is merged by the engine itself. The product's default is yes; here a test says so, since most tests of merging drive it step by step. */
   autoMerge = false;
-  /** When the owner reviews an outcome before it is merged. */
-  outcomeReview: 'never' | 'slice' | 'milestone' = 'never';
   /** The project's roadmap, when a test has one: its milestones and the specs of their slices. */
   milestones: { key: string; title: string; slices: string[]; ticked?: string[] }[] | undefined;
   /** What Codex's own files say its limits are. */
@@ -130,12 +130,11 @@ export class TestWorld {
       nextRouteFor: (session) => this.nextRouteFor?.(session),
       permissions: this.permissions,
       autoMerge: () => this.autoMerge,
-      outcomeReview: () => this.outcomeReview,
       roadmapFor: () => this.milestones,
       continueAfterRestart: this.continueAfterRestart,
       runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),
       readCodexUsage: async () => this.codexUsage,
-      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs, usageQuietMs: this.usageQuietMs },
+      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs, usageQuietMs: this.usageQuietMs, upkeepRetryMs: this.upkeepRetryMs },
     });
     this.opened.push(runtime);
     return runtime;

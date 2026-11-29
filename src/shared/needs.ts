@@ -1,31 +1,36 @@
-import type { Dashboard, NeedsYou, Work } from './contracts/dashboard';
+import type { Dashboard, LimitStop, NeedsYou, Work } from './contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from './contracts/plan';
 
 /**
- * What needs the owner: THE list, and the only rules for it. A slice, a milestone, or something an agent asks.
- * Home's "Needs you", every count, the chat and agent lists and the status bar read this and decide nothing
+ * What needs the owner: THE list, and the only rules for it (docs/plans/relay-core.md, rule 5). It is exactly: a
+ * question an agent asks; a usage limit that has stopped work; and a failure Relay could not settle after its own
+ * tries. Nothing waits for the owner before a merge: no plan to agree, no review, no merge to start, no commit to
+ * make first. "Needs you", every count, the chat and agent lists and the menu bar read this and decide nothing
  * themselves. A rule about what waits on the owner is written here or nowhere (docs/how-relay-works.md).
  */
 export interface Need {
-  /** The same key wherever it is listed: `slice:<plan>`, `milestone:<id>`, or `need:<chat>:<what>` for what an agent asks. */
+  /** The same key wherever it is listed: `slice:<plan>`, `milestone:<id>`, `limit:<AI tool>`, or `need:<chat>:<what>` for what an agent asks. */
   key: string;
-  about: 'slice' | 'milestone' | 'chat';
+  about: 'slice' | 'milestone' | 'chat' | 'limit';
   /**
-   * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a slice its check and its
-   * builder could not settle (a new plan, or stop it), a commit to make first, or what an agent asks (an answer, a
-   * decision, a chat that was cut off or stopped). Never a suggestion of Relay's own: that is a note in the
-   * project's chat.
+   * Why it waits: a failure Relay could not settle, a slice its check and its builder could not settle (a new plan,
+   * or stop it), a usage limit that has stopped work, or what an agent asks (an answer, a decision, a chat that was
+   * cut off or stopped). Never a suggestion of Relay's own: that is a note in the project's chat.
    */
-  why: 'agree' | 'review' | 'merge' | 'failed' | 'settle' | 'commit' | NeedsYou['kind'];
+  why: 'failed' | 'settle' | 'limit' | NeedsYou['kind'];
   specPath?: string;
   milestoneId?: string;
+  /** The usage limit that stopped work, when that is what it is. */
+  limit?: LimitStop;
   /** What an agent asks, when that is what is waited on: a slice whose own job asks carries it too. */
   ask?: NeedsYou;
   /** Several questions of one agent's own, open at once: one thing to answer, together (`ask` is the first of them). */
   deck?: NeedsYou[];
 }
 
-export const SLICE_STATE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed', stopped: 'stopped' } as const;
+// (`awaiting` is a state only a store from before 2026-11-29 can hold, when a slice could wait for the owner's review
+// before its merge: such a slice is merged when Relay starts, and is shown as being merged until then)
+export const SLICE_STATE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'merging', merging: 'merging', done: 'done', failed: 'failed', stopped: 'stopped' } as const;
 export type SlicePhase = 'plan' | (typeof SLICE_STATE)[keyof typeof SLICE_STATE];
 
 /** Where a slice is, from its record: the one reading of it. */
@@ -34,30 +39,20 @@ export function slicePhase(slice: Pick<PlanSlice, 'record' | 'checked'>): SliceP
 }
 
 /**
- * Why a slice waits on the owner by its own standing, or null when it does not: it failed, it waits for their
- * review, it is approved with merging by itself turned off, or its plan is theirs to agree (whether or not it
- * also waits for another slice: agreeing it now is what lets it start when its turn comes).
+ * Why a slice waits on the owner by its own standing, or null when it does not: only when it failed and Relay could
+ * not settle it by itself. A plan is never theirs to agree, and nothing waits for them before a merge.
  */
-export function sliceWaits(slice: Pick<PlanSlice, 'record' | 'checked' | 'hasSpec' | 'status'>, review: 'required' | 'off' = 'required'): 'failed' | 'settle' | 'review' | 'merge' | 'agree' | null {
-  const phase = slicePhase(slice);
-  if (phase === 'failed') {
-    // (its check and its builder could not settle it: not a failure to fix, a choice between a new plan and stopping)
-    return slice.record?.failure?.owner === 'settle' ? 'settle' : 'failed';
+export function sliceWaits(slice: Pick<PlanSlice, 'record' | 'checked'>): 'failed' | 'settle' | null {
+  if (slicePhase(slice) !== 'failed') {
+    return null;
   }
-  if (phase === 'yours') {
-    return 'review';
-  }
-  if (phase === 'merging') {
-    return slice.record?.mergeWaits ? 'merge' : null;
-  }
-  // (with plan review off, a plan is taken as written: nothing waits on the owner)
-  return phase === 'plan' && review === 'required' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') ? 'agree' : null;
+  // (its check and its builder could not settle it: not a failure to fix, a choice between a new plan and stopping)
+  return slice.record?.failure?.owner === 'settle' ? 'settle' : 'failed';
 }
 
-/** Why a milestone waits on the owner, or null: it is theirs to review, a commit is needed first, or it could not be merged. */
-export function milestoneWaits(milestone: Pick<PlanMilestone, 'record'>): 'review' | 'commit' | 'failed' | null {
-  const state = milestone.record?.state;
-  return state === 'awaiting' ? 'review' : state === 'failed' ? (milestone.record?.failure?.owner === 'commit' ? 'commit' : 'failed') : null;
+/** Why a milestone waits on the owner, or null: only when work an earlier version left on its branch could not be merged. */
+export function milestoneWaits(milestone: Pick<PlanMilestone, 'record'>): 'failed' | null {
+  return milestone.record?.state === 'failed' ? 'failed' : null;
 }
 
 /**
@@ -84,9 +79,8 @@ export function milestoneStanding(milestone: Pick<PlanMilestone, 'slices' | 'rec
   if (state === 'merging') {
     return { word: 'Merging', tone: 'work' };
   }
-  const waits = milestoneWaits(milestone);
-  if (waits) {
-    return waits === 'review' ? { word: 'Ready for your review', tone: 'needs' } : waits === 'commit' ? { word: 'Commit first', tone: 'needs' } : { word: 'Not merged', tone: 'bad' };
+  if (milestoneWaits(milestone)) {
+    return { word: 'Not merged', tone: 'bad' };
   }
   if (!total) {
     return { word: unplanned, tone: 'quiet' };
@@ -124,6 +118,9 @@ export function asksOf(dashboard: Dashboard | undefined): { key: string; ask: Ne
   }
   return out;
 }
+
+/** The key of a usage limit that has stopped work: one for each AI tool. */
+export const limitKey = (runnerKind: string): string => `limit:${runnerKind}`;
 
 /** Something asked, as far as tying it to a slice goes. */
 export interface Asked {
@@ -170,9 +167,9 @@ export function projectAsks(dashboard: Dashboard | undefined): NeedsYou[] {
 export const needsCount = (needs: Need[], dashboard: Dashboard | undefined): number => needs.length + (projectAsks(dashboard).length ? 1 : 0);
 
 /**
- * Everything that needs the owner, each thing once: slices in the roadmap's order, then milestones, then what agents
- * ask that is no slice's. Only decisions: what the agent in charge asks in the project's own chat is answered there
- * (`projectAsks`), and what Relay itself suggests is a note in that chat.
+ * Everything that needs the owner, each thing once: slices in the roadmap's order, then milestones, then a usage
+ * limit that has stopped work, then what agents ask that is no slice's. What the agent in charge asks in the
+ * project's own chat is answered there (`projectAsks`), and what Relay itself suggests is a note in that chat.
  */
 export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined): Need[] {
   const asks = asksOf(dashboard).map(({ key, ask, deck }) => ({ key, chatId: ask.chatId, runId: ask.runId, asks: ask.kind === 'answer' || ask.kind === 'decision', ask, deck }));
@@ -181,7 +178,7 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   const needs: Need[] = [];
   for (const slice of slices) {
     const asked = asks.find((candidate) => candidate.key === tied.get(slice.specPath));
-    const why = asked ? asked.ask.kind : slicePhase(slice) === 'done' ? null : sliceWaits(slice, plan?.planReview ?? 'required');
+    const why = asked ? asked.ask.kind : sliceWaits(slice);
     if (why) {
       needs.push({ key: `slice:${slice.specPath}`, about: 'slice', why, specPath: slice.specPath, ...(asked ? { ask: asked.ask, ...(asked.deck ? { deck: asked.deck } : {}) } : {}) });
     }
@@ -191,6 +188,10 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
     if (why) {
       needs.push({ key: `milestone:${milestone.id}`, about: 'milestone', why, milestoneId: milestone.id });
     }
+  }
+  // (a usage limit that has stopped work: one thing for each AI tool that is out, whoever was stopped by it)
+  for (const limit of dashboard?.limits ?? []) {
+    needs.push({ key: limitKey(limit.runnerKind), about: 'limit', why: 'limit', limit });
   }
   const taken = new Set(tied.values());
   for (const asked of asks.filter((candidate) => !taken.has(candidate.key))) {
@@ -226,22 +227,26 @@ export const agentsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMa
 
 /**
  * What the owner has to do about a need, by kind, each in its own colour wherever it is shown (the owner,
- * 2026-11-27): something that failed, a question, something to review, a plan to agree. The same kinds as
- * Home's action cards; the project switcher and the menu bar colour their dots by them.
+ * 2026-11-27; the kinds as they are since 2026-11-29): something that failed, a question, a usage limit that has
+ * stopped work. The same kinds as the cards of "Needs you"; the project switcher and the menu bar colour their dots
+ * by them.
  */
-export type NeedKind = 'failed' | 'question' | 'review' | 'plan';
-/** Most pressing first: what is stuck, what an agent waits on, then the owner's yes. */
-export const NEED_KINDS: NeedKind[] = ['failed', 'question', 'review', 'plan'];
+export type NeedKind = 'failed' | 'question' | 'limit';
+/** Most pressing first: what is stuck, what has stopped, then what an agent waits on. */
+export const NEED_KINDS: NeedKind[] = ['failed', 'limit', 'question'];
 export function needKindOf(need: Need): NeedKind {
+  if (need.about === 'limit') {
+    return 'limit';
+  }
   if (need.about === 'chat' || need.ask || need.why === 'settle') {
     return 'question';
   }
-  return need.why === 'failed' ? 'failed' : need.why === 'agree' ? 'plan' : 'review';
+  return 'failed';
 }
 
 /** How many needs there are of each kind. */
 export function needKinds(needs: Need[]): Record<NeedKind, number> {
-  const count: Record<NeedKind, number> = { failed: 0, question: 0, review: 0, plan: 0 };
+  const count: Record<NeedKind, number> = { failed: 0, question: 0, limit: 0 };
   for (const need of needs) {
     count[needKindOf(need)] += 1;
   }

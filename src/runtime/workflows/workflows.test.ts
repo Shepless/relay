@@ -37,6 +37,14 @@ suite('Workflows and steering', function () {
       { name: 'Review', agent: 'Critic', gate: { kind: 'verdict' }, onFail: 'Build', maxRounds: 1, instructions: 'Review the build.' },
     ],
   };
+  /**
+   * The machinery that is left, started as the engine started it: by its command, among the workflows there are. (It
+   * is kept for a workflow that was under way when Relay was updated; nothing the owner can reach starts one.)
+   */
+  const startWorkflow = (engine: Runtime, sessionId: string, command: string, request: string): Outcome<{ runId: string; name: string }> => {
+    const workflow = world.workflows.find((candidate) => candidate.command.toLowerCase() === command.toLowerCase());
+    return workflow ? engine.workflows.start(sessionId, workflow, request.trim()) : { ok: false, reason: 'not_found', detail: `there is no workflow /${command}` };
+  };
   const openCard = (sessionId: string) => runtime.journal.listItems(sessionId).find((item) => item.kind === 'question' && item.payload.state === 'open');
   const answer = async (sessionId: string, optionId: string) => {
     await waitFor('a card to answer', () => !!openCard(sessionId));
@@ -60,14 +68,16 @@ suite('Workflows and steering', function () {
     world.agents.Critic.onDispatch = [report('Looks right.\nVERDICT: APPROVED')];
     runtime = await world.start();
     const lead = await open();
-    assert.deepEqual(value(await runtime.request('workflows.list', { sessionId: lead.id }) as Outcome<unknown>), [{ command: 'feature', name: 'Feature', description: 'Plan, build, review', stages: ['Plan', 'Build', 'Review'] }]);
-    const started = value(await runtime.request('workflow.start', { sessionId: lead.id, command: 'feature', request: 'add dark mode' }) as Outcome<{ runId: string; name: string }>);
+    // (no screen and no request starts a workflow any more: the slice pipeline is the only workflow, decision 7)
+    assert.deepEqual(await runtime.request('workflows.list' as never, { sessionId: lead.id }), { ok: false, error: { code: 'unknown_request', issues: [] } });
+    assert.deepEqual(await runtime.request('workflow.start' as never, { sessionId: lead.id, command: 'feature', request: 'x' }), { ok: false, error: { code: 'unknown_request', issues: [] } });
+    const started = value(startWorkflow(runtime, lead.id, 'feature', 'add dark mode') as Outcome<{ runId: string; name: string }>);
     assert.equal(started.name, 'Feature');
     // What was typed shows as the user's own message; no agent was sent it
     assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'user_message').map((item) => item.payload.text), ['/feature add dark mode']);
     assert.equal(runtime.journal.listTurns(lead.id).length, 0);
     // A second workflow cannot be started on top of it
-    assert.equal((await runtime.request('workflow.start', { sessionId: lead.id, command: 'feature', request: 'x' })).ok, false);
+    assert.equal((startWorkflow(runtime, lead.id, 'feature', 'x')).ok, false);
     // The first stage ends at a gate that is the user's: nothing moves on until they say so
     await waitFor('the plan to be done', () => !!openCard(lead.id));
     assert.match(String(openCard(lead.id)?.payload.title), /^Feature: "Plan" is done\.\n\ndid it\n\nCarry on\?$/);
@@ -85,7 +95,7 @@ suite('Workflows and steering', function () {
     const mail = runtime.orchestration.inbox(lead.id);
     assert.deepEqual(mail.map((message) => message.subject), ['Workflow finished: Feature']);
     assert.match(mail[0].body, /Stages done:\n\nPlan:\ndid it\n\nBuild:\ndid it\n\nReview:\nLooks right\.\nVERDICT: APPROVED/);
-    assert.equal((await runtime.request('workflow.start', { sessionId: lead.id, command: 'nope', request: '' })).ok, false);
+    assert.equal((startWorkflow(runtime, lead.id, 'nope', '')).ok, false);
   });
 
   test('a stage whose gate does not pass sends the work back to the stage it names; when its tries run out the user decides, and can stop', async () => {
@@ -93,7 +103,7 @@ suite('Workflows and steering', function () {
     world.workflows = [{ ...feature, stages: feature.stages.slice(1) }];
     runtime = await world.start();
     const lead = await open();
-    const started = value(await runtime.request('workflow.start', { sessionId: lead.id, command: 'feature', request: '' }) as Outcome<{ runId: string }>);
+    const started = value(startWorkflow(runtime, lead.id, 'feature', '') as Outcome<{ runId: string }>);
     // Review allows one try: it fails, and the user is asked what now
     await waitFor('the question', () => !!openCard(lead.id));
     assert.match(String(openCard(lead.id)?.payload.title), /^Feature: "Review" has not passed after 1 try\.\n\nThe tests are thin\.\nVERDICT: CHANGES NEEDED\n\nWhat now\?$/);
@@ -117,7 +127,7 @@ suite('Workflows and steering', function () {
     const first = await world.start();
     runtime = first;
     const lead = await open();
-    const { runId } = value(await first.request('workflow.start', { sessionId: lead.id, command: 'feature', request: 'x' }) as Outcome<{ runId: string }>);
+    const { runId } = value(startWorkflow(first, lead.id, 'feature', 'x') as Outcome<{ runId: string }>);
     await waitFor('the first stage to be under way', () => {
       const [dispatch] = first.orchestration.listRunDispatches(runId);
       return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
@@ -150,13 +160,13 @@ suite('Workflows and steering', function () {
     const first = await world.start();
     runtime = first;
     const lead = await open();
-    value(await first.request('workflow.start', { sessionId: lead.id, command: 'feature', request: 'x' }) as Outcome<unknown>);
+    value(startWorkflow(first, lead.id, 'feature', 'x') as Outcome<unknown>);
     await waitFor('the first stage to be under way', () => first.orchestration.listRuns().some((run) => first.orchestration.listRunDispatches(run.id).length === 1));
     await first.shutdown();
     runtime = await world.start();
     assert.equal(runtime.journal.getSession(lead.id)?.runner?.workflow, undefined);
     assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'workflow').map((item) => item.payload.text), ['The workflow "Feature" was cut off at the stage "Plan" when the window closed. Type /feature again to start it over; what was already done is still in the files.']);
-    assert.equal((await runtime.request('workflow.start', { sessionId: lead.id, command: 'feature', request: 'x' })).ok, true);
+    assert.equal((startWorkflow(runtime, lead.id, 'feature', 'x')).ok, true);
   });
 
   test('a sign-off stage has its agent draft a spec, a reviewer object once, one revision, and the user decide what is still open; then the spec is marked as agreed', async () => {
@@ -166,7 +176,7 @@ suite('Workflows and steering', function () {
     world.agents.Critic.onDispatch = [report('Item 2 cannot be tested as written.', 'changes_needed')];
     runtime = await world.start();
     const lead = await open();
-    const { runId } = value(await runtime.request('workflow.start', { sessionId: lead.id, command: 'spec', request: 'dark mode' }) as Outcome<{ runId: string }>);
+    const { runId } = value(startWorkflow(runtime, lead.id, 'spec', 'dark mode') as Outcome<{ runId: string }>);
     // Drafted, objected to, revised once: what is still open is the user's to decide
     await waitFor('the question', () => !!openCard(lead.id));
     assert.match(String(openCard(lead.id)?.payload.title), /^Spec: the spec at \.relay\/specs\/dark-mode\.md was revised once after Critic asked for changes:\n\nItem 2 cannot be tested as written\.\n\nAgree it as it stands now\?$/);
@@ -188,7 +198,7 @@ suite('Workflows and steering', function () {
     world.agents.Critic.onDispatch = [report('Ready to build.', 'approved')];
     runtime = await world.start();
     const lead = await open();
-    const { runId } = value(await runtime.request('workflow.start', { sessionId: lead.id, command: 'spec', request: '' }) as Outcome<{ runId: string }>);
+    const { runId } = value(startWorkflow(runtime, lead.id, 'spec', '') as Outcome<{ runId: string }>);
     await waitFor('the workflow to end', () => !runtime.journal.getSession(lead.id)?.runner?.workflow);
     await settle(lead);
     assert.deepEqual([world.agreed, runtime.orchestration.listTasks(runId).length, runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question').length], [['.relay/specs/a.md'], 2, 0]);

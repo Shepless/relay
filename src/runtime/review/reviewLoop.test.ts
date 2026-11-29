@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Session } from '../../shared/contracts/journal';
 import type { Check, Review } from '../../shared/contracts/orchestration';
 import { parseTestCounts, resolveProjectCheck, withCheckCommand } from '../checks/projectCheck';
@@ -14,7 +15,7 @@ import { couldNotStart } from '../checks/Checks';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { loopVerdict } from './verdict';
-import { sliceLine, type SliceEvent, type SliceKnowledge, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
+import { sliceLine, type ActivityEntry, type SliceEvent, type SliceKnowledge, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
 import type { ProductView } from '../../shared/contracts/product';
 
 async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
@@ -467,73 +468,95 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.orchestration.listReviews(runId).length, 1);
   });
 
-  test('after a build is approved, the knowledge it made out of date is updated in the same job, by an agent held to the knowledge folder', async () => {
-    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+  test('after a slice is merged, the knowledge that covers what it changed is checked against the merged code and corrected, by itself: nobody is asked, the merge does not wait for it, and its Activity says how it went', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 6 }, () => ({ code: 0 })));
     world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
     const seen: unknown[] = [];
     const done: unknown[] = [];
-    let mode: 'automatic' | 'ask' | 'off' = 'automatic';
+    // The upkeep agent corrects the topic, in a chat of its own
+    const check = JSON.stringify({ steps: [{ write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, { say: 'Corrected.\nRESULT: updated' }] });
     world.upkeepHost = {
       afterJob: async ({ folder, changed, renames }) => {
-        seen.push([path.basename(folder) !== 'ws', changed, renames]);
-        return { mode, fixed: [], tasks: [{ topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec: 'Check the topic.', dir: '.relay/knowledge', route: { runner: 'Tool', runnerKind: 'generic', why: 'A quick knowledge check runs on a fast model.', tag: 'quick knowledge check' } }] };
+        seen.push([folder === repo, changed, renames]);
+        return { fixed: [], tasks: [{ topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec: check, dir: '.relay/knowledge', route: { runner: 'Tool', runnerKind: 'generic', why: 'A quick knowledge check runs on a fast model.', tag: 'quick knowledge check' } }] };
       },
-      finished: async ({ task, result }) => void done.push([task.topic, task.kind, result]),
+      // (the slice is in the project by the time its knowledge is checked: the merge never waited for it)
+      finished: async ({ task, result }) => void done.push([task.topic, task.kind, result, runtime.sliceRecords.get(repo, spec)?.state]),
       resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : /RESULT: needs deep research/.test(reply) ? 'needs_deep' : undefined),
     };
-    // The upkeep agent edits the topic, and also a file it has no business touching
-    world.agents.Docs = { onDispatch: [{ write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, { write: { path: 'a.txt', text: 'the librarian was here\n' } }, report({ summary: 'Corrected.\nRESULT: updated' })] };
     // (an agent that otherwise only looks, as Researcher does: upkeep is the one job it may change files for)
+    world.agents.Docs = {};
     world.settings.Docs = { access: 'read' };
     runtime = await world.start();
     const lead = await open();
-    const { loopId, runId } = start(lead);
-    await ended(loopId);
+    start(lead, { specPath: spec });
+    await waitFor('the slice to be merged', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    await waitFor('its knowledge to be checked', () => done.length === 1, 20000);
     await runtime.upkeep.quiet();
     await settle(lead);
-    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
-    const inJob = (file: string) => fs.readFileSync(path.join(worktree?.path as string, file), 'utf8');
-    // It ran in the job's own folder and was told what the job changed; its knowledge edit went to the project's own
-    // .relay/, the one place knowledge is kept, and is not part of the job's work
+    // It was told what the merge changed, in the project's own folder, and the topic is corrected where knowledge is kept
     assert.deepEqual(seen, [[true, ['a.txt'], []]]);
-    assert.equal(fs.readFileSync(path.join(repo, '.relay/knowledge/ingest/overview.md'), 'utf8'), 'now true\n');
-    assert.equal(fs.existsSync(path.join(worktree?.path as string, '.relay/knowledge/ingest/overview.md')), false);
-    // What it changed outside the knowledge folder was put back, and its chat says so
-    assert.match(inJob('a.txt'), /^built by /);
+    assert.deepEqual(done, [['ingest', 'quick', 'updated', 'done']]);
+    assert.equal(read('.relay/knowledge/ingest/overview.md'), 'now true\n');
+    assert.match(read('a.txt'), /^built by /);
+    // Nobody was asked anything: there is no card about knowledge, in any chat
+    assert.deepEqual(runtime.journal.listSessions().flatMap((session) => runtime.journal.listItems(session.id)).filter((item) => item.kind === 'question'), []);
+    // It ran in a chat of its own, on what the task asked for; writing the topic is not a read-only agent breaking its rule
     const docs = runtime.journal.listSessions().find((session) => session.agentName === 'Docs') as Session;
-    assert.deepEqual(runtime.journal.listItems(docs.id).filter((item) => item.payload.noticeKind === 'knowledge_outside').map((item) => item.payload.text), ['This task may only change knowledge files. It also changed a.txt; Relay put that file back.']);
-    assert.deepEqual(done, [['ingest', 'quick', 'updated']]);
-    // Writing the topic is its job, not a read-only agent breaking its rule
-    assert.equal(runtime.journal.listItems(docs.id).some((item) => item.payload.noticeKind === 'read_only_broken' || item.payload.readOnlyBroken), false);
-    assert.equal(world.warnings('session.read_only_broken').length, 0);
-    // It ran on what the task asked for, and says why
     assert.equal((docs.runner?.route as { tag: string }).tag, 'quick knowledge check');
-    // The project's code is untouched until the job is added
-    assert.doesNotMatch(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), /built by|librarian/);
+    assert.equal(world.warnings('session.read_only_broken').length, 0);
+    // The slice's Activity says it, after its merge, in one line
+    await waitFor('the line in its history', () => runtime.sliceRecords.history(repo, spec).some((event) => event.kind === 'knowledge'));
+    assert.deepEqual(runtime.sliceRecords.history(repo, spec).filter((event) => event.kind === 'knowledge').map((event) => event.text), ['Knowledge: 1 topic checked, 1 updated']);
+    const activity = value((await runtime.request('slice.activity', { project: repo, specPath: spec })) as Outcome<ActivityEntry[]>);
+    assert.deepEqual(activity.filter((entry) => entry.step === 'Merged' && entry.kind === 'note').map((entry) => [entry.actors.map((actor) => actor.name).join(), entry.text]), [['Relay', 'kept the knowledge up to date · 1 topic checked, 1 updated']]);
+  });
 
-    // Set to ask: nothing starts until the card is answered
-    mode = 'ask';
-    const second = start(lead);
-    await ended(second.loopId);
+  test('a knowledge check that fails after a merge is tried once more later, and then only logged: never a card for the owner; one check runs at a time in a project', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 6 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    const results: string[] = [];
+    let atOnce = 0;
+    let most = 0;
+    // Two topics. The first one's agent stops dead the first time it is asked, and answers the second time; the other's never answers
+    const marker = path.join(world.dir, 'asked-once');
+    const flaky = JSON.stringify({ steps: [{ first: marker, exit: 1 }, { later: marker, say: 'Nothing to change.\nRESULT: still true' }] });
+    const dead = JSON.stringify({ steps: [{ exit: 1 }] });
+    const task = (topic: string, script: string) => ({ topic, kind: 'quick' as const, agent: 'Docs', title: `Knowledge: quick check of ${topic}`, spec: script, dir: '.relay/knowledge' });
+    world.upkeepHost = {
+      afterJob: async () => ({ fixed: [], tasks: [task('ingest', flaky), task('parser', dead)] }),
+      started: ({ sessionId }) => void (sessionId && (most = Math.max(most, ++atOnce))),
+      finished: async ({ task: ended, result }) => void (atOnce--, results.push(`${ended.topic}: ${result}`)),
+      resultOf: (reply) => (/RESULT: still true/.test(reply) ? 'still_true' : undefined),
+    };
+    world.agents.Docs = {};
+    runtime = await world.start();
+    const lead = await open();
+    start(lead, { specPath: spec });
+    await waitFor('the slice to be merged', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    await waitFor('both checks tried twice', () => results.length === 4, 30000);
     await runtime.upkeep.quiet();
-    await settle(lead);
-    const card = runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question' && item.payload.upkeep).at(-1);
-    assert.deepEqual([card?.payload.title, card?.payload.state, done.length], ['This job changed things that 1 knowledge topic describes (ingest). Update it?', 'open', 1]);
-    value(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId: 'update' }));
-    await waitFor('the update to run', () => done.length === 2);
-    await runtime.upkeep.quiet();
-    // Off: reported by the host elsewhere, nothing started here
-    mode = 'off';
-    const third = start(lead);
-    await ended(third.loopId);
-    await runtime.upkeep.quiet();
-    assert.equal(done.length, 2);
+    assert.deepEqual(results, ['ingest: failed', 'parser: failed', 'ingest: still_true', 'parser: failed']);
+    assert.equal(most, 1, 'never two checks of one project at once');
+    // Said in the slice's Activity once it is settled, and logged; nothing is asked of the owner
+    await waitFor('the line in its history', () => runtime.sliceRecords.history(repo, spec).some((event) => event.kind === 'knowledge'));
+    assert.deepEqual(runtime.sliceRecords.history(repo, spec).filter((event) => event.kind === 'knowledge').map((event) => event.text), ['Knowledge: 1 topic checked, 0 updated, 1 could not be checked']);
+    assert.equal(world.warnings('upkeep.retry_later').length, 1);
+    assert.equal(world.warnings('upkeep.gave_up').length, 1);
+    assert.deepEqual(runtime.journal.listSessions().flatMap((session) => runtime.journal.listItems(session.id)).filter((item) => item.kind === 'question'), []);
+    assert.equal(runtime.sliceRecords.get(repo, spec)?.state, 'done');
   });
 
   test('a knowledge check started by itself works in the user\'s folder: a read-only agent may write the topic, and another file that changed meanwhile is named, not put back', async () => {
     const done: unknown[] = [];
     world.upkeepHost = {
-      afterJob: async () => ({ mode: 'off', fixed: [], tasks: [] }),
+      afterJob: async () => ({ fixed: [], tasks: [] }),
       finished: async ({ task, result }) => void done.push([task.topic, result]),
       resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : undefined),
     };
@@ -825,7 +848,7 @@ suite('Review loop, checks and receipts', function () {
     await settle(lead);
   });
 
-  test('approved work that was never merged (merging was off, or the window closed first) is merged when Relay next starts: it is never left stranded', async () => {
+  test('approved work that was never merged (the window closed first) is merged when Relay next starts: it is never left stranded', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }]);
     world.permissions = 'auto';
     const spec = '.relay/milestones/v1/parser.md';
@@ -834,12 +857,12 @@ suite('Review loop, checks and receipts', function () {
     const { loopId, runId } = start(lead, { specPath: spec });
     await ended(loopId);
     await waitFor('the slice to wait', () => runtime.sliceRecords.get(repo, spec)?.state === 'merging');
-    // Merging by itself is off: it waits, and says so; nothing is merged
-    assert.equal(sliceLine(runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as SliceRecord)), 'Merging · waiting for you: merging by itself is turned off');
+    // (as when the window closed before the merge began: approved, its work in its copy, nothing merged)
+    assert.equal(sliceLine(runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as SliceRecord)), 'Merging');
     assert.equal(read('a.txt'), 'original\n');
     await settle(lead);
     await runtime.shutdown();
-    // The next start, with merging on: the engine picks it up with nothing asking
+    // The next start: the engine picks it up with nothing asking
     world.autoMerge = true;
     runtime = await world.start();
     await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
@@ -910,164 +933,70 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(git('status', '--porcelain').trim().split('\n'), ['A  staged.txt', '?? mine.txt']);
   });
 
-  test('changes the owner asked for that its builder did not make (it found nothing in the slice to change): back with the owner, the revision they reviewed as it was, with why; approving it then merges it', async () => {
+  test('nothing waits for the owner before a merge: a slice that passes its tests and its check is merged, as R1; there is nothing to approve, send back or run from a copy', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
     world.permissions = 'auto';
     world.autoMerge = true;
-    world.outcomeReview = 'slice';
     const spec = '.relay/milestones/v1/01-parser.md';
     world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
-    // The first build writes its work; asked for changes, the builder finds the cause outside the slice and changes nothing
-    const marker = path.join(world.dir, 'built-once');
-    world.agents.Coder.onDispatch = [
-      { first: marker, write: { path: 'a.txt', text: 'built by $dispatch\n' } },
-      { first: marker, ...report({ files: ['a.txt'] }) },
-      { later: marker, ...report({ outcome: 'failed', files: [], summary: "The 404 is not caused by the slice's code, so I changed no files. An old server holds the port." }) },
-    ];
     runtime = await world.start();
     const lead = await open();
     const { runId } = start(lead, { specPath: spec });
     const slice = () => runtime.sliceRecords.get(repo, spec);
-    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
-    assert.deepEqual(value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'I get a 404.' })) as Outcome<{ problem: string | null }>), { problem: null });
-    await waitFor('the change round to end', () => runtime.orchestration.listLoops(runId).at(-1)?.state === 'failed', 20000);
-    runtime.sliceRecords.sync();
-    // Not failed: R1 is still what there is, and it waits for the owner again, with the builder's reason
-    assert.deepEqual([slice()?.state, slice()?.reason], ['awaiting', "the changes you asked for were not made: The 404 is not caused by the slice's code, so I changed no files"]);
-    assert.deepEqual(runtime.sliceRecords.revisions(repo, spec).map((revision) => revision.n), [1]);
-    assert.ok(!runtime.sliceRecords.history(repo, spec).some((entry) => entry.state === 'failed'), 'it never showed as failed');
-    // Approving it as it is merges it
-    assert.deepEqual(value((await runtime.request('slice.approve', { project: repo, specPath: spec })) as Outcome<{ revision: number | null }>), { revision: 1 });
     await waitFor('the slice to be merged', () => slice()?.state === 'done', 20000);
     assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
-  });
-
-  test('changes asked for that its builder left half made: the slice failed; trying again closes that job and builds it afresh, and is not refused as already being built', async () => {
-    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
-    world.permissions = 'auto';
-    world.outcomeReview = 'slice';
-    const spec = '.relay/milestones/v1/01-parser.md';
-    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
-    const marker = path.join(world.dir, 'built-once');
-    world.agents.Coder.onDispatch = [
-      { first: marker, write: { path: 'a.txt', text: 'built\n' } },
-      { first: marker, ...report({ files: ['a.txt'] }) },
-      { later: marker, write: { path: 'a.txt', text: 'half\n' } },
-      { later: marker, ...report({ outcome: 'failed', files: ['a.txt'], summary: 'I ran out of ideas.' }) },
-    ];
-    runtime = await world.start();
-    const lead = await open();
-    const { runId } = start(lead, { specPath: spec });
-    const slice = () => runtime.sliceRecords.get(repo, spec);
-    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
-    value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'Make it better.' })) as Outcome<{ problem: string | null }>);
-    await waitFor('the slice to fail', () => (runtime.sliceRecords.sync(), slice()?.state === 'failed'), 20000);
-    // (its agent in charge left its job open)
-    assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
-    assert.deepEqual(value((await runtime.request('slice.retry', { project: repo, specPath: spec })) as Outcome<{ did: string | null }>), { did: 'build' });
-    assert.equal(runtime.orchestration.getRun(runId)?.state, 'failed', 'the old job is closed, so a new build is not taken for it');
-    await runtime.reviewLoop.quiet();
-  });
-
-  test('your review, each slice: an approved slice waits for the owner; changes they ask for go back to its builder and come back as R2; their approval merges it', async () => {
-    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
-    world.permissions = 'auto';
-    world.autoMerge = true;
-    world.outcomeReview = 'slice';
-    const spec = '.relay/milestones/v1/01-parser.md';
-    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
-    runtime = await world.start();
-    const lead = await open();
-    const { runId } = start(lead, { specPath: spec });
-    const slice = () => runtime.sliceRecords.get(repo, spec);
-    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
-    // Approved by the reviewers and put up as R1, but not merged: it says it waits, in its one line
-    assert.equal(runtime.orchestration.landedAt(runId), null);
-    assert.equal(sliceLine(runtime.sliceRecords.view(slice() as SliceRecord)), 'Your Review · R1 waits for you');
-    assert.deepEqual(runtime.sliceRecords.revisions(repo, spec).map((revision) => [revision.n, revision.outcome ?? null]), [[1, null]]);
-
-    // Before they decide they can look at it: it is merged nowhere, so Relay runs it from the copy it was built in,
-    // on a copy of their content. It is offered only while it waits for them
-    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', url: 'http://localhost:5173' }));
-    const product = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
-    const copy = runtime.worktrees?.list().find((worktree) => worktree.runId === runId)?.path as string;
-    assert.deepEqual((await product()).targets.filter((target) => target.kind === 'slice'), [{ key: `slice:${spec}`, title: '01-parser (your review)', kind: 'slice', specPath: spec }]);
-    const shown = value((await runtime.request('product.start', { project: repo, target: `slice:${spec}` })) as Outcome<ProductView>);
-    assert.deepEqual([shown.run?.state, shown.run?.target], ['running', `slice:${spec}`]);
-    assert.deepEqual((world.commands as ScriptedCommands).calls.at(-1), { cwd: copy, command: 'npm start' });
-
-    // The owner asks for changes, in their words: the same builder gets them, on the same job
-    assert.deepEqual(value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'The button is too small.' })) as Outcome<{ problem: string | null }>), { problem: null });
-    // (what was shown for the review is stopped: its builder works in that copy again, and it is no longer offered)
-    await waitFor('the slice that was run to be stopped', () => runtime.product.view(repo).run?.state === 'stopped', 20000);
-    assert.ok((world.commands as ScriptedCommands).calls.some((call) => call.cwd === copy && call.command === 'npm stop'));
-    const again = runtime.orchestration.listLoops(runId).at(-1);
-    assert.match(again?.title ?? '', /\(changes you asked for\)$/);
-    await waitFor('its builder to be given the owner\'s words', () => runtime.orchestration.listTasks(runId).some((task) => task.role === 'build' && task.spec.includes('The button is too small.')), 20000);
-    await waitFor('the slice to wait for the owner again', () => slice()?.state === 'awaiting' && runtime.sliceRecords.revisions(repo, spec).length === 2, 20000);
-    assert.deepEqual(runtime.sliceRecords.revisions(repo, spec).map((revision) => [revision.n, revision.outcome ?? null, revision.outcomeText ?? null]), [[1, 'changes', 'The button is too small.'], [2, null, null]]);
-    assert.equal(runtime.orchestration.landedAt(runId), null);
-
-    // The owner approves R2: it is merged by the engine, as any approved slice is
-    assert.deepEqual(value((await runtime.request('slice.approve', { project: repo, specPath: spec })) as Outcome<{ revision: number | null }>), { revision: 2 });
-    await waitFor('the slice to be merged', () => slice()?.state === 'done', 20000);
-    assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
-    const said = runtime.sliceRecords.history(repo, spec).filter((entry) => entry.kind === 'review').map((entry) => entry.text);
-    assert.deepEqual(said, ['you asked for changes to R1: The button is too small.', 'you approved the outcome of R2']);
-    // Nothing waits any more: a second approval finds nothing
-    assert.deepEqual(value((await runtime.request('slice.approve', { project: repo, specPath: spec })) as Outcome<{ revision: number | null }>), { revision: null });
-    // Approving it put it into the project: there is no milestone to review as well (a milestone is a group of slices)
     assert.match(read('a.txt'), /^built by /);
+    // Its path: built, tested, checked, merged. It never waited for anyone
+    assert.deepEqual(runtime.sliceRecords.history(repo, spec).filter((entry) => entry.kind === 'state').map((entry) => entry.state), ['building', 'checking', 'reviewing', 'merging', 'done']);
+    assert.deepEqual(runtime.sliceRecords.revisions(repo, spec).map((revision) => [revision.n, revision.outcome ?? null]), [[1, null]]);
+    // There is no request to approve a slice or a milestone, or to send one back: the owner looks at it once it is in
+    for (const name of ['slice.approve', 'slice.requestChanges', 'milestone.approve']) {
+      assert.deepEqual(await runtime.request(name as never, { project: repo, specPath: spec, key: 'v1', text: 'x' }), { ok: false, error: { code: 'unknown_request', issues: [] } }, name);
+    }
+    // And nothing to run from a copy of its own: what can be run is what is merged
+    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', url: 'http://localhost:5173' }));
+    assert.deepEqual(value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>).targets.map((target) => target.kind), ['main']);
+    const tried = await runtime.request('product.start', { project: repo, target: `slice:${spec}` });
+    assert.notEqual(tried.ok && (tried.value as ProductView).run?.state, 'running');
+    assert.deepEqual((world.commands as ScriptedCommands).calls.filter((call) => call.command === 'npm start'), []);
     assert.equal(runtime.milestones.get(repo, 'v1'), undefined);
   });
 
-  test('your review: changes asked for after a build that took two rounds are judged on their own reviews, and come back as R2', async () => {
+  test('a slice an earlier version left waiting for the owner\'s review is merged when Relay starts: nothing is left waiting for an approval that can no longer be given', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
     world.permissions = 'auto';
-    world.autoMerge = true;
-    world.outcomeReview = 'slice';
-    const spec = '.relay/milestones/v1/01-parser.md';
-    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
-    // The reviewer asks for a change the first time it is asked, and approves every time after
-    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-first-')), 'asked');
-    world.agents.Critic.onDispatch = [{ first: marker, ...report({ verdict: 'changes_needed', summary: 'Rename it.' }) }, { later: marker, ...report({ verdict: 'approved' }) }];
-    // (its builder writes something new each time, so a fix round is a real change)
-    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
-    runtime = await world.start();
-    const lead = await open();
-    const { loopId, runId } = start(lead, { specPath: spec });
-    const slice = () => runtime.sliceRecords.get(repo, spec);
-    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
-    assert.equal(loopOf(loopId)?.round, 2);
-    assert.deepEqual(value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'Make it bigger.' })) as Outcome<{ problem: string | null }>), { problem: null });
-    // The second build-and-review is approved in its first round, on its own reviews: it does not go round for ever
-    await waitFor('the slice to wait for the owner again', () => slice()?.state === 'awaiting' && runtime.sliceRecords.revisions(repo, spec).length === 2, 20000);
-    const again = runtime.orchestration.listLoops(runId).at(-1);
-    assert.deepEqual([again?.state, again?.round], ['approved', 1]);
-  });
-
-  test('your review: the slice\'s job stays open while it waits for the owner, even when its agent closes it; one closed earlier is opened again by the changes they ask for', async () => {
-    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
-    world.permissions = 'auto';
-    world.autoMerge = true;
-    world.outcomeReview = 'slice';
     const spec = '.relay/milestones/v1/01-parser.md';
     world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
     runtime = await world.start();
     const lead = await open();
     const { runId } = start(lead, { specPath: spec });
-    const slice = () => runtime.sliceRecords.get(repo, spec);
-    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
+    await waitFor('the slice to be approved by its check', () => runtime.sliceRecords.get(repo, spec)?.state === 'merging', 20000);
+    await settle(lead);
+    // (as the earlier version kept it: approved by the reviewers, its work in its copy, waiting for the owner)
+    await runtime.shutdown();
+    const store = new DatabaseSync(world.storePath);
+    store.prepare("UPDATE slices SET state = 'awaiting' WHERE project = ?").run(repo);
+    store.close();
+    world.autoMerge = true;
+    runtime = await world.start();
+    await waitFor('the slice to be merged', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
+    assert.match(read('a.txt'), /^built by /);
+  });
+
+  test('a slice\'s job is Relay\'s to close: its agent closing it while its work is still to be merged leaves it open', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = start(lead, { specPath: spec });
+    await waitFor('the slice to be approved by its check', () => runtime.sliceRecords.get(repo, spec)?.state === 'merging', 20000);
     await settle(lead);
     // Lead closes the job, as it may once the reviewers approve: a slice's job is Relay's to close, so it stays open
     assert.match(String((value(runtime.orchestrator.runFinish(lead.id, { runId, outcome: 'completed' })) as { next?: string }).next), /Relay closes it by itself once the slice's work is merged/);
     assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
-    // A job closed before this was in place: the owner's changes open it again and go to its builder
-    value(runtime.orchestration.setRunState(runId, 'completed'));
-    assert.deepEqual(value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'The elbows are too sharp.' })) as Outcome<{ problem: string | null }>), { problem: null });
-    assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
-    await waitFor('its builder to be given the owner\'s words', () => runtime.orchestration.listTasks(runId).some((task) => task.role === 'build' && task.spec.includes('The elbows are too sharp.')), 20000);
-    await waitFor('the slice to wait for the owner again', () => slice()?.state === 'awaiting' && runtime.sliceRecords.revisions(repo, spec).length === 2, 20000);
   });
 
   test('a slice its review sends back says so: who asked and what for is kept, its history names them and the try that began, and it reads as fixed once approved', async () => {
@@ -1350,7 +1279,6 @@ suite('Review loop, checks and receipts', function () {
   test('a milestone branch left by an earlier version is brought into the project as it is, once nothing is built into it, and removed', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
     world.autoMerge = true;
-    world.outcomeReview = 'slice';
     world.milestones = [{ key: 'v1', title: 'Version one', slices: ['.relay/milestones/v1/01-parser.md', '.relay/milestones/v1/02-later.md'] }];
     runtime = await world.start();
     // (as the earlier version made it: its own branch and worktree, with a slice's work merged into it)
@@ -1960,29 +1888,6 @@ suite('Review loop, checks and receipts', function () {
     runtime.orchestrator.landing.delete(runId);
     const asked = value(runtime.orchestrator.startTask(run, { title: 'Look only', spec: 'x', role: 'other', agent: 'Critic', lookOnly: true }));
     assert.deepEqual(runtime.orchestration.taskOptions(asked.taskId), { lookOnly: true });
-  });
-
-  test('a job is not added to the project while a knowledge check still works in its copy: adding waits, and the check\'s edit goes in with the code', async () => {
-    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
-    world.permissions = 'auto';
-    const done: string[] = [];
-    world.upkeepHost = {
-      afterJob: async () => ({ mode: 'automatic', fixed: [], tasks: [{ topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec: 'Check the topic.', dir: '.relay/knowledge' }] }),
-      finished: async ({ result }) => void done.push(result),
-      resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : undefined),
-    };
-    // A slow check: still at work when the job is asked to be added
-    world.agents.Docs = { onDispatch: [{ wait: 1500 }, { write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, report({ summary: 'Corrected.\nRESULT: updated' })] };
-    runtime = await world.start();
-    const lead = await open();
-    const { loopId, runId } = start(lead);
-    await ended(loopId);
-    await waitFor('the check to be at work', () => runtime.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.agentName === 'Docs' && dispatch.state === 'ready'));
-    const landed = value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[] }>);
-    assert.deepEqual(done, ['updated']);
-    assert.equal(landed.state, 'added');
-    assert.equal(read('.relay/knowledge/ingest/overview.md'), 'now true\n');
-    assert.equal(runtime.journal.listSessions().filter((session) => session.agentName === 'Docs').every((session) => runtime.journal.listTurns(session.id).every((turn) => turn.state === 'ended')), true);
   });
 
   test('work whose tests failed once combined is tested again before any later attempt to add it; a merge of the user\'s own is never touched', async () => {

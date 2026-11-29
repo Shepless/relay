@@ -1,4 +1,4 @@
-import { MAIN_TARGET, sliceTarget, type ProductView } from '../shared/contracts/product';
+import { MAIN_TARGET, type ProductView } from '../shared/contracts/product';
 import { slimItem } from '../shared/slim';
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
@@ -9,7 +9,7 @@ import type { RelayActions } from './orchestration/relayActions';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
 import type { Proposal } from '../shared/contracts/runtimeApi';
-import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
+import { Upkeep, upkeepLine, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
 import type { TaskKnowledge } from './orchestration/knowledge';
 import { chatTree, deleteChat, deleteInternalChats } from './store/deleteChat';
 import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
@@ -49,7 +49,7 @@ import { SliceRecords } from './slices/SliceRecords';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
-import type { OutcomeReview, SliceDelivered, SliceRecord } from '../shared/contracts/slices';
+import type { SliceDelivered, SliceRecord } from '../shared/contracts/slices';
 import { proofOf } from './board/delivered';
 import { revertIn } from './git/revert';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
@@ -68,6 +68,8 @@ import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
 import type { Session } from '../shared/contracts/journal';
 import { recordPath, recordsRoot } from './records';
+import type { LimitStop } from '../shared/contracts/dashboard';
+import { stoppedByLimit } from './usage/stopped';
 
 /** What the runtime is given instead of reaching for it, so tests can replace each one. */
 export interface RuntimeDeps {
@@ -95,10 +97,8 @@ export interface RuntimeDeps {
    * copy of the app started for a screenshot check, where a started AI tool makes macOS ask for permissions.
    */
   quiet?: boolean;
-  /** Approved work of a slice is merged by itself (the default when not given). */
+  /** Approved work of a slice is merged by itself (always, in the product; a test turns it off to drive the merge step by step). */
   autoMerge?(): boolean;
-  /** When the owner reviews an outcome before it is merged: never (the default when not given), each slice, or each milestone. */
-  outcomeReview?(project: string): OutcomeReview;
   /** A project's roadmap as its files say it now: each milestone and the specs of its slices. Without it, slices merge into the user's checkout as jobs do. */
   roadmapFor?(project: string): RoadmapMilestone[] | undefined;
   /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. */
@@ -133,6 +133,8 @@ export interface RuntimeDeps {
   mcpServer?: { script: string; command: string; env?: Record<string, string> };
   /** The command that starts a runner kind's CLI, for reading its usage (`agy` for Antigravity). */
   runnerCommandFor?(runnerKind: string): string | undefined;
+  /** An AI tool by the name the owner knows it under ("Claude Code"), for saying which one is out of usage. */
+  toolNameFor?(runnerKind: string): string | undefined;
   /** Reads Codex's own record of its limits. Replaced in tests. */
   readCodexUsage?(): Promise<UsageLimit[] | undefined>;
   /** The roadmap's status as text, for the roadmap_status tool. */
@@ -163,7 +165,7 @@ export interface RuntimeDeps {
   commandShell?: 'login' | 'none';
   limits?: Partial<OrchestratorLimits>;
   /** Waiting times, shortened in tests. */
-  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number };
+  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number; /** How long after a knowledge check failed it is tried once more (ten minutes). */ upkeepRetryMs?: number };
 }
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
@@ -298,6 +300,10 @@ export class Runtime {
   private readonly runnerKinds: () => string[];
   private readonly recordsHome: string | undefined;
   private stopping = false;
+  /** When each usage limit that stopped work was last seen to start again, by AI tool (`carryOnWhenLimitsReset`). */
+  private readonly limitsSeen = new Map<string, number>();
+  private limitTimer: NodeJS.Timeout | undefined;
+  private readonly toolNameFor: (runnerKind: string) => string | undefined;
   /** Nothing is started by Relay itself yet (`RuntimeDeps.quiet`): lifted by the owner's first message. */
   private quietStart = false;
   private readonly gitRunner: GitRunner;
@@ -311,6 +317,7 @@ export class Runtime {
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
     this.quietStart = deps.quiet === true;
+    this.toolNameFor = (kind) => deps.toolNameFor?.(kind);
     this.riskRulesOf = (project) => deps.riskRules?.(project) ?? {};
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
     const inspector = deps.inspector ?? new NodeProcessInspector();
@@ -494,7 +501,6 @@ export class Runtime {
       roadmap: (project) => deps.roadmapFor?.(project),
       check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
       autoMerge: () => deps.autoMerge?.() ?? true,
-      outcomeReview: (project) => deps.outcomeReview?.(project) ?? 'never',
       // (the merge queue: in the same line as a job's or a slice's work going into the project)
       inLine: (work) => {
         const next = this.landing.then(work);
@@ -634,21 +640,14 @@ export class Runtime {
       return { command: found.command, undo };
     };
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
-    this.upkeep = new Upkeep({ journal: this.journal, store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep, guarded: (sessionId) => this.guarded(sessionId) });
-    // "Update the knowledge this job made out of date?": yes starts the tasks; no leaves the topics as they are
-    this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
-      if (question.payload.upkeep && 'optionId' in answer && answer.optionId === 'update') {
-        this.upkeep.answered(question.payload.upkeep as Record<string, unknown>);
-      }
-    });
+    this.upkeep = new Upkeep({ journal: this.journal, sessions: this.sessions, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep, guarded: (sessionId) => this.guarded(sessionId), retryMs: deps.timing?.upkeepRetryMs });
     this.reviewLoop = new ReviewLoop({
       settled: (sessionId) => this.sessions.settled(sessionId),
-      onApproved: (run) => this.upkeep.afterApproved(run),
       acceptance: deps.acceptance,
       sliceTaken: ({ caller, specPath, runId }) => {
         const project = this.journal.getSession(caller)?.cwd;
         const record = project ? this.sliceRecords.get(project, specPath) : undefined;
-        const underWay = record && ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(record.state);
+        const underWay = record && ['building', 'checking', 'reviewing', 'merging'].includes(record.state);
         // (its own job carrying on, a fix round or a build started for it by Relay, is not a second build)
         return underWay && record.runId && record.runId !== runId ? `this slice is already being built (run ${record.runId}), started from the Roadmap or another chat. Do not build it again: wait for that build, which reports in its own chat` : undefined;
       },
@@ -699,7 +698,6 @@ export class Runtime {
       holdsWork: (runId) => this.holdsWork(runId),
       chatBusy: (sessionId) => this.chatBusy(sessionId),
       autoMerge: () => deps.autoMerge?.() ?? true,
-      outcomeReview: (project) => deps.outcomeReview?.(project) ?? 'never',
       headOf: async (runId) => {
         const run = this.orchestration.getRun(runId);
         const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
@@ -1046,15 +1044,6 @@ export class Runtime {
       // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message: the
       // message is in the chat at once, and is sent when its agent is live (`sendWhenLive`)
       'session.send': (params) => sessions.sendWhenLive(params.sessionId, { source: 'user', text: params.text, images: params.images, files: params.files }),
-      'workflows.list': (params) => {
-        const session = journal.getSession(params.sessionId);
-        return session ? (deps.workflowsFor?.(session.cwd) ?? []).map((workflow) => ({ command: workflow.command, name: workflow.name, description: workflow.description ?? '', stages: workflow.stages.map((stage) => stage.name) })) : undefined;
-      },
-      'workflow.start': (params) => {
-        const session = journal.getSession(params.sessionId);
-        const workflow = session && (deps.workflowsFor?.(session.cwd) ?? []).find((candidate) => candidate.command.toLowerCase() === params.command.toLowerCase());
-        return !session ? undefined : workflow ? this.workflows.start(session.id, workflow, params.request.trim()) : refuse('not_found', `there is no workflow /${params.command}`);
-      },
       'session.interrupt': (params) => {
         const dispatch = this.orchestrator.currentDispatch(params.sessionId);
         return sessions.interrupt(params.sessionId, { text: params.text, images: params.images, files: params.files, onTask: !!dispatch && (dispatch.state === 'ready' || dispatch.state === 'starting') });
@@ -1281,7 +1270,9 @@ export class Runtime {
       'dashboard.get': () => {
         // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
         const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
-        return { ...buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() }), projectChats: this.projectChats.all() };
+        // (a usage limit that has stopped work is one thing for the owner, not a chat "with a problem" each)
+        const limits = this.limitStops();
+        return { ...buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now(), limited: new Set(limits.flatMap((limit) => limit.sessions)) }), projectChats: this.projectChats.all(), limits };
       },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
@@ -1384,22 +1375,6 @@ export class Runtime {
         return { problem: null };
       },
       'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
-      'milestone.approve': async (params) => {
-        const approved = await this.milestones.approve(params.project, params.key);
-        // (it was being run for this review: it is merged now, and what is shown must not outlive the decision)
-        if (approved) {
-          void this.product.stopIf(params.project, params.key);
-        }
-        return { approved };
-      },
-      'slice.approve': (params) => {
-        const revision = this.sliceRecords.approve(params.project, params.specPath) ?? null;
-        // (it was being run for this review: what is shown must not outlive the decision)
-        if (revision !== null) {
-          void this.product.stopIf(params.project, sliceTarget(params.specPath));
-        }
-        return { revision };
-      },
       // (the owner stops a build: its agents are stopped, and it is recorded as stopped with its work kept, not failed)
       'slice.stop': async (params) => {
         const stopping = this.sliceRecords.stopBuild(params.project, params.specPath);
@@ -1410,7 +1385,6 @@ export class Runtime {
         this.sliceRecords.sync();
         return { problem: stopped.ok ? null : (stopped.detail ?? 'Its build could not be stopped.') };
       },
-      'slice.requestChanges': (params) => ({ problem: this.requestChanges(params.project, params.specPath, params.text.trim()) }),
       'project.commitFirst': async (params) => {
         const problem = await this.milestones.commitFirst(params.project, params.message);
         if (!problem) {
@@ -1482,6 +1456,7 @@ export class Runtime {
       },
       'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
       'usage.get': () => ({ limits: this.usage.list() }),
+      'usage.carryOn': async (params) => ({ carriedOn: await this.carryOnAfterLimit(params.runnerKind) }),
       'usage.refresh': async (params) => {
         const kinds = this.quietStart ? [] : params.runnerKind ? [params.runnerKind] : this.runnerKinds();
         await Promise.all(kinds.map((kind) => this.usage.refresh(kind, { force: true })));
@@ -1679,51 +1654,6 @@ export class Runtime {
     return next;
   }
 
-  /**
-   * The owner reviewed a slice's outcome and asks for changes, in their own words. The slice is built again on
-   * the same job, by the same builder and reviewers, with those words; approved again, it is a new revision,
-   * which asks the owner again. Returns why it could not be, or null.
-   */
-  private requestChanges(project: string, specPath: string, text: string): string | null {
-    const record = this.sliceRecords.get(project, specPath);
-    const last = record?.runId ? this.orchestration.listLoops(record.runId).filter((loop) => loop.kind === 'review_loop').at(-1) : undefined;
-    const run = record?.runId ? this.orchestration.getRun(record.runId) : undefined;
-    if (!record || record.state !== 'awaiting' || !last || !run) {
-      return 'This slice is not waiting for your review.';
-    }
-    const config = last.config as { builder?: string; reviewers?: { agent: string; shard?: string }[]; lanes?: string[] };
-    // (a chat set to quick has no reviewers, by design: who built it is all that is needed)
-    if (!config.builder) {
-      return 'Relay does not know who built this slice, so it cannot hand the changes to them.';
-    }
-    const asked = this.sliceRecords.changesAsked(project, specPath, text);
-    if (asked) {
-      // (it goes back to its builder, who works in the copy it was run from: it is stopped)
-      void this.product.stopIf(project, sliceTarget(specPath));
-    }
-    if (!asked) {
-      return 'This slice is not waiting for your review.';
-    }
-    // (its job closed early, by its agent, while it waited for the owner: it is opened again, its work still in its copy)
-    if (run.state === 'completed' && this.orchestration.reopenRun(run.id)) {
-      this.core.log.info('run.reopened', { runId: run.id });
-    }
-    const started = this.reviewLoop.start(run.coordinatorSessionId, {
-      runId: run.id,
-      title: `${last.title.replace(/ \(changes you asked for\)$/, '')} (changes you asked for)`,
-      spec: [`The owner reviewed the outcome of this slice (revision R${asked.n}) and asks for changes. The work as it was approved is in this folder: change it, do not start again.`, `What the owner asks for, in their words:\n${text}`, 'Everything the slice\'s plan asks for still holds: every one of its checks must still be met when you are done.'].join('\n\n'),
-      builder: config.builder,
-      reviewers: (config.reviewers ?? []).filter((reviewer) => !reviewer.shard || reviewer.shard !== 'second opinion').map((reviewer) => ({ agent: reviewer.agent, ...(reviewer.shard ? { shard: reviewer.shard } : {}) })),
-      lanes: config.lanes,
-      specPath: record.specPath,
-    });
-    if (!started.ok) {
-      return `The changes could not be handed to its builder: ${started.detail ?? 'no reason given'}.`;
-    }
-    this.sliceRecords.sync();
-    return null;
-  }
-
   /** Slices the owner said to merge as they are, over a check that asked for changes. */
   private readonly mergeAnyway = new Set<string>();
 
@@ -1829,6 +1759,36 @@ export class Runtime {
     }
   }
 
+  /** What a slice's merge changed is handed to knowledge upkeep (`Upkeep.afterMerged`): the files, and those it renamed. */
+  private async keepKnowledge(record: SliceRecord): Promise<void> {
+    const diff = await this.gitRunner.run(record.project, ['diff', '--name-status', '-M', `${record.mergeCommit}^1`, record.mergeCommit as string]);
+    if (diff.code !== 0) {
+      return;
+    }
+    const changed: string[] = [];
+    const renames: { from: string; to: string }[] = [];
+    for (const line of diff.stdout.split('\n').filter(Boolean)) {
+      const [status, from, to] = line.split('\t');
+      if (status.startsWith('R') && from && to) {
+        renames.push({ from, to });
+        changed.push(from, to);
+      } else if (from) {
+        changed.push(from);
+      }
+    }
+    this.upkeep.afterMerged({
+      project: record.project,
+      changed,
+      renames,
+      done: (outcome) => {
+        const line = upkeepLine(outcome);
+        if (line) {
+          this.sliceRecords.knowledgeKept(record.id, line);
+        }
+      },
+    });
+  }
+
   private async sliceEnded(record: SliceRecord): Promise<void> {
     if (record.state !== 'done' && record.state !== 'failed') {
       return;
@@ -1844,6 +1804,11 @@ export class Runtime {
       } else {
         this.core.log.info('slice.data_restored', { sliceId: record.id });
       }
+    }
+    // Merged: the knowledge that covers what it changed is checked against the merged code and corrected, by itself
+    // (decision 7). It starts now and holds nothing up; how it went is a line of the slice's Activity
+    if (record.state === 'done' && record.mergeCommit) {
+      void this.keepKnowledge(record).catch(() => this.core.log.warn('upkeep.failed', { sliceId: record.id }));
     }
     const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
     const name = nodePath.posix.basename(record.specPath).replace(/\.md$/i, '');
@@ -2282,6 +2247,61 @@ export class Runtime {
     this.usageSoon.set(runnerKind, timer);
   }
 
+  /** The usage limits that have stopped work, as they stand now: the one rule, `stoppedByLimit`. */
+  limitStops(): LimitStop[] {
+    return stoppedByLimit(this.journal, this.usage.list(), this.core.clock.now(), (kind) => this.toolNameFor(kind) ?? kind);
+  }
+
+  /**
+   * Carries on the chats a usage limit stopped (all of them, or those of one AI tool): each is started again where it
+   * needs to be and told to carry on from where it stopped, in the same chat, so it remembers everything. Asked for
+   * by the owner ("Carry on now"), and done by Relay itself once a limit that was reached has started again
+   * (`carryOnWhenLimitsReset`). How many were carried on.
+   */
+  async carryOnAfterLimit(runnerKind?: string): Promise<number> {
+    let carried = 0;
+    for (const stop of this.limitStops().filter((candidate) => !runnerKind || candidate.runnerKind === runnerKind)) {
+      for (const sessionId of stop.sessions) {
+        // (a chat whose reply the limit failed is started again first, with its memory, as its Carry on does)
+        const state = this.journal.getSession(sessionId)?.state;
+        if ((state === 'failed' || state === 'interrupted') && !this.sessions.isLive(sessionId) && !(await this.sessions.resume(sessionId)).ok) {
+          this.core.log.warn('usage.carry_on_refused', { sessionId });
+          continue;
+        }
+        const sent = this.sessions.sendWhenLive(sessionId, { source: 'system', from: 'Relay', text: 'Your last reply was cut short because the AI tool had no allowance left. It has allowance again now. Carry on from where you stopped; do not start again.' });
+        if (sent.ok) {
+          carried += 1;
+        } else {
+          this.core.log.warn('usage.carry_on_refused', { sessionId });
+        }
+      }
+      this.limitsSeen.delete(stop.runnerKind);
+    }
+    if (carried) {
+      this.core.log.info('usage.carried_on', { chats: carried });
+    }
+    return carried;
+  }
+
+  /**
+   * Work a usage limit stopped starts again by itself when the limit does: looked at every minute. A limit Relay saw
+   * reached, with the time it starts again, is carried on once that time has passed. One whose time the AI tool does
+   * not say is the owner's to carry on, from its card.
+   */
+  async carryOnWhenLimitsReset(): Promise<void> {
+    if (this.stopping || this.quietStart) {
+      return;
+    }
+    const now = this.core.clock.now();
+    for (const stop of this.limitStops()) {
+      if (stop.resetsAt) {
+        this.limitsSeen.set(stop.runnerKind, stop.resetsAt);
+      } else if ((this.limitsSeen.get(stop.runnerKind) ?? Infinity) <= now) {
+        await this.carryOnAfterLimit(stop.runnerKind);
+      }
+    }
+  }
+
   /** Whether Relay is still holding back from starting anything by itself (a quiet start, before the owner's first message). */
   get quiet(): boolean {
     return this.quietStart;
@@ -2456,6 +2476,9 @@ export class Runtime {
     };
     this.fullRunTimer = setInterval(time, 10 * 60_000);
     this.fullRunTimer.unref?.();
+    // Work a usage limit stopped is carried on when the limit starts again
+    this.limitTimer = setInterval(() => void this.carryOnWhenLimitsReset().catch(() => undefined), 60_000);
+    this.limitTimer.unref?.();
     return report;
   }
 
@@ -2597,9 +2620,11 @@ export class Runtime {
     this.stopping = true;
     this.usageSoon.forEach((timer) => clearTimeout(timer));
     this.usageSoon.clear();
+    this.upkeep.stop();
     this.sliceRecords.stop();
     clearTimeout(this.relaySoon);
     clearInterval(this.fullRunTimer);
+    clearInterval(this.limitTimer);
     this.milestones.stop();
     this.toolServer.stop();
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop

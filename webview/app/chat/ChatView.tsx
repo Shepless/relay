@@ -67,13 +67,6 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   // (how the last thing done here went, shown above the message box)
   const feedback = useFeedback();
   const [icons, setIcons] = useState<Map<string, string>>(new Map());
-  // What can be started from this chat with /command
-  const [commands, setCommands] = useState<{ command: string; name: string; description: string }[]>([]);
-  useEffect(() => {
-    if (sessionId && !embedded) {
-      void bridge.request('workflows.list', { sessionId }).then((answer) => answer.ok && setCommands(answer.value));
-    }
-  }, [bridge, sessionId, embedded]);
   useEffect(() => {
     void bridge.request('agents.list', {}).then((answer) => answer.ok && setIcons(new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])))));
   }, [bridge]);
@@ -474,14 +467,9 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         options={shownOptions}
         initialDraft={data.draft}
         onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
-        commands={session.parentSessionId ? [] : commands}
         onSend={(text, images, files) => {
           stick.current = true;
-          // "/feature add dark mode" starts that workflow here; anything else is a message to the agent
-          // ("/test" and "/test fix the parser" are commands; "/test/fixtures/a.json is wrong" is a message about a path)
-          const typed = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(text);
-          const workflow = typed && !session.parentSessionId && !images.length && !files.length ? commands.find((entry) => entry.command.toLowerCase() === typed[1].toLowerCase()) : undefined;
-          const sent = typed && workflow ? bridge.request('workflow.start', { sessionId, command: workflow.command, request: typed[2] ?? '' }) : bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined, files: files.length ? files : undefined });
+          const sent = bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined, files: files.length ? files : undefined });
           return sent.then((answer) => (say(answer), answer.ok));
         }}
         onInterrupt={(text, images, files) => {

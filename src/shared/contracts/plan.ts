@@ -133,10 +133,6 @@ export const planSchema = z.object({
   news: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable(), next: z.object({ specPath: z.string(), title: z.string() }).nullable() })),
   /** The last few slices built and checked, newest first, whenever that was and whatever milestone: the Dashboard's Recently completed. */
   recent: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable() })),
-  /** Whether the owner agrees each slice's plan before it is built (the setting). */
-  planReview: z.enum(['required', 'off']).optional(),
-  /** When the owner reviews an outcome before it is merged. */
-  outcomeReview: z.enum(['never', 'slice', 'milestone']).optional(),
   /** Things in the roadmap files that could not be read as written. */
   problems: z.array(z.string()),
 });

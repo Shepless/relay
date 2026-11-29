@@ -74,8 +74,7 @@ export const knowledgeMapSchema = z.object({
   checking: z.boolean(),
   /** Whether a project folder is open to keep topics in. */
   hasProject: z.boolean(),
-  /** How automatic upkeep is, and what the two kinds of upkeep run on, in words. */
-  mode: z.enum(['automatic', 'ask', 'off']),
+  /** What the two kinds of upkeep run on, in words. (Upkeep is always done by Relay itself: there is no asking first.) */
   runsOn: z.object({ quick: z.string(), deep: z.string() }),
 });
 export type KnowledgeMap = z.infer<typeof knowledgeMapSchema>;

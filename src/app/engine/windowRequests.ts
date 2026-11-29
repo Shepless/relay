@@ -75,7 +75,7 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
   };
   const nothing = async () => ({});
   return {
-    'host.window.get': async () => ({ show: null, showFile: null, planReview: env.settings.planReview(), outcomeReview: env.settings.outcomeReview() }),
+    'host.window.get': async () => ({ show: null, showFile: null }),
     // (the app's window is the app: there is nothing to make full)
     'host.window.full': async () => ({ problem: null }),
     'host.theme.get': async () => ({ theme: theme.get() }),

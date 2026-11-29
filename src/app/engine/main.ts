@@ -277,8 +277,7 @@ async function main(): Promise<void> {
         version: process.env.RELAY_APP_VERSION ?? '0.0.0',
         installRoot,
         settings: readSettings((key) => appSetting(key)),
-        // (work cut off by a quit or a crash is always carried on when Relay starts again; approved work is added by itself)
-        autoMerge: () => settings.read.addWhenChecked(),
+        // (work cut off by a quit or a crash is always carried on when Relay starts again; approved work is merged by itself)
         // (RELAY_NO_PROBE=1: no AI tool is started by Relay itself until the owner sends a message; see the app's main.ts)
         quiet: process.env.RELAY_NO_PROBE === '1',
       },

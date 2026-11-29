@@ -8,10 +8,9 @@ import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { ActivityEntry, SliceEvent } from '../../../src/shared/contracts/slices';
-import { agentsAsking, asksOf, chatsAsking, chatsAtWork, needsOf } from '../../../src/shared/needs';
-import { feedOf } from './acts';
+import { agentsAsking, asksOf, chatsAsking, chatsAtWork, needKinds, needsOf } from '../../../src/shared/needs';
+import { feedOf, limitRow, startsAgain } from './acts';
 import { matchCommands } from '../next/CommandBar';
-import { RunControl, runningOf, type Asked } from '../next/RunControl';
 import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
@@ -29,7 +28,7 @@ import { starting, withSlice } from '../actions';
 import { ProductPage, type ProductPick } from './Product';
 import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
 import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
-import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
+import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -40,11 +39,12 @@ const slices = [
   slice('01-core.md', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: NOW - 120 * MIN, updatedAt: NOW - 120 * MIN, workChat: { sessionId: 'chat-1', agent: 'Lead' } }) as never, chatId: 'chat-1' }),
   slice('02-queue.md', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', { record: record('merging', { detail: 'settling a clash in index.ts, then the tests again', updatedAt: NOW - 1 * MIN, workChat: { sessionId: 'coder-2', agent: 'Coder' } }) as never, chatId: 'chat-2' }),
   slice('03-grid.md', 'Scrapbook grid', 'Failed · the tests still fail after 3 tries (npm test)', { record: record('failed', { reason: 'the tests still fail after 3 tries (npm test)', retry: 'build', tries: { n: 3, of: 3 }, updatedAt: NOW - 12 * MIN, workChat: { sessionId: 'coder-3', agent: 'Coder' } }) as never, chatId: 'chat-3' }),
-  slice('04-prompts.md', 'Prompts', 'Plan · agreed, ready to build'),
-  slice('05-arcs.md', 'Arcs', 'Plan · to agree', { status: 'draft' }),
+  slice('04-prompts.md', 'Prompts', 'Plan · ready to build'),
+  // (a plan never agreed, as plans once were: it gates nothing, and is built from as it is written)
+  slice('05-arcs.md', 'Arcs', 'Plan · ready to build', { status: 'draft' }),
   slice('06-voices.md', 'Voices', 'Plan · waits for Prompts', { blockedOn: ['Prompts'] }),
   slice('07-timeline.md', 'Timeline', 'Build · try 2 of 3, fixing what the review asked for', { record: record('building', { detail: 'try 2 of 3, fixing what the review asked for', tries: { n: 2, of: 3 }, sentBack: [{ n: 1, at: NOW - 6 * MIN, why: 'review', by: [{ agent: 'Reviewer', said: 'Rename **it** to parse.' }, { agent: 'UIDesigner', said: null }], command: null, state: 'fixing' }], updatedAt: NOW - 5 * MIN }) as never }),
-  slice('08-stitcher.md', 'Stitcher', 'Plan · to agree', { status: 'draft', blockedOn: ['Timeline'] }),
+  slice('08-stitcher.md', 'Stitcher', 'Plan · waits for Timeline', { status: 'draft', blockedOn: ['Timeline'] }),
 ];
 const milestone = (extra: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'v1', title: 'Foundation', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: slices.length, done: 1, canPlan: false, ready: ['.relay/milestones/v1/04-prompts.md'], serial: false, next: null, planning: null, slices, record: { branch: 'milestone/v1', baseBranch: 'main', state: 'open', reason: null, mergeCommit: null, mergedAt: null }, ...extra });
 const plan = (m: PlanMilestone = milestone()): Plan => ({ title: 'WAN Editor roadmap', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], problems: [], total: slices.length, done: 1, milestones: [m] });
@@ -52,7 +52,7 @@ const entries = entriesOf(plan());
 const entry = (n: string) => entries.find((candidate) => candidate.n === n) as (typeof entries)[number];
 const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state'], text: string, minutesAgo: number): SliceEvent => ({ seq, sliceId: 's', runId: 'r', at: NOW - minutesAgo * MIN, kind, state, text });
 const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(2.5, 'state', 'reviewing', '', 15), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
-const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, approve: noop, requestChanges: noop, fix: noop, settle: noop, setAside: noop, refine: noop };
+const sliceAct = { retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, fix: noop, settle: noop, setAside: noop, refine: noop };
 const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
 suite('The full layout: where a slice is', () => {
@@ -66,10 +66,12 @@ suite('The full layout: where a slice is', () => {
     assert.deepEqual([numberOf({ specFile: '04-async-queue.md', specPath: 'x' }, 0), numberOf({ specFile: 'queue.md', specPath: 'x' }, 2), numberOf({ specFile: '', specPath: '.relay/m/12_grid.md' }, 0), numberOf({ specFile: '7.md', specPath: 'x' }, 0)], ['04', '03', '12', '07']);
   });
 
-  test('it is listed once: needing you (failed, or its plan is next to agree), active, up next, done, or waiting its turn', () => {
-    assert.deepEqual(entries.map((candidate) => [candidate.n, candidate.group]), [['01', 'done'], ['02', 'active'], ['03', 'needs'], ['04', 'next'], ['05', 'needs'], ['06', 'later'], ['07', 'active'], ['08', 'needs']]);
-    // Approved with merging by itself turned off: it waits for the owner
-    assert.equal(groupOf(slice('x.md', 'X', '', { record: record('merging', { detail: 'waiting for you: merging by itself is turned off', mergeWaits: true }) as never }), milestone()), 'needs');
+  test('it is listed once: needing you (only when it failed), active, up next, done, or waiting its turn; a plan is never the owner\'s to agree', () => {
+    assert.deepEqual(entries.map((candidate) => [candidate.n, candidate.group]), [['01', 'done'], ['02', 'active'], ['03', 'needs'], ['04', 'next'], ['05', 'later'], ['06', 'later'], ['07', 'active'], ['08', 'later']]);
+    // Approved by its check: it is merged by Relay, and waits for nobody
+    assert.equal(groupOf(slice('x.md', 'X', '', { record: record('merging') as never }), milestone()), 'active');
+    // A plan with its checks written is ready to build, agreed or not
+    assert.equal(groupOf(slice('05-arcs.md', 'Arcs', '', { status: 'draft' }), milestone({ ready: ['.relay/milestones/v1/05-arcs.md'] })), 'next');
     // Within a group, the one that moved last is first
     assert.deepEqual(inGroup(entries, 'active').map((candidate) => candidate.n), ['02', '07']);
     assert.equal(firstSlice(entries), '.relay/milestones/v1/03-grid.md', 'shown first: what needs you');
@@ -144,102 +146,67 @@ suite('A slice whose job asks the owner something', () => {
   });
 });
 
-suite('Your Review: the owner\'s own review of an outcome', () => {
-  const waiting = slice('09-export.md', 'Export presets', 'Your Review · R1 waits for you', {
-    record: record('awaiting', { detail: 'R1 waits for you', updatedAt: NOW - 2 * MIN }) as never,
+suite('Merge first, review after: no step of a slice is the owner\'s', () => {
+  // (a store from before 2026-11-29 can still say a slice waits for the owner's review: it is merged when Relay starts)
+  const waiting = slice('09-export.md', 'Export presets', 'Merging', {
+    record: record('awaiting', { detail: '', updatedAt: NOW - 2 * MIN }) as never,
     outcome: 'Presets can be saved and loaded.',
     checks: [{ id: 'c1', text: 'A preset is saved', kind: 'tests', status: 'met', why: null, evidence: ['a.test.ts'] }, { id: 'c2', text: 'A preset loads', kind: 'product', status: 'met', why: null, evidence: [] }],
     revisions: [{ n: 1, commit: 'a1b2c3d', at: NOW - 2 * MIN, met: 2, total: 2, current: true }],
   } as never);
-  const made = entriesOf({ ...plan(milestone({ slices: [waiting] })), outcomeReview: 'slice' })[0];
-  const render = (tab: 'overview' | 'evidence' | 'activity' | 'git', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'awaiting', '', 2)]} now={NOW} />);
+  const made = entriesOf(plan(milestone({ slices: [waiting] })))[0];
+  const render = (tab: 'overview' | 'evidence' | 'activity' | 'git', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'merging', '', 2)]} now={NOW} />);
 
-  test('a slice in Your Review can be run before it is decided on: Run this slice comes first, and while it runs the box says what is running', () => {
-    const key = `slice:${made.slice.specPath}`;
-    const view = (run: Record<string, unknown> | null, targets = [{ key: 'main', title: 'main (what is merged)' }, { key, title: 'x (your review)' }]) => ({ recipe: { start: 'npm start', stop: 'npm stop' }, problem: null, targets, run }) as never;
-    const started: string[] = [];
-    const page = (product: unknown, asked?: Asked) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab="evidence" onTab={noop} act={{ ...sliceAct, run: runningOf(product as never, { start: (target) => void started.push(target), stop: noop, open: noop, log: noop, setup: noop }, asked) }} history={[]} now={NOW} />);
-    // Not running: the way to look at it comes before Approve
-    assert.match(page(view(null)), /<div class="k-line"><button type="button" class="k-btn"[^>]*title="Runs this slice from its own copy, on a copy of your data: it is not in your project yet\."[^>]*>.*?Run this slice<\/button><button type="button" class="k-btn k-btn-primary">Approve R1<\/button><button type="button" class="k-btn">Ask for changes<\/button>/);
-    // Running: where, that it is not merged, and that deciding stops it; Open it and Stop take the button's place
-    const running = page(view({ target: key, state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }));
-    assert.match(running, /Running slice \d+ at http:\/\/localhost:5173 · not in your project yet · on a copy of your data\. It stops when you approve or ask for changes\./);
-    assert.match(running, />Open it<span[^>]*><\/span><\/button><button type="button" class="k-btn">Stop running it<\/button><button type="button" class="k-btn k-btn-primary">Approve R1</);
-    // Starting or stopping takes a while and is said: a button that cannot be pressed, and a line with a turning ring
-    const starting = page(view({ target: key, state: 'starting', url: null, reason: null, copied: true, startedAt: NOW }));
-    assert.match(starting, /Starting this slice\. It can take a moment….*<button type="button" class="k-btn" disabled="">.*Starting…<\/button><button type="button" class="k-btn k-btn-primary">Approve R1</);
-    assert.match(page(view({ target: key, state: 'stopping', url: null, reason: null, copied: true, startedAt: NOW })), /Stopping it….*disabled="">.*Stopping…<\/button>/);
-    // (what ran before is being stopped to make way for it)
-    assert.match(page(view({ target: 'main', state: 'stopping', url: null, reason: null, copied: false, startedAt: NOW })), /disabled="">.*Stopping what was running…<\/button>/);
-    // ONE running state for every button: a click (on either) shows on both at once, before the engine has answered,
-    // and the engine's word shows on both the same way
-    const acts = { start: noop, stop: noop, open: noop, log: noop, setup: noop };
-    const both = (product: unknown, asked?: Asked) => [renderToStaticMarkup(<RunControl run={runningOf(product as never, acts, asked)} />), page(product, asked)];
-    for (const html of both(view(null), { what: 'start', target: key })) {
-      assert.match(html, /disabled="">.*Starting…<\/button>/);
-      assert.doesNotMatch(html, />Start<|Run this slice/);
+  test('a slice that passed its tests and its check is being merged: it never waits for the owner, on any list, and nothing on its page asks them anything', () => {
+    assert.deepEqual([made.phase, made.group, standingOf(made), markOf(made)], ['merging', 'active', { word: 'Merging', tone: 'work' }, 'work']);
+    assert.equal(sliceAction(waiting, milestone(), { build: noop, retry: noop }, noop), null);
+    assert.deepEqual(needsOf(plan(milestone({ slices: [waiting] })), undefined), []);
+    assert.equal(boardColumnOf(made), 'progress');
+    for (const tab of ['overview', 'evidence'] as const) {
+      assert.doesNotMatch(render(tab), /Waiting on you|Approve|Ask for changes|Ready for your review|Your Review|Run this slice/, tab);
     }
-    const up = view({ target: key, state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW });
-    for (const html of both(up)) {
-      assert.match(html, />Open it<span/);
-      assert.doesNotMatch(html, />Start<|Run this slice|Starting…/);
-    }
-    for (const html of both(up, { what: 'stop' })) {
-      assert.match(html, /disabled="">.*Stopping…<\/button>/);
-      assert.doesNotMatch(html, />Stop<|Stop running it|Open it/);
-    }
-    // (stopped again: both offer to start it)
-    const [home, box] = both(view({ target: key, state: 'stopped', url: null, reason: null, copied: true, startedAt: NOW }));
-    assert.match(home, />Start<\/button>/);
-    assert.match(box, /Run this slice<\/button>/);
-    // Something else is running: starting this one says it stops that first
-    assert.match(page(view({ target: 'main', state: 'running', url: null, reason: null, copied: false, startedAt: NOW })), /What is running now is stopped first\./);
-    // No recipe, or its copy is gone: nothing is offered that cannot work
-    assert.doesNotMatch(page(view(null, [{ key: 'main', title: 'main' }])), /Run this slice/);
-    assert.doesNotMatch(page({ recipe: null, problem: null, targets: [], run: null }), /Run this slice/);
+    assert.match(render('evidence'), /<span>Checks<\/span>/);
   });
 
-  test('a slice the reviewers approved, when the owner reviews each slice, is in Your Review: it needs them, and says so the same way everywhere', () => {
-    assert.deepEqual([made.phase, made.group, made.reviewed, standingOf(made)], ['yours', 'needs', true, { word: 'Ready for your review', tone: 'needs' }]);
-    assert.deepEqual([markOf(made), sliceAction(waiting, milestone(), { build: noop, retry: noop }, noop)?.label], ['needs', 'Review']);
-  });
-
-  test('its page asks one thing, with Approve and Ask for changes; the evidence is under it on Evidence', () => {
-    const overview = render('overview');
-    assert.match(overview, /Waiting on you<\/h2><section class="k-box rl-review">.*?Ready for your review<\/span>.*?<h3>Does it do what you asked\?<\/h3><p class="rl-outcome">Presets can be saved and loaded\.<\/p>.*?2 of 2 checks met\. Approving puts it into your project\. Asking for changes sends it back to Build with your words\./);
-    assert.match(overview, /<button[^>]*>Approve R1<\/button><button[^>]*>Ask for changes<\/button><button[^>]*>See the evidence<\/button>/);
-    const evidence = render('evidence');
-    assert.match(evidence, /Approve R1<\/button><button[^>]*>Ask for changes<\/button><\/div><\/section>.*?<span>Checks<\/span>/);
-    assert.doesNotMatch(evidence, /See the evidence/);
-    // Its path has the owner's step in it, between Check and Merging; its revision says it waits for them
-    assert.deepEqual([...render('overview').matchAll(/<li class="rl-step rl-step-(\w+)"[^>]*>(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)<\/li>/g)].map((m) => `${m[2]}:${m[1]}`), ['Plan:past', 'Build:past', 'Test:past', 'Check:past', 'Your Review:you', 'Merging:ahead', 'Done:ahead']);
-    assert.deepEqual(pathFor(false), ['plan', 'build', 'test', 'review', 'merging', 'done']);
+  test('its steps are Plan, Build, Test, Check, Merged: the last says Merging while Relay adds it to the project', () => {
+    const steps = (html: string) => [...html.matchAll(/<li class="rl-step rl-step-(\w+)"[^>]*>(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)<\/li>/g)].map((m) => `${m[2]}:${m[1]}`);
+    assert.deepEqual(steps(render('overview')), ['Plan:past', 'Build:past', 'Test:past', 'Check:past', 'Merging:now']);
+    assert.deepEqual(PHASES, ['plan', 'build', 'test', 'review', 'done']);
+    // Being built: the steps ahead are plain, and the last is named for where it ends
+    const fresh = entriesOf(plan(milestone({ slices: [slice('10-new.md', 'New', 'Build', { record: record('building') as never })] })))[0];
+    const building = renderToStaticMarkup(<SlicePage bridge={bridge} entry={fresh} tab="overview" onTab={noop} act={sliceAct} history={[event(1, 'state', 'building', '', 30)]} now={NOW} />);
+    assert.deepEqual(steps(building), ['Plan:past', 'Build:now', 'Test:ahead', 'Check:ahead', 'Merged:ahead']);
+    assert.match(render('overview'), /title="Added into your project by Relay once it is proven; a clash is settled by its builder\. Done means merged, nothing else\. Reached 2m ago\."/);
   });
 
   test('Activity: one timeline under the slice\'s steps, each line its agents\' initials with the kind as a badge, what it holds unfolding from it; every step behind a switch', () => {
     const at = (minutesAgo: number) => NOW - minutesAgo * MIN;
     const one = (step: string, kind: ActivityEntry['kind'], actors: [string, string | null][], parts: ActivityEntry['parts'], minutesAgo: number, more: Partial<ActivityEntry> = {}): ActivityEntry => ({ at: at(minutesAgo), step, try: 1, kind, actors: actors.map(([name, sessionId]) => ({ name, sessionId })), parts, text: '', detail: null, links: {}, ...more });
     const entries = [
-      one('Plan', 'plan', [['You', null]], [{ words: 'agreed the plan · 2 checks' }], 60, { detail: { text: '# Pin a note\n\nPinned notes come first.' } }),
+      one('Plan', 'plan', [['Relay', null]], [{ words: 'took the plan as written · 2 checks' }], 60, { detail: { text: '# Pin a note\n\nPinned notes come first.' } }),
       one('Build', 'handover', [['Relay', null]], [{ words: 'handed the build to ' }, { name: 'Lead' }], 50),
       one('Build', 'step', [['Coder', 'coder-chat']], [{ words: 'read ' }, { code: 'notes/app.js' }], 45),
       one('Build', 'built', [['Coder', 'coder-chat']], [{ words: 'built it · 2 files ' }, { added: 12, removed: 3 }], 40, { detail: { files: [{ path: 'notes/app.js', added: 10, removed: 3, why: 'A Pin button on each note.' }, { path: 'notes/styles.css', added: 2, removed: 0, why: null }] } }),
       one('Test', 'passed', [['Relay', null]], [{ words: 'ran ' }, { code: 'node --test notes/' }, { words: ' · 23 passed' }], 39),
       one('Check', 'asked', [['Reviewer', 'r-chat'], ['UIDesigner', null]], [{ words: 'asked for changes · round 1' }], 30, { detail: { said: [{ agent: 'Reviewer', text: 'Keep the **edit** open.' }, { agent: 'UIDesigner', text: 'Mark pinned rows.' }] } }),
       one('Build', 'built', [['Coder', 'coder-chat']], [{ words: 'fixed what the reviews asked for · 1 file ' }, { added: 2, removed: 1 }], 20, { try: 2 }),
-      one('Your Review', 'youapproved', [['You', null]], [{ words: 'approved R1' }], 10, { try: 2 }),
-      one('Merging', 'added', [['Relay', null]], [{ words: 'added it to the project as ' }, { commit: '494aaff' }], 9, { try: 2 }),
+      one('Merged', 'added', [['Relay', null]], [{ words: 'added it to the project as ' }, { commit: '494aaff' }], 9, { try: 2 }),
+      // (after its merge: the knowledge that covers what it changed, checked and corrected by Relay itself)
+      one('Merged', 'note', [['Relay', null]], [{ words: 'kept the knowledge up to date · 2 topics checked, 1 updated' }], 8, { try: 2 }),
     ];
     const opened: string[] = [];
     const act = { ...sliceAct, openChat: (id: string) => void opened.push(`chat:${id}`), openFile: (path: string, tab?: string) => void opened.push(`${tab ?? 'file'}:${path}`) };
     const html = renderToStaticMarkup(<Activity entries={entries} files={[]} act={act} now={NOW} />);
     // Grouped under the steps' names, a later try said with its number (only for Build, Test and Check)
-    assert.deepEqual([...html.matchAll(/<div class="k-label k-tl-head"><span>([^<]+)<\/span><\/div>/g)].map((m) => m[1]), ['Plan', 'Build', 'Test', 'Check', 'Build · try 2', 'Your Review', 'Merging']);
+    assert.deepEqual([...html.matchAll(/<div class="k-label k-tl-head"><span>([^<]+)<\/span><\/div>/g)].map((m) => m[1]), ['Plan', 'Build', 'Test', 'Check', 'Build · try 2', 'Merged']);
     assert.match(html, /^<div class="k-stack"><div class="k-line"><button type="button" role="switch" class="k-switch" aria-checked="false" aria-label="Show every step" title="Show every step"><\/button><span>Show every step<\/span><span class="k-hint">files read and commands run: 1 more<\/span><\/div><div class="k-tl k-tl-a2">/);
     // One line per entry: the initials (each agent its own colour, in the order they first appear; two for a round two reviewers ruled in), the kind a badge on the last
     assert.match(html, /<span class="k-tl-chips" role="img" aria-label="Asked for changes" title="Asked for changes"><span class="k-tl-chip k-tl-c2">R<\/span><span class="k-tl-chip k-tl-c3">U<span class="k-tl-badge k-tl-bad"><span class="codicon codicon-request-changes" aria-hidden="true"><\/span><\/span><\/span><\/span><span class="k-tl-text"><button type="button" class="k-tl-who" title="Open Reviewer&#x27;s chat in this job">Reviewer<\/button> and <b class="k-tl-who">UIDesigner<\/b> asked for changes · round 1<\/span>/);
     assert.match(html, /<span class="k-tl-chip k-tl-relay">R<span class="k-tl-badge k-tl-done"><span class="codicon codicon-beaker" aria-hidden="true"><\/span><\/span><\/span><\/span><span class="k-tl-text"><b class="k-tl-who">Relay<\/b> ran <code>node --test notes\/<\/code> · 23 passed<\/span><span class="k-tl-when">[^<]+<\/span><\/div>/);
-    assert.match(html, /<span class="k-tl-chip k-tl-you">Y.*?<b class="k-tl-who">You<\/b> agreed the plan · 2 checks<\/span><svg class="k-chev"/);
+    assert.match(html, /<b class="k-tl-who">Relay<\/b> took the plan as written · 2 checks<\/span><svg class="k-chev"/);
+    assert.match(html, /<b class="k-tl-who">Relay<\/b> kept the knowledge up to date · 2 topics checked, 1 updated<\/span>/);
+    // (no line of it is the owner's: nothing waited for them)
+    assert.doesNotMatch(html, /k-tl-you|Your Review|approved R1/);
     assert.match(html, /<b class="k-tl-who">Relay<\/b> handed the build to <b>Lead<\/b><\/span>/);
     assert.match(html, /built it · 2 files <span class="k-delta" role="img" aria-label="12 lines added, 3 removed">/);
     assert.match(html, /added it to the project as <code class="k-code">494aaff<\/code>/);
@@ -256,28 +223,21 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     assert.equal((html.match(/asked for changes · round 1/g) ?? []).length, 1);
   });
 
-  test('a finished milestone that waits for the owner: one row under Needs you, and its page asks with Approve and Ask for changes', () => {
-    const awaiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'awaiting', reason: null, mergeCommit: null, mergedAt: null } });
+  test('a milestone never waits for a review: work an earlier version left on its branch that could not be merged is a failure, with buttons that name what they do', () => {
+    const failed = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'the tests fail on the whole milestone', mergeCommit: null, mergedAt: null, failure: { owner: null, branch: null, again: 'Runs the tests on the milestone again.', output: null, tried: [] } } as never });
     const calls: string[] = [];
-    const row = milestoneRow(awaiting, { retryMilestone: noop, commitFirst: noop, approveMilestone: (id) => void calls.push(`approve:${id}`) }, () => void calls.push('open'));
-    assert.deepEqual([row.status, row.title, row.actions.map((action) => action.label)], ['needs', 'Foundation is ready for your review', ['Approve the milestone', 'Open the milestone']]);
+    const row = milestoneRow(failed, { retryMilestone: (id) => void calls.push(`retry:${id}`), commitFirst: noop, fixMilestone: (id) => void calls.push(`fix:${id}`) }, () => void calls.push('open'));
+    assert.deepEqual([row.key, row.status, row.title, row.meta, row.actions.map((action) => action.label)], ['milestone:v1', 'prob', 'Foundation could not be merged', 'The tests fail on the whole milestone.', ['Fix it with Lead', 'Try again', 'See why']]);
     row.actions.forEach((action) => action.run());
-    assert.deepEqual(calls, ['approve:v1', 'open']);
+    assert.deepEqual(calls, ['fix:v1', 'retry:v1', 'open']);
+    // Their own uncommitted changes in the way: the one thing only they can do
+    const commit = milestoneRow(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'your uncommitted changes are in the way', mergeCommit: null, mergedAt: null, failure: { owner: 'commit', branch: null, again: '', output: null, tried: [] } } as never }), { retryMilestone: noop, commitFirst: noop });
+    assert.deepEqual([commit.status, commit.title, commit.actions.map((action) => action.label)], ['prob', 'Foundation could not be merged: your changes are in the way', ['Commit and carry on']]);
+    // One a store from before still calls "awaiting" asks nothing: it is brought in when Relay starts
+    const awaiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'awaiting', reason: null, mergeCommit: null, mergedAt: null } });
+    assert.deepEqual(needsOf(plan(awaiting), undefined).filter((need) => need.about === 'milestone'), []);
     const html = renderToStaticMarkup(<MilestonePage milestone={awaiting} entries={entries} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={{ retry: noop, retryMilestone: noop, commitFirst: noop }} onSlice={noop} now={NOW} />);
-    assert.match(html, /Waiting on you<\/h2><section class="k-box rl-review">.*?<h3>Does the milestone do what you asked\?<\/h3>.*?Approving merges the milestone into <code>main<\/code> by itself.*?<button[^>]*>Approve the milestone<\/button><button[^>]*>Ask for changes<\/button>/);
-    // It can be run before it is decided on, from its own box, from the same running state as Home's Run and a slice's box
-    const product = (run: Record<string, unknown> | null) => ({ recipe: { start: 'npm start', stop: 'npm stop' }, problem: null, targets: [{ key: 'main', title: 'main' }, { key: 'v1', title: 'Foundation (in progress)' }], run }) as never;
-    const acts = { start: noop, stop: noop, open: noop, log: noop, setup: noop };
-    const reviewed = (view: unknown, asked?: Asked) => renderToStaticMarkup(<MilestonePage milestone={awaiting} entries={entries} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={{ retry: noop, retryMilestone: noop, commitFirst: noop }} onSlice={noop} now={NOW} run={runningOf(view as never, acts, asked)} />);
-    assert.match(reviewed(product(null)), /<button type="button" class="k-btn"[^>]*title="Runs this milestone&#x27;s work so far[^"]*"[^>]*>.*?Run this milestone<\/button><button[^>]*>Approve the milestone<\/button>/);
-    assert.match(reviewed(product(null), { what: 'start', target: 'v1' }), /disabled="">.*Starting…<\/button><button[^>]*>Approve the milestone</);
-    const up = reviewed(product({ target: 'v1', state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }));
-    assert.match(up, /Running this milestone at http:\/\/localhost:5173 · not in your project yet · on a copy of your data\. It stops when you approve\./);
-    assert.match(up, />Open it<span[^>]*><\/span><\/button><button type="button" class="k-btn">Stop running it<\/button><button[^>]*>Approve the milestone</);
-    // (and Home's Run says the same of it at the same moment)
-    assert.match(renderToStaticMarkup(<RunControl run={runningOf(product({ target: 'v1', state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }), acts)} />), />Stop<\/button>.*Running at http:\/\/localhost:5173/);
-    // Every box that asks for approval offers a way to look first: there is no ReviewCard without one
-    assert.doesNotMatch(html, /Run this milestone/, 'no running state was given here: nothing is offered that cannot work');
+    assert.doesNotMatch(html, /Waiting on you|Approve|Ask for changes|Run this milestone/);
   });
 });
 
@@ -317,19 +277,17 @@ suite('The full layout: the Slices list and the slice page', () => {
     const others = [milestoneRow(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null, failure: { owner: 'commit', branch: null, again: 'Merges it again.', output: null, tried: [] } } }), { retryMilestone: noop, commitFirst: noop })];
     const html = renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/03-grid.md" onPick={noop} top={<div id="run" />} others={others} now={NOW} />);
     // (a group is plain in the list: no box, a quiet heading, what it holds always said on its right; running the product is under Product)
-    assert.match(html, /^<header class="k-pagebar"><h2>Home<\/h2><\/header><div id="run"><\/div><section class="k-panel k-panel-plain" aria-label="Needs you" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="true"[^>]*><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"><\/span><span class="k-ph-title">Needs you<\/span><span class="k-ph-hint">4 to decide<\/span><\/button><\/div><div class="k-pb">/);
+    assert.match(html, /^<header class="k-pagebar"><h2>Home<\/h2><\/header><div id="run"><\/div><section class="k-panel k-panel-plain" aria-label="Needs you" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="true"[^>]*><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"><\/span><span class="k-ph-title">Needs you<\/span><span class="k-ph-hint">1 to decide · 1 problem<\/span><\/button><\/div><div class="k-pb">/);
     // Each slice: how it stands as a dot (a spinner while worked on), its title, how long ago it moved, then one line: its milestone and what is happening
     const items = [...html.matchAll(/<button type="button" class="rl-item rl-item-slice rl-is-(\w+)"( aria-current="true")? title="([^"]*)"><span class="(?:rl-dot rl-dot-\w+|k-spin rl-dot)" aria-hidden="true"><\/span><b>(.*?)<\/b><span class="rl-ago">(.*?)<\/span><span class="rl-sub[^"]*">(.*?)<\/span>/g)].map((m) => [m[4], m[1], m[3], m[6], m[5], !!m[2]]);
     assert.deepEqual(items, [
       ['Scrapbook grid', 'bad', 'Failed: Scrapbook grid', 'v1 · failed, The tests still fail after 3 tries (npm test)', '12m ago', true],
-      ['Arcs', 'needs', 'Planned · not agreed: Arcs', 'v1 · Planned · not agreed', '', false],
-      // (a plan to agree needs you even while it waits for another slice)
-      ['Stitcher', 'needs', 'Planned · not agreed: Stitcher', 'v1 · Planned · not agreed', '', false],
+      // (a plan is never under Needs you: nothing is agreed before a build)
       ['Job queue', 'work', 'Merging: Job queue', 'v1 · merging, Settling a clash in index.ts, then the tests again', '1m ago', false],
       ['Timeline', 'work', 'Building: Timeline', 'v1 · building, Try 2 of 3, fixing what the review asked for', '5m ago', false],
     ]);
     // Something that needs you and is not a slice is one plain item; its buttons are on its own page, in the middle
-    assert.match(html, /<button type="button" class="rl-item rl-item-need"><span class="rl-dot rl-dot-needs" aria-hidden="true"><\/span><b>Foundation is ready to merge: commit first<\/b><span class="rl-ago"><\/span><span class="rl-sub">Commit first: your uncommitted changes to notes\.txt are in the way\.<\/span><\/button>/);
+    assert.match(html, /<button type="button" class="rl-item rl-item-need"><span class="rl-dot rl-dot-\w+" aria-hidden="true"><\/span><b>Foundation could not be merged: your changes are in the way<\/b><span class="rl-ago"><\/span><span class="rl-sub">Commit first: your uncommitted changes to notes\.txt are in the way\.<\/span><\/button>/);
     assert.doesNotMatch(html, /Commit and carry on/);
     const picked = renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/03-grid.md" onPick={noop} others={others} need="milestone:v1" now={NOW} />);
     assert.equal((picked.match(/aria-current="true"/g) ?? []).length, 1, 'the open one is marked, and the slice is not');
@@ -347,7 +305,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(withDone, /aria-label="Done" data-open="true">.*<div class="k-pb"><button type="button" class="rl-item rl-item-slice rl-is-done" title="Done: Core backend"><span class="rl-dot rl-dot-done" aria-hidden="true"><\/span><b>Core backend<\/b><span class="rl-ago">2h ago<\/span><span class="rl-sub">v1 · done, Merged into milestone\/v1 as 3f2a91c<\/span>/);
     // Closed, a group says what is in it in a few words; one whose slice is open beside the list is open whatever was asked
     const shut = renderToStaticMarkup(<SliceList entries={entries} selected={undefined} onPick={noop} closed={new Set(['home:needs', 'home:active'])} others={others} now={NOW} />);
-    assert.match(shut, /aria-label="Needs you" data-open="false">.*<span class="k-ph-hint">4 to decide<\/span>.*aria-label="Working" data-open="false">.*<span class="k-ph-hint">2 at work<\/span>/);
+    assert.match(shut, /aria-label="Needs you" data-open="false">.*<span class="k-ph-hint">1 to decide · 1 problem<\/span>.*aria-label="Working" data-open="false">.*<span class="k-ph-hint">2 at work<\/span>/);
     assert.match(renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/01-core.md" onPick={noop} others={[]} now={NOW} />), /aria-label="Done" data-open="true">/);
     const quiet = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} others={[]} now={NOW} />);
     assert.match(quiet, /Nothing needs you\..*Nothing is being worked on\./);
@@ -377,7 +335,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.doesNotMatch(html, /On the way here|See the checks/);
   });
 
-  test('Overview says what waits on the owner, with the one thing to do: Retry, or Agree the plan; a ready slice points to the Roadmap', () => {
+  test('Overview says what waits on the owner, only when it failed, with buttons that name what they do; a plan is never theirs to agree; a ready slice is built with Build', () => {
     const failed = page('03');
     assert.match(failed, /<div class="k-about"><div class="k-line"><span class="k-chip k-chip-bad">Failed<\/span>/);
     // A failure is never a line and a Retry: Lead can be given it, and "Try again" says what it runs
@@ -396,12 +354,10 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(rebuild, />Build it again<\/button>/);
     assert.doesNotMatch(rebuild, />Try again<\/button>|Fix it with Lead/);
     assert.match(failing({}, { retry: 'merge' }), /Its work is approved and kept\./);
+    // A plan nobody agreed (as plans once were) asks nothing: it is planned, like any other
     const agree = page('05');
-    assert.match(agree, /<span class="k-chip k-chip-needs">Planned · not agreed<\/span>/);
-    // (its one button, Agree the plan, is in the bar: the note under the tabs says what is asked, with no second button)
-    assert.match(agree, /<footer class="editor-actions">.*>Agree the plan<\/button><\/footer>/);
-    assert.match(agree, /<section class="k-box k-box-needs"><h3>Waiting on you: agree its plan<\/h3>.*Are its checks the right ones\? Agreeing does not start anything: you start the build from the Roadmap\./);
-    assert.equal((agree.match(/>Agree the plan<\/button>/g) ?? []).length, 1);
+    assert.match(agree, /<span class="k-chip">Planned<\/span>/);
+    assert.doesNotMatch(agree, /Waiting on you|[Aa]gree|k-box-needs/);
     assert.doesNotMatch(agree, /Open its (chat|work)/, 'it has no chat yet');
     // A slice whose job's chats hold nothing to see yet (Relay runs its build; the agent in charge was told nothing):
     // no button, never a way to a blank chat. The chat it is run from is not offered in its place
@@ -409,9 +365,8 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.doesNotMatch(blank, /Open its (chat|work)/);
     assert.equal((page('02').match(/Open its work/g) ?? []).length, 1, 'once on the page');
     const ready = page('04');
-    // Building is started from the Roadmap: never from here, and never by agreeing
-    assert.match(ready, /<h3>Ready to build<\/h3>.*Start it with Build, on its row in the Roadmap\./);
-    assert.doesNotMatch(ready, /Build it/);
+    assert.match(ready, /<h3>Ready to build<\/h3>.*Its plan is written and nothing it needs is still to come\. Start it with Build\./);
+    assert.doesNotMatch(ready, /Build it|agree/);
     assert.doesNotMatch(ready, /Waiting on you/);
     // (one waiting for another slice says nothing on its Overview)
     assert.doesNotMatch(page('06'), /Waits for Prompts\./);
@@ -439,13 +394,14 @@ suite('The full layout: the Slices list and the slice page', () => {
   test('the steps under its title show the path with where it is; a failed slice shows where it stopped; Activity is read from its record', () => {
     // (on every tab: the same row, under the title)
     const marks = (html: string) => [...html.matchAll(/<li class="rl-step rl-step-(\w+)"(?: aria-current="step")? title="([^"]*)">(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)<\/li>/g)].map((m) => `${m[3].replace('&amp;', '&')}:${m[1]}${/Reached ([^.]+)\./.test(m[2]) ? ` · ${(/Reached ([^.]+)\./.exec(m[2]) as RegExpExecArray)[1]}` : ''}${/It stopped here/.test(m[2]) ? ' · it stopped here' : ''}`);
-    assert.deepEqual(marks(page('02', 'overview', history)), ['Plan:past', 'Build:past · 40m ago', 'Test:past · 20m ago', 'Check:past · 15m ago', 'Merging:now · 4m ago', 'Done:ahead']);
-    assert.deepEqual(marks(page('03', 'evidence', [event(1, 'state', 'building', '', 30), event(2, 'state', 'checking', '', 20), event(3, 'state', 'failed', 'x', 12)])), ['Plan:past', 'Build:past · 30m ago', 'Test:bad · 20m ago · it stopped here', 'Check:ahead', 'Merging:ahead', 'Done:ahead']);
+    assert.deepEqual(marks(page('02', 'overview', history)), ['Plan:past', 'Build:past · 40m ago', 'Test:past · 20m ago', 'Check:past · 15m ago', 'Merging:now · 4m ago']);
+    assert.deepEqual(marks(page('03', 'evidence', [event(1, 'state', 'building', '', 30), event(2, 'state', 'checking', '', 20), event(3, 'state', 'failed', 'x', 12)])), ['Plan:past', 'Build:past · 30m ago', 'Test:bad · 20m ago · it stopped here', 'Check:ahead', 'Merged:ahead']);
     // (done: every step would be green, and its chip says Done, so there are no steps)
     assert.deepEqual(marks(page('01', 'activity')), []);
-    assert.deepEqual(marks(page('04', 'overview')), ['Plan:now', 'Build:ahead', 'Test:ahead', 'Check:ahead', 'Merging:ahead', 'Done:ahead']);
-    // (one whose plan waits for the owner's agreement is marked as waiting on them, in its Plan step)
-    assert.deepEqual(marks(page('05', 'overview'))[0], 'Plan:you');
+    assert.deepEqual(marks(page('04', 'overview')), ['Plan:now', 'Build:ahead', 'Test:ahead', 'Check:ahead', 'Merged:ahead']);
+    // (a plan nobody agreed is in its Plan step like any other: no step waits on the owner)
+    assert.deepEqual(marks(page('05', 'overview'))[0], 'Plan:now');
+    assert.doesNotMatch(page('05', 'overview') + page('02', 'overview', history), /rl-step-you|Your Review/);
     // A slice from before evidence was kept points at its receipt; one not built yet says nothing of evidence
     assert.match(page('01', 'evidence'), /it is from before Relay kept evidence\.<\/span><\/div>/);
     // (under its tabs: the slice's own word for how it stands is in its header, above them)
@@ -490,10 +446,11 @@ suite('The plan: outcome, checks and tasks', () => {
       ['quiet', 'Nothing else broke', 'No reviewer checked it', 'false', null],
     ]);
     assert.match(html, /aria-selected="true">Evidence<\/button>/);
-    assert.doesNotMatch(html, /Agree the plan/, 'it is being built: its plan was agreed');
-    // Before any review nothing is ruled: the checks say whether they are agreed
-    const draft = at(planned({ record: null, status: 'draft', checks: planned({}).checks?.map((item) => ({ ...item, status: null })) }), 'evidence', 'needs');
-    assert.match(draft, /<button type="button" class="k-btn k-btn-primary"[^>]*>Agree the plan<\/button><\/footer>.*<b class="">not agreed yet<\/b>/);
+    assert.doesNotMatch(html, /Agree the plan/);
+    // Before it is built nothing is ruled: the checks say so, and there is nothing to agree
+    const draft = at(planned({ record: null, status: 'draft', checks: planned({}).checks?.map((item) => ({ ...item, status: null })) }), 'evidence', 'later');
+    assert.match(draft, /<b class="">not built yet<\/b>/);
+    assert.doesNotMatch(draft, /[Aa]gree/);
     assert.doesNotMatch(draft.split('class="k-tabs"')[1], /class="k-chip k-chip-(done|bad|needs|work|quiet|agreed)"/, 'nothing is built: a check says what it asks, not how it stands');
     assert.match(at(planned({ checks: planned({}).checks?.map((item) => ({ ...item, status: 'met' as const })) }), 'evidence'), /<b class="rl-ok-text">3 of 3 met<\/b>/);
     assert.match(at(planned({ outcome: null, checks: [], tasks: [] }), 'evidence'), /Its plan lists no checks\./);
@@ -566,11 +523,17 @@ suite('The plan: outcome, checks and tasks', () => {
     assert.equal(renderToStaticMarkup(<Inline text="a ` b" />), 'a ` b');
   });
 
-  test('with plan review off nothing waits to be agreed: a plan that can be built is up next', () => {
+  test('nothing waits to be agreed: a plan that can be built is up next, whether or not it was ever agreed, and builds from Build', () => {
     const draft = slice('09-x.md', 'X', 'Plan · ready to build', { status: 'draft' });
-    const ready = { ready: [draft.specPath] };
-    assert.deepEqual([groupOf(draft, ready, 'required'), groupOf(draft, ready, 'off'), groupOf(draft, { ready: [] }, 'off')], ['needs', 'next', 'later']);
-    assert.deepEqual(entriesOf({ ...plan(), planReview: 'off' }).filter((candidate) => candidate.group === 'needs').map((candidate) => candidate.n), ['03']);
+    const drifted = slice('10-y.md', 'Y', 'Plan · ready to build', { status: 'drifted' });
+    assert.deepEqual([groupOf(draft, { ready: [draft.specPath] }), groupOf(drifted, { ready: [drifted.specPath] }), groupOf(draft, { ready: [] })], ['next', 'next', 'later']);
+    assert.deepEqual(entries.filter((candidate) => candidate.group === 'needs').map((candidate) => candidate.n), ['03']);
+    const ready = entriesOf(plan(milestone({ slices: [draft], ready: [draft.specPath] })))[0];
+    assert.deepEqual(standingOf(ready), { word: 'Planned', tone: 'quiet' });
+    const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={ready} tab="overview" onTab={noop} act={{ ...sliceAct, buildWhenReady: noop }} history={[]} now={NOW} />);
+    assert.match(html, /<h3>Ready to build<\/h3>/);
+    assert.match(html, /<button type="button" class="k-btn k-btn-primary"[^>]*>Build<\/button>/);
+    assert.doesNotMatch(html, /[Aa]gree/);
   });
 });
 
@@ -640,7 +603,7 @@ suite('The full layout: getting around', () => {
   test('the command bar: the slices under way, earlier chats, every section, and the window; each goes straight there; there is no New chat', () => {
     const went: string[] = [];
     const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(go.open(go.section(START, 'git'), { kind: 'log' })))), full: () => went.push('full'), narrow: false });
-    assert.deepEqual(commands.map((command) => command.label), ['Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Slice 08: Stitcher', 'Chat: Plan the Foundation milestone', 'Project', 'Run', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
+    assert.deepEqual(commands.map((command) => command.label), ['Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 07: Timeline', 'Chat: Plan the Foundation milestone', 'Project', 'Run', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
     assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();
     matchCommands(commands, 'collapse')[0].run();
@@ -654,7 +617,7 @@ suite('The full layout: getting around', () => {
 });
 
 suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
-  const noopPlan = { build: noop, review: noop, agree: noop, tick: noop, open: noop, openChat: noop, planMilestone: noop, planRoadmap: noop, cancel: noop };
+  const noopPlan = { build: noop, tick: noop, open: noop, openChat: noop, planMilestone: noop, planRoadmap: noop };
   const more = { retry: noop, retryMilestone: noop, commitFirst: noop, deleteMilestone: noop, reviewMilestone: noop };
 
   test('the list marks what is open beside it: a slice, or a milestone', () => {
@@ -682,11 +645,11 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     // What can be built now is said at the top, with its button
     assert.match(open, /<footer class="editor-actions">.*<button type="button" class="k-btn k-btn-primary"[^>]*>Build slice 04<\/button><\/footer>.*<h3>One slice can be built now<\/h3>.*Ready: 04 Prompts\. Build it from the bar above\./);
     assert.doesNotMatch(page(milestone({ ready: [] })), /can be built now/);
-    // How each stands is said the same way there: done, failed, at work, planned and agreed or not, or with no plan yet
-    assert.deepEqual([...open.matchAll(/class="rl-item rl-item-slice rl-is-(\w+)" title="(.*?): /g)].map((m) => `${m[1]}:${m[2]}`), ['done:Done', 'work:Merging', 'bad:Failed', 'agreed:Planned · agreed', 'needs:Planned · not agreed', 'agreed:Planned · agreed', 'work:Building', 'needs:Planned · not agreed']);
-    assert.deepEqual([standingOf({ ...entry('04'), slice: { ...slices[3], hasSpec: false } }), standingOf({ ...entry('05'), slice: { ...slices[4], status: 'drifted' } }), standingOf({ ...entry('07'), phase: 'test' }), standingOf({ ...entry('07'), phase: 'review' })], [{ word: 'No plan yet', tone: 'quiet' }, { word: 'Planned · changed since agreed', tone: 'needs' }, { word: 'Testing', tone: 'work' }, { word: 'Check', tone: 'work' }]);
+    // How each stands is said the same way there: done, failed, at work, planned, or with no plan yet
+    assert.deepEqual([...open.matchAll(/class="rl-item rl-item-slice rl-is-(\w+)" title="(.*?): /g)].map((m) => `${m[1]}:${m[2]}`), ['done:Done', 'work:Merging', 'bad:Failed', 'quiet:Planned', 'quiet:Planned', 'quiet:Planned', 'work:Building', 'quiet:Planned']);
+    assert.deepEqual([standingOf({ ...entry('04'), slice: { ...slices[3], hasSpec: false } }), standingOf({ ...entry('05'), slice: { ...slices[4], status: 'drifted' } }), standingOf({ ...entry('07'), phase: 'test' }), standingOf({ ...entry('07'), phase: 'review' })], [{ word: 'No plan yet', tone: 'quiet' }, { word: 'Planned', tone: 'quiet' }, { word: 'Testing', tone: 'work' }, { word: 'Check', tone: 'work' }]);
     const waiting = page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null, failure: { owner: 'commit', branch: null, again: 'Merges it again.', output: null, tried: [] } } }));
-    assert.match(waiting, /<span class="k-chip k-chip-lg k-chip-accent k-chip-needs">Commit first<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
+    assert.match(waiting, /<span class="k-chip k-chip-lg k-chip-accent k-chip-bad">Not merged<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
     assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } })), /k-chip-bad">Not merged<\/span>.*k-box k-box-bad.*>Try again<\/button>/);
     // (merged: every slice of it done. One given a new slice after it was merged is not "Merged" as it stands)
     const allDone = slices.map((one) => ({ ...one, record: record('done') as never }));
@@ -732,28 +695,36 @@ suite('The full layout: chats, agents and knowledge', () => {
 
   test('one list of what needs the owner: Home draws exactly it, and the counts, the chat list and the agent list are read from it', () => {
     const ask = (kind: 'answer' | 'decision' | 'cut_off' | 'failed', agent: string, sessionId: string, chatId: string, runId: string | null) => ({ kind, text: 'Which?', agent, sessionId, chatId, runId, questionId: kind === 'answer' ? `q-${sessionId}` : null, gateId: kind === 'decision' ? `g-${sessionId}` : null, options: [] });
-    // A slice that failed whose builder asks; a plan to agree; one waiting for the owner's review; a milestone to review;
-    // a free chat that asks, one with a decision, and one that was cut off
+    // A slice that failed whose builder asks; another that simply failed; a plan nobody agreed; a slice and a milestone
+    // that an older store says wait for the owner's review; work an earlier version left that could not be merged; a
+    // usage limit that stopped work; a free chat that asks, one with a decision, and one that was cut off
     const asked = slice('03-grid.md', 'Scrapbook grid', 'Failed · x', { record: record('failed', { runId: 'run-3' }) as never, chatId: 'chat-3' });
-    const yours = slice('09-own.md', 'Own review', 'Your Review', { record: record('awaiting') as never, chatId: 'chat-9' });
-    const withAll = plan(milestone({ slices: [...slices.filter((candidate) => candidate.specFile !== '03-grid.md'), asked, yours], record: { branch: 'milestone/v1', baseBranch: 'main', state: 'awaiting', reason: null, mergeCommit: null } as never }));
-    const board = dashboard({ needsYou: [ask('answer', 'Coder', 'coder-3', 'chat-3', 'run-3'), ask('answer', 'Lead', 'free', 'free', null), ask('decision', 'Critic', 'crit', 'free-2', null), ask('cut_off', 'Docs', 'cut', 'cut', null)] });
+    const failed = slice('10-fonts.md', 'Fonts', 'Failed · the tests still fail', { record: record('failed', { runId: 'run-10', reason: 'the tests still fail' }) as never, chatId: 'chat-10' });
+    const yours = slice('09-own.md', 'Own review', 'Merging', { record: record('awaiting') as never, chatId: 'chat-9' });
+    const rest8 = slices.filter((candidate) => candidate.specFile !== '03-grid.md');
+    const waits = milestone({ id: 'v0', title: 'Waiting', slices: [yours], record: { branch: 'milestone/v0', baseBranch: 'main', state: 'awaiting', reason: null, mergeCommit: null } as never });
+    const stuck = milestone({ slices: [...rest8, asked, failed], record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main', mergeCommit: null } as never });
+    const withAll = { ...plan(stuck), milestones: [waits, stuck] };
+    const limit = { runnerKind: 'claude', tool: 'Claude Code', agents: ['Lead'], sessions: ['limited'], resetsAt: null };
+    const board = { ...dashboard({ needsYou: [ask('answer', 'Coder', 'coder-3', 'chat-3', 'run-3'), ask('answer', 'Lead', 'free', 'free', null), ask('decision', 'Critic', 'crit', 'free-2', null), ask('cut_off', 'Docs', 'cut', 'cut', null)] }), limits: [limit] };
     const needs = needsOf(withAll, board);
+    // It is exactly: a question, a failure Relay could not settle, a usage limit that stopped work. Never a plan to
+    // agree, a review, a merge to start or a commit to make first
     assert.deepEqual(needs.map((need) => [need.key, need.why]), [
-      ['slice:.relay/milestones/v1/05-arcs.md', 'agree'],
-      ['slice:.relay/milestones/v1/08-stitcher.md', 'agree'],
       ['slice:.relay/milestones/v1/03-grid.md', 'answer'],
-      ['slice:.relay/milestones/v1/09-own.md', 'review'],
-      ['milestone:v1', 'review'],
+      ['slice:.relay/milestones/v1/10-fonts.md', 'failed'],
+      ['milestone:v1', 'failed'],
+      ['limit:claude', 'limit'],
       ['need:free:q-free', 'answer'],
       ['need:crit:g-crit', 'decision'],
       ['need:cut:cut_off', 'cut_off'],
     ]);
-    // Home, drawn the way the screen draws it, is that list thing for thing: nothing more, nothing missing
+    assert.deepEqual(needKinds(needs), { failed: 2, question: 4, limit: 1 });
+    // The Project page, drawn the way the screen draws it, is that list thing for thing: nothing more, nothing missing
     const act = new Proxy({}, { get: () => noop }) as never;
-    const { entries: drawn, rest } = withQuestions(entriesOf(withAll), chatNeeds({ dashboard: board }, act));
-    const others = [...withAll.milestones.filter((candidate) => candidate.record?.state === 'awaiting' || candidate.record?.state === 'failed').map((candidate) => milestoneRow(candidate, act)), ...rest];
+    const { entries: drawn, others } = feedOf(withAll, board, act, act);
     assert.deepEqual(listedKeys(drawn, others).sort(), needs.map((need) => need.key).sort());
+    assert.deepEqual(homeActions(drawn, others, { retry: noop, open: noop }).map((card) => card.key).sort(), needs.map((need) => need.key).sort());
     // The chat list and the agent list say "needs you" for exactly the chats and agents in the list
     assert.deepEqual([[...chatsAsking(needs)].sort(), [...agentsAsking(needs)].sort()], [['chat-3', 'cut', 'free', 'free-2'], ['Coder', 'Critic', 'Docs', 'Lead']]);
     const rows = chatRows(['chat-3', 'free', 'free-2', 'cut', 'quiet'].map((id) => session(id, {})), drawn, board, needs);
@@ -792,7 +763,7 @@ suite('The full layout: chats, agents and knowledge', () => {
     const board = dashboard({ needsYou: [one] });
     const { entries: drawn, rest } = withQuestions(entriesOf(withAsked), chatNeeds({ dashboard: board }, act));
     assert.deepEqual(rest, []);
-    const [card] = homeActions(drawn, rest, { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop });
+    const [card] = homeActions(drawn, rest, { retry: noop, open: noop });
     assert.deepEqual([card.kind, card.where, card.title, card.why, card.buttons, card.ask?.who, card.ask?.text], ['question', 'v1 · 03', 'Scrapbook grid', '', [], 'Lead', long]);
     const html = renderToStaticMarkup(<ActionCards actions={[card]} />);
     assert.equal(
@@ -811,7 +782,7 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.deepEqual(calls, ['answer:park', 'say:Show me the weight heatmap first']);
     // A question of a chat that builds no slice is named by its chat; a decision on a job has its answers as rows too, and no box
     const free = dashboard({ needsYou: [{ ...one, sessionId: 'free', chatId: 'free', runId: null }, { ...one, kind: 'decision', own: undefined, agent: 'Critic', sessionId: 'crit', chatId: 'free', questionId: null, gateId: 'g1', question: undefined, text: 'Release now?', options: [{ id: 'yes', label: 'yes' }] }], yourTurn: [{ ...(work('free', 'Lead', 'idle') as object), title: 'Pose Editor Issues' } as never] });
-    const cards = homeActions([], chatNeeds({ dashboard: free }, act), { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop });
+    const cards = homeActions([], chatNeeds({ dashboard: free }, act), { retry: noop, open: noop });
     assert.deepEqual(cards.map((one) => [one.where, one.title, one.ask?.who, one.ask?.text, !!one.ask?.say]), [['Chat', 'Pose Editor Issues', 'Lead', long, true], ['Chat', 'Pose Editor Issues', 'Critic', 'Release now?', false]]);
     assert.doesNotMatch(renderToStaticMarkup(<ActionCards actions={[cards[1]]} />), /k-own/);
     cards[1].ask?.pick('yes');
@@ -832,7 +803,7 @@ suite('The full layout: chats, agents and knowledge', () => {
     // Drawn, it is that list thing for thing
     const { entries: drawn, rest } = withQuestions(entriesOf(withAsked), chatNeeds({ dashboard: board }, act));
     assert.deepEqual(listedKeys(drawn, rest).sort(), needs.map((need) => need.key).sort());
-    const cards = homeActions(drawn, rest, { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: () => void calls.push('open the slice') });
+    const cards = homeActions(drawn, rest, { retry: noop, open: () => void calls.push('open the slice') });
     assert.deepEqual(cards.map((card) => [card.title, card.why, card.buttons.map((button) => button.label), !!card.ask]), [['Scrapbook grid', '3 questions from Lead.', ['Answer'], false], ['Lead asks', '', [], true], ['Lead asks', '2 questions from Lead.', ['Answer'], false], ['Lead asks', '', [], true]]);
     assert.match(renderToStaticMarkup(<ActionCards actions={[cards[0]]} />), /<span class="k-actpill k-act-question">Question<\/span><span class="k-acard-where">v1 · 03<\/span><\/div><button type="button" class="k-acard-title">Scrapbook grid<\/button><p class="k-acard-why">3 questions from Lead\.<\/p><div class="k-acard-do"><button type="button" class="k-btn k-btn-primary k-btn-sm">Answer<\/button><\/div><\/article>/);
     // Answer, and the card's title, open the chat the questions were asked in: they are answered there, together
@@ -1037,58 +1008,57 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     // Home, the Board and the Roadmap all read it: the long id is on none of them
     const long = milestone({ id: 'a-pose-character-pipeline-rest-angle-rigging-migration', tag: 'M5', title: 'A-Pose' });
     const shown = entriesOf(plan(long));
-    const [card] = homeActions(shown, [], { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop });
+    const [card] = homeActions(shown, [], { retry: noop, open: noop });
     assert.match(card.where, /^M5 · \d\d$/);
   });
 
-  test('a card says Failed once, with why; one back with the owner after changes that were not made says why too', () => {
-    const waiting = slice('09-search.md', 'Search as you type', 'Your Review · R1 waits for you', { record: record('awaiting', { reason: 'the changes you asked for were not made: The 404 is not caused by the slice\'s code, so I changed no files' }) as never });
-    const shown = entriesOf({ ...plan(milestone({ slices: [...slices, waiting] })), outcomeReview: 'slice' } as Plan);
-    const html = renderToStaticMarkup(<Board milestones={[milestone()]} entries={shown} act={{} as never} />);
+  test('a card says Failed once, with why', () => {
+    const html = renderToStaticMarkup(<Board milestones={[milestone()]} entries={entries} act={{} as never} />);
     const card = (title: string) => html.split('k-bcard-title').find((part) => part.startsWith(`">${title}`)) ?? '';
     const failed = html.slice(html.lastIndexOf('<', html.indexOf('>Scrapbook grid<') - 400), html.indexOf('>Scrapbook grid<') + 300);
     assert.equal((failed.match(/>Failed</g) ?? []).length, 1, failed);
     assert.match(card('Scrapbook grid'), /the tests still fail after 3 tries \(npm test\)/);
-    assert.match(card('Search as you type'), /the changes you asked for were not made: The 404 is not caused by the slice/);
   });
 
-  test('each slice is in one column, read from where it stands; plans to agree and stopped builds are in To do', () => {
+  test('the Board has four columns: To do, In progress, Failed, Done; each slice is in one, read from where it stands; there is no "In review", and no plan to agree on a card', () => {
+    const html = renderToStaticMarkup(<Board milestones={[milestone()]} entries={entries} act={{} as never} />);
+    assert.deepEqual([...html.matchAll(/<header class="k-bcol-head"><b>([^<]+)<\/b><span class="k-bcol-n">(\d+)<\/span>/g)].map((m) => `${m[1]} ${m[2]}`), ['To do 4', 'In progress 2', 'Failed 1', 'Done 1']);
+    assert.doesNotMatch(html, /In review|Agree the plan|Plan to agree|approve/i);
+    assert.match(html, /Drag a card to build, stop or try again\. Relay moves the rest\./);
     assert.deepEqual(
       entries.map((one) => [one.n, boardColumnOf(one)]),
       [['01', 'done'], ['02', 'progress'], ['03', 'failed'], ['04', 'todo'], ['05', 'todo'], ['06', 'todo'], ['07', 'progress'], ['08', 'todo']],
     );
-    assert.equal(boardColumnOf({ ...entry('07'), phase: 'yours' }), 'review');
     assert.equal(boardColumnOf({ ...entry('07'), phase: 'stopped' }), 'todo');
-    // (approved by the owner, it stays In review while it is merged; merged with no review of theirs, In progress)
-    assert.equal(boardColumnOf({ ...entry('07'), phase: 'merging', reviewed: true }), 'review');
+    // (being merged is a machine step: In progress, until it is in)
     assert.equal(boardColumnOf({ ...entry('07'), phase: 'merging' }), 'progress');
+    // (Failed only while its failure is unsettled: tried again it is In progress, merged it is Done)
+    assert.equal(boardColumnOf({ ...entry('03'), phase: 'build' }), 'progress');
   });
 
-  test('what the owner has to do, by kind, each in its own colour: a question, a plan to agree, an outcome to approve, a failure', () => {
+  test('what the owner has to do about a slice, by kind, each in its own colour: a question or a failure, and nothing else', () => {
     assert.deepEqual(
       entries.map((one) => [one.n, actionOf(one)]),
-      [['01', null], ['02', null], ['03', 'failed'], ['04', null], ['05', 'plan'], ['06', null], ['07', null], ['08', 'plan']],
+      [['01', null], ['02', null], ['03', 'failed'], ['04', null], ['05', null], ['06', null], ['07', null], ['08', null]],
     );
-    assert.equal(actionOf({ ...entry('07'), phase: 'yours', group: 'needs' }), 'review');
+    assert.equal(actionOf({ ...entry('07'), phase: 'merging' }), null);
     assert.equal(actionOf({ ...entry('07'), question: { key: 'q', title: 'Which?', actions: [] } }), 'question');
   });
 
-  test('a drag is one of the owner\'s own actions, or it is refused and says why', () => {
-    const review = { ...entry('07'), phase: 'yours' as const };
+  test('a drag is one of the owner\'s own actions (build, stop, try again), or it is refused and says why', () => {
     assert.deepEqual(boardMove(entry('04'), 'progress'), { do: 'build' });
+    // (a plan nobody agreed builds like any other)
+    assert.deepEqual(boardMove(entry('05'), 'progress'), { do: 'build' });
     // (one that waits for another is built when ready: queued, and started by itself; asked twice, it says so)
     assert.deepEqual(boardMove(entry('06'), 'progress'), { do: 'build' });
     assert.deepEqual(boardMove({ ...entry('06'), slice: { ...entry('06').slice, queued: true } }, 'progress'), { no: 'Already queued: it starts by itself when Prompts is in.' });
     assert.deepEqual(boardMove(entry('07'), 'todo'), { do: 'stop' });
     assert.deepEqual(boardMove(entry('03'), 'progress'), { do: 'retry' });
-    assert.deepEqual(boardMove(review, 'done'), { do: 'approve' });
-    assert.deepEqual(boardMove(review, 'progress'), { do: 'changes' });
-    for (const to of ['done', 'progress', 'todo'] as const) {
-      assert.deepEqual(boardMove({ ...entry('07'), phase: 'merging', reviewed: true }, to), { no: 'It is approved and being merged now: it moves to Done when that finishes.' });
+    for (const to of ['done', 'failed', 'todo'] as const) {
+      assert.deepEqual(boardMove({ ...entry('07'), phase: 'merging' }, to), { no: 'It is being merged now: it moves to Done when that finishes.' });
     }
-    assert.deepEqual(boardMove(entry('05'), 'progress'), { no: 'Agree its plan first: press Agree the plan on its card.' });
     assert.deepEqual(boardMove(entry('04'), 'todo'), { no: null }, 'put back where it was: nothing to say');
-    for (const [n, to] of [['07', 'done'], ['04', 'review'], ['04', 'failed'], ['01', 'todo'], ['02', 'todo'], ['03', 'todo']] as const) {
+    for (const [n, to] of [['07', 'done'], ['04', 'done'], ['04', 'failed'], ['01', 'todo'], ['03', 'todo']] as const) {
       const move = boardMove(entry(n), to);
       assert.ok('no' in move && move.no, `${n} → ${to} is refused, with why`);
     }
@@ -1155,25 +1125,38 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     assert.deepEqual(readingAt(bands, 'nowhere', 900), { x: 28, y: 20, zoom: 1 });
   });
 
-  test('Needs you: one card each, the stuck first, with the buttons of its own page', () => {
+  test('Needs you: one card each, the stuck first, then a usage limit that stopped work, then questions; each with buttons that name what they do', () => {
     const asked: string[] = [];
-    const act = { agree: (p: string) => void asked.push(`agree ${p}`), approve: noop, requestChanges: noop, retry: (p: string) => void asked.push(`retry ${p}`), open: noop };
-    const list = homeActions([...entries, { ...entry('07'), phase: 'yours', group: 'needs' }], [], act);
-    assert.deepEqual(list.map((action) => [action.kind, action.where, action.title]), [['failed', 'v1 · 03', 'Scrapbook grid'], ['review', 'v1 · 07', 'Timeline'], ['plan', 'v1 · 05', 'Arcs'], ['plan', 'v1 · 08', 'Stitcher']]);
-    list[0].buttons.find((button) => button.label === 'Try again')?.run?.();
-    list[2].buttons[0].run?.();
-    assert.deepEqual(asked, ['retry .relay/milestones/v1/03-grid.md', 'agree .relay/milestones/v1/05-arcs.md']);
-    assert.ok(list[1].buttons.some((button) => button.label === 'Ask for changes' && button.ask), 'asking for changes asks for the words first');
+    const act = { fix: (p: string) => void asked.push(`fix ${p}`), retry: (p: string) => void asked.push(`retry ${p}`), open: noop };
+    const limit = limitRow({ runnerKind: 'claude', tool: 'Claude Code', agents: ['Lead', 'Coder'], sessions: ['s1', 's2'], resetsAt: new Date(2026, 10, 20, 19, 30).getTime() }, { carryOnLimit: (kind) => void asked.push(`carry on ${kind}`), openUsage: () => void asked.push('usage') }, NOW);
+    const question = { key: 'need:c9:q1', status: 'needs' as const, title: 'Lead asks', meta: 'Which colour?', actions: [{ label: 'Blue', run: noop }] };
+    const list = homeActions(entries, [question, limit], act);
+    assert.deepEqual(list.map((action) => [action.kind, action.where, action.title]), [['failed', 'v1 · 03', 'Scrapbook grid'], ['limit', 'AI tool', 'Claude Code is out of usage'], ['question', 'Chat', 'Lead asks']]);
+    // A failure: never a bare Retry. Lead looks first; trying again is named
+    assert.deepEqual(list[0].buttons.map((button) => button.label), ['Fix it with Lead', 'Try again']);
+    list[0].buttons.forEach((button) => button.run());
+    // A usage limit: which tool, who stopped, when it starts again, and what Relay does then
+    assert.equal(list[1].why, 'Lead and Coder stopped part-way, with nothing else to run on. Its usage starts again at 19:30: Relay carries on by itself then.');
+    assert.deepEqual(list[1].buttons.map((button) => button.label), ['Carry on now', 'See usage']);
+    list[1].buttons.forEach((button) => button.run());
+    assert.deepEqual(asked, ['fix .relay/milestones/v1/03-grid.md', 'retry .relay/milestones/v1/03-grid.md', 'carry on claude', 'usage']);
+    // (a tool that does not say when: said, and left to the owner)
+    assert.equal(limitRow({ runnerKind: 'agy', tool: 'Antigravity', agents: ['Coder'], sessions: ['s3'], resetsAt: null }, {}, NOW).meta, 'Coder stopped part-way, with nothing else to run on. Antigravity does not say when its usage starts again: carry on when it is back.');
+    assert.equal(startsAgain(new Date(2026, 10, 24, 9, 5).getTime(), NOW), 'on Tuesday at 09:05');
+    const html = renderToStaticMarkup(<ActionCards actions={list} />);
+    assert.match(html, /<article class="k-acard k-act k-act-limit" aria-label="Usage limit: Claude Code is out of usage"><div class="k-acard-head"><span class="k-actpill k-act-limit">Usage limit<\/span>/);
+    assert.doesNotMatch(html, /Plan to agree|Ready to approve|Approve|Agree the plan|Ask for changes/);
   });
 });
 
 suite('A project\'s Home, Home across projects, and the switcher (the owner, 2026-11-27)', () => {
   test('where the milestone under way stands, in one line, from the same entries as the Board', () => {
-    assert.deepEqual(countOf(entries), { total: 8, done: 1, working: 2, question: 0, plan: 2, review: 0, failed: 1 });
+    // (what the owner has to do in it is a question or a failure: there is no plan to agree and nothing to review)
+    assert.deepEqual(countOf(entries), { total: 8, done: 1, working: 2, question: 0, failed: 1 });
     const line = projectLine([milestone()], entries);
     assert.equal(line.milestone?.id, 'v1');
-    assert.equal(line.text, 'is under way: 1 of 8 slices in, 2 being built, 2 plans to agree and 1 failed.');
-    assert.equal(milestoneLine(milestone(), entries, NOW), '1 of 8 in · 2 being built · 2 plans to agree · 1 failed');
+    assert.equal(line.text, 'is under way: 1 of 8 slices in, 2 being built and 1 failed.');
+    assert.equal(milestoneLine(milestone(), entries, NOW), '1 of 8 in · 2 being built · 1 failed');
     // Every slice in: said so, with how many; no milestone under way
     const done = milestone({ slices: [slices[0]] });
     assert.equal(milestoneNow([done]), undefined);
@@ -1190,7 +1173,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
   });
 
   test('a milestone\'s bar has a square per slice, in the colour of where it stands; what was done counts for a week', () => {
-    assert.deepEqual(entries.map(cellOf), ['done', 'work', 'failed', 'quiet', 'plan', 'quiet', 'work', 'plan']);
+    assert.deepEqual(entries.map(cellOf), ['done', 'work', 'failed', 'quiet', 'quiet', 'quiet', 'work', 'quiet']);
     assert.deepEqual(doneThisWeek(entries, NOW).map((one) => one.n), ['01']);
     assert.deepEqual(doneThisWeek(entries, NOW + 8 * 24 * 60 * MIN), [], 'older than a week: not on the Project page');
   });
@@ -1201,7 +1184,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
       project={{ id: 'abc', name: 'wan-editor', root: '/Users/someone/Development/wan-editor' }}
       milestones={[milestone()]}
       entries={entries}
-      actions={homeActions(entries, [], { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop })}
+      actions={homeActions(entries, [], { retry: noop, open: noop })}
       chats={[]}
       product={{ state: 'running', url: 'http://127.0.0.1:8765/' }}
       lead="Lead"
@@ -1227,7 +1210,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.match(html, /<div class="k-proj-body"><section class="k-conv" aria-label="The conversation with Lead"><div class="k-conv-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm">Earlier chats<\/button><\/div><div class="rl-chat">the chat<\/div><\/section><aside class="k-side" aria-label="Where the project is">/);
     // Right: Needs you, Working now, Done in the last 7 days, Milestones, in that order, and no other part
     assert.deepEqual([...html.matchAll(/<section class="k-hpart" aria-label="([^"]+)">/g)].map((match) => match[1]), ['Needs you', 'Working now', 'Done in the last 7 days', 'Milestones']);
-    assert.match(html, /<h2 class="k-hpart-head">Needs you<span class="k-hpart-n k-hpart-needs">3<\/span><\/h2>/);
+    assert.match(html, /<h2 class="k-hpart-head">Needs you<span class="k-hpart-n k-hpart-needs">1<\/span><\/h2>/);
     assert.match(html, /<h2 class="k-hpart-head">Working now<span class="k-hpart-n">2<\/span><button type="button" class="k-hpart-link">Board →<\/button><\/h2>/);
     assert.match(html, /<h2 class="k-hpart-head">Milestones<button type="button" class="k-hpart-link">Roadmap →<\/button><\/h2>/);
     // (a slice at work is named by its milestone's short tag, as everywhere)
@@ -1426,7 +1409,7 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     const asked: string[] = [];
     const entry = settled();
     assert.deepEqual([entry.group, actionOf(entry), standingOf(entry)], ['needs', 'question', { word: 'Needs you', tone: 'needs' }]);
-    const [card] = homeActions([entry], [], { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop, replan: (specPath) => void asked.push(`replan ${specPath}`), stop: (specPath) => void asked.push(`stop ${specPath}`) });
+    const [card] = homeActions([entry], [], { retry: noop, open: noop, replan: (specPath) => void asked.push(`replan ${specPath}`), stop: (specPath) => void asked.push(`stop ${specPath}`) });
     assert.deepEqual([card.kind, card.word, card.why, card.buttons.map((button) => button.label)], ['question', 'Couldn’t settle', 'Two rounds of checking weren’t enough. Reviewer still wants: Save the draft at most once every 300 ms. Coder says: A delay loses the last characters typed before a reload.', ['Let Lead re-plan the slice', 'Stop the slice']]);
     card.buttons.forEach((button) => button.run?.());
     assert.deepEqual(asked, ['replan .relay/milestones/v1/04-draft.md', 'stop .relay/milestones/v1/04-draft.md']);
@@ -1451,7 +1434,7 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     const without = { ...plan(), check: null, offerTests: true };
     const { others } = feedOf(without, undefined, { openChat: noop, answer: noop, decide: noop, carryOn: noop }, { retry: noop, retryMilestone: noop, commitFirst: noop });
     assert.deepEqual(others, []);
-    assert.deepEqual(homeActions([], others, { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop }), []);
+    assert.deepEqual(homeActions([], others, { retry: noop, open: noop }), []);
     // (what needs the owner there is only its slices: nothing of the project's own)
     assert.deepEqual(needsOf(without, undefined).filter((need) => need.about !== 'slice'), []);
     const notProven = entriesOf(plan(milestone({ slices: [slice('09-dark.md', 'Dark mode', 'Build', { record: record('building', { tier: 'normal', notProven: true }) as never, checkSize: 'normal' })] })))[0];

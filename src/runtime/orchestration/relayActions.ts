@@ -47,7 +47,6 @@ export interface RelayActions {
   build(who: Who, input: { slice: string }): Promise<Said>;
   tryAgain(who: Who, input: { slice?: string; milestone?: string }): Promise<Said>;
   mark(who: Who, input: { slice: string; as: 'done' | 'not_done'; reason: string }): Promise<Said>;
-  sendBack(who: Who, input: { slice: string; changes: string }): Promise<Said>;
   product(who: Who, input: { do: 'status' | 'start' | 'stop' | 'log'; target?: string }): Promise<Said>;
   /** The product's services: list them, read one's log, or restart one (Product › Services). */
   services(who: Who, input: { do: 'list' | 'log' | 'restart'; name?: string }): Promise<Said>;

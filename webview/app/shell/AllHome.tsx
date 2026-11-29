@@ -50,8 +50,7 @@ function Reader({ bridge, row, feedback, onFeed, onOpen }: { bridge: NonNullable
     const actions = homeActions(entries, others, {
       ...sliceActs(bridge, feedback),
       retry: roadmap.retry,
-      agree: (specPath) => void plan.actions.agree(specPath),
-      open: (specPath) => onOpen(row.id, `slice/${entries.find((entry) => entry.slice.specPath === specPath)?.phase === 'yours' ? 'evidence' : 'overview'}/${specPath}`),
+      open: (specPath) => onOpen(row.id, `slice/overview/${specPath}`),
     });
     onFeed(row.id, { tag: { id: row.id, name: row.name, root: row.root }, milestones: plan.plan.milestones, entries, actions, chats: chatsAtWork(dashboard) });
   }, [plan.plan, dashboard, row.name]);

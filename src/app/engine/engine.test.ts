@@ -84,15 +84,15 @@ suite('The app engine', () => {
     const home = freshHome();
     try {
       const source = path.join(home.dir, 'vscode-settings.json');
-      const original = '{ "editor.fontSize": 14, "relay.permissions": "ask", "relay.plan.review": "off" }';
+      const original = '{ "editor.fontSize": 14, "relay.permissions": "ask", "relay.plan.buildAtOnce": 2 }';
       fs.writeFileSync(source, original);
-      assert.deepStrictEqual(importVsCodeSettings(source), ['permissions', 'plan.review']);
+      assert.deepStrictEqual(importVsCodeSettings(source), ['permissions', 'plan.buildAtOnce']);
       assert.strictEqual(importVsCodeSettings(source), undefined, 'a second start takes nothing: Relay’s own file is the one used from now on');
       assert.strictEqual(fs.readFileSync(source, 'utf8'), original);
       const files = new SettingsFiles(path.join(home.dir, 'records', 'settings.json'));
       assert.strictEqual(files.read.permissions(), 'ask');
-      assert.strictEqual(files.read.planReview(), 'off');
-      assert.strictEqual(files.read.buildAtOnce(), 4, 'what wasn’t set has its default');
+      assert.strictEqual(files.read.buildAtOnce(), 2);
+      assert.strictEqual(files.read.fullRunBudget(), 3, 'what wasn’t set has its default');
     } finally {
       home.done();
     }
@@ -103,12 +103,12 @@ suite('The app engine', () => {
     try {
       const global = path.join(process.env.RELAY_HOME as string, 'settings.json');
       fs.mkdirSync(path.dirname(global), { recursive: true });
-      fs.writeFileSync(global, JSON.stringify({ 'plan.review': 'off', permissions: 'auto' }));
+      fs.writeFileSync(global, JSON.stringify({ 'plan.buildAtOnce': 2, permissions: 'auto' }));
       const projectFile = path.join(home.dir, 'records', 'settings.json');
       fs.mkdirSync(path.dirname(projectFile), { recursive: true });
-      fs.writeFileSync(projectFile, JSON.stringify({ 'plan.review': 'required', permissions: 'ask' }));
+      fs.writeFileSync(projectFile, JSON.stringify({ 'plan.buildAtOnce': 6, permissions: 'ask' }));
       const files = new SettingsFiles(projectFile);
-      assert.strictEqual(files.read.planReview(), 'required');
+      assert.strictEqual(files.read.buildAtOnce(), 6);
       assert.strictEqual(files.read.permissions(), 'auto', 'permissions are the owner’s, never a project’s');
     } finally {
       home.done();

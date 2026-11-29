@@ -2427,12 +2427,6 @@ details.pending[open] > summary > .codicon {
 
 /* (the icon is a span too: only the sentence takes the spare width) */
 
-.suggest-note {
-  margin-left: 10px;
-  color: var(--muted);
-  font-size: var(--k-t-sm);
-}
-
 /* The map is a canvas: it takes the width and most of the height it is given */
 .run.map-page {
   max-width: none;
@@ -5194,10 +5188,6 @@ body.vscode-high-contrast .gg-l1 {
 .rl-review {
   border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
 }
-.rl-review .rl-outcome {
-  margin: 0;
-  font-size: var(--k-t-md);
-}
 /* The done card's facts: the names quiet, the values readable at full width (stage 5) */
 .rl-done .k-facts {
   row-gap: var(--k-s-2);
@@ -5352,7 +5342,6 @@ body.vscode-high-contrast .gg-l1 {
   color: var(--muted);
 }
 .rl-step-now,
-.rl-step-you,
 .rl-step-bad {
   color: var(--r-fg);
   font-weight: 600;

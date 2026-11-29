@@ -454,11 +454,12 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   }, [setup.setup?.openedAt]);
 
   // (made once: each only asks the engine and says how it went, and nothing they hold goes out of date)
-  const act: InboxActions = useMemo(() => inboxActs(bridge, feedback, showChat), [bridge]);
+  // (a usage limit's card opens Subscriptions, where each AI tool's usage is)
+  const act: InboxActions = useMemo(() => ({ ...inboxActs(bridge, feedback, showChat), openUsage: () => setPlace((current) => go.section(current, 'usage')) }), [bridge]);
   const roadmap: RoadmapActions = useMemo(() => roadmapActs(bridge, feedback), [bridge]);
   // (the plan's own actions, with chats and files opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }) };
-  // The product's running state, once for the whole app: Home's Run and a slice's review box are both drawn from it
+  // The product's running state, once for the whole app: every Run button is drawn from it
   const running = useRunning(bridge, feedback.tell, { log: () => open({ kind: 'log' }) });
   // Product: its services are read only while it is shown (Docker is asked every few seconds then)
   const productServices = useView<ProductService[]>(bridge, place.section === 'product' ? 'productServices' : 'none');
@@ -472,10 +473,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   };
   const sliceAct: SliceActions = {
     ...sliceActs(bridge, feedback),
-    run: running,
-    // Agreeing a plan only agrees it. Building is started by the owner, from the Roadmap
-    // (shown agreed at once, as the Roadmap's Agree does: the one action, src/../cockpit/Plan.tsx)
-    agree: (specPath) => plan.actions.agree(specPath),
     retry: roadmap.retry,
     openChat: showChat,
     openFile: (path, at) => open({ kind: 'file', path, ...(at ? { tab: at } : {}) }),
@@ -488,7 +485,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     void bridge.request('usage.refresh', kind ? { runnerKind: kind } : {}).finally(() => setReading(false));
   };
 
-  // What needs the owner: each slice with what its chat asks, then a milestone to review or merge and what free chats ask
+  // What needs the owner: each slice with what its chat asks, then a usage limit that stopped work and what free chats ask
   const { entries, others } = useMemo(() => feedOf(plan.plan, dashboard, act, roadmap, (id) => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id })), { entries: planned, needs }), [plan.plan, dashboard, act, roadmap, planned, needs]);
   // (what is drawn is the one list, thing for thing: said out loud in the error log if that is ever not so)
   const drawn = listedKeys(entries, others).sort().join('\n');
@@ -622,8 +619,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       <SliceList
         entries={entries}
         selected={picked?.kind === 'slice' ? picked.specPath : undefined}
-        // (one that waits for the owner's review opens on what they judge it from: its plan and its evidence)
-        onPick={(specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'evidence' : 'overview' })}
+        onPick={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
         closed={panels.closed}
         onToggle={panels.toggle}
         others={others}
@@ -686,7 +682,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       case 'milestone': {
         const milestone = plan.plan?.milestones.find((candidate) => candidate.id === view.id);
         // (on the Roadmap and the Board a milestone's slice opens in the same panel, in its place)
-        return milestone ? <MilestonePage milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={planActions} more={roadmap} run={running} onSlice={(specPath) => (CANVASED.includes(place.section) ? pick : open)({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
+        return milestone ? <MilestonePage milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={planActions} more={roadmap} onSlice={(specPath) => (CANVASED.includes(place.section) ? pick : open)({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
       }
       case 'chat':
         return (
@@ -807,7 +803,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     <ProjectPage
       project={{ id: projectId ?? projectName ?? 'project', name: projectName ?? 'Your project', root: setup.setup?.root ?? undefined }}
       milestones={plan.plan.milestones}
-      actions={homeActions(entries, others, { ...sliceAct, agree: (specPath) => void plan.actions.agree(specPath), open: (specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'evidence' : 'overview' })) })}
+      actions={homeActions(entries, others, { ...sliceAct, open: (specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' })) })}
       entries={entries}
       chats={chatsAtWork(dashboard)}
       product={running.view?.run ? { state: running.now.state, url: running.view.run.url } : { state: running.now.state, url: null }}
@@ -853,13 +849,10 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       entries={entries}
       selected={panelOf?.kind === 'slice' ? panelOf.specPath : undefined}
       act={{
-        agree: (specPath) => void plan.actions.agree(specPath),
         // (each says how it went, so a dragged card waits where it was dropped until Relay has moved it, or goes back)
         build: (specPath) => bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => (feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.'), moveOutcome(answer, answer.ok && answer.value.queued))),
         stop: (specPath) => bridge.host('host.plan.stop', { specPath }).then((answer) => (feedback.tell(answer, 'Stopped. Its work is kept; building it again carries on from there.'), moveOutcome(answer))),
         retry: (specPath) => bridge.host('host.plan.retry', { specPath }).then((answer) => (feedback.tell(answer, 'Trying again.'), moveOutcome(answer))),
-        approve: (specPath) => bridge.host('host.plan.approveSlice', { specPath }).then((answer) => (feedback.tell(answer, 'Approved. It is being merged.'), moveOutcome(answer))),
-        requestChanges: (specPath, text) => bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => (feedback.tell(answer, 'Sent to its builder. It is back in Build.'), moveOutcome(answer))),
         refuse: (why) => feedback.fail(why),
         open: (specPath) => pick({ kind: 'slice', specPath, tab: 'overview' }),
       }}
@@ -869,25 +862,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const earlierOpen = earlier && canvased && place.section === 'slices' && !every && !panelOf;
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map, the Roadmap and the Board)
   const fills = canvased || view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
-  const asking = plan.asking ? (
-    <div className="k-box" role="alert">
-      <span>{plan.asking.why === 'drifted' ? 'This plan changed after it was agreed. Agents build exactly what an agreed plan says.' : 'This plan is not agreed yet. Agents build exactly what an agreed plan says.'}</span>
-      <div className="k-line">
-        {/* (agreeing is not building: the plan is read and agreed on its page, and built from the Roadmap after) */}
-        <Button
-          variant="primary"
-          onClick={() => {
-            const specPath = (plan.asking as { specPath: string }).specPath;
-            plan.actions.cancel?.();
-            setPlace((current) => go.open(current, { kind: 'slice', specPath, tab: 'overview' }));
-          }}
-        >
-          Read and agree
-        </Button>
-        <Button onClick={() => plan.actions.cancel?.()}>Not now</Button>
-      </div>
-    </div>
-  ) : null;
   const said = feedback.said ?? plan.said ?? setup.said;
   // (each place that can say something; the toast shows the first it has not already let go)
   const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
@@ -949,7 +923,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         <div className="k-pagebar-title" ref={setTitleSlot} />
         <div className="k-pagebar-do" ref={setActionsSlot} />
       </header>
-      {asking}
       {canvased ? canvas : middle}
       {earlierOpen ? (
         <SlideOver key="earlier" label="Earlier chats" onClose={() => setEarlier(false)}>

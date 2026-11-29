@@ -293,7 +293,7 @@ suite('The plan, wherever Relay runs', () => {
     assert.match(String((await revert()).problem), /already being reverted/);
   });
 
-  test('a slice built because the owner asked for it in a chat counts as agreed by the asking; one built from a helper\'s chat is the owner\'s to agree', async () => {
+  test('a slice is built from its plan as it is written, whoever asks for it: nothing is agreed first, by the owner or by the asking', async () => {
     const root = path.join(tmp, 'project');
     roadmapIn(path.join(root, '.relay'));
     const plan = createPlan(env(root), runtime, () => undefined);
@@ -303,9 +303,18 @@ suite('The plan, wherever Relay runs', () => {
       runtime.journal.setRunnerInfo(session.id, { runner: { byOwner } });
       return { sessionId: session.id, agent: 'Lead', chat: byOwner ? 'Fix it' : 'A job' };
     };
-    const theirs = await tools.build(chatOf(false), { slice: '.relay/milestones/m1/01-a.md' });
-    assert.match(String(theirs.problem), /the user's to agree first/);
-    const asked = await tools.build(chatOf(true), { slice: '.relay/milestones/m1/01-a.md' });
-    assert.doesNotMatch(String(asked.problem), /to agree/);
+    // (a plan nobody agreed: it is ready to build; with no agent to build it in this test, the build itself is what says no)
+    assert.equal(loadWorkspaceRoadmap(root).milestones[0].slices[0].status, 'draft');
+    assert.equal((plan.get().milestones[0].slices[0] as { line: string }).line, 'Plan · ready to build');
+    assert.deepStrictEqual(plan.get().milestones[0].ready, ['.relay/milestones/m1/01-a.md']);
+    for (const byOwner of [false, true]) {
+      const said = await tools.build(chatOf(byOwner), { slice: '.relay/milestones/m1/01-a.md' });
+      assert.match(String(said.problem), /no agent named Lead/);
+      assert.doesNotMatch(String(said.problem), /agree/);
+    }
+    // And from the screens: one request, with nothing to agree and nothing to ask back
+    const handlers = planRequests(plan, { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    assert.deepStrictEqual(Object.keys((await handlers['host.plan.build']({ specPath: '.relay/milestones/m1/01-a.md' })) as object), ['problem']);
+    assert.equal('host.plan.agree' in handlers, false);
   });
 });

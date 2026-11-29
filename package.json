@@ -205,21 +205,6 @@
           "default": true,
           "markdownDescription": "Relay watches itself for signs of bugs (work stuck in a running state, screens that break, processes left behind) and shows them on the Dashboard. What it finds is kept on this computer, as ids, counts and times: nothing is sent anywhere."
         },
-        "relay.review.outcome": {
-          "type": "string",
-          "enum": [
-            "never",
-            "slice",
-            "milestone"
-          ],
-          "enumDescriptions": [
-            "Auto: a slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged by itself.",
-            "Each slice and each milestone: each slice waits for you once the reviewers approve it, and the finished milestone waits for you again before it is merged into your branch.",
-            "Each milestone: slices are merged into their milestone by themselves; the finished milestone waits for you before it is merged into your branch."
-          ],
-          "default": "never",
-          "description": "When you review an outcome yourself before it is merged. You judge whether it does what you asked, from the evidence; you are never asked to read code."
-        },
         "relay.review.effortFollowsSize": {
           "type": "boolean",
           "default": true,
@@ -231,19 +216,6 @@
           "minimum": 1,
           "maximum": 60,
           "description": "Minutes the project's full test run may take. Relay times it while nothing is being built; over budget, it files one Side Request to bring it back under."
-        },
-        "relay.plan.review": {
-          "type": "string",
-          "enum": [
-            "required",
-            "off"
-          ],
-          "enumDescriptions": [
-            "You agree each slice's plan (its outcome and its checks) before it is built.",
-            "A slice is built from its plan as written, without waiting for you."
-          ],
-          "default": "required",
-          "description": "Whether you agree a slice's plan before it is built."
         },
         "relay.plan.buildAtOnce": {
           "type": "number",
@@ -264,31 +236,11 @@
           "default": true,
           "description": "When a slice is built, checked and in your project, tick it in its milestone's list (.relay/milestones/<id>/roadmap.md), so the file says what the Plan tab says. Turn this off to keep the ticks to yourself."
         },
-        "relay.plan.addWhenChecked": {
-          "type": "boolean",
-          "default": true,
-          "description": "When a slice is built and checked, add its work to your project by itself. Its work is first combined with what was added since and tested again, in the build's own copy; a clash or a failing test stops it and leaves your project as it was. Turn this off to add each one yourself from the Plan tab."
-        },
         "relay.chats.doneAfterDays": {
           "type": "number",
           "default": 3,
           "minimum": 0,
           "description": "A chat left untouched for this many days, with nothing asked of you, counts as done and leaves the Dashboard (it stays in History, and a message to it opens it again). 0 means never: a chat is done only when you mark it."
-        },
-        "relay.knowledge.upkeep": {
-          "type": "string",
-          "enum": [
-            "automatic",
-            "ask",
-            "off"
-          ],
-          "default": "automatic",
-          "enumDescriptions": [
-            "Relay keeps knowledge up to date by itself: renamed files are corrected with no AI, and topics a job made out of date are checked by an agent in that job.",
-            "Renamed files are still corrected. Before an agent updates a topic, a card asks you.",
-            "Nothing is changed. What is out of date is only shown in the Knowledge tab."
-          ],
-          "description": "How far Relay goes by itself in keeping knowledge up to date."
         },
         "relay.knowledge.deepWhenShareFlagged": {
           "type": "number",

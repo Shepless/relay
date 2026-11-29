@@ -1,6 +1,5 @@
 import type { Plan } from '../shared/contracts/plan';
 import { randomBytes } from 'node:crypto';
-import { settings } from './settings';
 import { attach as attachFiles } from './attachments';
 import { PAGE_GUARD, clean, inlineAssets, sealedPage } from './previewPage';
 import { kindOf } from './viewer';
@@ -290,7 +289,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       showNext = undefined;
       const showFile = showFileNext ?? null;
       showFileNext = undefined;
-      return { show, showFile, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
+      return { show, showFile };
     },
     'host.window.full': async ({ full }: { full: boolean }) => ({ problem: await setFull(full, true) }),
     // (in VS Code, VS Code's own theme decides Relay's colours)
@@ -670,22 +669,8 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
     }),
     // A slice built from the command palette, by the same rules as the Plan tab's Build button
     vscode.commands.registerCommand('relay.plan.buildSlice', async (specPath: string) => {
-      const built = await plan.build(specPath, false);
-      if (built.needsAgreement) {
-        const answer = await vscode.window.showInformationMessage(
-          built.needsAgreement === 'drifted' ? 'This spec was changed after it was agreed. Agents build exactly what it says: agree it as it stands now, then it is built.' : 'This spec has not been agreed yet. Agents build exactly what it says: agree it, then it is built.',
-          'Agree and build',
-          'Open Relay',
-        );
-        if (answer === 'Agree and build') {
-          const again = await plan.build(specPath, true);
-          if (again.problem) {
-            void vscode.window.showWarningMessage(again.problem);
-          }
-        } else if (answer === 'Open Relay') {
-          await vscode.commands.executeCommand('relay.cockpit.focus');
-        }
-      } else if (built.problem) {
+      const built = await plan.build(specPath);
+      if (built.problem) {
         void vscode.window.showWarningMessage(built.problem);
       }
     }),

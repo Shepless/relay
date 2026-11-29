@@ -8,15 +8,11 @@ export const DEFAULTS = {
   'fallbacks.switchAtPercent': 95,
   'chats.doneAfterDays': 3,
   'plan.buildAtOnce': 4,
-  'plan.review': 'required',
-  'review.outcome': 'never',
   'review.effortFollowsSize': true,
   'tests.fullRunBudget': 3,
-  'plan.addWhenChecked': true,
   'plan.tickWhenDone': true,
   'health.watch': true,
   'knowledge.checkSources': true,
-  'knowledge.upkeep': 'automatic',
   'knowledge.deepWhenShareFlagged': 0.34,
   'knowledge.deepPerDay': 1,
   'knowledge.deepBelowUsagePercent': 70,
@@ -32,7 +28,7 @@ type Widen<T> = T extends boolean ? boolean : T extends number ? number : T exte
 export type SettingValue<K extends SettingKey> = Widen<(typeof DEFAULTS)[K]>;
 
 /** The settings that belong to one project (in the app: the project's own settings file, over the global one). */
-export const PROJECT_KEYS: readonly SettingKey[] = ['plan.review', 'review.outcome', 'plan.buildAtOnce', 'plan.addWhenChecked', 'plan.tickWhenDone', 'review.effortFollowsSize', 'tests.fullRunBudget'];
+export const PROJECT_KEYS: readonly SettingKey[] = ['plan.buildAtOnce', 'plan.tickWhenDone', 'review.effortFollowsSize', 'tests.fullRunBudget'];
 
 const clamp = (value: number, low: number, high: number, fallback: number) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback);
 const DAY = 24 * 60 * 60 * 1000;
@@ -50,11 +46,6 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     chatsDoneAfterMs: () => clamp(Number(setting('chats.doneAfterDays')), 0, 3650, DEFAULTS['chats.doneAfterDays']) * DAY,
     /** How many slices may be built at once: 1 to 8. */
     buildAtOnce: () => Math.round(clamp(Number(setting('plan.buildAtOnce')), 1, 8, DEFAULTS['plan.buildAtOnce'])),
-    addWhenChecked: () => setting('plan.addWhenChecked'),
-    /** A slice's plan must be agreed by the owner before it is built ('required'), or is taken as written ('off'). */
-    planReview: (): 'required' | 'off' => (setting('plan.review') === 'off' ? 'off' : 'required'),
-    /** When the owner reviews an outcome before it is merged: never, each slice, or each milestone. */
-    outcomeReview: (): 'never' | 'slice' => (setting('review.outcome') === 'slice' || setting('review.outcome') === 'milestone' ? 'slice' : 'never'),
     tickWhenDone: () => setting('plan.tickWhenDone'),
     /** A check's agents think as hard as its size asks (D.7): the quick evidence check fast and low, a Risky one high. */
     effortFollowsSize: () => setting('review.effortFollowsSize') !== false,
@@ -62,10 +53,9 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     fullRunBudget: () => clamp(Number(setting('tests.fullRunBudget')), 1, 60, DEFAULTS['tests.fullRunBudget']),
     healthWatch: () => setting('health.watch'),
     checkKnowledgeSources: () => setting('knowledge.checkSources'),
+    // (knowledge is kept up to date by Relay itself, always: there is no asking first and no turning it off)
     upkeep: () => {
-      const mode = setting('knowledge.upkeep');
       return {
-        mode: (mode === 'ask' || mode === 'off' ? mode : 'automatic') as 'automatic' | 'ask' | 'off',
         deepShare: clamp(Number(setting('knowledge.deepWhenShareFlagged')), 0.05, 1, DEFAULTS['knowledge.deepWhenShareFlagged']),
         deepPerDay: clamp(Number(setting('knowledge.deepPerDay')), 0, 100, DEFAULTS['knowledge.deepPerDay']),
         deepBelowUsage: clamp(Number(setting('knowledge.deepBelowUsagePercent')), 1, 100, DEFAULTS['knowledge.deepBelowUsagePercent']),

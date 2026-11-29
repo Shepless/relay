@@ -1352,12 +1352,23 @@ export class SessionManager {
     }
     const session = journal.getSession(sessionId) as Session;
     this.deps.onUsageLimit?.(session);
-    if (live.retriedAfterLimit || journal.isInternal(sessionId)) {
+    if (journal.isInternal(sessionId)) {
+      return;
+    }
+    const limited = () => journal.setRunnerInfo(sessionId, { runner: { ...(journal.getSession(sessionId)?.runner ?? {}), limited: { turnId: turn.id, at: this.deps.clock.now() } } });
+    if (live.retriedAfterLimit) {
+      // (cut off again on what it was moved to: it has stopped, and that is one thing in "Needs you", `stoppedByLimit`)
+      limited();
       return;
     }
     live.retriedAfterLimit = true;
     const next = this.deps.nextRouteFor?.(session);
-    const say = (text: string) => journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'usage_limit', text } });
+    // (said in its chat, and kept on the chat as the reply a limit stopped: while that reply is its last, the limit is
+    // one thing in "Needs you", `stoppedByLimit`)
+    const say = (text: string) => {
+      journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'usage_limit', text } });
+      limited();
+    };
     if (!next) {
       say(`${session.agentName} ran out of usage and has nothing else set to run on. It can carry on when its usage starts again; add something under "If its usage runs out" in the Team tab to avoid this.`);
       return;

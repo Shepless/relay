@@ -1,4 +1,4 @@
-import { milestoneProgress, sliceWaits, milestoneStanding as standingForAll } from '../shared/needs';
+import { milestoneProgress, milestoneStanding as standingForAll } from '../shared/needs';
 import { gitText } from '../runtime/git/Git';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -50,7 +50,7 @@ const recordsShown = (root: string) => (recordsInProject(root) ? '.relay' : reco
 
 /**
  * The Plan tab's side of the host: the roadmap read from the project's `.relay/` files, and what
- * can be done with a slice (build it, agree its spec, tick it off). Every status comes from the
+ * can be done with a slice (build it, tick it off). Every status comes from the
  * files, the job reports and the jobs running now, so it is right after a reload.
  */
 export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) {
@@ -367,7 +367,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
           const next = room ? buildable.find((slice) => apart(slice, underWay)) : undefined;
           const ready: typeof milestone.slices = [];
           const slots = inGit ? Math.max(0, limit - active.length) : room ? 1 : 0;
-          for (const slice of buildable.filter((candidate) => candidate.status === 'agreed' || settings.planReview() === 'off')) {
+          // (a plan with its checks written is ready to build: nothing is agreed first, decision 7)
+          for (const slice of buildable) {
             if (ready.length < slots && apart(slice, [...underWay, ...ready])) {
               ready.push(slice);
             }
@@ -406,9 +407,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
                     ? `Plan · waits for ${waitsFor.join(', ')}`
                     : !slice.spec
                       ? 'Plan · its spec is not written yet'
-                      : slice.status === 'draft' || slice.status === 'drifted'
-                        ? settings.planReview() === 'off' ? 'Plan · ready to build' : 'Plan · to agree'
-                        : 'Plan · agreed, ready to build';
+                      : 'Plan · ready to build';
               return {
                 specPath: slice.specPath,
                 specFile: slice.specFile,
@@ -512,8 +511,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         done: roadmap.shippedOrVerifiedCount,
         parallel: inGit,
         limit,
-        planReview: settings.planReview(),
-        outcomeReview: settings.outcomeReview(),
         check: resolveProjectCheck(root).command ?? null,
         offerTests: !resolveProjectCheck(root).command && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
         news,
@@ -524,65 +521,62 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       };
     },
     /**
-     * Builds a slice. A spec that is not agreed, or was changed since it was agreed, is not built
-     * straight away: the answer says so, and the tab offers to agree it, have it reviewed, or stop.
+     * Builds a slice from its plan as it is written. Nothing is agreed first (decision 7): a plan with its checks
+     * written is ready to build.
      */
-    build(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null; waits?: boolean }> {
+    build(specPath: string): Promise<{ problem: string | null; waits?: boolean }> {
       // One at a time: two clicks close together must not both pass the checks below before either build exists
-      const next = starting.then(() => this.buildOne(specPath, agree));
+      const next = starting.then(() => this.buildOne(specPath));
       starting = next.then(
         () => undefined,
         () => undefined,
       );
       return next;
     },
-    async buildOne(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null; waits?: boolean }> {
+    async buildOne(specPath: string): Promise<{ problem: string | null; waits?: boolean }> {
       await lookForGit();
       const root = rootOf();
       if (!root) {
-        return { problem: 'Open a project folder first.', needsAgreement: null };
+        return { problem: 'Open a project folder first.' };
       }
       const slice = findSlice(load(root).roadmap, specPath)?.slice;
       if (!slice) {
-        return { problem: `${specPath} is not a slice of this project's roadmap.`, needsAgreement: null };
+        return { problem: `${specPath} is not a slice of this project's roadmap.` };
       }
       if (!slice.spec) {
-        return { problem: 'Its spec has not been written yet, so there is nothing to build from.', needsAgreement: null };
+        return { problem: 'Its spec has not been written yet, so there is nothing to build from.' };
       }
       if (!slice.unblocked && slice.depends.length) {
-        return { problem: 'This slice is locked until the slices it needs are done.', needsAgreement: null, waits: true };
+        return { problem: 'This slice is locked until the slices it needs are done.', waits: true };
       }
       if (slice.status === 'building') {
-        return { problem: 'Nothing to do: this slice is already being built again. Its agent in charge started it; it is under Active.', needsAgreement: null };
+        return { problem: 'Nothing to do: this slice is already being built again. Its agent in charge started it; it is under Active.' };
       }
       // (built and checked, with its work still on its way into the project: a second build would clash with it)
       if (finished.some((entry) => entry.specPath === slice.specPath && !landedOf(entry) && holdsWork(entry.runId))) {
-        return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.', needsAgreement: null };
+        return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.' };
       }
       // Builds that share the folder would write over each other; builds with their own copy are limited in number
       const under = runtime.activeSpecs().length;
       const limit = settings.buildAtOnce();
       if (!inGit && under > 0) {
-        return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', needsAgreement: null, waits: true };
+        return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', waits: true };
       }
       if (inGit && under >= limit) {
-        return { problem: `${under} builds are already under way in this project, the most at once. This one starts when one of them finishes.`, needsAgreement: null, waits: true };
+        return { problem: `${under} builds are already under way in this project, the most at once. This one starts when one of them finishes.`, waits: true };
       }
       const clashing = runtime.activeSpecs().map((entry) => findSlice(load(root).roadmap, entry.specPath.replace(/\\/g, '/'))?.slice).find((other) => other && other.specPath !== slice.specPath && lanesOverlap(slice.lanes, other.lanes));
       if (clashing) {
-        return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, needsAgreement: null, waits: true };
+        return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, waits: true };
       }
+      // (the plan is taken as written: what was built from is kept on it, as it always was, and gates nothing)
       if (slice.status === 'draft' || slice.status === 'drifted') {
-        // (with plan review off, a plan is taken as written: agreed as it is built)
-        if (!agree && settings.planReview() === 'required') {
-          return { problem: null, needsAgreement: slice.status };
-        }
         const problem = agreeSpec(root, specPath);
         if (problem) {
-          return { problem, needsAgreement: null };
+          return { problem };
         }
       }
-      return { problem: await start(specPath, slice.title), needsAgreement: null };
+      return { problem: await start(specPath, slice.title) };
     },
     /**
      * The command that runs the project's tests, asked of the user and saved as `check-command:` in
@@ -621,7 +615,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       saveFinished();
       changed();
     },
-    /** Starts every slice of a milestone that is ready and agreed, up to the limit on builds at once. */
+    /** Starts every slice of a milestone that is ready, up to the limit on builds at once. */
     async buildReady(id: string): Promise<{ problem: string | null; said: string | null }> {
       const milestone = this.get().milestones.find((candidate) => candidate.id === id);
       if (!milestone) {
@@ -634,17 +628,15 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       let started = 0;
       let problem: string | null = null;
       for (const specPath of wanted) {
-        const answer = await this.build(specPath, false);
-        if (answer.problem || answer.needsAgreement) {
-          problem = answer.problem ?? problem;
+        const answer = await this.build(specPath);
+        if (answer.problem) {
+          problem = answer.problem;
           break;
         }
         started++;
       }
-      // (what waits for the owner to agree is decided in one place: src/shared/needs.ts. With plan review off, nothing does)
-      const unagreed = milestone.slices.filter((slice) => sliceWaits(slice, settings.planReview()) === 'agree' && !slice.blockedOn.length).length;
       const left = milestone.ready.length - started;
-      const said = [started ? `Started ${started} ${started === 1 ? 'build' : 'builds'}.` : '', left > 0 && !problem ? `${left} more ${left === 1 ? 'is' : 'are'} ready and will fit once one finishes.` : '', unagreed ? `${unagreed} ${unagreed === 1 ? 'is' : 'are'} waiting for you to agree ${unagreed === 1 ? 'its spec' : 'their specs'}.` : ''].filter(Boolean).join(' ');
+      const said = [started ? `Started ${started} ${started === 1 ? 'build' : 'builds'}.` : '', left > 0 && !problem ? `${left} more ${left === 1 ? 'is' : 'are'} ready and will fit once one finishes.` : ''].filter(Boolean).join(' ');
       return { problem, said: said || null };
     },
     /** Adds a slice's built and checked work to the project, or tries again after it was stopped. */
@@ -775,7 +767,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         ].join('\n\n'),
         'Work out how to run this project',
       ),
-    /** A slice's Activity, with its plan as agreed (the engine's activityOf; the plan is read here, where the plans are). */
+    /** A slice's Activity, with its plan as it is written (the engine's activityOf; the plan is read here, where the plans are). */
     async activity(specPath: string) {
       const root = rootOf();
       if (!root) {
@@ -783,7 +775,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       const spec = findSlice(load(root).roadmap, specPath)?.slice.spec;
       const text = this.spec(specPath);
-      const answer = await runtime.request('slice.activity', { project: root, specPath, ...(text !== null ? { plan: { text, checks: spec?.acceptance.length ?? 0, agreed: !!spec?.agreedHash, items: (spec?.acceptance ?? []).map((item, index) => ({ n: index + 1, text: item.text, ...(item.kind ? { proof: item.kind } : {}) })) } } : {}) });
+      const answer = await runtime.request('slice.activity', { project: root, specPath, ...(text !== null ? { plan: { text, checks: spec?.acceptance.length ?? 0, items: (spec?.acceptance ?? []).map((item, index) => ({ n: index + 1, text: item.text, ...(item.kind ? { proof: item.kind } : {}) })) } } : {}) });
       return answer.ok ? answer.value : [];
     },
     /** Which slices and agents changed a file of the project, when and why, newest first. */
@@ -895,7 +887,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
      * Adds a slice to a milestone, or changes one, for an agent's tool. A plan is not changed under a slice that
      * is being worked on, nor on one that is done.
      */
-    async saveSlice(input: SliceInput, _by: string): Promise<{ problem: string | null; specPath?: string; added?: boolean; toAgree?: boolean }> {
+    async saveSlice(input: SliceInput, _by: string): Promise<{ problem: string | null; specPath?: string; added?: boolean }> {
       const root = rootOf();
       if (!root) {
         return { problem: 'Open a project folder first.' };
@@ -914,8 +906,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
-      const now = findSlice(load(root).roadmap, saved.specPath)?.slice;
-      return { problem: null, specPath: saved.specPath, added: saved.added, toAgree: settings.planReview() === 'required' && (now?.status === 'draft' || now?.status === 'drifted') };
+      return { problem: null, specPath: saved.specPath, added: saved.added };
     },
     /**
      * Work an older version left in a plain chat's job copy becomes a slice in Side Requests, saved as an agent's
@@ -977,38 +968,19 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       if (tried.value.did !== 'build') {
         return null;
       }
-      // (built again from its plan: one that is not agreed as it stands is the owner's to agree first, and that is said)
-      const built = await this.build(specPath, false);
-      return built.problem ?? (built.needsAgreement ? 'Its plan changed since it was agreed, so it was not built again. Press Agree the plan, at the top of its page, then Try again.' : null);
-    },
-    /** The owner approves the outcome of a slice that waits for their review: it is merged. */
-    async approveSlice(specPath: string): Promise<string | null> {
-      const root = rootOf();
-      const answer = root ? await runtime.request('slice.approve', { project: root, specPath }) : undefined;
-      changed();
-      return answer?.ok && answer.value.revision !== null ? null : 'This slice is not waiting for your review.';
-    },
-    /** The owner asks for changes to a slice that waits for their review, in their words: it goes back to its builder. */
-    async requestSliceChanges(specPath: string, text: string): Promise<string | null> {
-      const root = rootOf();
-      const answer = root ? await runtime.request('slice.requestChanges', { project: root, specPath, text }) : undefined;
-      changed();
-      return answer?.ok ? answer.value.problem : 'The changes could not be asked for.';
+      // (built again from its plan as it stands now)
+      return (await this.build(specPath)).problem;
     },
     /**
      * The owner's notes on lines of a slice's change (its Changes tab), sent together, and where they go is decided
-     * here only: one that waits for the owner's review goes back to its builder, as asking for changes does; one in
-     * the project becomes a new slice, linked to it, that Lead writes and builds; one being worked on goes into its
-     * chat, for the agent in charge to hand to its builder.
+     * here only: one in the project becomes a new slice, linked to it, that Lead writes and builds; one being worked
+     * on goes into its chat, for the agent in charge to hand to its builder.
      */
-    notesGo(specPath: string): { label: string; to: string; how: 'review' | 'slice' | 'chat'; chat?: string } | null {
+    notesGo(specPath: string): { label: string; to: string; how: 'slice' | 'chat'; chat?: string } | null {
       const root = rootOf();
       const record = root ? runtime.sliceRecords.get(root, specPath) : undefined;
       if (!record) {
         return null;
-      }
-      if (record.state === 'awaiting') {
-        return { label: 'Send to its builder', to: 'its builder', how: 'review' };
       }
       if (record.state === 'done') {
         return { label: 'Send as a change request', to: 'Lead, as a new slice', how: 'slice' };
@@ -1024,10 +996,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return { problem: !record ? 'This slice has no change to write notes on yet.' : 'This slice has no chat to send them to. Ask for the changes with Review plan.', sentTo: null };
       }
       const title = findSlice(load(root).roadmap, specPath)?.slice.title || specPath;
-      if (go.how === 'review') {
-        const problem = await this.requestSliceChanges(specPath, `My notes on lines of the change:\n\n${text}`);
-        return { problem, sentTo: problem ? null : go.to };
-      }
       if (go.how === 'slice') {
         const problem = await ask(
           [
@@ -1041,25 +1009,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       const sent = await runtime.request('session.send', { sessionId: go.chat ?? '', text: `My notes on lines of this slice's change ("${title}"), for the agent building it. Hand them to it as they are, and have it change the work in its copy:\n\n${text}` });
       changed();
       return sent.ok ? { problem: null, sentTo: go.to } : { problem: sent.error.issues[0] || 'The notes could not be sent.', sentTo: null };
-    },
-    /** The owner approves a finished milestone that waits for their review: it is merged. */
-    async approveMilestone(id: string): Promise<string | null> {
-      const root = rootOf();
-      const answer = root ? await runtime.request('milestone.approve', { project: root, key: id }) : undefined;
-      changed();
-      return answer?.ok && answer.value.approved ? null : 'This milestone is not waiting for your review.';
-    },
-    /** The owner asks for changes to a finished milestone before it is merged: the agent in charge plans them as new slices of it. */
-    milestoneChanges(id: string, title: string, text: string): Promise<string | null> {
-      return ask(
-        [
-          `I reviewed the milestone "${title}" (${id}) now that all its slices are done, and I want changes before it is merged:\n\n${text}`,
-          `Plan these changes as one or more new slices of this milestone: add a line for each to .relay/milestones/${id}/roadmap.md and write its plan beside the others, in the same form as the slices already there. Read roadmap_status first.`,
-          'Do not build anything, and do not ask me whether to go ahead: the new slices appear on my Roadmap by themselves, and I agree and build them there. The milestone is merged once they are done and I approve it.',
-        ].join('\n\n'),
-        `Changes: ${title || id}`,
-        id,
-      );
     },
     /**
      * "Fix it with Lead": a failure the owner does not want to look into themselves is given to the agent in charge,
@@ -1264,17 +1213,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       openChat(run.coordinatorSessionId);
       return null;
     },
-    /** The user agrees a spec as it stands, without building it. */
-    agree(specPath: string): string | null {
-      const root = rootOf();
-      const slice = root ? findSlice(load(root).roadmap, specPath)?.slice : undefined;
-      if (!root || !slice?.spec) {
-        return slice ? 'Its spec has not been written yet.' : `${specPath} is not a slice of this project's roadmap.`;
-      }
-      const problem = agreeSpec(root, specPath);
-      changed();
-      return problem ?? null;
-    },
     /** "Review plan" on a slice: a chat with the agent in charge about its plan. The owner talks it through, or says what to change and the agent edits the file. */
     refine(specPath: string): Promise<string | null> {
       const root = rootOf();
@@ -1283,7 +1221,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         [
           `I want to go over the plan of the slice "${title}", at ${specPath}. Read it first.`,
           'Then ask me, in one short question, what I want to look at or change. If I ask a question about it, answer from the plan and the code. If I ask for a change, make it in that file and keep its form: an Outcome in one sentence, its Acceptance checks (each one something that can be shown to be met, keeping the ids of the ones that stay), and its Tasks. Leave the task and check boxes as they are: they are ticked by the agents that do the work.',
-          'Do not build anything, and do not start a build. If the plan changed, tell me in a sentence or two what is different. I agree it and build it from Relay myself.',
+          'Do not build anything, and do not start a build. If the plan changed, tell me in a sentence or two what is different. I build it from Relay myself.',
         ].join('\n\n'),
         `Plan: ${title}`,
       );
@@ -1299,24 +1237,18 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         [
           `I want to go over the milestone "${milestone.title}" (${id}). Read .relay/milestones/${id}/roadmap.md and the plans of its slices beside it, and use roadmap_status for where each stands.`,
           'Then ask me, in one short question, what I want to look at or change. If I ask about it, answer from its plans and the code. If I ask for a change (a slice added, split, reordered or reworded), make it in those files, in the same form as the slices already there, and leave slices that are built or being built as they are unless I say otherwise.',
-          'Do not build anything, and do not start a build. If anything changed, tell me in a few lines what is different. New and changed slices appear on my Roadmap by themselves; I agree and build them there.',
+          'Do not build anything, and do not start a build. If anything changed, tell me in a few lines what is different. New and changed slices appear on my Roadmap by themselves; I build them there.',
         ].join('\n\n'),
         `Plan: ${milestone.title || id}`,
       );
     },
-    /** Has the spec reviewed before anything is built: the agent in charge asks the reviewers, and an approval marks the spec as agreed. */
-    review: (specPath: string) =>
-      ask(
-        `Have the slice spec at ${specPath} signed off before it is built. Use spec_signoff_start with the right reviewers for it (an architect and a reviewer where the team has them). When they answer, tell me what they said. If they approve, Relay marks the spec as agreed and I can build it from Relay's Roadmap; if they ask for changes, list the changes for me. Do not build anything yet.`,
-        `Review the spec: ${(rootOf() && findSlice(load(rootOf() as string).roadmap, specPath)?.slice.title) || specPath}`,
-      ),
     /** Has a milestone broken into slices: a roadmap for it, and a spec per slice with what "done" means. */
     planMilestone(id: string, title: string): Promise<string | null> {
       return ask(
         [
           `Plan the milestone "${title}" (${id}) of this project's roadmap in .relay/roadmap.md.`,
           `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\` | lanes: src/parser/**, test/parser.test.js)". "depends" names the slices it needs first (leave it out when there are none). "lanes" names the files or folders it changes. Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and has these three sections. "## Outcome": one sentence, in the user\'s words, on what they will be able to do or see when it is done. "## Acceptance": the checks that say what done means, written before any code, one per line as "- [ ] A sentence that can be checked (proof: tests | id: short-name)". "proof" is how it is shown to be met: "tests" (a test covers it), "in the product" (it is seen in the running product) or "by hand"; "id" is a short name that stays the same when the sentence is reworded. "## Tasks": the work in order, as "- [ ] ..." lines, three to seven of them; its builder ticks them as it goes.`,
-          'Read roadmap_status first. If the milestone is not in .relay/roadmap.md yet, add it there as part of this. Do not build anything, and do not ask me whether to go ahead: what you write under .relay/ appears on my Roadmap by itself, and I agree each slice there before it is built. A choice I have to make about one slice belongs in that slice\'s plan, as a check or a note. End by telling me the slices in a short list.',
+          'Read roadmap_status first. If the milestone is not in .relay/roadmap.md yet, add it there as part of this. Do not build anything, and do not ask me whether to go ahead: what you write under .relay/ appears on my Roadmap by itself, and I build each slice from there. A choice I have to make about one slice belongs in that slice\'s plan, as a check or a note. End by telling me the slices in a short list.',
         ].join('\n\n'),
         `Plan: ${title || id}`,
         id,
@@ -1380,15 +1312,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return null;
       }
     },
-    /**
-     * Build when ready: built now if it can be, else queued to start by itself as soon as it can. A plan the owner
-     * must agree first is not queued: agreeing is theirs, and starting a build never agrees it.
-     */
+    /** Build when ready: built now if it can be, else queued to start by itself as soon as it can. */
     async buildWhenReady(specPath: string): Promise<{ problem: string | null; queued: boolean }> {
-      const answer = await this.build(specPath, false);
-      if (answer.needsAgreement) {
-        return { problem: 'Agree its plan first: building never agrees a plan.', queued: false };
-      }
+      const answer = await this.build(specPath);
       if (!answer.waits) {
         setQueue(queue.filter((queued) => queued !== specPath));
         changed();
@@ -1482,15 +1408,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       ].join('\n');
       return this.buildNow(root, { milestone: found.milestone.id, title: `Revert ${title}`, lanes: found.slice.lanes, plan, meta: { reverts: specPath, ...(backup ? { 'restore-data': backup.id } : {}) } });
     },
-    /** A slice Relay writes for the owner (Request changes, Revert): saved, agreed by their asking, and built now, or as soon as it can be. */
-    async buildNow(root: string, input: SliceInput): Promise<{ problem: string | null; specPath: string | null }> {
+    /** A slice Relay writes for the owner (Request changes, Revert): saved, and built now, or as soon as it can be. */
+    async buildNow(_root: string, input: SliceInput): Promise<{ problem: string | null; specPath: string | null }> {
       const saved = await this.saveSlice(input, 'you');
       if (saved.problem || !saved.specPath) {
         return { problem: saved.problem ?? 'The new slice could not be saved.', specPath: null };
-      }
-      const agreed = agreeSpec(root, saved.specPath);
-      if (agreed) {
-        return { problem: agreed, specPath: saved.specPath };
       }
       const started = await this.buildWhenReady(saved.specPath);
       return { problem: started.problem, specPath: saved.specPath };
@@ -1532,8 +1454,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
           setQueue(queue.filter((queued) => queued !== specPath));
           continue;
         }
-        const answer = await this.build(specPath, false);
-        if (!answer.waits && !answer.needsAgreement) {
+        const answer = await this.build(specPath);
+        if (!answer.waits) {
           // (started, or refused for good, as a slice already built whose work waits to be added: it leaves the queue)
           setQueue(queue.filter((queued) => queued !== specPath));
         }

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type ProductBackup, type ProductService, MAIN_TARGET, sliceTarget, runRecipeSchema, type ProductRun, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
+import { type ProductBackup, type ProductService, MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
 import { relativeInside } from '../../shared/contracts/changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Milestones } from '../slices/Milestones';
@@ -66,18 +66,10 @@ export class ProductRuns {
 
   /**
    * What can be run: the project itself, with the owner's real data (stage 2, B.3a: a milestone has no branch to run
-   * from), and a slice that waits for the owner's review, from its own copy on a copy of their data.
+   * from). A slice is looked at once it is merged: nothing waits for the owner in a copy of its own (decision 1).
    */
-  targets(project: string): RunTarget[] {
-    // A slice the owner is asked to review, with its work still in its own copy: looked at before it is merged
-    const waiting = this.deps
-      .slices()
-      .list(project)
-      .filter((slice) => slice.state === 'awaiting' && this.copyOf(slice.runId));
-    return [
-      { key: MAIN_TARGET, title: 'main (what is merged)', kind: 'main' as const },
-      ...waiting.map((slice) => ({ key: sliceTarget(slice.specPath), title: `${path.posix.basename(slice.specPath, '.md')} (your review)`, kind: 'slice' as const, specPath: slice.specPath })),
-    ];
+  targets(_project: string): RunTarget[] {
+    return [{ key: MAIN_TARGET, title: 'main (what is merged)', kind: 'main' as const }];
   }
 
   view(project: string): ProductView {
@@ -352,10 +344,6 @@ export class ProductRuns {
   private folderOf(project: string, target: string): string | undefined {
     if (target === MAIN_TARGET) {
       return project;
-    }
-    if (target.startsWith('slice:')) {
-      const slice = this.deps.slices().list(project).find((candidate) => sliceTarget(candidate.specPath) === target);
-      return slice?.state === 'awaiting' ? this.copyOf(slice.runId) : undefined;
     }
     return undefined;
   }

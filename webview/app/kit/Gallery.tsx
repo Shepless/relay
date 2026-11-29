@@ -19,7 +19,6 @@ const STANDING: Record<string, { word: string; tone: Tone; spin?: boolean }> = {
   building: { word: 'Building', tone: 'work', spin: true },
   checking: { word: 'Testing', tone: 'work', spin: true },
   reviewing: { word: 'Check', tone: 'work', spin: true },
-  awaiting: { word: 'Your Review', tone: 'needs' },
   merging: { word: 'Merging', tone: 'work', spin: true },
   failed: { word: 'Failed', tone: 'bad' },
   planned: { word: 'Planned', tone: 'quiet' },
@@ -91,7 +90,7 @@ export function Gallery({ data }: { data: GalleryData }) {
     return (
       <Row
         key={`${slice.milestone.key}-${slice.n}-${state}`}
-        lead={<Tile tone={state === 'done' ? 'done' : state === 'failed' ? 'bad' : state === 'awaiting' ? 'needs' : undefined}>{slice.n}</Tile>}
+        lead={<Tile tone={state === 'done' ? 'done' : state === 'failed' ? 'bad' : undefined}>{slice.n}</Tile>}
         title={slice.title}
         when={ago(slice.mins)}
         current={current}
@@ -131,8 +130,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           <Stack>
             <ListHead title="Home" action={<Button variant="primary">New chat</Button>} />
             <Panel title="Needs you" mark={<Mark of="needs" />} open onToggle={noop}>
-              {sliceRow(pick(all.length - 1), 'awaiting', 'R1 waits for you', true)}
-              {sliceRow(pick(all.length - 2), 'failed', 'The tests fail once it is combined with what was merged before it')}
+              {sliceRow(pick(all.length - 2), 'failed', 'The tests fail once it is combined with what was merged before it', true)}
             </Panel>
             <Panel title="Active" mark={<Mark of="work" />} open onToggle={noop}>
               {sliceRow(pick(all.length - 3), 'building', 'Try 2 of 3, fixing what the review asked for')}
@@ -165,7 +163,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           <Stack>
             {sliceRow(pick(0))}
             {sliceRow(pick(1), 'building', sentBack[0] ? `Try 2 of 3, fixing what ${sentBack[0].sentBackBy.join(' and ') || 'the review'} asked for` : 'Being built')}
-            {sliceRow(pick(2), 'awaiting', 'R1 waits for you')}
+            {sliceRow(pick(2), 'merging', 'Settling a clash, then the tests again')}
             {sliceRow(pick(3), 'failed', 'The tests still fail after 3 tries')}
             {sliceRow(pick(4), 'planned', 'Ready to build', true)}
           </Stack>
@@ -188,7 +186,7 @@ export function Gallery({ data }: { data: GalleryData }) {
       <Piece name="Chip" what="How something stands, as one coloured word. It replaces every badge, pill and tag. Five colours, each with one meaning.">
         <Case says="In a list">
           <Line>
-            <Chip tone="needs">Your Review</Chip>
+            <Chip tone="needs">Waits for your answer</Chip>
             <Chip tone="work" spin>Building</Chip>
             <Chip tone="work" spin>Testing</Chip>
             <Chip tone="done">Done</Chip>
@@ -263,11 +261,11 @@ export function Gallery({ data }: { data: GalleryData }) {
           </Box>
         </Case>
         <Case says="Waiting on you">
-          <Box tone="needs" title="Does it do what you asked?">
-            <p>{pick(all.length - 1).title} is built, tested and reviewed. Approving merges it into {last.branch}.</p>
+          <Box tone="needs" title={`${last.title} is ready to release`}>
+            <p>Every slice of it is merged. Runs npm run release in the project’s folder. It can push to GitHub.</p>
             <Line>
-              <Button variant="primary">Approve R1</Button>
-              <Button>Ask for changes</Button>
+              <Button variant="primary">Release</Button>
+              <Button>Not yet</Button>
             </Line>
           </Box>
         </Case>
@@ -291,7 +289,7 @@ export function Gallery({ data }: { data: GalleryData }) {
       <Piece name="Button" what="One button, the height of a tab or a field. Primary for the one thing a page is for, plain for the rest, danger for what cannot be undone, quiet for what is minor. A button that goes somewhere is quiet with an arrow. There is no link that looks like text.">
         <Case says="The kinds">
           <Line>
-            <Button variant="primary">Approve</Button>
+            <Button variant="primary">Build</Button>
             <Button>Open its chat</Button>
             <Button variant="danger">Delete</Button>
             <Button variant="quiet">Show the log</Button>
@@ -305,8 +303,8 @@ export function Gallery({ data }: { data: GalleryData }) {
             <Button icon="add">Add an AI tool</Button>
             <Button size="sm">Build</Button>
             <Button size="sm" to>See why</Button>
-            <Button variant="primary" size="lg">Approve as written</Button>
-            <Button size="lg">I want to change it first</Button>
+            <Button variant="primary" size="lg">Send them as a file</Button>
+            <Button size="lg">Split long alerts</Button>
           </Line>
         </Case>
       </Piece>
@@ -378,13 +376,13 @@ export function Gallery({ data }: { data: GalleryData }) {
         </Case>
         <Case says="One of a few">
           <Choices
-            label="When do you approve?"
-            value="milestone"
+            label="What may an agent do?"
+            value="auto"
             onChange={noop}
             options={[
-              { value: 'never', title: 'Auto', means: 'Everything is merged by itself once it is tested and reviewed.' },
-              { value: 'slice', title: 'Each slice and each milestone', means: 'Each waits for you before it is merged.' },
-              { value: 'milestone', title: 'Each milestone', means: 'Slices merge by themselves; a finished milestone waits for you.' },
+              { value: 'read', title: 'Read only', means: 'It looks and answers, and changes nothing.' },
+              { value: 'auto', title: 'Auto', means: 'It gets on with the work without asking.' },
+              { value: 'ask', title: 'Asks', means: 'It asks before it changes a file or runs a command.' },
             ]}
           />
         </Case>
@@ -436,16 +434,16 @@ export function Gallery({ data }: { data: GalleryData }) {
       </Piece>
 
       <Piece name="Page bar" what="The top of whatever is open in the middle, the same on every page. It stays put while the page scrolls. Three things only: Back, the name on one line, and what can be done. At most two buttons have words, the main one last; anything else is under More. How it stands, where it belongs and the tabs open the page under it. Try scrolling the first example.">
-        <Case says="A slice whose plan is to agree">
+        <Case says="A slice that is ready to build">
           <div className="kg-frame">
-            <PageBar onBack={noop} title={pick(1).title} onMore={noop} actions={<><Button>Open the file</Button><Button variant="primary">Agree the plan</Button></>} />
+            <PageBar onBack={noop} title={pick(1).title} onMore={noop} actions={<><Button>Open the file</Button><Button variant="primary">Build</Button></>} />
             <div className="kg-scroll">
-              <About chip={<Chip tone="needs">Plan · to agree</Chip>} where={`Slice ${pick(1).n} of ${last.title}`}>
+              <About chip={<Chip>Planned</Chip>} where={`Slice ${pick(1).n} of ${last.title}`}>
                 What this slice is for, in a sentence. It scrolls away with the rest; the name and the buttons stay.
               </About>
               <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Evidence' }, { id: 'history', label: 'History' }, { id: 'git', label: 'Git' }]} value="plan" onChange={noop} />
-              <Box tone="needs" title="Are these the right checks?">
-                <p>Agreeing does not start anything: you start the build from the Roadmap.</p>
+              <Box title="Ready to build">
+                <p>Its plan is written and nothing it needs is still to come. Start it with Build.</p>
               </Box>
               <Box title="Outcome">
                 <p>Scroll: the bar above does not move.</p>
@@ -569,7 +567,7 @@ export function Gallery({ data }: { data: GalleryData }) {
             <Setting name="Theme" help="All four are dark. It can be changed any time.">
               <Select label="Theme" value="original" onChange={noop} options={[{ value: 'original', label: 'Original' }, { value: 'graphite', label: 'Graphite' }]} />
             </Setting>
-            <Setting name="Notifications" help="Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle.">
+            <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work.">
               <Switch label="Notifications" on={false} onChange={noop} />
             </Setting>
           </Settings>

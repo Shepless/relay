@@ -1024,11 +1024,6 @@ button.k-file:hover {
 .k-btn-icon-accent {
   color: var(--accent);
 }
-/* (a plan that is agreed and ready: Relay's own colour, as what is selected) */
-.k-chip-agreed {
-  background: var(--k-sel);
-  color: var(--k-fg);
-}
 .k-chip .k-spin {
   width: 8px;
   height: 8px;
@@ -2049,14 +2044,15 @@ button.k-file:hover {
 }
 
 /* Action: what the owner has to do about something, by kind, in that kind's colour wherever it is shown (the owner,
-   2026-11-27): a question yellow, a plan to agree violet, an outcome to approve teal, a failure red. */
+   2026-11-27; the kinds as they are since 2026-11-29): a question yellow, a usage limit that stopped work violet, a
+   milestone ready to release teal, a failure red. */
 .k-act-question {
   --k-ac: var(--k-needs);
 }
-.k-act-plan {
+.k-act-limit {
   --k-ac: var(--k-plan);
 }
-.k-act-review {
+.k-act-release {
   --k-ac: var(--k-approve);
 }
 .k-act-failed {
@@ -2079,12 +2075,6 @@ button.k-file:hover {
 }
 .k-bcard-meta > .k-actpill:first-of-type {
   margin-left: auto;
-}
-.k-bcard-agree {
-  align-self: flex-start;
-  color: var(--k-on-accent);
-  background: var(--k-plan);
-  border-color: var(--k-plan);
 }
 .k-map-top > .k-actpill {
   margin-left: auto;
@@ -2631,12 +2621,6 @@ button.k-acard-title:hover {
 }
 .k-mbar > .k-mbar-question {
   background: var(--k-needs);
-}
-.k-mbar > .k-mbar-plan {
-  background: var(--k-plan);
-}
-.k-mbar > .k-mbar-review {
-  background: var(--k-approve);
 }
 .k-mbar > .k-mbar-failed {
   background: var(--k-bad);

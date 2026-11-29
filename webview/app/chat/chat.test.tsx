@@ -239,10 +239,10 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(tabs, /<span class="spacer"><\/span><button type="button">open<\/button><\/div>$/);
   });
 
-  test('the message box offers the workflows that can be started with a slash, and while an agent works, a way to interrupt it', () => {
+  test('the message box says who answers, and while an agent works, a way to interrupt it; a slash starts nothing (there are no workflows)', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} {...more} />);
-    const idle = box({ commands: [{ command: 'feature', name: 'Feature', description: 'Plan, build, review' }], onInterrupt: () => undefined });
+    const idle = box({ onInterrupt: () => undefined });
     // (signed off 2026-11-27: "Message Lead", one Send; while it works a stop square, and Queue with an arrow to queue or steer, 2026-11-28)
     assert.match(box({ agent: 'Lead', tool: 'Claude Code' }), /placeholder="Message Lead"/);
     assert.deepEqual([idle.includes('Interrupt'), idle.includes('>Send<')], [false, true]);

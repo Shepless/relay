@@ -81,7 +81,7 @@ suite('The redesign: the chat', () => {
 suite('The roadmap: one slice, one status line', () => {
   const noop = () => undefined;
   const did: string[] = [];
-  const planActions = { build: (specPath: string) => did.push(`build:${specPath}`), review: noop, agree: (specPath: string) => did.push(`agree:${specPath}`), tick: noop, open: (target: string) => did.push(`open:${target}`), openChat: noop, planMilestone: (id: string) => did.push(`plan:${id}`), planRoadmap: noop, cancel: noop } as unknown as PlanActions;
+  const planActions = { build: (specPath: string) => did.push(`build:${specPath}`), tick: noop, open: (target: string) => did.push(`open:${target}`), openChat: noop, planMilestone: (id: string) => did.push(`plan:${id}`), planRoadmap: noop, cancel: noop } as unknown as PlanActions;
   const more = { retry: (specPath: string) => did.push(`retry:${specPath}`), retryMilestone: (id: string) => did.push(`retryMilestone:${id}`), commitFirst: () => did.push('commitFirst') };
   const record = (state: 'building' | 'checking' | 'reviewing' | 'merging' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({ id: 'x', project: '/w', specPath: 'x', state, reason: null, runId: 'r', mergeCommit: null, mergedInto: null, mergedAt: null, createdAt: 1, updatedAt: 1, detail: '', tries: null, retry: null, ...extra });
   const slice = (n: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${n}.md`, specFile: `${n}.md`, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 6 }, report: null, noTests: false, landing: null, runId: null, sessionId: null, line, record: null, ...extra });
@@ -89,8 +89,9 @@ suite('The roadmap: one slice, one status line', () => {
     slice('01', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: new Date(2026, 10, 20, 16, 4).getTime() }) as never }),
     slice('02', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', { record: record('merging') as never }),
     slice('03', 'Scrapbook grid', 'Failed · the tests still fail after 3 tries (npm test)', { record: record('failed', { reason: 'the tests still fail after 3 tries (npm test)', retry: 'build' }) as never }),
-    slice('04', 'Prompts', 'Plan · agreed, ready to build'),
-    slice('05', 'Arcs', 'Plan · to agree', { status: 'draft' }),
+    slice('04', 'Prompts', 'Plan · ready to build'),
+    // (never agreed, as plans once were: it is planned like any other, and waits its turn)
+    slice('05', 'Arcs', 'Plan · ready to build', { status: 'draft' }),
     slice('06', 'Voices', 'Plan · waits for Prompts', { blockedOn: ['Prompts'] }),
   ];
   const milestone = (extra: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'v1', title: 'Foundation', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: 6, done: 1, canPlan: false, next: null, ready: ['.relay/milestones/v1/04.md'], serial: false, planning: null, slices, record: { branch: 'milestone/v1', baseBranch: 'main', state: 'open', reason: null, mergeCommit: null, mergedAt: null }, ...extra });
@@ -110,14 +111,14 @@ suite('The roadmap: one slice, one status line', () => {
       ['done', 'Core backend', 'Done (done) · Merged into milestone/v1 as 3f2a91c', null],
       ['merging', 'Job queue', 'Merging (work) · Settling a clash in index.ts, then the tests again', null],
       ['failed', 'Scrapbook grid', 'Failed (bad) · The tests still fail after 3 tries (npm test)', 'See why'],
-      ['plan', 'Prompts', 'Planned · agreed (agreed) · Ready to build', 'Build'],
-      // (a plan to agree is read and agreed on its page: its row has no button)
-      ['plan', 'Arcs', 'Planned · not agreed (needs)', null],
-      ['plan', 'Voices', 'Planned · agreed (agreed) · Waits for Prompts', null],
+      ['plan', 'Prompts', 'Planned (quiet) · Ready to build', 'Build'],
+      // (a plan is never the owner's to agree: one that is not next to build says nothing more, and has no button)
+      ['plan', 'Arcs', 'Planned (quiet)', null],
+      ['plan', 'Voices', 'Planned (quiet) · Waits for Prompts', null],
     ]);
     assert.match(html, /When all 6 are done and the tests pass, this milestone is merged into <code>main<\/code> by itself\./);
     const listed = entriesOf(plan(milestone()));
-    assert.deepEqual([phaseOf(slices[0]), markOf(listed[2]), markOf(listed[4]), markOf(listed[5])], ['done', 'prob', 'needs', 'idle']);
+    assert.deepEqual([phaseOf(slices[0]), markOf(listed[2]), markOf(listed[4]), markOf(listed[5])], ['done', 'prob', 'idle', 'idle']);
     // A slice ticked off before slices had records is done
     assert.equal(phaseOf(slice('00', 'Old', 'Done', { checked: true })), 'done');
   });

@@ -56,7 +56,7 @@ const EVERY = new Set(['read', 'search', 'fetch', 'execute']);
  * command run, from the agents' chats while they are kept) are entries of kind 'step', placed before the entry they
  * led to. Agents' thinking is never in it.
  */
-export function activityOf(deps: ActivityDeps, project: string, specPath: string, plan?: { /** The plan as agreed (markdown). */ text: string; checks: number; agreed: boolean; /** Its checks, by number, with the proof each asks for. */ items?: { n: number; text: string; proof?: string }[] }): ActivityEntry[] {
+export function activityOf(deps: ActivityDeps, project: string, specPath: string, plan?: { /** The plan as it was built from (markdown). */ text: string; checks: number; /** Its checks, by number, with the proof each asks for. */ items?: { n: number; text: string; proof?: string }[] }): ActivityEntry[] {
   const { store, journal, sliceRecords, fileChanges } = deps;
   const record = sliceRecords.get(project, specPath);
   if (!record) {
@@ -76,7 +76,7 @@ export function activityOf(deps: ActivityDeps, project: string, specPath: string
     const lead = journal.getSession(run.coordinatorSessionId);
     const loops = store.listLoops(run.id).filter((loop) => loop.kind === 'review_loop');
     if (index === 0 && plan) {
-      add({ at: run.createdAt, step: 'Plan', kind: 'plan', actors: [plan.agreed ? YOU : RELAY], parts: [words(`${plan.agreed ? 'agreed the plan' : 'took the plan'}${plan.checks ? ` · ${plan.checks} check${plan.checks === 1 ? '' : 's'}` : ''}`)], detail: plan.text.trim() ? { text: plan.text } : null });
+      add({ at: run.createdAt, step: 'Plan', kind: 'plan', actors: [RELAY], parts: [words(`took the plan as written${plan.checks ? ` · ${plan.checks} check${plan.checks === 1 ? '' : 's'}` : ''}`)], detail: plan.text.trim() ? { text: plan.text } : null });
     }
     const tasks = store.listTasks(run.id).sort((a, b) => a.createdAt - b.createdAt);
     const builds = tasks.filter((task) => task.role === 'build');
@@ -237,7 +237,7 @@ export function activityOf(deps: ActivityDeps, project: string, specPath: string
       const covering = new Set(ownBuilds.flatMap((task) => ((task.result ?? {}) as ReportedProof).covers?.map((cover) => cover.test) ?? [])).size;
       add({
         at,
-        step: check.startedAt >= approvedAt ? 'Merging' : fixingSmall && loop ? checkStep(loop, lookBefore(loop, fixingSmall.createdAt)) : 'Test',
+        step: check.startedAt >= approvedAt ? 'Merged' : fixingSmall && loop ? checkStep(loop, lookBefore(loop, fixingSmall.createdAt)) : 'Test',
         try: tryOf(at),
         kind: passed ? 'passed' : 'failed',
         actors: [RELAY],
@@ -263,15 +263,18 @@ export function activityOf(deps: ActivityDeps, project: string, specPath: string
       } else if (event.kind === 'state' && event.state === 'done') {
         changedPaths ??= new Set(fileChanges.ofRun(run.id).map((row) => row.path)).size;
         const commit = record.runId === run.id ? record.mergeCommit : /as ([0-9a-f]{7,})$/.exec(event.text)?.[1];
-        add({ at, step: 'Merging', try: tryOf(at), kind: 'added', actors: [RELAY], parts: commit ? [words('added it to the project as '), { commit: commit.slice(0, 7) }, ...(changedPaths ? [words(` · ${files(changedPaths)}`)] : [])] : [words(event.text || 'marked it done')], links: commit ? { commit } : {} });
+        add({ at, step: 'Merged', try: tryOf(at), kind: 'added', actors: [RELAY], parts: commit ? [words('added it to the project as '), { commit: commit.slice(0, 7) }, ...(changedPaths ? [words(` · ${files(changedPaths)}`)] : [])] : [words(event.text || 'marked it done')], links: commit ? { commit } : {} });
       } else if (event.kind === 'state' && (event.state === 'failed' || event.state === 'stopped')) {
         const by = event.actor && event.actor !== 'relay' ? (event.actor === 'owner' ? YOU : { name: event.actor, sessionId: null }) : event.state === 'stopped' ? YOU : RELAY;
         add({ at, step: 'Failed', try: tryOf(at), kind: event.state === 'failed' ? 'failed' : 'note', actors: [by], parts: [words(event.state === 'stopped' ? 'stopped its build; its work is kept' : `${by === RELAY ? 'stopped it' : 'marked it not done'}${event.text ? `: ${event.text}` : ''}`)] });
       } else if (event.kind === 'state' && event.state === 'building' && (event.text === 'built again' || event.text.startsWith('a follow-up'))) {
         add({ at, step: 'Build', try: tryOf(at), kind: 'note', actors: [RELAY], parts: [words(`started it ${event.text.startsWith('a follow-up') ? `again, ${event.text}` : 'again'}`)] });
+      } else if (event.kind === 'knowledge') {
+        // (after its merge: the topics that cover what it changed were checked against the merged code, and corrected)
+        add({ at, step: 'Merged', try: tryOf(at), kind: 'note', actors: [RELAY], parts: [words(`kept the knowledge up to date · ${event.text.replace(/^Knowledge: /, '')}`)] });
       } else if (event.kind === 'clash' || event.kind === 'retry' || event.kind === 'asked') {
         const agent = event.kind === 'asked' ? /^(\w+), in the chat\b/.exec(event.text)?.[1] : undefined;
-        add({ at, step: 'Merging', try: tryOf(at), kind: 'note', actors: [event.kind === 'retry' ? YOU : agent ? { name: agent, sessionId: null } : RELAY], parts: [words(agent ? lowerFirst(event.text.slice(agent.length + 2)) : event.kind === 'retry' ? 'tried merging it again' : lowerFirst(event.text))] });
+        add({ at, step: 'Merged', try: tryOf(at), kind: 'note', actors: [event.kind === 'retry' ? YOU : agent ? { name: agent, sessionId: null } : RELAY], parts: [words(agent ? lowerFirst(event.text.slice(agent.length + 2)) : event.kind === 'retry' ? 'tried merging it again' : lowerFirst(event.text))] });
       }
     }
     // Every step: what each agent of the job read and ran, from its chat while that is kept

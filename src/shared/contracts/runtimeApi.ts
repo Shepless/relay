@@ -170,10 +170,6 @@ export const runtimeRequests = {
     }),
     result: turnSchema,
   },
-  /** The workflows a chat can start with /command: the user's shared ones and the project's own. */
-  'workflows.list': { params: z.object({ sessionId }), result: z.array(z.object({ command: z.string(), name: z.string(), description: z.string(), stages: z.array(z.string()) })) },
-  /** Starts a workflow from a chat: its stages run in order, each by its agent, with its gates as cards in that chat. */
-  'workflow.start': { params: z.object({ sessionId, command: z.string().min(1), request: z.string() }), result: z.object({ runId: z.string(), name: z.string() }) },
   /** Interrupts a working agent with a message: it stops where it is, reads the message next, and carries on with its task. */
   'session.interrupt': { params: z.object({ sessionId, text: z.string(), images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(), files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional() }), result: turnSchema },
   'session.stop': { params: sessionOnly, result: z.object({ stopped: z.boolean() }) },
@@ -309,13 +305,8 @@ export const runtimeRequests = {
    * a milestone is merged into, or allows the project's tests. It is then tried again by itself. Says why it could not be, or null.
    */
   'failure.settle': { params: z.object({ project: z.string().min(1), key: z.string().optional(), specPath: z.string().optional(), action: z.enum(['switch', 'allow']) }), result: z.object({ problem: z.string().nullable() }) },
-  /** The owner approves the outcome of the revision of a slice that waits for them: it is merged. Null when none waits. */
-  'slice.approve': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ revision: z.number().nullable() }) },
-  /** The owner asks for changes to the revision that waits for them, in their words: it is built again on the same job. */
+  /** The owner stops a slice's build: its agents are stopped, and it is recorded as stopped with its work kept. */
   'slice.stop': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  'slice.requestChanges': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  /** The owner approves a finished milestone that waits for them: it is merged. */
-  'milestone.approve': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ approved: z.boolean() }) },
   /** Tries again to merge a milestone that could not be merged. */
   'milestone.retry': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ retried: z.boolean() }) },
   /** "Commit first": commits everything uncommitted in the project's checkout with the user's message, then merges what was waiting on it. */
@@ -354,7 +345,7 @@ export const runtimeRequests = {
   'slice.changes': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: sliceChangesSchema.nullable() },
   /** A slice's Activity (`activityOf`): what happened to it, in order, under the step it happened in, with the plan as the host has it. */
   'slice.activity': {
-    params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), agreed: z.boolean(), items: z.array(z.object({ n: z.number(), text: z.string(), proof: z.string().optional() })).optional() }).optional() }),
+    params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), items: z.array(z.object({ n: z.number(), text: z.string(), proof: z.string().optional() })).optional() }).optional() }),
     result: z.array(activityEntrySchema),
   },
   /** A file's history (`fileHistory`): every recorded change to it by an agent for a slice, newest first. */
@@ -385,6 +376,8 @@ export const runtimeRequests = {
   },
   'usage.get': { params: z.object({}), result: z.object({ limits: z.array(usageRowSchema) }) },
   /** Reads the limits again now, for one runner or for all. Costs no model call. */
+  /** Carries on the chats a usage limit stopped (those of one AI tool, or all): each is told to carry on from where it stopped. */
+  'usage.carryOn': { params: z.object({ runnerKind: z.string().min(1).optional() }), result: z.object({ carriedOn: z.number() }) },
   'usage.refresh': { params: z.object({ runnerKind: z.string().optional() }), result: z.object({ limits: z.array(usageRowSchema) }) },
   'answers.list': { params: z.object({}), result: z.array(z.object({ key: z.string(), label: z.string(), value: z.string(), createdAt: z.number() })) },
   'answers.remove': { params: z.object({ key: z.string().min(1) }), result: z.object({}) },

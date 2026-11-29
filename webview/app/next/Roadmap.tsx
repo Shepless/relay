@@ -14,9 +14,6 @@ export interface RoadmapActions {
   commitFirst(): void;
   /** Deletes a milestone and its slices, after asking once. */
   deleteMilestone?(id: string): void;
-  /** The owner's own review of a finished milestone that waits for it: approve it (it is merged), or ask for changes in their words. */
-  approveMilestone?(id: string): void;
-  milestoneChanges?(id: string, title: string, text: string): void;
   /** "Review plan": a chat with the agent in charge about this milestone and its slices' plans. */
   reviewMilestone?(id: string): void;
   /** "Fix it with Lead": a milestone that could not be merged is handed to the agent in charge, then merged again by itself. */
@@ -25,22 +22,17 @@ export interface RoadmapActions {
   settleMilestone?(id: string, action: 'switch' | 'allow'): void;
 }
 
-/** The one thing to do about a slice from its row, when there is one: see why it failed, review it, or build a ready one. */
+/** The one thing to do about a slice from its row, when there is one: see why it failed, or build a ready one. */
 export function sliceAction(slice: PlanSlice, milestone: PlanMilestone, act: Pick<PlanActions, 'build'> & Pick<RoadmapActions, 'retry'>, open: () => void): { label: string; run(): void } | null {
   const phase = phaseOf(slice);
   if (phase === 'failed') {
     // (why it failed, what was tried and what can be done are on its page: a bare Retry says none of it)
     return { label: 'See why', run: open };
   }
-  // (approved by the reviewers and waiting for the owner: reviewed on its page, from its evidence)
-  if (phase === 'yours') {
-    return { label: 'Review', run: open };
-  }
   if (phase !== 'plan') {
     return null;
   }
-  // (a plan to agree is read and agreed on its page, opened by its row: it has no button of its own)
-  return milestone.ready.includes(slice.specPath) ? { label: 'Build', run: () => act.build(slice.specPath, false) } : null;
+  return milestone.ready.includes(slice.specPath) ? { label: 'Build', run: () => act.build(slice.specPath) } : null;
 }
 
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
@@ -128,7 +120,7 @@ function MilestoneCard({ milestone, entries, actions, more, onSlice, onMilestone
   // owner is what the one list says waits for them (src/shared/needs.ts): the same slices as on Home
   const working = entries.filter((entry) => entry.group === 'active').length + (record?.state === 'merging' ? 1 : 0);
   const waiting = entries.filter((entry) => entry.group === 'needs').length + (milestoneWaits(milestone) ? 1 : 0);
-  const commitFirst = milestoneWaits(milestone) === 'commit';
+  const commitFirst = record?.failure?.owner === 'commit';
   return (
     <Panel
       title={milestone.title}
@@ -224,18 +216,6 @@ function MilestoneCard({ milestone, entries, actions, more, onSlice, onMilestone
               </Button>
             </>
           )}
-        </div>
-      ) : record?.state === 'awaiting' ? (
-        <div className="rm-foot rm-foot-needs">
-          <Mark of="needs" />
-          <span>
-            Every slice is done. It waits for your review before it is merged into <code>{into}</code>.
-          </span>
-          {onMilestone ? (
-            <Button variant="primary" onClick={() => onMilestone(milestone)}>
-              Review
-            </Button>
-          ) : null}
         </div>
       ) : record?.state === 'merging' ? (
         <div className="rm-foot">

@@ -80,17 +80,12 @@ export const hostRequests = {
   'host.setup.fix': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Puts the setup card away until something else is left to set up. */
   'host.setup.hide': { params: z.object({}), result: z.object({}) },
-  /**
-   * Builds a slice. A spec that is not agreed (or changed since it was) is not built unless `agree`
-   * is set: the answer says which, so the tab can offer to agree it, have it reviewed, or stop.
-   */
-  'host.plan.build': { params: z.object({ specPath: z.string().min(1), agree: z.boolean() }), result: z.object({ problem: z.string().nullable(), needsAgreement: z.enum(['draft', 'drifted']).nullable() }) },
+  /** Builds a slice from its plan as it is written: nothing is agreed first. */
+  'host.plan.build': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), waits: z.boolean().optional() }) },
   /** "Review plan" on a milestone: opens a chat with the agent in charge about the milestone and its slices' plans. Nothing is built. */
   'host.plan.reviewMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** "Review plan" on a slice: opens a chat with the agent in charge about its plan, to talk it through or change it. Nothing is built. */
   'host.plan.refine': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  /** Has a slice's spec reviewed before anything is built. */
-  'host.plan.review': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Ticks a slice off as done in its milestone's list, or back on. */
   /** Starts every slice of a milestone that is ready, up to the limit on builds at once. Says how many started and what was left. */
   'host.plan.buildReady': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
@@ -164,9 +159,7 @@ export const hostRequests = {
    * Relay's place in the window (it always opens filling it). `show`: a chat the
    * host was asked to show while the panel was not there to be told, given once.
    */
-  'host.window.get': { params: z.object({}), result: z.object({ show: z.string().nullable(), /** A file an agent asked to show the owner, waiting for the window. */ showFile: z.object({ path: z.string(), sessionId: z.string() }).nullable().optional(), planReview: z.enum(['required', 'off']), outcomeReview: z.enum(['never', 'slice', 'milestone']) }) },
-  /** Whether the owner agrees each slice's plan before it is built. */
-  'host.plan.setReview': { params: z.object({ review: z.enum(['required', 'off']) }), result: z.object({}) },
+  'host.window.get': { params: z.object({}), result: z.object({ show: z.string().nullable(), /** A file an agent asked to show the owner, waiting for the window. */ showFile: z.object({ path: z.string(), sessionId: z.string() }).nullable().optional() }) },
   /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
   'host.window.full': { params: z.object({ full: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
   /** The Relay app's theme (one of THEMES); null where Relay runs inside an editor, whose own theme decides. */
@@ -182,8 +175,6 @@ export const hostRequests = {
   'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Tries again to merge a milestone that could not be merged. */
-  /** The owner's own review of an outcome: approve it (it is merged), or ask for changes in their words. */
-  'host.plan.approveSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.stop': { params: z.object({ specPath: z.string().min(1), ask: z.boolean().optional() }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.buildWhenReady': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), queued: z.boolean() }) },
   'host.plan.unqueue': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
@@ -193,10 +184,6 @@ export const hostRequests = {
   /** Revert a done slice: a new slice that takes its changes back out, built at once; with `restore`, the owner's data from before it is put back once it is in (stage 5). */
   'host.plan.revert': { params: z.object({ specPath: z.string().min(1), restore: z.boolean() }), result: z.object({ problem: z.string().nullable(), specPath: z.string().nullable() }) },
   'host.plan.changeDone': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), specPath: z.string().nullable() }) },
-  'host.plan.requestChanges': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  'host.plan.approveMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  'host.plan.milestoneChanges': { params: z.object({ id: z.string().min(1), title: z.string(), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  'host.plan.setOutcomeReview': { params: z.object({ review: z.enum(['never', 'slice', 'milestone']) }), result: z.object({}) },
   'host.plan.retryMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** "Commit first": asks for a commit message, commits the user's uncommitted changes with it, and the merge that waited carries on. */
   /** "Fix it with Lead": hands a failed slice or milestone to the agent in charge, with what failed, the output and what was tried; tried again by itself after. */
@@ -225,8 +212,6 @@ export const hostRequests = {
   'host.plan.setCheck': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Puts away the Dashboard's line about a slice that was built and checked. */
   'host.plan.dismiss': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
-  /** Marks a slice's spec as agreed, as it stands now. Nothing is built. */
-  'host.plan.agree': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.tick': { params: z.object({ specPath: z.string().min(1), checked: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
   /** Has a milestone broken into slices by the agent in charge. */
   'host.plan.milestone': { params: z.object({ id: z.string().min(1), title: z.string() }), result: z.object({ problem: z.string().nullable() }) },

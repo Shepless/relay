@@ -18,7 +18,7 @@ export interface RunnerOptionView {
 }
 
 interface Suggest {
-  trigger: '@' | '#' | '/';
+  trigger: '@' | '#';
   /** Where the trigger character sits in the text. */
   at: number;
   query: string;
@@ -42,8 +42,6 @@ export function Composer(props: {
   onStop(): void;
   /** Stops the reply under way and gives the agent this message next: it carries on with its work, redirected. */
   onInterrupt?(text: string, images: { mimeType: string; data: string }[], files: Attachment[]): void | Promise<boolean>;
-  /** What can be started from this chat with /command: the user's workflows. */
-  commands?: { command: string; name: string; description: string }[];
   onContinue(): void;
   onResume(): void;
   /** The chat's agent, and the helpers it is waiting for: a closed chat with helpers at work wakes by itself. */
@@ -93,12 +91,6 @@ export function Composer(props: {
     props.onDraft(next);
     // A trigger counts at the start or after a space, and runs until the caret with no space in it
     const before = next.slice(0, caret);
-    // A command is the first thing in the message: "/" and then its name
-    const command = /^\/([\w-]*)$/.exec(before);
-    if (command && props.commands?.length) {
-      const choices = props.commands.map((entry) => entry.command).filter((name) => name.toLowerCase().startsWith(command[1].toLowerCase())).slice(0, 8);
-      return setSuggest(choices.length ? { trigger: '/', at: 0, query: command[1], choices, index: 0 } : undefined);
-    }
     const match = /(^|\s)([@#])([^\s@#]*)$/.exec(before);
     if (!match) {
       searching.current++;
@@ -127,7 +119,7 @@ export function Composer(props: {
     if (!suggest) {
       return;
     }
-    const inserted = suggest.trigger === '@' ? `@${choice} ` : suggest.trigger === '/' ? `/${choice} ` : `${choice} `;
+    const inserted = suggest.trigger === '@' ? `@${choice} ` : `${choice} `;
     const next = value.slice(0, suggest.at) + inserted + value.slice(suggest.at + 1 + suggest.query.length);
     setValue(next);
     props.onDraft(next);
@@ -256,8 +248,7 @@ export function Composer(props: {
         <ul className="suggest" role="listbox">
           {suggest.choices.map((choice, index) => (
             <li key={choice} role="option" aria-selected={index === suggest.index} className={index === suggest.index ? 'active' : ''} onMouseDown={(event) => (event.preventDefault(), accept(choice))}>
-              {suggest.trigger === '@' ? `@${choice}` : suggest.trigger === '/' ? `/${choice}` : choice}
-              {suggest.trigger === '/' ? <span className="suggest-note">{props.commands?.find((entry) => entry.command === choice)?.description || props.commands?.find((entry) => entry.command === choice)?.name}</span> : null}
+              {suggest.trigger === '@' ? `@${choice}` : choice}
             </li>
           ))}
         </ul>

@@ -1,5 +1,5 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { Failure, OutcomeReview, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { Failure, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
 import { liveStep } from '../board/activity';
 import { sliceProgress } from '../board/progress';
 import { workChat } from '../board/workChat';
@@ -43,10 +43,8 @@ export interface SliceRecordsDeps {
   holdsWork(runId: string): boolean;
   /** The chat, or an agent it handed work to, is still working. */
   chatBusy(sessionId: string): boolean;
-  /** Approved work is merged by itself (the default). Off: it waits, and says so. */
+  /** Approved work is merged by itself: always, in the product (nothing waits for the owner before a merge). Off only where a test drives the merge step by step. */
   autoMerge(): boolean;
-  /** When the owner reviews an outcome before it is merged (never, unless they asked to be asked). */
-  outcomeReview?(project: string): OutcomeReview;
   /** An earlier build of a slice that is now merged from a newer one: its unmerged copy is removed. */
   supersede(project: string, specPath: string, keepRunId: string): void;
   /** The commit a job's own copy of the project is at, when it still has one. */
@@ -256,69 +254,7 @@ export class SliceRecords {
   /** The revision the latest approved build-and-review of a slice put up, if it has put one up. */
   private revisionOf(record: SliceRecord): { n: number; outcome: string | null } | undefined {
     const loop = record.runId ? this.loopOf(record.runId) : undefined;
-    const own = loop ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND (loop_id = ? OR (loop_id IS NULL AND run_id = ? AND at >= ?)) ORDER BY n DESC LIMIT 1', record.id, loop.id, record.runId, loop.endedAt ?? 0) : undefined;
-    // (changes asked for that were not made: the revision the owner reviewed is still the one that stands)
-    return own ?? (loop && this.unchangedRound(record.runId as string) ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND run_id = ? ORDER BY n DESC LIMIT 1', record.id, record.runId) : undefined);
-  }
-
-  /**
-   * The owner asked for changes to an approved revision, and its builder ended that round without making them (it
-   * found nothing in the slice to change, or could not): the revision before it still stands, its work still in its
-   * copy. Undefined otherwise; else what its builder said, in its first sentence.
-   */
-  private unchangedRound(runId: string): string | undefined {
-    const { store } = this.deps;
-    const loops = store.listLoops(runId).filter((loop) => loop.kind === 'review_loop');
-    const last = loops.at(-1);
-    const approvedBefore = loops.slice(0, -1).some((loop) => loop.state === 'approved');
-    if (!last || !approvedBefore || last.state === 'running' || last.state === 'approved' || !this.deps.holdsWork(runId) || store.landingOf(runId)) {
-      return undefined;
-    }
-    if (last.endedReason !== 'builder_failed' && last.endedReason !== 'unchanged') {
-      return undefined;
-    }
-    const result = store.listTasks(runId).filter((task) => task.role === 'build').at(-1)?.result as { summary?: string; files?: unknown[] } | undefined;
-    // (a builder that changed some files and then gave up has left half a change: that is a failure, not the old revision)
-    if (last.endedReason === 'builder_failed' && (!Array.isArray(result?.files) || result.files.length > 0)) {
-      return undefined;
-    }
-    const said = result?.summary ?? '';
-    const first = said.replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';
-    return first ? (first.length > 200 ? `${first.slice(0, 199).trimEnd()}…` : first.replace(/[.]$/, '')) : 'it made no change';
-  }
-
-  /**
-   * The owner approves the outcome of the revision that waits for them: it is merged, by the engine, as any
-   * approved slice is. The approval is for that revision only: a later one asks again.
-   */
-  approve(project: string, specPath: string): number | undefined {
-    const record = this.get(project, specPath);
-    const revision = record?.state === 'awaiting' ? this.revisionOf(record) : undefined;
-    if (!record || !revision) {
-      return undefined;
-    }
-    const { core } = this.deps;
-    core.run("UPDATE slice_revisions SET outcome = 'approved', outcome_at = ?, outcome_text = NULL WHERE slice_id = ? AND n = ?", core.clock.now(), record.id, revision.n);
-    this.note(record, 'review', null, `you approved the outcome of R${revision.n}`, 'owner');
-    this.sync();
-    return revision.n;
-  }
-
-  /**
-   * The owner asks for changes to the revision that waits for them, in their own words. Recorded against it;
-   * the caller has it built again, on the same job, with those words (the slice is then back in Build).
-   */
-  changesAsked(project: string, specPath: string, text: string): { runId: string; n: number } | undefined {
-    const record = this.get(project, specPath);
-    const revision = record?.state === 'awaiting' ? this.revisionOf(record) : undefined;
-    if (!record?.runId || !revision) {
-      return undefined;
-    }
-    const { core } = this.deps;
-    core.run("UPDATE slice_revisions SET outcome = 'changes', outcome_at = ?, outcome_text = ? WHERE slice_id = ? AND n = ?", core.clock.now(), text, record.id, revision.n);
-    this.note(record, 'review', null, `you asked for changes to R${revision.n}: ${text.split('\n')[0].slice(0, 160)}`, 'owner');
-    core.emit({ table: 'slices', op: 'update', id: record.id, runId: record.runId });
-    return { runId: record.runId, n: revision.n };
+    return loop ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND (loop_id = ? OR (loop_id IS NULL AND run_id = ? AND at >= ?)) ORDER BY n DESC LIMIT 1', record.id, loop.id, record.runId, loop.endedAt ?? 0) : undefined;
   }
 
   /**
@@ -549,7 +485,7 @@ export class SliceRecords {
     // (one its check and its builder could not settle is the owner's to stop too: its copy is kept until they delete the slice)
     const unsettled = record?.state === 'failed' && !!record.runId && this.loopOf(record.runId)?.endedReason === 'unsettled';
     if (!record?.runId || (!unsettled && !['building', 'checking', 'reviewing'].includes(record.state))) {
-      return { problem: record?.state === 'merging' ? 'It is being merged now, so it cannot be stopped.' : record?.state === 'awaiting' ? 'It waits for your approval: approve it, or ask for changes.' : 'It is not being built, so there is nothing to stop.' };
+      return { problem: record?.state === 'merging' ? 'It is being merged now, so it cannot be stopped.' : 'It is not being built, so there is nothing to stop.' };
     }
     const marked: Marked = { as: 'stopped', reason: 'stopped by you; its work is kept', by: 'you', at: this.deps.core.clock.now(), runId: record.runId };
     this.deps.core.run('UPDATE slices SET marked_json = ? WHERE id = ?', JSON.stringify(marked), record.id);
@@ -630,14 +566,10 @@ export class SliceRecords {
             ? phase === 'accept'
               ? 'approved, ruling on its checks'
               : `${check?.state === 'passed' ? 'tests passed, ' : ''}the reviewers are reading the code${again ? ` again, ${again}` : ''}`
-          : record.state === 'awaiting'
-            ? `R${this.revisionOf(record)?.n ?? 1} waits for you`
-            : record.state === 'merging'
+          : record.state === 'merging'
             ? record.runId && store.landingOf(record.runId)?.state === 'adding'
               ? (store.landingOf(record.runId)?.text ?? '')
-              : this.deps.autoMerge()
-                ? ''
-                : 'waiting for you: merging by itself is turned off'
+              : ''
             : record.state === 'done'
               ? marked?.as === 'done'
                 ? markedLine(marked)
@@ -647,8 +579,6 @@ export class SliceRecords {
               : '';
     // A slice that was merged and is being worked on again: said, so it is not read as the first build still going
     const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
-    // (said after what it is doing, so anything that reads how its line begins still reads the same)
-    const mergeWaits = record.state === 'merging' && !(record.runId && store.landingOf(record.runId)?.state === 'adding') && !this.deps.autoMerge();
     // (what its agent at work is doing this minute: the one rule, liveStep)
     const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: this.deps.journal }, record.runId) : null;
     // (how it is going while it is at work: the one rule, sliceProgress)
@@ -668,7 +598,7 @@ export class SliceRecords {
       : null;
     // (the chat to show for it: the one rule, workChat)
     const chat = record.runId ? workChat({ store, journal: this.deps.journal }, record.runId) : null;
-    return { ...record, mergeWaits, live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
+    return { ...record, live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
   }
 
   /**
@@ -694,6 +624,19 @@ export class SliceRecords {
       // (the last one is what its builder is fixing while the build goes on; one that ended the build was left as it was)
       return times.map((time, at) => ({ ...time, n: at + 1, state: at < times.length - 1 || loop.state === 'approved' ? ('fixed' as const) : loop.state === 'running' ? ('fixing' as const) : ('left' as const) }));
     });
+  }
+
+  /**
+   * The knowledge that covers what a merged slice changed was checked and corrected (`Upkeep.afterMerged`): one line
+   * of the slice's Activity, after its merge ("Knowledge: 2 topics checked, 1 updated").
+   */
+  knowledgeKept(sliceId: string, text: string): void {
+    const record = this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE id = ?`, sliceId);
+    if (!record || this.stopped) {
+      return;
+    }
+    this.note(record, 'knowledge', null, text);
+    this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, ...(record.runId ? { runId: record.runId } : {}) });
   }
 
   private note(record: SliceRecord, kind: SliceEvent['kind'], state: SliceState | null, text: string, actor = 'relay'): void {
@@ -789,12 +732,6 @@ export class SliceRecords {
       // (its tests are run first; then its reviewers read the code, and what done means is ruled on)
       return { state: !phase || phase === 'build' ? 'building' : phase === 'check' ? 'checking' : 'reviewing', reason: null };
     }
-    // Changes the owner asked for that its builder did not make: back with the owner, the revision they reviewed as it was
-    const unchanged = loop.state !== 'approved' ? this.unchangedRound(runId) : undefined;
-    if (unchanged !== undefined && this.deps.outcomeReview?.(record.project) === 'slice') {
-      // (approved as it is, after all: merged)
-      return this.revisionOf(record)?.outcome === 'approved' ? { state: 'merging', reason: null } : { state: 'awaiting', reason: `the changes you asked for were not made: ${unchanged}` };
-    }
     if (loop.state !== 'approved') {
       // (a builder that reported it could not do it: its own first words say why)
       const said = loop.endedReason === 'builder_failed' ? (store.listTasks(runId).filter((task) => task.role === 'build').at(-1)?.result as { summary?: string } | undefined)?.summary : undefined;
@@ -808,10 +745,7 @@ export class SliceRecords {
       // (built in the project's own folder, with no worktree of its own: there is nothing to merge)
       return run.worktreeId ? failed('its worktree was removed before its work was merged') : { state: 'done', reason: null };
     }
-    // The owner asked to review each slice's outcome: it waits for them, until they approve this revision
-    if (!landing && this.deps.outcomeReview?.(record.project) === 'slice' && this.revisionOf(record)?.outcome !== 'approved') {
-      return { state: 'awaiting', reason: null };
-    }
+    // (nothing waits for the owner before a merge: a slice that passed its tests and its check is merged, decision 1)
     return { state: 'merging', reason: null };
   }
 
@@ -831,15 +765,15 @@ export class SliceRecords {
       this.note(record, 'state', state, reason ?? (marked ? markedLine(marked) : merged || this.sentBackText(record, state)), by && (state === 'stopped' || by.as === state) ? (by.by === 'you' ? 'owner' : by.by || 'relay') : 'relay');
     }
     // (what it does now, in its builder's own sentence, kept on the record once its build is approved: the done card's "Does now")
-    if ((state === 'merging' || state === 'awaiting' || state === 'done') && record.runId) {
+    if ((state === 'merging' || state === 'done') && record.runId) {
       const said = this.deps.store.listTasks(record.runId).filter((task) => task.role === 'build' && typeof (task.result as { doesNow?: unknown } | null)?.doesNow === 'string').at(-1);
       const doesNow = said ? String((said.result as { doesNow: string }).doesNow).trim() : '';
       if (doesNow && doesNow !== record.doesNow) {
         core.run('UPDATE slices SET does_now = ? WHERE id = ?', doesNow, record.id);
       }
     }
-    // (a revision is put up the moment its build is approved: for the owner to review, or to be merged)
-    if ((state === 'merging' || state === 'awaiting') && record.state !== 'merging' && record.state !== 'awaiting' && record.runId) {
+    // (a revision is put up the moment its build is approved, to be merged)
+    if (state === 'merging' && record.state !== 'merging' && record.state !== 'awaiting' && record.runId) {
       this.revise(record);
     }
     core.emit({ table: 'slices', op: 'update', id: record.id, ...(record.runId ? { runId: record.runId } : {}) });

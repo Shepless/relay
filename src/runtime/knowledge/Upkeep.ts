@@ -1,12 +1,8 @@
-import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
-import type { Run } from '../../shared/contracts/orchestration';
 import type { Changes } from '../changes/Changes';
-import type { Orchestrator } from '../orchestration/Orchestrator';
 import type { SessionManager, SessionRoute } from '../sessions/SessionManager';
 import type { JournalStore } from '../store/JournalStore';
-import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { RuntimeLog } from '../store/StoreCore';
 import { titleFrom } from '../../shared/title';
 import type { Worktrees } from '../worktrees/Worktrees';
@@ -28,14 +24,14 @@ export interface UpkeepTask {
 /** How an upkeep task came out. */
 export type UpkeepResult = 'still_true' | 'updated' | 'needs_deep' | 'failed';
 
-/** What the host knows and decides about knowledge: where it is kept, what is out of date, how automatic upkeep is. */
+/** What the host knows about knowledge: where it is kept and what is out of date. */
 export interface UpkeepHost {
   /**
-   * Called when a job's build is approved, with the folder it worked in and what it changed.
-   * Renamed paths are corrected by the host itself there and then (no AI); what comes back is how
-   * automatic upkeep is set to be and the tasks that remain for an agent.
+   * Called when a slice's work has been merged, with the project's folder and what the merge changed.
+   * Renamed paths are corrected by the host itself there and then (no AI); what comes back is the tasks
+   * that remain for an agent: a quick check of each topic that covers a file the merge changed.
    */
-  afterJob(input: { folder: string; changed: string[]; renames: { from: string; to: string }[] }): Promise<{ mode: 'automatic' | 'ask' | 'off'; fixed: string[]; tasks: UpkeepTask[] }>;
+  afterJob(input: { folder: string; changed: string[]; renames: { from: string; to: string }[] }): Promise<{ fixed: string[]; tasks: UpkeepTask[] }>;
   /** Called when a task is about to start (and again with its chat, once that is open), so the topic can show that it is being worked on. */
   started?(input: { task: UpkeepTask; sessionId?: string }): void;
   /** Called when a task has ended and its edits have been checked: the host records the result (the confirmed date, what is still out of date). */
@@ -44,11 +40,32 @@ export interface UpkeepHost {
   resultOf(reply: string): UpkeepResult | undefined;
 }
 
+/** How the knowledge was kept up after one merge: what a slice's Activity says of it. */
+export interface UpkeepOutcome {
+  /** Topics an agent checked against the merged code. */
+  checked: number;
+  /** Of those, how many it corrected. */
+  updated: number;
+  /** Of those, how many could not be checked, even when tried again. */
+  failed: number;
+  /** Knowledge files corrected with no AI: they pointed to files the merge renamed. */
+  fixed: number;
+}
+
+/** The slice's Activity line for it ("Knowledge: 2 topics checked, 1 updated"), or nothing when there was nothing to keep up. */
+export function upkeepLine(outcome: UpkeepOutcome): string | undefined {
+  const parts = [
+    outcome.checked ? `${outcome.checked} topic${outcome.checked === 1 ? '' : 's'} checked` : '',
+    outcome.checked ? `${outcome.updated} updated` : '',
+    outcome.fixed ? `${outcome.fixed} file${outcome.fixed === 1 ? '' : 's'} corrected for renamed paths` : '',
+    outcome.failed ? `${outcome.failed} could not be checked` : '',
+  ].filter(Boolean);
+  return parts.length ? `Knowledge: ${parts.join(', ')}` : undefined;
+}
+
 export interface UpkeepDeps {
   journal: JournalStore;
-  store: OrchestrationStore;
   sessions: SessionManager;
-  orchestrator: Orchestrator;
   changes: Changes;
   worktrees: Worktrees | undefined;
   log: RuntimeLog;
@@ -56,6 +73,8 @@ export interface UpkeepDeps {
   host: UpkeepHost | undefined;
   /** A knowledge task changed files that are not knowledge: noted in Health (see SessionManagerDeps.guarded). */
   guarded?(sessionId: string): void;
+  /** How long after a check failed it is tried once more (ten minutes when not given). */
+  retryMs?: number;
 }
 
 /** A topic kept outside the folder the agent works in (in Relay's records): its AI tool is told it may work there too. */
@@ -64,15 +83,18 @@ function foldersOf(task: UpkeepTask): string[] | undefined {
 }
 
 /**
- * Knowledge upkeep as work the runtime runs (design, section 9). After a job's build is approved,
- * the topics its changes made out of date are checked by an agent in the job's own folder, so the
- * knowledge edit travels with the code that caused it. A topic can also be checked or researched by
- * itself. Either way the agent is held to the knowledge folder: anything else it changes is put back.
+ * Knowledge keeps itself up to date (docs/plans/relay-core.md, decision 7): after a slice's work is merged, the topics
+ * that cover the files it changed are checked against the merged code by an agent, each in a chat of its own, and
+ * what is out of date is corrected. Nobody is asked: the topics are Relay's records, not the project. It never holds
+ * a slice up (it starts once the merge is in), one check runs at a time in a project, and a check that fails is tried
+ * once more later and then only logged. A topic can also be checked or researched by itself. Either way the agent is
+ * held to the knowledge folder: anything else it changes is named, or put back.
  */
 export class Upkeep {
   private readonly running = new Set<Promise<unknown>>();
-  /** Upkeep under way for each job, which works in the job's own folder: the job's work is not added to the project until it ends. */
-  private readonly forRuns = new Map<string, Set<Promise<unknown>>>();
+  /** One check at a time in a project: what is under way there, and what waits behind it. */
+  private readonly lines = new Map<string, Promise<unknown>>();
+  private readonly retries = new Set<NodeJS.Timeout>();
 
   constructor(private readonly deps: UpkeepDeps) {}
 
@@ -83,125 +105,108 @@ export class Upkeep {
     }
   }
 
-  /** Resolves when no upkeep for this job is under way. */
-  async quietFor(runId: string): Promise<void> {
-    let pending = this.forRuns.get(runId);
-    while (pending?.size) {
-      await Promise.all([...pending]);
-      pending = this.forRuns.get(runId);
-    }
+  /** (Nothing is kept up in a job's own copy any more: upkeep starts after the merge, and never holds one.) */
+  async quietFor(_runId: string): Promise<void> {
+    return undefined;
   }
 
-  private track<T>(work: Promise<T>, runId?: string): Promise<T> {
-    const tracked = work.finally(() => {
-      this.running.delete(tracked);
-      const own = runId ? this.forRuns.get(runId) : undefined;
-      own?.delete(tracked);
-      if (runId && own && !own.size) {
-        this.forRuns.delete(runId);
-      }
-    });
+  /** Stops what was to be tried again later. For shutdown. */
+  stop(): void {
+    this.retries.forEach((timer) => clearTimeout(timer));
+    this.retries.clear();
+  }
+
+  private track<T>(work: Promise<T>): Promise<T> {
+    const tracked = work.finally(() => this.running.delete(tracked));
     this.running.add(tracked);
-    if (runId) {
-      this.forRuns.set(runId, (this.forRuns.get(runId) ?? new Set()).add(tracked));
-    }
     return tracked;
   }
 
-  /** After a job's build is approved. Returns at once; what follows runs by itself. */
-  afterApproved(run: Run): void {
-    if (this.deps.host) {
-      void this.track(this.forJob(run).catch(() => this.deps.log.warn('upkeep.failed', { runId: run.id })), run.id);
-    }
+  /** Runs `work` once nothing else of this project's upkeep is under way. */
+  private inLine<T>(project: string, work: () => Promise<T>): Promise<T> {
+    const before = this.lines.get(project) ?? Promise.resolve();
+    const next = before.then(work, work);
+    const held = next.catch(() => undefined).finally(() => this.lines.get(project) === held && this.lines.delete(project));
+    this.lines.set(project, held);
+    return next;
   }
 
-  private async forJob(run: Run): Promise<void> {
-    const { store, worktrees, journal, log, host } = this.deps;
-    const current = store.getRun(run.id) as Run;
-    const worktree = current.worktreeId ? worktrees?.get(current.worktreeId) : undefined;
-    const folder = worktree?.state === 'ready' ? worktree.path : journal.getSession(run.coordinatorSessionId)?.cwd;
-    if (!host || !folder) {
+  /**
+   * A slice's work was merged into the project: the topics that cover what it changed are checked, one after
+   * another, and corrected where they are out of date. Returns at once; `done` is told how it went, when there was
+   * anything to keep up (the slice's Activity says it).
+   */
+  afterMerged(input: { project: string; changed: string[]; renames: { from: string; to: string }[]; done?(outcome: UpkeepOutcome): void }): void {
+    const { host, log } = this.deps;
+    if (!host || !input.changed.length) {
       return;
     }
-    const diff = current.worktreeId ? await worktrees?.diff(current.worktreeId) : undefined;
-    const changed = diff?.ok ? diff.value.map((file) => file.path) : [];
-    if (!changed.length) {
-      return;
-    }
-    const renames = worktree?.baseTree ? await this.deps.changes.renames(folder, worktree.baseTree) : [];
-    const plan = await host.afterJob({ folder, changed, renames });
-    log.info('upkeep.planned', { runId: run.id, mode: plan.mode, fixed: plan.fixed.length, tasks: plan.tasks.length });
-    if (plan.fixed.length) {
-      journal.upsertItem({ sessionId: run.coordinatorSessionId, kind: 'notice', payload: { noticeKind: 'knowledge_fixed', text: `Relay corrected ${plan.fixed.length} knowledge file${plan.fixed.length === 1 ? '' : 's'} that pointed to files this job renamed. No AI was used.` } });
-    }
-    if (!plan.tasks.length || plan.mode === 'off') {
-      return;
-    }
-    if (plan.mode === 'ask') {
-      // Nothing in a topic changes until the card is answered
-      const names = [...new Set(plan.tasks.map((task) => task.topic))];
-      this.deps.sessions.askUser(run.coordinatorSessionId, {
-        title: `This job changed things that ${names.length} knowledge topic${names.length === 1 ? ' describes' : 's describe'} (${names.join(', ')}). Update ${names.length === 1 ? 'it' : 'them'}?`,
-        options: [
-          { id: 'update', label: 'Update' },
-          { id: 'leave', label: 'Leave as is' },
-        ],
-        context: { upkeep: { runId: run.id, folder, tasks: plan.tasks } },
-      });
-      return;
-    }
-    await this.runInJob(run.id, folder, plan.tasks);
+    void this.track(
+      this.inLine(input.project, async () => {
+        const plan = await host.afterJob({ folder: input.project, changed: input.changed, renames: input.renames });
+        log.info('upkeep.planned', { fixed: plan.fixed.length, tasks: plan.tasks.length });
+        const outcome: UpkeepOutcome = { checked: 0, updated: 0, failed: 0, fixed: plan.fixed.length };
+        const again: UpkeepTask[] = [];
+        for (const task of plan.tasks) {
+          const result = await this.check(task, input.project);
+          if (result === 'failed') {
+            again.push(task);
+          } else {
+            outcome.checked += 1;
+            outcome.updated += result === 'updated' ? 1 : 0;
+          }
+        }
+        if (!again.length) {
+          input.done?.(outcome);
+          return;
+        }
+        // A check that failed (its agent could not be started, or was cut off) is tried once more, later: never a card
+        log.warn('upkeep.retry_later', { tasks: again.length });
+        const timer = setTimeout(() => {
+          this.retries.delete(timer);
+          void this.track(
+            this.inLine(input.project, async () => {
+              for (const task of again) {
+                const result = await this.check(task, input.project);
+                if (result === 'failed') {
+                  outcome.failed += 1;
+                  log.warn('upkeep.gave_up', { topicKind: task.kind });
+                } else {
+                  outcome.checked += 1;
+                  outcome.updated += result === 'updated' ? 1 : 0;
+                }
+              }
+              input.done?.(outcome);
+            }).catch(() => log.warn('upkeep.failed', {})),
+          );
+        }, this.deps.retryMs ?? 10 * 60_000);
+        timer.unref?.();
+        this.retries.add(timer);
+      }).catch(() => log.warn('upkeep.failed', {})),
+    );
   }
 
-  /** The user answered "update" on a job's card. */
-  answered(payload: { runId?: unknown; folder?: unknown; tasks?: unknown }): void {
-    if (typeof payload.runId === 'string' && typeof payload.folder === 'string' && Array.isArray(payload.tasks)) {
-      void this.track(this.runInJob(payload.runId, payload.folder, payload.tasks as UpkeepTask[]), payload.runId);
-    }
-  }
-
-  /** One after another, in the job's folder: each task's edits are checked before the next starts. */
-  private async runInJob(runId: string, folder: string, tasks: UpkeepTask[]): Promise<void> {
-    const { store, orchestrator, journal } = this.deps;
-    for (const task of tasks) {
-      const run = store.getRun(runId);
-      if (!run || run.state !== 'active' || !existsSync(folder)) {
-        // the job was finished or stopped meanwhile, or its work was already added and its copy removed:
-        // its knowledge stays as it is, and health will flag it
-        this.deps.log.info('upkeep.skipped', { runId, tasks: tasks.length });
-        return;
-      }
-      const before = await this.deps.changes.snapshot(folder, { runId });
-      this.deps.host?.started?.({ task });
-      const started = orchestrator.startTask(run, { title: task.title, spec: task.spec, role: 'other', agent: task.agent, route: task.route, mayChange: true, folders: foldersOf(task) });
-      if (!started.ok) {
-        await this.finish(folder, task, 'failed');
-        continue;
-      }
-      const event = await started.value.ended;
-      const sessionId = event.kind === 'reported' ? event.sessionId : store.getDispatch(started.value.dispatchId)?.sessionId;
-      if (sessionId) {
-        await this.deps.sessions.settled(sessionId);
-      }
-      const reply = event.kind === 'reported' ? event.summary : '';
-      const said = sessionId ? this.lastReply(sessionId) : '';
-      await this.guard(folder, task, before, sessionId ?? run.coordinatorSessionId, !!run.worktreeId && this.deps.worktrees?.get(run.worktreeId)?.path === folder);
-      await this.finish(folder, task, event.kind === 'reported' && event.outcome === 'succeeded' ? (this.deps.host?.resultOf(`${reply}\n${said}`) ?? 'updated') : 'failed');
-      void journal;
-    }
-    // What it corrected (and the date it was confirmed) is in the job's copy: it goes to the project's own knowledge
-    // now, the one place it is kept, whatever becomes of the job
-    const worktreeId = store.getRun(runId)?.worktreeId;
-    if (worktreeId && this.deps.worktrees?.get(worktreeId)?.path === folder) {
-      await this.deps.worktrees.relayFrom(worktreeId).catch(() => undefined);
-    }
+  /** One topic checked in a chat of its own, to its end: how it came out. */
+  private async check(task: UpkeepTask, cwd: string): Promise<UpkeepResult> {
+    const started = await this.begin(task, cwd);
+    return started ? started.ended : 'failed';
   }
 
   /**
    * A topic checked or researched by itself, in a chat of its own in the project's folder. Returns
-   * once the chat is open; the work carries on. Its edits are that chat's changes, to keep or undo.
+   * once the chat is open; the work carries on, behind any other upkeep of the project that is under way.
    */
   async startAlone(task: UpkeepTask, cwd: string): Promise<Session | undefined> {
+    const started = await this.begin(task, cwd);
+    if (started) {
+      // (what is merged meanwhile waits for it: one check at a time in a project)
+      void this.inLine(cwd, () => started.ended);
+    }
+    return started?.session;
+  }
+
+  /** Opens the chat of one piece of upkeep and gives it its task: the chat, and how it came out once it has ended. */
+  private async begin(task: UpkeepTask, cwd: string): Promise<{ session: Session; ended: Promise<UpkeepResult> } | undefined> {
     const { sessions, journal, log } = this.deps;
     const agent = this.deps.agents().find((candidate) => candidate.name === task.agent);
     const opened = await sessions.open({ agentName: task.agent, runnerKind: task.route?.runnerKind ?? agent?.runnerKind ?? 'generic', cwd, route: task.route, mayChange: true, folders: foldersOf(task) });
@@ -217,10 +222,10 @@ export class Upkeep {
     const sent = sessions.send(session.id, { source: 'system', from: 'Relay', text: task.spec });
     if (!sent.ok) {
       await this.finish(cwd, task, 'failed');
-      return session;
+      return { session, ended: Promise.resolve('failed') };
     }
-    void this.track(
-      (async () => {
+    const ended = this.track(
+      (async (): Promise<UpkeepResult> => {
         await sessions.settled(session.id);
         const turn = journal.getTurn(sent.value.id);
         await this.guard(cwd, task, before, session.id, false);
@@ -233,10 +238,15 @@ export class Upkeep {
         if (root) {
           await this.deps.worktrees?.keepRelay(root).catch(() => false);
         }
-        await this.finish(cwd, task, turn?.state === 'ended' ? (this.deps.host?.resultOf(this.lastReply(session.id)) ?? 'updated') : 'failed');
-      })().catch(() => this.deps.log.warn('upkeep.failed', { topic: task.topic })),
+        const result: UpkeepResult = turn?.state === 'ended' ? (this.deps.host?.resultOf(this.lastReply(session.id)) ?? 'updated') : 'failed';
+        await this.finish(cwd, task, result);
+        return result;
+      })().catch((): UpkeepResult => {
+        this.deps.log.warn('upkeep.failed', { topic: task.topic });
+        return 'failed';
+      }),
     );
-    return journal.getSession(session.id);
+    return { session: journal.getSession(session.id) ?? session, ended };
   }
 
   private lastReply(sessionId: string): string {

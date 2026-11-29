@@ -108,7 +108,7 @@ export function lastQuestion(text: string): string | undefined {
   return question.length > 140 ? `${question.slice(0, 139)}…` : question;
 }
 
-export function buildDashboard(journal: JournalStore, store: OrchestrationStore, usage: UsageRow[], limits: { recent: number; doneAfterMs?: number; now?: number; /** Only these chats (one chat and its helpers): the rest are not read at all. */ only?: ReadonlySet<string> } = { recent: 12 }): Dashboard {
+export function buildDashboard(journal: JournalStore, store: OrchestrationStore, usage: UsageRow[], limits: { recent: number; doneAfterMs?: number; now?: number; /** Only these chats (one chat and its helpers): the rest are not read at all. */ only?: ReadonlySet<string>; /** Chats a usage limit stopped: that is one thing for the owner (`stoppedByLimit`), so none is also listed as cut off or having a problem. */ limited?: ReadonlySet<string> } = { recent: 12 }): Dashboard {
   /** What each chat's agent last said, for "Asked you: ...". */
   const saidLast = new Map<string, string>();
   const only = limits.only;
@@ -179,7 +179,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     if (!questions.length && state === 'waiting') {
       ask({ chatId: session.id, kind: 'answer', text: 'It is waiting for you. Open its chat to see what it asks.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] }, session.updatedAt);
     }
-    if (!questions.length && (state === 'cut_off' || state === 'failed') && (session.state === 'interrupted' || session.state === 'failed')) {
+    if (!questions.length && !limits.limited?.has(session.id) && (state === 'cut_off' || state === 'failed') && (session.state === 'interrupted' || session.state === 'failed')) {
       ask({ chatId: session.id, kind: state === 'cut_off' ? 'cut_off' : 'failed', text: state === 'cut_off' ? 'Was cut off when the window closed and could not be continued.' : 'Stopped with a problem.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] }, session.updatedAt);
     }
     // The latest attempt per helper chat: an agent given follow-ups is one row, on its latest task

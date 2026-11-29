@@ -88,16 +88,13 @@ export function taskOf(plan: UpkeepPlan, area: KnowledgeArea, folder: string, ch
  */
 export const topicsIn = (folder: string) => listAreas(knowledgeDirs([folder])).filter((area) => area.scope === 'project');
 
-/** At most this many topics are checked after one job: more than that says the job was a large one, and health will catch the rest. */
+/** At most this many topics are checked after one merge: more than that says the slice was a large one, and health will catch the rest. */
 const PER_JOB = 3;
 
 /** The host's side of knowledge upkeep (see `UpkeepHost`). */
 export const upkeepHost: UpkeepHost = {
   async afterJob({ folder, changed, renames }) {
     const settings = upkeepSettings();
-    if (settings.mode === 'off') {
-      return { mode: 'off', fixed: [], tasks: [] };
-    }
     // Renamed and moved files first, with no AI: the topics that cite them are corrected where they stand
     const fixed = fixRenames(topicsIn(folder), renames).map((file) => path.relative(folder, file));
     const areas = topicsIn(folder);
@@ -106,13 +103,13 @@ export const upkeepHost: UpkeepHost = {
     for (const area of areas) {
       const flags: Flag[] = report.staleRefs
         .filter((stale) => stale.area === area.name)
-        .map((stale) => ({ kind: stale.kind === 'deleted' ? 'missing-ref' : 'changed-ref', ref: stale.ref, text: `${stale.file} points to ${stale.ref}, which this job ${stale.kind === 'deleted' ? 'removed' : 'changed'}.` }));
+        .map((stale) => ({ kind: stale.kind === 'deleted' ? 'missing-ref' : 'changed-ref', ref: stale.ref, text: `${stale.file} points to ${stale.ref}, which this slice ${stale.kind === 'deleted' ? 'removed' : 'changed'}.` }));
       const plan = flags.length ? planFor(area, flags, settings.deepShare) : undefined;
       if (!plan) {
         continue;
       }
       if (plan.kind === 'deep') {
-        // More than a job should take on: it waits its turn for deep research, and the job gets a quick check of what it touched
+        // More than a check after a merge should take on: it waits its turn for deep research, and what the slice touched gets a quick check
         deepWanted.fire({ topic: area.name, why: plan.why });
       }
       const task = tasks.length < PER_JOB ? taskOf({ ...plan, kind: 'quick' }, area, folder, changed) : undefined;
@@ -120,7 +117,7 @@ export const upkeepHost: UpkeepHost = {
         tasks.push(task);
       }
     }
-    return { mode: settings.mode, fixed, tasks };
+    return { fixed, tasks };
   },
   async finished({ folder, task, result }) {
     try {

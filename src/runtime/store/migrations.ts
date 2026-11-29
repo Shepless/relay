@@ -691,5 +691,15 @@ CREATE TABLE project_chats (
   created_at INTEGER NOT NULL
 );
 `,
+  },  {
+    // Nothing waits for the owner before a merge (docs/plans/relay-core.md, decisions 1 and 7; 2026-11-29): the state in
+    // which a slice, or a milestone, waited for their review is gone. One that was waiting is carried on: a slice is
+    // merged as any approved slice is (`SliceRecords.sync`), a milestone's branch is brought in (`Milestones.sync`).
+    // What their history says of the wait is kept as it happened.
+    version: 33,
+    sql: `
+UPDATE slices SET state = 'merging', reason = NULL WHERE state = 'awaiting';
+UPDATE milestones SET state = 'open', reason = NULL WHERE state = 'awaiting';
+`,
   },
 ];

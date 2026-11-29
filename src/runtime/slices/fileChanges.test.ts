@@ -137,24 +137,20 @@ suite('The record of the work: each file changed, by whom, for which task, and w
     assert.equal((await first.ended).kind, 'reported');
   });
 
-  test('a slice\'s Activity: plan, hand-overs, changes with reasons, tests, one entry per round of review, your review and the merge, in order, each with who', async () => {
+  test('a slice\'s Activity: plan, hand-overs, changes with reasons, tests, one entry per round of review, and the merge, in order, each with who; no step is the owner\'s', async () => {
     world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }, { code: 0, tail: '  4 passing\n' }, { code: 0, tail: '  4 passing\n' }]);
     world.permissions = 'auto';
     world.autoMerge = true;
-    world.outcomeReview = 'slice';
     runtime = await world.start();
     const lead = await open();
     const { loopId, runId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec })) as { loopId: string; runId: string };
     await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
-    await waitFor('the slice to wait for the owner', () => runtime.sliceRecords.get(repo, spec)?.state === 'awaiting');
-    runtime.sliceRecords.approve(repo, spec);
     await waitFor('the slice to be merged', () => runtime.sliceRecords.get(repo, spec)?.state === 'done');
     const commit = (runtime.sliceRecords.get(repo, spec)?.mergeCommit as string).slice(0, 7);
-    const revision = (runtime.sliceRecords.revisions(repo, spec)[0].commit as string).slice(0, 7);
-    const asked = value((await runtime.request('slice.activity', { project: repo, specPath: spec, plan: { text: '# Parser\n\n## Acceptance\n\n- [ ] It parses.', checks: 1, agreed: true } })) as Outcome<ActivityEntry[]>);
+    const asked = value((await runtime.request('slice.activity', { project: repo, specPath: spec, plan: { text: '# Parser\n\n## Acceptance\n\n- [ ] It parses.', checks: 1 } })) as Outcome<ActivityEntry[]>);
     const shown = (entries: ActivityEntry[]) => entries.map((entry) => [`${entry.step}${entry.try > 1 ? ` · try ${entry.try}` : ''}`, entry.kind, entry.actors.map((actor) => actor.name).join(' and '), entry.text]);
     assert.deepEqual(shown(asked.filter((entry) => entry.kind !== 'step')), [
-      ['Plan', 'plan', 'You', 'agreed the plan · 1 check'],
+      ['Plan', 'plan', 'Relay', 'took the plan as written · 1 check'],
       ['Build', 'handover', 'Relay', 'handed the build to Lead'],
       ['Build', 'handover', 'Lead', 'handed it to Coder, with Critic to review it'],
       ['Build', 'built', 'Coder', 'built it · 2 files +2 −1'],
@@ -167,9 +163,7 @@ suite('The record of the work: each file changed, by whom, for which task, and w
       ['Test · try 2', 'passed', 'Relay', 'ran ./run-checks · 4 passed'],
       ['Check: Small · round 2 · try 2', 'handover', 'Relay', 'asked Critic to look again at its own 1 point, with the change since'],
       ['Check: Small · round 2 · try 2', 'approved', 'Critic', 'approved · its 1 must fixed'],
-      ['Your Review · try 2', 'yours', 'Relay', `put R1 up for your review · ${revision}`],
-      ['Your Review · try 2', 'youapproved', 'You', 'approved R1'],
-      ['Merging · try 2', 'added', 'Relay', `added it to the project as ${commit} · 2 files`],
+      ['Merged · try 2', 'added', 'Relay', `added it to the project as ${commit} · 2 files`],
     ]);
     // What unfolds: the briefs, what the reviewers said, and the files with their reasons ("no reason given": null)
     const built = asked.find((entry) => entry.kind === 'built');

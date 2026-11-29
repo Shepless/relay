@@ -23,7 +23,6 @@ import { isFastTierModel, routeOrder } from '../team/ModelRouting';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { relayDir } from '../utils/RelayHome';
 import { workspaceFolders } from '../utils/Workspace';
-import { loadWorkflows, workflowDirs } from '../workflows/WorkflowDefinitions';
 
 /**
  * Said once to every session: how work moves between agents now. Agent files written for the
@@ -43,8 +42,8 @@ Relay's own tools never wait for another agent. A call returns at once; you end 
 Relay keeps the project's roadmap, and you can work it from a chat with the user as they do from their screens (an agent given a task by another agent can read these, not change them):
 - Read: roadmap_status for the whole roadmap; roadmap_item for one slice or milestone in full (its plan, where it stands and why, what failed, the folder its work is in). Read the item before you change or fix it.
 - Add or change a milestone or a slice: milestone_save, slice_save. Delete one: milestone_remove, slice_remove (the user confirms). Use these rather than editing the files under .relay/ by hand: they check what you give them and show on the user's Roadmap at once. Never commit .relay/ yourself: Relay keeps it committed. (When you are asked to plan a whole roadmap or a whole milestone, write it as that request says.)
-- Where an item stands is worked out by Relay from what happened to it; you move it by doing something, not by naming a status. slice_build starts a build. try_again after you have fixed what stopped a failed slice or milestone. slice_send_back when the user has told you what to change in a slice that waits for their review. slice_mark only when Relay has a slice wrong (shown failed though its work is in, or done though it does not work), with a reason the user can check.
-- Approving a slice or a milestone, merging, and committing the user's own changes are the user's. Ask them (ask_user); never work around it.
+- Where an item stands is worked out by Relay from what happened to it; you move it by doing something, not by naming a status. slice_build starts a build. try_again after you have fixed what stopped a failed slice or milestone. slice_mark only when Relay has a slice wrong (shown failed though its work is in, or done though it does not work), with a reason the user can check.
+- Nothing waits for the user before a merge: a slice that passes its tests and its check is merged by Relay, and the user looks at it once it is in. To change one that is merged, add a new slice that says which it follows. Never ask the user to agree a plan, approve a slice, merge or commit.
 - The running product: product_run. The project's tests, on a slice's work, a milestone's combined work or the project as it is: tests_run. What git holds: git_status. Knowledge topics and how each stands: knowledge_status. What Relay noticed going wrong with itself: relay_health.
 - Something for the user to look at (a mock-up, a page, a picture, a document): show_file shows it to them in Relay, as a line in your reply that opens it (it does not open by itself: say "I've shown you …"). Do it yourself the moment it is ready; never tell them to run a command or open a path, and never give them a command to run that you can run yourself.
 When the user asks for something these tools do ("add a slice for X", "that one is fixed, try it again", "run it"), do it with the tool and say in a line what you did. Do not ask them to click a button you can press.
@@ -204,8 +203,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         }
       },
       agreeSpec: ({ root, specPath }) => agreeSpec(root, specPath),
-      // The user's workflow files (shared, and this project's own), read when asked: an edit takes effect at once
-      workflowsFor: (cwd) => [...loadWorkflows(workflowDirs(cwd ? [cwd] : workspaceFolders())).workflows.values()],
+      // (no workflow files are read: the slice pipeline is the only workflow, docs/plans/relay-core.md decision 7)
       knowledgeUpkeep: upkeepHost,
       // A note or topic an agent gave (added at once), or one the user accepted after it could not be: a note is added to its topic's notes; a new topic gets its folder and front page
       // The projects open here: their `.relay/` is kept committed by Relay itself
@@ -273,8 +271,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
       permissions: settings.permissions(),
       // Approved work of a slice is merged by the engine itself (the setting can turn this off)
-      autoMerge: () => (options.autoMerge ? options.autoMerge() : settings.addWhenChecked()),
-      outcomeReview: () => settings.outcomeReview(),
+      // (a slice that passed its tests and its check is merged, always: nothing waits for the owner before a merge)
+      autoMerge: () => (options.autoMerge ? options.autoMerge() : true),
       fullRunBudget: () => settings.fullRunBudget(),
       // The project's roadmap as its files say it now: which milestone a slice belongs to, and when a milestone's slices are all done
       roadmapFor: (project) => {
@@ -287,6 +285,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       },
       // Antigravity prints its usage for `<its command> -p /usage`
       runnerCommandFor: (kind) => Object.values(getAgentConfigs()).find((config) => runnerKindOfCommand(config.command, config.args ?? []) === kind)?.command,
+      // (an AI tool by the name the owner set it up under: "Claude Code")
+      toolNameFor: (kind) => Object.entries(getAgentConfigs()).find(([, config]) => !config.definition && runnerKindOfCommand(config.command, config.args ?? []) === kind)?.[0],
       // The agent file decides what a chat runs on, and whether its agent may only look
       settingsFor: (session) => {
         const definition = getAgentConfigs()[session.agentName]?.definition;

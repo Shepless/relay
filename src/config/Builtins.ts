@@ -25,7 +25,8 @@ const LEGACY_BUILTIN_HASHES: Record<string, string[]> = {
   'workflows/bugfix.md': ['b80199a4b3706b2e41f993571b7ee9787dc7ea558fda20f2a56a3726b2becd70', 'd42bc7f96ce8114548b1479f9c13078ad5920e9b52e6e064c4b67ba863d6057a', 'f95cbe6c047a662407bcd53d3fc25279b0e9dcdf006b409cd4ef4ebf6d309eb9'],
   'workflows/feature.md': ['d536fad45b260a825b2dfe1a2577475e8b0513bad9cc7dc03e3669dd145a99cd', '9cc0bb9bba33603a9e11cf66eab36f2079a807a2755391455352ac58aeb23895', '23e1d7298cbfe4bfcaf110d09bb095a30e4a8b2c708cb23bca5c1ff2415a6674'],
   'workflows/paid-run.md': ['aea995398afeb6ac808cb8541956ea98cfa6d2fe002924ca377ff74b5140e812'],
-  'workflows/release.md': ['5d7b4f0d2bf9b2a5e4370e699a8a5225cfd3847260dc0277c5dfef2e5d5705d5'],
+  'workflows/release.md': ['5d7b4f0d2bf9b2a5e4370e699a8a5225cfd3847260dc0277c5dfef2e5d5705d5', '53b76e0be8b70f445f8900446901238bed2f9c5ac69f7ccc3b67697318e07cea'],
+  'workflows/plan-milestone.md': ['404f23d9292009e884838978b1eb769e2f4260da765d2e0442b01ea570ae0d4d'],
   'rules.md': ['0f2550681b0bde102bc91bd221c4f89f22964428c33b0317085a9ed71f2c4593'],
   'workflows/research.md': ['b79dcc54306c5ab1a06ccd0ee7a29467f4f0ed355cfeabc3192b003f22243952', '85e648d6d7a9e49cf97984748cd7c85f76efef53e861e8b798d829e97f0227db', 'e3bfaf352decf1e5b9fe537024333f065cdeae6b673295fd11bbe0c8f3d0932f'],
 };
@@ -78,7 +79,7 @@ export function builtinHash(text: string): string {
 
 /**
  * Relay's built-in team (Lead, Architect, UIDesigner, Coder, Reviewer, Researcher, Writer,
- * Security), workflows (Feature, Bug fix, Research, Paid run, Pull request, ...) and shared house rules, written to ~/.relay the
+ * Security) and shared house rules, written to ~/.relay the
  * first time on a machine that has none. Later, a built-in the user never edited (its hash is
  * the one Relay wrote, or a shipped version's) is replaced by the current version; an edited
  * one is left alone, and a deleted one is not written again.
@@ -99,7 +100,6 @@ export function syncBuiltins(resources: string, relay: string): void {
   const manifest = readManifest(manifestPath);
   const before = JSON.stringify(manifest);
   sync(nodePath.join(resources, 'team-defaults'), nodePath.join(relay, 'agents'), '.agent.md', 'agents', manifest);
-  sync(nodePath.join(resources, 'workflows'), nodePath.join(relay, 'workflows'), '.md', 'workflows', manifest);
   syncRules(nodePath.join(resources, 'rules.md'), nodePath.join(relay, 'rules.md'), manifest);
   retire(relay, manifest);
   if (JSON.stringify(manifest) !== before) {
@@ -111,12 +111,13 @@ export function syncBuiltins(resources: string, relay: string): void {
 }
 
 /**
- * Built-ins Relay no longer ships: the workflows that built outside the roadmap (stage 2, the owner's choice
- * 2026-11-28: asking the Lead in a chat does the same through a slice), and the agents in RETIRED_AGENTS (the
- * Tester: since stage 4 Relay runs the tests and the Coder writes them). A copy that was never edited is removed;
- * one the user changed is theirs, and stays, as an agent of their own.
+ * Built-ins Relay no longer ships: every workflow (those that built outside the roadmap went in stage 2, the owner's
+ * choice 2026-11-28; the rest, Research, Paid run, Plan a milestone and Release, on 2026-11-29: the slice pipeline is
+ * the only workflow, and releasing is its last step), and the agents in RETIRED_AGENTS (the Tester: since stage 4
+ * Relay runs the tests and the Coder writes them). A copy that was never edited is removed; one the user changed is
+ * theirs, and stays: an agent of their own, or a workflow file that nothing reads any more.
  */
-const RETIRED_BUILTINS = ['workflows/feature.md', 'workflows/bugfix.md', 'workflows/pr.md', ...RETIRED_AGENTS.map(name => `agents/${name}.agent.md`)];
+const RETIRED_BUILTINS = ['workflows/feature.md', 'workflows/bugfix.md', 'workflows/pr.md', 'workflows/research.md', 'workflows/paid-run.md', 'workflows/plan-milestone.md', 'workflows/release.md', ...RETIRED_AGENTS.map(name => `agents/${name}.agent.md`)];
 
 function retire(relay: string, manifest: Record<string, string>): void {
   for (const key of RETIRED_BUILTINS) {

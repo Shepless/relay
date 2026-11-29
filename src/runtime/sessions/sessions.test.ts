@@ -3,7 +3,9 @@ import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { Dashboard } from '../../shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
+import { needKindOf, needsOf } from '../../shared/needs';
 import { NodeProcessInspector } from '../processes/ProcessSpawner';
 import type { Runtime, SharedReading } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
@@ -497,6 +499,52 @@ suite('Sessions on the fake runner', function () {
     assert.equal((await runtime.request('session.undo', { sessionId: reviewer.id, path: 'a.txt' })).ok, true);
     assert.equal(fs.readFileSync(path.join(plain, 'a.txt'), 'utf8'), 'original\n');
     assert.equal(fs.existsSync(path.join(plain, '.git')), false);
+  });
+
+  test('a usage limit that has stopped work is one thing for the owner, for each AI tool: who stopped and when it starts again; never also a chat "with a problem"; Relay carries on when it starts again, and the owner can at once', async () => {
+    // Two agents with nothing else to run on are cut off part-way; a third answers as usual
+    const lead = await open('Lead');
+    const coder = await open('Coder');
+    const critic = await open('Critic');
+    send(lead, script({ say: 'Rate limit exceeded.' }));
+    send(coder, script({ say: 'You have reached your usage limit.' }));
+    send(critic, script({ say: 'All done.' }));
+    await Promise.all([lead, coder, critic].map((session) => runtime.sessions.settled(session.id)));
+    // (as the AI tool says its limit: reached, and when it starts again)
+    const resetsAt = world.time + 30 * 60_000;
+    runtime.usage.note('generic', [{ label: 'Five-hour limit', usedPercent: 100, resetsAt }, { label: 'Weekly limit', usedPercent: 40, resetsAt: world.time + 5 * 24 * 60 * 60_000 }]);
+    const board = async () => value((await runtime.request('dashboard.get', {})) as Outcome<Dashboard>);
+    const stopped = await board();
+    assert.deepEqual(stopped.limits, [{ runnerKind: 'generic', tool: 'generic', agents: ['Lead', 'Coder'], sessions: [lead.id, coder.id], resetsAt }]);
+    // One need, of its own kind: not a card per chat, and neither chat is also listed as cut off or having a problem
+    assert.deepEqual(needsOf(undefined, stopped).map((need) => [need.key, need.about, need.why, needKindOf(need)]), [['limit:generic', 'limit', 'limit', 'limit']]);
+    assert.deepEqual(stopped.needsYou, []);
+    // Nothing is carried on while the limit is still reached
+    await runtime.carryOnWhenLimitsReset();
+    assert.deepEqual(runtime.journal.listTurns(lead.id).map((turn) => turn.source), ['user']);
+    // The owner writes to one of them: that chat is no longer waiting on the limit
+    send(coder, script({ say: 'Carrying on.' }));
+    await runtime.sessions.settled(coder.id);
+    assert.deepEqual((await board()).limits?.map((limit) => [limit.agents, limit.sessions]), [[['Lead'], [lead.id]]]);
+    // The limit starts again: Relay carries the other on by itself, in the same chat, told what happened
+    world.time = resetsAt + 1000;
+    await runtime.carryOnWhenLimitsReset();
+    await runtime.sessions.settled(lead.id);
+    const turns = runtime.journal.listTurns(lead.id);
+    assert.deepEqual(turns.map((turn) => [turn.source, turn.state]), [['user', 'ended'], ['system', 'ended']]);
+    assert.equal(runtime.journal.listTurnItems(turns[1].id).find((item) => item.kind === 'user_message')?.payload.text, 'Your last reply was cut short because the AI tool had no allowance left. It has allowance again now. Carry on from where you stopped; do not start again.');
+    assert.deepEqual((await board()).limits, []);
+    assert.deepEqual(needsOf(undefined, await board()), []);
+    // Cut off again, on a tool that does not say when it starts again: no time is given, and the owner carries on from the card
+    send(lead, script({ say: 'Usage limit reached.' }));
+    await runtime.sessions.settled(lead.id);
+    assert.deepEqual((await board()).limits?.map((limit) => [limit.agents, limit.resetsAt]), [[['Lead'], null]]);
+    await runtime.carryOnWhenLimitsReset();
+    assert.equal(runtime.journal.listTurns(lead.id).length, 3, 'not carried on by itself: nothing says its usage is back');
+    assert.deepEqual(value((await runtime.request('usage.carryOn', { runnerKind: 'generic' })) as Outcome<{ carriedOn: number }>), { carriedOn: 1 });
+    await runtime.sessions.settled(lead.id);
+    assert.equal(runtime.journal.listTurns(lead.id).length, 4);
+    assert.deepEqual((await board()).limits, []);
   });
 
   test('a reply cut off by a usage limit is picked up once on the agent\'s next model, in the same chat; an option on another tool is said instead', async () => {

@@ -130,6 +130,22 @@ export const needsYouSchema = z.object({
 });
 export type NeedsYou = z.infer<typeof needsYouSchema>;
 
+/**
+ * A usage limit that has stopped work: an AI tool is out of allowance, and the agents named were cut off part-way
+ * with nothing else to run on (`stoppedByLimit` in src/runtime/usage/stopped.ts).
+ */
+export const limitStopSchema = z.object({
+  runnerKind: z.string(),
+  /** The AI tool as the owner knows it ("Claude Code"). */
+  tool: z.string(),
+  /** Who was stopped, each agent once, and their chats. */
+  agents: z.array(z.string()),
+  sessions: z.array(z.string()),
+  /** When the limit that is reached starts again, when the AI tool says; null when it does not. */
+  resetsAt: z.number().nullable(),
+});
+export type LimitStop = z.infer<typeof limitStopSchema>;
+
 export const dashboardSchema = z.object({
   needsYou: z.array(needsYouSchema),
   /** Open chats waiting on the user, those that ask something first. */
@@ -139,6 +155,8 @@ export const dashboardSchema = z.object({
   /** Chats that are done, newest first. */
   recent: z.array(workSchema),
   usage: z.array(usageRowSchema),
+  /** Usage limits that have stopped work, one for each AI tool that is out: each is one thing in "Needs you" (`needsOf`). */
+  limits: z.array(limitStopSchema).optional(),
   /**
    * The project's own chat with the agent in charge (one per project in this store): what is asked or worked on in
    * it is read in the conversation on the Project page, so it is no card and no row (`src/shared/needs.ts`).

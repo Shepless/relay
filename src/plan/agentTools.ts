@@ -92,9 +92,7 @@ export function agentTools(
       ...(milestone.summary.length ? [`For: ${milestone.summary.join(' ')}`] : []),
       ...(record?.state === 'failed'
         ? [`Why it could not be merged: ${record.reason ?? 'no reason was recorded'}`, ...(record.failure ? [`Trying again: ${record.failure.again}`] : [])]
-        : record?.state === 'awaiting'
-          ? ['It waits for the user to review it: approving and merging are theirs.']
-          : []),
+        : []),
       copy?.state === 'ready' ? `Its work: in ${copy.path}, on the branch ${copy.branch} (its slices are merged there, then it is merged into ${record?.baseBranch ?? 'the user\'s branch'}).` : 'Its work: it has no folder of its own now.',
       ...section('What was already tried', (record?.failure?.tried ?? []).map((tried) => `- ${tried.agent}: ${tried.said}`)),
       ...(record?.failure?.output ? ['', 'The end of the output of what failed:', '```', record.failure.output, '```'] : []),
@@ -141,7 +139,7 @@ export function agentTools(
       // (asked for in a chat with the owner: building it is the next step, as asking was the go-ahead)
       const chat = runtime.journal.getSession(who.sessionId);
       const askedInChat = !!chat && chat.dispatchId === null && chat.runner?.byOwner === true;
-      const next = askedInChat ? 'The user asked for it in this chat, so start it now with slice_build.' : saved.toAgree ? 'Its plan is the user\'s to agree there: do not ask them in the chat whether to go ahead, and do not build it until they have.' : 'It can be built when its turn comes (slice_build).';
+      const next = askedInChat ? 'The user asked for it in this chat, so start it now with slice_build.' : 'It can be built when its turn comes (slice_build).';
       return said(`${saved.added ? 'Added' : 'Saved'} the slice ${saved.specPath}. It shows on the user's Roadmap now. ${next}`);
     },
     async removeSlice(who, input) {
@@ -161,16 +159,12 @@ export function agentTools(
       if (!root || !found) {
         return noSlice(input.slice);
       }
-      // Asked for in a chat with the owner: asking was the go-ahead, so its plan counts as agreed (B.3). A slice planned
-      // on the Roadmap is the owner's to agree and build there
+      // (built from its plan as written: nothing is agreed first)
       const chat = runtime.journal.getSession(who.sessionId);
       const askedInChat = !!chat && chat.dispatchId === null && chat.runner?.byOwner === true;
-      const started = await plan.build(found.slice.specPath, askedInChat);
+      const started = await plan.build(found.slice.specPath);
       if (started.problem) {
         return refused(started.problem);
-      }
-      if (started.needsAgreement) {
-        return refused(started.needsAgreement === 'draft' ? 'its plan is the user\'s to agree first, on their Roadmap. Tell them it is ready to agree; do not build it until they have.' : 'its plan was changed after the user agreed it, so it is theirs to agree again, on their Roadmap.');
       }
       runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be built${askedInChat ? ', as the user asked in that chat' : ''}`);
       return said(`Building ${found.slice.title} has started, in a chat of its own. Relay builds, tests, reviews and merges it; you do not need to wait for it or watch it.`);
@@ -201,19 +195,6 @@ export function agentTools(
       }
       const problem = plan.mark(found.slice.specPath, input.as, input.reason, by(who));
       return problem ? refused(problem) : said(`${found.slice.title} is marked ${input.as === 'done' ? 'done' : 'not done'}, with your reason in its history.${input.as === 'not_done' ? ' Use try_again to have it built again.' : ''}`);
-    },
-    async sendBack(who, input) {
-      const root = rootOf();
-      const found = find(input.slice);
-      if (!root || !found) {
-        return noSlice(input.slice);
-      }
-      if (found.slice.record?.state !== 'awaiting') {
-        return refused('this slice is not waiting for the user\'s review, so there is nothing to send back. To change one that is done, add a new slice.');
-      }
-      runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, sent it back with changes for the user`);
-      const problem = await plan.requestSliceChanges(found.slice.specPath, input.changes);
-      return problem ? refused(problem) : said(`${found.slice.title} is back with its builder, with the changes to make.`);
     },
     async services(_who, input) {
       const services = await plan.runServices();

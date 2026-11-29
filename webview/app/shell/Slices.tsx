@@ -1,5 +1,3 @@
-import { sliceTarget } from '../../../src/shared/contracts/product';
-import type { Running } from '../next/RunControl';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { ActivityEntry, ActivityKind, ActivityPart, Failure, SentBack, SliceEvent, SliceKnowledge } from '../../../src/shared/contracts/slices';
@@ -7,7 +5,7 @@ import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Box, Changes, CheckBadge, Choices, Code, ConfirmDialog, Delta, Empty, Facts, FileRow, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
+import { About, BarActions, Changes, CheckBadge, Choices, Code, ConfirmDialog, Delta, Empty, Facts, FileRow, Hint, Label, PaneBar, Row, Spinner, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -15,7 +13,7 @@ import { Chevron, Panel, useHolding } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
 import { useQuery } from '../query';
 import { Icon, useClock } from '../ui';
-import { LINK_WORD, PHASE_MEANS, PHASE_NAME, pathFor, tagOf, detailOf, agoOf, checksOf, inGroup, lineOf, linksOf, reachedAt, standingOf, type Phase, type SliceEntry, type Step } from './model';
+import { LINK_WORD, PHASE_MEANS, PHASES, stepName, stepOf, tagOf, detailOf, agoOf, checksOf, inGroup, lineOf, linksOf, reachedAt, standingOf, type Phase, type SliceEntry, type Step } from './model';
 import { dayOf } from './Sections';
 
 /** A slice's page has these views: what waits on the owner with its plan, what shows its checks are met, what it changed, what happened to it, where its work is in git, and the knowledge its agents were given. */
@@ -24,8 +22,6 @@ export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evi
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {
-  /** Agrees the plan as it stands. It does not start a build. */
-  agree(specPath: string): void;
   retry(specPath: string): void;
   openChat(sessionId: string): void;
   /** Opens a file in Relay's viewer; at 'history': which slices and agents changed it, when and why. */
@@ -35,17 +31,12 @@ export interface SliceActions {
   openTopic?(name: string): void;
   /** Deletes the slice, after asking once. */
   remove(specPath: string): void;
-  /** The owner's own review of a slice that waits for it: approve the outcome (it is merged), or ask for changes in their words. */
-  approve(specPath: string): void;
-  requestChanges(specPath: string, text: string): void;
   /** "Fix it with Lead": a failed slice is handed to the agent in charge with everything known about it, then tried again by itself. */
   fix?(specPath: string): void;
   /** The owner settles a failure that was theirs to settle (allow the tests); then it is tried again. */
   settle?(specPath: string, action: 'switch' | 'allow'): void;
   /** "Let Lead re-plan the slice": its check and its builder could not settle it; Lead rewrites its plan and it is built again. */
   replan?(specPath: string): void;
-  /** Running the product, for a slice the owner reviews: what can be run and what is running, with start, stop and open. */
-  run?: Running;
   /** "Review plan": a chat with the agent in charge about this slice's plan, to talk it through or change it. */
   refine?(specPath: string): void;
   /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
@@ -172,107 +163,6 @@ export function WordsBox({ send, hint, onSend, onCancel }: { /** Its button's wo
         <Button onClick={onCancel}>Cancel</Button>
       </div>
     </>
-  );
-}
-
-export function ReviewCard({ title, children, approve, onApprove, onChanges, sendTo, more, first }: { /** What comes before Approve: a way to look at it first. */ first?: ReactNode; title: string; children?: ReactNode; /** The Approve button's words. */ approve: string; onApprove(): void; onChanges(text: string): void; /** Who the owner's words go to. */ sendTo: string; more?: ReactNode }) {
-  const [asking, setAsking] = useState(false);
-  return (
-    <section className="k-box rl-review">
-      <div className="k-line">
-        <span className="k-chip k-chip-needs">Ready for your review</span>
-      </div>
-      <h3>{title}</h3>
-      {children}
-      {asking ? (
-        <WordsBox send={`Send to ${sendTo}`} onSend={(text) => (onChanges(text), setAsking(false))} onCancel={() => setAsking(false)} />
-      ) : (
-        <div className="k-line">
-          {first}
-          <Button variant="primary" onClick={onApprove}>
-            {approve}
-          </Button>
-          <Button onClick={() => setAsking(true)}>Ask for changes</Button>
-          {more}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/**
- * Looking at something before deciding on it, wherever the owner is asked to approve: a slice (Relay runs its own
- * copy, its milestone so far with this slice on top, since it is merged nowhere yet) or a milestone (its work so
- * far). On a copy of the owner's content. The button, and the line that says what is running. EVERY review box
- * takes its run from here: a place that asks for approval and offers no way to look first is a gap.
- */
-export function runToReview(run: Running | undefined, key: string, it: { /** "slice" or "milestone". */ kind: string; /** "slice 10", "this milestone". */ name: string; /** What its button's hover says it runs. */ runs: string; /** When it stops by itself. */ stops: string }): { button: ReactNode; line: ReactNode } | undefined {
-  const view = run?.view;
-  if (!run || !view?.recipe || !view.targets.some((target) => target.key === key)) {
-    return undefined;
-  }
-  // (read from the app's one running state, the same one Home's Run is drawn from: a click there shows here, and a click here shows there)
-  const { now } = run;
-  const mine = now.target === key ? { ...(view.run?.target === key ? view.run : { url: null, reason: null, copied: false }), state: now.state } : undefined;
-  const live = mine?.state === 'running';
-  // (a start or a stop is under way, of this slice or of what was running before it: said, and nothing else can be asked meanwhile)
-  const moving = now.state === 'starting' || now.state === 'stopping' ? now.state : undefined;
-  const other = !mine && now.state === 'running';
-  return {
-    button: moving ? (
-      <Button disabled>
-        <Spinner /> {moving === 'starting' && mine ? 'Starting…' : moving === 'stopping' && mine ? 'Stopping…' : 'Stopping what was running…'}
-      </Button>
-    ) : live ? (
-      <>
-        {mine?.url ? (
-          <Button to onClick={run.open}>
-            Open it
-          </Button>
-        ) : null}
-        <Button onClick={run.stop}>Stop running it</Button>
-      </>
-    ) : (
-      <Button icon="play" title={`${it.runs}${other ? ' What is running now is stopped first.' : ''}`} onClick={() => run.start(key)}>
-        Run this {it.kind}
-      </Button>
-    ),
-    line: mine && mine.state !== 'stopped' ? (
-      <p className="k-line">
-        {mine.state === 'starting' || mine.state === 'stopping' ? <Spinner /> : <Mark of={mine.state === 'running' ? 'done' : 'bad'} />}
-        <span className="k-hint">
-          {mine.state === 'starting' ? `Starting this ${it.kind}. It can take a moment…` : mine.state === 'stopping' ? 'Stopping it…' : mine.state === 'failed' ? `It did not start: ${mine.reason ?? 'no reason was given'}. The log is on Home, under Run.` : `Running ${it.name}${mine.url ? ` at ${mine.url}` : ''} · not in your project yet · ${mine.copied ? 'on a copy of your data' : 'starting empty'}. ${it.stops}`}
-        </span>
-      </p>
-    ) : null,
-  };
-}
-
-/** The review of a slice that waits for the owner: its outcome, how its checks stand, and the two things they can say. */
-function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: SliceActions; /** Shown where the evidence is not already on the page. */ onEvidence?(): void }) {
-  const { slice } = entry;
-  const checks = checksOf(slice);
-  const revision = (slice.revisions ?? []).at(-1)?.n ?? 1;
-  const shown = runToReview(act.run, sliceTarget(slice.specPath), { kind: 'slice', name: `slice ${entry.n}`, runs: 'Runs this slice from its own copy, on a copy of your data: it is not in your project yet.', stops: 'It stops when you approve or ask for changes.' });
-  return (
-    <ReviewCard
-      title="Does it do what you asked?"
-      approve={`Approve R${revision}`}
-      onApprove={() => act.approve(slice.specPath)}
-      onChanges={(text) => act.requestChanges(slice.specPath, text)}
-      sendTo="its builder"
-      first={shown?.button}
-      more={onEvidence ? <Button variant="link" onClick={onEvidence}>See the evidence</Button> : null}
-    >
-      {/* (on Evidence the checks are just below) */}
-      {slice.outcome && onEvidence ? <p className="rl-outcome">{slice.outcome}</p> : null}
-      {shown?.line}
-      <p className="rl-muted">
-        {checks.total ? `${checks.met} of ${checks.total} checks met. ` : ''}Approving puts it into your project. Asking for changes sends it back to Build with your words.
-      </p>
-      {/* (said before it is run, not only once it runs: what is entered there is not kept) */}
-      <p className="rl-muted">This runs on a copy of your data. What you enter here won’t be kept.</p>
-    </ReviewCard>
   );
 }
 
@@ -519,7 +409,7 @@ function SliceQuestion({ bridge, entry }: { bridge: Bridge; entry: SliceEntry })
   );
 }
 
-function Waiting({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; /** A slice reverts it (being built, or in): its Revert is not offered again. */ reverted?: boolean }) {
+function Waiting({ bridge, entry, act, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; /** A slice reverts it (being built, or in): its Revert is not offered again. */ reverted?: boolean }) {
   const { slice, phase } = entry;
   // (the chat of whoever works on it, or last had something to show: the engine's one rule, `workChat`. None: no button)
   const work = slice.record?.workChat ?? null;
@@ -528,14 +418,6 @@ function Waiting({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entr
   // (asked something by its own job: that comes before anything its record says, even "failed")
   if (entry.question && phase !== 'done') {
     return <SliceQuestion bridge={bridge} entry={entry} />;
-  }
-  if (phase === 'yours') {
-    return (
-      <>
-        <h2 className="rl-s">Waiting on you</h2>
-        <SliceReview entry={entry} act={act} onEvidence={() => onTab('evidence')} />
-      </>
-    );
   }
   if (phase === 'failed') {
     return (
@@ -572,21 +454,11 @@ function Waiting({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entr
     );
   }
   if (phase === 'plan') {
-    if (entry.group === 'needs') {
-      // (its one button, Agree the plan, is in the page's bar: one main button a page)
-      return (
-        <Box tone="needs" title="Waiting on you: agree its plan">
-          <p className="rl-muted">
-            {slice.status === 'drifted' ? 'It changed after it was agreed. ' : ''}Are its checks the right ones? Agreeing does not start anything: you start the build from the Roadmap. To change it first, use Review plan.
-          </p>
-        </Box>
-      );
-    }
     if (entry.group === 'next') {
       return (
         <section className="k-box">
           <h3>Ready to build</h3>
-          <p className="rl-muted">Its plan is agreed and nothing it needs is still to come. Start it with Build, on its row in the Roadmap. From there it is built on its own branch, tested, reviewed and merged by itself.</p>
+          <p className="rl-muted">Its plan is written and nothing it needs is still to come. Start it with Build. From there it is built on its own branch, tested, checked and merged by itself.</p>
         </section>
       );
     }
@@ -605,19 +477,7 @@ function Waiting({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entr
     // (what it does now, its proof and where it is: the done card)
     return <DoneCard bridge={bridge} entry={entry} act={act} reverted={reverted} />;
   }
-  if (entry.group === 'needs') {
-    // (approved, and merging by itself is turned off)
-    return (
-      <>
-        <h2 className="rl-s">Waiting on you</h2>
-        <section className="k-box">
-          <h3>Approved, and not merged</h3>
-          <p className="rl-muted">Merging by itself is turned off in Relay's settings, so approved work waits. Turn it on and this is merged at once.</p>
-        </section>
-      </>
-    );
-  }
-  // (being built, tested, reviewed or merged: nothing is said here, the steps above the tabs say it (the owner, 2026-11-27))
+  // (being built, tested, checked or merged: nothing is said here, the steps above the tabs say it (the owner, 2026-11-27))
   return null;
 }
 
@@ -696,11 +556,11 @@ export function RevertDialog({ title, restoreAt, onAnswer }: { title: string; /*
 }
 
 /** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, and its plan as written. */
-function Overview({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; reverted?: boolean }) {
+function Overview({ bridge, entry, act, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; reverted?: boolean }) {
   const { slice, phase } = entry;
   return (
     <>
-      <Waiting bridge={bridge} entry={entry} act={act} onTab={onTab} reverted={reverted} />
+      <Waiting bridge={bridge} entry={entry} act={act} reverted={reverted} />
       {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
       {phase !== 'done' ? <SentBackList entry={entry} /> : null}
       {/* (the plan as lists: its checks, its tasks and where it fits; the whole file one click away. It is changed by talking to Lead: "Review plan", in the bar) */}
@@ -805,33 +665,32 @@ export function SentBackList({ entry, now }: { entry: SliceEntry; now?: number }
 }
 
 /**
- * Where a slice is, as a row of steps under its title: those behind it ticked, the one it is in marked (turning
- * while agents work, amber when it waits for the owner, red where it stopped), those ahead plain.
+ * Where a slice is, as a row of steps under its title: Plan → Build → Test → Check → Merged. Those behind it ticked,
+ * the one it is in marked (turning while agents work, red where it stopped), those ahead plain. No step is the
+ * owner's: the last one says "Merging" while Relay adds it to the project, and "Merged" once it is in.
  */
 export function Steps({ entry, history, now }: { entry: SliceEntry; history: SliceEvent[]; now: number }) {
   const { phase, slice } = entry;
   // (a failed slice stopped while merging when its approved work is still there to merge again; otherwise while building or testing)
-  const stoppedAt: Phase = slice.record?.retry === 'merge' ? 'merging' : history.some((event) => event.state === 'reviewing') ? 'review' : history.some((event) => event.state === 'checking') ? 'test' : 'build';
-  // (the owner's own review is a step of its path when they review each slice, or when this slice went through it)
-  const reviewed = entry.reviewed || phase === 'yours' || history.some((event) => event.state === 'awaiting');
-  const path = pathFor(reviewed);
-  const at = path.indexOf(phase === 'failed' || phase === 'stopped' ? (stoppedAt as Step) : phase);
+  const stoppedAt: Step = slice.record?.retry === 'merge' ? 'done' : history.some((event) => event.state === 'reviewing') ? 'review' : history.some((event) => event.state === 'checking') ? 'test' : 'build';
+  const at = PHASES.indexOf(phase === 'failed' || phase === 'stopped' ? stoppedAt : stepOf(phase));
   const reached = reachedAt(history);
   // (sent back and not yet through again: the step that sent it back says so, and which try this is stands beside the steps)
   const back = slice.record?.sentBack?.at(-1);
-  const sender: Phase | undefined = back?.state === 'fixing' ? (back.why === 'tests' ? 'test' : 'review') : undefined;
+  const sender: Step | undefined = back?.state === 'fixing' ? (back.why === 'tests' ? 'test' : 'review') : undefined;
   const tries = slice.record?.tries;
   const again = tries && tries.n > 1 && (phase === 'build' || phase === 'test' || phase === 'review');
   return (
     <ol className="rl-steps" aria-label="Where it is">
-      {path.map((name, index) => {
+      {PHASES.map((name, index) => {
         const sentBack = name === sender && index > at && phase !== 'failed';
-        const state = phase === 'done' || index < at ? 'past' : index !== at ? (sentBack ? 'back' : 'ahead') : phase === 'failed' ? 'bad' : phase === 'stopped' ? 'stopped' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
-        const when = name === 'plan' ? undefined : reached[name];
+        const state = phase === 'done' || index < at ? 'past' : index !== at ? (sentBack ? 'back' : 'ahead') : phase === 'failed' ? 'bad' : phase === 'stopped' ? 'stopped' : 'now';
+        // (its last step is reached when its merge began: once it is in, the row is not shown)
+        const when = name === 'plan' ? undefined : name === 'done' ? (reached.merging ?? reached.done) : reached[name];
         return (
           <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}${/[.?!]$/.test(PHASE_MEANS[name]) ? '' : '.'}${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : state === 'stopped' ? ' You stopped it here; its work is kept.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
-            {state === 'now' && name !== 'plan' ? <StatusDot tone="work" /> : sentBack ? <Icon name="debug-step-back" /> : <StatusDot tone={state === 'past' ? 'done' : state === 'you' ? 'needs' : state === 'bad' ? 'bad' : state === 'now' ? 'accent' : 'quiet'} />}
-            {PHASE_NAME[name]}
+            {state === 'now' && name !== 'plan' ? <StatusDot tone="work" /> : sentBack ? <Icon name="debug-step-back" /> : <StatusDot tone={state === 'past' ? 'done' : state === 'bad' ? 'bad' : state === 'now' ? 'accent' : 'quiet'} />}
+            {stepName(name, phase === 'merging' || ((phase === 'failed' || phase === 'stopped') && stoppedAt === 'done'))}
             {sentBack ? <span className="rl-step-note">sent it back</span> : null}
           </li>
         );
@@ -845,20 +704,13 @@ export function Steps({ entry, history, now }: { entry: SliceEntry; history: Sli
   );
 }
 
-/** Evidence: each check the plan lists, how it stands, and what shows it. The owner's own review is asked above it when it waits for them. */
+/** Evidence: each check the plan lists, how it stands, and what shows it. */
 function EvidenceTab({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now: number }) {
-  const { slice, phase } = entry;
-  if (!slice.hasSpec) {
+  if (!entry.slice.hasSpec) {
     return <p className="rl-muted">Its plan is not written yet, so it has no checks.</p>;
   }
-  return (
-    <>
-      {/* (waiting for the owner's review: what is asked of them, above the evidence they judge it from) */}
-      {phase === 'yours' ? <SliceReview entry={entry} act={act} /> : null}
-      {/* (each check once: what it asks, how it stands, and what shows it) */}
-      <Checks entry={entry} act={act} now={now} />
-    </>
-  );
+  // (each check once: what it asks, how it stands, and what shows it)
+  return <Checks entry={entry} act={act} now={now} />;
 }
 
 /** A sentence with the code in it set as code: what agents write between backticks. */
@@ -962,7 +814,7 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
     <>
       <div className="k-label">
         <span>Checks</span>
-        <b className={built && met === cards.length ? 'rl-ok-text' : ''}>{built ? `${met} of ${cards.length} met` : slice.status === 'draft' ? 'not agreed yet' : slice.status === 'drifted' ? 'changed since they were agreed' : 'agreed'}</b>
+        <b className={built && met === cards.length ? 'rl-ok-text' : ''}>{built ? `${met} of ${cards.length} met` : 'not built yet'}</b>
       </div>
       <div className="k-stack">
         {evidence.length ? (
@@ -1023,7 +875,7 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
 
 /** What each kind of entry was, said by the badge on its agent's initial: a codicon in Relay's status colours (the signed-off mock-up, A2). */
 const ACTIVITY_MARK: Record<ActivityKind, [icon: string, tone: string, label: string]> = {
-  plan: ['checklist', 'quiet', 'Plan agreed'],
+  plan: ['checklist', 'quiet', 'Plan'],
   handover: ['arrow-right', 'quiet', 'Handed over'],
   built: ['edit', 'work', 'Changes'],
   covers: ['link', 'work', 'Covered by tests'],
@@ -1469,7 +1321,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given,
   return (
     <>
       <PageTitle>{slice.reverts ? `Revert: ${slice.title.replace(/^Revert\s+/, '')}` : slice.title}</PageTitle>
-      {/* (its buttons are all in the bar, on every tab: its chat, the plan to agree when there is one. No More menu (the owner,
+      {/* (its buttons are all in the bar, on every tab: its chat, Build when it can be built. No More menu (the owner,
           2026-11-28): a build is stopped from the Board or its chat, and a slice is taken out by asking Lead) */}
       <ActionBar>
         <BarActions
@@ -1478,10 +1330,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given,
             slice.hasSpec && act.refine && phase !== 'done' ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this plan: talk it through, or say what you want changed', run: () => act.refine?.(slice.specPath) } : null,
             // (the chat of whoever works on it now, else the one that last had something to show; none, no button: `workChat`)
             work ? { label: 'Open its work', title: `Opens ${work.agent}'s chat`, run: () => act.openChat(work.sessionId) } : null,
-            // (a failed slice whose plan was changed since, by Review plan or Fix it with Lead, is agreed here too: Try again builds it only once it is)
-            (phase === 'plan' || phase === 'failed') && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') && { label: 'Agree the plan', primary: true, title: 'Agrees its outcome and its checks. It does not start a build', run: () => act.agree(slice.specPath) },
-            // (an agreed plan, or a stopped build: built now if it can be, else as soon as it can; one already asked for can be taken back)
-            (phase === 'plan' || phase === 'stopped') && slice.hasSpec && entry.group !== 'needs' && act.buildWhenReady && !slice.queued && { label: slice.blockedOn.length ? 'Build when ready' : 'Build', primary: true, title: slice.blockedOn.length ? `Starts by itself when ${slice.blockedOn.join(' and ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in` : phase === 'stopped' ? 'Carries on from its kept work' : 'Starts it now, or as soon as a build slot frees', run: () => act.buildWhenReady?.(slice.specPath) },
+            // (a written plan, or a stopped build: built now if it can be, else as soon as it can; one already asked for can be taken back)
+            (phase === 'plan' || phase === 'stopped') && slice.hasSpec && act.buildWhenReady && !slice.queued && { label: slice.blockedOn.length ? 'Build when ready' : 'Build', primary: true, title: slice.blockedOn.length ? `Starts by itself when ${slice.blockedOn.join(' and ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in` : phase === 'stopped' ? 'Carries on from its kept work' : 'Starts it now, or as soon as a build slot frees', run: () => act.buildWhenReady?.(slice.specPath) },
             slice.queued && act.unqueue && { label: 'Take it out of the queue', title: 'It then waits for you to build it', run: () => act.unqueue?.(slice.specPath) },
           ]}
         />
@@ -1516,7 +1366,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given,
           </button>
         ))}
       </div>
-      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} reverted={links.some((link) => link.kind === 'revertedBy')} /> : null}
+      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} reverted={links.some((link) => link.kind === 'revertedBy')} /> : null}
       {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
       {tab === 'changes' ? <ChangesTab bridge={bridge} entry={entry} act={act} /> : null}
       {/* (Activity: what happened to it, as one timeline under its steps) */}

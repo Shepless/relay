@@ -10,8 +10,8 @@ export interface Notice {
   open: { kind: 'chat'; sessionId: string } | { kind: 'slice'; specPath: string } | { kind: 'home' };
 }
 
-/** The kinds of need a notification is shown for (owner, 2026-11-26): a question, a decision, a plan to agree, something agents couldn't settle. */
-const NOTIFIED = new Set<Need['why']>(['answer', 'decision', 'agree', 'failed', 'settle']);
+/** The kinds of need a notification is shown for (owner, 2026-11-26; as they are since 2026-11-29): a question, a decision, something agents couldn't settle, a usage limit that has stopped work. */
+const NOTIFIED = new Set<Need['why']>(['answer', 'decision', 'failed', 'settle', 'limit']);
 
 /** What a notification says about a need, or nothing when it is not one that notifies. */
 export function noticeOf(need: Need, plan: Plan | undefined, project: string): Notice | undefined {
@@ -25,8 +25,8 @@ export function noticeOf(need: Need, plan: Plan | undefined, project: string): N
     const said = need.deck ? `${need.deck.length} questions` : need.ask.text.split('\n')[0].slice(0, 160);
     return { title, body: need.deck ? `${need.ask.agent} asks ${said}` : `${need.ask.agent} ${need.why === 'answer' ? 'asks' : 'needs a decision'}: ${said}`, open: slice ? { kind: 'slice', specPath: slice.specPath } : { kind: 'chat', sessionId: need.ask.chatId } };
   }
-  if (need.why === 'agree' && slice) {
-    return { title, body: `Plan to agree: ${slice.title}`, open: { kind: 'slice', specPath: slice.specPath } };
+  if (need.limit) {
+    return { title, body: `${need.limit.tool} is out of usage: ${need.limit.agents.join(' and ')} stopped part-way.`, open: { kind: 'home' } };
   }
   if (need.why === 'settle' && slice) {
     return { title, body: `Couldn't settle: ${slice.title}`, open: { kind: 'slice', specPath: slice.specPath } };

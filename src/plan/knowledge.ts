@@ -93,14 +93,13 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
   };
 
   /**
-   * Starts the next piece of waiting upkeep when the moment is right: upkeep is set to automatic,
-   * nothing of the kind is already under way, and no agent is working (it never competes with the
-   * user's own work). Deep research also keeps to its limit per day, and waits while the AI tool it
+   * Starts the next piece of waiting upkeep when the moment is right: nothing of the kind is already
+   * under way, and no agent is working (it never competes with the user's own work). Deep research also keeps to its limit per day, and waits while the AI tool it
    * runs on is short of allowance.
    */
   const pump = async (): Promise<void> => {
     const settings = upkeepSettings();
-    if (settings.mode !== 'automatic' || active.size || !queue.length || runtime.journal.listSessions().some((session) => session.state === 'working' || session.state === 'starting')) {
+    if (active.size || !queue.length || runtime.journal.listSessions().some((session) => session.state === 'working' || session.state === 'starting')) {
       return;
     }
     const deepAllowed = () => {
@@ -235,7 +234,6 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
         checkedAt,
         checking: !!checking,
         hasProject: !!env.root(),
-        mode: upkeepSettings().mode,
         runsOn: runsOnText(),
       };
     },

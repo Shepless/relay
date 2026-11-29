@@ -111,8 +111,6 @@ export type SentBack = z.infer<typeof sentBackSchema>;
 export const sliceViewSchema = sliceRecordSchema.extend({
   /** What is happening inside its state ("tests passed, being reviewed"), without the state's own word. Empty when there is nothing to add. */
   detail: z.string(),
-  /** Approved, and only the owner can start its merge (merging by itself is turned off): a fact of its own, never read out of the wording of `detail`. */
-  mergeWaits: z.boolean().optional(),
   /** Which try of how many, once it is being built. */
   tries: z.object({ n: z.number(), of: z.number() }).nullable(),
   /** What its agent at work is doing this minute ("Coder: Edit notes/app.js"): `liveStep`, the one rule. Null when none is at work. */
@@ -145,7 +143,7 @@ export const sliceEventSchema = z.object({
   sliceId: z.string(),
   runId: z.string().nullable(),
   at: z.number(),
-  kind: z.enum(['state', 'clash', 'retry', 'review', 'asked']),
+  kind: z.enum(['state', 'clash', 'retry', 'review', 'asked', 'knowledge']),
   /** Where it moved to, for 'state'. */
   state: sliceStateSchema.nullable(),
   /** What there is to add, in a line: why it failed, what it was merged into, which files clashed. */

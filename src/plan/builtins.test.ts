@@ -19,11 +19,14 @@ suite('The built-in team', () => {
   });
   teardown(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-  test('there is no Tester any more: Relay runs the tests and the Coder writes them; no built-in agent or workflow names it', () => {
+  test('there is no Tester any more: Relay runs the tests and the Coder writes them; no built-in agent names it; and no workflow is written at all', () => {
     syncBuiltins(resources, relay);
     const written = fs.readdirSync(agents());
     assert.deepEqual(written.sort(), ['Architect.agent.md', 'Coder.agent.md', 'Lead.agent.md', 'Researcher.agent.md', 'Reviewer.agent.md', 'Security.agent.md', 'UIDesigner.agent.md', 'Writer.agent.md']);
-    for (const file of [...written.map((name) => path.join(agents(), name)), ...fs.readdirSync(path.join(relay, 'workflows')).map((name) => path.join(relay, 'workflows', name))]) {
+    // (the slice pipeline is the only workflow: Relay ships none, and nothing reads the folder)
+    assert.equal(fs.existsSync(path.join(resources, 'workflows')), false);
+    assert.equal(fs.existsSync(path.join(relay, 'workflows')), false);
+    for (const file of written.map((name) => path.join(agents(), name))) {
       assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Tester/, `${path.basename(file)} still names the Tester`);
     }
     const { definitions, errors } = loadAgentDefinitions([agents()]);
@@ -49,6 +52,26 @@ suite('The built-in team', () => {
     assert.equal(fs.existsSync(path.join(agents(), 'Tester.agent.md')), true);
     const team = buildTeam({ relay, runners: ['Claude Code', 'Antigravity'], builtins: [] });
     assert.equal(team.agents.find((agent) => agent.name === 'Tester')?.source, 'yours');
+  });
+
+  test('the workflows Relay shipped are retired: one nobody changed is removed; one the owner changed stays, and nothing starts it', () => {
+    syncBuiltins(resources, relay);
+    const release = '---\nname: Release\ncommand: release\n---\n## Notes\nagent: Writer\n';
+    const asWritten = () => {
+      fs.mkdirSync(path.join(relay, 'workflows'), { recursive: true });
+      fs.writeFileSync(path.join(relay, 'workflows', 'release.md'), release);
+      fs.writeFileSync(path.join(relay, 'workflows', 'research.md'), release.replace(/[Rr]elease/g, 'research'));
+      fs.writeFileSync(path.join(relay, '.builtins.json'), JSON.stringify({ ...manifest(), 'workflows/release.md': builtinHash(release), 'workflows/research.md': builtinHash(release.replace(/[Rr]elease/g, 'research')) }));
+    };
+    asWritten();
+    syncBuiltins(resources, relay);
+    assert.deepEqual(fs.readdirSync(path.join(relay, 'workflows')), []);
+    assert.equal(Object.keys(manifest()).some((key) => key.startsWith('workflows/')), false);
+    // Changed by the owner: theirs, kept as a file
+    asWritten();
+    fs.writeFileSync(path.join(relay, 'workflows', 'release.md'), `${release}my own step\n`);
+    syncBuiltins(resources, relay);
+    assert.deepEqual(fs.readdirSync(path.join(relay, 'workflows')), ['release.md']);
   });
 
   test('a team that still names the Tester works without it: no hand-off to no one, no arrow to nowhere, no file skipped', () => {
