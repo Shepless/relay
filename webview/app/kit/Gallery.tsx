@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { ChangedFile } from '../../../src/shared/contracts/git';
-import { Changes, noteKey, About, CheckBadge, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { MemoryMeter, RelayNote, Changes, noteKey, About, CheckBadge, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -504,6 +504,35 @@ export function Gallery({ data }: { data: GalleryData }) {
               100%
               <Bar value={100} of={100} tone="bad" says="All of the allowance used" />
             </div>
+          </Stack>
+        </Case>
+      </Piece>
+
+      <Piece name="MemoryMeter" what="An agent's memory, beside a chat's message box: a small bar and its words, then Start fresh. Plain until it fills; amber from 75%, red from 90%, as a usage bar.">
+        <Case says="Plain, nearly full, full; and while the agent is mid-reply" narrow>
+          <Stack>
+            <Line>
+              <MemoryMeter agent="Lead" percent={18} onFresh={noop} />
+            </Line>
+            <Line>
+              <MemoryMeter agent="Lead" percent={77} onFresh={noop} />
+            </Line>
+            <Line>
+              <MemoryMeter agent="Reviewer" percent={92} onFresh={noop} busy />
+            </Line>
+          </Stack>
+        </Case>
+      </Piece>
+
+      <Piece name="RelayNote" what="A note from Relay in the project's conversation: a suggestion with its buttons and Not now. At rest, one line on what became of it.">
+        <Case says="Waiting, with its buttons">
+          <RelayNote when="18:18" text="Relay does not know how to test this project's builds. It looks like `npm test` does." state="open" actions={[{ id: 'useCheck', label: 'Use npm test' }, { id: 'setCheck', label: 'Something else…' }]} onAct={noop} />
+        </Case>
+        <Case says="Acted on; put off; no longer needed">
+          <Stack>
+            <RelayNote when="18:02" text="Each build works in its own copy of the project, made from git, so it would be missing node_modules and .env." state="done" chose="Give copies what they need" did="A build's own copy gets node_modules and .env." actions={[]} />
+            <RelayNote when="18:05" text="Relay found no command that runs this project's tests." state="not_now" actions={[]} />
+            <RelayNote when="18:09" text="Relay does not know how to test this project's builds." state="gone" did="Relay tests each build with `npm test` (from this project's rules)." actions={[]} />
           </Stack>
         </Case>
       </Piece>

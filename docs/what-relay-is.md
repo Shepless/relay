@@ -105,8 +105,11 @@ tried, and what the owner can do about it.
 - a slice whose plan is waiting to be agreed;
 - a slice or a finished milestone that waits for the owner's review;
 - a slice or a milestone that failed;
-- a question an agent has asked;
-- code that a job outside the roadmap built in its own copy of the project, to add or throw away.
+- a question an agent has asked (several asked at once are answered together, as one).
+
+Each is answered where it is listed. What Relay itself suggests about setting the project up (how its builds are
+tested, what a build's copy needs) is not in this list: it is a quiet note in the conversation with Lead, with its
+buttons and "Not now". A question Lead itself asks in that conversation is answered there too.
 
 Everything else carries on by itself. In particular, what agents write under `.relay/` (a roadmap, slice plans,
 knowledge) is added to the project without asking; the owner deletes what they do not want.
@@ -145,9 +148,21 @@ not asked to allow each step. Set to `ask`, each permission an agent asks for is
 
 ## The screens
 
-Relay always opens filling the VS Code window. A rail on the left picks a section: Home, Roadmap, Chats, Agents, Subscriptions,
-Knowledge and Git, with Settings at the bottom. Home is what needs you, what is being worked on, what is up next
-and what is done. How the screens look and how they speak is in [how Relay should look and feel](look-and-feel.md).
+Relay always opens filling its window. A rail on the left picks a section: Project, Run, Roadmap, Board,
+Knowledge, Git, Agents and Subscriptions, with Settings at the bottom.
+
+- **Project** is one page: the project's one conversation with Lead, and beside it where the project is (what
+  needs you, what is being worked on, what was done this week, its milestones). The conversation is permanent:
+  each project has exactly one, and it is never renamed or deleted. Older chats, and chats with one agent alone,
+  open from "Earlier chats" at its head; there is no list of chats on the rail.
+- **Run** is where the project's own product is started, stopped and looked at.
+- **Roadmap** and **Board** are the plan: this is where a slice is built and a milestone planned.
+
+A long conversation does not wear out. Beside the message box Relay shows how full Lead's memory is, and "Start
+fresh" starts Lead again with a summary of the conversation and the project as it stands; Relay does this by
+itself when the memory is nearly full. Nothing leaves the thread, and Lead can read earlier messages back.
+
+How the screens look and how they speak is in [how Relay should look and feel](look-and-feel.md).
 
 ## What Relay does not do
 

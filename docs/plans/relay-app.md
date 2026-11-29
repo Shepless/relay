@@ -1395,6 +1395,52 @@ call), and Mainplane's split of a brain on the server with the Mac as a worker (
 two, and work still stops when the Mac sleeps). Needed from the owner first: what the server runs, and whether
 Tailscale is fine.
 
+## After 1.0.0: the Project page (owner, 2026-11-29)
+
+Decided after the first real use of the app, from the mock-up `docs/design/mockups/first-use-fixes.html` (screens A
+and B; its screens C, the Roadmap read at 100% and the short milestone tags, were built first). Built on
+`feat/perf`.
+
+1. **One page, Project, replaces Home.** Left, the permanent conversation with Lead for this project; right, a
+   narrow column (360 px): Needs you, Working now, Done in the last 7 days (the latest five, then "Show all N"),
+   Milestones. A part with nothing in it is not shown. A slim top line: the project's mark and name, whether it runs
+   ("Not running", "Running …"), and the one sentence on where it is. No "Up next" on this page (Build and "Plan it"
+   stay on the Roadmap, the Board and a slice's page), and no New chat button.
+2. **The rail:** Project, Run, Roadmap, Board, Knowledge, Git, Agents, Subscriptions; Settings at the foot. Run is
+   the old Product, renamed wherever the owner sees it. Chats is gone from the rail.
+3. **The project's chat.** Each project has exactly one permanent chat with Lead. It is made on first need, is in
+   no list of chats, and cannot be renamed or deleted. Which chat it is is said in one place (`project_chats`).
+4. **Relay's notes.** Set-up suggestions (the tests command, what copies need, a roadmap from a plan file, anything
+   the set-up check marks to do, and the one-time offer to have tests set up) arrive in the project's chat as quiet
+   notes from Relay, with their buttons and "Not now". Acted on, a note says what was chosen and what Relay did.
+   They are not cards, are not counted, and are no count on Settings. A note is left once per suggestion; one whose
+   reason goes away by itself says so and closes. A note starts no reply and is no message to Lead.
+5. **Needs you holds only decisions:** an agent's question, a failure with its named buttons, a review, a plan to
+   agree, a usage limit. Each is answered in place. (A usage limit is not a card yet: a reply it cut off says so in
+   its chat, and Subscriptions counts it. Making it a need is still to do.)
+   - One question is answered on its card: the pill and where, the slice's title, who asks and the question itself
+     (to four lines, whole on hover), its answers one to a row and never cut, and "Something else…" with Send.
+   - Several questions one agent asks at once are one deck: the card says "3 questions from Lead." with Answer; in
+     the chat, one question at a time, each answer kept, Back, Skip or Next, the answers to look over, and one Send.
+     They reach the agent as one message, a skipped one said as skipped.
+   - What Lead itself asks in the project's chat is answered in the conversation, with no card; it adds one to the
+     count on the rail's Project.
+6. **Earlier chats.** A quiet button at the head of the conversation opens the side panel: the old chats, one line
+   each, with no state, and "Delete chats older than a week" at its foot. "Chat with it" on an agent's page starts
+   a chat with that agent alone. A slice opens "its work".
+7. **Lead's memory.** In the message box's own row, after who answers: a small bar and "Lead's memory: 62% used",
+   from what the AI tool reports; plain, amber from 75%, red from 90% (the rule of the usage bars). The same piece
+   on any chat. A tool that reports nothing shows no meter and no "Start fresh".
+8. **Start fresh is a hand-off, not the AI tool's own compacting.** Pressed, or by Relay itself at 80% once the
+   agent has finished its reply (never mid-reply, never while a question of its is open): the agent is asked, unseen,
+   for a hand-over note; its session with the AI tool is closed; a new one is started for the same chat, told the
+   note and the project as it stands. One quiet line in the thread says so. If the note cannot be had, nothing is
+   closed, and the chat says why. Agents can read earlier messages of their own chat back (`chat_history`).
+9. **Home across all projects** is unchanged; its links go to each project's Project page.
+
+How it was built, and what differs from the mock-up, is in the commits on `feat/perf` of 2026-11-29 and in
+[how Relay works](../how-relay-works.md) (the rule table) and [how it should look and feel](../look-and-feel.md).
+
 ## Noted while writing this
 
 - **The documents disagree with the code about who starts a slice's build.** `what-relay-is.md` says the owner

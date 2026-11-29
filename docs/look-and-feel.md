@@ -35,8 +35,8 @@ Relay always opens filling the window, with four columns. There is no setting fo
 
 | Column | What it holds |
 | --- | --- |
-| The rail | The sections: Home, Roadmap, Chats, Agents, Knowledge, Git, Subscriptions, then Settings at the foot. Relay's version is at its foot. |
-| The list | What the section holds, as panels of rows. Home has Run the product, then Needs you, Active, Up next, Done. Chats has Recent (the last ten) and Older. Subscriptions has one panel for each AI tool. |
+| The rail | The sections: Project, Run, Roadmap, Board, Knowledge, Git, Agents, Subscriptions, then Settings at the foot. Relay's version is at its foot. There is no Chats (the owner, 2026-11-29). With every project shown together the first section is Home across them. |
+| The list | What the section holds, as rows: Agents, Knowledge, Subscriptions. Project, Run, the Roadmap and the Board have none: they take the width. |
 | The middle | The one thing that is open. It starts with the page bar. |
 | The right | Context for what is open: a slice's agents, tasks and timeline; a commit's files. |
 
@@ -66,7 +66,7 @@ for itself:
 | Page | In the bar | Under More |
 | --- | --- | --- |
 | Knowledge topic | Quick check, **Read and edit it** | Research it |
-| Agent | **Edit this agent** (the team map is in the Agents list's bar, beside New agent) | |
+| Agent | Chat with it (a chat with that agent alone, kept under Earlier chats), **Edit this agent** (the team map is in the Agents list's bar, beside New agent) | |
 | Editing an agent | Edit the file, **Save** | Reset to default, Delete this agent |
 | Editing a knowledge topic | Quick check, **Save** | Research in depth, Delete this topic |
 | Slice, plan to agree | Review plan, **Agree the plan** | Delete |
@@ -75,7 +75,8 @@ for itself:
 | Milestone with a slice ready | Review plan, **Build slice 04** | The other ready slices, Delete |
 | Milestone to plan | Review plan, **Plan its slices** | Delete |
 | Subscription | Sign in, **Read usage again** | Edit how it is started, Remove |
-| Chat | Outline, **Mark as done** | Rename |
+| Chat | | Rename, Delete |
+| Project | Nothing: the page is the conversation and where the project is | |
 | A question, Git, Settings | Open its chat, or nothing | |
 
 What is not in the bar: how the thing stands, where it belongs, a line on what it is for, and its tabs. These open
@@ -83,6 +84,25 @@ the page under the bar (the About piece, then Tabs) and scroll away with it.
 
 A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` and `BarActions`. A list and the
 right pane use `PaneBar`.
+
+### The Project page
+
+One page for the project (the mock-up: `docs/design/mockups/first-use-fixes.html`, screens A). It replaced Home.
+
+- **A slim top line:** the project's mark and name, whether it runs as a pill that opens Run ("Not running",
+  "Running" with its address), and the one sentence on where it is.
+- **Left, most of the width: the conversation with Lead.** The project's one permanent chat, its message box at
+  its foot. Its head says who it is with and holds one quiet button, "Earlier chats". It has no name, and nothing
+  to rename or delete.
+- **Right, 360 px: where the project is.** Needs you (cards), Working now (stage · what is being done · how long),
+  Done in the last 7 days (the latest five, then "Show all N"), Milestones. A part with nothing in it is not shown:
+  the top line says once that nothing needs you and nothing is being built.
+- **Not on this page:** what is next to build (Build and "Plan it" are on the Roadmap, the Board and a slice's
+  page), and a New chat button.
+- **Nothing is said twice.** A question from a slice's agent is a card in Needs you, never in the conversation. A
+  question Lead itself asks is in the conversation only; it adds one to the count on the rail's Project.
+- **Earlier chats** opens in the side panel: the old chats, one line each (a name and when), with no state, and
+  "Delete chats older than a week" at its foot. A chat opened from it takes the middle, with Back.
 
 ### A slice's page
 
@@ -130,7 +150,20 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
 - **Its top is the page bar:** the chat's name with how it stands and its agent beside it, then More (Rename),
   Outline and "Mark as done".
 - **A question the agent asks is shown once:** as the last thing in its reply, after its summary, with its
-  answers. It is not repeated above the message box.
+  answers. It is not repeated above the message box. Under its answers is a box for the owner's own words
+  ("Something else…") with Send; an answer may carry a quiet second line on what choosing it means.
+- **Several questions asked at once are one deck** (screens B of the mock-up): "1 of 3", one question at a time,
+  each answer kept; Back; one button that is Skip until there is an answer and then Next (Enter in the box does
+  the same; a picked answer moves on by itself); then "Your answers", each to change with a click, a skipped one
+  as a "Skipped" chip; and one Send. Sent, they are one message of the owner's, a line per answer.
+- **A note from Relay** is a quiet box with Relay's accent down its left: "Relay" and the time, what it says, its
+  small buttons and "Not now". At rest its buttons give way to one line: "You chose X" and what Relay did, or "No
+  longer needed". Only in the project's chat.
+- **The agent's memory** is in the message box's own row, after who answers: a small bar and "Lead's memory: 62%
+  used", then a quiet "Start fresh". Plain to 75%, amber from 75%, red from 90%, as the usage bars. An AI tool that
+  reports nothing shows neither.
+- **Where the agent was started fresh** is one quiet line of Relay's across the thread, a rule either side; what
+  came before stays above it.
 - **A chat opens at its end**, on the newest message.
 
 ## The pieces
@@ -155,8 +188,13 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `Table`, `Facts` | Things with the same few facts each; a name and its value down a page. |
 | `PaneBar`, `PageBar`, `BarActions`, `About` | The bar at the top of a pane; the middle pane's; a page's actions laid out by the one rule; what opens the page under the bar. |
 | `Bar` | How far something is. |
+| `MemoryMeter` | An agent's memory beside a chat's message box: a small bar, "Lead's memory: 62% used", and "Start fresh". Its colour is the usage bars' rule (`fullnessTone`). |
+| `RelayNote` | A note from Relay in a conversation: who and when, what it says, its buttons and "Not now"; at rest, one line on what became of it. |
+| `k-proj`, `k-conv`, `k-side` | The Project page: its slim top line, the conversation, the narrow column beside it. Classes only. |
+| `k-acard-q`, `k-own`, `k-deck-*`, `k-rev`, `k-answers` | A question on its card (who asks, the question to four lines); the box for the owner's own words with Send; a deck's head, its Back and Next, the answers to look over, and the answers once sent. Classes only; the rows are the chat's own `k-ask-opt`. |
+| `k-fresh` | The line across a thread where its agent was started fresh. Class only. |
 | `Code`, `Delta`, `FileRow` | A commit or branch name; lines added and removed; one changed file. |
-| `k-hrow-says`, `k-hrow-new` | Home's Done row (stage 5): its line is the slice's one sentence of what it does now, up to two lines; a small dot in Relay's accent before the time while the owner has not opened it. Classes only. |
+| `k-hrow-says`, `k-hrow-new` | The Project page's Done row (stage 5): its line is the slice's one sentence of what it does now, up to two lines; a small dot in Relay's accent before the time while the owner has not opened it. Classes only. |
 | `k-card`, `k-pop`, `k-compose` | Surfaces for a thing with parts of its own: a bordered card with no padding, what opens over the page from a button, and where a message is written. Classes only. |
 | `Empty`, `Hint` | "Nothing here", in a line; small print. |
 | `Line`, `Stack` | Things side by side; things one under another. |
@@ -166,7 +204,8 @@ Rules that go with them:
 - **Panels are never nested.** One level only.
 - **A path is never wrapped.** A file shows its name first and its folder quietly under it.
 - **Lines added and removed are always green and red**, wherever they appear.
-- **A closed panel that holds what is open is opened for it, and can still be closed.** It stays closed until something else in it is opened. "Needs you" opens by itself when something new arrives.
+- **A closed panel that holds what is open is opened for it, and can still be closed.** It stays closed until something else in it is opened.
+- **An answer is never a button cut short.** A question's answers are rows, one to a row, the full width, wrapping; side by side only what is a short verb ("Approve", "Try again").
 - **"Review plan" is always in the bar of a slice and of a milestone.** It opens a chat with Lead about that plan, to talk it through or have it changed. Nothing is built from it.
 
 ## Sizes and colours
@@ -206,10 +245,10 @@ names a `--vscode-*` colour.
 - **A page about one thing starts with where it belongs and how it stands in one quiet line** (a small chip), then
   its name large, then its outcome; then a thin line of steps (Plan — Build — Test — Review — Merging — Done); then
   underlined tabs.
-- **One main button a page, in its bar.** Nothing below repeats it. New chat is an outlined button with a +.
+- **One main button a page, in its bar.** Nothing below repeats it. There is no New chat button: the project has its one conversation, and a chat with one agent starts from that agent's page.
 - **A slice's Overview shows its plan as lists:** its checks (the first six, then "Show all"), its tasks, where it
   fits; the whole plan file opens from its own row, in Relay's viewer.
-- **Running the product is its own section, Product,** not a card on Home.
+- **Running the product is its own section, Run** (named Product until 2026-11-29), not a card on the Project page.
 
 ### How something stands
 
@@ -232,8 +271,11 @@ Grey is "still to come". Relay's indigo marks what is selected, and the one prim
 - **Plain words, the owner's side of the screen.** "Merged into your branch", not "landed". No jargon the owner did
   not use first.
 - **A button says what happens:** "Agree the plan", "Fix it with Lead", "Try again", "Switch back to main".
-- **"Needs you" is short.** It holds slices and questions. A "Needs you" page shows the thing to decide, never chat
-  history.
+- **"Needs you" is short.** It holds only decisions: a question, a failure, a review, a plan to agree. Never a
+  suggestion of Relay's own: that is a note in the conversation. A "Needs you" page shows the thing to decide, never
+  chat history.
+- **The running state has four words:** "Running", "Starting", "Could not start", "Not running": the same on the
+  Project page's pill and on Run.
 
 ## Keeping it this way
 
