@@ -365,6 +365,7 @@ async function main(): Promise<void> {
       root: () => entry.root,
       changed: () => tell('plan'),
       writeSetting: async (key, value) => settings.write(key, value),
+      settings: settings.read,
       topicTitles: () => new Map(knowledge.get().topics.map((topic) => [topic.name, topic.title])),
     }),
   };

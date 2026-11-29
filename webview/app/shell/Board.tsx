@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
-import { AskDialog, ConfirmDialog, Select } from '../kit';
+import { AskDialog, CheckBadge, ConfirmDialog, Select } from '../kit';
 import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, tagOf, type BoardColumn, type SliceEntry } from './model';
 
 /** How a move went: Relay is moving it (the card waits where it was dropped), queued it to start later, or refused. */
@@ -209,6 +209,7 @@ function Card({ entry, waiting, current, lifted, onOpen, onAgree, onOnly, onLift
           {tagOf(entry.milestone.id)}
         </button>
         <span className="k-bcard-num">{entry.n}</span>
+        {entry.slice.checkSize ? <CheckBadge size={entry.slice.checkSize} /> : null}
         {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : null}
       </span>
       <span className="k-bcard-title">{entry.slice.title}</span>

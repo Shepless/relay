@@ -589,4 +589,58 @@ ALTER TABLE slice_events ADD COLUMN actor TEXT NOT NULL DEFAULT 'relay';
 ALTER TABLE git_actions ADD COLUMN actor TEXT NOT NULL DEFAULT 'relay';
 `,
   },
+  {
+    // How big a check a slice's build gets (stage 4, proven by tests): small, normal, ui or risky, as `riskOf` decided it
+    // before the build and again after it (the higher counts). Kept so the thresholds can be tuned from real results.
+    version: 26,
+    sql: `
+ALTER TABLE slices ADD COLUMN tier TEXT;
+`,
+  },
+  {
+    // What a check found (stage 4, D.5): each point a reviewer raised, must or small, with the Coder's answer (fixed, or
+    // disputed with why) and how it was settled. Only the reviewer that raised a point settles it.
+    version: 27,
+    sql: `
+CREATE TABLE review_findings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  loop_id TEXT NOT NULL,
+  reviewer_agent TEXT NOT NULL,
+  shard TEXT NOT NULL DEFAULT '',
+  round INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  file TEXT,
+  line INTEGER,
+  state TEXT NOT NULL DEFAULT 'open',
+  answer TEXT,
+  answer_why TEXT,
+  ruling TEXT,
+  tree_stamp TEXT,
+  created_at INTEGER NOT NULL,
+  settled_at INTEGER
+);
+CREATE INDEX review_findings_loop ON review_findings (loop_id, id);
+CREATE INDEX review_findings_run ON review_findings (run_id, id);
+`,
+  },
+  {
+    // The full test run, timed by Relay when the project is idle (stage 4, D.6), so the suite never grows into a slow
+    // release: its command, how long it took, how many passed and failed, and its slowest tests when the runner says.
+    version: 28,
+    sql: `
+CREATE TABLE test_runs (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  command TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  passed INTEGER,
+  failed INTEGER,
+  slowest_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX test_runs_project ON test_runs (project, started_at);
+`,
+  },
 ];

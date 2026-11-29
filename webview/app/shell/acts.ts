@@ -1,6 +1,6 @@
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone } from '../../../src/shared/contracts/plan';
-import { milestoneWaits } from '../../../src/shared/needs';
+import { OFFER_TESTS_KEY, milestoneWaits, needsOf } from '../../../src/shared/needs';
 import type { Bridge } from '../bridge';
 import type { useFeedback } from '../feedback';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
@@ -37,11 +37,12 @@ export function roadmapActs(bridge: Bridge, feedback: Feedback): RoadmapActions 
     reviewMilestone: (id) => void bridge.host('host.plan.reviewMilestone', { id }).then((answer) => feedback.tell(answer)),
     fixMilestone: (id) => void bridge.host('host.plan.fixWithLead', { milestoneId: id }).then((answer) => feedback.tell(answer, 'Given to Lead. It is merged again by itself when Lead has finished.')),
     settleMilestone: (id, action) => void bridge.host('host.plan.settleFailure', { milestoneId: id, action }).then((answer) => feedback.tell(answer, 'Done. Merging it again.')),
+    setUpTests: (answer) => void bridge.host('host.plan.setUpTests', { answer }).then((said) => feedback.tell(said, answer === 'add' ? 'Added to Side Requests: set up tests for this project.' : 'Not now. Relay will not ask again.')),
   };
 }
 
 /** A slice's own actions that go to the engine (opening things is the screen's own). */
-export type SliceEngineActs = Pick<SliceActions, 'remove' | 'approve' | 'requestChanges' | 'fix' | 'settle' | 'refine' | 'notes' | 'buildWhenReady' | 'unqueue' | 'stop' | 'setAside'>;
+export type SliceEngineActs = Pick<SliceActions, 'remove' | 'approve' | 'requestChanges' | 'fix' | 'settle' | 'replan' | 'refine' | 'notes' | 'buildWhenReady' | 'unqueue' | 'stop' | 'setAside'>;
 export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
   return {
     remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
@@ -49,6 +50,7 @@ export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
     requestChanges: (specPath, text) => void bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent to its builder. It is back in Build.')),
     fix: (specPath) => void bridge.host('host.plan.fixWithLead', { specPath }).then((answer) => feedback.tell(answer, 'Given to Lead. It is tried again by itself when Lead has finished.')),
     settle: (specPath, action) => void bridge.host('host.plan.settleFailure', { specPath, action }).then((answer) => feedback.tell(answer, 'Done. Trying again.')),
+    replan: (specPath) => void bridge.host('host.plan.replanWithLead', { specPath }).then((answer) => feedback.tell(answer, 'Given to Lead. It is built again from the new plan when Lead has finished.')),
     refine: (specPath) => void bridge.host('host.plan.refine', { specPath }).then((answer) => feedback.tell(answer)),
     notes: (specPath, text) =>
       bridge.host('host.slice.notes', { specPath, text }).then((answer) => feedback.tell(answer, answer.ok && answer.value.sentTo ? `Your notes went to ${answer.value.sentTo}.` : 'Your notes were sent.')),
@@ -68,7 +70,23 @@ export function feedOf(plan: Plan | undefined, dashboard: Dashboard | undefined,
   // A question asked in a slice's own chat is that slice's: it is shown on the slice, which then waits for the answer.
   // The rest (a milestone to review or merge, a question of a free chat) are listed by themselves
   const { entries, rest } = withQuestions(entriesOf(plan), chatNeeds({ dashboard }, act));
-  return { entries, others: [...milestoneRows, ...rest] };
+  // (once, for a project with no tests Relay can run: the need is the one list's, needsOf)
+  const offer = needsOf(plan, undefined).some((need) => need.key === OFFER_TESTS_KEY) && roadmap.setUpTests ? [offerRow(roadmap.setUpTests)] : [];
+  return { entries, others: [...milestoneRows, ...rest, ...offer] };
+}
+
+/** The one-time offer to set up a project's tests (D.8): Add it makes a Side Request; Not now is never asked again. */
+function offerRow(answer: (answer: 'add' | 'not_now') => void): InboxRow {
+  return {
+    key: OFFER_TESTS_KEY,
+    status: 'needs',
+    title: 'Set up tests for this project',
+    meta: 'Relay found no command that runs this project’s tests. Until there are some, its slices are “not proven by tests” and each gets a reviewer. Adding it makes a Side Request that sets them up.',
+    actions: [
+      { label: 'Add it', run: () => answer('add') },
+      { label: 'Not now', run: () => answer('not_now') },
+    ],
+  };
 }
 
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;

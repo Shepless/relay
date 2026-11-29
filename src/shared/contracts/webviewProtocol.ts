@@ -191,6 +191,23 @@ export const hostRequests = {
   /** "Commit first": asks for a commit message, commits the user's uncommitted changes with it, and the merge that waited carries on. */
   /** "Fix it with Lead": hands a failed slice or milestone to the agent in charge, with what failed, the output and what was tried; tried again by itself after. */
   'host.plan.fixWithLead': { params: z.object({ milestoneId: z.string().optional(), specPath: z.string().optional() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Settings › Tests: the project's full test run against its budget (its last timed run), and whether effort follows the check's size. */
+  'host.tests.get': {
+    params: z.object({}),
+    result: z.object({
+      last: z.object({ id: z.string(), project: z.string(), command: z.string(), startedAt: z.number(), endedAt: z.number().nullable(), passed: z.number().nullable(), failed: z.number().nullable(), slowest: z.array(z.object({ name: z.string(), ms: z.number() })) }).nullable(),
+      budgetMinutes: z.number(),
+      command: z.string().nullable(),
+      over: z.boolean(),
+      effortFollowsSize: z.boolean(),
+    }),
+  },
+  /** Changes the project's budget for its full test run (minutes), or whether a check's effort follows its size. */
+  'host.tests.set': { params: z.object({ fullRunBudget: z.number().int().min(1).max(60).optional(), effortFollowsSize: z.boolean().optional() }), result: z.object({}) },
+  /** The owner's answer to the one-time "Set up tests for this project": a Side Request that sets them up, or never asked again. */
+  'host.plan.setUpTests': { params: z.object({ answer: z.enum(['add', 'not_now']) }), result: z.object({ problem: z.string().nullable() }) },
+  /** "Let Lead re-plan the slice": its check and its builder could not settle it after two rounds; Lead rewrites its plan, and it is built again from it. */
+  'host.plan.replanWithLead': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The owner settles a failure that was theirs to settle (switch back to the branch, allow the tests); then it is tried again. */
   'host.plan.settleFailure': { params: z.object({ milestoneId: z.string().optional(), specPath: z.string().optional(), action: z.enum(['switch', 'allow']) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.commitFirst': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },

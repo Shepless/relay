@@ -11,7 +11,7 @@ export interface Notice {
 }
 
 /** The kinds of need a notification is shown for (owner, 2026-11-26): a question, a decision, a plan to agree, something agents couldn't settle. */
-const NOTIFIED = new Set<Need['why']>(['answer', 'decision', 'agree', 'failed']);
+const NOTIFIED = new Set<Need['why']>(['answer', 'decision', 'agree', 'failed', 'settle']);
 
 /** What a notification says about a need, or nothing when it is not one that notifies. */
 export function noticeOf(need: Need, plan: Plan | undefined, project: string): Notice | undefined {
@@ -26,6 +26,9 @@ export function noticeOf(need: Need, plan: Plan | undefined, project: string): N
   }
   if (need.why === 'agree' && slice) {
     return { title, body: `Plan to agree: ${slice.title}`, open: { kind: 'slice', specPath: slice.specPath } };
+  }
+  if (need.why === 'settle' && slice) {
+    return { title, body: `Couldn't settle: ${slice.title}`, open: { kind: 'slice', specPath: slice.specPath } };
   }
   if (need.why === 'failed') {
     return slice ? { title, body: `Agents couldn't finish: ${slice.title}`, open: { kind: 'slice', specPath: slice.specPath } } : need.ask ? { title, body: `${need.ask.agent} couldn't finish: ${need.ask.text.split('\n')[0].slice(0, 160)}`, open: { kind: 'chat', sessionId: need.ask.chatId } } : undefined;

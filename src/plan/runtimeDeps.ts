@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getAgentConfigs, variantName } from '../config/AgentConfig';
+import { listBuiltinAgentStatuses } from '../config/Builtins';
 import { upkeepHost } from '../host/knowledgeUpkeep';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { portOwner } from '../runtime/product/portOwner';
 import { recordsRoot } from '../runtime/records';
+import { effortFor } from '../runtime/review/risk';
 import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
 import { CHECK_KIND_WORD, SLICE_PLAN_FORMAT, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
@@ -13,10 +15,11 @@ import { listRunReceipts } from '../roadmap/Receipts';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import type { readSettings } from '../shared/settings';
-import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
+import { areaOwners, areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { appendNote, createArea } from '../team/Knowledge';
 import { fitKnowledge } from '../team/KnowledgeInjection';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
+import { isFastTierModel, routeOrder } from '../team/ModelRouting';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { relayDir } from '../utils/RelayHome';
 import { workspaceFolders } from '../utils/Workspace';
@@ -29,7 +32,7 @@ import { loadWorkflows, workflowDirs } from '../workflows/WorkflowDefinitions';
 const RELAY_TOOLS_NOTE = `<relay-tools>
 Relay's own tools never wait for another agent. A call returns at once; you end your turn; the result arrives later as a new message that starts your next turn. Never wait in a loop and never poll.
 - A change to the project, asked for in a chat with the user: write it as a slice with slice_save, in the milestone it belongs to, or in Side Requests when none fits, then start it with slice_build. Relay builds, tests and reviews it, and the user sees it on their Roadmap and Board. However small the change, it is a slice: you never edit the project yourself.
-- Building a slice you were given to build: review_loop_start. Relay runs the project check itself; do not run the full check yourself when it will.
+- A slice, once started, is built by Relay itself: the Coder builds it and writes the tests that prove its checks, Relay runs the tests, and a check sized to the change looks at it. You do not start its build, tests or review; you are told when it is done or needs something. Relay runs the project check itself; do not run the full check yourself when it will.
 - A mock-up to look at before a build: save_design; a written report: write_report. Both are kept in Relay's records for the project, not in the project, so they need no slice.
 - Research, a diagnosis or a design question for another agent: run_create, then task_create, then worker_start. Its report arrives as a message. In a chat with the user, those helpers only look and answer; a change they find is needed becomes a slice.
 - A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
@@ -83,6 +86,12 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
     const own = configs[session.agentName];
     return typeof routed === 'string' && own?.definition && routed !== own.definition.agent ? (configs[variantName(session.agentName, routed)] ?? own) : own;
   };
+  /**
+   * Whether the owner chose an agent's model themselves: it is not the model Relay ships it with (an agent of their
+   * own, or a built-in whose model they changed). Their choice wins over the effort a check's size asks for (D.7).
+   */
+  const shipped = new Map(listBuiltinAgentStatuses(options.installRoot).map((status) => [status.name, /^model:\s*(.+?)\s*$/m.exec(status.shippedText)?.[1]]));
+  const ownModel = (agentName: string, model: string | undefined) => !shipped.has(agentName) || shipped.get(agentName) !== model;
   /** What the route picker needs to know about an agent: its options, the AI tools set up, and their usage. */
   const routeQuestion = (agentName: string) => {
     const configs = getAgentConfigs();
@@ -167,6 +176,22 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
           return { spec: spec.bodyHash, verifier: '', results };
         },
       },
+      // How a slice's plan says it is built: the paths it may change (its own, else its roadmap line's), the reviewers the
+      // Lead named in it, and its title
+      slicePlan: (root, specPath) => {
+        const spec = readSliceSpec(root, specPath);
+        if (typeof spec === 'string') {
+          return undefined;
+        }
+        const listed = (() => {
+          try {
+            return loadWorkspaceRoadmap(root).milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.specPath === specPath.replace(/\\/g, '/'));
+          } catch {
+            return undefined;
+          }
+        })();
+        return { title: spec.title || listed?.title, lanes: spec.lanes.length ? spec.lanes : (listed?.lanes ?? []), reviewers: spec.reviewers };
+      },
       // Reviewers approved a spec: it is marked as agreed, unless it was edited after they read it
       specApproved: ({ root, specPath, specText }) => {
         const problem = agreeSpec(root, specPath, specText);
@@ -232,6 +257,12 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         }
         return required;
       },
+      // The size of a check (D.4) reads the same path rules, and the paths of the topics the UI designer looks after
+      riskRules: () => {
+        const areas = projectAreas();
+        const ui = new Set([...areaOwners().entries()].filter(([, owners]) => owners.includes('UIDesigner')).map(([name]) => name));
+        return { reviewed: areas.filter((area) => (area.requireReview ?? []).length).flatMap((area) => area.include), uiPaths: areas.filter((area) => ui.has(area.name)).flatMap((area) => area.include) };
+      },
       // A window reload or close mid-job does not end the job: Relay carries on when the window is back
       // (always: the setting that turned it off was removed, 2026-11-27; tests may still turn it off)
       continueAfterRestart: options.continueAfterRestart ?? true,
@@ -240,6 +271,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       // Approved work of a slice is merged by the engine itself (the setting can turn this off)
       autoMerge: () => (options.autoMerge ? options.autoMerge() : settings.addWhenChecked()),
       outcomeReview: () => settings.outcomeReview(),
+      fullRunBudget: () => settings.fullRunBudget(),
       // The project's roadmap as its files say it now: which milestone a slice belongs to, and when a milestone's slices are all done
       roadmapFor: (project) => {
         try {
@@ -273,6 +305,19 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
         const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
         const pick = pickRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } });
+        // A check's effort follows its size (D.7), unless the owner chose this agent's model themselves
+        const sized = settings.effortFollowsSize() && !ownModel(agentName, definition.model) ? effortFor('review', need.tier) : undefined;
+        if (sized?.fast) {
+          // (the agent's own fast option first, else a fast model the team uses on its own AI tool)
+          const listed = routeOrder(definition, question.runners).find((route) => question.runners.includes(route.runner) && isFastTierModel(route.model));
+          const fast = listed ?? ((model) => model && { runner: definition.agent, model })(question.modelsOf(definition.agent).find((model) => isFastTierModel(model)));
+          const on = fast || { runner: pick?.runner ?? definition.agent, model: pick?.model ?? definition.model };
+          return { runner: on.runner, runnerKind: kindOf(on.runner), model: on.model, effort: 'low', why: `A quick evidence check: ${definition.name} runs on ${[on.runner, on.model].filter(Boolean).join(' · ')} at low effort.`, tag: 'quick evidence check' };
+        }
+        if (sized?.effort) {
+          const on = pick ?? { runner: definition.agent, model: definition.model, why: '', tag: '' };
+          return { ...on, runnerKind: kindOf(on.runner), effort: sized.effort, why: `${on.why ? `${on.why} ` : ''}A risky change is checked at high effort.`, tag: on.tag || 'a risky change, at high effort' };
+        }
         return pick && { ...pick, runnerKind: kindOf(pick.runner) };
       },
       // Where a chat carries on when a usage limit cut its reply off: the agent's next option with room

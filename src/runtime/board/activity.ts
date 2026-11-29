@@ -1,7 +1,8 @@
 import { stepTitle } from '../../shared/steps';
-import type { ActivityEntry, ActivityKind, ActivityPart, FileHistoryRow } from '../../shared/contracts/slices';
+import { CHECK_WORD, type ActivityEntry, type ActivityKind, type ActivityPart, type FileHistoryRow } from '../../shared/contracts/slices';
 import type { Item, Session } from '../../shared/contracts/journal';
-import type { Dispatch, Loop, Run, Task } from '../../shared/contracts/orchestration';
+import type { Dispatch, Loop, ReviewFinding, Run, Task } from '../../shared/contracts/orchestration';
+import type { ReportedProof } from '../orchestration/Orchestrator';
 import { isWorking } from '../activity';
 import type { FileChanges } from '../slices/FileChanges';
 import type { SliceRecords } from '../slices/SliceRecords';
@@ -29,6 +30,20 @@ const firstLine = (text: string) => text.split('\n').find((line) => line.trim())
 const names = (list: string[]): ActivityPart[] => list.flatMap((one, index) => [...(index === 0 ? [] : [words(index === list.length - 1 ? ' and ' : ', ')]), name(one)]);
 const files = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
 
+/** How big a slice's check is, as its step is headed (D.4, decision 9): "Check: Small". */
+const TIER_WORD: Record<string, string> = CHECK_WORD;
+/** The step a look of a slice's check is under: "Check: Small", "Check: Normal · round 2". */
+const checkStep = (loop: Loop, look: number) => `Check${TIER_WORD[String(loop.config.tier)] ? `: ${TIER_WORD[String(loop.config.tier)]}` : ''}${look > 1 ? ` · round ${look}` : ''}`;
+/** A point a check raised, as its Activity unfolds it: how much it matters, where, what, the builder's answer and the ruling. */
+const pointOf = (finding: ReviewFinding, builder: string): NonNullable<NonNullable<ActivityEntry['detail']>['findings']>[number] => ({
+  severity: finding.severity,
+  where: finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ''}` : null,
+  text: finding.text,
+  state: finding.state,
+  answer: finding.answer ? { state: finding.answer, why: finding.answerWhy, by: builder } : null,
+  ruling: finding.answer === 'disputed' && (finding.state === 'dropped' || finding.ruling) ? { state: finding.state === 'dropped' ? 'dropped' : finding.state === 'fixed' ? 'fixed' : 'kept', why: finding.ruling } : null,
+});
+
 /** The kinds of a step's tool that are "every step": files read and commands run (never thinking, never the agent's own writing). */
 const EVERY = new Set(['read', 'search', 'fetch', 'execute']);
 
@@ -41,7 +56,7 @@ const EVERY = new Set(['read', 'search', 'fetch', 'execute']);
  * command run, from the agents' chats while they are kept) are entries of kind 'step', placed before the entry they
  * led to. Agents' thinking is never in it.
  */
-export function activityOf(deps: ActivityDeps, project: string, specPath: string, plan?: { /** The plan as agreed (markdown). */ text: string; checks: number; agreed: boolean }): ActivityEntry[] {
+export function activityOf(deps: ActivityDeps, project: string, specPath: string, plan?: { /** The plan as agreed (markdown). */ text: string; checks: number; agreed: boolean; /** Its checks, by number, with the proof each asks for. */ items?: { n: number; text: string; proof?: string }[] }): ActivityEntry[] {
   const { store, journal, sliceRecords, fileChanges } = deps;
   const record = sliceRecords.get(project, specPath);
   if (!record) {
@@ -63,11 +78,16 @@ export function activityOf(deps: ActivityDeps, project: string, specPath: string
     if (index === 0 && plan) {
       add({ at: run.createdAt, step: 'Plan', kind: 'plan', actors: [plan.agreed ? YOU : RELAY], parts: [words(`${plan.agreed ? 'agreed the plan' : 'took the plan'}${plan.checks ? ` · ${plan.checks} check${plan.checks === 1 ? '' : 's'}` : ''}`)], detail: plan.text.trim() ? { text: plan.text } : null });
     }
-    // Relay hands the build to the agent in charge, with its brief (what its chat was asked that names the plan, or the job's own words)
-    const brief = lead ? journal.listItems(lead.id).find((item) => item.kind === 'user_message' && item.createdAt >= run.createdAt - 1000 && String(item.payload.text ?? '').includes(specPath))?.payload.text : undefined;
-    add({ at: run.createdAt, step: 'Build', kind: 'handover', actors: [RELAY], parts: [words('handed the build to '), name(lead?.agentName ?? 'its lead')], detail: { text: typeof brief === 'string' ? brief : run.objective } });
     const tasks = store.listTasks(run.id).sort((a, b) => a.createdAt - b.createdAt);
     const builds = tasks.filter((task) => task.role === 'build');
+    // Relay hands the build over: straight to its builder when Relay runs the pipeline itself (D.1), else to the agent in
+    // charge, with its brief (what its chat was asked that names the plan, or the job's own words)
+    const byRelay = loops[0]?.config.byRelay === true;
+    const first = byRelay ? builds[0] : undefined;
+    const brief = lead ? journal.listItems(lead.id).find((item) => item.kind === 'user_message' && item.createdAt >= run.createdAt - 1000 && String(item.payload.text ?? '').includes(specPath))?.payload.text : undefined;
+    add({ at: run.createdAt, step: 'Build', kind: 'handover', actors: [RELAY], parts: [words('handed the build to '), name(byRelay ? String(loops[0].config.builder ?? 'its builder') : (lead?.agentName ?? 'its lead'))], detail: { text: first ? first.spec : typeof brief === 'string' ? brief : run.objective } });
+    /** The look of the check before a moment of a loop: the latest round its reviewers gave a verdict in. */
+    const lookBefore = (loop: Loop | undefined, at: number) => Math.max(1, ...store.listReviews(run.id).filter((review) => review.shard !== 'spec' && review.createdAt >= (loop?.createdAt ?? 0) && review.createdAt <= at).map((review) => review.round));
     const loopOf = (task: Task): Loop | undefined => loops.find((loop) => ((loop.config.tasks as string[] | undefined) ?? []).includes(task.id)) ?? loops.filter((loop) => loop.createdAt <= task.createdAt).at(-1);
     const builder = (task: Task) => store.listDispatches(task.id).at(-1);
     for (const [at, task] of builds.entries()) {
@@ -76,10 +96,15 @@ export function activityOf(deps: ActivityDeps, project: string, specPath: string
       const reviewers = (((loop?.config.progress as { input?: { reviewers?: { agent: string }[] } } | undefined)?.input?.reviewers ?? []) as { agent: string }[]).map((one) => one.agent);
       const who = builder(task)?.agentName ?? 'its builder';
       const n = tryOf(task.createdAt);
-      const fixing = /: address the review \(round \d+\)$/.test(task.title) ? 'review' : /: fix the failing check \(round \d+\)$/.test(task.title) ? 'tests' : undefined;
-      if (fixing) {
-        add({ at: task.createdAt, step: fixing === 'review' ? 'Code Review' : 'Test', try: Math.max(1, n - 1), kind: 'sentback', actors: [RELAY], parts: [words('sent it back to '), name(who), words(` · try ${n}${loop ? ` of ${loop.maxRounds}` : ''}`)], detail: { text: task.spec } });
-      } else {
+      const fixing = /: address the review \(round \d+\)$/.test(task.title) ? 'review' : /: fix the failing check \(round \d+\)$/.test(task.title) ? 'tests' : /: make the small fixes \(round \d+\)$/.test(task.title) ? 'small' : undefined;
+      const result = (task.result ?? {}) as ReportedProof;
+      const findings = loop ? store.listFindings({ loopId: loop.id }) : [];
+      // (the points it was given, each with its answer: what a fix unfolds to)
+      const answered = (result.answers ?? []).map((answer) => findings.find((finding) => finding.id === answer.finding)).filter((finding): finding is ReviewFinding => !!finding);
+      if (fixing === 'review' || fixing === 'tests') {
+        const given = fixing === 'review' ? findings.filter((finding) => finding.createdAt < task.createdAt && finding.round === lookBefore(loop, task.createdAt)) : [];
+        add({ at: task.createdAt, step: fixing === 'review' ? 'Build' : 'Test', try: fixing === 'review' ? n : Math.max(1, n - 1), kind: 'sentback', actors: [RELAY], parts: [words('sent it back to '), name(who), words(`${given.length ? ` with the ${given.length} finding${given.length === 1 ? '' : 's'}` : ''} · try ${n}${loop ? ` of ${loop.maxRounds}` : ''}`)], detail: { text: task.spec } });
+      } else if (!fixing && task !== first) {
         add({ at: task.createdAt, step: 'Build', try: n, kind: 'handover', actors: [{ name: caller?.agentName ?? lead?.agentName ?? 'Lead', sessionId: kept(caller?.id) }], parts: [words(at === 0 ? 'handed it to ' : 'handed it back to '), name(who), ...(reviewers.length ? [words(', with '), ...names(reviewers), words(' to review it')] : [])], detail: { text: task.spec } });
       }
       const go = builder(task);
@@ -89,38 +114,114 @@ export function activityOf(deps: ActivityDeps, project: string, specPath: string
         const removed = changed.reduce((sum, file) => sum + file.removed, 0);
         const summary = (task.result as { summary?: unknown } | null)?.summary;
         const failed = go.state === 'failed';
+        const disputed = (result.answers ?? []).filter((answer) => answer.answer === 'disputed').length;
+        const fixed = (result.answers ?? []).length - disputed;
+        const did = failed
+          ? 'could not build it'
+          : fixing === 'small'
+            ? `made the small fix${answered.length > 1 ? 'es' : ''}`
+            : fixing === 'review'
+              ? result.answers?.length
+                ? [fixed ? `fixed ${fixed} finding${fixed === 1 ? '' : 's'}` : '', disputed ? `disputed ${disputed}` : ''].filter(Boolean).join(' and ')
+                : 'fixed what the check asked for'
+              : fixing === 'tests'
+                ? 'fixed the failing tests'
+                : 'built it';
         add({
           at: go.endedAt,
-          step: 'Build',
+          // (small fixes are part of the check that asked for them: no second check follows)
+          step: fixing === 'small' && loop ? checkStep(loop, lookBefore(loop, task.createdAt)) : 'Build',
           try: n,
           kind: failed ? 'failed' : 'built',
           actors: [{ name: go.agentName, sessionId: kept(go.sessionId) }],
-          parts: [words(failed ? 'could not build it' : fixing === 'review' ? 'fixed what the reviews asked for' : fixing === 'tests' ? 'fixed the failing tests' : 'built it'), ...(changed.length ? [words(` · ${files(changed.length)} `), { added, removed }] : [])],
-          detail: changed.length ? { files: changed } : failed && typeof summary === 'string' ? { text: summary } : null,
+          parts: [words(did), ...(changed.length ? [words(` · ${files(changed.length)} `), { added, removed }] : [])],
+          detail: changed.length || answered.length ? { ...(changed.length ? { files: changed } : {}), ...(answered.length ? { findings: answered.map((finding) => ({ ...pointOf(finding, who), ruling: null })) } : {}) } : failed && typeof summary === 'string' ? { text: summary } : null,
           links: { runId: run.id },
         });
+        // The tests it names for the plan's checks (D.3): each check proved by tests, with its test, new or reused
+        if (!failed && result.covers?.length) {
+          const proven = (plan?.items ?? []).filter((item) => item.proof === 'tests');
+          const items = proven.length ? proven : [...new Set(result.covers.map((cover) => cover.item))].map((item) => ({ n: item, text: `Check ${item}` }));
+          const covered = new Set(result.covers.map((cover) => cover.item));
+          const fresh = result.covers.filter((cover) => !cover.reused).length;
+          const reused = result.covers.length - fresh;
+          const which = covered.size === items.length ? (covered.size === 1 ? `check ${[...covered][0]}` : `its ${covered.size} checks`) : `${covered.size} of ${items.length} checks`;
+          const tests = result.covers.length === 1 ? 'test' : 'tests';
+          add({
+            at: go.endedAt + 1,
+            step: 'Build',
+            try: n,
+            kind: 'covers',
+            actors: [{ name: go.agentName, sessionId: kept(go.sessionId) }],
+            parts: [words(`covered ${which} with ${reused ? `${result.covers.length} ${tests} · ${[fresh ? `${fresh} new` : '', `${reused} reused`].filter(Boolean).join(', ')}` : `${result.covers.length} new ${tests}`}`)],
+            detail: { covers: items.map((item) => ({ n: item.n, text: item.text, tests: result.covers?.filter((cover) => cover.item === item.n).map((cover) => ({ test: cover.test, reused: cover.reused })) ?? [] })) },
+          });
+        }
       }
     }
-    // Each round of review: handed over once, and what its reviewers ruled, one entry for each verdict
+    // Each look of the check: handed over once (the quick evidence check, the check, or a second look at its own points),
+    // then what each reviewer found, each point with how it stands
     const reviewTasks = tasks.filter((task) => task.role === 'review' && !task.title.startsWith('Sign off'));
     const roundOf = (task: Task) => Number(/\(round (\d+)\)$/.exec(task.title)?.[1] ?? 1);
-    for (const round of [...new Set(reviewTasks.map(roundOf))]) {
-      const asked = reviewTasks.filter((task) => roundOf(task) === round);
-      const at = asked[0].createdAt;
-      const agents = [...new Set(asked.map((task) => store.listDispatches(task.id).at(-1)?.agentName).filter((agent): agent is string => !!agent))];
-      add({ at, step: 'Code Review', try: tryOf(at), kind: 'handover', actors: [RELAY], parts: [words('handed the review to '), ...names(agents.length ? agents : ['its reviewers']), words(` · round ${round}`)], detail: { text: asked[0].spec } });
+    for (const loop of loops) {
+      const mine = reviewTasks.filter((task) => loopOf(task)?.id === loop.id);
+      for (const look of [...new Set(mine.map(roundOf))]) {
+        const asked = mine.filter((task) => roundOf(task) === look);
+        const at = asked[0].createdAt;
+        const agents = [...new Set(asked.map((task) => store.listDispatches(task.id).at(-1)?.agentName).filter((agent): agent is string => !!agent))];
+        const theirs = store.listFindings({ loopId: loop.id }).filter((finding) => agents.includes(finding.reviewerAgent) && finding.round < look);
+        const parts =
+          look > 1
+            ? [words('asked '), ...names(agents.length ? agents : ['its reviewers']), words(` to look again at ${agents.length === 1 ? 'its' : 'their'} own ${theirs.length} point${theirs.length === 1 ? '' : 's'}, with the change since`)]
+            : loop.config.tier === 'small'
+              ? [words('handed the quick evidence check to '), ...names(agents.length ? agents : ['its reviewer']), words(' · fast model, low effort')]
+              : [words('handed the check to '), ...names(agents.length ? agents : ['its reviewers'])];
+        add({ at, step: checkStep(loop, look), try: tryOf(at), kind: 'handover', actors: [RELAY], parts, detail: { text: asked[0].spec } });
+      }
     }
     const reviews = store.listReviews(run.id).filter((review) => review.shard !== 'spec');
-    for (const round of [...new Set(reviews.map((review) => review.round))]) {
-      for (const verdict of ['changes_needed', 'failed', 'approved'] as const) {
-        const ruled = reviews.filter((review) => review.round === round && review.verdict === verdict);
-        if (!ruled.length) {
-          continue;
+    const loopAt = (at: number) => loops.filter((loop) => loop.createdAt <= at).at(-1);
+    const actorOf = (review: (typeof reviews)[number]) => ({ name: review.reviewerAgent, sessionId: kept(review.dispatchId ? store.getDispatch(review.dispatchId)?.sessionId : null) });
+    for (const loop of loops) {
+      const mine = reviews.filter((review) => loopAt(review.createdAt)?.id === loop.id);
+      const findings = store.listFindings({ loopId: loop.id });
+      for (const look of [...new Set(mine.map((review) => review.round))]) {
+        const step = checkStep(loop, look);
+        const ruled = mine.filter((review) => review.round === look);
+        // (what each reviewer said of its own disputed points, as it looked again)
+        for (const review of ruled.filter((one) => one.verdict !== 'failed')) {
+          const settled = findings.filter((finding) => finding.reviewerAgent === review.reviewerAgent && finding.shard === review.shard && finding.round < look && finding.answer === 'disputed' && (finding.ruling || finding.state === 'dropped' || finding.state === 'open'));
+          if (look > 1 && settled.length) {
+            const word = (finding: ReviewFinding) => (finding.state === 'dropped' ? 'dropped' : finding.state === 'fixed' ? 'fixed' : 'kept');
+            add({ at: review.createdAt - 1, step, try: tryOf(review.createdAt), kind: 'ruled', actors: [actorOf(review)], parts: [words(`ruled on the disputed finding${settled.length === 1 ? '' : 's'}: ${[...new Set(settled.map(word))].join(', ')}`)], detail: { findings: settled.map((finding) => pointOf(finding, String(loop.config.builder ?? 'Builder'))) } });
+          }
         }
-        const at = Math.max(...ruled.map((review) => review.createdAt));
-        const actors = [...new Map(ruled.map((review) => [review.reviewerAgent, { name: review.reviewerAgent, sessionId: kept(review.dispatchId ? store.getDispatch(review.dispatchId)?.sessionId : null) }])).values()];
-        const said = ruled.filter((review) => review.said?.trim()).map((review) => ({ agent: review.reviewerAgent, text: review.said as string }));
-        add({ at, step: 'Code Review', try: tryOf(at), kind: verdict === 'approved' ? 'approved' : verdict === 'failed' ? 'failed' : 'asked', actors, parts: [words(`${verdict === 'approved' ? 'approved' : verdict === 'failed' ? 'could not review it' : 'asked for changes'} · round ${round}`)], detail: said.length ? { said } : null });
+        for (const verdict of ['changes_needed', 'failed', 'approved'] as const) {
+          const said = ruled.filter((review) => review.verdict === verdict);
+          if (!said.length) {
+            continue;
+          }
+          const raised = (review: (typeof said)[number]) => findings.filter((finding) => finding.reviewerAgent === review.reviewerAgent && finding.shard === review.shard && finding.round === look);
+          // Each reviewer that raised points is an entry of its own, with them; the rest are said together
+          const withPoints = verdict === 'failed' ? [] : said.filter((review) => raised(review).length);
+          for (const review of withPoints) {
+            const points = raised(review);
+            const musts = points.filter((finding) => finding.severity === 'must').length;
+            const smalls = points.length - musts;
+            const count = [musts ? `${musts} must` : '', smalls ? `${smalls} small` : ''].filter(Boolean).join(', ');
+            add({ at: review.createdAt, step, try: tryOf(review.createdAt), kind: verdict === 'approved' ? 'withfixes' : 'asked', actors: [actorOf(review)], parts: [words(verdict === 'approved' ? `approved with ${smalls} small fix${smalls === 1 ? '' : 'es'}` : `asked for changes · ${count}`)], detail: { findings: points.map((finding) => ({ ...pointOf(finding, String(loop.config.builder ?? 'Builder')), answer: null, ruling: null })) } });
+          }
+          const rest = said.filter((review) => !withPoints.includes(review));
+          if (!rest.length) {
+            continue;
+          }
+          const at = Math.max(...rest.map((review) => review.createdAt));
+          const actors = [...new Map(rest.map((review) => [review.reviewerAgent, actorOf(review)])).values()];
+          const spoke = rest.filter((review) => review.said?.trim()).map((review) => ({ agent: review.reviewerAgent, text: review.said as string }));
+          // (approved on a second look: the musts it raised before, now fixed)
+          const fixedMusts = verdict === 'approved' && look > 1 ? findings.filter((finding) => rest.some((review) => review.reviewerAgent === finding.reviewerAgent && review.shard === finding.shard) && finding.round < look && finding.severity === 'must' && finding.state === 'fixed').length : 0;
+          add({ at, step, try: tryOf(at), kind: verdict === 'approved' ? 'approved' : verdict === 'failed' ? 'failed' : 'asked', actors, parts: [words(verdict === 'approved' ? `approved${fixedMusts ? ` · its ${fixedMusts} must${fixedMusts === 1 ? '' : 's'} fixed` : ''}` : verdict === 'failed' ? 'could not check it' : 'asked for changes')], detail: spoke.length && verdict !== 'approved' ? { said: spoke } : null });
+        }
       }
     }
     // Relay's test runs: in a try, or, once the build was approved, on the work as it is being added
@@ -129,13 +230,18 @@ export function activityOf(deps: ActivityDeps, project: string, specPath: string
       const at = check.endedAt ?? check.startedAt;
       const passed = check.state === 'passed';
       const count = passed ? check.passCount : check.failCount;
+      const loop = loopAt(check.startedAt);
+      const ownBuilds = builds.filter((task) => loop && loopOf(task)?.id === loop.id && task.createdAt <= check.startedAt);
+      // (the run after small fixes is part of the check that asked for them)
+      const fixingSmall = ownBuilds.find((task) => /: make the small fixes \(round \d+\)$/.test(task.title));
+      const covering = new Set(ownBuilds.flatMap((task) => ((task.result ?? {}) as ReportedProof).covers?.map((cover) => cover.test) ?? [])).size;
       add({
         at,
-        step: check.startedAt >= approvedAt ? 'Merging' : 'Test',
+        step: check.startedAt >= approvedAt ? 'Merging' : fixingSmall && loop ? checkStep(loop, lookBefore(loop, fixingSmall.createdAt)) : 'Test',
         try: tryOf(at),
         kind: passed ? 'passed' : 'failed',
         actors: [RELAY],
-        parts: [words(check.state === 'not_started' ? 'could not run ' : 'ran '), { code: check.command }, words(check.state === 'not_started' ? '' : passed ? (count !== null ? ` · ${count} passed` : ' · passed') : count !== null ? ` · ${count} failed` : ' · failed')],
+        parts: [words(check.state === 'not_started' ? 'could not run ' : 'ran '), { code: check.command }, words(check.state === 'not_started' ? '' : passed ? `${count !== null ? ` · ${count} passed` : ' · passed'}${covering && !fixingSmall && check.startedAt < approvedAt ? `, the ${covering === 1 ? 'covering test' : `${covering} covering tests`} among them` : ''}` : count !== null ? ` · ${count} failed` : ' · failed')],
         detail: !passed && check.tail ? { text: `\`\`\`\n${check.tail.slice(-1500)}\n\`\`\`` } : null,
       });
     }

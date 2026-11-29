@@ -220,6 +220,18 @@
           "default": "never",
           "description": "When you review an outcome yourself before it is merged. You judge whether it does what you asked, from the evidence; you are never asked to read code."
         },
+        "relay.review.effortFollowsSize": {
+          "type": "boolean",
+          "default": true,
+          "description": "A check's agents think as hard as its size asks: the quick evidence check of a small slice on a fast model at low effort, a risky slice's check at high effort. An agent whose model you chose yourself runs as you chose."
+        },
+        "relay.tests.fullRunBudget": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 60,
+          "description": "Minutes the project's full test run may take. Relay times it while nothing is being built; over budget, it files one Side Request to bring it back under."
+        },
         "relay.plan.review": {
           "type": "string",
           "enum": [

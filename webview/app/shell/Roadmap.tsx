@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { milestoneProgress } from '../../../src/shared/needs';
+import { CheckBadge } from '../kit';
 import { ACTION_WORD, actionOf, boardColumnOf, standingOf, tagOf, type SliceEntry } from './model';
 
 /** A slice's box, and the room between boxes and around a milestone's slices. */
 const W = 210;
-const H = 68;
+const H = 90;
 const GAP_X = 56;
 const GAP_Y = 14;
 const PAD = 20;
@@ -48,6 +49,12 @@ function SliceBox({ data }: NodeProps<Node<SliceData>>) {
         {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : <span>{stands.word}</span>}
       </span>
       <span className="k-map-title">{entry.slice.title}</span>
+      {/* (the size of its check, at its foot: the one badge the Board's card and the slice's page show too) */}
+      {entry.slice.checkSize ? (
+        <span className="k-map-foot">
+          <CheckBadge size={entry.slice.checkSize} />
+        </span>
+      ) : null}
       {/* (where its arrows meet it: in from the left, out to the right; not shown, nothing is joined by hand) */}
       <Handle type="target" position={Position.Left} isConnectable={false} className="k-map-handle" />
       <Handle type="source" position={Position.Right} isConnectable={false} className="k-map-handle" />

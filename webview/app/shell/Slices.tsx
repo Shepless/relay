@@ -7,7 +7,7 @@ import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Box, Changes, Code, Delta, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
+import { About, BarActions, Box, Changes, CheckBadge, Code, Delta, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -42,6 +42,8 @@ export interface SliceActions {
   fix?(specPath: string): void;
   /** The owner settles a failure that was theirs to settle (allow the tests); then it is tried again. */
   settle?(specPath: string, action: 'switch' | 'allow'): void;
+  /** "Let Lead re-plan the slice": its check and its builder could not settle it; Lead rewrites its plan and it is built again. */
+  replan?(specPath: string): void;
   /** Running the product, for a slice the owner reviews: what can be run and what is running, with start, stop and open. */
   run?: Running;
   /** "Review plan": a chat with the agent in charge about this slice's plan, to talk it through or change it. */
@@ -64,22 +66,26 @@ export interface SliceActions {
  * one thing only the owner can do when it is theirs to settle, otherwise "Fix it with Lead" and "Try again" with
  * what trying again runs.
  */
-export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, more }: { reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Other buttons, after its own. */ more?: ReactNode }) {
+export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, onReplan, onStop, more }: { reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Its check and its builder could not settle it: Lead re-plans it, or it is stopped (D.2). */ onReplan?(): void; onStop?(): void; /** Other buttons, after its own. */ more?: ReactNode }) {
   const owner = failure?.owner ?? null;
   const yours = owner === 'commit' && onCommit;
+  // (after two rounds of checking: the owner's choice between a new plan and stopping, never a reading of the code)
+  const settle = owner === 'settle';
+  const tried = settle ? (failure?.sides ?? []).flatMap((side) => [{ agent: `${side.reviewer} still wants`, said: side.wants }, ...(side.says ? [{ agent: `${side.builder} says`, said: side.says }] : [])]) : (failure?.tried ?? []);
   return (
-    <section className={`k-box${yours ? '' : ' k-box-bad'} rl-failure`}>
+    <section className={`k-box${yours ? '' : settle ? ' k-box-needs' : ' k-box-bad'} rl-failure`}>
       <div className="k-line">
-        <span className={`k-chip k-chip-accent ${yours ? 'k-chip-needs' : 'k-chip-bad'}`}>{yours ? 'Commit first' : 'Failed'}</span>
+        <span className={`k-chip k-chip-accent ${yours || settle ? 'k-chip-needs' : 'k-chip-bad'}`}>{yours ? 'Commit first' : settle ? 'Needs you' : 'Failed'}</span>
+        {settle ? <span className="k-hint">after 2 rounds of checking</span> : null}
       </div>
       <h3>{sentence(reason)}</h3>
       {children}
-      {failure?.tried.length ? (
+      {tried.length ? (
         <div className="rl-tried">
           <div className="k-label">
-            <span>What Relay tried first</span>
+            <span>{settle ? 'Where they stand' : 'What Relay tried first'}</span>
           </div>
-          {failure.tried.map((tried, index) => (
+          {tried.map((tried, index) => (
             <div key={index} className="rl-tried-row">
               <b>{tried.agent}</b>
               <Markdown text={tried.said} />
@@ -97,7 +103,16 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
         </details>
       ) : null}
       <div className="k-line">
-        {owner === 'switch' && onSettle && failure?.branch ? (
+        {settle ? (
+          <>
+            <Button variant="primary" title="Lead gets the slice, the findings and both sides, rewrites its plan as a new revision, and the slice is built again from there" onClick={onReplan}>
+              Let Lead re-plan the slice
+            </Button>
+            <Button title="Marks it stopped; its copy is kept until you delete the slice" onClick={onStop}>
+              Stop the slice
+            </Button>
+          </>
+        ) : owner === 'switch' && onSettle && failure?.branch ? (
           <Button variant="primary" title={`Switches your project to ${failure.branch}, then merges it again`} onClick={() => onSettle('switch')}>
             Switch back to {failure.branch}
           </Button>
@@ -118,7 +133,7 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
             Fix it with Lead
           </Button>
         ) : null}
-        {owner !== 'rebuild' ? (
+        {owner !== 'rebuild' && !settle ? (
           <Button variant={owner || onFix ? 'secondary' : 'primary'} title={failure?.again} onClick={onAgain}>
             Try again
           </Button>
@@ -521,6 +536,8 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
           onFix={act.fix ? () => act.fix?.(slice.specPath) : undefined}
           onSettle={act.settle ? (action) => act.settle?.(slice.specPath, action) : undefined}
           onCommit={act.setAside ? { label: 'Keep my changes aside and merge it', title: 'Your uncommitted changes are kept in git\'s stash, its work is merged, and its chat puts yours back on top', run: () => act.setAside?.(slice.specPath) } : undefined}
+          onReplan={() => act.replan?.(slice.specPath)}
+          onStop={() => act.stop?.(slice.specPath)}
           more={chatButton}
         >
           {unmet.length ? (
@@ -725,7 +742,7 @@ export function Steps({ entry, history, now }: { entry: SliceEntry; history: Sli
         const state = phase === 'done' || index < at ? 'past' : index !== at ? (sentBack ? 'back' : 'ahead') : phase === 'failed' ? 'bad' : phase === 'stopped' ? 'stopped' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
         const when = name === 'plan' ? undefined : reached[name];
         return (
-          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : state === 'stopped' ? ' You stopped it here; its work is kept.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
+          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}${/[.?!]$/.test(PHASE_MEANS[name]) ? '' : '.'}${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : state === 'stopped' ? ' You stopped it here; its work is kept.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
             {state === 'now' && name !== 'plan' ? <StatusDot tone="work" /> : sentBack ? <Icon name="debug-step-back" /> : <StatusDot tone={state === 'past' ? 'done' : state === 'you' ? 'needs' : state === 'bad' ? 'bad' : state === 'now' ? 'accent' : 'quiet'} />}
             {PHASE_NAME[name]}
             {sentBack ? <span className="rl-step-note">sent it back</span> : null}
@@ -894,7 +911,8 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
                   <span className="rl-k">
                     {card.kind ? { product: 'Proved in the product', tests: 'Proved by tests', hand: 'Proved by hand' }[card.kind] : 'Judged by the reviewers'}
                     {!card.now.length && card.status === 'met' && card.evidence.length ? ` · shown by ${card.evidence.slice(0, 2).join(', ')}${card.evidence.length > 2 ? ` and ${card.evidence.length - 2} more` : ''}` : ''}
-                    {!card.now.length && card.status === 'not-met' && card.why ? ` · ${card.why}` : ''}
+                    {/* (a check proved by tests says why it is not, whatever else was shown for it) */}
+                    {(!card.now.length || card.kind === 'tests') && card.status === 'not-met' && card.why ? ` · ${card.why}` : ''}
                   </span>
                   {card.now.map((item) => (
                     <EvidenceLine key={item.id} item={item} act={act} now={now} />
@@ -921,10 +939,13 @@ const ACTIVITY_MARK: Record<ActivityKind, [icon: string, tone: string, label: st
   plan: ['checklist', 'quiet', 'Plan agreed'],
   handover: ['arrow-right', 'quiet', 'Handed over'],
   built: ['edit', 'work', 'Changes'],
+  covers: ['link', 'work', 'Covered by tests'],
   passed: ['beaker', 'done', 'Tests passed'],
   failed: ['error', 'bad', 'Failed'],
   asked: ['request-changes', 'bad', 'Asked for changes'],
   sentback: ['reply', 'bad', 'Sent back'],
+  withfixes: ['verified', 'done', 'Approved with small fixes'],
+  ruled: ['law', 'done', 'Ruled on a disputed finding'],
   approved: ['check', 'done', 'Approved'],
   yours: ['eye', 'needs', 'Your review'],
   youapproved: ['pass-filled', 'done', 'You approved'],
@@ -933,8 +954,85 @@ const ACTIVITY_MARK: Record<ActivityKind, [icon: string, tone: string, label: st
   note: ['info', 'quiet', 'Noted'],
   step: ['circle-small', 'quiet', 'A step'],
 };
-/** The steps a try is said with: what comes after the code review is the slice's, not a try's. */
-const TRIED = new Set(['Build', 'Test', 'Code Review']);
+/** A check's size in a word (D.4). */
+/** The steps a try is said with: a check is said with its size and its round, and what comes after it is the slice's, not a try's. */
+const TRIED = new Set(['Build', 'Test']);
+type Detail = NonNullable<ActivityEntry['detail']>;
+/** Each check proved by tests with the tests named for it (stage 4, the mock-up's A): New, Reused, or No test. */
+function CoversList({ covers }: { covers: NonNullable<Detail['covers']> }) {
+  return (
+    <>
+      {covers.map((check) => (
+        <div key={check.n} className="k-tl-said">
+          <div className="k-line">
+            <b>Check {check.n}</b>
+          </div>
+          <div className="k-stack">
+            <span>
+              <Inline text={check.text} />
+            </span>
+            {check.tests.length ? (
+              check.tests.map((test, at) => (
+                <div key={at} className="k-line">
+                  <span className={`k-chip${test.reused ? '' : ' k-chip-work'}`}>{test.reused ? 'Reused' : 'New'}</span>
+                  <code>{test.test}</code>
+                </div>
+              ))
+            ) : (
+              <div className="k-line">
+                <span className="k-chip k-chip-bad">No test</span>
+              </div>
+            )}
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Points a check raised (stage 4): Must or Small, where, what; the builder's answer and the reviewer's ruling under each. */
+function FindingsList({ findings, who }: { findings: NonNullable<Detail['findings']>; /** The reviewer that raised them, when the entry is its. */ who?: string }) {
+  return (
+    <>
+      {findings.map((one, at) => (
+        <div key={at} className="k-tl-said">
+          <div className="k-line">
+            <span className={`k-chip${one.severity === 'must' ? ' k-chip-bad' : ''}`}>{one.severity === 'must' ? 'Must' : 'Small'}</span>
+            {one.where ? <code>{one.where}</code> : null}
+          </div>
+          <div className="k-stack">
+            <span>
+              <Inline text={one.text} />
+            </span>
+            {one.answer ? (
+              <div className="k-line">
+                <b>{one.answer.by}</b>
+                <span className={`k-chip ${one.answer.state === 'fixed' ? 'k-chip-done' : 'k-chip-needs'}`}>{one.answer.state === 'fixed' ? 'Fixed' : 'Disputed'}</span>
+                {one.answer.why ? (
+                  <span>
+                    <Inline text={one.answer.why} />
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+            {one.ruling ? (
+              <div className="k-line">
+                <b>{who ?? 'Reviewer'}</b>
+                <span className={`k-chip ${one.ruling.state === 'kept' ? 'k-chip-bad' : 'k-chip-done'}`}>{one.ruling.state === 'dropped' ? 'Dropped' : one.ruling.state === 'fixed' ? 'Fixed' : 'Kept'}</span>
+                {one.ruling.why ? (
+                  <span>
+                    <Inline text={one.ruling.why} />
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
 const ChevronLine = () => (
   <svg className="k-chev" viewBox="0 0 16 16" aria-hidden="true">
     <path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" />
@@ -1017,8 +1115,15 @@ export function Activity({ entries, files: changed, act, now, every: everyAtFirs
     if (!detail) {
       return null;
     }
-    if (detail.files?.length) {
-      return filesOf(detail.files);
+    // (what a check found, or what tests prove the checks: drawn as reviewers' words are, each a chip and its words)
+    const listed = detail.covers?.length ? <CoversList covers={detail.covers} /> : detail.findings?.length ? <FindingsList findings={detail.findings} who={one.kind === 'built' ? undefined : one.actors[0]?.name} /> : null;
+    if (listed || detail.files?.length) {
+      return (
+        <>
+          {listed}
+          {detail.files?.length ? filesOf(detail.files) : null}
+        </>
+      );
     }
     if (detail.said?.length) {
       return detail.said.map((said, at) => (
@@ -1287,7 +1392,10 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
         // (where it belongs, then how it stands in the same word and colour as its row in every list: one reading, standingOf)
         where={
           <>
-            {milestone.title} · slice {entry.n} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
+            {/* (the check's size, as the one badge the Board and the Roadmap show too; a project with no tests says so: decision 9) */}
+            {milestone.title} · slice {entry.n}
+            {slice.checkSize ? <> <CheckBadge size={slice.checkSize} /></> : null}
+            {slice.record?.notProven ? ' · not proven by tests' : ''} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
           </>
         }
         chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}

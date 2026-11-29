@@ -1,5 +1,6 @@
 import type { Runtime } from '../runtime/Runtime';
 import type { HostRequestName } from '../shared/contracts/webviewProtocol';
+import type { readSettings } from '../shared/settings';
 import type { createPlan } from './PlanService';
 
 type Plan = ReturnType<typeof createPlan>;
@@ -13,7 +14,9 @@ export interface PlanRequestDeps {
   /** Tells the screens the plan changed. */
   changed(): void;
   /** Saves a setting the owner chose on a screen. */
-  writeSetting(key: 'plan.review' | 'review.outcome', value: string): Promise<void>;
+  writeSetting(key: 'plan.review' | 'review.outcome' | 'tests.fullRunBudget' | 'review.effortFollowsSize', value: string | number | boolean): Promise<void>;
+  /** The settings as they are now, where the screens show a setting's value (Settings › Tests). */
+  settings?: Pick<ReturnType<typeof readSettings>, 'effortFollowsSize'>;
   /** The knowledge topics' names as the Knowledge screen shows them. */
   topicTitles(): Map<string, string>;
 }
@@ -88,6 +91,24 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
       return {};
     },
     'host.plan.fixWithLead': async (target: { milestoneId?: string; specPath?: string }) => ({ problem: await plan.fixWithLead(target) }),
+    // Settings › Tests (D.6, D.7): the full run against its budget, and whether effort follows the check's size
+    'host.tests.get': async () => {
+      const root = deps.root();
+      const standing = root ? await runtime.request('tests.standing', { project: root }) : undefined;
+      return { ...(standing?.ok ? standing.value : { last: null, budgetMinutes: 3, command: null, over: false }), effortFollowsSize: deps.settings?.effortFollowsSize() ?? true };
+    },
+    'host.tests.set': async ({ fullRunBudget, effortFollowsSize }: { fullRunBudget?: number; effortFollowsSize?: boolean }) => {
+      if (fullRunBudget !== undefined) {
+        await deps.writeSetting('tests.fullRunBudget', fullRunBudget);
+      }
+      if (effortFollowsSize !== undefined) {
+        await deps.writeSetting('review.effortFollowsSize', effortFollowsSize);
+      }
+      deps.changed();
+      return {};
+    },
+    'host.plan.setUpTests': async ({ answer }: { answer: 'add' | 'not_now' }) => ({ problem: await plan.setUpTests(answer) }),
+    'host.plan.replanWithLead': async ({ specPath }: { specPath: string }) => ({ problem: await plan.replanWithLead(specPath) }),
     'host.plan.settleFailure': async (target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }) => ({ problem: await plan.settleFailure(target) }),
     'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
     'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),

@@ -425,7 +425,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         tool={TOOL_NAMES[session.runnerKind] ?? session.runnerKind}
         steers={(session.runner?.capabilities as { steer?: boolean } | undefined)?.steer === true}
         waitingOn={waitingOn}
-        options={session.parentSessionId ? shownOptions : [...shownOptions, { id: CAREFUL, category: 'other', label: 'How thoughtful work started from this chat is. Quick: built and tested. Balanced: and reviewed. Thoughtful: and a second opinion from another model family.', current: String(session.runner?.careful ?? 'balanced'), values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] }]}
+        options={shownOptions}
         initialDraft={data.draft}
         onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
         commands={session.parentSessionId ? [] : commands}
@@ -445,7 +445,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}
         onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}
         onResume={() => void bridge.request('session.resume', { sessionId }).then(say)}
-        onOption={(optionId, value) => void (optionId === CAREFUL ? bridge.request('session.setCareful', { sessionId, level: value as 'fast' | 'balanced' | 'thorough' }) : bridge.request('session.setOption', { sessionId, optionId, value })).then(say)}
+        onOption={(optionId, value) => void bridge.request('session.setOption', { sessionId, optionId, value }).then(say)}
       />
       </div>
       )}
@@ -651,7 +651,6 @@ export function NowStrip({ agent, busy, working, needing, tries, onOpen, onStop,
   return null;
 }
 
-const CAREFUL = 'relay:careful';
 /** How many replies a chat draws at first, and how many more each "Show earlier" adds. */
 export const SHOWN = 150;
 /** The latest `count` replies of a chat, in order. */

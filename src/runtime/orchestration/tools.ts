@@ -185,7 +185,7 @@ export const TOOLS: readonly Tool[] = [
       title: z.string().min(1),
       spec: z.string().min(1).describe('The whole build task: what to change, where, the limits, and what proves it done.'),
       builder: z.string().min(1).describe('The agent that builds.'),
-      reviewers: z.array(z.object({ agent: z.string().min(1), shard: z.string().optional().describe('The part of the change this reviewer looks at, when the review is split.') })).describe('Who reviews. Name at least one; a chat the user set to "quick" builds and tests without them.'),
+      reviewers: z.array(z.object({ agent: z.string().min(1), shard: z.string().optional().describe('The part of the change this reviewer looks at, when the review is split.') })).describe('Reviewers to add. Relay sizes the check from the change (a small change gets one quick evidence check, by the first one named); with nobody named, the team\'s Reviewer checks it.'),
       maxRounds: z.number().int().min(1).max(10).optional(),
       lanes: z.array(z.string().min(1)).optional().describe('The paths the build may change, as globs.'),
       specPath: z.string().optional(),
@@ -381,7 +381,26 @@ export const TOOLS: readonly Tool[] = [
         .array(z.object({ file: z.string().min(1).describe('The file, as a path from the project\'s top folder.'), why: z.string().min(1).max(300).describe('One short line: what you changed in it and why.') }))
         .optional()
         .describe('Each file you changed, with its reason in one short line.'),
-      verdict: z.enum(['approved', 'changes_needed']).optional().describe('For a review task only: your verdict. Put what must change in the summary.'),
+      verdict: z
+        .enum(['approved', 'approved_with_fixes', 'changes_needed'])
+        .optional()
+        .describe('For a review task only: your verdict. "approved_with_fixes" when only small fixes are left, which the builder makes without another check; "changes_needed" when anything must change.'),
+      findings: z
+        .array(z.object({ text: z.string().min(1).max(2000).describe('What is wrong and what to do about it.'), severity: z.enum(['must', 'small']).optional().describe('"must" (the default): it has to change before the work is added. "small": a small fix, made without another check.'), file: z.string().optional(), line: z.number().int().optional() }))
+        .optional()
+        .describe('For a review task only: each point you raise, one per entry.'),
+      rulings: z
+        .array(z.object({ finding: z.number().int().describe('The number of one of your own earlier points.'), state: z.enum(['fixed', 'dropped', 'open']).describe('"fixed", "dropped" (the builder\'s dispute is right) or "open" (it still has to change).'), why: z.string().max(1000).optional() }))
+        .optional()
+        .describe('For a review task that looks again at your own earlier points: how each now stands, with why when you drop or keep one.'),
+      covers: z
+        .array(z.object({ item: z.number().int().describe('The check\'s number.'), test: z.string().min(1).describe('The test that proves it: its file, and its name when the file holds others.'), reused: z.boolean().describe('True when the test already existed (as it was, or extended); false when you wrote it new.') }))
+        .optional()
+        .describe('For a build task only: the test that proves each of the plan\'s checks marked "proof: tests".'),
+      answers: z
+        .array(z.object({ finding: z.number().int().describe('The point\'s number, as you were given it.'), answer: z.enum(['fixed', 'disputed']), why: z.string().max(1000).optional().describe('For a disputed point: why it should not change.') }))
+        .optional()
+        .describe('For a fix task only: your answer to each point you were given.'),
     }),
     run: (context, caller, args) => context.orchestrator.reportDone(caller, args),
   }),

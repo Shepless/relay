@@ -405,6 +405,38 @@ button.k-row {
   color: var(--k-muted);
 }
 /* (Relay's own colour: a plain fact that is not a state, such as a revision's number. A state's colour wins over it.) */
+/* The size of a slice's check (CheckBadge): outlined, so it is never read as how the slice stands; a bar a step */
+.k-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  padding: 0 var(--k-s-2);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-pill);
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--k-fg);
+  flex: none;
+}
+.k-check-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 9px;
+}
+.k-check-bars > i {
+  width: 2px;
+  background: var(--k-line-strong);
+}
+.k-check-bars > i:nth-child(1) { height: 3px; }
+.k-check-bars > i:nth-child(2) { height: 5px; }
+.k-check-bars > i:nth-child(3) { height: 7px; }
+.k-check-bars > i:nth-child(4) { height: 9px; }
+.k-check-bars > i.on {
+  background: currentColor;
+}
 .k-chip-accent {
   background: var(--k-sel);
   color: var(--k-fg);
@@ -1721,6 +1753,10 @@ button.k-file:hover {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.k-map-foot {
+  display: flex;
+  margin-top: auto;
 }
 .k-map-handle {
   opacity: 0;
@@ -3758,7 +3794,7 @@ details.k-ev pre {
   cursor: pointer;
 }
 
-/* The chat's options, one panel above its chip: who and on what, the model, how hard it thinks and how careful */
+/* The chat's options, one panel above its chip: who and on what, the model, how hard it thinks */
 .who-pick {
   position: relative;
 }
@@ -3802,21 +3838,9 @@ details.k-ev pre {
 .k-opt > .k-select > .k-select-btn {
   width: 100%;
 }
-.k-opt-col {
-  align-items: start;
-}
-.k-opt-col small {
-  display: block;
-  margin-top: 5px;
-  font-size: var(--k-t-xs);
-  color: var(--k-faint);
-}
 .k-opt-name {
   font-size: var(--k-t-row);
   color: var(--k-muted);
-}
-.k-opt-col > .k-opt-name {
-  padding-top: 5px;
 }
 .k-seg {
   display: flex;

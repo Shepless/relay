@@ -42,6 +42,7 @@ export const STORE_TABLES = [
   'product_runs',
   'project_state',
   'file_changes',
+  'review_findings',
 ] as const;
 export type StoreTable = (typeof STORE_TABLES)[number];
 
@@ -175,8 +176,6 @@ export const runtimeRequests = {
   'session.setDone': { params: z.object({ sessionId, done: z.boolean() }), result: sessionSchema },
   /** Names a chat, so it can be told from the others. An empty title goes back to what was first asked. */
   'session.setTitle': { params: z.object({ sessionId, title: z.string().max(200) }), result: sessionSchema },
-  /** How thoughtful work started from this chat is: quick (built and tested), balanced (and reviewed), thoughtful (and a second opinion). */
-  'session.setCareful': { params: z.object({ sessionId, level: z.enum(['fast', 'balanced', 'thorough']) }), result: sessionSchema },
   'session.close': { params: sessionOnly, result: sessionSchema },
   'session.resume': { params: sessionOnly, result: sessionSchema },
   /** Signs in to the chat's AI tool with the method chosen on its sign-in card, then starts the chat. */
@@ -222,6 +221,16 @@ export const runtimeRequests = {
   /** Starts a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff. */
   'slice.start': { params: z.object({ specPath: z.string().min(1), cwd: z.string().min(1), agentName: z.string().min(1) }), result: z.object({ sessionId: z.string(), runId: z.string() }) },
   /** The engine's record of each slice of a project that has been started: the only truth about where a slice is. One with no record is planned. */
+  /** The project's full test run against its budget (D.6): the last timed run, the budget, the command. */
+  'tests.standing': {
+    params: z.object({ project: z.string().min(1) }),
+    result: z.object({
+      last: z.object({ id: z.string(), project: z.string(), command: z.string(), startedAt: z.number(), endedAt: z.number().nullable(), passed: z.number().nullable(), failed: z.number().nullable(), slowest: z.array(z.object({ name: z.string(), ms: z.number() })) }).nullable(),
+      budgetMinutes: z.number(),
+      command: z.string().nullable(),
+      over: z.boolean(),
+    }),
+  },
   'slices.list': { params: z.object({ project: z.string().min(1) }), result: z.array(sliceViewSchema) },
   /** What happened to a slice and when, oldest first: each move, each clash, each retry. */
   'slice.history': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
@@ -290,7 +299,7 @@ export const runtimeRequests = {
   'slice.changes': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: sliceChangesSchema.nullable() },
   /** A slice's Activity (`activityOf`): what happened to it, in order, under the step it happened in, with the plan as the host has it. */
   'slice.activity': {
-    params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), agreed: z.boolean() }).optional() }),
+    params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), agreed: z.boolean(), items: z.array(z.object({ n: z.number(), text: z.string(), proof: z.string().optional() })).optional() }).optional() }),
     result: z.array(activityEntrySchema),
   },
   /** A file's history (`fileHistory`): every recorded change to it by an agent for a slice, newest first. */

@@ -25,6 +25,7 @@ import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegist
 import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
 import { SessionManager, type AgentSettings, type SessionRoute } from './sessions/SessionManager';
+import { riskOf, type RiskRules, type Tier } from './review/risk';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
@@ -32,11 +33,12 @@ import { buildDashboard, loopStory } from './board/dashboard';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks, couldNotStart } from './checks/Checks';
-import { withCheckCommand } from './checks/projectCheck';
+import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
+import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory } from './board/activity';
@@ -92,7 +94,7 @@ export interface RuntimeDeps {
   /** Where a chat whose reply was cut off by a usage limit could carry on. */
   nextRouteFor?(session: Session): (SessionRoute & { sameTool: boolean }) | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }): SessionRoute | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
@@ -123,6 +125,12 @@ export interface RuntimeDeps {
   roadmapStatus?(folder: string): string;
   /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+  /** A project's budget for its full test run, in minutes (`tests.fullRunBudget`). */
+  fullRunBudget?(project: string): number;
+  /** How a slice's plan says it is built: its title, the paths it may change, and the reviewers the Lead named in it. */
+  slicePlan?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[] } | undefined;
+  /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
+  riskRules?(project: string): RiskRules;
   /** Knowledge packs whose review is overdue. */
   stalePacks?(folder: string): string[];
   /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
@@ -196,6 +204,15 @@ export class Runtime {
   now(): number {
     return this.core.clock.now();
   }
+
+  /**
+   * How big a check a slice will get, before it is built: `riskOf` (the one rule) from its plan's lanes, read as the
+   * review loop reads them before a build. Its build decides it again from the change; the slice's record keeps that.
+   */
+  plannedCheck(project: string, lanes: string[], reviewers: string[]): Tier {
+    const rules = { ...this.riskRulesOf(project), noTests: !resolveProjectCheck(project).command, namedReviewers: reviewers.length };
+    return riskOf({ files: lanes.map((path) => ({ path })), planned: true }, rules).tier;
+  }
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
   readonly sliceRecords: SliceRecords;
@@ -214,6 +231,7 @@ export class Runtime {
   relayActions: RelayActions | undefined;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
+  private readonly riskRulesOf: (project: string) => RiskRules;
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
   /** What each AI tool offers, as read in another project, and when (newer than this project's own reading wins). */
   private readonly offeredElsewhere = new Map<string, { options: unknown[]; at: number }>();
@@ -223,6 +241,9 @@ export class Runtime {
   private readonly core: StoreCore;
   /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
   readonly projectState: ProjectState;
+  /** The full test run and its time budget (D.6). */
+  readonly fullRuns: FullRuns;
+  private fullRunTimer: NodeJS.Timeout | undefined;
   private readonly gitRunner: GitRunner;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -233,6 +254,7 @@ export class Runtime {
     this.openProjects = () => deps.projects?.() ?? [];
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
+    this.riskRulesOf = (project) => deps.riskRules?.(project) ?? {};
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
     const inspector = deps.inspector ?? new NodeProcessInspector();
     this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, groupAlive: (pid) => inspector.groupAlive(pid), startedAt }));
@@ -559,6 +581,11 @@ export class Runtime {
         const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
         this.sliceRecords.ruled(run.id, ruling, (n) => items.find((item) => item.n === n)?.id ?? `c${n}`, stamp);
       },
+      onCovered: (run, covered, stamp) => {
+        const project = this.journal.getSession(run.coordinatorSessionId)?.cwd;
+        const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
+        this.sliceRecords.covered(run.id, covered.map((row) => ({ checkId: items.find((item) => item.n === row.n)?.id ?? `c${row.n}`, text: `Covered by \`${row.test}\` (${row.reused ? 'reused' : 'new'}): passed in Relay's run.`, files: [row.file] })), stamp);
+      },
       onSpecApproved: (input) => deps.specApproved?.(input),
       store: this.orchestration,
       journal: this.journal,
@@ -569,6 +596,8 @@ export class Runtime {
       worktrees: this.worktrees,
       log,
       requiredReviewersFor: deps.requiredReviewersFor,
+      riskRules: deps.riskRules,
+      onTier: (run, tier) => void this.sliceRecords.tiered(run.id, tier),
     });
     this.workflows = new Workflows({
       store: this.orchestration,
@@ -611,6 +640,16 @@ export class Runtime {
         }
       },
     });
+    this.fullRuns = new FullRuns({
+      core: this.core,
+      commands: this.commands,
+      consents: this.consents,
+      state: this.projectState,
+      log,
+      budgetMinutes: (project) => deps.fullRunBudget?.(project) ?? 3,
+      busy: (project) => this.sliceRecords.list(project).some((record) => ['building', 'checking', 'reviewing', 'merging'].includes(record.state)),
+      sliceState: (project, specPath) => this.sliceRecords.get(project, specPath)?.state,
+    });
     this.slices = new SliceRuns({
       store: this.orchestration,
       sessions: this.sessions,
@@ -619,6 +658,8 @@ export class Runtime {
       log,
       keptCopy: (worktreeId) => this.worktrees?.get(worktreeId)?.state === 'ready',
       handOver: (worktreeId, runId) => this.worktrees?.handOver(worktreeId, runId),
+      pipeline: (caller, input) => this.reviewLoop.start(caller, input),
+      planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
     });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
@@ -1025,10 +1066,6 @@ export class Runtime {
         // (an empty title goes back to what was first asked)
         return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), title: params.title.trim().slice(0, 80) } }) : undefined;
       },
-      'session.setCareful': (params) => {
-        const session = journal.getSession(params.sessionId);
-        return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), careful: params.level } }) : undefined;
-      },
       'session.close': (params) => sessions.close(params.sessionId),
       'session.resume': (params) => sessions.resume(params.sessionId),
       'session.signIn': (params) => sessions.signIn(params.sessionId, params.methodId),
@@ -1172,6 +1209,7 @@ export class Runtime {
           startingSlices.delete(spec);
         }
       },
+      'tests.standing': (params) => this.fullRuns.standing(params.project),
       'slices.list': (params) => this.sliceRecords.list(params.project).map((record) => this.sliceRecords.view(record)),
       'slice.history': (params) => this.sliceRecords.history(params.project, params.specPath),
       'slice.evidence': (params) => ({ evidence: this.sliceRecords.evidence(params.project, params.specPath), revisions: this.sliceRecords.revisions(params.project, params.specPath) }),
@@ -2172,6 +2210,14 @@ export class Runtime {
     });
     void this.keepRelayFolder().catch(() => undefined);
     this.milestones.start();
+    // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
+    const time = () => {
+      for (const { project } of this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices')) {
+        void this.fullRuns.consider(project).catch(() => undefined);
+      }
+    };
+    this.fullRunTimer = setInterval(time, 10 * 60_000);
+    this.fullRunTimer.unref?.();
     return report;
   }
 
@@ -2299,6 +2345,7 @@ export class Runtime {
   async shutdown(): Promise<void> {
     this.sliceRecords.stop();
     clearTimeout(this.relaySoon);
+    clearInterval(this.fullRunTimer);
     this.milestones.stop();
     this.toolServer.stop();
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop

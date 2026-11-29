@@ -8,6 +8,7 @@ import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/ite
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
 import { splitSummary } from '../../shared/summary';
 import type { Changes } from '../changes/Changes';
+import type { Tier } from '../review/risk';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import { SignInNeededError, type McpServerSpec, type PromptPart, type RunnerAdapter, type RunnerOption, type SessionSink, type TurnEnd } from '../runners/RunnerAdapter';
 import type { JournalStore } from '../store/JournalStore';
@@ -40,7 +41,7 @@ export interface SessionManagerDeps {
    */
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }): SessionRoute | undefined;
   /** Where a chat whose reply was cut off by a usage limit could carry on: the agent's next option that has room. */
   nextRouteFor?(session: Session): (SessionRoute & { sameTool: boolean }) | undefined;
   /** Told when a reply was cut off by a usage limit, so the figures can be read again at once. */
@@ -208,11 +209,11 @@ export class SessionManager {
   }
 
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
-  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; /** Folders outside `cwd` it may work in too, told to its AI tool each time it starts. */ folders?: string[] }): Promise<Outcome<Session>> {
+  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean; tier?: Tier; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; /** Folders outside `cwd` it may work in too, told to its AI tool each time it starts. */ folders?: string[] }): Promise<Outcome<Session>> {
     // Decided once, when the chat is made: a chat that is continued later stays where it started
     // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
-    const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion }));
-    const { differFromSession: _unused, secondOpinion: _second, route: _route, lookOnly, mayChange, folders, ...row } = input;
+    const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier }));
+    const { differFromSession: _unused, secondOpinion: _second, tier: _tier, route: _route, lookOnly, mayChange, folders, ...row } = input;
     const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
     if (route) {
       this.deps.journal.setRunnerInfo(session.id, { runner: { route } });

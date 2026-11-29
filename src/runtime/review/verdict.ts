@@ -1,4 +1,4 @@
-import type { Check, Review } from '../../shared/contracts/orchestration';
+import type { Check, Review, ReviewFinding } from '../../shared/contracts/orchestration';
 
 export interface RequiredReviewer {
   agent: string;
@@ -35,7 +35,18 @@ export interface LoopVerdict {
  * it is now, and the check passed on that same tree (or the project has no check). A reviewer who
  * answered twice in their latest round with a split verdict has not approved.
  */
-export function loopVerdict(input: { reviews: readonly Review[]; checks: readonly Check[]; required: readonly RequiredReviewer[]; stamp: string; checkRequired: boolean }): LoopVerdict {
+export function loopVerdict(input: {
+  reviews: readonly Review[];
+  checks: readonly Check[];
+  required: readonly RequiredReviewer[];
+  stamp: string;
+  checkRequired: boolean;
+  /**
+   * What the check found (D.5), when it keeps findings: a reviewer whose musts are all settled has approved, and its
+   * approval stands as the work moves on (it is not asked again; the tests must still pass on the files as they are).
+   */
+  findings?: readonly Pick<ReviewFinding, 'reviewerAgent' | 'shard' | 'severity' | 'state'>[];
+}): LoopVerdict {
   const onTree = input.checks.filter((check) => check.treeStamp === input.stamp && (check.state === 'passed' || check.state === 'failed' || check.state === 'errored'));
   const lastCheck = onTree.at(-1);
   const checkPassed = lastCheck ? lastCheck.state === 'passed' : undefined;
@@ -57,8 +68,11 @@ export function loopVerdict(input: { reviews: readonly Review[]; checks: readonl
     // (the latest of that round only: the same work reviewed again on the same try, after the files moved
     // under the first review, replaces the earlier verdict instead of being held back by it)
     const latest = theirs.filter((review) => review.round === round).slice(-1);
-    const verdict = !latest.length ? 'none' : latest.every((review) => review.verdict === 'approved') ? 'approved' : latest.some((review) => review.verdict === 'changes_needed') ? 'changes_needed' : 'failed';
-    return { reviewer: reviewer.agent, shard: reviewer.shard, round, verdict, current: latest.length > 0 && latest.every((review) => review.treeStamp === input.stamp), reason: reviewer.reason };
+    const said = !latest.length ? 'none' : latest.every((review) => review.verdict === 'approved') ? 'approved' : latest.some((review) => review.verdict === 'changes_needed') ? 'changes_needed' : 'failed';
+    const open = input.findings?.some((finding) => finding.reviewerAgent === reviewer.agent && finding.shard === reviewer.shard && finding.severity === 'must' && (finding.state === 'open' || finding.state === 'disputed'));
+    const settled = input.findings !== undefined && (said === 'approved' || said === 'changes_needed') && !open;
+    const verdict = settled ? 'approved' : said;
+    return { reviewer: reviewer.agent, shard: reviewer.shard, round, verdict, current: settled || (latest.length > 0 && latest.every((review) => review.treeStamp === input.stamp)), reason: reviewer.reason };
   });
 
   const reviewed = rows.some((row) => row.verdict !== 'none');

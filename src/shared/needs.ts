@@ -9,12 +9,13 @@ import type { Plan, PlanMilestone, PlanSlice } from './contracts/plan';
 export interface Need {
   /** The same key wherever it is listed: `slice:<plan>`, `milestone:<id>`, or `need:<chat>:<what>` for what an agent asks. */
   key: string;
-  about: 'slice' | 'milestone' | 'chat';
+  about: 'slice' | 'milestone' | 'chat' | 'project';
   /**
-   * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a commit to make first,
-   * or what an agent asks (an answer, a decision, a chat that was cut off or stopped).
+   * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a slice its check and its
+   * builder could not settle (a new plan, or stop it), a commit to make first, the one-time offer to set up the
+   * project's tests, or what an agent asks (an answer, a decision, a chat that was cut off or stopped).
    */
-  why: 'agree' | 'review' | 'merge' | 'failed' | 'commit' | NeedsYou['kind'];
+  why: 'agree' | 'review' | 'merge' | 'failed' | 'settle' | 'commit' | 'set_up_tests' | NeedsYou['kind'];
   specPath?: string;
   milestoneId?: string;
   /** What an agent asks, when that is what is waited on: a slice whose own job asks carries it too. */
@@ -34,10 +35,11 @@ export function slicePhase(slice: Pick<PlanSlice, 'record' | 'checked'>): SliceP
  * review, it is approved with merging by itself turned off, or its plan is theirs to agree (whether or not it
  * also waits for another slice: agreeing it now is what lets it start when its turn comes).
  */
-export function sliceWaits(slice: Pick<PlanSlice, 'record' | 'checked' | 'hasSpec' | 'status'>, review: 'required' | 'off' = 'required'): 'failed' | 'review' | 'merge' | 'agree' | null {
+export function sliceWaits(slice: Pick<PlanSlice, 'record' | 'checked' | 'hasSpec' | 'status'>, review: 'required' | 'off' = 'required'): 'failed' | 'settle' | 'review' | 'merge' | 'agree' | null {
   const phase = slicePhase(slice);
   if (phase === 'failed') {
-    return 'failed';
+    // (its check and its builder could not settle it: not a failure to fix, a choice between a new plan and stopping)
+    return slice.record?.failure?.owner === 'settle' ? 'settle' : 'failed';
   }
   if (phase === 'yours') {
     return 'review';
@@ -127,6 +129,9 @@ export function asksOfSlices(slices: Pick<PlanSlice, 'specPath' | 'record' | 'ch
   return tied;
 }
 
+/** The key of the one-time offer to set up a project's tests (D.8). */
+export const OFFER_TESTS_KEY = 'project:set_up_tests';
+
 /** Everything that needs the owner, each thing once: slices in the roadmap's order, then milestones, then what agents ask that is no slice's. */
 export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined): Need[] {
   const asks = (dashboard?.needsYou ?? []).map((ask) => ({ key: askKey(ask), chatId: ask.chatId, runId: ask.runId, asks: ask.kind === 'answer' || ask.kind === 'decision', ask }));
@@ -149,6 +154,10 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   const taken = new Set(tied.values());
   for (const asked of asks.filter((candidate) => !taken.has(candidate.key))) {
     needs.push({ key: asked.key, about: 'chat', why: asked.ask.kind, ask: asked.ask });
+  }
+  // (once, for a project with no tests Relay can run: never again after Not now)
+  if (plan?.offerTests) {
+    needs.push({ key: OFFER_TESTS_KEY, about: 'project', why: 'set_up_tests' });
   }
   return needs;
 }
@@ -184,10 +193,10 @@ export type NeedKind = 'failed' | 'question' | 'review' | 'plan';
 /** Most pressing first: what is stuck, what an agent waits on, then the owner's yes. */
 export const NEED_KINDS: NeedKind[] = ['failed', 'question', 'review', 'plan'];
 export function needKindOf(need: Need): NeedKind {
-  if (need.about === 'chat' || need.ask) {
+  if (need.about === 'chat' || need.ask || need.why === 'settle') {
     return 'question';
   }
-  return need.why === 'failed' ? 'failed' : need.why === 'agree' ? 'plan' : 'review';
+  return need.why === 'failed' ? 'failed' : need.why === 'agree' || need.why === 'set_up_tests' ? 'plan' : 'review';
 }
 
 /** How many needs there are of each kind. */

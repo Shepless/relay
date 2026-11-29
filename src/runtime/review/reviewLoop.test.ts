@@ -177,40 +177,6 @@ suite('Review loop, checks and receipts', function () {
     assert.equal((await runtime.request('session.delete', { sessionId: lead.id })).ok, false);
   });
 
-  test('how thoughtful the chat is set to be decides who reviews: nobody when quick, a second opinion when thoughtful', async () => {
-    world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }, { code: 0, tail: '  3 passing\n' }]);
-    world.permissions = 'auto';
-    const second: [string, boolean][] = [];
-    world.routeFor = (agentName, need) => (second.push([agentName, need.secondOpinion === true]), undefined);
-    runtime = await world.start();
-    const lead = await open();
-    // Balanced is the default, and still needs a reviewer named
-    assert.equal(runtime.reviewLoop.start(lead.id, { title: 't', spec: 's', builder: 'Coder', reviewers: [] }).ok, false);
-
-    value(await runtime.request('session.setCareful', { sessionId: lead.id, level: 'fast' }) as Outcome<unknown>);
-    const quick = start(lead);
-    await ended(quick.loopId);
-    await settle(lead);
-    assert.deepEqual([loopOf(quick.loopId)?.state, loopOf(quick.loopId)?.endedReason, runtime.orchestration.listReviews(quick.runId).length], ['approved', 'not_reviewed', 0]);
-    assert.deepEqual(runtime.orchestration.listRunDispatches(quick.runId).map((dispatch) => dispatch.agentName), ['Coder']);
-    const mail = runtime.orchestration.inbox(lead.id).at(-1);
-    assert.deepEqual([mail?.subject, mail?.body.split('\n')[0]], ['Review loop built and tested, not reviewed: Add the parser', 'Built and tested, not reviewed: this chat is set to quick.']);
-    const story = await runtime.request('session.work', { sessionId: lead.id });
-    assert.equal(story.ok && story.value.loops.find((entry) => entry.loopId === quick.loopId)?.lines[0].text, 'Coder built it · tests passed (3) · not reviewed (quick)');
-
-    value(await runtime.request('session.setCareful', { sessionId: lead.id, level: 'thorough' }) as Outcome<unknown>);
-    const careful = start(lead);
-    await ended(careful.loopId);
-    await settle(lead);
-    assert.deepEqual(runtime.orchestration.listReviews(careful.runId).map((review) => [review.reviewerAgent, review.shard, review.verdict, review.reason]).sort(), [
-      ['Critic', '', 'approved', 'named by the coordinator'],
-      ['Critic', 'second opinion', 'approved', 'this chat is set to thoughtful: a second opinion from another model family'],
-    ]);
-    assert.equal(loopOf(careful.loopId)?.state, 'approved');
-    // Two reviewer chats, and only the second was started as a second opinion
-    assert.deepEqual(second.filter(([agent]) => agent === 'Critic').map(([, flag]) => flag).sort(), [false, true]);
-  });
-
   test('a failing check goes back to the builder with its output; the next round passes and is approved on the new tree', async () => {
     world.commands = new ScriptedCommands([{ code: 1, tail: '  3 passing\n  2 failing\n\n  1) parser handles empty input\n' }, { code: 0, tail: '  5 passing\n' }]);
     runtime = await world.start();
@@ -235,8 +201,8 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(dispatches[0].sessionId, dispatches[1].sessionId);
     const heard = runtime.journal.listItems(dispatches[0].sessionId as string).filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text));
     assert.match(heard[1], /The project check failed on what you left \(`\.\/run-checks`, exit code 1\)[\s\S]*parser handles empty input/);
-    // Reviewed once, on the tree that passed
-    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.round, review.verdict, review.treeStamp === checks[1].treeStamp]), [[2, 'approved', true]]);
+    // Checked once (the first round of its check), on the tree that passed
+    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.round, review.verdict, review.treeStamp === checks[1].treeStamp]), [[1, 'approved', true]]);
     assert.equal(front(receiptOf(loopId), 'rounds'), '2');
     // "Once" was for that one check: nothing was remembered
     assert.deepEqual(runtime.consents.list(), []);
@@ -245,7 +211,7 @@ suite('Review loop, checks and receipts', function () {
     const name = (id: string) => { const node = view.nodes.find((candidate) => candidate.id === id); return `${node?.agent} ${node?.word}`; };
     assert.deepEqual(view.nodes.map((node) => [node.agent, node.word, node.tone, node.attempt]), [['Lead', 'In charge', 'working', 1], ['Coder', 'Built', 'done', 1], ['Tests', 'Failed (2)', 'failed', 1], ['Coder', 'Fixed', 'done', 2], ['Tests', 'Passed (5)', 'done', 2], ['Critic', 'Approved', 'done', 2]]);
     assert.deepEqual(view.edges.map((edge) => [name(edge.from), edge.kind, name(edge.to)]), [['Lead In charge', 'gave', 'Coder Built'], ['Coder Built', 'then', 'Tests Failed (2)'], ['Tests Failed (2)', 'back', 'Coder Fixed'], ['Coder Fixed', 'then', 'Tests Passed (5)'], ['Tests Passed (5)', 'then', 'Critic Approved']]);
-    assert.deepEqual(view.timeline.map((line) => line.text), ['Lead took charge of the job', 'Lead gave "Add the parser" to Coder', 'Coder finished "Add the parser"', 'Tests failed: 2 failing', 'It went back to Coder to fix (try 2)', 'Coder finished "Add the parser: fix the failing check (round 2)"', 'Tests passed: 5 passing', 'Lead gave "Review: Add the parser (round 2)" to Critic', 'Critic approved it', '"Add the parser" was approved after 2 tries']);
+    assert.deepEqual(view.timeline.map((line) => line.text), ['Lead took charge of the job', 'Lead gave "Add the parser" to Coder', 'Coder finished "Add the parser"', 'Tests failed: 2 failing', 'It went back to Coder to fix (try 2)', 'Coder finished "Add the parser: fix the failing check (round 2)"', 'Tests passed: 5 passing', 'Lead gave "Review: Add the parser (round 1)" to Critic', 'Critic approved it', '"Add the parser" was approved after 2 tries']);
     // Picking a node shows what it was asked and what the tests said
     assert.match(view.nodes[1].detail.task, /Write a\.txt/);
     assert.deepEqual(view.nodes[2].detail.tests, { command: './run-checks', passed: 3, failed: 2 });
@@ -351,7 +317,8 @@ suite('Review loop, checks and receipts', function () {
     const tasks = runtime.orchestration.listTasks(runId).map((task) => task.title);
     assert.deepEqual(tasks.map((title) => title.split(':')[0]), ['Add the parser', 'Review']);
     const reviewer = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId).at(-1)?.sessionId as string) as Session;
-    assert.match(String(runtime.journal.listItems(reviewer.id).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /An item that is not met means your verdict is "changes_needed"\.\n\nAcceptance items:\n1\. a\.txt is written\n2\. There is a readme/);
+    // (one file, one line: the quick evidence check, given the plan's checks)
+    assert.match(String(runtime.journal.listItems(reviewer.id).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /A quick evidence check of a small change\.[\s\S]*The plan's checks:\n1\. a\.txt is written\n2\. There is a readme[\s\S]*ACCEPTANCE 1: MET/);
     // Builder and reviewer are pointed at the spec in the project itself, not at their own copy made from the last commit
     const builder = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId)[0].sessionId as string) as Session;
     const where = `The slice's spec, as it is now, is at ${path.join(repo, '.relay/milestones/v1/parser.md')}. Read it there`;
@@ -412,7 +379,7 @@ suite('Review loop, checks and receipts', function () {
       rule: ({ reply }) => ({ spec: 'plan-1', verifier: '', results: [1, 2].map((n) => (new RegExp(`ACCEPTANCE ${n}: MET`).test(reply) ? { n, hash: `h${n}`, status: 'met' as const, evidence: ['a.txt'] } : { n, hash: `h${n}`, status: 'not-met' as const, reason: 'claimed-not-met', evidence: [] })) }),
     };
     // The builder ticks task 1, and a task the plan does not have; the reviewer finds one check met and one not
-    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { relay: { tool: 'task_done', args: { task: 1 } } }, { relay: { tool: 'task_done', args: { task: 9 } } }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, { relay: { tool: 'evidence_record', args: { check: 1, result: 'passed', what: 'Ran the parser on a.txt and it wrote the file.', files: ['a.txt'] } } }, { relay: { tool: 'evidence_record', args: { check: 7, result: 'passed', what: 'A check the plan does not have.' } } }, report({ files: ['a.txt'] })];
+    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { relay: { tool: 'task_done', args: { task: 1 } } }, { relay: { tool: 'task_done', args: { task: 9 } } }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, { relay: { tool: 'evidence_record', args: { check: 1, result: 'passed', what: 'Ran the parser on a.txt and it wrote the file.', files: ['a.txt'] } } }, { relay: { tool: 'evidence_record', args: { check: 7, result: 'passed', what: 'A check the plan does not have.' } } }, report({ files: ['a.txt'], covers: [{ item: 1, test: 'a.txt', reused: false }] })];
     world.agents.Critic.onDispatch = [{ echoPrompt: true }, report({ verdict: 'changes_needed', summary: 'ACCEPTANCE 1: MET (evidence: a.txt)\nACCEPTANCE 2: NOT MET' })];
     runtime = await world.start();
     const lead = await open();
@@ -430,11 +397,14 @@ suite('Review loop, checks and receipts', function () {
     assert.match(told('Coder'), /The plan lists these tasks:\n1\. Write the parser\n2\. Write its tests\n\nAs you finish each one, call task_done with its number\./);
     assert.deepEqual(value((await runtime.request('slice.tasksDone', { project: repo, specPath: spec })) as Outcome<number[]>), [1]);
     // The reviewer was given each check with the kind of proof it asks for
-    assert.match(told('Critic'), /Acceptance items:\n1\. a\.txt is written \(proof: tests\)\n2\. There is a readme\n\nAn item marked "proof: tests" is met only when a test covers it/);
+    assert.match(told('Critic'), /The plan's checks:\n1\. a\.txt is written \(proof: tests\)\n2\. There is a readme\n[\s\S]*The builder's covering tests:\n- check 1: a\.txt \(new\)[\s\S]*Start with the evidence\./);
     // Evidence: Relay's own runs of the tests for the slice as a whole, what the reviewer ruled of each check, and what the builder showed
     const { evidence, revisions } = value((await runtime.request('slice.evidence', { project: repo, specPath: spec })) as Outcome<{ evidence: { checkId: string | null; kind: string; result: string; by: string; text: string; files: string[]; stamp: string | null; current: boolean }[]; revisions: unknown[] }>);
     const of = (kind: string) => evidence.filter((entry) => entry.kind === kind);
-    assert.equal(of('tests').length >= 1 && of('tests').every((entry) => entry.checkId === null && entry.by === 'Relay' && entry.result === 'passed' && /^\.\/run-checks: /.test(entry.text) && !!entry.stamp), true);
+    const runs = of('tests').filter((entry) => entry.checkId === null);
+    assert.equal(runs.length >= 1 && runs.every((entry) => entry.by === 'Relay' && entry.result === 'passed' && /^\.\/run-checks: /.test(entry.text) && !!entry.stamp), true);
+    // (and the check proved by tests has its covering test, passed in Relay's run, as evidence of its own)
+    assert.deepEqual([...new Set(of('tests').filter((entry) => entry.checkId !== null).map((entry) => [entry.checkId, entry.text, entry.files.join(), entry.by].join(' | ')))], ["file-written | Covered by `a.txt` (new): passed in Relay's run. | a.txt | Relay"]);
     assert.deepEqual(of('review').slice(0, 2).map((entry) => [entry.checkId, entry.result, entry.text, entry.files, entry.by]), [['file-written', 'passed', '', ['a.txt'], 'Critic'], ['c2', 'failed', 'claimed-not-met', [], 'Critic']]);
     assert.deepEqual(of('shown').slice(0, 1).map((entry) => [entry.checkId, entry.result, entry.text, entry.files, entry.by]), [['file-written', 'passed', 'Ran the parser on a.txt and it wrote the file.', ['a.txt'], 'Coder']]);
     assert.equal(of('shown').every((entry) => entry.checkId === 'file-written'), true, 'evidence for a check the plan does not have was refused');
@@ -645,6 +615,8 @@ suite('Review loop, checks and receipts', function () {
       ),
     );
     assert.match(read('a.txt'), /^built by /);
+    // Its check was sized from the change (one file, one line, tested): small
+    assert.equal(record.tier, 'small');
     assert.equal(sliceLine(runtime.sliceRecords.view(record)), `Done · merged into main as ${record.mergeCommit}`);
     assert.equal(runtime.holdsWork(runId), false);
     // The Plan is given the same record
@@ -660,6 +632,26 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([moves[0], moves.at(-1), new Set(moves).size === moves.length, history.every((event) => event.kind === 'state')], ['building', 'done', true, true]);
     assert.equal(history.at(-1)?.text, `merged into main as ${record.mergeCommit}`);
     assert.deepEqual(value((await runtime.request('slice.history', { project: repo, specPath: 'no/such.md' })) as Outcome<SliceEvent[]>), []);
+  });
+
+  test('the size of a slice\'s check is decided before its build, from its lanes, and again after it, from the change: the higher counts, and is kept on the slice', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    const spec = '.relay/milestones/v1/parser.md';
+    runtime = await world.start();
+    const lead = await open();
+    const tiers: (string | null | undefined)[] = [];
+    runtime.onChange((event) => {
+      const tier = event.table === 'slices' ? runtime.sliceRecords.get(repo, spec)?.tier : undefined;
+      if (tier && tiers.at(-1) !== tier) {
+        tiers.push(tier);
+      }
+    });
+    // (its lanes are a screen's: UI before anything is built, though the change itself is one small file)
+    const { loopId } = start(lead, { specPath: spec, lanes: ['webview/**'] });
+    await ended(loopId);
+    assert.deepEqual(tiers, ['ui']);
+    assert.equal(loopOf(loopId)?.config.tier, 'ui');
   });
 
   test('a slice is built once at a time, whichever chat asks: a second build of one under way is refused, and says where the first is', async () => {
@@ -727,7 +719,7 @@ suite('Review loop, checks and receipts', function () {
     await ended(second.loopId);
     await waitFor('the slice to fail', () => runtime.sliceRecords.get(repo, build)?.state === 'failed');
     const stuck = runtime.sliceRecords.view(runtime.sliceRecords.get(repo, build) as SliceRecord);
-    assert.deepEqual([sliceLine(stuck), stuck.retry], ['Failed · the reviewers still ask for changes after 2 tries', 'build']);
+    assert.deepEqual([sliceLine(stuck), stuck.retry], ['Failed · two rounds of checking were not enough', 'build']);
     assert.deepEqual(value((await runtime.request('slice.retry', { project: repo, specPath: build })) as Outcome<{ did: string | null }>), { did: 'build' });
     // Built again: the same record, building once more
     const again = start(lead, { specPath: build, maxRounds: 2 });
@@ -1539,33 +1531,45 @@ suite('Review loop, checks and receipts', function () {
     const { loopId, runId } = start(lead);
     await allowCheck(lead);
     await ended(loopId);
+    // (a path rule that names reviewers makes the change risky: a second opinion is asked too)
     assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.verdict, review.reason]).sort(), [
+      ['Critic', 'approved', 'a risky change: a second opinion from another model family'],
       ['Critic', 'approved', 'named by the coordinator'],
       ['Security', 'approved', 'pack "auth" requires Security for a.txt'],
     ]);
+    assert.equal(loopOf(loopId)?.config.tier, 'risky');
     assert.match(receiptOf(loopId), /\| Security \| all \| approved \| 1 \| yes \| pack "auth" requires Security for a\.txt \|/);
   });
 
-  test('restarting a failed slice gives the new run the previous failure', async () => {
+  test('a slice is started by Relay itself: its pipeline runs with nobody asked to start it; built again after it failed, its builder is told what happened last time', async () => {
     world.commands = new ScriptedCommands([{ code: 1, tail: '  7 passing\n  2 failing\n' }]);
+    world.agents.Lead.maxRounds = 1;
     runtime = await world.start();
     const spec = '.relay/milestones/v1/parser.md';
     const first = value(await runtime.slices.start({ specPath: spec, cwd: repo, agentName: 'Lead' }));
-    const kickoff = (session: Session) => String(runtime.journal.listItems(session.id).find((item) => item.kind === 'user_message')?.payload.text);
-    assert.equal(kickoff(first.session).includes('earlier run'), false);
-    assert.match(kickoff(first.session), new RegExp(`^Build the roadmap slice specified in ${spec.replace(/\./g, '\\.')}\\.\\n[\\s\\S]*run: ${first.runId}`));
-    const { loopId } = start(first.session, { runId: first.runId, maxRounds: 1 });
+    // No kickoff for the Lead to act on (D.1): the pipeline is under way, with the Coder building and the plan's reviewer named
+    assert.deepEqual(runtime.journal.listItems(first.session.id).filter((item) => item.kind === 'user_message'), []);
+    const [loop] = runtime.orchestration.listLoops(first.runId);
+    assert.deepEqual([loop.kind, loop.config.builder, (loop.config.named as { agent: string }[]).map((reviewer) => reviewer.agent)], ['review_loop', 'Coder', ['Critic']]);
+    const brief = (runId: string) => runtime.orchestration.listTasks(runId).find((task) => task.role === 'build')?.spec ?? '';
+    await waitFor('its build', () => !!brief(first.runId));
+    assert.match(brief(first.runId), new RegExp(`^Build the roadmap slice specified in ${spec.replace(/\./g, '\\.')}\\.`));
+    assert.equal(brief(first.runId).includes('earlier run'), false);
     await allowCheck(first.session);
-    await ended(loopId);
+    await ended(loop.id);
     await settle(first.session);
+    // The Lead is told when it ends
+    assert.match(runtime.orchestration.inbox(first.session.id).at(-1)?.subject ?? '', /^Review loop ended with changes needed/);
 
     const second = value(await runtime.slices.start({ specPath: spec, cwd: repo, agentName: 'Lead' }));
     assert.notEqual(second.runId, first.runId);
-    const told = kickoff(second.session);
+    await waitFor('its build', () => !!brief(second.runId));
+    const told = brief(second.runId);
     assert.ok(told.includes(`An earlier run of this slice (${first.runId}) did not end approved: the run is active, its review loop ended changes_needed (rounds) after 1 round.`), told);
-    assert.ok(told.includes(`Its receipt: ${loopOf(loopId)?.receiptPath}`));
+    assert.ok(told.includes(`Its receipt: ${loopOf(loop.id)?.receiptPath}`));
     assert.ok(told.includes('Its last project check failed: `./run-checks` (exit code 1, 2 failed and 7 passed).'));
     assert.equal(runtime.orchestration.getRun(second.runId)?.specPath, spec);
+    await runtime.orchestrator.stopRun(second.runId);
   });
 
   test('the owner stops a build: it is stopped, not failed, and its next build carries on in the same copy, from its work', async () => {
@@ -1573,7 +1577,6 @@ suite('Review loop, checks and receipts', function () {
     runtime = await world.start();
     const spec = '.relay/milestones/v1/parser.md';
     const first = value(await runtime.slices.start({ specPath: spec, cwd: repo, agentName: 'Lead' }));
-    start(first.session, { runId: first.runId, maxRounds: 1 });
     const copyOf = (runId: string) => runtime.orchestration.getRun(runId)?.worktreeId ?? undefined;
     await waitFor('the half-done work in its copy', () => {
       const id = copyOf(first.runId);
@@ -1593,8 +1596,9 @@ suite('Review loop, checks and receipts', function () {
     const second = value(await runtime.slices.start({ specPath: spec, cwd: repo, agentName: 'Lead' }));
     assert.equal(copyOf(second.runId), kept, 'the new build works in the copy that holds the stopped work');
     assert.equal(runtime.worktrees?.get(kept)?.runId, second.runId);
-    const told = String(runtime.journal.listItems(second.session.id).find((item) => item.kind === 'user_message')?.payload.text);
-    assert.ok(told.includes('carry on from what is there'), told);
+    const brief = () => runtime.orchestration.listTasks(second.runId).find((task) => task.role === 'build')?.spec ?? '';
+    await waitFor('its build', () => !!brief());
+    assert.ok(brief().includes('carry on from what is there'), brief());
     await runtime.orchestrator.stopRun(second.runId);
   });
 

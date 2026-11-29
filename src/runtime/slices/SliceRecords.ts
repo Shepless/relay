@@ -6,7 +6,7 @@ import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 
 const COLUMNS = `id, project, spec_path AS specPath, state, reason, run_id AS runId, merge_commit AS mergeCommit, merged_into AS mergedInto,
-  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt, stamp`;
+  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt, stamp, tier`;
 
 /** How long a slice's chat may take to start its build before a quiet chat means it never will. */
 const STARTING_MS = 3 * 60_000;
@@ -171,6 +171,19 @@ export class SliceRecords {
     return true;
   }
 
+  /** How big a check the slice's build gets, as its pipeline decided it (before the build, then after it). False when the job is not a slice's. */
+  tiered(runId: string, tier: NonNullable<SliceRecord['tier']>): boolean {
+    const record = this.ofRun(runId);
+    if (!record || this.stopped) {
+      return false;
+    }
+    if (record.tier !== tier) {
+      this.deps.core.run('UPDATE slices SET tier = ? WHERE id = ?', tier, record.id);
+      this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+    }
+    return true;
+  }
+
   /**
    * A job's checks were ruled on (after a round of reviews, or when its build was approved): each check
    * now stands as this ruling says, by its id. Checks the ruling does not name are left as they were.
@@ -302,6 +315,21 @@ export class SliceRecords {
     return id;
   }
 
+  /**
+   * The covering test of each check proved by tests, passed in Relay's own run on this code (D.3): evidence for its check,
+   * recorded by Relay, once for each piece of code.
+   */
+  covered(runId: string, rows: { checkId: string; text: string; files: string[] }[], stamp: string): void {
+    const record = this.ofRun(runId);
+    if (!record || this.stopped) {
+      return;
+    }
+    for (const row of rows) {
+      this.keep(record, { checkId: row.checkId, kind: 'tests', result: 'passed', text: row.text, files: row.files, stamp, by: 'Relay', source: `covered:${runId}:${stamp}:${row.checkId}` });
+    }
+    this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+  }
+
   /** The code a piece of evidence was recorded on, once it has been worked out. */
   stampEvidence(id: number, stamp: string): void {
     this.deps.core.run('UPDATE slice_evidence SET stamp = ? WHERE id = ?', stamp, id);
@@ -379,7 +407,7 @@ export class SliceRecords {
       // (its evidence and its revisions are kept: evidence from older code is shown as older, and the next approval is the next revision)
       core.run('DELETE FROM slice_checks WHERE slice_id = ?', existing.id);
       core.run('DELETE FROM slice_tasks WHERE slice_id = ?', existing.id);
-      core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, marked_json = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
+      core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, marked_json = NULL, tier = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
     } else {
       core.run('INSERT INTO slices (id, project, spec_path, state, run_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', core.ids.next(), project, specPath, 'building', run.id, now, now);
     }
@@ -497,7 +525,9 @@ export class SliceRecords {
    */
   stopBuild(project: string, specPath: string): { runId: string } | { problem: string } {
     const record = this.get(project, specPath);
-    if (!record?.runId || !['building', 'checking', 'reviewing'].includes(record.state)) {
+    // (one its check and its builder could not settle is the owner's to stop too: its copy is kept until they delete the slice)
+    const unsettled = record?.state === 'failed' && !!record.runId && this.loopOf(record.runId)?.endedReason === 'unsettled';
+    if (!record?.runId || (!unsettled && !['building', 'checking', 'reviewing'].includes(record.state))) {
       return { problem: record?.state === 'merging' ? 'It is being merged now, so it cannot be stopped.' : record?.state === 'awaiting' ? 'It waits for your approval: approve it, or ask for changes.' : 'It is not being built, so there is nothing to stop.' };
     }
     const marked: Marked = { as: 'stopped', reason: 'stopped by you; its work is kept', by: 'you', at: this.deps.core.clock.now(), runId: record.runId };
@@ -600,7 +630,7 @@ export class SliceRecords {
     const mergeWaits = record.state === 'merging' && !(record.runId && store.landingOf(record.runId)?.state === 'adding') && !this.deps.autoMerge();
     // (what its agent at work is doing this minute: the one rule, liveStep)
     const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: this.deps.journal }, record.runId) : null;
-    return { ...record, mergeWaits, live, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
+    return { ...record, mergeWaits, live, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
   }
 
   /**
@@ -644,8 +674,12 @@ export class SliceRecords {
     const loop = record.runId ? this.loopOf(record.runId) : undefined;
     const merge = this.retryOf(record) === 'merge';
     const lastCheck = record.runId ? store.listChecks(record.runId).at(-1) : undefined;
+    // (after two rounds of the check: the owner chooses between a new plan and stopping, never between two readings of the code)
+    const unsettled = !merge && loop?.endedReason === 'unsettled';
     const owner =
-      landing?.state === 'in_the_way'
+      unsettled
+        ? ('settle' as const)
+        : landing?.state === 'in_the_way'
         ? ('commit' as const)
         : landing?.state === 'refused' || loop?.endedReason === 'check_refused'
           ? ('allow' as const)
@@ -655,10 +689,11 @@ export class SliceRecords {
     return {
       owner,
       branch: null,
-      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
+      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : unsettled ? 'Re-planning makes a new revision of its plan with Lead, then builds it again. You are not asked to judge the code.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
       // (the tests on the combined work, or the last tests of a build that did not get through)
       output: landing?.state === 'tests_failed' ? landing.text || null : !merge && lastCheck && lastCheck.state !== 'passed' ? (lastCheck.tail ?? null) : null,
       tried: landing?.tried ?? [],
+      ...(unsettled && loop ? { sides: store.listFindings({ loopId: loop.id }).filter((finding) => finding.severity === 'must' && (finding.state === 'open' || finding.state === 'disputed')).map((finding) => ({ reviewer: finding.reviewerAgent, wants: finding.text, builder: String(loop.config.builder ?? 'Coder'), says: finding.answer === 'disputed' ? (finding.answerWhy ?? '') : null })) } : {}),
     };
   }
 
@@ -786,6 +821,8 @@ function whyNotApproved(loop: Loop, check: Check | undefined, builderSaid?: stri
       return 'the tests were not allowed to run';
     case 'no_verdict':
       return 'a reviewer gave no verdict';
+    case 'unsettled':
+      return 'two rounds of checking were not enough';
     case 'builder_failed': {
       // (its first sentence, without the line breaks and code marks of a report)
       const first = (builderSaid ?? '').replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';

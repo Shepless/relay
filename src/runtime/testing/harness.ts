@@ -6,6 +6,7 @@ import type { CommandRunner } from '../commands/CommandRunner';
 import type { UpkeepHost } from '../knowledge/Upkeep';
 import type { TaskKnowledge } from '../orchestration/knowledge';
 import { Runtime } from '../Runtime';
+import type { Tier } from '../review/risk';
 import type { SessionRoute } from '../sessions/SessionManager';
 import type { LogFacts, RuntimeLog } from '../store/StoreCore';
 
@@ -61,11 +62,15 @@ export class TestWorld {
   /** What the resolver would find for a task, when a test has knowledge to give. */
   taskKnowledge?: (input: { session: { agentName: string }; taskText: string; role: string }) => TaskKnowledge[];
   nextRouteFor?: (session: { agentName: string }) => (SessionRoute & { sameTool: boolean }) | undefined;
-  routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }) => SessionRoute | undefined;
+  routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }) => SessionRoute | undefined;
   /** Keep Relay's own record of folders that are not in git, as the product does. */
   records = false;
   settings: Record<string, { model?: string; effort?: string; access?: 'read' | 'auto' | 'ask'; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
+  /** What a slice's plan says of how it is built: here its reviewer is Critic unless a test says otherwise. */
+  slicePlan: (cwd: string, specPath: string) => { title?: string; lanes: string[]; reviewers: string[] } | undefined = () => ({ lanes: [], reviewers: ['Critic'] });
+  /** What a project says about its paths, for the size of a check. */
+  riskRules: (project: string) => import('../review/risk').RiskRules = () => ({});
   /** Reviewers a path rule requires for a set of changed files. */
   requiredReviewers: (files: string[]) => { agent: string; reason: string }[] = () => [];
   /** What listens on each port of "this computer", for a product's start. */
@@ -108,6 +113,8 @@ export class TestWorld {
       commands: this.commands,
       commandShell: 'none',
       requiredReviewersFor: (files) => this.requiredReviewers(files),
+      slicePlan: (cwd, specPath) => this.slicePlan(cwd, specPath),
+      riskRules: (project) => this.riskRules(project),
       roadmapStatus: () => this.roadmap,
       preambleFor: () => this.preamble,
       settingsFor: (session) => this.settings[session.agentName],

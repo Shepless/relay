@@ -15,7 +15,7 @@ import { projectRelative, recordPath, recordsRoot } from '../runtime/records';
  *    bullets (`status`, `sub-roadmap`) and then summary bullets.
  * 2. A milestone's `roadmap.md`: front matter (`title`, `milestone`, `planned-slices`) and one
  *    checklist line per slice: `- [ ] <spec>.md — <title> (depends: a.md, b.md | lanes: src/x/**)`.
- * 3. A slice spec: front matter (`title`, `milestone`, `slice`, `issue`, `agreed-hash`, `lanes`)
+ * 3. A slice spec: front matter (`title`, `milestone`, `slice`, `issue`, `agreed-hash`, `lanes`, `reviewers`)
  *    and an `## Acceptance` checklist.
  *
  * Parsers return errors instead of throwing. A slice's status is derived from evidence (its
@@ -108,6 +108,8 @@ export interface SliceSpec {
   issue?: string;
   agreedHash?: string;
   lanes: string[];
+  /** Reviewers the Lead named in the plan (`reviewers: [Security]`): added to whoever the check's size asks for. */
+  reviewers: string[];
   acceptance: AcceptanceItem[];
   /** What the slice is for, in a sentence: the first line under `## Outcome`. */
   outcome?: string;
@@ -255,6 +257,7 @@ export function parseSliceSpec(text: string, filePath: string): SliceSpec {
     file: filePath, title, milestone: meta.milestone, slice: meta.slice, issue: meta.issue,
     agreedHash: meta['agreed-hash'] || undefined,
     lanes: parseList(meta.lanes),
+    reviewers: parseList(meta.reviewers),
     acceptance,
     ...(outcome ?? opening ? { outcome: outcome ?? opening } : {}),
     tasks,
