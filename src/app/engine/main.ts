@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { Runtime, type SharedReading } from '../../runtime/Runtime';
 import { agentTools } from '../../plan/agentTools';
 import { createPlan } from '../../plan/PlanService';
+import { planStore } from '../../plan/PlanStore';
 import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
 import { hostRequests, THEMES, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
@@ -284,6 +285,8 @@ async function main(): Promise<void> {
       () => runtime,
     ),
   );
+  // A project whose plan is in Relay's store is read from there from the first reading on (docs/plans/relay-core.md, rule 2)
+  planStore(runtime, projectLog);
   // (what any project reads of the AI tools is shared with the others through the main process)
   runtime.shareReading = (reading) => parent?.postMessage({ type: 'reading', reading });
   takeReading = (reading) => runtime.takeReading(reading);
@@ -329,7 +332,13 @@ async function main(): Promise<void> {
   const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
   const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
-  const plan = createPlan(env, runtime, () => tell('plan'));
+  const plan = createPlan(env, runtime, () => tell('plan'), projectLog);
+  // The plan of a project on the new core is kept in Relay's store: brought over once, here or when the new core is
+  // turned on, and only when the store reads exactly as its files do (`PlanStore.move`)
+  const moved = plan.movePlan();
+  if (moved) {
+    projectLog.info('app.plan_move', { state: moved.state });
+  }
   // Work an older version left in a plain chat's job copy becomes a slice in Side Requests (B.5): once each, at start
   void plan.bringInJobCopies().catch((error: unknown) => projectLog.warn('app.job_copies_failed', { message: error instanceof Error ? error.message : String(error) }));
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
@@ -362,7 +371,7 @@ async function main(): Promise<void> {
   // What is left to set up is a note from Relay in the project's chat, kept up to date while Relay runs
   screens.watchNotes();
   screenHandlers = {
-    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }),
+    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }, (on) => void (on && plan.movePlan())),
     ...screens.handlers,
     ...planRequests(plan, {
       runtime,

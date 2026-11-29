@@ -1,6 +1,6 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { SLICE_PLAN_FORMAT, outsideRelayReason, parseMilestoneRoadmap, parseSliceSpec, type WorkspaceRoadmap } from './Roadmap';
+import { planFiles } from './PlanFiles';
+import { outsideRelayReason, parseMilestoneRoadmap, parseSliceSpec, slicePlanFormat, type WorkspaceRoadmap } from './Roadmap';
 import { recordPath, recordsRoot } from '../runtime/records';
 import { SIDE_REQUESTS } from '../shared/contracts/slices';
 
@@ -225,8 +225,10 @@ type Saved<T> = ({ touched: string[] } & T) | { problem: string };
  */
 export function ensureSideRequests(root: string): Saved<{ added: boolean }> {
   const file = path.join(recordsRoot(root), 'roadmap.md');
+  // (the project's plan pages: its files, or Relay's store when its plan was moved there)
+  const files = planFiles(root);
   try {
-    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : `# ${path.basename(root)} roadmap\n`;
+    const text = files.exists(file) ? files.read(file).replace(/\r\n/g, '\n') : `# ${path.basename(root)} roadmap\n`;
     if (text.split('\n').some((line) => idOfHeading(line) === SIDE_REQUESTS.id)) {
       return { touched: [], added: false };
     }
@@ -234,12 +236,10 @@ export function ensureSideRequests(root: string): Saved<{ added: boolean }> {
     const first = lines.findIndex((line) => /^##\s/.test(line));
     const section = [`## ${SIDE_REQUESTS.id}: ${SIDE_REQUESTS.title}`, '', '- Status: active', '- Purpose: Changes asked for in a chat that belong to no planned milestone.', ''];
     lines.splice(first < 0 ? lines.length : first, 0, ...(first < 0 ? ['', ...section] : section));
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, tidy(lines));
+    files.write(file, tidy(lines));
     const list = `.relay/milestones/${SIDE_REQUESTS.id}/roadmap.md`;
-    if (!fs.existsSync(recordPath(root, list))) {
-      fs.mkdirSync(path.dirname(recordPath(root, list)), { recursive: true });
-      fs.writeFileSync(recordPath(root, list), newMilestoneList(SIDE_REQUESTS.id, SIDE_REQUESTS.title));
+    if (!files.exists(recordPath(root, list))) {
+      files.write(recordPath(root, list), newMilestoneList(SIDE_REQUESTS.id, SIDE_REQUESTS.title));
     }
     return { touched: ['.relay/roadmap.md', list], added: true };
   } catch {
@@ -249,9 +249,10 @@ export function ensureSideRequests(root: string): Saved<{ added: boolean }> {
 
 export function saveMilestoneFiles(root: string, input: MilestoneEdit & { id?: string }): Saved<{ id: string; added: boolean }> {
   const file = path.join(recordsRoot(root), 'roadmap.md');
+  const files = planFiles(root);
   let made: ReturnType<typeof withMilestone>;
   try {
-    made = withMilestone(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined, input.id, input, path.basename(root));
+    made = withMilestone(files.exists(file) ? files.read(file) : undefined, input.id, input, path.basename(root));
   } catch {
     return { problem: 'the roadmap could not be read' };
   }
@@ -260,12 +261,11 @@ export function saveMilestoneFiles(root: string, input: MilestoneEdit & { id?: s
   }
   const touched = ['.relay/roadmap.md'];
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, made.text);
+    files.write(file, made.text);
     const list = `.relay/milestones/${made.id}/roadmap.md`;
-    if (made.added && /^[\w.-]+$/.test(made.id) && !fs.existsSync(path.join(root, list))) {
-      fs.mkdirSync(path.dirname(recordPath(root, list)), { recursive: true });
-      fs.writeFileSync(recordPath(root, list), newMilestoneList(made.id, input.title ?? made.id));
+    // (a list that is already there, in the records, is never written over by an empty one)
+    if (made.added && /^[\w.-]+$/.test(made.id) && !files.exists(recordPath(root, list))) {
+      files.write(recordPath(root, list), newMilestoneList(made.id, input.title ?? made.id));
       touched.push(list);
     }
   } catch {
@@ -302,9 +302,10 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
   if (!existing && (!input.title || !input.plan)) {
     return { problem: 'a new slice needs a title and its plan' };
   }
+  const files = planFiles(root);
   let listText: string;
   try {
-    listText = fs.existsSync(recordPath(root, listPath)) ? fs.readFileSync(recordPath(root, listPath), 'utf8') : newMilestoneList(milestone.id, milestone.title);
+    listText = files.exists(recordPath(root, listPath)) ? files.read(recordPath(root, listPath)) : newMilestoneList(milestone.id, milestone.title);
   } catch {
     return { problem: 'the milestone\'s list could not be read' };
   }
@@ -328,22 +329,20 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
   if (input.plan) {
     let before: string | undefined;
     try {
-      before = fs.existsSync(specAbs) ? fs.readFileSync(specAbs, 'utf8') : undefined;
+      before = files.exists(specAbs) ? files.read(specAbs) : undefined;
     } catch {
       return { problem: 'its plan could not be read' };
     }
     const plan = withPlan(before, title, input.plan, before ? undefined : input.meta);
     if ('problem' in plan) {
-      return { problem: `${plan.problem}.\n\n${SLICE_PLAN_FORMAT}` };
+      return { problem: `${plan.problem}.\n\n${slicePlanFormat(root)}` };
     }
     planText = plan.text;
   }
   try {
-    fs.mkdirSync(path.dirname(specAbs), { recursive: true });
-    fs.mkdirSync(path.dirname(recordPath(root, listPath)), { recursive: true });
-    fs.writeFileSync(recordPath(root, listPath), line.text);
+    files.write(recordPath(root, listPath), line.text);
     if (planText !== undefined) {
-      fs.writeFileSync(specAbs, planText);
+      files.write(specAbs, planText);
     }
   } catch {
     return { problem: 'the slice\'s files could not be changed' };

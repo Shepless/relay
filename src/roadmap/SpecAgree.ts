@@ -1,4 +1,5 @@
-import * as fs from 'node:fs';
+import { withoutHeader } from '../shared/planData';
+import { planFiles } from './PlanFiles';
 import { outsideRelayReason, specBodyHash } from './Roadmap';
 import { recordPath } from '../runtime/records';
 
@@ -28,18 +29,21 @@ export function agreeSpec(root: string, specPath: string, asRead?: string): stri
   if (outside) {
     return `${specPath} ${outside}`;
   }
+  // (the project's plan pages: its files, or Relay's store when its plan was moved there)
+  const files = planFiles(root);
   let text: string;
   try {
-    text = fs.readFileSync(file, 'utf8');
+    text = files.read(file);
   } catch {
     return `${specPath} is not there.`;
   }
-  if (asRead !== undefined && text !== asRead) {
+  // (what a reviewer read of a page Relay wrote starts with Relay's own first line, which is no part of the plan)
+  if (asRead !== undefined && text !== asRead && text !== withoutHeader(asRead)) {
     return `${specPath} was changed after it was reviewed, so it was not marked as agreed.`;
   }
   const stamped = stampAgreed(text);
   if (stamped !== text) {
-    fs.writeFileSync(file, stamped);
+    files.write(file, stamped);
   }
   return undefined;
 }

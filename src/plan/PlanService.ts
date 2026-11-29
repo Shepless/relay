@@ -7,6 +7,8 @@ import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
 import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
+import { planFiles } from '../roadmap/PlanFiles';
+import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
 import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
 import { hadLastWord } from '../roadmap/Finished';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
@@ -56,9 +58,14 @@ const recordsShown = (root: string) => (recordsInProject(root) ? '.relay' : reco
  * can be done with a slice (build it, tick it off). Every status comes from the
  * files, the job reports and the jobs running now, so it is right after a reload.
  */
-export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) {
+export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, log?: PlanStoreLog) {
   const { settings, openChat } = { settings: env.settings, openChat: (sessionId: string) => env.openChat(sessionId) };
   const rootOf = () => env.root();
+  // The plan in Relay's store (rule 2): from here on every reading and every change of a moved project's plan goes
+  // through it (`loadWorkspaceRoadmap`, `planFiles`). A change to it, whoever made it, is a change to the plan's view
+  const store = planStore(runtime, log, () => env.leadAgent());
+  env.onDispose(() => store.close());
+  env.onDispose(runtime.onChange((event) => event.table === 'plan' && changed()));
   const lead = () => env.leadAgent();
   const load = (root: string) => {
     const active = runtime.activeSpecs();
@@ -248,7 +255,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
           if (!milestone.roadmapPath || !shouldTickSlice(slice, !!run && holdsWork(run.id)) || (slice.specPath in unticked && unticked[slice.specPath] !== undefined && unticked[slice.specPath] === (slice.receipt?.run ?? ''))) {
             continue;
           }
-          ticked = tickSliceChecklistItem(recordPath(root, milestone.roadmapPath), slice.specFile, true).changed || ticked;
+          ticked = tickSliceChecklistItem(recordPath(root, milestone.roadmapPath), slice.specFile, true, planFiles(root)).changed || ticked;
         }
       }
       if (ticked) {
@@ -830,15 +837,17 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       const touched = [specPath];
       try {
+        // (the project's plan pages: its files, or Relay's store when its plan was moved there)
+        const files = planFiles(root);
         if (found.milestone.roadmapPath) {
           const file = recordPath(root, found.milestone.roadmapPath);
-          const without = withoutSliceLine(fs.readFileSync(file, 'utf8'), found.slice.specFile);
+          const without = withoutSliceLine(files.read(file), found.slice.specFile);
           if (without !== undefined) {
-            fs.writeFileSync(file, without);
+            files.write(file, without);
             touched.push(found.milestone.roadmapPath);
           }
         }
-        fs.rmSync(recordPath(root, specPath), { force: true });
+        files.remove(recordPath(root, specPath));
       } catch {
         return 'It could not be deleted: its files could not be changed.';
       }
@@ -865,15 +874,16 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       const touched = ['.relay/roadmap.md'];
       try {
+        const files = planFiles(root);
         const file = path.join(recordsRoot(root), 'roadmap.md');
-        const without = withoutMilestone(fs.readFileSync(file, 'utf8'), id);
+        const without = withoutMilestone(files.read(file), id);
         if (without !== undefined) {
-          fs.writeFileSync(file, without);
+          files.write(file, without);
         }
         // (its own folder, and only when that is inside .relay/milestones)
         const folder = milestone.roadmapPath ? path.posix.dirname(milestone.roadmapPath) : `.relay/milestones/${id}`;
         if (/^\.relay\/milestones\/[^/]+$/.test(folder)) {
-          fs.rmSync(recordPath(root, folder), { recursive: true, force: true });
+          files.removeFolder(recordPath(root, folder));
           touched.push(folder);
         }
       } catch {
@@ -1337,10 +1347,12 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
     refine(specPath: string): Promise<string | null> {
       const root = rootOf();
       const title = (root && findSlice(load(root).roadmap, specPath)?.slice.title) || specPath;
+      // (a plan in Relay's store is changed with the tools: its page is written by Relay, and a change made there is not read)
+      const how = root && store.moved(root) ? `save the whole plan again with slice_save (milestone, slice "${specPath}", plan), never by editing the file, and keep its form:` : 'make it in that file and keep its form:';
       return ask(
         [
           `I want to go over the plan of the slice "${title}", at ${specPath}. Read it first.`,
-          'Then ask me, in one short question, what I want to look at or change. If I ask a question about it, answer from the plan and the code. If I ask for a change, make it in that file and keep its form: an Outcome in one sentence, its Acceptance checks (each one something that can be shown to be met, keeping the ids of the ones that stay), and its Tasks. Leave the task and check boxes as they are: they are ticked by the agents that do the work.',
+          `Then ask me, in one short question, what I want to look at or change. If I ask a question about it, answer from the plan and the code. If I ask for a change, ${how} an Outcome in one sentence, its Acceptance checks (each one something that can be shown to be met, keeping the ids of the ones that stay), and its Tasks. Leave the task and check boxes as they are: they are ticked by the agents that do the work.`,
           'Do not build anything, and do not start a build. If the plan changed, tell me in a sentence or two what is different. I build it from Relay myself.',
         ].join('\n\n'),
         `Plan: ${title}`,
@@ -1356,7 +1368,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       return ask(
         [
           `I want to go over the milestone "${milestone.title}" (${id}). Read .relay/milestones/${id}/roadmap.md and the plans of its slices beside it, and use roadmap_status for where each stands.`,
-          'Then ask me, in one short question, what I want to look at or change. If I ask about it, answer from its plans and the code. If I ask for a change (a slice added, split, reordered or reworded), make it in those files, in the same form as the slices already there, and leave slices that are built or being built as they are unless I say otherwise.',
+          `Then ask me, in one short question, what I want to look at or change. If I ask about it, answer from its plans and the code. If I ask for a change (a slice added, split, reordered or reworded), ${root && store.moved(root) ? 'make it with slice_save and milestone_save (and slice_remove), never by editing those files: they are written by Relay from its store, and a change made in them is not read. Keep the form of the slices already there' : 'make it in those files, in the same form as the slices already there'}, and leave slices that are built or being built as they are unless I say otherwise.`,
           'Do not build anything, and do not start a build. If anything changed, tell me in a few lines what is different. New and changed slices appear on my Roadmap by themselves; I build them there.',
         ].join('\n\n'),
         `Plan: ${milestone.title || id}`,
@@ -1364,6 +1376,19 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
     },
     /** Has a milestone broken into slices: a roadmap for it, and a spec per slice with what "done" means. */
     planMilestone(id: string, title: string): Promise<string | null> {
+      const root = rootOf();
+      // A project whose plan is in Relay's store is planned with the tools: nothing is written under .relay/ by hand
+      if (root && store.moved(root)) {
+        return ask(
+          [
+            `Plan the milestone "${title}" (${id}) of this project's roadmap.`,
+            `Have the Architect break it into slices that can each be built and checked on their own. Save each slice with slice_save, in the order they are built: milestone "${id}", its title, its plan, "depends" (the slices it needs first, by the file names slice_save gave them; leave it out when there are none) and "lanes" (the files or folders it changes). Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Each plan says what to build and where, and has these three sections. "## Outcome": one sentence, in the user's words, on what they will be able to do or see when it is done. "## Acceptance": the checks that say what done means, written before any code, one per line as "- [ ] A sentence that can be checked (proof: tests | id: short-name)". "proof" is how it is shown to be met: "tests" (a test covers it), "in the product" (it is seen in the running product) or "by hand"; "id" is a short name that stays the same when the sentence is reworded. "## Tasks": the work in order, as "- [ ] ..." lines, three to seven of them; its builder ticks them as it goes.`,
+            'Read roadmap_status first. If the milestone is not on the roadmap yet, add it with milestone_save as part of this. This project\'s plan is kept in Relay\'s store: change it only with those tools, never by writing files under .relay/ (those pages are written by Relay, and a change made in them is not read). Do not build anything, and do not ask me whether to go ahead: what you save appears on my Roadmap by itself, and I build each slice from there. A choice I have to make about one slice belongs in that slice\'s plan, as a check or a note. End by telling me the slices in a short list.',
+          ].join('\n\n'),
+          `Plan: ${title || id}`,
+          id,
+        );
+      }
       return ask(
         [
           `Plan the milestone "${title}" (${id}) of this project's roadmap in .relay/roadmap.md.`,
@@ -1376,7 +1401,17 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
     },
     /** Starts a roadmap from a plan the project already keeps outside Relay (an implementation plan, say). */
     planRoadmapFrom: (file: string) =>
-      ask(
+      ((root) => !!root && store.moved(root))(rootOf())
+        ? ask(
+            [
+              `This project keeps its plan in ${file}. Turn it into a Relay roadmap.`,
+              `Read ${file} first. Add each milestone with milestone_save: a title, a status and one line on what it is for (its purpose), following the plan's own order and grouping. Work the plan says is finished is a milestone with status shipped. The status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Do not change ${file} itself, and write nothing under .relay/: this project's plan is kept in Relay's store, and its pages are written by Relay.`,
+              'Do not plan the milestones into slices and do not build anything. When they are saved, list the milestones for me, so I can check them on the Roadmap in Relay and plan the first one from there.',
+            ].join('\n\n'),
+            'Make the roadmap',
+            '',
+          )
+        : ask(
         [
           `This project keeps its plan in ${file}. Turn it into a Relay roadmap.`,
           `Read ${file} first. Write .relay/roadmap.md: a title and its milestones, each with an id, a title, a status and one line on what it is for, following the plan's own order and grouping. Work the plan says is finished is a milestone with status shipped. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Do not change ${file} itself.`,
@@ -1387,7 +1422,17 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       ),
     /** Starts a roadmap from nothing: the agent in charge asks what the project is for, then writes it. */
     planRoadmap: () =>
-      ask(
+      ((root) => !!root && store.moved(root))(rootOf())
+        ? ask(
+            [
+              'This project has no roadmap yet. Help me write one.',
+              'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then add a short list of milestones with milestone_save, each with a title, a status and one line on what it is for (its purpose). Keep it to what we talked about. The status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Write nothing under .relay/: this project\'s plan is kept in Relay\'s store, and its pages are written by Relay.',
+              'Do not build anything. What you save appears on my Roadmap by itself: tell me the milestones in a short list, and do not ask whether to go ahead.',
+            ].join('\n\n'),
+            'Plan the roadmap',
+            '',
+          )
+        : ask(
         [
           'This project has no roadmap yet. Help me write one.',
           'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then write .relay/roadmap.md: a title and a short list of milestones, each with an id, a title, a status and one line on what it is for. Keep it to what we talked about. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done).',
@@ -1406,7 +1451,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       // (unticked by the user: not ticked again by itself until a newer job of it is built and checked)
       unticked = { ...unticked, [found.slice.specPath]: checked ? undefined : (found.slice.receipt?.run ?? '') };
       env.state.set(UNTICKED, unticked);
-      const result = tickSliceChecklistItem(recordPath(root, found.milestone.roadmapPath), found.slice.specFile, checked);
+      const result = tickSliceChecklistItem(recordPath(root, found.milestone.roadmapPath), found.slice.specFile, checked, planFiles(root));
       changed();
       return result.ok ? null : (result.error ?? 'It could not be ticked.');
     },
@@ -1426,11 +1471,42 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return null;
       }
       try {
-        // (the front matter Relay keeps, such as its agreed-hash, is not part of what is read)
-        return fs.readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '');
+        // (the front matter Relay keeps, such as its agreed-hash, is not part of what is read; a plan in Relay's store is read from there)
+        return planFiles(root as string).read(file).replace(/^---\n[\s\S]*?\n---\n/, '');
       } catch {
         return null;
       }
+    },
+    /**
+     * The plan in Relay's store (docs/plans/relay-core.md, rule 2). `movePlan`: brought over by itself when the new
+     * core is on for the project (asked at start, and when the new core is turned on), once; a project on the old
+     * core keeps its files. `movePlanBack`: switched back to the files kept at the move. `checkPlanPages`: the pages
+     * written again from the store where somebody changed one by hand.
+     */
+    movePlan(): MoveResult | undefined {
+      const root = rootOf();
+      const moved = root && runtime.newCore.on(root) ? store.moveByItself(root) : undefined;
+      if (moved) {
+        changed();
+      }
+      return moved;
+    },
+    movePlanBack(): string | null {
+      const root = rootOf();
+      const problem = root ? store.back(root) : 'Open a project folder first.';
+      changed();
+      return problem;
+    },
+    checkPlanPages(): void {
+      const root = rootOf();
+      if (root && store.moved(root)) {
+        store.writePages(root);
+      }
+    },
+    /** Whether this project's plan is in Relay's store. */
+    planInStore(): boolean {
+      const root = rootOf();
+      return !!root && store.moved(root);
     },
     /** Build when ready: built now if it can be, else queued to start by itself as soon as it can. */
     async buildWhenReady(specPath: string): Promise<{ problem: string | null; queued: boolean }> {

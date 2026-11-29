@@ -29,7 +29,7 @@ export const CORE_OFF = { message: 'Turn off Relay’s new core for this project
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
  * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, value: boolean): void } = { get: () => ({ startAtLogin: true, notify: true }), set: () => undefined }) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, value: boolean): void } = { get: () => ({ startAtLogin: true, notify: true }), set: () => undefined }, /** Told when the new core was turned on or off for this project: its plan is moved into Relay's store when it goes on. */ coreSet: (on: boolean) => void = () => undefined) {
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
@@ -98,6 +98,7 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
         const said = chosen.newCore ? CORE_ON : CORE_OFF;
         if (await env.confirm({ message: said.message, detail: said.detail, action: said.action })) {
           await runtime.newCore.set(root, chosen.newCore);
+          coreSet(chosen.newCore);
         }
       }
       return {};

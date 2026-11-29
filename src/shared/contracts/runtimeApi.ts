@@ -44,6 +44,8 @@ export const STORE_TABLES = [
   'file_changes',
   'review_findings',
   'baselines',
+  // (a project's plan in Relay's store, `plan_*`: the id is the project)
+  'plan',
 ] as const;
 export type StoreTable = (typeof STORE_TABLES)[number];
 

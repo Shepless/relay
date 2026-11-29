@@ -10,7 +10,7 @@ import { recordsRoot } from '../runtime/records';
 import { effortFor } from '../runtime/review/risk';
 import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
-import { CHECK_KIND_WORD, SLICE_PLAN_FORMAT, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
+import { CHECK_KIND_WORD, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec, slicePlanFormat } from '../roadmap/Roadmap';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
@@ -240,7 +240,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       roadmapStatus: (folder) => {
         try {
           const receipts = listRunReceipts(folder);
-          return `${formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts)}\n\n${SLICE_PLAN_FORMAT}`;
+          return `${formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts)}\n\n${slicePlanFormat(folder)}`;
         } catch {
           return 'This project has no roadmap.';
         }

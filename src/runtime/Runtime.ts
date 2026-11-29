@@ -40,6 +40,7 @@ import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks, couldNotStart } from './checks/Checks';
 import { NewCore } from './core/NewCore';
+import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, pullForward, type UpToDate } from './core/update';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
@@ -220,6 +221,8 @@ export class Runtime {
   readonly usage: UsageService;
   readonly checks: Checks;
   /** The new core, switched on one project at a time (docs/plans/relay-core.md): whether it is on, its merge, its baseline. */
+  /** A project's plan as rows of the store, once it was moved there (docs/plans/relay-core.md, rule 2; `src/plan/PlanStore.ts`). */
+  readonly planRows: PlanRows;
   readonly newCore: NewCore;
   readonly receipts: Receipts;
   readonly reviewLoop: ReviewLoop;
@@ -352,6 +355,7 @@ export class Runtime {
     this.orchestration = new OrchestrationStore(this.core);
     this.projectState = new ProjectState(this.core, this.core.clock);
     this.milestoneTags = new MilestoneTags(this.core);
+    this.planRows = new PlanRows(this.core);
     this.projectChats = new ProjectChats({
       core: this.core,
       journal: this.journal,

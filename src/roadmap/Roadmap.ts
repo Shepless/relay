@@ -7,6 +7,8 @@ import { fingerprint } from '../utils/Logger';
 import { parseList } from '../team/AgentDefinitions';
 import { receiptLine, type RunReceipt } from './Receipts';
 import { projectRelative, recordPath, recordsRoot } from '../runtime/records';
+import { withoutHeader, type PlanData, type PlanList, type PlanSpec } from '../shared/planData';
+import { storedPlanOf, type PlanFiles } from './PlanFiles';
 
 /**
  * A project's roadmap in three levels, all Markdown in its `.relay/`:
@@ -362,7 +364,8 @@ const DONE: ReadonlySet<SliceStatus> = new Set(['verified', 'shipped']);
 const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
 
 function read(file: string): string | undefined {
-  try { return fs.readFileSync(file, 'utf8'); } catch { return undefined; }
+  // (a page Relay wrote from its store starts with a line of its own, which is no part of the plan)
+  try { return withoutHeader(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
 }
 
 /**
@@ -400,7 +403,7 @@ export function outsideRelayReason(wsRoot: string, abs: string): string | undefi
 }
 
 /** A roadmap file's text, read only from inside `.relay/` (`outsideRelayReason`); else why not. */
-function readInRelay(wsRoot: string, abs: string): { text?: string; problem?: string } {
+export function readInRelay(wsRoot: string, abs: string): { text?: string; problem?: string } {
   const outside = outsideRelayReason(wsRoot, abs);
   if (outside) { return { problem: outside }; }
   const text = read(abs);
@@ -413,6 +416,12 @@ function readInRelay(wsRoot: string, abs: string): { text?: string; problem?: st
  */
 export function readSliceSpec(wsRoot: string, specPath: string): SliceSpec | string {
   const abs = recordPath(wsRoot, specPath);
+  // (a project whose plan is in Relay's store: from its rows, never from the page)
+  const stored = storedPlanOf(wsRoot);
+  if (stored) {
+    const got = specFromStore(stored.data(), projectRelative(wsRoot, abs), abs);
+    return got.spec ?? `${posix(specPath)} ${got.problem}`;
+  }
   const { text, problem } = readInRelay(wsRoot, abs);
   return text === undefined ? `${posix(specPath)} ${problem}` : parseSliceSpec(text, abs);
 }
@@ -477,13 +486,15 @@ export function deriveSliceStatus(entry: SliceEntry, specPath: string, spec: Sli
 }
 
 /** A milestone's slices with status, unblocked flags and counts. */
-export function rollUpMilestone(root: string, roadmap: MilestoneRoadmap, opts: RoadmapOptions = {}): Omit<MilestoneState, 'id' | 'title'> {
+export function rollUpMilestone(root: string, roadmap: MilestoneRoadmap, opts: RoadmapOptions = {}, specOf?: (specPath: string, abs: string) => { spec?: SliceSpec; problem?: string }): Omit<MilestoneState, 'id' | 'title'> {
   const dir = nodePath.dirname(roadmap.file);
   const slices: SliceState[] = roadmap.slices.map(entry => {
     const abs = nodePath.resolve(dir, entry.specFile);
     const specPath = projectRelative(root, abs);
-    const { text, problem } = readInRelay(root, abs);
-    const spec = text === undefined ? undefined : parseSliceSpec(text, abs);
+    // (`specOf`: a slice's plan from Relay's store; without it, from its file, as always)
+    const given = specOf?.(specPath, abs);
+    const { text, problem } = given ? { text: given.spec ? '' : undefined, problem: given.problem } : readInRelay(root, abs);
+    const spec = given ? given.spec : text === undefined ? undefined : parseSliceSpec(text, abs);
     if (text === undefined) { roadmap.errors.push(`line ${entry.line}: spec ${entry.specFile} ${problem}`); }
     for (const e of spec?.errors ?? []) { roadmap.errors.push(`${entry.specFile}: ${e}`); }
     return { ...entry, specPath, spec, ...deriveSliceStatus(entry, specPath, spec, opts), unblocked: false };
@@ -510,6 +521,14 @@ export function rollUpMilestone(root: string, roadmap: MilestoneRoadmap, opts: R
  * project roadmap are included too. Missing files give an empty result, never a throw.
  */
 export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}): WorkspaceRoadmap {
+  // The ONE reader of a plan. A project whose plan is in Relay's store is read from its rows (rule 2: its pages are
+  // written from the store and never read back); any other from its files, as always
+  const stored = storedPlanOf(wsRoot);
+  return stored ? roadmapFromStore(wsRoot, stored.data(), opts) : roadmapFromFiles(wsRoot, opts);
+}
+
+/** The roadmap as the project's plan files say it: today's reading, and what a move into the store is compared with. */
+export function roadmapFromFiles(wsRoot: string, opts: RoadmapOptions = {}): WorkspaceRoadmap {
   const errors: string[] = [];
   const projectFile = nodePath.join(recordsRoot(wsRoot), 'roadmap.md');
   const projectRead = readInRelay(wsRoot, projectFile);
@@ -547,6 +566,89 @@ export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}):
     const text = readInRelay(wsRoot, abs).text ?? '';
     const fm = parseFrontMatter(text).meta;
     add({ id: fm.milestone || n, title: fm.title || /^#\s+(.+?)\s*$/m.exec(text)?.[1] || n }, abs);
+  }
+  const total = milestones.reduce((s, m) => s + m.totalSlices, 0);
+  const done = milestones.reduce((s, m) => s + m.shippedOrVerifiedCount, 0);
+  return { root: wsRoot, project, milestones, totalSlices: total, shippedOrVerifiedCount: done, progressPct: pct(done, total), errors };
+}
+
+/** A slice's plan as the store's rows hold it, in the shape its file was read into; or why there is none. */
+function specFromStore(data: PlanData, specPath: string, abs: string): { spec?: SliceSpec; problem?: string } {
+  const row: PlanSpec | undefined = data.specs.find((spec) => spec.path === specPath);
+  if (!row || row.problem !== null) {
+    return { problem: row?.problem ?? 'not found' };
+  }
+  return {
+    spec: {
+      file: abs, title: row.title, milestone: row.milestone ?? undefined, slice: row.slice ?? undefined, issue: row.issue ?? undefined,
+      agreedHash: row.agreedHash ?? undefined,
+      lanes: [...row.lanes],
+      reviewers: [...row.reviewers],
+      ...(row.follows ? { follows: row.follows } : {}),
+      ...(row.reverts ? { reverts: row.reverts } : {}),
+      ...(row.restoreData ? { restoreData: row.restoreData } : {}),
+      acceptance: row.checks.map((check) => ({ checked: check.checked, text: check.text, kind: check.kind, id: check.id })),
+      ...(row.outcome !== null ? { outcome: row.outcome } : {}),
+      tasks: row.tasks.map((task) => ({ checked: task.checked, text: task.text })),
+      bodyHash: row.bodyHash,
+      errors: [...row.errors],
+    },
+  };
+}
+
+/** A milestone's list as the store's rows hold it, in the shape its file was read into. Made afresh each time: rolling it up adds to its errors. */
+function listFromStore(list: PlanList, abs: string): MilestoneRoadmap {
+  const plannedSlices = list.plannedSlices ?? undefined;
+  const slices: SliceEntry[] = list.slices.map((slice) => ({ specFile: slice.specFile, title: slice.title, checked: slice.checked, depends: [...slice.depends], lanes: [...slice.lanes], line: slice.line }));
+  return { file: abs, title: list.title, milestone: list.milestone ?? undefined, plannedSlices, slices, expandedDelta: plannedSlices ? slices.length - plannedSlices : undefined, errors: [...list.errors] };
+}
+
+/**
+ * The roadmap of a project whose plan is in Relay's store, built from its rows in the same shape, with the same
+ * rules, as `roadmapFromFiles` builds it from files: which list a milestone has, which lists stand as milestones of
+ * their own, what is wrong, and every status rolled up. Nothing is parsed, and no plan file is read.
+ */
+export function roadmapFromStore(wsRoot: string, data: PlanData, opts: RoadmapOptions = {}): WorkspaceRoadmap {
+  const errors: string[] = [];
+  const projectFile = nodePath.join(recordsRoot(wsRoot), 'roadmap.md');
+  if (data.project.problem && data.project.problem !== 'not found') { errors.push(`roadmap.md ${data.project.problem}`); }
+  const project: ProjectRoadmap | undefined = !data.project.hasRoadmap ? undefined : {
+    file: projectFile, title: data.project.title, updated: data.project.updated ?? undefined,
+    milestones: data.milestones.map((row) => ({ id: row.id, title: row.title, meta: { ...row.meta }, summary: [...row.summary], line: row.line, ...(row.status ? { status: row.status as MilestoneStatus } : {}), ...(row.subRoadmap !== null ? { subRoadmap: row.subRoadmap } : {}) })),
+    errors: [...data.project.errors],
+  };
+  if (project) { errors.push(...project.errors.map(e => `roadmap.md: ${e}`)); }
+  const lists = new Map(data.lists.map((list) => [list.path, list]));
+  const specOf = (specPath: string, abs: string) => specFromStore(data, specPath, abs);
+  const milestones: MilestoneState[] = [];
+  const seen = new Set<string>();
+  const add = (base: Partial<ProjectMilestone> & { id: string; title: string }, roadmapAbs?: string) => {
+    let roadmap: MilestoneRoadmap | undefined;
+    if (roadmapAbs) {
+      const list = lists.get(projectRelative(wsRoot, roadmapAbs));
+      if (!list || list.problem !== null) { errors.push(`${base.id}: sub-roadmap ${projectRelative(wsRoot, roadmapAbs)} ${list?.problem ?? 'not found'}`); } else { roadmap = listFromStore(list, roadmapAbs); seen.add(nodePath.resolve(roadmapAbs)); }
+    }
+    const rolled = roadmap ? rollUpMilestone(wsRoot, roadmap, opts, specOf) : { slices: [], totalSlices: 0, shippedOrVerifiedCount: 0, progressPct: 0, unblockedSlices: [] };
+    const roadmapPath = roadmapAbs ? projectRelative(wsRoot, roadmapAbs) : undefined;
+    if (roadmap) { errors.push(...roadmap.errors.map(e => `${roadmapPath}: ${e}`)); }
+    const declared = base.status;
+    milestones.push({ ...base, ...rolled, roadmapPath, derivedStatus: rolled.totalSlices ? rolled.derivedStatus ?? declared : declared });
+  };
+  const milestonesDir = nodePath.join(recordsRoot(wsRoot), 'milestones');
+  // (the lists that stand in a folder of their own under milestones/, by that folder's name, as a folder listing gives them)
+  const folders = new Map(data.lists.filter((list) => list.present).map((list) => [/^\.relay\/milestones\/([^/]+)\/roadmap\.md$/.exec(list.path)?.[1], list] as const).filter((entry): entry is readonly [string, PlanList] => !!entry[0]));
+  const extra = [...folders.keys()].sort();
+  const names = (n: string) => [n, folders.get(n)?.milestone ?? ''].map(v => v.toLowerCase());
+  const same = (a: string, b: string) => !!a && (a === b.toLowerCase() || a === slugOf(b));
+  for (const m of project?.milestones ?? []) {
+    const folder = m.subRoadmap ? undefined : extra.find(n => names(n).some(v => same(v, m.id) || same(v, m.title)));
+    add(m, m.subRoadmap ? recordPath(wsRoot, m.subRoadmap) : folder ? nodePath.resolve(milestonesDir, folder, 'roadmap.md') : undefined);
+  }
+  for (const n of extra) {
+    const abs = nodePath.resolve(milestonesDir, n, 'roadmap.md');
+    if (seen.has(abs)) { continue; }
+    const list = folders.get(n) as PlanList;
+    add({ id: list.milestone || n, title: list.ownTitle || n }, abs);
   }
   const total = milestones.reduce((s, m) => s + m.totalSlices, 0);
   const done = milestones.reduce((s, m) => s + m.shippedOrVerifiedCount, 0);
@@ -604,8 +706,9 @@ export function findSlice(roadmap: WorkspaceRoadmap, specPath: string): { milest
  * click (`relay.roadmap.tickSlice`): a run never ticks a slice by itself. Returns whether the
  * file changed, or an error.
  */
-export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string, checked: boolean): { ok: boolean; changed: boolean; error?: string } {
-  const text = read(roadmapFilePath);
+export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string, checked: boolean, files?: PlanFiles): { ok: boolean; changed: boolean; error?: string } {
+  // (`files`: where the project's plan pages are, when that is Relay's store; without it, the file itself)
+  const text = files ? ((): string | undefined => { try { return files.exists(roadmapFilePath) ? files.read(roadmapFilePath) : undefined; } catch { return undefined; } })() : read(roadmapFilePath);
   if (text === undefined) { return { ok: false, changed: false, error: `${roadmapFilePath} not found` }; }
   const want = posix(specFile);
   let found = false;
@@ -623,7 +726,7 @@ export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string
   }
   if (!found) { return { ok: false, changed: false, error: `${specFile} is not a slice in ${nodePath.basename(roadmapFilePath)}` }; }
   if (changed) {
-    try { fs.writeFileSync(roadmapFilePath, lines.join('')); } catch (e) { return { ok: false, changed: false, error: e instanceof Error ? e.message : String(e) }; }
+    try { if (files) { files.write(roadmapFilePath, lines.join('')); } else { fs.writeFileSync(roadmapFilePath, lines.join('')); } } catch (e) { return { ok: false, changed: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   return { ok: true, changed };
 }
@@ -640,6 +743,17 @@ export const SLICE_PLAN_FORMAT = [
   '',
   'What you write under .relay/ appears on the user\'s Roadmap by itself. Do not ask them whether to go ahead with a plan: they agree each slice there. A choice they must make about a slice belongs in that slice\'s plan.',
 ].join('\n');
+
+/** The same, for a project whose plan is in Relay's store: its pages are written by Relay, and the plan is changed only through the tools. */
+export const SLICE_PLAN_FORMAT_IN_STORE = [
+  ...SLICE_PLAN_FORMAT.split('\n').slice(0, -1),
+  'This project\'s plan is kept in Relay\'s own store. Change it only with the tools: milestone_save for a milestone, slice_save for a slice and its plan, slice_remove and milestone_remove to take one away. The pages under .relay/ (roadmap.md, a milestone\'s roadmap.md, a slice\'s plan) are written by Relay from its store so they can be read: a change made in one of those files is not read, and is written over. What you save appears on the user\'s Roadmap by itself. Do not ask them whether to go ahead with a plan. A choice they must make about a slice belongs in that slice\'s plan.',
+].join('\n');
+
+/** How a slice's plan is written, as an agent in this project is told it. */
+export function slicePlanFormat(wsRoot: string): string {
+  return storedPlanOf(wsRoot) ? SLICE_PLAN_FORMAT_IN_STORE : SLICE_PLAN_FORMAT;
+}
 
 /** A milestone's roadmap without the line that lists one slice; undefined when it lists no such slice. */
 export function withoutSliceLine(text: string, specFile: string): string | undefined {

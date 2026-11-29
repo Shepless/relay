@@ -101,6 +101,8 @@ The screens say "slice" and "merged". The code has older words underneath. A rea
 | `knowledge/Upkeep.ts` | Keeps knowledge up to date by itself: after a slice is merged, the topics that cover what it changed are checked and corrected. See "Knowledge keeps itself up to date". |
 | `release/Releases.ts`, `release/recipe.ts`, `release/notes.ts` | Release, the last step: how a project is released (its recipe, found or asked once, with a dry run), a milestone's release prepared when its last slice is merged, and running it. See "Release". |
 | `release/PullRequests.ts` | Pull-request mode: a slice's work pushed and put up with `gh` in place of being merged, then watched. |
+| `plan/PlanRows.ts` | A project's plan as rows of the store, once it was moved there: the only code that reads or writes the `plan_*` tables. What the rows mean is the host's `src/plan/PlanStore.ts`. See "The plan in Relay's store". |
+| `core/update.ts` | Bringing the project folder up to date from the remote when a slice's pull request was merged there. |
 | `usage/UsageService.ts`, `usage/stopped.ts` | Reading each AI tool's usage limits; and which limits have stopped work (`stoppedByLimit`). |
 | `workflows/Workflows.ts` | What is left of workflows: nothing the owner can reach starts one (the slice pipeline is the only workflow). Kept for the spec sign-off tool and for a workflow that was under way when Relay was updated. |
 
@@ -147,7 +149,8 @@ slice's History as "Asked for by an agent", with the agent and the chat.
 
 ## The plan on disk
 
-A project's plan is plain files, read by the host (`src/host/plan.ts`, `src/roadmap/Roadmap.ts`):
+A project's plan is plain files, read by the host (`src/host/plan.ts`, `src/roadmap/Roadmap.ts`), until it is moved
+into Relay's store (below):
 
 - `.relay/roadmap.md`: the milestones.
 - `.relay/milestones/<id>/roadmap.md`: the slices of one milestone, in order.
@@ -171,6 +174,54 @@ A project's plan is plain files, read by the host (`src/host/plan.ts`, `src/road
 - `.relay/reports/`: receipts.
 
 These files say what to build. Where a slice is comes from the store, not from these files.
+
+### The plan in Relay's store
+
+Rule 2 of [the core's plan](plans/relay-core.md): the plan is rows in the store, and its pages are written from it
+and never read back. This is so for a project that has been **moved**; any other is read from its files, exactly as
+above. One function reads a plan either way, `loadWorkspaceRoadmap` (and `readSliceSpec` for one slice): everything
+that shows or uses a plan calls it and gets the same shape.
+
+- **The rows** (store migration 60, `src/runtime/store/planMigrations.ts`; read and written only by
+  `PlanRows`, `src/runtime/plan/PlanRows.ts`): `plan_projects` (one row for a moved project; `moved_at` is the
+  flag), `plan_milestones` (the roadmap's milestones, in order: title, status, what it is for), `plan_lists` (a
+  milestone's list, by its path), `plan_slices` (the lines of a list, in order: a `slice_id` given once and kept,
+  the `spec_path` every other record of a slice already uses, title, ticked, what it needs first, the files it
+  changes), `plan_specs` (a slice's plan: outcome, reviewers, what it follows or reverts, its words as written, a
+  revision raised when they change), `plan_checks` and `plan_tasks` (its checks and tasks, in order) and
+  `plan_exports` (the fingerprint of each page as Relay last wrote it). A milestone's short tag stays in
+  `milestone_tags`. Each row keeps the facts readers use and its own words as written, so a page can be written
+  again without losing a word; both are written together, in one transaction.
+- **The one module** is `src/plan/PlanStore.ts`: the move, a change, the pages, switching back.
+- **Bringing a project over, once** (`move`). Its files are read with the files' reader (`roadmapFromFiles`); the
+  rows are written; they are read back from the store and read with the store's reader (`roadmapFromStore`); the two
+  readings are compared field by field (with and without the job reports), and every page put together from the
+  rows must be its file, word for word. Only when nothing differs is the project switched. The files as they were
+  are kept in the records, in `plan-files-before-move/`. Otherwise nothing is switched: every difference is in the
+  log (`plan.move_difference`), and a note in the project's chat says "Relay could not move this project's plan into
+  its store: 2 slices read differently (…). It keeps using the plan files." Asked again of a moved project, nothing
+  is done.
+- **When.** By itself for a project the new core is on for: when the app's engine starts, and when the new core is
+  turned on (`plan.movePlan`; switched by the constant `MOVE_PLANS`). A project on the old core keeps its files.
+  Turning the new core off again leaves a moved plan where it is.
+- **A change** goes through `planFiles(project)` (`src/roadmap/PlanFiles.ts`): for a moved project a page's text
+  is put together from the rows, changed by the same functions with the same refusals as for files, and becomes
+  rows again. So every writer writes one way: an agent's `milestone_save` and `slice_save` and everything of
+  Relay's own that saves a slice (`RoadmapEdit`: `saveMilestoneFiles`, `saveSliceFiles`, `ensureSideRequests`),
+  a plan marked as agreed (`agreeSpec`), a slice ticked by the owner or by Relay (`tickSliceChecklistItem`), and a
+  slice or a milestone deleted (`PlanService.deleteSlice`, `deleteMilestone`). A test does the same things to a
+  project that keeps files and to a moved one, and they must read the same after each.
+- **Pages** are written from the rows after every change (`writePages`), where they always were in the records and
+  in the same layout, each under the first line `<!-- Written by Relay from its store. Changes made here are not
+  read. -->`. Agents are told the plan is changed only through the tools (`slicePlanFormat`, and the planning
+  prompts of a moved project). A page changed as a file all the same is written over at the next change, or within
+  half a minute, and a note says so (once a day).
+- **Switching back** (`back`, `plan.movePlanBack`; no button): the files kept at the move are put in place, the
+  pages as they stood (with what was planned since) are kept in `plan-pages-before-switching-back/`, the rows are
+  taken out, and the project is not moved again by itself.
+- **A proof on real data:** `node scripts/prove-plan-move.mjs <records dir>` copies a project's records to a
+  temporary folder, runs the move there against a temporary store, and prints "identical: N milestones, M slices,
+  K checks" or every difference. It only reads the records it is given.
 
 ### One `.relay/`, kept by Relay
 
@@ -654,6 +705,9 @@ added to a screen.
 | Whether a test run counts as a verdict (passed, failed) or never started | `couldNotStart` in `src/runtime/checks/Checks.ts` | The check's record, the review's verdict, adding work, the job's graph |
 | How adding a slice's work stands: waiting its turn, being added, or why it was not | The run's `landing`, set by `Runtime.land` (`waiting` at once; one go per job) | The slice's record (`SliceRecords`) |
 | What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | Removing a copy, Library › Git's leftovers, bringing in a job copy left by an older version (`bringInJobCopies`) |
+| Whether a project's plan is in Relay's store or in its files, and what the plan says either way | `PlanRows.moved` (`plan_projects.moved_at`) in `src/runtime/plan/PlanRows.ts`; read by `loadWorkspaceRoadmap` and `readSliceSpec` in `src/roadmap/Roadmap.ts` (the store: `roadmapFromStore`; files: `roadmapFromFiles`); moved only by `PlanStore.move` in `src/plan/PlanStore.ts`, when the two readings are identical | Everything that shows or uses a plan: `PlanService`, the agents' tools, the engine's own reading of a slice's plan |
+| Where a change to a plan is written | `planFiles` in `src/roadmap/PlanFiles.ts`: the files, or for a moved project the store's rows (`PlanStore`), with one set of edits and refusals for both (`RoadmapEdit`, `agreeSpec`, `tickSliceChecklistItem`) | `milestone_save`, `slice_save`, every slice Relay saves itself, ticks, agreeing, deleting |
+| What a moved project's plan pages hold, and whether one was changed by hand | `PlanStore.writePages` (the rows' own words under Relay's first line; `plan_exports` holds each page's fingerprint as last written) | The records' pages; the note that says a page was written over |
 | `.relay/`: where it lives, who writes and commits it | `keepRelay` and `relayOut` in `src/runtime/worktrees/Worktrees.ts` | Every write of a plan, knowledge, receipt or agent file; a job's commit and merge; making a copy |
 | Which chats are at work, as rows | `chatsAtWork` in `src/shared/needs.ts` (a slice's own chat is shown as its slice; the project's own chat is the conversation beside the rows) | The Project page's "Working now" |
 | What happened to a slice, in order, under which step and try, and who did it | `activityOf` in `src/runtime/board/activity.ts`, from the engine's records (the slice's events, its jobs' tasks, goes, reviews and what each check found, test runs, evidence and `file_changes`); a check's step is headed with its size ("Check: Small", "Check: Normal · round 2") | The slice's Activity tab |

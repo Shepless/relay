@@ -7,6 +7,7 @@ import type { Plan } from '../../shared/contracts/plan';
 import type { SliceRecord } from '../../shared/contracts/slices';
 import { needKindOf, needsOf } from '../../shared/needs';
 import { NodeGitRunner } from '../git/Git';
+import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
@@ -95,6 +96,7 @@ suite('Release is the last step, and pull-request mode', function () {
   });
   teardown(async () => {
     process.env.PATH = pathBefore;
+    useRecordsRoot((project) => path.join(project, '.relay'));
     await world.shutdown();
   });
 
@@ -281,6 +283,16 @@ suite('Release is the last step, and pull-request mode', function () {
 
   test('pull-request mode: a slice that passed its tests and its check is pushed and put up with gh, and says "Pull request open"; merged there, it is merged here; nothing is asked of the owner', async () => {
     const gh = fakeGh();
+    // (as in the app: the project's records are kept outside it, so Relay commits nothing of its own in the project
+    // and its main stays what its remote's is)
+    const records = path.join(fs.realpathSync(world.dir), 'records');
+    fs.mkdirSync(records, { recursive: true });
+    fs.copyFileSync(path.join(repo, '.relay', 'rules.md'), path.join(records, 'rules.md'));
+    git('rm', '-r', '-q', '--cached', '.relay');
+    fs.rmSync(path.join(repo, '.relay'), { recursive: true, force: true });
+    commit('The records are kept outside the project');
+    git('push', '-q', 'origin', 'main');
+    useRecordsRoot((project) => (project === repo ? records : path.join(project, '.relay')));
     world.pullRequests = true;
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
     world.slicePlan = () => ({ title: 'Add the sum', outcome: 'Two numbers can be added.', lanes: [], reviewers: ['Critic'] });
@@ -326,7 +338,12 @@ suite('Release is the last step, and pull-request mode', function () {
     // its branch is not merged here a second time, so the project's main is exactly its remote's
     git('checkout', '-q', '--', 'a.txt');
     value((await runtime.request('slice.retry', { project: repo, specPath: A })) as Outcome<unknown>);
-    await waitFor('the slice to be merged', () => slice(A)?.state === 'done');
+    await waitFor('the slice to be merged', () => {
+      // (said at once, with why, should it not go in this time either)
+      const held = slice(A)?.state === 'failed' ? runtime.orchestration.landingOf(runId)?.text : undefined;
+      assert.equal(held, undefined, `it was not merged: ${held} (${git('status', '--short').trim()}; ${git('log', '--oneline', '-5').trim()})`);
+      return slice(A)?.state === 'done';
+    });
     assert.deepEqual([runtime.pullRequests.of(runId)?.state, runtime.pullRequests.of(runId)?.mergeCommit], ['merged', oid]);
     assert.equal(fs.readdirSync(repo).some((name) => name.startsWith('built-')), true);
     assert.equal(git('rev-parse', 'HEAD').trim(), oid);

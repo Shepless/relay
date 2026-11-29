@@ -242,6 +242,8 @@ export function screenRequests(parts: ScreenParts) {
       if (!project) {
         return;
       }
+      // (a plan kept in Relay's store: a page of it somebody changed by hand is written again from the store, and said)
+      plan.checkPlanPages();
       const wanted = await suggested(project);
       sayFolder(project);
       for (const [id, note] of wanted) {

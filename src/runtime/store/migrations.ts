@@ -2,6 +2,8 @@
  * Forward-only migrations. A released migration is never edited: a change to the schema is a new
  * entry with the next version. Times are milliseconds since the epoch; `*_json` columns hold JSON text.
  */
+import { PLAN_MIGRATIONS } from './planMigrations';
+
 export interface Migration {
   version: number;
   sql: string;
@@ -773,4 +775,6 @@ CREATE TABLE baselines (
 );
 `,
   },
+  // (the plan's own tables, from 60: kept in a file of their own, `planMigrations.ts`)
+  ...PLAN_MIGRATIONS,
 ];
