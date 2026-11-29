@@ -1,0 +1,132 @@
+# Performance: lean when idle, instant with agents
+
+Status: **audit done 2026-11-29 (owner: "do all batches"); built in five batches on `feat/perf`, released as 1.0.1.**
+
+From three read-only audits of v1.0.0 (engine, window, the path of one message) and measurements. Each item says
+where, what, and the fix. Timings marked (est.) were read from code, not measured.
+
+## Measured before
+
+- Idle, one small project: ~310 MB over five processes (engine 70–90 MB); CPU ~0 on Home, Board, Product.
+- New chat, Send → first word (Claude Code): ~6 s p50, 9–10 s p90. Warm chat: ~1.2 s.
+- Spawn → `initialize`: 1.53 s p50 (Antigravity 0.34 s: ~1.2 s is `npx` + adapter boot). `session/new` 0.86 s.
+- First prompt of a process is ~2.6 s slower than later ones.
+- A turn: 72 stream updates at p90; ~41 item writes per assistant message.
+- Dev store after 3 days: 2,345 items, 6.6 MB payload JSON (80% tool calls).
+
+## Batch 1: background waste, store (low risk)
+
+1. **Idle agents are never closed in the app.** `SessionManager.retireIdle` (`src/runtime/sessions/SessionManager.ts:676`)
+   is only called from `src/extension.ts:60`. Fix: in `src/app/engine/main.ts`, keep the most recently used live
+   sessions warm (an LRU cap, 5 per project, never one with a turn running or carried on) and close the rest; also
+   close any idle for 30 min. Helpers that finished normally are closed too (`Orchestrator.ts:555,742` only close on stop).
+2. **Usage and model reads spawn agents round the clock.** `src/app/engine/main.ts:300` (`usage.refresh` every 5 min,
+   `force: true`), `:344` (`subs.readModels()` every 15 min), `Runtime.ts:424` (after every turn, at most once a minute),
+   `UsageService.ts:149-158`, `Runtime.ts:401-420`. Fix: drop `force` on the timer; run the timers only while a session
+   is working or the window is visible/focused (read on focus when stale > 15 min); prefer Claude's pushed limit
+   events (`UsageService.ts:98`) during work; delay the after-reply read until no turn has run for 30 s.
+3. **Each internal (usage/probe) chat leaves a bare git repo** in `~/.relay/records` (5,967 repos, 466 MB):
+   `Changes.recordOf` (`src/runtime/changes/Changes.ts:83-110`) for the mkdtemp folder. Fix: no change record and no
+   snapshot for internal sessions (`SessionManager.ts:767` is not gated on internal); delete internal sessions' rows
+   after use; prune existing orphan repos once at engine start (only repos whose folder no longer exists; never a
+   project's own records).
+4. **SQLite.** `StoreCore.get/all/run` (`src/runtime/store/StoreCore.ts:171-184`) prepare on every call: add a
+   `Map<sql, StatementSync>` cache. No index on `items(turn_id)`: a NEW migration version adding
+   `CREATE INDEX items_turn ON items(turn_id, ordinal)` (never edit an existing migration).
+5. **Per-chunk writes.** `Timeline.chunk` (`src/runtime/sessions/Timeline.ts:89-94`) rewrites the whole text per chunk;
+   `JournalStore.upsertItem` (`:225-275`) is a transaction with getSession + getItem + UPDATE + getItem. Fix: buffer
+   chunk text and flush every 50 ms and on tool call, question, cut, turn end (`sendTurn` must flush before
+   `liftSummary`, `SessionManager.ts:974`); skip the read-back for streamed writes.
+6. **Log.** `engine/main.ts:67-72` does `statSync` + `appendFileSync` per line; `AcpTransport.ts:17-30` logs every
+   `session/update`. Fix: keep an fd and a size counter; do not log `session/update` receives.
+7. **Timing for later batches:** log each view build's ms (ViewHub) when over 20 ms, into the existing health/slow notes.
+
+## Batch 2: the chat feels instant
+
+8. **The owner's message waits for the runner.** New chat: `webview/app/chat/ChatView.tsx:804` awaits `session.open`
+   then `:811` sends. Closed chat: `Runtime.ts:966-976` awaits `sessions.resume` before `sessions.send` writes the
+   user message; `SessionManager.send` (`:436-440`) refuses when not live. Fix: write the session row, the turn and the
+   user message first and return; start/resume the runner in the background; the turn is sent when it is live ("queued
+   before live"); the chat shows "starting". A start that fails says so on the turn, with what was tried.
+9. **The window reloads the whole transcript per frame while streaming.** `ChatView.tsx:92-102,134-152` →
+   `Runtime.ts:945-948` (`session.transcript`, all turns and items parsed) → clone → contextBridge copy
+   (`src/app/main/preload.ts:14,54,95-97`) → `buildTranscript` twice (`ChatView.tsx:184,188`) → every `ExchangeView`
+   redraws; `Markdown.tsx:14` lexes on every render. Fix: (a) `React.memo(Markdown)` + `useMemo` on the lexer;
+   (b) `React.memo(ExchangeView)` on a signature of its items' `itemId:revision` + turn state, `actions` stable via a
+   ref; (c) incremental load: `session.transcript` takes `afterUpdatedAt`, the window keeps items in a Map by itemId and
+   merges, unchanged items keep identity; full reload as the fallback; (d) the slim projection the app's chat needs.
+10. **A lead chat waiting on helpers redraws ~10×/s.** `ChatView.tsx:105-119,137-143`: three sequential requests each
+    with a setState; `job.view` fetched in the app where `JobStrip` is never drawn (`:349`). Fix: skip `job.view` when
+    `inside`; one batched state update; keep previous state when deep-equal (`sameValue`, `src/shared/patch.ts`).
+11. **The shell re-renders whole.** `webview/app/shell/Shell.tsx:272-944`: `useNow(true, 20_000)` at `:305`; `entriesOf`
+    twice (`:316`, `acts.ts:76`), `needsOf` twice, `chatRows`, `commandsOf` per render; `inside` (`:509-525`) new each
+    render and a dep of ChatView's memo; unthrottled `useWidth` (`:142-149`). Fix: `useMemo` on the view objects
+    (already stable by `applyPatch`); stable `inside`; `memo(ChatView)`; `now` only in the leaves that print times;
+    rAF-debounce width. `shell/Roadmap.tsx:140-179,233-264`: nodes rebuilt per shell render: pass `selected` as
+    primitives, hoist constants.
+12. `.k-ex` gets `content-visibility: auto; contain-intrinsic-size: auto 200px` (kit.css:2670) — check stick-to-bottom.
+13. Small: `Slices.tsx:441,483` fetch the whole transcript for one question title; `kit/SlideOver.tsx:15-27` effect
+    keyed on a new closure; `kit/Changes.tsx:141` note typing redraws every diff line (own component, memo per file).
+
+## Batch 3: the engine stays cool while agents work
+
+14. **Dashboard rebuilt from every chat's full history up to 4×/s.** `src/plan/views.ts:22` (`tables: 'all'`,
+    `everyMs: 250`), always watched (`src/app/engine/needsWatch.ts:74`); `buildDashboard`
+    (`src/runtime/board/dashboard.ts:114,146-147`) does `listTurns` + `listItems` for every session. Fix: streamed
+    item updates do not invalidate it (item kind on the change event; only question/summary/assistant-message
+    inserts and turn/session/run events do); replace `listItems` in `node()` with targeted queries (open questions,
+    last summary or assistant message, first user message); skip done sessions outside `recent: 12`. The outputs
+    must stay identical: test the new builder against the old on fixtures.
+15. **Plan view rebuilt on every store change, uncached.** `views.ts:21`; `PlanService.get`
+    (`src/plan/PlanService.ts:467`) → `load()` (`:60-63`) re-reads every roadmap, spec and report file
+    (`Roadmap.ts:512-554`, `Receipts.ts:239-254`); `sliceRecords.list(root)` twice, then per milestone (`:342`); N+1
+    per slice; `plannedCheck` per unstarted slice (`:412`) → `riskRules` (`runtimeDeps.ts:261`) → `projectAreas()`
+    twice uncached (`Knowledge.ts:142`) + `resolveProjectCheck` (`projectCheck.ts:92`), again at `:509-510`;
+    `planningNow` full `listItems` (`:92`, `:217`). Fix: cache `load()`'s file half behind the existing
+    `watchRecords` → `touched` (with a 30 s safety refresh); narrow the view's tables to slices, runs, loops,
+    milestones, worktrees, sessions, slice_*; hoist records, riskRules, resolveProjectCheck out of the loops.
+16. `job:` (500 ms, all tables) the same narrowing. `activity:` uses `listTurnItems` per turn (helped by the index).
+17. `engine/records.ts:54,12,196`: sync `execFileSync` git on records change → async. `knowledgeFor`
+    (`runtimeDeps.ts:149-156`) cache by path+mtime. `getSession` parsed 3–6× per operation: a small per-tick cache.
+
+## Batch 4: faster starts
+
+18. **Spawn the adapter directly.** `ProcessSpawner.ts:68-74` runs `$SHELL -l -c exec npx <adapter>@<version>`
+    (`src/shared/settings.ts:28`, `runtimeDeps.ts:137`). Fix: resolve the adapter's entry once (npx cache path, or
+    install it into Relay's own folder at first use) and spawn `node entry` with a login-shell environment captured
+    once at engine start and reused; fall back to today's command when resolution fails. Saves ~0.7–1.2 s and one
+    process per agent.
+19. **One warm spare per runner kind**, past `initialize`, taken by the next open and refilled after 2 s; none while
+    the window is hidden and nothing works; closed with the engine. Check the adapter only uses `session/new`'s cwd.
+20. **Slice build start is serial.** `SliceRuns.ts:68` awaits the Lead's cold open, then run, snapshot, worktree
+    (`RunFolders.ts:82`, `Worktrees.ts:349-451`), then the Coder's cold open (`Orchestrator.ts:436`). Fix: Lead's
+    row first, its runner in the background; start the pipeline at once; make the worktree while the Coder's process
+    spawns.
+21. **Git snapshots.** `SessionManager.ts:767,770,783-789,317-320`; `Changes.ts:147-167,292`. Fix: cache the prefix
+    per folder; folder and project snapshots with `Promise.all`; a queued turn reuses the previous `after` as
+    `before`; base snapshot while the runner starts; `setOption` round trips (`:418-425`) in parallel. Never send
+    the prompt before the before-snapshot is done.
+22. App start: `readShellEnv` (`src/app/main/main.ts:404,834`) sync with a 5 s timeout before the window: cache to
+    disk, refresh async.
+
+## Batch 5: lower priority
+
+23. Engines of idle projects: started lazily (when shown, or when it has queued/carried work or a need to watch),
+    stopped after 30 idle minutes with nothing live, queued or carried (`src/app/main/main.ts:865-867`). "Build when
+    ready", notifications and the needs count must still work: the main process keeps each project's last needs count.
+24. PDF viewer (`webview/app/viewer/Viewer.tsx:345-383`): pages drawn lazily with an IntersectionObserver, canvases
+    released off-screen, `loadingTask.destroy()` on cleanup.
+25. Text viewer (`Viewer.tsx:175-189`): `content-visibility` on chunks of 200 lines.
+26. `preload.ts`: hand the MessagePort to the page's world (Electron's documented pattern) to drop the second copy.
+27. `items` never pruned: tool output over 64 KB kept cut in the item, whole in a side table read on demand;
+    `processes` exited rows older than 7 days deleted.
+
+## Rules for every batch
+
+One rule per fact (update `docs/how-relay-works.md` where a rule moves); never edit a run migration; no formatter;
+tests for each change; targeted tests while working, one full `npm test` before each commit, commit only on exit 0;
+measure before and after where a number is claimed, and write the numbers under "Measured after" below.
+
+## Measured after
+
+(filled in by each batch)
