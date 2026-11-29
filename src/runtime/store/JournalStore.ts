@@ -279,7 +279,7 @@ export class JournalStore {
    * read first and nothing read back. An item that is not there yet (or is of another kind) goes through `upsertItem`,
    * which makes the row in its place in the transcript, or refuses.
    */
-  streamItem(input: { sessionId: string; itemId: string; turnId?: string | null; kind: ItemKind; payload: Record<string, unknown> }): void {
+  streamItem(input: { sessionId: string; itemId: string; turnId?: string | null; kind: ItemKind; payload: Record<string, unknown>; /** Only for an item made here: one already written keeps how it is. */ hidden?: boolean }): void {
     const changed = this.core.run(
       'UPDATE items SET payload_json = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND item_id = ? AND kind = ?',
       JSON.stringify(input.payload),

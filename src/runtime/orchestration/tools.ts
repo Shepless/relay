@@ -26,6 +26,8 @@ export interface ToolContext {
   recordDelivery(sessionId: string, pack: KnowledgePack): boolean;
   /** Adds to the project's knowledge at once; only one that could not be written is kept for the user to deal with. */
   propose(caller: string, input: { kind: 'note' | 'topic'; topic?: string; title?: string; text: string; why?: string }): Outcome<Record<string, unknown>>;
+  /** Earlier messages of the caller's own chat, read back: by words, or the latest before it was started fresh. */
+  history?(caller: string, input: { search?: string; last?: number }): Outcome<Record<string, unknown>>;
   /** True when the session may coordinate workers of its own (the depth limit). */
   mayCoordinate(session: Session): boolean;
   /**
@@ -459,6 +461,16 @@ export const TOOLS: readonly Tool[] = [
       details: z.array(z.string()).optional().describe('One short line for each choice, in the same order, on what choosing it means. Leave out when the choices speak for themselves.'),
     }),
     run: (context, caller, args) => context.orchestrator.askUser(caller, args),
+  }),
+  tool({
+    name: 'chat_history',
+    audience: 'any',
+    description: 'Read back earlier messages of your own chat: what the user wrote, what you answered, your questions and their answers, and Relay\'s notes to the user. For when you no longer hold them (you were started fresh) and need what was said: "like I said an hour ago". Give words to search for, or none for the latest messages before your fresh start. It only reads.',
+    input: z.object({
+      search: z.string().optional().describe('Words to look for: a message must hold every one of them. Left out: the latest messages.'),
+      last: z.number().int().min(1).max(40).optional().describe('How many messages to give back at most (20 unless said).'),
+    }),
+    run: (context, caller, args) => context.history?.(caller, args) ?? { ok: false, reason: 'conflict', detail: 'this chat\'s earlier messages cannot be read here' },
   }),
   tool({
     name: 'propose_note',

@@ -156,7 +156,8 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     // What this go ruled: its review as recorded, else what it reported (the same reading as the job's graph)
     const said = attempt && attempt.task.result?.dispatchId === attempt.dispatch.id ? attempt.task.result.verdict : undefined;
     const ruled = attempt ? (reviewsOf(attempt.task.runId).get(attempt.dispatch.id) ?? (said === 'approved' || said === 'changes_needed' ? said : undefined)) : undefined;
-    saidLast.set(session.id, String(items.filter((item) => item.kind === 'summary' || item.kind === 'assistant_message').at(-1)?.payload.text ?? ''));
+    // (never what Relay keeps unseen: a hand-over note is the agent's to its next session, not its answer)
+    saidLast.set(session.id, String(items.filter((item) => !item.hidden && (item.kind === 'summary' || item.kind === 'assistant_message')).at(-1)?.payload.text ?? ''));
     for (const question of questions) {
       ask({
         chatId: session.id,

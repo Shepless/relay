@@ -4,18 +4,12 @@ import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { Button } from '../kit';
 import { ActionCards, DoneRows, MilestoneBar, Part, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
-import { doneThisWeek, inGroup, milestoneDone, milestoneLine, projectLine, tagOf, type SliceEntry } from './model';
+import { doneThisWeek, inGroup, milestoneDone, milestoneLine, projectLine, runSaid, tagOf, type SliceEntry } from './model';
+
+export { runSaid };
 
 /** How many slices "Done in the last 7 days" shows before "Show all". */
 export const DONE_SHOWN = 5;
-
-/** How the product's running state is said on the Project page's top line; the whole of it is on Run. */
-export function runSaid(product: { state: string; url: string | null } | undefined): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; url?: string } {
-  if (product?.state === 'running') {
-    return { tone: 'done', word: 'Running', ...(product.url ? { url: product.url.replace(/^https?:\/\//, '').replace(/\/$/, '') } : {}) };
-  }
-  return product?.state === 'starting' ? { tone: 'work', word: 'Starting' } : product?.state === 'stopping' ? { tone: 'work', word: 'Stopping' } : product?.state === 'failed' ? { tone: 'bad', word: 'Could not start' } : { tone: 'quiet', word: 'Not running' };
-}
 
 export interface ProjectPageProps {
   project: ProjectTag;

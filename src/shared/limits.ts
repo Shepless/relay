@@ -28,5 +28,17 @@ export const limitTone = (row: Pick<UsageRow, 'usedPercent' | 'resetsAt' | 'stat
   if (row.resetsAt && row.resetsAt <= now) {
     return undefined;
   }
-  return row.usedPercent >= FULL_PERCENT ? 'bad' : row.usedPercent >= NEAR_PERCENT ? 'needs' : undefined;
+  return fullnessTone(row.usedPercent);
 };
+
+/**
+ * The colour of a bar that says how full something is, by percent: plain, amber from 75%, red from 90%. The one rule
+ * for a usage limit's bar and for the bar of an agent's memory beside a chat's message box.
+ */
+export const fullnessTone = (percent: number): 'bad' | 'needs' | undefined => (percent >= FULL_PERCENT ? 'bad' : percent >= NEAR_PERCENT ? 'needs' : undefined);
+
+/**
+ * Relay starts a chat's agent fresh by itself once its AI tool says its memory is this full, in percent, and it has
+ * finished its reply (`SessionManager.freshDue`): between amber and red, so the owner sees it coming.
+ */
+export const FRESH_PERCENT = 80;

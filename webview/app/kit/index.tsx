@@ -11,6 +11,7 @@ export { ConfirmDialog, AskDialog, PickDialog, Notices, NOTICE_MS } from './Dial
 export { Changes, notesText, noteKey } from './Changes';
 export { SlideOver } from './SlideOver';
 export { RelayNote, coded } from './Note';
+export { MemoryMeter, memoryPercent } from './Memory';
 import { Button, IconButton } from './Button';
 import { CHECK_WORD, type CheckSize } from '../../../src/shared/contracts/slices';
 

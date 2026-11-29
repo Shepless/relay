@@ -1,7 +1,7 @@
 import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { Menu, Select } from '../kit';
+import { Menu, Select, memoryPercent } from '../kit';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
@@ -492,6 +492,9 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}
         onResume={() => void bridge.request('session.resume', { sessionId }).then(say)}
         onOption={(optionId, value) => void bridge.request('session.setOption', { sessionId, optionId, value }).then(say)}
+        memory={memoryPercent(session.runner?.context as { used?: unknown; size?: unknown } | undefined)}
+        // (the engine asks the agent for a hand-over note, then starts a new one for this same chat; said here if it could not)
+        onFresh={() => void bridge.request('session.fresh', { sessionId }).then((answer) => (answer.ok ? undefined : say(answer)))}
       />
       </div>
       )}

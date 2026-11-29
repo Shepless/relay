@@ -2189,6 +2189,41 @@ button.k-file:hover {
   border-top: 1px solid var(--k-line);
 }
 
+/* Where a chat's agent was started fresh: one quiet line of Relay's across the thread, a rule either side */
+.k-fresh {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-3);
+}
+.k-fresh::before,
+.k-fresh::after {
+  content: '';
+  flex: 1;
+  min-width: 12px;
+  height: 1px;
+  background: var(--k-line);
+}
+.k-fresh > .k-in {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* An agent's memory, in the message box's own row after who answers: a small bar and its words; plain until it fills */
+.k-mem {
+  flex: none;
+  margin-left: var(--k-s-2);
+  cursor: default;
+}
+.k-mem > .k-bar {
+  flex: none;
+  width: 44px;
+}
+.k-mem > .k-bar:not(.k-bar-needs):not(.k-bar-bad) > i {
+  background: var(--k-faint);
+}
+.k-mem-warn {
+  color: var(--k-fg);
+}
+
 /* A note from Relay in a conversation: quiet, Relay's accent down its left; who and when, what it says, its buttons */
 .k-note {
   display: flex;

@@ -191,6 +191,13 @@ export const runtimeRequests = {
     params: z.object({ sessionId, answers: z.array(z.object({ questionId: z.string().min(1), answer: z.union([questionAnswerSchema, z.object({ skip: z.literal(true) })]) })).min(1) }),
     result: z.object({ answered: z.number(), skipped: z.number() }),
   },
+  /**
+   * "Start fresh": the chat's agent starts again with a summary of the conversation and the project as it stands (a
+   * hand-over note from the agent, then a new session with its AI tool for the same chat). The chat and everything in
+   * it stay. Refused mid-reply and while a question of the agent's is open; when the note cannot be had, nothing is
+   * closed and the chat says why. Answers once it is done.
+   */
+  'session.fresh': { params: sessionOnly, result: sessionSchema },
   'session.setOption': {
     params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
     result: sessionSchema,

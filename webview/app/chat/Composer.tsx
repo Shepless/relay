@@ -1,5 +1,5 @@
 import { Button, IconButton } from '../Button';
-import { Select, Switch } from '../kit';
+import { MemoryMeter, Select, Switch } from '../kit';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
@@ -54,6 +54,10 @@ export function Composer(props: {
   steers?: boolean;
   waitingOn?: string[];
   onOption(optionId: string, value: string): void;
+  /** How full the agent's memory is, in percent, when its AI tool says: the meter after who answers. */
+  memory?: number;
+  /** "Start fresh": the agent starts again with a summary of the conversation and the project. */
+  onFresh?(): void;
 }) {
   const { status } = props;
   const [value, setValue] = useState(props.initialDraft);
@@ -297,6 +301,8 @@ export function Composer(props: {
           </summary>
           {props.options.length ? <OptionsPanel agent={agent} tool={props.tool} options={props.options} onOption={props.onOption} /> : null}
         </details>
+        {/* (the agent's memory, and a fresh start: only where its AI tool says how full it is) */}
+        {props.memory !== undefined ? <MemoryMeter agent={agent} percent={props.memory} onFresh={props.onFresh} busy={status.busy} /> : null}
         <span className="k-grow" />
         {status.busy ? (
           <button type="button" className="k-stop" aria-label={`Stop ${agent}`} title={`Stop ${agent} (Esc)`} onClick={props.onStop}>

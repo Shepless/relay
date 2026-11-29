@@ -540,3 +540,14 @@ export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {
   return inGroup(entries, 'done').filter((entry) => (entry.slice.record?.mergedAt ?? entry.at ?? 0) >= now - WEEK_MS);
 }
+
+/**
+ * Whether the product runs, in a word and a colour: the one way it is said, on the Project page's pill and as the
+ * name of Run's page. (Which state it is in is the engine's one record: `useRunning`.)
+ */
+export function runSaid(product: { state: string; url: string | null } | undefined): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; url?: string } {
+  if (product?.state === 'running') {
+    return { tone: 'done', word: 'Running', ...(product.url ? { url: product.url.replace(/^https?:\/\//, '').replace(/\/$/, '') } : {}) };
+  }
+  return product?.state === 'starting' ? { tone: 'work', word: 'Starting' } : product?.state === 'stopping' ? { tone: 'work', word: 'Stopping' } : product?.state === 'failed' ? { tone: 'bad', word: 'Could not start' } : { tone: 'quiet', word: 'Not running' };
+}

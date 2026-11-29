@@ -6,7 +6,7 @@ import { ActionBar, PageTitle } from '../inside';
 import { About, BarActions, Button, Code, Facts, Label, Setting, Settings, Switch } from '../kit';
 import type { Running } from '../next/RunControl';
 import { useView } from '../views';
-import type { SliceEntry } from './model';
+import { runSaid, type SliceEntry } from './model';
 import { DoneRows } from './Home';
 import { StatusDot } from './Slices';
 
@@ -98,8 +98,8 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   const state = running.now.state;
   const on = state === 'running';
   const run = view.run;
-  // (the same words as the pill on the Project page: "Not running" there is "Not running" here)
-  const word = on ? 'Running' : state === 'starting' ? 'Starting…' : state === 'stopping' ? 'Stopping…' : state === 'failed' ? 'It did not start' : 'Not running';
+  // (the same word as the pill on the Project page: the one way the running state is said, `runSaid`)
+  const { word } = runSaid({ state, url: null });
   // (a run's time is when it last started or stopped: running, what came in since it started; stopped, since it ran)
   const since = run?.startedAt;
   const fresh = entries

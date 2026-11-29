@@ -1,12 +1,14 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
+import { FRESH_FAILED_KIND, FRESH_KIND } from './history';
 import { idleToClose, type IdleChat } from './idle';
 import { dialectFor } from '../acp/dialects';
 import { decide, modeFor, relayTool, type Access } from './access';
 import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
+import { FRESH_PERCENT } from '../../shared/limits';
 import { ownQuestion } from '../../shared/questions';
 import { splitSummary } from '../../shared/summary';
 import type { Changes } from '../changes/Changes';
@@ -61,6 +63,11 @@ export interface SessionManagerDeps {
    * the project's chat): never a message of its own, and no reply is asked for.
    */
   asideFor?(session: Session): string | undefined;
+  /**
+   * The project as it stands, from its records (its roadmap and where each slice is), for an agent that is started
+   * fresh in a chat: said with its hand-over note, ahead of the first thing it reads.
+   */
+  stateFor?(session: Session): string | undefined;
   /** After a restart, queued messages are sent when their chat is continued, instead of waiting for the user. */
   continueAfterRestart?: boolean;
   /** How long a stopped turn may take to return before its runner is closed. */
@@ -111,6 +118,10 @@ interface Live {
   access: Access;
   /** The preamble has not reached this runner session yet. */
   preambleDue: boolean;
+  /** A reply the owner is not shown is under way (the hand-over note, asked for a fresh start): what it writes is kept unseen. */
+  quiet?: boolean;
+  /** Relay tried to start this agent fresh by itself and could not: not tried again by itself in this session of it. */
+  freshTried?: boolean;
   /** Files it wrote in the project folder in its last reply, moved into its own copy: it is told at the start of its next prompt. */
   wroteOutside?: { project: string; files: string[] };
   pumping: Promise<void> | undefined;
@@ -119,6 +130,25 @@ interface Live {
   gone: boolean;
   lastActivity: number;
 }
+
+/** How much of the project's state an agent started fresh is given at most; the rest it reads with its tools. */
+const STATE_CHARS = 8000;
+
+/**
+ * What an agent is asked before it is started fresh: the note its next session starts from. It begins as mail does
+ * ("[hand_over] "), so it is told apart from a message at a glance.
+ */
+export const HAND_OVER_ASK = [
+  '[hand_over] Relay is about to start you fresh in this chat: a new session of you takes over, holding none of what you now have in mind. Write the hand-over note it will start from. The user is not shown this request or your note. Do not use any tool and do not change anything: only write the note.',
+  '',
+  'Cover, briefly and exactly:',
+  '1. Decided: what the user and you have settled, with the names, ids and paths that matter.',
+  '2. In progress: what is under way right now (slices being built, jobs and helpers you wait on, by id), and what you were about to do next.',
+  '3. Asked and not done: anything the user asked for that is not finished, or not started.',
+  '4. The user\'s stated preferences: how they want things done, as they said it in this conversation.',
+  '',
+  'Write only the note.',
+].join('\n');
 
 const delay = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms).unref());
 
@@ -1149,7 +1179,161 @@ export class SessionManager {
       }
       this.finishTurn(sessionId, live, next, end);
       await this.afterUsageLimit(sessionId, live, next, end);
+      // Its memory is nearly full, and it has finished what it was saying: Relay starts it fresh by itself, before
+      // anything more is sent to it (what waits is sent to the fresh one)
+      if (this.freshDue(sessionId, live, end)) {
+        await this.handOver(sessionId, live, 'relay');
+        return;
+      }
     }
+  }
+
+  // A fresh start
+
+  /**
+   * Whether Relay starts a chat's agent fresh by itself: its AI tool says its memory is at `FRESH_PERCENT` or more,
+   * its reply has just ended by itself (never mid-reply, never one that was stopped or failed), and no question of
+   * its own is open (a fresh agent would not be waiting for the answer). Never a helper on a task or a chat of
+   * Relay's own, and once it could not be done it is not tried again by itself for this session of the agent.
+   */
+  private freshDue(sessionId: string, live: Live, end: TurnEnd): boolean {
+    const { journal } = this.deps;
+    const session = journal.getSession(sessionId);
+    const context = session?.runner?.context as { used?: unknown; size?: unknown } | undefined;
+    if (!session || !context || typeof context.used !== 'number' || typeof context.size !== 'number' || context.size <= 0) {
+      return false;
+    }
+    // (`held`: the owner stopped it, and what waits is theirs to send on)
+    if (end.state !== 'ended' || live.stopRequested || live.held || live.closing || live.gone || live.freshTried || this.frozen || this.live.get(sessionId) !== live) {
+      return false;
+    }
+    if (journal.isInternal(sessionId) || session.dispatchId || session.state === 'failed') {
+      return false;
+    }
+    return (context.used / context.size) * 100 >= FRESH_PERCENT && !this.openQuestions(sessionId).some(ownQuestion);
+  }
+
+  /**
+   * "Start fresh" (the owner, 2026-11-29): the chat's agent starts again with a summary of the conversation and the
+   * project as it stands. This is a hand-off, not the AI tool's own compacting: the agent is asked, in a reply the
+   * owner is not shown, for a hand-over note; its session with the AI tool is closed; and a new one is started for the
+   * SAME chat, which is told the note and the project's state ahead of the first thing it reads. The chat and
+   * everything in it stay. Refused mid-reply and while a question of the agent's is open. When the note cannot be
+   * had, nothing is closed, and the chat says why.
+   */
+  async startFresh(sessionId: string): Promise<Outcome<Session>> {
+    const { journal } = this.deps;
+    const session = journal.getSession(sessionId);
+    if (!session) {
+      return refuse('not_found', `sessions ${sessionId} does not exist`);
+    }
+    // (a chat that was closed for sitting idle is started first: its agent still holds the conversation to hand over)
+    if (!this.live.has(sessionId) && session.state === 'stopped') {
+      const resumed = await this.resume(sessionId);
+      if (!resumed.ok) {
+        return resumed;
+      }
+    }
+    const live = this.live.get(sessionId);
+    if (!live || live.closing || this.frozen) {
+      return refuse('conflict', `${session.agentName}'s chat is not running. Resume it first.`);
+    }
+    if (live.turnId || live.pumping || journal.queuedTurns(sessionId).length) {
+      return refuse('conflict', `${session.agentName} is in the middle of a reply. It can be started fresh once it has finished.`);
+    }
+    if (this.openQuestions(sessionId).some(ownQuestion)) {
+      return refuse('conflict', `${session.agentName} has asked you something. Answer it first: a fresh ${session.agentName} would not be waiting for your answer.`);
+    }
+    const work = this.handOver(sessionId, live, 'owner');
+    // (the chat is busy with it: a message sent meanwhile waits, and goes to the fresh agent)
+    live.pumping = work.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      live.pumping = undefined;
+    });
+    return work;
+  }
+
+  /**
+   * The hand-off itself. `live` must be idle and held by the caller (it is the chat's running work until this ends).
+   */
+  private async handOver(sessionId: string, live: Live, by: 'owner' | 'relay'): Promise<Outcome<Session>> {
+    const { journal, log } = this.deps;
+    const session = journal.getSession(sessionId) as Session;
+    const agent = session.agentName;
+    const failed = (why: string): Outcome<Session> => {
+      live.freshTried = true;
+      // (said in the chat, in a line: nothing was closed, and the conversation carries on as it was)
+      journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: FRESH_FAILED_KIND, agent, by, text: why } });
+      log.warn('session.fresh_failed', { sessionId, by });
+      return refuse('conflict', `${agent} could not be started fresh: ${why} Nothing was closed.`);
+    };
+    // (a) The hand-over note, asked for in a reply the owner is not shown: the request and what it writes are kept unseen
+    const turn = journal.createTurn({ sessionId, source: 'system' });
+    if (!turn.ok || !journal.setTurnState(turn.value.id, 'running').ok) {
+      return failed('its chat could not take the request.');
+    }
+    journal.upsertItem({ sessionId, turnId: turn.value.id, kind: 'user_message', hidden: true, payload: { text: HAND_OVER_ASK, source: 'system', from: 'Relay', handover: true } });
+    live.turnId = turn.value.id;
+    live.quiet = true;
+    live.stopRequested = false;
+    journal.setSessionState(sessionId, 'working');
+    log.info('session.fresh_asked', { sessionId, by });
+    const end = await live.adapter.sendTurn({ turnId: turn.value.id, parts: [{ type: 'text', text: HAND_OVER_ASK }] });
+    live.quiet = false;
+    if (this.frozen) {
+      return refuse('conflict', 'Relay is closing');
+    }
+    const stopped = live.stopRequested;
+    const note = journal.listTurnItems(turn.value.id).filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('').trim();
+    journal.setTurnState(turn.value.id, stopped ? 'stopped' : end.state, { stopReason: stopped ? 'user' : end.stopReason });
+    live.turnId = undefined;
+    live.stopRequested = false;
+    live.lastActivity = this.deps.clock.now();
+    if (journal.getSession(sessionId)?.state === 'working') {
+      // (a card that guards something may still be open: the chat goes back to waiting on it)
+      journal.setSessionState(sessionId, end.stopReason === 'runner_exited' ? 'failed' : this.openQuestions(sessionId).length ? 'needs_user' : 'idle');
+    }
+    if (stopped || end.state !== 'ended' || !note) {
+      return failed(stopped ? 'it was stopped while it wrote its hand-over note.' : end.state !== 'ended' ? `its AI tool did not finish the hand-over note${end.error ? ` (${end.error.replace(/\.$/, '')})` : ''}.` : 'it gave no hand-over note.');
+    }
+    // (b) Its session with the AI tool is closed. (Still in the list of live chats while it closes: a message sent now waits)
+    live.closing = true;
+    await live.adapter.close().catch(() => undefined);
+    await this.deps.registry.closeSession(sessionId).catch(() => undefined);
+    if (this.frozen) {
+      return refuse('conflict', 'Relay is closing');
+    }
+    // (c) A new one is started for the same chat: not the old conversation continued, so it is told everything an agent
+    // is told first, then the note and the project's state (`briefFor`). Its memory is empty until then
+    this.live.delete(sessionId);
+    journal.setSessionState(sessionId, 'stopped');
+    const before = journal.getSession(sessionId) as Session;
+    const context = before.runner?.context as { size?: unknown } | undefined;
+    journal.setRunnerInfo(sessionId, { runner: { ...(before.runner ?? {}), handover: { note, at: this.deps.clock.now(), by }, ...(typeof context?.size === 'number' ? { context: { used: 0, size: context.size } } : {}) } });
+    const moved = journal.setSessionState(sessionId, 'starting');
+    if (!moved.ok) {
+      return moved;
+    }
+    const starting = this.start(moved.value, undefined);
+    this.resuming.set(sessionId, starting);
+    void starting.finally(() => this.resuming.get(sessionId) === starting && this.resuming.delete(sessionId));
+    const started = await starting;
+    if (!started.ok) {
+      // (the start says why in the chat, as any start that fails does; Resume carries the old conversation on)
+      log.warn('session.fresh_not_started', { sessionId, by });
+      return started;
+    }
+    // (d) Said in the thread, quietly, where it happened
+    journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: FRESH_KIND, agent, by } });
+    log.info('session.fresh_started', { sessionId, by, noteChars: note.length });
+    const next = this.live.get(sessionId);
+    if (next) {
+      next.held = false;
+      this.pump(sessionId, next);
+    }
+    return ok(journal.getSession(sessionId) as Session);
   }
 
   /**
@@ -1259,6 +1443,12 @@ export class SessionManager {
     if (aside) {
       parts.unshift({ type: 'text', text: aside });
     }
+    // A fresh start of this chat's agent: the hand-over note the one before it left, and the project as it stands,
+    // right after what every agent is told first. (Said again whenever the agent starts with no memory of the chat.)
+    const brief = preamble !== undefined || live.preambleDue ? this.briefFor(session) : undefined;
+    if (brief) {
+      parts.unshift({ type: 'text', text: brief });
+    }
     if (preamble) {
       parts.unshift({ type: 'text', text: preamble });
     }
@@ -1269,7 +1459,27 @@ export class SessionManager {
       live.wroteOutside = undefined;
     }
     const sentChars = parts.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0);
-    return { parts, sentChars, preambleChars: preamble?.length ?? 0 };
+    return { parts, sentChars, preambleChars: (preamble?.length ?? 0) + (brief?.length ?? 0) };
+  }
+
+  /** What an agent started fresh in a chat is told of what came before: the hand-over note, and the project's state. */
+  private briefFor(session: Session): string | undefined {
+    const handover = session.runner?.handover as { note?: unknown } | undefined;
+    if (!handover || typeof handover.note !== 'string' || !handover.note.trim()) {
+      return undefined;
+    }
+    const state = this.deps.stateFor?.(session)?.trim();
+    return [
+      '<fresh-start>',
+      'You are carrying on a conversation with the user that is already under way, from a fresh start: the agent before you in this chat (the same role as you) was running out of room, and wrote you the hand-over note below. Everything said earlier is still in the chat for the user to read. You can read it back with the chat_history tool: by words, or the last messages before the fresh start. When the user refers to something said earlier, look it up; never ask them to repeat themselves.',
+      'Knowledge packs you were given before went with the old conversation: read one again with knowledge_get and again: true when you need it.',
+      '',
+      '<hand-over-note>',
+      handover.note.trim(),
+      '</hand-over-note>',
+      ...(state ? ['', '<project-state>', 'The project as it stands now, from Relay\'s records (newer than the note where they differ):', state.length > STATE_CHARS ? `${state.slice(0, STATE_CHARS)}\n… (cut: read the rest with roadmap_status)` : state, '</project-state>'] : []),
+      '</fresh-start>',
+    ].join('\n');
   }
 
   private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
@@ -1369,11 +1579,14 @@ export class SessionManager {
     const { journal } = this.deps;
     return {
       item: ({ streamed, ...input }) => {
-        const turnId = this.live.get(sessionId)?.turnId ?? null;
+        const live = this.live.get(sessionId);
+        const turnId = live?.turnId ?? null;
+        // (what an agent writes in a reply the owner is not shown, its hand-over note, is kept unseen)
+        const hidden = live?.quiet ? { hidden: true } : {};
         if (streamed && input.itemId) {
-          journal.streamItem({ sessionId, turnId, itemId: input.itemId, kind: input.kind, payload: input.payload });
+          journal.streamItem({ sessionId, turnId, itemId: input.itemId, kind: input.kind, payload: input.payload, ...hidden });
         } else {
-          journal.upsertItem({ sessionId, turnId, ...input });
+          journal.upsertItem({ sessionId, turnId, ...input, ...hidden });
         }
       },
       question: (payload: QuestionPayload) => {

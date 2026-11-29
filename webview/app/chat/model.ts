@@ -194,6 +194,11 @@ export interface Exchange {
    * in the thread. No message of the owner's and no reply.
    */
   note?: Item;
+  /**
+   * Where the chat's agent was started fresh (or could not be): a quiet line of Relay's, by itself, in its place in
+   * the thread. Everything above it is still there.
+   */
+  fresh?: Item;
 }
 
 /** What Relay's own tools did, when the agent gave no line of its own; read from the tool's input. */
@@ -315,7 +320,9 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
     // Notices that belong to no reply: the tool it moved to goes with the next reply; the rest with the last one
     if (!block.turn && !block.opening) {
       for (const item of block.entries) {
-        if (noteOf(item)) {
+        if (item.kind === 'notice' && (item.payload.noticeKind === 'fresh_start' || item.payload.noticeKind === 'fresh_failed')) {
+          out.push({ key: item.itemId, sig: `fresh|${item.itemId}:${item.revision}`, turn: undefined, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: [], shown: [], built: [], fresh: item });
+        } else if (noteOf(item)) {
           // (a note from Relay stands by itself, where it was left)
           out.push({ key: item.itemId, sig: `note|${item.itemId}:${item.revision}`, turn: undefined, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: [], shown: [], built: [], note: item });
         } else if (item.kind === 'notice' && item.payload.noticeKind === 'route') {

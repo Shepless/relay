@@ -103,6 +103,27 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
       </section>
     );
   }
+  // Where the agent was started fresh: one quiet line across the thread, what came before still above it
+  if (exchange.fresh) {
+    const who = typeof exchange.fresh.payload.agent === 'string' ? exchange.fresh.payload.agent : agent;
+    return exchange.fresh.payload.noticeKind === 'fresh_start' ? (
+      <div className="k-fresh" role="separator">
+        <span className="k-in k-in-relay">
+          <i aria-hidden="true" />
+          <span>{who} started fresh here. It was given a summary of this conversation and of the project.</span>
+        </span>
+      </div>
+    ) : (
+      <section className="k-ex">
+        <div className="k-ev k-ev-bad">
+          <i aria-hidden="true" />
+          <span>
+            {who} could not be started fresh: {text(exchange.fresh)} Nothing was closed, and the conversation carries on as it was.
+          </span>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="k-ex" data-turn={turn?.id}>
       {opening ? <OpeningView opening={opening} queued={queued} actions={actions} agent={agent} loopTitles={loopTitles} /> : null}

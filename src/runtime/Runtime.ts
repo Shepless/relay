@@ -21,6 +21,7 @@ import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
 import { MilestoneTags } from './slices/MilestoneTags';
 import { ProjectChats } from './sessions/ProjectChats';
+import { chatHistory } from './sessions/history';
 import { ProjectState } from './store/ProjectState';
 import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
 import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
@@ -366,6 +367,8 @@ export class Runtime {
         return [deps.preambleFor?.(session) ?? '', index, this.projectChats.told(session.id) ?? ''].filter(Boolean).join('\n\n') || undefined;
       },
       asideFor: (session) => this.projectChats.untold(session.id),
+      // (for an agent started fresh in a chat: the roadmap and where each slice stands, as its own tool would read it)
+      stateFor: (session) => (session.cwd ? deps.roadmapStatus?.(session.cwd) : undefined),
       mcpServersFor: (session) => [
         ...(deps.mcpServersFor?.(session) ?? []),
         ...(deps.mcpServer && this.toolServer.listening
@@ -754,6 +757,8 @@ export class Runtime {
         }
         return ok({ proposalId: proposal.id, next: 'Noted in the project\'s knowledge. Carry on with your task.' });
       },
+      // (an agent's own chat, read back: what was said in it before it was started fresh)
+      history: (caller, input) => (this.journal.getSession(caller) ? ok(chatHistory(this.journal.listItems(caller), input) as unknown as Record<string, unknown>) : refuse('not_found', 'this chat is no longer here')),
       recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
       procedures: {
         reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
@@ -1055,6 +1060,7 @@ export class Runtime {
       },
       'session.answer': (params) => sessions.answer(params.sessionId, params.questionId, params.answer),
       'session.answers': (params) => sessions.answerAll(params.sessionId, params.answers),
+      'session.fresh': (params) => sessions.startFresh(params.sessionId),
       'session.setOption': async (params) => {
         const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
         return set.ok ? journal.getSession(params.sessionId) : set;

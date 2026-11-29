@@ -18,6 +18,7 @@ import { mergeTranscript } from './transcript';
 import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { EarlierChats, FileModal } from '../shell/Sections';
+import { memoryPercent } from '../kit';
 import { DECK_START, Deck, deckBack, deckGo, deckNext, deckPick, deckSent, type DeckState } from './Deck';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -253,6 +254,43 @@ suite('Chat rendering from journal fixtures', () => {
     // (an AI tool that can be steered takes the message into the reply it is on: Steer says it does not stop)
     assert.match(box({ agent: 'Lead', steers: true, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined }), /<b>Steer<\/b><kbd>⌘↵<\/kbd><span>Lead reads this now, without stopping<\/span>/);
     assert.match(box({ agent: 'Lead', tool: 'Claude Code', options: [{ id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }] }] }), /<span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code · Fable 5\.2/);
+  });
+
+  test('the agent’s memory is in the message box’s own row, after who answers, with Start fresh: plain, amber from 75%, red from 90%; none when its AI tool says nothing', () => {
+    const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
+    const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" agent="Lead" tool="Claude Code" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} onFresh={() => undefined} {...more} />);
+    // (what the AI tool reports, as a percent; one that reports nothing, or nonsense, has no figure)
+    assert.deepEqual([memoryPercent({ used: 62_000, size: 100_000 }), memoryPercent({ used: 5, size: 3 }), memoryPercent({ used: 1, size: 0 }), memoryPercent(undefined), memoryPercent({})], [62, 100, undefined, undefined, undefined]);
+    const quiet = box({ memory: 18 });
+    assert.match(
+      quiet,
+      /<\/details><span class="k-meter k-mem" title="How much of what Lead can hold at once is in use\. Relay starts a fresh Lead at about 80%, once Lead has finished what it is saying\."><span class="k-bar" role="img" aria-label="Lead’s memory: 18% used"><i style="width:18%"><\/i><\/span>Lead’s memory: 18% used<\/span><button type="button" class="k-ghost" title="Lead starts again with a summary of this conversation and the project as it stands\. Nothing is lost from the thread\.">Start fresh<\/button><span class="k-grow"><\/span>/,
+    );
+    assert.match(box({ memory: 74 }), /<span class="k-meter k-mem" [^>]*><span class="k-bar" role="img"/);
+    assert.match(box({ memory: 77 }), /<span class="k-meter k-mem k-mem-warn" [^>]*><span class="k-bar k-bar-needs" role="img" aria-label="Lead’s memory: 77% used"><i style="width:77%">/);
+    assert.match(box({ memory: 92 }), /<span class="k-meter k-mem k-mem-warn" [^>]*><span class="k-bar k-bar-bad" role="img" aria-label="Lead’s memory: 92% used">/);
+    // Another agent's chat: the same piece, in its name
+    assert.match(box({ agent: 'Reviewer', memory: 9 }), /Reviewer’s memory: 9% used<\/span><button type="button" class="k-ghost" title="Reviewer starts again with a summary/);
+    // An AI tool that does not report its memory: no meter, and no Start fresh
+    assert.doesNotMatch(box({}), /memory|Start fresh|k-mem/);
+    // Mid-reply it cannot be started fresh: the button waits
+    assert.match(box({ memory: 40, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false } }), /<button type="button" class="k-ghost" disabled="" title="Lead starts again[^"]*">Start fresh<\/button>/);
+  });
+
+  test('where the agent was started fresh is one quiet line of Relay’s in the thread, the earlier messages still above it; one that could not be made says why', () => {
+    const t2 = turn('t2', 2, 'user', 'ended');
+    const before = [item('user_message', 't2', { text: 'M5 · 02 failed. What happened?' }), item('assistant_message', 't2', { text: 'Its tests failed on its second try.' })];
+    const line = item('notice', null, { noticeKind: 'fresh_start', agent: 'Lead', by: 'relay' });
+    const exchanges = exchangesOf(buildTranscript([t2], [...before, line]), null, stepTitle);
+    assert.deepEqual(exchanges.map((exchange) => [!!exchange.fresh, exchange.answer.length, exchange.notes.length]), [[false, 1, 0], [true, 0, 0]]);
+    assert.equal(renderToStaticMarkup(<ExchangeView exchange={exchanges[1]} actions={actions} agent="Lead" />), '<div class="k-fresh" role="separator"><span class="k-in k-in-relay"><i aria-hidden="true"></i><span>Lead started fresh here. It was given a summary of this conversation and of the project.</span></span></div>');
+    // (in another agent's chat it is worded with that agent's name)
+    assert.match(renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript([], [item('notice', null, { noticeKind: 'fresh_start', agent: 'Reviewer', by: 'owner' })]), null, stepTitle)[0]} actions={actions} agent="Reviewer" />), /<span>Reviewer started fresh here\. It was given a summary of this conversation and of the project\.<\/span>/);
+    const failed = exchangesOf(buildTranscript([], [item('notice', null, { noticeKind: 'fresh_failed', agent: 'Lead', by: 'owner', text: 'it gave no hand-over note.' })]), null, stepTitle);
+    assert.equal(renderToStaticMarkup(<ExchangeView exchange={failed[0]} actions={actions} agent="Lead" />), '<section class="k-ex"><div class="k-ev k-ev-bad"><i aria-hidden="true"></i><span>Lead could not be started fresh: it gave no hand-over note. Nothing was closed, and the conversation carries on as it was.</span></div></section>');
+    // What Relay keeps unseen (the request for the hand-over note, and the note) is no part of the thread
+    const unseen = exchangesOf(buildTranscript([t2, turn('t3', 3, 'system', 'ended')], [...before, item('user_message', 't3', { text: '[hand_over] …', source: 'system', from: 'Relay', handover: true }, { hidden: true }), item('assistant_message', 't3', { text: 'Decided: …' }, { hidden: true }), line]), null, stepTitle);
+    assert.deepEqual(unseen.map((exchange) => exchange.turn?.id ?? 'fresh'), ['t2', 'fresh']);
   });
 
   test('a slice the agent started from the chat (slice_build) is a card in its reply, drawn by Relay\'s window; one refused is not', () => {
