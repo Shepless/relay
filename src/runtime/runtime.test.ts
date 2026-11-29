@@ -193,6 +193,50 @@ suite('Runtime', () => {
     assert.deepEqual(runtime.activeSpecs(), [], 'cut off and not carried on: it can be built again');
   });
 
+  test('an open chat catches up with only what was written since its newest item; the totals tell it when it missed something; steps can be asked for slim', async () => {
+    world.time = 1000;
+    const runtime = world.open();
+    const { journal } = runtime;
+    const lead = journal.createSession({ id: 'lead', agentName: 'Lead', runnerKind: 'fake' });
+    const turn = value(journal.createTurn({ sessionId: lead.id, source: 'user' }));
+    journal.upsertItem({ sessionId: lead.id, itemId: 'm1', turnId: turn.id, kind: 'user_message', payload: { text: 'hi' } });
+    journal.upsertItem({ sessionId: lead.id, itemId: 'call', turnId: turn.id, kind: 'tool_call', payload: { title: 'Run the tests', toolKind: 'execute', state: 'completed', rawInput: { command: 'npm test', description: 'Run the tests' }, rawOutput: 'x'.repeat(4000), content: [{ type: 'text', text: 'y'.repeat(4000) }] } });
+    journal.upsertItem({ sessionId: lead.id, itemId: 'a1', turnId: turn.id, kind: 'assistant_message', payload: { text: 'The' } });
+    const ask = async (params: Record<string, unknown> = {}) => {
+      const answer = await runtime.request('session.transcript', { sessionId: 'lead', ...params });
+      assert.equal(answer.ok, true);
+      return (answer as Extract<typeof answer, { ok: true }>).value;
+    };
+    const whole = await ask();
+    assert.deepEqual(whole.items.map((item) => item.itemId), ['m1', 'call', 'a1']);
+    assert.deepEqual(whole.total, { items: 3, revisions: 3 });
+    // The reply grows (a streamed write, as batch 1 gathers them) and a thought arrives, later
+    world.time = 2000;
+    journal.streamItem({ sessionId: lead.id, itemId: 'a1', turnId: turn.id, kind: 'assistant_message', payload: { text: 'The answer' } });
+    journal.upsertItem({ sessionId: lead.id, itemId: 'r1', turnId: turn.id, kind: 'reasoning', payload: { text: 'thinking' } });
+    const since = await ask({ afterUpdatedAt: 1000 + 1 });
+    assert.deepEqual(since.items.map((item) => [item.itemId, item.revision, item.payload.text]), [['a1', 2, 'The answer'], ['r1', 1, 'thinking']]);
+    // (the totals are of the whole chat, whatever was asked for: 4 items, revisions 1 + 1 + 2 + 1)
+    assert.deepEqual(since.total, { items: 4, revisions: 5 });
+    assert.equal(since.turns.length, 1);
+    // Asked from the very moment of its newest item: that item comes again (two writes can share a millisecond)
+    assert.deepEqual((await ask({ afterUpdatedAt: 2000 })).items.map((item) => item.itemId), ['a1', 'r1']);
+    assert.deepEqual((await ask({ afterUpdatedAt: 2001 })).items, []);
+    // An item hidden since is among what changed, said to be hidden: the window stops drawing it
+    world.time = 3000;
+    journal.upsertItem({ sessionId: lead.id, itemId: 'r1', kind: 'reasoning', payload: { text: 'thinking' }, hidden: true });
+    assert.deepEqual((await ask({ afterUpdatedAt: 2001 })).items.map((item) => [item.itemId, item.hidden]), [['r1', true]]);
+    // Slim: a step keeps what its one line is drawn from, not what the tool was given in full or gave back
+    const slim = await ask({ slim: true });
+    const step = slim.items.find((item) => item.itemId === 'call');
+    assert.deepEqual(step?.payload, { title: 'Run the tests', toolKind: 'execute', state: 'completed', rawInput: { description: 'Run the tests' } });
+    assert.deepEqual(slim.items.filter((item) => item.kind !== 'tool_call'), (await ask()).items.filter((item) => item.kind !== 'tool_call'));
+    // Measured (docs/plans/performance.md, "Measured after"): this chat's answer as JSON, whole and as a streaming chat now asks for it
+    const bytes = (answer: unknown) => Buffer.byteLength(JSON.stringify(answer));
+    const sizes = { whole: bytes(await ask()), slim: bytes(slim), catchUp: bytes(await ask({ slim: true, afterUpdatedAt: 3000 })) };
+    assert.ok(sizes.slim < sizes.whole / 4 && sizes.catchUp < sizes.slim, JSON.stringify(sizes));
+  });
+
   test('requests check their parameters and answer with rows that match the published contract', async () => {
     const runtime = world.open();
     const { journal, orchestration } = runtime;

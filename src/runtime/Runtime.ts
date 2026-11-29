@@ -1,4 +1,5 @@
 import { MAIN_TARGET, sliceTarget, type ProductView } from '../shared/contracts/product';
+import { slimItem } from '../shared/slim';
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
@@ -960,7 +961,12 @@ export class Runtime {
       'sessions.list': () => journal.listSessions(),
       'session.transcript': (params) => {
         const session = journal.getSession(params.sessionId);
-        return session && { session, turns: journal.listTurns(session.id), items: journal.listItems(session.id, params.afterOrdinal), draft: journal.getDraft(session.id) };
+        if (!session) {
+          return undefined;
+        }
+        // (an open chat asks only for what was written since its newest item; the totals tell it if it missed anything)
+        const items = params.afterUpdatedAt === undefined ? journal.listItems(session.id, params.afterOrdinal) : journal.listItemsSince(session.id, params.afterUpdatedAt);
+        return { session, turns: journal.listTurns(session.id), items: params.slim ? items.map(slimItem) : items, draft: journal.getDraft(session.id), total: journal.itemTotals(session.id) };
       },
       'session.item': (params) => journal.getItem(params.sessionId, params.itemId),
       'session.open': async (params) => {

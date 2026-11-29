@@ -304,6 +304,23 @@ export class JournalStore {
     return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND ordinal > ? ORDER BY ordinal`, sessionId, afterOrdinal).map(toItem);
   }
 
+  /**
+   * The session's items written at or after a moment (`updatedAt` of the newest one a reader already has), in
+   * transcript order: what a chat that is open needs to catch up, without the rest. "At", not only "after": two
+   * writes can share a millisecond, and the reader tells the ones it has by their revision.
+   */
+  listItemsSince(sessionId: string, updatedAt: number): Item[] {
+    return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND updated_at >= ? ORDER BY ordinal`, sessionId, updatedAt).map(toItem);
+  }
+
+  /**
+   * How many items the session has and the sum of their revisions. Every write of an item raises one or the other, so
+   * a reader whose own copy adds up to the same has every item at its newest; one that does not reads the whole chat.
+   */
+  itemTotals(sessionId: string): { items: number; revisions: number } {
+    return this.core.get<{ items: number; revisions: number }>('SELECT COUNT(*) AS items, COALESCE(SUM(revision), 0) AS revisions FROM items WHERE session_id = ?', sessionId) as { items: number; revisions: number };
+  }
+
   /** The session's queued turns, oldest first. */
   queuedTurns(sessionId: string): Turn[] {
     return this.core.all<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'queued' ORDER BY ordinal`, sessionId);

@@ -109,9 +109,16 @@ export const runtimeRequests = {
     params: z.object({}),
     result: z.array(sessionSchema),
   },
+  /**
+   * A chat: its session, its turns and its items. With `afterUpdatedAt` (the newest `updatedAt` among the items the
+   * asker already has), only the items written at or since then: an open chat catches up without the rest. `total`
+   * is how many items the chat has and the sum of their revisions, always of the whole chat: an asker whose own copy
+   * does not add up to it has missed something, and asks again without `afterUpdatedAt`. `slim`: steps as the app's
+   * chat draws them, without what each tool was given and gave back (`slimItem`).
+   */
   'session.transcript': {
-    params: z.object({ sessionId, afterOrdinal: z.number().int().optional() }),
-    result: z.object({ session: sessionSchema, turns: z.array(turnSchema), items: z.array(itemSchema), draft: z.string() }),
+    params: z.object({ sessionId, afterOrdinal: z.number().int().optional(), afterUpdatedAt: z.number().optional(), slim: z.boolean().optional() }),
+    result: z.object({ session: sessionSchema, turns: z.array(turnSchema), items: z.array(itemSchema), draft: z.string(), total: z.object({ items: z.number(), revisions: z.number() }) }),
   },
   /** One item of a chat, by its id (a question's id is its item's): for reading one thing without the whole chat. */
   'session.item': { params: z.object({ sessionId, itemId: z.string().min(1) }), result: itemSchema },

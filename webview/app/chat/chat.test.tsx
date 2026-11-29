@@ -14,6 +14,8 @@ import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
 import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, keptHelping, readHelping, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts, type Helping } from './model';
 import { ExchangeView, Lightbox, routeSaid, sameExchange, unsaid } from './Exchange';
+import { mergeTranscript } from './transcript';
+import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { ChatList, FileModal } from '../shell/Sections';
 
@@ -780,5 +782,99 @@ suite('A chat draws only what changed (docs/plans/performance.md, items 9, 10)',
     // What could not be read is kept as it was
     const failing = { request: async () => ({ ok: false, error: { code: 'internal', issues: [] } }) } as unknown as Parameters<typeof readHelping>[0];
     assert.equal((await readHelping(failing, 's1', true))(tab), tab);
+  });
+});
+
+suite('An open chat reads only what changed (docs/plans/performance.md, item 9c and 9d)', () => {
+  setup(() => {
+    ordinal = 0;
+  });
+  const total = (items: Item[]) => ({ items: items.length, revisions: items.reduce((sum, one) => sum + one.revision, 0) });
+
+  test('what was written since is put onto what is held: a changed item is the new one, the rest stay the same objects, and so does what is made from them', () => {
+    const turns = [turn('t1', 1, 'user', 'ended'), turn('t2', 2, 'user', 'running')];
+    const all = [item('user_message', 't1', { text: 'first' }), item('assistant_message', 't1', { text: 'the first answer' }), item('user_message', 't2', { text: 'second' }), item('assistant_message', 't2', { text: 'The' }, { updatedAt: 5 })];
+    const held = mergeTranscript(undefined, { session: session('working'), turns, items: all, draft: '', total: total(all) }, true);
+    assert.ok(held);
+    assert.deepEqual([held.items.length, held.newest], [4, 5]);
+    // The reply grows, and a step arrives: the engine answers with those two only (new objects, as every answer is)
+    const grown = { ...all[3], revision: 2, updatedAt: 9, payload: { text: 'The answer' } };
+    const step = item('tool_call', 't2', { title: 'Run tests', state: 'running' }, { updatedAt: 9 });
+    const now = [...all.slice(0, 3), grown, step];
+    const next = mergeTranscript(held, { session: session('working'), turns: turns.map((one) => ({ ...one })), items: [{ ...grown }, { ...step }], draft: '', total: total(now) }, false);
+    assert.ok(next);
+    assert.deepEqual(next.items.map((one) => [one.itemId, one.revision]), now.map((one) => [one.itemId, one.revision]));
+    assert.equal(next.items[3].payload.text, 'The answer');
+    assert.equal(next.newest, 9);
+    // Unchanged items, the turns and the session are the very objects held before
+    assert.deepEqual([0, 1, 2].map((index) => next.items[index] === held.items[index]), [true, true, true]);
+    assert.equal(next.turns, held.turns);
+    assert.equal(next.session, held.session);
+    // So the exchange made from them says what it said (it is not drawn again), and the one that grew does not
+    const before = exchangesOf(buildTranscript(held.turns, held.items), null, stepTitle);
+    const after = exchangesOf(buildTranscript(next.turns, next.items), null, stepTitle);
+    assert.deepEqual([before[0].sig === after[0].sig, before[1].sig === after[1].sig], [true, false]);
+    // An answer that says nothing new (the newest item again, as "at or since" gives it) changes nothing: the same state, no drawing
+    assert.equal(mergeTranscript(next, { session: session('working'), turns: turns.map((one) => ({ ...one })), items: [{ ...grown }, { ...step }], draft: '', total: total(now) }, false), next);
+    // A turn that ended is a new turn object; the others are kept
+    const ended = mergeTranscript(next, { session: session('idle'), turns: [{ ...turns[0] }, { ...turns[1], state: 'ended', endedAt: 12 }], items: [], draft: '', total: total(now) }, false);
+    assert.ok(ended);
+    assert.deepEqual([ended.turns[0] === next.turns[0], ended.turns[1] === next.turns[1], ended.items === next.items, ended.session.state], [true, false, true, 'idle']);
+  });
+
+  test('a gap or a doubt reads the whole chat: what is held must add up to what the engine has', () => {
+    const turns = [turn('t1', 1, 'user', 'running')];
+    const all = [item('user_message', 't1', { text: 'first' }), item('assistant_message', 't1', { text: 'The' })];
+    const held = mergeTranscript(undefined, { session: session('working'), turns, items: all, draft: '', total: total(all) }, true);
+    assert.ok(held);
+    // An item was written that the answer did not carry (a clock set back, say): 3 items there, 2 here
+    assert.equal(mergeTranscript(held, { session: session('working'), turns, items: [], draft: '', total: { items: 3, revisions: 3 } }, false), undefined);
+    // An item was written again and not carried: the revisions do not add up
+    assert.equal(mergeTranscript(held, { session: session('working'), turns, items: [], draft: '', total: { items: 2, revisions: 3 } }, false), undefined);
+    // Nothing held, or another chat's answer: never put together
+    assert.equal(mergeTranscript(undefined, { session: session('working'), turns, items: [], draft: '', total: total(all) }, false), undefined);
+    assert.equal(mergeTranscript(held, { session: { ...session('working'), id: 'other' }, turns, items: [], draft: '', total: total(all) }, false), undefined);
+    // The whole chat, read again: it is the chat whatever was held, and what did not change is still the same object
+    const grown = { ...all[1], revision: 2, updatedAt: 4, payload: { text: 'The answer' } };
+    const more = item('reasoning', 't1', { text: 'thinking' });
+    const whole = mergeTranscript(held, { session: session('working'), turns, items: [{ ...all[0] }, grown, more], draft: '', total: total([all[0], grown, more]) }, true);
+    assert.ok(whole);
+    assert.deepEqual(whole.items.map((one) => one.itemId), [all[0].itemId, grown.itemId, more.itemId]);
+    assert.equal(whole.items[0], held.items[0]);
+    assert.equal(whole.items[1], grown);
+    // How the chat itself reads: a part first, and the whole when the part does not add up
+    const asked: (number | undefined)[] = [];
+    const read = (state: typeof held | undefined, answerFor: (after: number | undefined) => Parameters<typeof mergeTranscript>[1]) => {
+      asked.push(state?.newest);
+      return mergeTranscript(state, answerFor(state?.newest), !state) ?? (asked.push(undefined), mergeTranscript(state, answerFor(undefined), true));
+    };
+    const fallen = read(held, (after) => (after === undefined ? { session: session('working'), turns, items: [all[0], grown, more], draft: '', total: total([all[0], grown, more]) } : { session: session('working'), turns, items: [], draft: '', total: total([all[0], grown, more]) }));
+    assert.deepEqual(asked, [0, undefined]);
+    assert.equal(fallen?.items.length, 3);
+  });
+
+  test("steps asked for slim draw the same chat: the app's chat needs a step's one line, never what the tool was given in full or gave back", () => {
+    const turns = [turn('t1', 1, 'user', 'ended')];
+    const items = [
+      item('user_message', 't1', { text: 'do it' }),
+      item('tool_call', 't1', { title: 'Bash', toolKind: 'execute', state: 'completed', rawInput: { command: 'npm test', description: 'Run the tests' }, rawOutput: 'x'.repeat(5000), content: [{ type: 'text', text: 'y'.repeat(5000) }] }),
+      item('tool_call', 't1', { title: 'File /work/project/src/a.ts', toolKind: 'edit', state: 'completed', locations: [{ path: '/work/project/src/a.ts' }], rawInput: { file_path: '/work/project/src/a.ts', old_string: 'a'.repeat(3000), new_string: 'b'.repeat(3000) } }),
+      item('tool_call', 't1', { title: 'mcp__relay__knowledge_get', toolKind: 'other', state: 'completed', rawInput: { pack: 'backend' }, rawOutput: 'z'.repeat(5000) }),
+      item('tool_call', 't1', { title: 'mcp__relay__show_file', toolKind: 'other', state: 'completed', rawInput: { path: '/work/project/design/mockup.html' } }),
+      item('tool_call', 't1', { title: 'mcp__relay__slice_build', toolKind: 'other', state: 'completed', rawInput: { slice: '.relay/milestones/m/01-a.md' } }),
+      item('tool_call', 't1', { title: 'mcp__relay__worker_start', toolKind: 'other', state: 'completed', rawInput: { agent: 'Coder', spec: 's'.repeat(3000) } }),
+      item('tool_call', 't1', { title: 'mcp__relay__task_create', toolKind: 'other', state: 'running', rawInput: { title: 'Four-week grid', spec: 's'.repeat(3000) } }),
+      item('reasoning', 't1', { text: 'thinking it over' }),
+      item('assistant_message', 't1', { text: 'Done.' }),
+    ];
+    const slim = items.map(slimItem);
+    const drawn = (list: Item[]) => exchangesOf(buildTranscript(turns, list), '/work/project', stepTitle).map((exchange) => ({ steps: exchange.steps, shown: exchange.shown, built: exchange.built, sig: exchange.sig, answer: exchange.answer.map((one) => one.payload.text) }));
+    assert.deepEqual(drawn(slim), drawn(items));
+    assert.equal(drawn(slim)[0].steps.length, 8);
+    const html = (list: Item[]) => renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, list), '/work/project', stepTitle)[0]} actions={actions} agent="Lead" />);
+    assert.equal(html(slim), html(items));
+    // (anything that is not a step is as it was: the very same object)
+    assert.equal(slimItem(items[0]), items[0]);
+    assert.ok(JSON.stringify(slim).length < JSON.stringify(items).length / 10);
   });
 });

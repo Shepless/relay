@@ -6,7 +6,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type Clipboard
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
-import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
 import { chatTitle } from '../../../src/shared/title';
@@ -20,14 +19,8 @@ import type { TurnBlock } from './model';
 import { TurnView, type WorkerView } from './Items';
 import { buildTranscript, chatStatus, exchangesOf, readHelping, withOpenQuestionsLast, type Helping } from './model';
 import { ExchangeView, type ExchangeActions } from './Exchange';
+import { mergeTranscript, type Kept } from './transcript';
 import { stepTitle } from '../../../src/shared/steps';
-
-interface Data {
-  session: Session;
-  turns: Turn[];
-  items: Item[];
-  draft: string;
-}
 
 /** What a chat shown inside Relay's own window hands back to Relay: nothing it links to opens a tab of its own. */
 export interface ChatInside {
@@ -63,7 +56,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const [speaking, setSpeaking] = useState(!embedded);
   const frame = useRef<HTMLDivElement>(null);
   const [sessionId, setSessionId] = useState(initial);
-  const [data, setData] = useState<Data | undefined>();
+  const [data, setData] = useState<Kept | undefined>();
   const [missing, setMissing] = useState(false);
   // Who helps in this chat: read together and kept as one, so a reading that says nothing new draws nothing
   const [help, setHelp] = useState<Helping>(NO_HELP);
@@ -94,17 +87,29 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const answered = useRef(new Set<string>());
   const stick = useRef(true);
 
-  const load = useCallback(async () => {
+  // What is held of this chat: read whole when it is opened, then only what was written since (transcript.ts)
+  const kept = useRef<Kept | undefined>(undefined);
+  const load = useCallback(async (whole = false): Promise<void> => {
     if (!sessionId) {
       return;
     }
-    const answer = await bridge.request('session.transcript', { sessionId });
-    if (answer.ok) {
-      setData(answer.value);
-    } else {
+    const held = !whole && kept.current?.session.id === sessionId ? kept.current : undefined;
+    // (Relay's own window draws a step as one line: it asks for steps without what each tool was given and gave back)
+    const answer = await bridge.request('session.transcript', { sessionId, ...(inside ? { slim: true } : {}), ...(held ? { afterUpdatedAt: held.newest } : {}) });
+    if (!answer.ok) {
       setMissing(true);
+      return;
     }
-  }, [bridge, sessionId]);
+    // (put onto what is held now, which may be newer than when this was asked; a whole reading still keeps the
+    // objects that did not change)
+    const next = mergeTranscript(kept.current?.session.id === sessionId ? kept.current : undefined, answer.value, !held);
+    if (!next) {
+      // What is held does not add up to the chat the engine has: read it whole
+      return load(true);
+    }
+    kept.current = next;
+    setData(next);
+  }, [bridge, sessionId, !inside]);
 
 
   const loadWorkers = useCallback(async () => {
