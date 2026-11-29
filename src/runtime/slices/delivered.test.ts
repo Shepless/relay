@@ -73,4 +73,54 @@ suite('Delivered: a done slice, what it does now, its proof, and whether it was 
     assert.equal(runtime.delivered(repo, '.relay/milestones/v1/other.md', { met: 0, total: 0 }, { run: null, backups: [] }), null);
     assert.equal(runtime.sliceRecords.seen(repo, '.relay/milestones/v1/other.md'), false);
   });
+
+  test('Revert: a new slice whose copy has the merge reverted in it; added like any slice, the original stays in history; the data backup from before it is offered', async () => {
+    const revert = '.relay/milestones/v1/revert-parser.md';
+    world.slicePlan = (_cwd, specPath) => ({ lanes: [], reviewers: ['Critic'], ...(specPath === revert ? { reverts: spec } : {}) });
+    runtime = await world.start();
+    const lead = await open();
+    const first = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec })) as { loopId: string; runId: string };
+    await waitFor('the slice to be merged', () => runtime.sliceRecords.get(repo, spec)?.state === 'done');
+    const merged = runtime.sliceRecords.get(repo, spec)?.mergeCommit as string;
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'built\n');
+    // (the data question is asked only when Relay backed the owner's data up as it added this slice)
+    const title = runtime.orchestration.getRun(first.runId)?.objective.split('\n')[0] as string;
+    const mergedAt = runtime.sliceRecords.get(repo, spec)?.mergedAt as number;
+    const backups = [{ id: 'later', at: mergedAt + 5, why: 'Backed up when you asked', bytes: 1 }, { id: 'before-it', at: mergedAt - 5, why: `before "${title}" reaches the product`, bytes: 1 }];
+    assert.deepEqual(runtime.delivered(repo, spec, { met: 0, total: 0 }, { run: null, backups })?.restore, { id: 'before-it', at: mergedAt - 5 });
+    assert.equal(runtime.delivered(repo, spec, { met: 0, total: 0 }, { run: null, backups: [backups[0]] })?.restore, null);
+    // The revert's builder changes nothing itself: Relay reverted the merge in its copy before it began
+    world.agents.Coder.onDispatch = [report({ files: [], doesNow: 'a.txt is as it was.' })];
+    const second = value(runtime.reviewLoop.start((await open()).id, { title: 'Revert Add the parser', spec: 'Revert it', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: revert })) as { loopId: string };
+    await waitFor('the revert to be merged', () => runtime.sliceRecords.get(repo, revert)?.state === 'done', 30000);
+    assert.equal(runtime.orchestration.getLoop(second.loopId)?.state, 'approved');
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
+    // (history is never rewritten: the original merge is still there, under the revert)
+    assert.match(git('rev-list', 'HEAD'), new RegExp(`^${merged}`, 'm'));
+    assert.notEqual(git('rev-parse', 'HEAD').trim().slice(0, merged.length), merged);
+    assert.equal(runtime.sliceRecords.get(repo, spec)?.state, 'done', 'the original stays done');
+  });
+
+  test('revertIn, in a scratch repository: a merge is reverted with -m 1, a plain commit as it is; nothing is committed, and the original stays in history', async () => {
+    const { revertIn } = await import('../git/revert');
+    const { git: runner } = await import('../git/Git');
+    git('checkout', '-q', '-b', 'side');
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'side\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'side');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+    const merge = git('rev-parse', 'HEAD').trim();
+    assert.deepEqual(await revertIn(runner, repo, merge), { ok: true, clash: [] });
+    assert.equal(fs.existsSync(path.join(repo, 'b.txt')), false);
+    assert.equal(git('rev-parse', 'HEAD').trim(), merge, 'nothing committed: the slice commits it');
+    git('commit', '-q', '-m', 'revert it');
+    assert.match(git('rev-list', 'HEAD'), new RegExp(`^${merge}$`, 'm'));
+    // A plain commit, and one that is not there
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'changed\n');
+    git('commit', '-q', '-am', 'plain');
+    assert.deepEqual(await revertIn(runner, repo, git('rev-parse', 'HEAD').trim()), { ok: true, clash: [] });
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
+    assert.equal((await revertIn(runner, repo, 'deadbeef')).ok, false);
+  });
 });

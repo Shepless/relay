@@ -68,7 +68,7 @@ export class TestWorld {
   settings: Record<string, { model?: string; effort?: string; access?: 'read' | 'auto' | 'ask'; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
   /** What a slice's plan says of how it is built: here its reviewer is Critic unless a test says otherwise. */
-  slicePlan: (cwd: string, specPath: string) => { title?: string; lanes: string[]; reviewers: string[] } | undefined = () => ({ lanes: [], reviewers: ['Critic'] });
+  slicePlan: (cwd: string, specPath: string) => { title?: string; lanes: string[]; reviewers: string[]; reverts?: string; restoreData?: string } | undefined = () => ({ lanes: [], reviewers: ['Critic'] });
   /** What a project says about its paths, for the size of a check. */
   riskRules: (project: string) => import('../review/risk').RiskRules = () => ({});
   /** Reviewers a path rule requires for a set of changed files. */

@@ -1428,6 +1428,49 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       ].join('\n');
       return this.buildNow(root, { milestone: found.milestone.id, title: `Changes to ${title}`, lanes: found.slice.lanes, plan, meta: { follows: found.slice.specPath } });
     },
+    /**
+     * Revert a done slice (stage 5, Part E; the mock-up's screen D): a new slice "Revert <title>" in the same milestone,
+     * its one check that the project's tests pass. Its copy has the commit Relay recorded when adding the slice
+     * reverted in it before its builder starts (`Runtime.revertIfAsked`); a clash is settled by its builder. It is
+     * tested and added like any slice: history is never rewritten. With `restore`, the backup of the owner's data
+     * from just before the slice was added is put back once the revert is in.
+     */
+    async revertDone(specPath: string, restore: boolean): Promise<{ problem: string | null; specPath: string | null }> {
+      const root = rootOf();
+      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
+      if (!root || !found) {
+        return { problem: `${specPath} is not a slice of this project's roadmap.`, specPath: null };
+      }
+      const record = runtime.sliceRecords.get(root, specPath);
+      if (record?.state !== 'done') {
+        return { problem: 'Only a done slice can be reverted.', specPath: null };
+      }
+      if (!record.mergeCommit) {
+        return { problem: 'Relay has no record of the commit that added it, so it cannot revert it. Ask Lead for a slice that undoes it.', specPath: null };
+      }
+      if (load(root).roadmap.milestones.some((milestone) => milestone.slices.some((slice) => slice.spec?.reverts === specPath))) {
+        return { problem: 'It is already being reverted.', specPath: null };
+      }
+      const backup = restore ? runtime.delivered(root, specPath, { met: 0, total: 0 }, runtime.product.view(root))?.restore : undefined;
+      if (restore && !backup) {
+        return { problem: 'The backup of your data from before this slice is not there any more, so nothing was reverted.', specPath: null };
+      }
+      const { title } = found.slice;
+      const plan = [
+        '## Outcome',
+        '',
+        `What "${title}" added is taken back out of the project; nothing else changes.`,
+        '',
+        '## Acceptance',
+        '',
+        "- [ ] The project's tests pass (proof: tests | id: suite-green)",
+        '',
+        '## Tasks',
+        '',
+        `- [ ] Relay reverts the commit that added it (\`${record.mergeCommit}\`) in this slice's copy before you start: settle any clash git left there, keeping the revert, and change nothing else`,
+      ].join('\n');
+      return this.buildNow(root, { milestone: found.milestone.id, title: `Revert ${title}`, lanes: found.slice.lanes, plan, meta: { reverts: specPath, ...(backup ? { 'restore-data': backup.id } : {}) } });
+    },
     /** A slice Relay writes for the owner (Request changes, Revert): saved, agreed by their asking, and built now, or as soon as it can be. */
     async buildNow(root: string, input: SliceInput): Promise<{ problem: string | null; specPath: string | null }> {
       const saved = await this.saveSlice(input, 'you');

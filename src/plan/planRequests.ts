@@ -73,6 +73,7 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.plan.buildWhenReady': async ({ specPath }: { specPath: string }) => plan.buildWhenReady(specPath),
     'host.plan.unqueue': async ({ specPath }: { specPath: string }) => (plan.unqueue(specPath), {}),
     'host.plan.seen': async ({ specPath }: { specPath: string }) => (plan.seen(specPath), {}),
+    'host.plan.revert': async ({ specPath, restore }: { specPath: string; restore: boolean }) => plan.revertDone(specPath, restore),
     'host.plan.changeDone': async ({ specPath, text }: { specPath: string; text: string }) => plan.changeDone(specPath, text),
     'host.plan.requestChanges': async ({ specPath, text }: { specPath: string; text: string }) => ({ problem: await plan.requestSliceChanges(specPath, text) }),
     'host.slice.notes': async ({ specPath, text }: { specPath: string; text: string }) => plan.sliceNotes(specPath, text),

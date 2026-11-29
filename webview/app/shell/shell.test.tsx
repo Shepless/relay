@@ -23,7 +23,7 @@ import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
-import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
+import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
 import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
 
 const noop = () => undefined;
@@ -1158,6 +1158,24 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
     assert.doesNotMatch(html, /k-lede/);
     // (the commit stays on the page's top line)
     assert.match(html, /<code class="k-code">3f2a91c<\/code>/);
+  });
+
+  test('Revert: beside Request changes on the done card, hidden while a revert of it is being built; its dialog asks about the data only when there was a backup, "No" chosen', () => {
+    const page = (one: ReturnType<typeof done>, all: SliceEntry[] = []) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab="overview" onTab={noop} act={{ ...sliceAct, changeDone: noop, revert: noop }} history={[]} now={NOW} entries={all} onSlice={noop} />);
+    const original = done(true, 'It answers.');
+    assert.match(page(original), /<div class="k-line"><button type="button" class="k-btn">Request changes<\/button><button type="button" class="k-btn">Revert<\/button><\/div>/);
+    const reverting = { ...entry('07'), n: '09', slice: { ...entry('07').slice, specPath: '.relay/milestones/v1/09-revert.md', title: 'Revert Core backend', reverts: original.slice.specPath } };
+    const html = page(original, [original, reverting]);
+    assert.match(html, /k-follow">Reverted by 09 · Revert Core backend</);
+    assert.doesNotMatch(html, />Revert<\/button>/);
+    assert.match(html, /k-chip-done">Done</, 'the original stays done');
+    const plain = renderToStaticMarkup(<RevertDialog title="Core backend" restoreAt={null} onAnswer={noop} />);
+    assert.match(plain, /<div class="k-dialog" role="dialog" aria-modal="true" aria-label="Revert Core backend\?"><h2 class="k-dialog-title">Revert Core backend\?<\/h2><p class="k-dialog-text">This makes a new slice that removes its changes from your project\.<\/p><div class="k-dialog-actions"><button type="button" class="k-btn">Cancel<\/button><button type="button" class="k-btn k-btn-primary">Revert<\/button><\/div>/);
+    const data = renderToStaticMarkup(<RevertDialog title="Core backend" restoreAt={NOW - 5 * MIN} onAnswer={noop} />);
+    assert.match(data, /class="k-dialog k-dialog-wide"/);
+    assert.match(data, /<div class="k-label"><span>Also restore your data from before this slice\?<\/span><\/div><div class="k-stack" role="radiogroup" aria-label="Also restore your data from before this slice\?"><button type="button" role="radio" class="k-choice" aria-checked="true"><span class="k-choice-dot" aria-hidden="true"><\/span><b>No, keep my data as it is<\/b>/);
+    assert.match(data, /aria-checked="false"><span class="k-choice-dot" aria-hidden="true"><\/span><b>Yes, restore it<\/b><span>Your data goes back to the backup made at [^,]+, just before this slice was added\. Anything you changed since then is lost\.<\/span>/);
+    assert.doesNotMatch(data, /k-btn-danger/, 'the main colour, not red');
   });
 
   test('Request changes: a button on the done card; its box can\'t be sent empty and says what Send does; the two slices link to each other', () => {

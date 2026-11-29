@@ -31,10 +31,11 @@ function Dialog({ title, children, actions, onCancel, wide }: { title: string; c
 }
 
 /** Agree to one thing. Its button says what happens ("Delete", "Allow"): red when it throws something away. */
-export function ConfirmDialog({ message, detail, action, danger, onAnswer }: { message: string; detail?: string; action: string; danger?: boolean; onAnswer(yes: boolean): void }) {
+export function ConfirmDialog({ message, detail, action, danger, wide, children, onAnswer }: { message: string; detail?: string; action: string; danger?: boolean; /** Wider, for a choice inside it. */ wide?: boolean; /** One more thing to answer in the same dialog (a choice), under its text: never a second dialog. */ children?: ReactNode; onAnswer(yes: boolean): void }) {
   return (
     <Dialog
       title={message}
+      wide={wide}
       onCancel={() => onAnswer(false)}
       actions={
         <>
@@ -48,6 +49,7 @@ export function ConfirmDialog({ message, detail, action, danger, onAnswer }: { m
       }
     >
       {detail ? <p className="k-dialog-text">{detail}</p> : null}
+      {children}
     </Dialog>
   );
 }

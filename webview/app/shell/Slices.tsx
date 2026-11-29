@@ -7,7 +7,7 @@ import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Box, Changes, CheckBadge, Code, Delta, Empty, Facts, FileRow, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
+import { About, BarActions, Box, Changes, CheckBadge, Choices, Code, ConfirmDialog, Delta, Empty, Facts, FileRow, Hint, Label, Mark, PaneBar, Row, Spinner, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -60,6 +60,8 @@ export interface SliceActions {
   notes?(specPath: string, text: string): Promise<boolean>;
   /** The owner opened a done slice: its dot on Home clears. */
   seen?(specPath: string): void;
+  /** Revert a done slice: a new slice that takes its changes out; with `restore`, the owner's data from before it goes back too. */
+  revert?(specPath: string, restore: boolean): void;
   /** Request changes on a done slice: a new slice in its milestone, with the owner's words as its brief, built at once. */
   changeDone?(specPath: string, text: string): void;
 }
@@ -629,9 +631,10 @@ function Waiting({ bridge, entry, act, onTab, reverted }: { bridge: Bridge; entr
  * plan's Outcome, beside what it does now so the two can be compared), what it does now, its proof, where it is,
  * and its files, each opening its change. Read from the engine's one reading (`delivered`); nothing worked out here.
  */
-function DoneCard({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; reverted?: boolean }) {
+function DoneCard({ bridge, entry, act, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; reverted?: boolean }) {
   const { slice, milestone } = entry;
   const [asking, setAsking] = useState(false);
+  const [reverting, setReverting] = useState(false);
   const delivered = slice.delivered;
   const changes = useView<SliceChanges | null>(bridge, `changes:${slice.specPath}`);
   const files = changes?.from === 'merge' ? changes.files : [];
@@ -657,12 +660,42 @@ function DoneCard({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry; a
       {asking ? (
         // (Request changes: the owner says what should change first; only Send passes it on)
         <WordsBox send="Send" hint={`It becomes a new slice in ${milestone.title}, built straight away.`} onSend={(text) => (act.changeDone?.(slice.specPath, text), setAsking(false))} onCancel={() => setAsking(false)} />
-      ) : act.changeDone ? (
+      ) : act.changeDone || act.revert ? (
         <div className="k-line">
-          <Button onClick={() => setAsking(true)}>Request changes</Button>
+          {act.changeDone ? <Button onClick={() => setAsking(true)}>Request changes</Button> : null}
+          {/* (while a revert of it is being built, or once it is in, it is not offered again) */}
+          {act.revert && !reverted ? <Button onClick={() => setReverting(true)}>Revert</Button> : null}
         </div>
       ) : null}
+      {reverting ? <RevertDialog title={slice.title} restoreAt={delivered?.restore?.at ?? null} onAnswer={(yes, data) => (setReverting(false), yes ? act.revert?.(slice.specPath, data) : undefined)} /> : null}
     </section>
+  );
+}
+
+/**
+ * Revert's one question (stage 5, screen D), in the app's own dialog: what it does, and, when Relay backed the owner's
+ * data up as it added the slice, whether to put that back too, "No" chosen. Its button is the main colour, not red:
+ * nothing is thrown away, the revert is a new slice.
+ */
+export function RevertDialog({ title, restoreAt, onAnswer }: { title: string; /** When the backup from just before the slice was added was made; null: there is none. */ restoreAt: number | null; onAnswer(yes: boolean, restore: boolean): void }) {
+  const [restore, setRestore] = useState<'no' | 'yes'>('no');
+  return (
+    <ConfirmDialog message={`Revert ${title}?`} detail="This makes a new slice that removes its changes from your project." action="Revert" wide={restoreAt !== null} onAnswer={(yes) => onAnswer(yes, restoreAt !== null && restore === 'yes')}>
+      {restoreAt !== null ? (
+        <>
+          <Label>Also restore your data from before this slice?</Label>
+          <Choices<'no' | 'yes'>
+            label="Also restore your data from before this slice?"
+            value={restore}
+            onChange={setRestore}
+            options={[
+              { value: 'no', title: 'No, keep my data as it is', means: 'Your data stays as it is now.' },
+              { value: 'yes', title: 'Yes, restore it', means: `Your data goes back to the backup made at ${new Date(restoreAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}, just before this slice was added. Anything you changed since then is lost.` },
+            ]}
+          />
+        </>
+      ) : null}
+    </ConfirmDialog>
   );
 }
 

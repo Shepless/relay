@@ -45,6 +45,7 @@ import { activityOf, fileHistory } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
 import type { OutcomeReview, SliceDelivered, SliceRecord } from '../shared/contracts/slices';
 import { proofOf } from './board/delivered';
+import { revertIn } from './git/revert';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
 import { ProductRuns } from './product/ProductRuns';
 import { UsageService } from './usage/UsageService';
@@ -129,7 +130,7 @@ export interface RuntimeDeps {
   /** A project's budget for its full test run, in minutes (`tests.fullRunBudget`). */
   fullRunBudget?(project: string): number;
   /** How a slice's plan says it is built: its title, the paths it may change, and the reviewers the Lead named in it. */
-  slicePlan?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[] } | undefined;
+  slicePlan?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[]; /** The done slice it takes back out (Revert, stage 5). */ reverts?: string; /** The backup of the owner's data to put back once it is in. */ restoreData?: string } | undefined;
   /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
   riskRules?(project: string): RiskRules;
   /** Knowledge packs whose review is overdue. */
@@ -264,6 +265,8 @@ export class Runtime {
   shareReading: (reading: SharedReading) => void = () => undefined;
   private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
   private readonly core: StoreCore;
+  /** What a slice's plan says of how it is built (the host's reading of it). */
+  private readonly slicePlanOf: RuntimeDeps['slicePlan'];
   /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
   readonly projectState: ProjectState;
   /** The full test run and its time budget (D.6). */
@@ -286,6 +289,7 @@ export class Runtime {
     // (every warning Relay logs is counted, so one that keeps coming back is noticed)
     const watched = this.health.watch(deps.log ?? silentLog);
     this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });
+    this.slicePlanOf = deps.slicePlan;
     this.journal = new JournalStore(this.core);
     this.orchestration = new OrchestrationStore(this.core);
     this.projectState = new ProjectState(this.core, this.core.clock);
@@ -496,7 +500,7 @@ export class Runtime {
     if (this.worktrees) {
       this.worktrees.leaving = (folder) => this.product.stopIfFrom(folder);
     }
-    const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones });
+    const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones, prepared: (run, folder) => this.revertIfAsked(run, folder) });
     // A consent card's answer: remembered when it is to stand, and acted on
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
       const consent = question.payload.consent as { key?: unknown; label?: unknown; worktreeId?: unknown } | undefined;
@@ -1713,9 +1717,41 @@ export class Runtime {
     return null;
   }
 
+  /**
+   * A Revert slice's copy, as it is made (stage 5, Part E): the commit Relay recorded when it added the slice being
+   * reverted is reverted in it (`revertIn`) before its builder starts. A clash is left marked in the files for the
+   * builder to settle, as any clash is. History is never rewritten: the revert is new work, added like any slice's.
+   */
+  private async revertIfAsked(run: Run, folder: string): Promise<void> {
+    const project = run.specPath ? this.journal.getSession(run.coordinatorSessionId)?.cwd : undefined;
+    const reverts = project && run.specPath ? this.slicePlanOf?.(project, run.specPath)?.reverts : undefined;
+    const commit = project && reverts ? this.sliceRecords.get(project, reverts)?.mergeCommit : undefined;
+    if (!commit) {
+      return;
+    }
+    const done = await revertIn(this.gitRunner, folder, commit);
+    if (done.ok) {
+      this.core.log.info('slice.reverted_in_copy', { runId: run.id, commit, clash: done.clash.length });
+    } else {
+      this.core.log.warn('slice.revert_failed', { runId: run.id, commit, problem: done.detail });
+    }
+  }
+
   private async sliceEnded(record: SliceRecord): Promise<void> {
     if (record.state !== 'done' && record.state !== 'failed') {
       return;
+    }
+    // (a Revert the owner asked to take their data back with: once it is in, the backup from before the slice it
+    // reverts is put back, once)
+    const restore = record.state === 'done' ? this.slicePlanOf?.(record.project, record.specPath)?.restoreData : undefined;
+    if (restore && !this.projectState.get(`restored:${record.id}`)) {
+      this.projectState.set(`restored:${record.id}`, { backup: restore });
+      const problem = await this.product.restore(record.project, restore);
+      if (problem) {
+        this.core.log.warn('slice.data_not_restored', { sliceId: record.id, problem });
+      } else {
+        this.core.log.info('slice.data_restored', { sliceId: record.id });
+      }
     }
     const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
     const name = nodePath.posix.basename(record.specPath).replace(/\.md$/i, '');
