@@ -1,3 +1,4 @@
+import { limitTone } from '../../../src/shared/limits';
 import * as assert from 'node:assert/strict';
 import { Button, IconButton } from '../Button';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -274,28 +275,38 @@ suite('The redesign: the subscriptions drawer', () => {
   const actions = new Proxy({}, { get: () => () => undefined }) as never;
   const noop = () => undefined;
 
-  test('Subscriptions lists every AI tool as a panel, closest to its limit first: its header says how full it is, and open it shows every allowance', () => {
+  test('Subscriptions lists each AI tool on one line, closest to its limit first: a dot for how close it is, and its fullest limit (the owner, 2026-11-29)', () => {
     const subs = [sub('Codex', [{ label: 'Weekly', usedPercent: 20 }]), sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })];
     const html = renderToStaticMarkup(<SubsList subs={subs} selected="Codex" onPick={noop} onAdd={noop} reading={false} />);
     assert.match(html, /^<header class="k-pagebar"><h2>Subscriptions<\/h2><button[^>]*>.*Add<\/button><\/header>/);
-    assert.ok(html.indexOf('aria-label="Claude Code"') < html.indexOf('aria-label="Codex"'), 'the closest to its limit first');
-    // Its name opens its own page; its bar is its fullest allowance, amber as it nears the limit
-    assert.match(html, /<section class="k-panel" aria-label="Claude Code" data-open="true">.*<button type="button" class="k-ph-title k-ph-link k-ph-name" title="Open Claude Code">Claude Code<\/button><div class="k-ph-meta"><span class="k-bar k-bar-needs" role="img" aria-label="Weekly: 88% used"/);
-    assert.match(html, /<section class="k-panel k-panel-current" aria-label="Codex"/);
-    assert.match(html, /2 working/);
-    assert.ok(html.indexOf('Weekly') < html.indexOf('Five-hour'), 'its fullest limit first');
+    assert.ok(html.indexOf('<b>Claude Code</b>') < html.indexOf('<b>Codex</b>'), 'the closest to its limit first');
+    // (88%: amber, and only its fullest limit is said; every allowance is on its page)
+    assert.match(html, /<span class="k-mark k-mark-needs" aria-hidden="true"><\/span><b>Claude Code<\/b><span class="rl-ago rl-tone-needs">2 working · Weekly · 88%<\/span>/);
+    assert.doesNotMatch(html, /Five-hour|k-panel|k-bar/);
+    assert.match(html, /aria-current="true"><span class="k-mark k-mark-done" aria-hidden="true"><\/span><b>Codex<\/b><span class="rl-ago">Weekly · 20%<\/span>/);
     assert.match(renderToStaticMarkup(<SubsList subs={[]} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /A subscription is an AI tool/);
     assert.match(renderToStaticMarkup(<SubsList subs={undefined} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /Loading…/);
   });
 
-  test('a subscription\'s page: who is signed in, how it stands, every allowance, who runs on it; a limit used up is a problem, and said', () => {
-    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })} now={61_000} reading={false} actions={actions} />);
-    assert.match(page, /^<h1 class="k-page-title">Claude Code<\/h1>.*>Remove<\/button>.*>Sign in<\/button>.*>Read usage again<\/button>/);
+  test('a subscription\'s page: how it stands, every allowance, who runs on it and who falls back to it; no empty parts; a limit used up is a problem, and said', () => {
+    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2, fallbacks: ['Coder'], models: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `m${n}`, label: `Model ${n}` })) })} now={61_000} reading={false} actions={actions} />);
+    // (signed in: Sign in is under More; Read usage again is plain, and there is no other way to read it again)
+    assert.match(page, /^<h1 class="k-page-title">Claude Code<\/h1>.*>Sign in<\/button>.*>Remove<\/button>.*<button type="button" class="k-btn"[^>]*>.*Read usage again<\/button>/);
     assert.match(page, /<span class="k-chip k-chip-needs k-chip-lg">Nearly used up<\/span><span class="k-hint">Read 1 min ago<\/span>.*<p class="k-lede">Max plan<\/p>/);
-    assert.match(page, /Allowances.*Weekly.*Five-hour.*Agents on it.*<span class="k-chip">Lead<\/span>.*Version.*Models.*Started with/);
+    assert.match(page, /Allowances.*Weekly.*Five-hour.*Runs on it.*<span class="k-chip">Lead<\/span>.*Falls back to it.*<span class="k-chip">Coder<\/span>.*Models.*Model 4.*Show all 6/);
+    assert.doesNotMatch(page, /Version|Started with|Model 5|An AI tool Relay runs agents on/);
     const used = sub('Claude Code', [{ label: 'Weekly', usedPercent: 100, status: 'rejected' }]);
     assert.equal(subStatus(used), 'prob');
     assert.match(renderToStaticMarkup(<SubPage sub={used} now={0} reading={false} actions={actions} />), /Used up<\/span>.*Weekly used up\./);
+  });
+
+  test('a bar is plain until it fills: amber from 75%, red from 90%; one whose time to start again has passed is plain', () => {
+    const row = (usedPercent: number, resetsAt: number | null = null) => ({ usedPercent, resetsAt, status: null });
+    assert.deepEqual([10, 74, 75, 89, 90, 100].map((used) => limitTone(row(used), 0)), [undefined, undefined, 'needs', 'needs', 'bad', 'bad']);
+    assert.equal(limitTone(row(95, 10), 20), undefined);
+    // (the tool's chip says Nearly used up from the same 75%, in its fullest bar's colour)
+    assert.equal(subStatus(sub('Codex', [{ label: 'Weekly', usedPercent: 76 }]), 0), 'needs');
+    assert.match(renderToStaticMarkup(<SubPage sub={sub('Codex', [{ label: 'Weekly', usedPercent: 92 }])} now={0} reading={false} actions={actions} />), /<span class="k-chip k-chip-bad k-chip-lg">Nearly used up<\/span>/);
   });
 });
 

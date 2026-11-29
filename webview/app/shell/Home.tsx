@@ -5,7 +5,7 @@ import { AskDialog, Button } from '../kit';
 import type { InboxRow } from '../next/Needs';
 import { NEED_KINDS, OFFER_TESTS_KEY, type NeedKind } from '../../../src/shared/needs';
 import { hueOf, initialsOf } from '../projects';
-import { ACTION_WORD, actionOf, agoOf, cellOf, doneThisWeek, inGroup, milestoneLine, progressOf, projectLine, tagOf, upNext, type ActionKind, type SliceEntry } from './model';
+import { ACTION_WORD, actionOf, agoOf, cellOf, linksOf, doneThisWeek, inGroup, milestoneDone, milestoneLine, progressOf, projectLine, tagOf, upNext, type ActionKind, type SliceEntry } from './model';
 import { workingLine } from './Slices';
 
 /** One thing the owner has to do: of which kind, about what, why, and the buttons that do it right there. */
@@ -199,7 +199,7 @@ export function ActionCards({ actions, projects }: { actions: (HomeAction & { pr
 }
 
 /** One row of Home's lists: a mark, what it is, a line under it, and when (or a button) at its end. */
-function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: string; line: string; end?: ReactNode; /** Its line is a sentence, which may take two lines. */ says?: boolean; onOpen?(): void }) {
+function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: ReactNode; line: ReactNode; end?: ReactNode; /** Its line is a sentence, which may take two lines. */ says?: boolean; onOpen?(): void }) {
   return (
     <div className="k-hrow" role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={(event) => (onOpen && event.key === 'Enter' ? onOpen() : undefined)}>
       <span className={`k-map-dot k-map-dot-${tone}`} aria-hidden="true" />
@@ -212,6 +212,12 @@ function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: strin
       <span className={`k-hrow-s${says ? ' k-hrow-says' : ''}`}>{line}</span>
     </div>
   );
+}
+
+/** A sentence as written, with what is in `backticks` shown as code (an agent's sentence often names a key or a file). */
+export function withCode(text: string): ReactNode {
+  const parts = text.split(/`([^`]+)`/);
+  return parts.length === 1 ? text : parts.map((part, index) => (index % 2 ? <code key={index} className="k-code">{part}</code> : part));
 }
 
 /** What is being worked on now: slices being built, tested, reviewed or merged, and chats with an agent at work. */
@@ -239,6 +245,8 @@ export function WorkingRows({ rows, now, empty }: { rows: { project?: ProjectTag
  * and where it is are on its page's done card; the commit is on its page's top line.
  */
 export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: SliceEntry; open(): void }[]; now: number }) {
+  // (a slice taken back out by a revert says so, quietly; a revert's own title leads with a light "Revert:")
+  const shown = rows.map((row) => row.entry);
   if (!rows.length) {
     return <p className="k-hempty">Nothing finished in the last 7 days.</p>;
   }
@@ -252,12 +260,13 @@ export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: S
             tone="done"
             project={project}
             n={`${tagOf(entry.milestone.id)} · ${entry.n}`}
-            title={entry.slice.title}
+            title={entry.slice.reverts ? <><span className="k-hrow-pre">Revert:</span> {entry.slice.title.replace(/^Revert\s+/, '')}</> : entry.slice.title}
             // (its builder's sentence; a slice done before there was one says what was asked)
-            line={delivered?.doesNow ?? entry.slice.outcome ?? 'Done'}
+            line={withCode(delivered?.doesNow ?? entry.slice.outcome ?? 'Done')}
             says
             end={
               <>
+                {linksOf(entry, shown).some((link) => link.kind === 'revertedBy') ? <span className="k-chip">Reverted</span> : null}
                 {delivered && !delivered.seen ? <span className="k-hrow-new" title="New: you haven’t opened it yet" /> : null}
                 {agoOf(entry.slice.record?.mergedAt ?? entry.at ?? now, now)}
               </>
@@ -316,7 +325,7 @@ export interface ProjectHomeProps {
 export function HomePage(props: ProjectHomeProps) {
   const { project, milestones, entries, actions, chats, product, now } = props;
   const working = inGroup(entries, 'active');
-  const line = projectLine(milestones, entries);
+  const line = projectLine(milestones, entries, { needs: actions.length, chats: chats.length });
   const next = upNext(milestones, entries);
   const done = doneThisWeek(entries, now);
   return (
@@ -325,7 +334,6 @@ export function HomePage(props: ProjectHomeProps) {
         <ProjectMark project={project} size="lg" />
         <div className="k-hhead-name">
           <h1>{project.name}</h1>
-          {project.root ? <span className="k-hhead-path">{project.root.replace(/^\/Users\/[^/]+/, '~')}</span> : null}
         </div>
         <button type="button" className="k-hprod" onClick={props.onProduct} title="Open Product">
           <span className={`k-map-dot k-map-dot-${product?.state === 'running' ? 'done' : product?.state === 'failed' ? 'bad' : product?.state === 'starting' || product?.state === 'stopping' ? 'work' : 'quiet'}`} aria-hidden="true" />
@@ -362,16 +370,21 @@ export function HomePage(props: ProjectHomeProps) {
       ) : null}
       <div className="k-hgrid">
         <div className="k-hcol">
-          <Part title="Actions required" count={actions.length} needs>
-            <ActionCards actions={actions} />
-          </Part>
-          <Part title="Working now" count={working.length + chats.length} link={{ label: 'Board', run: props.onBoard }}>
-            <WorkingRows
-              rows={[...working.map((entry) => ({ entry, open: () => props.onSlice(entry.slice.specPath) })), ...chats.map((chat) => ({ chat, open: () => props.onChat(chat.sessionId) }))]}
-              now={now}
-              empty="Nothing is being built or answered right now."
-            />
-          </Part>
+          {/* (a part with nothing in it is not shown: the line above says, once, that nothing needs you or is being built) */}
+          {actions.length ? (
+            <Part title="Actions required" count={actions.length} needs>
+              <ActionCards actions={actions} />
+            </Part>
+          ) : null}
+          {working.length + chats.length ? (
+            <Part title="Working now" count={working.length + chats.length} link={{ label: 'Board', run: props.onBoard }}>
+              <WorkingRows
+                rows={[...working.map((entry) => ({ entry, open: () => props.onSlice(entry.slice.specPath) })), ...chats.map((chat) => ({ chat, open: () => props.onChat(chat.sessionId) }))]}
+                now={now}
+                empty="Nothing is being built or answered right now."
+              />
+            </Part>
+          ) : null}
           {next.length ? (
             <Part title="Up next">
               <div className="k-hrows">
@@ -401,12 +414,26 @@ export function HomePage(props: ProjectHomeProps) {
               </div>
             </Part>
           ) : null}
+          {/* (what was done sits with the work, under it; the right column is the plan) */}
+          <Part title="Done in the last 7 days" count={done.length}>
+            <DoneRows rows={done.map((entry) => ({ entry, open: () => props.onSlice(entry.slice.specPath) }))} now={now} />
+          </Part>
         </div>
         <div className="k-hcol">
           {milestones.length ? (
             <Part title="Milestones" link={{ label: 'Roadmap', run: props.onRoadmap }}>
               <div className="k-mlist">
-                {milestones.map((milestone) => (
+                {milestones.map((milestone) =>
+                  // (a finished milestone is one quiet line: its bar, its count and "Done" would say the same thing three times)
+                  milestoneDone(milestone, entries) ? (
+                    <button key={milestone.id} type="button" className="k-mrow k-mrow-done" onClick={() => props.onMilestone(milestone.id)}>
+                      <span className="k-mrow-top">
+                        <span className="k-mrow-id">{tagOf(milestone.id)}</span>
+                        <b>{milestone.title}</b>
+                        <span className="k-mrow-line">{milestoneLine(milestone, entries, now)}</span>
+                      </span>
+                    </button>
+                  ) : (
                   <button key={milestone.id} type="button" className={`k-mrow${milestone === line.milestone ? ' k-mrow-now' : ''}`} onClick={() => props.onMilestone(milestone.id)}>
                     <span className="k-mrow-top">
                       <span className="k-mrow-id">{tagOf(milestone.id)}</span>
@@ -420,13 +447,11 @@ export function HomePage(props: ProjectHomeProps) {
                     <MilestoneBar milestone={milestone} entries={entries} />
                     <span className="k-mrow-line">{milestoneLine(milestone, entries, now)}</span>
                   </button>
-                ))}
+                  ),
+                )}
               </div>
             </Part>
           ) : null}
-          <Part title="Done in the last 7 days" count={done.length}>
-            <DoneRows rows={done.map((entry) => ({ entry, open: () => props.onSlice(entry.slice.specPath) }))} now={now} />
-          </Part>
         </div>
       </div>
     </div>

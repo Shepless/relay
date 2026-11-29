@@ -10,6 +10,17 @@ export const SOURCE_LABEL: Record<AgentSource, string> = {
   project: 'This project only',
   project_change: 'Changed for this project',
 };
+/**
+ * A model by the name its AI tool gives it ("Fable 5.2" for `fable`), from what the tool offers (the team's catalog):
+ * the one rule for a model's name on the Agents list and an agent's page, fallbacks included. A model the tool
+ * offers no name for is shown as written.
+ */
+export function modelName(catalog: Team['catalog'], runner: string, model: string): string {
+  const models = catalog[runner]?.models ?? [];
+  const wanted = model.toLowerCase();
+  return (models.find((option) => option.id === model) ?? models.find((option) => option.id.toLowerCase() === wanted || option.label.toLowerCase() === wanted))?.label ?? model;
+}
+
 /** Which of an agent's files a click on its card edits. */
 export const scopeOf = (source: AgentSource): EditScope => (source === 'project' ? 'project' : source === 'project_change' ? 'project_change' : 'shared');
 

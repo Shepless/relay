@@ -19,14 +19,14 @@ import type { GitCommit } from '../../../src/shared/contracts/git';
 import type { InboxActions } from '../next/Needs';
 import type { RoadmapActions } from '../next/Roadmap';
 import { useRunning } from '../next/RunControl';
-import { ProductList, ProductPage, type ProductActions, type ProductPick } from './Product';
+import { ProductPage, type ProductActions, type ProductPick } from './Product';
 import type { ProductService } from '../../../src/shared/contracts/product';
 import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
 import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
-import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicSide, topicLine } from './Sections';
+import { AgentList, AgentSide, ChatList, CommitSide, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar, SlideOver } from '../kit';
@@ -45,7 +45,8 @@ export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'chats' | 'ag
 /** (in the approved design's order; running the product has its own section, Product) */
 export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['product', 'Product'], ['roadmap', 'Roadmap'], ['board', 'Board'], ['chats', 'Chats'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['agents', 'Agents'], ['usage', 'Subscriptions']];
 /** The sections with a list beside what is selected; the rest take the width. */
-export const LISTED: Section[] = ['product', 'chats', 'agents', 'usage', 'knowledge'];
+// (Product is one page with no list: the owner, 2026-11-29)
+export const LISTED: Section[] = ['chats', 'agents', 'usage', 'knowledge'];
 /** The sections drawn on the whole middle, what is opened on them sliding over their right (the owner, 2026-11-27). */
 export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
 
@@ -475,7 +476,8 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     }
     return undefined;
   })();
-  const base = ((picked) => (picked && there(picked) ? picked : first))(place.picked[place.section]);
+  // (Product has no list: its pages open in place over its one page, never as a pick)
+  const base = ((picked) => (picked && there(picked) && place.section !== 'product' ? picked : first))(place.picked[place.section]);
   const view = [...place.over].reverse().find(there) ?? base;
   const isOver = place.over.some(there);
 
@@ -543,14 +545,12 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         now={now}
         empty={plan.plan && !plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
       />
-    ) : place.section === 'product' ? (
-      <ProductList running={running} services={productServices ?? []} backups={running.view?.backups ?? []} picked={picked?.kind === 'product' ? picked : { page: 'overview' }} onPick={(chosen) => pick({ kind: 'product', ...chosen })} />
     ) : place.section === 'chats' ? (
       <ChatList rows={chats} shown={shownIn} selected={picked?.kind === 'chat' ? picked.id : undefined} onPick={(id) => pick({ kind: 'chat', id })} onNew={() => pick({ kind: 'chat', id: 'new' })} now={now} old={old.length} onDeleteOld={deleteOld} />
     ) : place.section === 'usage' ? (
       <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
-      <AgentList agents={agents} dashboard={dashboard} asking={agentsAsking(needs)} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
+      <AgentList agents={agents} catalog={team?.catalog ?? {}} dashboard={dashboard} asking={agentsAsking(needs)} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
     ) : place.section === 'knowledge' ? (
       <TopicList
         topics={topics}
@@ -572,7 +572,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
       }
       if (place.section === 'product') {
         // (running the product has its own section; nothing picked yet, its overview)
-        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => pick({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
@@ -589,7 +589,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     }
     switch (view.kind) {
       case 'product':
-        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => pick({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
       case 'slice':
         return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} now={now} entries={entries} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
       case 'need': {
@@ -616,7 +616,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         // (an agent's page is one page: read until Edit is pressed, then the same page as a form)
         return agent ? (
           <div className="rl-embed">
-            <AgentEditor key={`read:${agent.name}`} bridge={bridge} agentName={agent.name} scope={undefined} start="read" onMap={() => open({ kind: 'teamMap', name: agent.name })} />
+            <AgentEditor key={`read:${agent.name}`} bridge={bridge} agentName={agent.name} scope={undefined} start="read" />
           </div>
         ) : (
           <p className="rl-muted rl-mid">Loading…</p>
@@ -639,7 +639,7 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
         // (a topic's page is one page: read until Edit is pressed, then the same page as a form)
         return topic ? (
           <div className="rl-embed">
-            <TopicEditor key={`read:${topic.name}`} bridge={bridge} topicName={topic.name} start="read" standing={topic.toCheck.length ? `Out of date: ${topic.toCheck.map((issue) => issue.text).join(' ')}` : topicLine(topic)} />
+            <TopicEditor key={`read:${topic.name}`} bridge={bridge} topicName={topic.name} start="read" standing={((stands) => (stands.tone === 'work' ? undefined : { word: stands.why ? `${stands.word}: ${stands.why}` : stands.word, tone: stands.tone }))(topicStanding(topic))} used={topic.given} />
           </div>
         ) : (
           <p className="rl-muted rl-mid">Loading…</p>
@@ -687,7 +687,6 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
   };
   // The right: the context of what is in the middle
   const agentShown = view?.kind === 'agent' ? agents.find((candidate) => candidate.name === view.name) : undefined;
-  const topicShown = view?.kind === 'topic' ? topics.find((candidate) => candidate.name === view.name) : undefined;
   const sideBody = chatSlice ? (
     <section>
       <Button variant="link" title="What happened to it, step by step, and who did what" onClick={() => open({ kind: 'slice', specPath: chatSlice.slice.specPath, tab: 'activity' })}>
@@ -696,15 +695,13 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     </section>
   ) : agentShown ? (
     <AgentSide working={worksOn(dashboard, agentShown.name)} />
-  ) : topicShown ? (
-    <TopicSide topic={topicShown} />
   ) : place.section === 'git' && !view && commit ? (
     <CommitSide bridge={bridge} hash={commit} owner={commitOwner(commit)} now={now} />
   ) : null;
   // (the context pane has the same bar as the other two, and it says what the pane shows)
   const sideColumn = sideBody ? (
     <>
-      <PaneBar title={chatSlice ? 'The slice it builds' : agentShown ? 'What it is doing now' : topicShown ? 'How it is used' : 'A commit'} />
+      <PaneBar title={chatSlice ? 'The slice it builds' : agentShown ? 'What it is doing now' : 'A commit'} />
       {sideBody}
     </>
   ) : null;

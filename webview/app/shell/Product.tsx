@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { MAIN_TARGET, type ProductBackup, type ProductService } from '../../../src/shared/contracts/product';
+import { MAIN_TARGET, type ProductService } from '../../../src/shared/contracts/product';
 import type { Bridge } from '../bridge';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Button, Code, Facts, Label, PaneBar, Panel, Setting, Settings, Switch } from '../kit';
+import { About, BarActions, Button, Code, Facts, Label, Setting, Settings, Switch } from '../kit';
 import type { Running } from '../next/RunControl';
 import { useView } from '../views';
-import { inGroup, type SliceEntry } from './model';
-import { SliceItem, StatusDot } from './Slices';
+import type { SliceEntry } from './model';
+import { DoneRows } from './Home';
+import { StatusDot } from './Slices';
 
 /**
  * Product (docs/plans/relay-app.md, B.3a and B.3b; the approved design's Product screens): each project's running
- * product has its own place. Its list: Overview, Your data › Backups, Set-up › How it runs, and its Services; its
- * pages: running or not and at which address, with Open in browser, Restart and Start or Stop; what is in it and what
- * is coming; each service's state, port and live log; the backups of the owner's data with Restore; and how it runs.
+ * product has its own place: one page (the owner, 2026-11-29), its state said once with Open in browser, Restart and
+ * Start or Stop; what is new in it; its services; your data; how it runs. A service's live log, the backups with
+ * Restore, and how it runs in full each open in place, with a way back.
  */
 export type ProductPick = { page: 'overview' } | { page: 'how' } | { page: 'backups' } | { page: 'service'; name: string };
 
@@ -40,59 +41,7 @@ const sizeOf = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} G
 const toneOf = (state: ProductService['state']) => (state === 'running' ? 'done' : state === 'exited' ? 'bad' : state === 'starting' ? 'work' : 'quiet');
 const serviceSays = (service: ProductService) => (service.state === 'running' ? 'Running' : service.state === 'exited' ? `Stopped${service.exitCode !== null ? ` · exit code ${service.exitCode}` : ''}` : service.state === 'starting' ? 'Starting' : 'Stopped');
 
-/** How the product stands, in a line: "Running at 127.0.0.1:3000 · since 08:02", "Stopped", "Not set up yet". */
-export function productLine(running: Running): string {
-  const view = running.view;
-  if (!view?.recipe) {
-    return 'Not set up yet';
-  }
-  const state = running.now.state;
-  const run = view.run;
-  if (state === 'running') {
-    return `Running${run?.url ? ` at ${hostOf(run.url)}` : ''}${run?.startedAt ? ` · since ${timeOf(run.startedAt)}` : ''}`;
-  }
-  return state === 'starting' ? 'Starting…' : state === 'stopping' ? 'Stopping…' : state === 'failed' ? 'It did not start' : 'Stopped';
-}
-
-/** Product's list, in the left pane. */
-export function ProductList({ running, services, backups, picked, onPick }: { running: Running; services: ProductService[]; backups: ProductBackup[]; picked: ProductPick; onPick(pick: ProductPick): void }) {
-  const recipe = running.view?.recipe;
-  const same = (a: ProductPick, b: ProductPick) => a.page === b.page && (a.page !== 'service' || (b.page === 'service' && a.name === b.name));
-  const row = (key: string, pick: ProductPick, tone: string, title: string, sub: string, how: { end?: string; titleMono?: boolean; subMono?: boolean } = {}) => (
-    <button type="button" key={key} className="rl-item rl-item-slice" aria-current={same(picked, pick) ? 'true' : undefined} onClick={() => onPick(pick)}>
-      <StatusDot tone={tone} />
-      <b className={how.titleMono ? 'rl-mono' : undefined}>{title}</b>
-      <span className="rl-ago rl-mono">{how.end ?? ''}</span>
-      <span className={`rl-sub${how.subMono ? ' rl-mono rl-oneline' : ''}`} title={how.subMono ? sub : undefined}>
-        {sub}
-      </span>
-    </button>
-  );
-  const up = services.filter((service) => service.state === 'running').length;
-  return (
-    <>
-      <PaneBar title="Product" />
-      <div className="k-panel k-panel-plain">
-        <div className="k-pb">{row('overview', { page: 'overview' }, running.now.state === 'running' ? 'done' : running.now.state === 'failed' ? 'bad' : running.now.state === 'starting' || running.now.state === 'stopping' ? 'work' : 'quiet', 'Overview', productLine(running))}</div>
-      </div>
-      {recipe ? (
-        <Panel plain title="Your data" open hint={backups.length ? `${backups.length} kept` : undefined}>
-          {row('backups', { page: 'backups' }, backups.length ? 'done' : 'quiet', 'Backups', backups.length ? `${backups.length} kept · last ${dayOf(backups[0].at).toLowerCase()}` : 'None yet')}
-        </Panel>
-      ) : null}
-      <Panel plain title="Set-up" open>
-        {row('how', { page: 'how' }, 'quiet', 'How it runs', recipe ? recipe.start : 'not worked out yet', { subMono: !!recipe })}
-      </Panel>
-      {services.length ? (
-        <Panel plain title="Services" open hint={`${up} of ${services.length} running`}>
-          {services.map((service) => row(`service:${service.name}`, { page: 'service', name: service.name }, toneOf(service.state), service.name, serviceSays(service), { end: service.port ? `:${service.port}` : undefined, titleMono: true }))}
-        </Panel>
-      ) : null}
-    </>
-  );
-}
-
-/** The page of whatever is picked in Product's list. */
+/** Product: its one page, and the pages it opens in place (a service, the backups, how it runs). */
 export function ProductPage({ bridge, project, running, services, picked, onPick, act, entries, now }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions; entries: SliceEntry[]; now: number }) {
   const view = running.view;
   if (!view) {
@@ -142,16 +91,34 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
       </>
     );
   }
-  // Overview
+  // Overview: the one page (the owner, 2026-11-29): its state once, with its buttons; then what is new in it, its
+  // services, your data and how it runs, a short part each, whose details open in place
   const state = running.now.state;
   const on = state === 'running';
   const run = view.run;
-  const week = Date.now() - 7 * 86_400_000;
-  const reached = entries.filter((entry) => entry.phase === 'done' && (entry.at ?? 0) > week).sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, 4);
-  const coming = inGroup(entries, 'active');
+  const word = on ? 'Running' : state === 'starting' ? 'Starting…' : state === 'stopping' ? 'Stopping…' : state === 'failed' ? 'It did not start' : 'Stopped';
+  // (a run's time is when it last started or stopped: running, what came in since it started; stopped, since it ran)
+  const since = run?.startedAt;
+  const fresh = entries
+    .filter((entry) => entry.phase === 'done' && (entry.slice.record?.mergedAt ?? entry.at ?? 0) > (since ?? now - 7 * 86_400_000))
+    .sort((a, b) => (b.slice.record?.mergedAt ?? b.at ?? 0) - (a.slice.record?.mergedAt ?? a.at ?? 0));
+  const backups = view.backups ?? [];
+  const knows = !!view.recipe.content?.length || !!view.recipe.backup;
   return (
     <>
-      <PageTitle>Product</PageTitle>
+      {/* (its state is the page's name, said once; beside it, where and since when) */}
+      <PageTitle
+        after={
+          on ? (
+            <span className="k-line">
+              {run?.url ? <Code>{hostOf(run.url)}</Code> : null}
+              {run?.startedAt ? <span className="rl-muted">since {timeOf(run.startedAt)}</span> : null}
+            </span>
+          ) : undefined
+        }
+      >
+        {word}
+      </PageTitle>
       {/* (the approved design's three, side by side while it runs: nothing of it is rare, and none hides under More) */}
       <ActionBar>
         {on && run?.url ? <Button onClick={() => running.open()}>Open in browser</Button> : null}
@@ -170,12 +137,7 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
           </Button>
         )}
       </ActionBar>
-      <About
-        where={`${project} · the running product`}
-        heading={on ? `Running${run?.url ? ` at ${hostOf(run.url)}` : ''}` : state === 'starting' ? 'Starting…' : state === 'stopping' ? 'Stopping…' : state === 'failed' ? 'It did not start' : 'Stopped'}
-      >
-        {on ? `Since ${run?.startedAt ? timeOf(run.startedAt) : 'a moment ago'}, from your project as it is now. Slices appear in it as they’re added, through its live reload${view.backups !== undefined && view.recipe.content?.length ? '; your data is backed up before each one' : ''}.` : 'Start it to try your project as it is now, with your real data.'}
-      </About>
+      {on ? null : <p className="rl-muted">Start it to try {project} as it is now, with your real data.</p>}
       {state === 'failed' && run?.reason ? (
         <section className="k-box k-box-bad">
           <h3>It did not start: {run.reason}</h3>
@@ -193,40 +155,43 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
           </div>
         </section>
       ) : null}
-      {services.length > 1 ? (
+      {fresh.length ? (
+        <>
+          <Label>{on ? 'Added since it started' : since ? 'New since it last ran' : 'Added in the last 7 days'}</Label>
+          <DoneRows rows={fresh.map((entry) => ({ entry, open: () => act.openSlice(entry.slice.specPath) }))} now={now} />
+        </>
+      ) : null}
+      {services.length ? (
         <>
           <Label>Services</Label>
           <div className="rl-tiles">
             {services.map((service) => (
-              <button type="button" key={service.name} className="rl-tile" onClick={() => onPick({ page: 'service', name: service.name })}>
+              <button type="button" key={service.name} className="rl-tile" title="Its state and live log" onClick={() => onPick({ page: 'service', name: service.name })}>
                 <StatusDot tone={toneOf(service.state)} />
                 <span className="rl-mono">{service.name}</span>
-                {service.port ? <span className="rl-muted rl-mono">:{service.port}</span> : null}
+                {service.port ? <span className="rl-mono">:{service.port}</span> : null}
+                <span className="rl-muted">{serviceSays(service)}</span>
               </button>
             ))}
           </div>
         </>
       ) : null}
-      <Label>What’s in it, newest first</Label>
-      {reached.length ? (
-        <div className="rl-plist">
-          {reached.map((entry) => (
-            <SliceItem key={entry.slice.specPath} entry={entry} onPick={act.openSlice} now={now} />
-          ))}
-        </div>
-      ) : (
-        <p className="rl-muted">Nothing added in the last 7 days.</p>
-      )}
-      {coming.length ? (
-        <>
-          <Label>Coming next</Label>
-          <div className="rl-plist">
-            {coming.map((entry) => (
-              <SliceItem key={entry.slice.specPath} entry={entry} onPick={act.openSlice} now={now} />
-            ))}
-          </div>
-        </>
-      ) : null}
+      <Label>Your data</Label>
+      <div className="k-line">
+        <span className="rl-muted">{!knows ? 'Relay doesn’t know where your data is yet, so nothing is backed up.' : backups.length ? `${backups.length} ${backups.length === 1 ? 'backup' : 'backups'} kept · the last ${dayOf(backups[0].at).toLowerCase()}` : 'No backups yet. One is taken before the next piece of work reaches it.'}</span>
+        <Button size="sm" onClick={() => onPick({ page: 'backups' })}>
+          {knows ? 'Backups' : 'Set it up'}
+        </Button>
+      </div>
+      <Label>How it runs</Label>
+      <div className="k-line">
+        <span className="rl-muted" title={view.recipe.start}>
+          From your project folder, with its own start command{view.recipe.url ? `, at ${hostOf(view.recipe.url)}` : ''}. Slices appear in it as they’re added.
+        </span>
+        <Button size="sm" onClick={() => onPick({ page: 'how' })}>
+          Details
+        </Button>
+      </div>
     </>
   );
 }

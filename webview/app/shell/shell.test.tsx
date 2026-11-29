@@ -13,15 +13,15 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { mapLayout } from './Roadmap';
-import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions } from './Home';
+import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions, withCode } from './Home';
 import { switchKey } from './ProjectSwitch';
 import { initialsOf } from '../projects';
-import { AgentList, AgentSide, ChatList, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, TopicSide } from './Sections';
+import { AgentList, AgentSide, ChatList, FileHistory, FileModal, MilestonePage, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { Changes, FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
-import { ProductList, ProductPage, type ProductPick } from './Product';
+import { ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
 import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, upNext, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
@@ -117,7 +117,7 @@ suite('A slice whose job asks the owner something', () => {
     const item = renderToStaticMarkup(<SliceItem entry={failed} onPick={noop} now={NOW} />);
     assert.match(item, /rl-is-needs.*<span class="rl-dot rl-dot-needs" aria-hidden="true"><\/span><b>Scrapbook grid<\/b>.*<span class="rl-sub">v1 · waits for your answer, Lead asks<\/span>/);
     const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={failed} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
-    assert.match(html, /<span class="k-chip k-chip-needs">Waits for your answer<\/span><\/div><h1 class="k-heading">Scrapbook grid<\/h1>/);
+    assert.match(html, /<h1 class="k-page-title">Scrapbook grid<\/h1>.*<div class="k-about"><div class="k-line"><span class="k-chip k-chip-needs">Waits for your answer<\/span>/);
     assert.match(html, /Waiting on you<\/h2>.*?<h3>Lead asks<\/h3><p class="rl-need-text">The plan contradicts itself\. Which way\?<\/p><div class="rl-answers"><button[^>]*>Edit the test<\/button><button[^>]*>Stop<\/button><\/div>.*?Its build stopped on this question\. Answering it is all there is to do/);
     assert.doesNotMatch(html, />Retry<\/button>/);
   });
@@ -356,7 +356,7 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   test('the page: its phase, its milestone and branch, its number and title, its one line, its steps and its tabs', () => {
     const html = page('02', 'overview', history);
-    assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn">Open its chat<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-hint">Foundation · slice 02 <code class="k-code">milestone\/v1<\/code> ?<\/span><span class="k-chip k-chip-work">Merging<\/span><\/div><h1 class="k-heading">Job queue<\/h1>/);
+    assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn">Open its chat<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-work">Merging<\/span><span class="k-hint">Foundation · slice 02 <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>(?!<h1)/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
     assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Evidence:false', 'Changes:false', 'Activity:false', 'Git:false', 'Knowledge:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
@@ -374,7 +374,7 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   test('Overview says what waits on the owner, with the one thing to do: Retry, or Agree the plan; a ready slice points to the Roadmap', () => {
     const failed = page('03');
-    assert.match(failed, /<span class="k-chip k-chip-bad">Failed<\/span><\/div><h1 class="k-heading">Scrapbook grid<\/h1>/);
+    assert.match(failed, /<div class="k-about"><div class="k-line"><span class="k-chip k-chip-bad">Failed<\/span>/);
     // A failure is never a line and a Retry: Lead can be given it, and "Try again" says what it runs
     assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="k-box k-box-bad rl-failure">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3>.*>Fix it with Lead<\/button>.*>Try again<\/button>.*>Open its chat<\/button>/);
     assert.doesNotMatch(failed, />Retry<\/button>/);
@@ -416,7 +416,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     // (a slice that was never sent back shows none of it)
     assert.doesNotMatch(page('06'), /Sent back|rl-step-try|sent it back/);
     const done = page('01');
-    assert.match(done, /<code class="k-code">3f2a91c<\/code><\/span><span class="k-chip k-chip-done">Done<\/span>/);
+    assert.match(done, /<span class="k-chip k-chip-done">Done<\/span><span class="k-hint">[^<]*<code class="k-code">[^<]*<\/code> <code class="k-code">3f2a91c<\/code><\/span>/);
     // (no box on a done slice's Overview: its steps say it is merged, and its receipt is in the bar)
     assert.doesNotMatch(done, /Done\. Merged into/);
     // (nothing out of the ordinary happened on its way: nothing is said of it)
@@ -431,7 +431,8 @@ suite('The full layout: the Slices list and the slice page', () => {
     const marks = (html: string) => [...html.matchAll(/<li class="rl-step rl-step-(\w+)"(?: aria-current="step")? title="([^"]*)">(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)<\/li>/g)].map((m) => `${m[3].replace('&amp;', '&')}:${m[1]}${/Reached ([^.]+)\./.test(m[2]) ? ` · ${(/Reached ([^.]+)\./.exec(m[2]) as RegExpExecArray)[1]}` : ''}${/It stopped here/.test(m[2]) ? ' · it stopped here' : ''}`);
     assert.deepEqual(marks(page('02', 'overview', history)), ['Plan:past', 'Build:past · 40m ago', 'Test:past · 20m ago', 'Check:past · 15m ago', 'Merging:now · 4m ago', 'Done:ahead']);
     assert.deepEqual(marks(page('03', 'evidence', [event(1, 'state', 'building', '', 30), event(2, 'state', 'checking', '', 20), event(3, 'state', 'failed', 'x', 12)])), ['Plan:past', 'Build:past · 30m ago', 'Test:bad · 20m ago · it stopped here', 'Check:ahead', 'Merging:ahead', 'Done:ahead']);
-    assert.deepEqual(marks(page('01', 'activity')), ['Plan:past', 'Build:past', 'Test:past', 'Check:past', 'Merging:past', 'Done:past']);
+    // (done: every step would be green, and its chip says Done, so there are no steps)
+    assert.deepEqual(marks(page('01', 'activity')), []);
     assert.deepEqual(marks(page('04', 'overview')), ['Plan:now', 'Build:ahead', 'Test:ahead', 'Check:ahead', 'Merging:ahead', 'Done:ahead']);
     // (one whose plan waits for the owner's agreement is marked as waiting on them, in its Plan step)
     assert.deepEqual(marks(page('05', 'overview'))[0], 'Plan:you');
@@ -491,7 +492,9 @@ suite('The plan: outcome, checks and tasks', () => {
 
   test('its outcome is under its title; Overview lists its plan\'s tasks, not its checks; a failed slice names the checks not met', () => {
     const html = at(planned({}), 'overview');
-    assert.match(html, /<h1 class="k-page-title">Timeline<\/h1>.*<h1 class="k-heading">Timeline<\/h1><p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
+    // (its name once, in the page's bar; its outcome under where it belongs)
+    assert.match(html, /<h1 class="k-page-title">Timeline<\/h1>.*<\/div><p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
+    assert.doesNotMatch(html, /k-heading/);
     // (its plan as lists: its tasks, then the whole plan one click away, in Relay's viewer; its checks are on Evidence)
     assert.doesNotMatch(html, /<span>Checks<\/span>/);
     assert.match(html, /<span>Tasks<\/span>.*Add the queue service/);
@@ -564,9 +567,9 @@ suite('The plan: outcome, checks and tasks', () => {
 suite('The full layout: getting around', () => {
   const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
 
-  test('the rail has nine sections, Home first, with Settings last; five of them have a list, and Home, the Roadmap and the Board are drawn on the whole middle', () => {
+  test('the rail has nine sections, Home first, with Settings last; four of them have a list, and Home, the Roadmap and the Board are drawn on the whole middle', () => {
     assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Product', 'Roadmap', 'Board', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
-    assert.deepEqual(LISTED, ['product', 'chats', 'agents', 'usage', 'knowledge']);
+    assert.deepEqual(LISTED, ['chats', 'agents', 'usage', 'knowledge']);
     assert.deepEqual(CANVASED, ['slices', 'roadmap', 'board']);
     // (closing the panel over them puts what was picked there away)
     assert.equal(shown(go.unpick(go.pick(go.section(START, 'roadmap'), sliceView('a.md')))), undefined);
@@ -767,18 +770,23 @@ suite('The full layout: chats, agents and knowledge', () => {
   });
 
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {
-    const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity' }, { name: 'Coder', description: null, runsOn: 'Claude Code' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity' }] as never;
+    const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'gemini-4-neon' }, { name: 'Coder', description: null, runsOn: 'Claude Code', model: 'fable' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity', model: null }] as never;
+    const catalog = { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }], efforts: [], modes: [] }, Antigravity: { models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }], efforts: [], modes: [] } };
     const live = dashboard({ now: [work('s1', 'Lead', 'working', [{ agent: 'Coder', state: 'working', children: [] }])] });
-    const html = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
-    // (one list, the owner 2026-11-28: how each stands on its row, those at work first, then the rest in the team's order)
-    assert.match(html, /<b>Lead<\/b><span class="rl-ago"><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"><\/span>Working<\/span><\/span>.*aria-current="true"><span class="rl-ico rl-round">C<\/span><b>Coder<\/b><span class="rl-ago"><span class="k-chip k-chip-work">.*<b>Critic<\/b><span class="rl-ago"><\/span><span class="rl-sub rl-sub-one" title="Reviews">Reviews<\/span>/);
-    assert.doesNotMatch(html, /k-panel|Running|Idle|Asks you/, 'no groups, and no agent is waiting on the owner');
-    const asks = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} asking={new Set(['Critic'])} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />);
-    assert.match(asks, /^.*?<b>Critic<\/b><span class="rl-ago"><span class="k-chip k-chip-needs">Asks you<\/span>.*<b>Lead<\/b>/, 'one that asks the owner comes first');
+    const html = renderToStaticMarkup(<AgentList agents={agents} catalog={catalog} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
+    // (one line each, the owner 2026-11-29: a dot for whether it is at work, its name, its model by its tool's name; what it is for on hover; those at work first)
+    assert.match(html, /title="Working: Plans the work"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Lead<\/b><span class="rl-ago">Gemini 4 Neon<\/span><\/button>.*aria-current="true" title="Working"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Coder<\/b><span class="rl-ago">Fable 5\.2<\/span>.*title="Reviews"><span class="rl-dot rl-dot-idle" aria-hidden="true"><\/span><b>Critic<\/b><span class="rl-ago">Antigravity<\/span><\/button>/);
+    assert.doesNotMatch(html, /rl-ico|rl-sub|k-chip|Asks you/, 'no letter badges and no second line');
+    // One Team map button, in the list's bar beside New agent
+    assert.match(html, /^<header class="k-pagebar"><h2>Agents<\/h2><button[^>]*>Team map<\/button><button[^>]*>New agent<\/button><\/header>/);
+    assert.equal(html.split('Team map').length - 1, 1);
+    const asks = renderToStaticMarkup(<AgentList agents={agents} catalog={catalog} dashboard={live} asking={new Set(['Critic'])} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />);
+    assert.match(asks, /^.*?title="Asks you something: Reviews"><span class="rl-dot rl-dot-needs" aria-hidden="true"><\/span><b>Critic<\/b>.*<b>Lead<\/b>/, 'one that asks the owner comes first');
     assert.deepEqual([worksOn(live, 'Coder'), worksOn(live, 'Critic')], [['Work in s1'], []]);
     const topics = [{ name: 'queue', title: 'Queue and jobs', toCheck: [], upkeep: { state: 'none' }, verified: '2026-11-20' }, { name: 'prompts', title: 'Prompt blocks', toCheck: [{ kind: 'changed-ref', text: 'prompts.ts changed.', file: null }], upkeep: { state: 'none' }, verified: null }] as never;
     const list = renderToStaticMarkup(<TopicList topics={topics} selected="queue" onPick={noop} onNew={noop} suggestions={2} />);
-    assert.match(list, /<span class="rl-ico">2<\/span><b>Suggested by agents<\/b>.*aria-current="true"><span class="rl-ico">Q<\/span><b>Queue and jobs<\/b>.*Up to date · checked 2026-11-20.*<span class="rl-sub rl-needs-text">Out of date: prompts\.ts changed\.<\/span>/);
+    // (one line each: a dot for how it stands, its name, and since when, or what is out of date: the owner, 2026-11-29)
+    assert.match(list, /<span class="rl-ico">2<\/span><b>Suggested by agents<\/b>.*aria-current="true" title="Up to date · \d+d ago"><span class="rl-dot rl-dot-done"[^>]*><\/span><b>Queue and jobs<\/b><span class="rl-ago">\d+d ago<\/span>.*<span class="rl-dot rl-dot-needs"[^>]*><\/span><b>Prompt blocks<\/b><span class="rl-ago rl-needs-text">Out of date<\/span>/);
     assert.doesNotMatch(renderToStaticMarkup(<TopicList topics={topics} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /Suggested by agents/);
     // Their context is beside them, on the right: what an agent is working on and hands work to; who a topic is given to
     // (an agent's own page is the same page read and edited: see the team's tests, AgentRead)
@@ -786,9 +794,9 @@ suite('The full layout: chats, agents and knowledge', () => {
     const agentSide = renderToStaticMarkup(<AgentSide working={['Work in s1']} />);
     assert.match(agentSide, /<span>Working on<\/span><b>1<\/b>.*Work in s1/);
     assert.doesNotMatch(agentSide, /Hands work to|Knows/);
-    const topicSide = renderToStaticMarkup(<TopicSide topic={{ everyone: false, owners: ['Coder'], given: 12, files: 3, scope: 'project', covers: [] } as never} />);
-    assert.match(topicSide, /12 times.*3 files.*This project/);
-    assert.doesNotMatch(topicSide, /Given to|Covers/);
+    // (a topic has nothing beside it: how much it is used is in its page's sentences, the owner 2026-11-29)
+    assert.deepEqual(topicStanding({ upkeep: { state: 'none' }, toCheck: [], verified: null } as never), { word: 'Up to date', tone: 'done' });
+    assert.deepEqual(topicStanding({ upkeep: { state: 'none' }, toCheck: [{ text: 'prompts.ts changed.' }], verified: null } as never), { word: 'Out of date', tone: 'needs', why: 'prompts.ts changed.' });
   });
 });
 
@@ -888,18 +896,26 @@ suite('Product (the approved design)', () => {
   ];
   const page = (run: never, picked: ProductPick = { page: 'overview' }, list = services) => renderToStaticMarkup(<ProductPage bridge={bridge} project="argus" running={run} services={list} picked={picked} onPick={noop} act={act} entries={entries} now={NOW} />);
 
-  test('Overview: running at its address, with Open in browser, Restart and Stop; a stopped service said; its services as tiles', () => {
+  test('one page (the owner, 2026-11-29): its state once, as its name with its address, and Open in browser, Restart and Stop; a stopped service said; its services one line each', () => {
     const html = page(running('running'));
     assert.match(html, /<footer class="editor-actions">.*>Open in browser<\/button>.*>Restart<\/button>.*Stop<\/button><\/footer>/);
-    assert.match(html, /argus · the running product.*<h1 class="k-heading">Running at 127\.0\.0\.1:3000<\/h1>/);
+    assert.match(html, /<h1 class="k-page-title">Running<\/h1><span class="k-line"><code[^>]*>127\.0\.0\.1:3000<\/code><span class="rl-muted">since /);
+    assert.doesNotMatch(html, /the running product|What’s in it/);
+    assert.equal((html.match(/>Running</g) ?? []).length, 3, 'the product once, and its two services that run');
     assert.match(html, /<h3>backup-trial stopped<\/h3>.*See its log/);
-    assert.equal((html.match(/class="rl-tile"/g) ?? []).length, 3);
-    assert.match(html, /What’s in it, newest first/);
+    assert.match(html, /<span class="rl-mono">web<\/span><span class="rl-mono">:3000<\/span><span class="rl-muted">Running<\/span>/);
+    assert.match(html, /Your data.*No backups yet\..*>Backups<\/button>.*How it runs.*From your project folder, with its own start command, at 127\.0\.0\.1:3000\..*>Details<\/button>/);
   });
 
-  test('Overview: stopped, Start is the one main button; a start that failed says why and offers what it printed', () => {
-    assert.match(page(running('stopped')), /<h1 class="k-heading">Stopped<\/h1>.*Start it to try your project as it is now/);
-    assert.match(page(running('stopped')), /class="k-btn k-btn-primary"[^>]*>.*Start<\/button>/);
+  test('stopped: Start is the one main button; what came in since it last ran, in Home\'s Done look; a start that failed says why', () => {
+    const stopped = page(running('stopped'));
+    assert.match(stopped, /<h1 class="k-page-title">Stopped<\/h1>.*Start it to try argus as it is now/);
+    assert.match(stopped, /class="k-btn k-btn-primary"[^>]*>.*Start<\/button>/);
+    // (never run: what was added in the last 7 days)
+    assert.match(stopped, /Added in the last 7 days.*class="k-hrows".*Core backend/);
+    // (stopped after a run: what came in since then; nothing new, no part)
+    const ranLater = running('stopped', { run: { target: 'main', state: 'stopped', url: null, reason: null, copied: false, startedAt: NOW } });
+    assert.doesNotMatch(page(ranLater), /New since it last ran|Added in the last/);
     assert.match(page(running('failed')), /<h3>It did not start: port 3000 is in use<\/h3>.*See what it printed/);
   });
 
@@ -912,12 +928,6 @@ suite('Product (the approved design)', () => {
     assert.match(service, /<h3>Stopped · exit code 1<\/h3>.*Log · newest last.*role="switch"/);
   });
 
-  test("Product's list: Overview, Your data, Set-up and Services; the one open is marked", () => {
-    const html = renderToStaticMarkup(<ProductList running={running('running')} services={services} backups={[]} picked={{ page: 'service', name: 'db' }} onPick={noop} />);
-    assert.match(html, /Overview.*Running at 127\.0\.0\.1:3000 · since.*Your data.*Backups.*None yet.*Set-up.*How it runs.*docker compose up -d.*Services.*2 of 3 running/);
-    assert.equal((html.match(/aria-current="true"/g) ?? []).length, 1);
-    assert.match(html, /aria-current="true"[^>]*><span class="rl-dot rl-dot-done"[^>]*><\/span><b class="rl-mono">db<\/b>/);
-  });
 });
 
 suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
@@ -1027,6 +1037,9 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.equal(milestoneLine(milestone({ slices: [], planning: 'chat-9' }), [], NOW), 'Lead is planning it');
     assert.equal(projectLine([milestone({ slices: [], canPlan: true })], []).text, 'is next, and not planned yet.');
     assert.equal(projectLine([], []).text, 'No roadmap yet.');
+    // On Home, with nothing needing the owner and nothing at work, the line says so once (Home then shows no empty parts)
+    assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 0, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing needs you, and nothing is being built.');
+    assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 1, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing is being built.');
   });
 
   test('a milestone\'s bar has a square per slice, in the colour of where it stands; Up next is in the roadmap\'s order', () => {
@@ -1065,7 +1078,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
       />,
     );
     assert.match(html, /<h1>wan-editor<\/h1>/);
-    assert.match(html, /~\/Development\/wan-editor/);
+    assert.doesNotMatch(html, /~\/Development\/wan-editor/);
     assert.match(html, /Product running<span class="k-hprod-url">127\.0\.0\.1:8765<\/span>/);
     assert.match(html, /<b>v1 Foundation<\/b> is under way/);
     for (const part of ['Actions required', 'Working now', 'Up next', 'Milestones', 'Done in the last 7 days']) {
@@ -1073,6 +1086,23 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     }
     // (the commit is on the slice's own page, not on Home: stage 5)
     assert.doesNotMatch(html, /Merged as/);
+  });
+
+  test('a quiet Home (the owner, 2026-11-29): no empty parts, the line says it once; Done sits under the work; a finished milestone is one line; a revert and what it took back out say so', () => {
+    const done = milestone({ slices: [slices[0], slice('09-revert.md', 'Revert Core backend', 'Done', { reverts: slices[0].specPath, record: record('done') as never })] });
+    const all = entriesOf(plan(done));
+    const props = { project: { id: 'abc', name: 'wan-editor', root: '/x' }, milestones: [done], entries: all, actions: [], chats: [], now: NOW, onSlice: noop, onChat: noop, onMilestone: noop, onRoadmap: noop, onBoard: noop, onProduct: noop, onBuild: noop, onPlanMilestone: noop };
+    const html = renderToStaticMarkup(<HomePage {...props} />);
+    assert.match(html, /Nothing needs you, and nothing is being built\.<\/p>/);
+    assert.ok(!html.includes('aria-label="Actions required"') && !html.includes('aria-label="Working now"'), 'no empty parts');
+    // Done is in the left column, before the right column's Milestones
+    assert.ok(html.indexOf('aria-label="Done in the last 7 days"') < html.indexOf('aria-label="Milestones"'));
+    assert.match(html, /<button type="button" class="k-mrow k-mrow-done"><span class="k-mrow-top"><span class="k-mrow-id">v1<\/span><b>Foundation<\/b><span class="k-mrow-line">Done · [^<]+<\/span><\/span><\/button>/);
+    assert.doesNotMatch(html, /k-mbar/);
+    assert.match(html, /<span class="k-hrow-pre">Revert:<\/span> Core backend/);
+    // (what is in backticks in a sentence is shown as code)
+    assert.match(renderToStaticMarkup(<>{withCode('Adds the `Ans` key and `Copy`.')}</>), /^Adds the <code class="k-code">Ans<\/code> key and <code class="k-code">Copy<\/code>\.$/);
+    assert.match(html, /Core backend<\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
   });
 
   test('a project\'s square has two letters that tell projects apart; ⌘ and a digit picks a project', () => {
@@ -1195,7 +1225,7 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
     const changes = { ...entry('04'), n: '09', slice: { ...entry('04').slice, specPath: '.relay/milestones/v1/09-changes.md', title: 'Changes to Core backend', follows: original.slice.specPath } };
     const all = [original, changes];
     assert.deepEqual(linksOf(original, all).map((link) => [link.kind, link.entry.n]), [['followedBy', '09']]);
-    assert.match(page(original, all), /<span class="k-chip k-chip-done">Done<\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm k-follow">Followed by 09 · Changes to Core backend<span class="codicon codicon-arrow-right" aria-hidden="true"><\/span><\/button><\/div>/);
+    assert.match(page(original, all), /<span class="k-chip k-chip-done">Done<\/span><span class="k-hint">[^]*?<\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm k-follow">Followed by 09 · Changes to Core backend<span class="codicon codicon-arrow-right" aria-hidden="true"><\/span><\/button><\/div>/);
     assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={changes} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} entries={all} />), /k-follow">Follows 01 · Core backend<span class="codicon codicon-arrow-right"/);
   });
 });

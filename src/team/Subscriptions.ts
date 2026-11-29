@@ -71,7 +71,9 @@ export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
       models: offered(facts, kind, 'model', name),
       modelsState: facts.asking?.has(name) ? 'reading' : offered(facts, kind, 'model', name).length ? 'read' : facts.failed?.has(name) ? 'failed' : 'unknown',
       version: { ...versionOf(config, facts.listed ?? {}), trying: facts.trying?.get(name) ?? null, note: facts.notes?.get(name) ?? null },
-      agents: facts.agents.filter((agent) => agent.agent === name || agent.fallbacks.some((entry) => entry.startsWith(`${name}/`))).map((agent) => agent.name),
+      // (those that run on it, and, apart, those that only fall back to it when their own runs out: the owner, 2026-11-29)
+      agents: facts.agents.filter((agent) => agent.agent === name).map((agent) => agent.name),
+      fallbacks: facts.agents.filter((agent) => agent.agent !== name && agent.fallbacks.some((entry) => entry.startsWith(`${name}/`))).map((agent) => agent.name),
     };
   });
 }

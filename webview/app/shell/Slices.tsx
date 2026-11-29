@@ -652,7 +652,7 @@ function DoneCard({ bridge, entry, act, reverted }: { bridge: Bridge; entry: Sli
           <Label>Files</Label>
           <div className="k-files">
             {files.map((file) => (
-              <FileRow key={file.path} path={file.path} added={file.binary ? null : file.added} removed={file.binary ? null : file.removed} from={file.from ?? undefined} status={file.status === 'added' ? 'added' : file.status === 'removed' ? 'deleted' : 'modified'} title="Open its change" onClick={() => act.openFile(file.path)} />
+              <FileRow key={file.path} oneLine path={file.path} added={file.binary ? null : file.added} removed={file.binary ? null : file.removed} from={file.from ?? undefined} status={file.status === 'added' ? 'added' : file.status === 'removed' ? 'deleted' : 'modified'} title="Open its change" onClick={() => act.openFile(file.path)} />
             ))}
           </div>
         </>
@@ -664,7 +664,8 @@ function DoneCard({ bridge, entry, act, reverted }: { bridge: Bridge; entry: Sli
         <div className="k-line">
           {act.changeDone ? <Button onClick={() => setAsking(true)}>Request changes</Button> : null}
           {/* (while a revert of it is being built, or once it is in, it is not offered again) */}
-          {act.revert && !reverted ? <Button onClick={() => setReverting(true)}>Revert</Button> : null}
+          {/* (a revert is not offered on a revert: Request changes is the way to change it) */}
+          {act.revert && !reverted && !slice.reverts ? <Button onClick={() => setReverting(true)}>Revert</Button> : null}
         </div>
       ) : null}
       {reverting ? <RevertDialog title={slice.title} restoreAt={delivered?.restore?.at ?? null} onAnswer={(yes, data) => (setReverting(false), yes ? act.revert?.(slice.specPath, data) : undefined)} /> : null}
@@ -723,7 +724,8 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
   return (
     <>
       {/* (its checks are on Evidence, with how each stands and what shows it) */}
-      {tasks.length ? (
+      {/* (its tasks are its builder's working notes: once it is done they say nothing to the owner) */}
+      {tasks.length && entry.phase !== 'done' ? (
         <>
           <Label>Tasks</Label>
           <div className="rl-plist">
@@ -1469,7 +1471,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now, entrie
   }, [slice.specPath, unseen]);
   return (
     <>
-      <PageTitle>{slice.title}</PageTitle>
+      <PageTitle>{slice.reverts ? `Revert: ${slice.title.replace(/^Revert\s+/, '')}` : slice.title}</PageTitle>
       {/* (its buttons are all in the bar, on every tab: its chat, the plan to agree when there is one. No More menu (the owner,
           2026-11-28): a build is stopped from the Board or its chat, and a slice is taken out by asking Lead) */}
       <ActionBar>
@@ -1497,7 +1499,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now, entrie
           </>
         }
         chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
-        heading={slice.title}
+        // (its name is in the page's bar, which stays in sight: not said again here, the owner 2026-11-29)
         // (the slice it follows or reverts, and those that follow or revert it: a quiet link each, on both pages)
         after={links.map((link) => (
           <Button key={`${link.kind}:${link.entry.slice.specPath}`} to size="sm" className="k-follow" onClick={() => onSlice?.(link.entry.slice.specPath)}>
@@ -1507,7 +1509,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now, entrie
       >
         {phase === 'done' && slice.delivered ? null : slice.outcome || lineOf(slice)}
       </About>
-      <Steps entry={entry} history={history} now={now} />
+      {/* (its steps while it is on its way; once done, every one is green and its chip says Done) */}
+      {phase === 'done' ? null : <Steps entry={entry} history={history} now={now} />}
       <div className="k-tabs" role="tablist">
         {SLICE_TABS.map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => onTab(id)}>

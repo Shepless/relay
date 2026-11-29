@@ -420,7 +420,7 @@ added to a screen.
 | How one go at a task stands | `nodeSays` in `src/runtime/board/says.ts` | The job's graph and its line in the chat |
 | How a build, check and review stands | `LOOP_SAYS` in `webview/app/next/status.tsx` | Its card and the chat's outline |
 | Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
-| How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
+| How a usage limit stands (reached; nearly used up from 75%, shown red from 90%) | `limitStanding` and `limitTone` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
 | Whether a test run counts as a verdict (passed, failed) or never started | `couldNotStart` in `src/runtime/checks/Checks.ts` | The check's record, the review's verdict, adding work, the job's graph |
 | How adding a slice's work stands: waiting its turn, being added, or why it was not | The run's `landing`, set by `Runtime.land` (`waiting` at once; one go per job) | The slice's record (`SliceRecords`) |
 | What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | Removing a copy, Library › Git's leftovers, bringing in a job copy left by an older version (`bringInJobCopies`) |

@@ -189,6 +189,13 @@ export function parseAgentDefinition(text: string, file: string, scope: AgentDef
 }
 
 /**
+ * Built-in agents Relay no longer ships (the Tester: since stage 4 Relay runs the tests and the Coder writes them).
+ * An untouched copy is removed (config/Builtins); while none of that name is left, a hand-off to it is dropped and a
+ * project's changes to it are let go quietly, so a team that still names it works as before without it.
+ */
+export const RETIRED_AGENTS = ['Tester'];
+
+/**
  * Every agent file in the given layers (the shared team, then each project's), later
  * layers winning on equal names. A file with `extends:` builds on the agent of that name
  * known so far (an earlier layer's, or one from its own folder). Agents a project adds
@@ -235,7 +242,7 @@ export function loadAgentDefinitions(layers: Array<AgentDefinitionLayer | string
         if (typeof d === 'string') { errors.push(d); } else { add(d); }
       }
       if (next.length === pending.length) {
-        next.forEach(r => errors.push(`${r.file}: "extends: ${unquote(r.meta.extends)}": no agent of that name`));
+        next.filter(r => !RETIRED_AGENTS.includes(unquote(r.meta.extends))).forEach(r => errors.push(`${r.file}: "extends: ${unquote(r.meta.extends)}": no agent of that name`));
         break;
       }
       pending = next;
@@ -244,6 +251,10 @@ export function loadAgentDefinitions(layers: Array<AgentDefinitionLayer | string
       definitions.set(d.name, d);
       if (scope === 'shared') { shared.add(d.name); }
     }
+  }
+  // A retired built-in that is gone is no one to hand work to
+  for (const d of definitions.values()) {
+    d.handoffs = d.handoffs.filter(name => definitions.has(name) || !RETIRED_AGENTS.includes(name));
   }
   // The project's experts join every agent that hands off
   const experts = [...definitions.values()].filter(d => d.scope === 'project' && !shared.has(d.name)).map(d => d.name);

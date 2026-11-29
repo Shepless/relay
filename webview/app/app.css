@@ -775,7 +775,8 @@ body.vscode-high-contrast {
 .bar > i {
   display: block;
   height: 100%;
-  background: var(--done);
+  /* (plain until it fills: amber from 75%, red from 90%, src/shared/limits.ts) */
+  background: color-mix(in srgb, var(--r-fg) 55%, transparent);
 }
 .bar.high > i {
   background: var(--waiting);
@@ -1649,6 +1650,28 @@ body.vscode-high-contrast {
 }
 .path-rows .fallback-row > .codicon {
   color: var(--muted);
+}
+/* A topic or an agent, read (the owner, 2026-11-29): its settings as a sentence, then what agents are told, as it reads */
+.topic-says,
+.agent-says {
+  margin: 0 0 var(--s-3);
+  color: var(--muted);
+  line-height: 1.5;
+}
+/* (an agent's instructions read as text, not in a box) */
+.agent-text {
+  min-width: 0;
+}
+.topic-file-line {
+  justify-content: space-between;
+  margin-block: var(--s-2);
+}
+.topic-text {
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  min-width: 0;
 }
 .topic-file {
   display: flex;
@@ -3998,6 +4021,16 @@ button.composer-file {
   width: 100%;
   flex: none;
 }
+.rl-tone-needs {
+  color: var(--waiting);
+}
+.rl-tone-bad {
+  color: var(--failed);
+}
+.rl-item-one {
+  align-items: center;
+  padding-block: 7px;
+}
 .rl-item:hover {
   border-color: var(--rl-line-strong);
 }
@@ -5570,16 +5603,6 @@ body.vscode-high-contrast .gg-l1 {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-}
-
-/* An agent, read: an ordered list inside a fact (its fallbacks, in the order they are tried) */
-.agent-read-list {
-  margin: 0;
-  padding-left: 1.3em;
-}
-/* (its settings line up down the page: one column of names across all five panels) */
-.agent-editor .form-body > .k-facts {
-  grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
 }
 
 /* A slice's plan as lists (the approved design): rows in one bordered group, each a mark, its words, and one quiet line */

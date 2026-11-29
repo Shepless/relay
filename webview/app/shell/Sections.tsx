@@ -7,7 +7,7 @@ import type { KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import type { ProjectSetup } from '../../../src/shared/contracts/projectSetup';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
-import type { TeamAgent } from '../../../src/shared/contracts/team';
+import type { Team, TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
@@ -19,10 +19,10 @@ import type { RoadmapActions } from '../next/Roadmap';
 import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/git';
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
-import { liveStates } from '../team/TeamTab';
-import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
+import { liveStates, modelName } from '../team/TeamTab';
+import { Dot, FailureCard, Num, SliceItem, ReviewCard, StatusDot, runToReview } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, Bar, BarActions, Chip, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Switch, Tabs } from '../kit';
+import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Switch, Tabs } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
 import { agoOf, tagOf, type ChatRow, type SliceEntry } from './model';
@@ -69,34 +69,36 @@ export function dayOf(at: number, now: number): string {
 }
 
 /**
- * Agents: one list (the owner, 2026-11-28), no groups. How each stands is on its row, the words the chat list uses:
- * one that asks the owner something first, then those at work, then the rest, each in the team's own order.
+ * Agents: one list (the owner, 2026-11-28), one line each (2026-11-29): a dot for whether it is at work (or asks the
+ * owner something), its name, and its model by the name its AI tool gives it; what it is for is on the row's hover.
+ * One that asks the owner something first, then those at work, then the rest, each in the team's own order.
  */
-export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
+export function AgentList({ agents, catalog, dashboard, asking, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; /** What each AI tool offers, for its models' names. */ catalog: Team['catalog']; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
   const live = liveStates(dashboard);
   const standing = (agent: TeamAgent): 'needs' | 'work' | null => (asking.has(agent.name) ? 'needs' : live.get(agent.name) === 'working' || live.get(agent.name) === 'starting' ? 'work' : null);
   const rank = { needs: 0, work: 1 } as const;
   const ordered = agents.map((agent, index) => ({ agent, index, now: standing(agent) })).sort((a, b) => (a.now ? rank[a.now] : 2) - (b.now ? rank[b.now] : 2) || a.index - b.index);
   return (
     <>
-      <PaneBar title="Agents" action={<Button onClick={onNew}>New agent</Button>} />
+      <PaneBar
+        title="Agents"
+        action={
+          <>
+            <Button onClick={onMap}>Team map</Button>
+            <Button onClick={onNew}>New agent</Button>
+          </>
+        }
+      />
       <div className="rl-agents">
         {ordered.map(({ agent, now }) => (
-          <button type="button" key={agent.name} className="rl-item" aria-current={selected === agent.name ? 'true' : undefined} onClick={() => onPick(agent.name)}>
-            <Num round>{agent.name.charAt(0)}</Num>
+          <button type="button" key={agent.name} className="rl-item rl-item-one" aria-current={selected === agent.name ? 'true' : undefined} title={[now === 'needs' ? 'Asks you something' : now === 'work' ? 'Working' : '', agent.description ?? ''].filter(Boolean).join(': ') || agent.name} onClick={() => onPick(agent.name)}>
+            <StatusDot tone={now ?? 'idle'} />
             <b>{agent.name}</b>
-            <span className="rl-ago">{now === 'needs' ? <Chip tone="needs">Asks you</Chip> : now === 'work' ? <Chip tone="work" spin>Working</Chip> : null}</span>
-            <span className="rl-sub rl-sub-one" title={agent.description ?? agent.runsOn}>
-              {agent.description ?? agent.runsOn}
-            </span>
+            <span className="rl-ago">{agent.model ? modelName(catalog, agent.runsOn, agent.model) : agent.runsOn}</span>
           </button>
         ))}
         {!agents.length ? <p className="k-empty">No agents yet. New agent makes one.</p> : null}
       </div>
-      <span className="k-grow" />
-      <button type="button" className="k-btn" onClick={onMap}>
-        Team map: who hands work to whom
-      </button>
     </>
   );
 }
@@ -126,19 +128,20 @@ export function AgentSide({ working }: { working: string[] }) {
   );
 }
 
-/** Beside a knowledge topic: who it is given to, how much it is used, and where it is kept. */
-export function TopicSide({ topic }: { topic: KnowledgeTopic }) {
-  return (
-    <>
-      {/* (who it is given to and what it covers are on its page, in the middle: here is how much it is used, and where it is kept) */}
-      {listed('Used', [`${topic.given} time${topic.given === 1 ? '' : 's'}`, `${topic.files} file${topic.files === 1 ? '' : 's'}`], '')}
-      {listed('Kept in', [topic.scope === 'project' ? 'This project' : 'Every project'], '')}
-    </>
-  );
-}
+/** When a topic was last confirmed, as other times are said: "today", "1d ago". */
+const checkedAgo = (day: string) => {
+  const days = Math.round((new Date(new Date().toDateString()).getTime() - new Date(`${day}T00:00:00`).getTime()) / 86_400_000);
+  return days <= 0 ? 'today' : `${days}d ago`;
+};
 
-export const topicLine = (topic: KnowledgeTopic) =>
-  topic.upkeep.state === 'running' ? `Being ${topic.upkeep.kind === 'deep' ? 'researched' : 'checked'}` : topic.toCheck.length ? `Out of date: ${topic.toCheck[0].text}` : `Up to date${topic.verified ? ` · checked ${topic.verified}` : ''}`;
+/** Where a topic stands, in a few words and a tone: being checked, out of date (with what), or up to date and since when. */
+export function topicStanding(topic: KnowledgeTopic): { word: string; tone: 'done' | 'needs' | 'work'; why?: string } {
+  return topic.upkeep.state === 'running'
+    ? { word: `Being ${topic.upkeep.kind === 'deep' ? 'researched' : 'checked'}`, tone: 'work' }
+    : topic.toCheck.length
+      ? { word: 'Out of date', tone: 'needs', why: topic.toCheck.map((issue) => issue.text).join(' ') }
+      : { word: `Up to date${topic.verified ? ` · ${checkedAgo(topic.verified)}` : ''}`, tone: 'done' };
+}
 
 export function TopicList({ topics, selected, onPick, onNew, suggestions }: { topics: KnowledgeTopic[]; selected: string | undefined; onPick(name: string): void; onNew(): void; suggestions: number }) {
   return (
@@ -152,14 +155,17 @@ export function TopicList({ topics, selected, onPick, onNew, suggestions }: { to
           <span className="rl-sub rl-needs-text">To add, or dismiss</span>
         </button>
       ) : null}
-      {topics.map((topic) => (
-        <button type="button" key={topic.name} className="rl-item" aria-current={selected === topic.name ? 'true' : undefined} onClick={() => onPick(topic.name)}>
-          <Num>{topic.title.charAt(0)}</Num>
-          <b>{topic.title}</b>
-          <span className="rl-ago" />
-          <span className={`rl-sub${topic.toCheck.length ? ' rl-needs-text' : ''}`}>{topicLine(topic)}</span>
-        </button>
-      ))}
+      {/* (one line each: how it stands as a dot, its name, and since when; the owner, 2026-11-29) */}
+      {topics.map((topic) => {
+        const stands = topicStanding(topic);
+        return (
+          <button type="button" key={topic.name} className="rl-item rl-item-one" aria-current={selected === topic.name ? 'true' : undefined} title={stands.why ?? stands.word} onClick={() => onPick(topic.name)}>
+            <StatusDot tone={stands.tone === 'needs' ? 'needs' : stands.tone === 'work' ? 'work' : 'done'} />
+            <b>{topic.title}</b>
+            <span className={`rl-ago${stands.tone === 'needs' ? ' rl-needs-text' : ''}`}>{stands.tone === 'done' ? stands.word.replace(/^Up to date · /, '').replace(/^Up to date$/, '') : stands.word}</span>
+          </button>
+        );
+      })}
       {!topics.length ? <p className="k-empty">No knowledge yet. A topic is what agents are told about a part of the project.</p> : null}
     </>
   );

@@ -914,6 +914,17 @@ button.k-file:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.k-file-one {
+  padding-block: var(--k-s-1);
+}
+.k-file-one .k-file-name {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  font-weight: 500;
+}
+.k-file-in {
+  color: var(--k-muted);
+}
 .k-file-gone {
   text-decoration: line-through;
 }
@@ -2292,6 +2303,10 @@ button.k-acard-title:hover {
   -webkit-box-orient: vertical;
 }
 /* A done slice the owner hasn't opened yet: a small dot in Relay's accent, before when it was done */
+.k-hrow-pre {
+  color: var(--k-muted);
+  font-weight: 400;
+}
 .k-hrow-new {
   display: inline-block;
   width: 7px;
@@ -2322,6 +2337,14 @@ button.k-acard-title:hover {
 .k-mrow:hover {
   background: var(--k-hover);
   border-color: var(--k-line-strong);
+}
+.k-mrow-done {
+  padding-block: var(--k-s-1);
+  background: none;
+}
+.k-mrow-done b {
+  font-weight: 500;
+  color: var(--k-muted);
 }
 .k-mrow-now {
   border-color: color-mix(in srgb, var(--k-work) 45%, transparent);

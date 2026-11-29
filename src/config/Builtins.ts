@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
+import { RETIRED_AGENTS } from '../team/AgentDefinitions';
 import { rulesTemplate } from '../team/HouseRules';
 import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
@@ -13,13 +14,13 @@ import { relayDir } from '../utils/RelayHome';
  * replace with the current version.
  */
 const LEGACY_BUILTIN_HASHES: Record<string, string[]> = {
-  'agents/Architect.agent.md': ['72b93f4c536eb45744fb6e2b90c1ddc13f0d2802a7c808df651c10e18d9b80a7', 'ab22deb68c1fabb23853b31bd84786a116270e6ffff1f49be743263f0a4160f1', 'cbdf8421439889a9693bf5e696df1eac3bcba0366e4ac830b0be287c5a293bbf', '6e061203a0f72516ebcfa2e00a4991e2d1d4ab961f2a7fb0682531ac41d219c9', '6119175240cf3f4a5c92e8f70063846afe6a2e248a303c28ec1fecb800324cb0'],
-  'agents/Coder.agent.md': ['99fa6656691727c7891377061dc509f9d8c3365f10fa42ddbe55f919e593f369', '5bae72c0966a13195f1cd8f97f1f15216118923ce304a44e3526d8585527113b', '4df5ddf255d199f7c5639ce2f2416534e613422c76cfa7a215fb66109b331609', 'd1f8506fae4b7809df66b7a5f02f7b57e179e609ef51db858b01638bc466b765', 'ce85eb7db562384f3dc2bffda76e7af98784838a843c42ee5d3b69f10a3a03bd', '2c71a31ac6814bbb0f497f193d0fa4872f6472166ce51071bcb6fa5c77c3b6f6', '2edd9764625f8b6d8de610fc001133199b0ff78e99db1cfc10ab5d28337314be'],
-  'agents/Lead.agent.md': ['7249f5a717ab73e3ba58857aee6814bd8aa598eca3c249db30154cb518dedbbe', '4df0cbfd6fef67cdb8654234a4da970c68b223aa577bf98f76b5b12e42b744dc', '1cbf3cb9d4e5a09ab6f4f4bc119e78ddbd021ac9c67b454075afa899cb9dd853', '966a7984a2d563612677ba662616790a9c69ee24d849728a848bdff836331e62', '35dec4dfde89f7078328aaea1869653bc8d69e41bef661e50bf1583640db1f84', '3b49b015a20b2591926ab19ebabdd0ac238db6b612b3ac2b10563957bbee5ddf', '91fe5a5514e6cd4ad2f85a49d17a09f1b229c303a2c91a77e154195aef98738e', '113955a129885e33785f3e923f5f947ea3b0eedc7dad53cd6828eaf78d8b2e8a', 'c0331f58e5092742ec33cf8c22882f5a3341d740546457666c7024b2c3930d2f'],
+  'agents/Architect.agent.md': ['72b93f4c536eb45744fb6e2b90c1ddc13f0d2802a7c808df651c10e18d9b80a7', 'ab22deb68c1fabb23853b31bd84786a116270e6ffff1f49be743263f0a4160f1', 'cbdf8421439889a9693bf5e696df1eac3bcba0366e4ac830b0be287c5a293bbf', '6e061203a0f72516ebcfa2e00a4991e2d1d4ab961f2a7fb0682531ac41d219c9', '6119175240cf3f4a5c92e8f70063846afe6a2e248a303c28ec1fecb800324cb0', '9e4abbd4ebbc113717d529c3800ed50d66f4277d89e09b15ca5e8921d3cf1a13'],
+  'agents/Coder.agent.md': ['99fa6656691727c7891377061dc509f9d8c3365f10fa42ddbe55f919e593f369', '5bae72c0966a13195f1cd8f97f1f15216118923ce304a44e3526d8585527113b', '4df5ddf255d199f7c5639ce2f2416534e613422c76cfa7a215fb66109b331609', 'd1f8506fae4b7809df66b7a5f02f7b57e179e609ef51db858b01638bc466b765', 'ce85eb7db562384f3dc2bffda76e7af98784838a843c42ee5d3b69f10a3a03bd', '2c71a31ac6814bbb0f497f193d0fa4872f6472166ce51071bcb6fa5c77c3b6f6', '2edd9764625f8b6d8de610fc001133199b0ff78e99db1cfc10ab5d28337314be', '2088379b47779d55298f94d3648dab1388ed903efb92cdac946e904a625ca3de'],
+  'agents/Lead.agent.md': ['7249f5a717ab73e3ba58857aee6814bd8aa598eca3c249db30154cb518dedbbe', '4df0cbfd6fef67cdb8654234a4da970c68b223aa577bf98f76b5b12e42b744dc', '1cbf3cb9d4e5a09ab6f4f4bc119e78ddbd021ac9c67b454075afa899cb9dd853', '966a7984a2d563612677ba662616790a9c69ee24d849728a848bdff836331e62', '35dec4dfde89f7078328aaea1869653bc8d69e41bef661e50bf1583640db1f84', '3b49b015a20b2591926ab19ebabdd0ac238db6b612b3ac2b10563957bbee5ddf', '91fe5a5514e6cd4ad2f85a49d17a09f1b229c303a2c91a77e154195aef98738e', '113955a129885e33785f3e923f5f947ea3b0eedc7dad53cd6828eaf78d8b2e8a', 'c0331f58e5092742ec33cf8c22882f5a3341d740546457666c7024b2c3930d2f', '600188f025ebc0862d5393c1910347edc469a82179f3b049d64bd09291959419'],
   'agents/Researcher.agent.md': ['36333faf7f2c9597262a0397ffae9a6e1b100b8b708d30e04303df7485de645c', '8a6866afe3539bdd2e8c8b9757e2f51bdbb3ebcea5318793c084fb43cde25afe', '4c971e2e2a5d49575ad491482db8c12665c719343bf6afefed9b3c538b1fe210', '48f8fc23e1179a993e5a1957c52469d2e95bd1263102b9c84fa843c0fdc940a2'],
   'agents/Reviewer.agent.md': ['d366b6e2eabda9e475962568e3476ffe9e36716a329dfadfbb2a0974cc85de25', 'e009e15e693292b1bff051d28025d72d41802dba5b0d48d7683b95f90bd1e031', 'a02de726a934f62851a086cd532227c1c2e5f4d7dcad5b046de5c3257f5ce1cc', '085d442d50e52249dc94e04b6ded54a441621fd80f0341564ce61fba33456949', '30bcce7a9031ab58a9c60555c6c03e476108729403bca27fa3a4a72186b07ada', '052d67aec5a57bdc8db658b08509da48a75fcb94330662a214cef6a0c101132b'],
-  'agents/Security.agent.md': ['d9c468a538ad6b7b414b74393b8ef80ef2ba1d5d15c7c8bb6f462b96e88a603e', '3c6b1556d63151e9a3979912ebb8dad59972508c196beb020782baed741a20c0', '55c38f83993ab627e0c90d24ba2dae5ce818a046a5c9e8ceb22c82b82ef9adc6', '9b058a9731aece2116fad12112b9bf4c2e0d4e30b265958c26864615c5d46edf'],
-  'agents/Tester.agent.md': ['0c179f655a62d587239a3da1beeed89272982eca4fbcb7c83e8c9fa908ef17bb', 'c2c508f12eb9a2a9d763366ebfc0834e5ee87f17bd6beff0b7b78de4e2ad8335', '7c6e59aab46bfc93573c96a5d3fdcf041f68d1e381984672212db9568cb13621', 'c0f0750f3d14e9ea8084f0c8676713575edddce4aff343f46ed48f829c9052a5', 'bc520b84ef36d46ba81bba31cdb58b5c7dcceb73065ffe0637ab4f0ec1422525'],
+  'agents/Security.agent.md': ['d9c468a538ad6b7b414b74393b8ef80ef2ba1d5d15c7c8bb6f462b96e88a603e', '3c6b1556d63151e9a3979912ebb8dad59972508c196beb020782baed741a20c0', '55c38f83993ab627e0c90d24ba2dae5ce818a046a5c9e8ceb22c82b82ef9adc6', '9b058a9731aece2116fad12112b9bf4c2e0d4e30b265958c26864615c5d46edf', '1a62bf1d56540d798d37539de032986a58a4ec63acb186ca6440c337edab925c'],
+  'agents/Tester.agent.md': ['0c179f655a62d587239a3da1beeed89272982eca4fbcb7c83e8c9fa908ef17bb', 'c2c508f12eb9a2a9d763366ebfc0834e5ee87f17bd6beff0b7b78de4e2ad8335', '7c6e59aab46bfc93573c96a5d3fdcf041f68d1e381984672212db9568cb13621', 'c0f0750f3d14e9ea8084f0c8676713575edddce4aff343f46ed48f829c9052a5', 'bc520b84ef36d46ba81bba31cdb58b5c7dcceb73065ffe0637ab4f0ec1422525', '7b809f3bcb0f4c4456c971748ede87eff6fa6dff676eea8fc386b98f4404ea1d'],
   'agents/Writer.agent.md': ['1115e4e6cc57bfad83c8f30457778f0955cb591409d7f6bac5409aed4aad4aaa', 'c0ee456ab8306c6a68367be02a1ef51741876cbd94ac45c0ad53e71ea9549be0', '04abd28c5c3aba282cad17696ca0ec0b59ea796d85ef3405547b7503c8786452', 'da1f744939ce03011bd048c97835ccb05da31c27f1c819c67274ff67c0b7f54f'],
   'workflows/bugfix.md': ['b80199a4b3706b2e41f993571b7ee9787dc7ea558fda20f2a56a3726b2becd70', 'd42bc7f96ce8114548b1479f9c13078ad5920e9b52e6e064c4b67ba863d6057a', 'f95cbe6c047a662407bcd53d3fc25279b0e9dcdf006b409cd4ef4ebf6d309eb9'],
   'workflows/feature.md': ['d536fad45b260a825b2dfe1a2577475e8b0513bad9cc7dc03e3669dd145a99cd', '9cc0bb9bba33603a9e11cf66eab36f2079a807a2755391455352ac58aeb23895', '23e1d7298cbfe4bfcaf110d09bb095a30e4a8b2c708cb23bca5c1ff2415a6674'],
@@ -35,8 +36,8 @@ const LEGACY_BUILTIN_HASHES: Record<string, string[]> = {
  * model, fallbacks), so its body can be brought up to date and its front matter kept.
  */
 const LEGACY_BUILTIN_BODY_HASHES: Record<string, string[]> = {
-  'agents/Architect.agent.md': ['bf1868018ab4590ab3033d0827a3998817fc019081b7c9574ca762cc2f9e9e3c', 'c41bc76115606e95a0e0b5d2a44869f1ad9c34f4b6d98d31f67c613d4f531a1e', '05b092b70c034988b344c60890860067c44d1b668b145be8edb664e4f55e8fd5', 'fd5a8785ff14b65109573f8e722fcde806740187029d438443d46c5a079df062'],
-  'agents/Coder.agent.md': ['ea9bd9d956208dc96fa3cf1a53907c9212867879d7b643107fd15e5f6166dbbb', '02a735fe2c95c77dca162f82d50c96840d2b25f3d1dec7be1f783aec45cda06f', 'e8b580f7c0f26451d00a0c5db0b063bdc7b129bb0515b21cca5f2b3f1d81cd83', '7b3a293c369a484411297e38d96acae7f680f14a7b3cdfacc73376e191501f8f', '67d0e6babdab488a7670b21e1dccc9032009852e8cf130ebc78428d3dbdf2016', '89984d1882e3ad42a8a696e11b2fe3c7fc83cfc9dd6ee2aa129b7f0bb55792f5'],
+  'agents/Architect.agent.md': ['bf1868018ab4590ab3033d0827a3998817fc019081b7c9574ca762cc2f9e9e3c', 'c41bc76115606e95a0e0b5d2a44869f1ad9c34f4b6d98d31f67c613d4f531a1e', '05b092b70c034988b344c60890860067c44d1b668b145be8edb664e4f55e8fd5', 'fd5a8785ff14b65109573f8e722fcde806740187029d438443d46c5a079df062', '00383083a561ba195cd91bfe20a8c727e1b1206cb3ddd89aad3f1ec8e35721b0'],
+  'agents/Coder.agent.md': ['ea9bd9d956208dc96fa3cf1a53907c9212867879d7b643107fd15e5f6166dbbb', '02a735fe2c95c77dca162f82d50c96840d2b25f3d1dec7be1f783aec45cda06f', 'e8b580f7c0f26451d00a0c5db0b063bdc7b129bb0515b21cca5f2b3f1d81cd83', '7b3a293c369a484411297e38d96acae7f680f14a7b3cdfacc73376e191501f8f', '67d0e6babdab488a7670b21e1dccc9032009852e8cf130ebc78428d3dbdf2016', '89984d1882e3ad42a8a696e11b2fe3c7fc83cfc9dd6ee2aa129b7f0bb55792f5', '37c63000eff3f3a84ed30808a85aa8d79bcdfdc6b656c541b223a7adfb46e051'],
   'agents/Lead.agent.md': [
     'cf83b3a7dec2e55a7ac11862afbca8f249bd2fa5033b7d628fe2b6812c7709b1',
     '948cefe9318f9e538959bdf0f7af4db732843b3abd19b5dd8cb00694a7515880',
@@ -47,11 +48,12 @@ const LEGACY_BUILTIN_BODY_HASHES: Record<string, string[]> = {
     'a73defb137f886d44030387a5b693489c29f6fd4a205ea2fff73c51f1ff07172',
     'eb57a8c8313bdde31041d65910f2ecf95987e5a2df57b99fe3a3ebf0c5ae6015',
     'f6a927ccaf0c1b3cbe7b9afd9758dcc48f376ffe699f344264824bb7ef956f46',
+    '80bc542c24252d9e5f501b32fa342ef0b5a89c870785c50feae5b5a9706adb57',
   ],
   'agents/Researcher.agent.md': ['12023623132ca62fedf70dd01ad2e5ee574e8ab818b1424cc983c82afd10ac8e', 'c2e2233d05ddb8aeda011338c08509aa9f91565edc009f6ae632af9d90ef48e6'],
   'agents/Reviewer.agent.md': ['c8e9fe9b6761a2e9dcf757ccb56a6d2fd3833d5a31c8835a5963135dba1f1359', 'a651cd8a4fe2bebe619ca869d5d787a1d84c8f15921552d8f944d3972f6199e6', '4fe169d72d16c480578bcbc5c0c11d4adaa12cb15dd934bb9b270f5922de75c9', '0d3ce757bb6bb636575fc6b89f1b11d6943a1d7bf47fb97fbc370f79e3babb18'],
-  'agents/Security.agent.md': ['619d2ec8a34dfb0e9dd3342e75f6d8ea334a5c84af8091fbc05cc6cc4d805486', '4eb1c430ba24ab3f9660f6bc119505d6c68a67b6b2252ce41e54052045213f31'],
-  'agents/Tester.agent.md': ['87e85a98bfbe32711907072009a64ee8529699f45937af50be0ca2ab8388202f', '3e97fb1fdaa47e6fa1bc4599adceb6d4d8c9a45ad179fcedacdb8302a620d7d3', '7de42a0996fa5672cc3c010b7565a04da23a44814512c8cecee7f2473a096373', 'e65e03fc101981892287e8970d693f739af5fdc32183ab25039693909e366466'],
+  'agents/Security.agent.md': ['619d2ec8a34dfb0e9dd3342e75f6d8ea334a5c84af8091fbc05cc6cc4d805486', '4eb1c430ba24ab3f9660f6bc119505d6c68a67b6b2252ce41e54052045213f31', 'd4886888d8042e936088957c2e78fdb2acd9f8ae3d3981614d4d27b63d1aa70c'],
+  'agents/Tester.agent.md': ['87e85a98bfbe32711907072009a64ee8529699f45937af50be0ca2ab8388202f', '3e97fb1fdaa47e6fa1bc4599adceb6d4d8c9a45ad179fcedacdb8302a620d7d3', '7de42a0996fa5672cc3c010b7565a04da23a44814512c8cecee7f2473a096373', 'e65e03fc101981892287e8970d693f739af5fdc32183ab25039693909e366466', 'db1ae3cbed81bb99fbca67ee5de6826e91c49981ce546273642b9b84325df4fa'],
   'agents/Writer.agent.md': ['99289dbccc095445b258d8414784660855319f58e8100cabfaeb7f2c466cd8ed', '8a489311650971e262710daaca42db83d67de3012c5183b19ebf6ad62e29f8c2'],
 };
 
@@ -75,8 +77,8 @@ export function builtinHash(text: string): string {
 }
 
 /**
- * Relay's built-in team (Lead, Architect, UIDesigner, Coder, Reviewer, Tester, Researcher,
- * Writer, Security), workflows (Feature, Bug fix, Research, Paid run, Pull request, ...) and shared house rules, written to ~/.relay the
+ * Relay's built-in team (Lead, Architect, UIDesigner, Coder, Reviewer, Researcher, Writer,
+ * Security), workflows (Feature, Bug fix, Research, Paid run, Pull request, ...) and shared house rules, written to ~/.relay the
  * first time on a machine that has none. Later, a built-in the user never edited (its hash is
  * the one Relay wrote, or a shipped version's) is replaced by the current version; an edited
  * one is left alone, and a deleted one is not written again.
@@ -110,10 +112,11 @@ export function syncBuiltins(resources: string, relay: string): void {
 
 /**
  * Built-ins Relay no longer ships: the workflows that built outside the roadmap (stage 2, the owner's choice
- * 2026-11-28: asking the Lead in a chat does the same through a slice). A copy that was never edited is removed;
- * one the user changed is theirs, and stays.
+ * 2026-11-28: asking the Lead in a chat does the same through a slice), and the agents in RETIRED_AGENTS (the
+ * Tester: since stage 4 Relay runs the tests and the Coder writes them). A copy that was never edited is removed;
+ * one the user changed is theirs, and stays, as an agent of their own.
  */
-const RETIRED_BUILTINS = ['workflows/feature.md', 'workflows/bugfix.md', 'workflows/pr.md'];
+const RETIRED_BUILTINS = ['workflows/feature.md', 'workflows/bugfix.md', 'workflows/pr.md', ...RETIRED_AGENTS.map(name => `agents/${name}.agent.md`)];
 
 function retire(relay: string, manifest: Record<string, string>): void {
   for (const key of RETIRED_BUILTINS) {
@@ -124,6 +127,7 @@ function retire(relay: string, manifest: Record<string, string>): void {
       if (current === manifest[key] || (LEGACY_BUILTIN_HASHES[key] ?? []).includes(current)) {
         fs.rmSync(target);
         delete manifest[key];
+        delete manifest[`${key}#body`];
         log(`built-ins: removed ${key}, which Relay no longer ships`);
       }
     } catch (e) { log(`built-ins: could not remove ${key}: ${e}`); }
