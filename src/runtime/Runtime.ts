@@ -19,6 +19,7 @@ import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, 
 import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
+import { MilestoneTags } from './slices/MilestoneTags';
 import { ProjectState } from './store/ProjectState';
 import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
 import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
@@ -272,6 +273,8 @@ export class Runtime {
   private readonly slicePlanOf: RuntimeDeps['slicePlan'];
   /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
   readonly projectState: ProjectState;
+  /** Each milestone's short tag, given once and kept. */
+  readonly milestoneTags: MilestoneTags;
   /** The full test run and its time budget (D.6). */
   readonly fullRuns: FullRuns;
   private fullRunTimer: NodeJS.Timeout | undefined;
@@ -303,6 +306,7 @@ export class Runtime {
     this.journal = new JournalStore(this.core);
     this.orchestration = new OrchestrationStore(this.core);
     this.projectState = new ProjectState(this.core, this.core.clock);
+    this.milestoneTags = new MilestoneTags(this.core);
     this.activity = new Activity(this.orchestration, this.journal);
     this.recovery = this.core.transaction(() => ({ ...this.journal.recover(), ...this.orchestration.recover() }));
     if (Object.values(this.recovery).some((count) => count > 0)) {

@@ -1682,14 +1682,75 @@ button.k-file:hover {
   color: var(--k-fg);
   font: inherit;
   text-align: left;
+}
+/* (its heading is two controls: an arrow that folds a finished milestone to one line, and its name, which opens it) */
+.k-map-name {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  flex: 0 1 auto;
+  min-width: 0;
+  align-self: stretch;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
-.k-map-msh:hover {
-  background: var(--k-hover);
+.k-map-name:hover b {
+  text-decoration: underline;
 }
 .k-map-msh b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--k-t-md);
   color: var(--k-fg);
+}
+.k-map-msh > .k-map-prog {
+  flex: none;
+}
+.k-map-fold,
+.k-map-nofold {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-left: -6px;
+}
+.k-map-fold {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  cursor: pointer;
+}
+.k-map-fold:hover {
+  background: var(--k-hover);
+}
+.k-map-fold[aria-expanded='true'] > .k-chev {
+  transform: rotate(90deg);
+}
+/* A milestone on one line: a finished one folded, or one with no slices planned yet */
+.k-map-ms-line > .k-map-msh {
+  border-bottom: 0;
+  border-radius: var(--k-r-md);
+}
+.k-map-ms-line b {
+  font-weight: 500;
+  color: var(--k-muted);
+}
+/* "Milestone", beside the zoom: goes to one */
+.k-map-jump-label {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-map-jump {
+  flex: 0 1 340px;
 }
 .k-map-id,
 .k-map-num {

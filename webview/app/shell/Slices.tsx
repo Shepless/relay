@@ -320,7 +320,7 @@ export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; 
       <b>{entry.slice.title}</b>
       <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
       <span className={`rl-sub${standing.tone === 'bad' ? ' rl-bad-text' : ''}`}>
-        {tagOf(entry.milestone.id)} · {said ? `${standing.word.toLowerCase()}, ${said}` : standing.word}
+        {tagOf(entry.milestone)} · {said ? `${standing.word.toLowerCase()}, ${said}` : standing.word}
       </span>
     </button>
   );

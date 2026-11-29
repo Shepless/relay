@@ -309,8 +309,12 @@ export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group
 
 /** What the owner has to do about a slice, by kind, each with its own colour wherever it is shown. Null: nothing. */
 export type ActionKind = 'question' | 'plan' | 'review' | 'failed';
-/** A milestone's short name as the screens show it: its id, and "Side" for Side Requests (stage 2). */
-export const tagOf = (id: string): string => (id === SIDE_REQUESTS.id ? SIDE_REQUESTS.tag : id);
+/**
+ * A milestone's short name as the screens show it: the tag the plan gives it ("M5", and "Side" for Side Requests),
+ * which the engine gave once and keeps (`MilestoneTags`). No screen works one out. (A plan made before tags were
+ * given has none: its id is shown, as it was.)
+ */
+export const tagOf = (milestone: Pick<PlanMilestone, 'id' | 'tag'>): string => milestone.tag ?? (milestone.id === SIDE_REQUESTS.id ? SIDE_REQUESTS.tag : milestone.id);
 
 export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', plan: 'Plan to agree', review: 'Ready to approve', failed: 'Failed' };
 

@@ -471,7 +471,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       const { active, roadmap } = load(root);
       const limit = settings.buildAtOnce();
-      const milestones = roadmap.milestones.map((milestone) => milestoneView(root, milestone, active, limit));
+      // (each milestone's short tag: given once by the engine and kept, read here for every screen)
+      const tags = runtime.milestoneTags.of(root, roadmap.milestones.map((milestone) => milestone.id));
+      const milestones = roadmap.milestones.map((milestone) => ({ ...milestoneView(root, milestone, active, limit), tag: tags.get(milestone.id) }));
       // What was just finished: the newest job of each slice, one line per milestone (its latest), and only for a day
       const lines = new Map<string, Plan['news'][number]>();
       for (const entry of [...finished].sort((a, b) => a.at - b.at)) {

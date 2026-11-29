@@ -16,7 +16,7 @@ import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
-import { mapLayout } from './Roadmap';
+import { MilestoneBox, mapLayout, openedOn, readingAt } from './Roadmap';
 import { ActionCards, DoneRows, HomePage, WorkingRows, homeActions, withCode } from './Home';
 import { switchKey } from './ProjectSwitch';
 import { initialsOf } from '../projects';
@@ -951,8 +951,15 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     assert.doesNotMatch(renderToStaticMarkup(<SliceCard entry={entry('04')} act={act} now={NOW} onOpen={() => undefined} />), />Stop</);
   });
 
-  test('Side Requests is shown by the short tag Side; every other milestone by its id', () => {
-    assert.deepEqual([tagOf('side-requests'), tagOf('M1')], ['Side', 'M1']);
+  test('a milestone is shown by the short tag the plan gives it, never worked out by a screen; Side Requests is Side', () => {
+    assert.deepEqual([tagOf({ id: 'a-pose-character-pipeline-rest-angle-rigging-migration', tag: 'M5' }), tagOf({ id: 'side-requests', tag: 'Side' }), tagOf({ id: 'M1', tag: 'M1' })], ['M5', 'Side', 'M1']);
+    // (a plan from before tags were given: as it was shown then)
+    assert.deepEqual([tagOf({ id: 'side-requests' }), tagOf({ id: 'M1' })], ['Side', 'M1']);
+    // Home, the Board and the Roadmap all read it: the long id is on none of them
+    const long = milestone({ id: 'a-pose-character-pipeline-rest-angle-rigging-migration', tag: 'M5', title: 'A-Pose' });
+    const shown = entriesOf(plan(long));
+    const [card] = homeActions(shown, [], { agree: noop, approve: noop, requestChanges: noop, retry: noop, open: noop });
+    assert.match(card.where, /^M5 · \d\d$/);
   });
 
   test('a card says Failed once, with why; one back with the owner after changes that were not made says why too', () => {
@@ -1008,15 +1015,65 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     }
   });
 
-  test('the canvas: a milestone a band, its slices left to right by what they wait for', () => {
+  test('the canvas: a milestone a band, its slices left to right by what they wait for; a folded one and one not planned yet are one line each', () => {
     const one = (file: string, needs: string[] = []) => ({ ...slices[3], specPath: file, specFile: file, needs });
     const m1 = milestone({ id: 'A', slices: [one('a'), one('b', ['a']), one('c', ['a', 'b']), one('d')] });
     const m2 = milestone({ id: 'B', slices: [one('e')] });
     const { bands, at } = mapLayout([m1, m2]);
     assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => (at.get(id) as { x: number }).x), [20, 286, 552, 20]);
     assert.ok((at.get('a') as { y: number }).y < (at.get('d') as { y: number }).y, 'two that need nothing: one under the other');
-    assert.deepEqual(bands.map((band) => band.id), ['A', 'B']);
+    assert.deepEqual(bands.map((band) => [band.id, band.kind]), [['A', 'open'], ['B', 'open']]);
     assert.ok(bands[1].y >= bands[0].y + bands[0].h, 'the next milestone is under the last');
+    // Folded: one line, as wide as every other line, none of its slices placed; what is under it moves up
+    const m3 = milestone({ id: 'C', slices: [] });
+    const m4 = milestone({ id: 'D', slices: [] });
+    const folded = mapLayout([m1, m2, m3, m4], new Set(['A']));
+    assert.deepEqual(folded.bands.map((band) => [band.id, band.kind, band.w, band.h]), [['A', 'folded', 782, 46], ['B', 'open', 782, bands[1].h], ['C', 'line', 782, 46], ['D', 'line', 782, 46]]);
+    assert.deepEqual([...folded.at.keys()], ['e']);
+    assert.ok(folded.bands[1].y < bands[1].y, 'the milestone under a folded one is nearer the top');
+    // (lines sit close together; an open milestone has more room around it)
+    const gaps = folded.bands.slice(1).map((band, index) => band.y - (folded.bands[index].y + folded.bands[index].h));
+    assert.deepEqual(gaps, [28, 28, 12]);
+    // A milestone with no slices is a line whether or not it is said to be folded; an open one is never narrower than a line
+    assert.deepEqual(mapLayout([m3], new Set()).bands.map((band) => band.kind), ['line']);
+    assert.ok(bands.every((band) => band.w >= 782));
+    // Folding changes no slice's place inside its own milestone
+    assert.deepEqual(folded.at.get('e'), at.get('e'));
+  });
+
+  test('a milestone\'s heading on the canvas is two controls: an arrow that folds a finished one to a line, and its name; a line says Done and how many, or Not planned yet', () => {
+    const one = (file: string) => ({ ...slices[3], specPath: file, specFile: file, needs: [], checked: true, record: record('done') as never });
+    const done = milestone({ id: 'a-pose-character-pipeline-rest-angle-rigging-migration', tag: 'M5', title: 'A-Pose', slices: [one('a'), one('b')] });
+    const box = (kind: 'open' | 'folded' | 'line', folds: boolean, m = done) => renderToStaticMarkup(<MilestoneBox data={{ milestone: m, current: false, kind, folds }} width={782} height={46} />);
+    assert.equal(
+      box('folded', true),
+      '<div class="k-map-ms k-map-ms-line" style="width:782px;height:46px"><div class="k-map-msh"><button type="button" class="k-map-fold" aria-expanded="false" aria-label="Show its slices" title="Show its slices"><svg class="k-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg></button><button type="button" class="k-map-name" title="Open A-Pose"><span class="k-map-id">M5</span><b>A-Pose</b></button><span class="k-map-prog"><span class="k-map-dot k-map-dot-done" aria-hidden="true"></span>Done · 2 slices</span></div></div>',
+    );
+    // Unfolded: the arrow folds it again, and its bar is back
+    assert.match(box('open', true), /^<div class="k-map-ms" [^>]*><div class="k-map-msh"><button type="button" class="k-map-fold" aria-expanded="true" aria-label="Fold it to one line".*<span class="k-map-track"><i style="width:100%"><\/i><\/span>2 \/ 2<\/span>/);
+    // One under way has no arrow; one not planned yet is a line that says so
+    assert.match(box('open', false), /<div class="k-map-msh"><span class="k-map-nofold"><\/span><button type="button" class="k-map-name"/);
+    assert.match(box('line', false, milestone({ id: 'voices', tag: 'M12', title: 'Voices', slices: [] })), /k-map-ms-line.*<span class="k-map-nofold"><\/span>.*<span class="k-map-id">M12<\/span><b>Voices<\/b><\/button><span class="k-map-prog">Not planned yet<\/span>/);
+    assert.doesNotMatch(box('folded', true), /a-pose-character-pipeline/, 'its long id is nowhere on it');
+  });
+
+  test('the Roadmap opens at 100% on the milestone under way: what is above it stays in view when both fit, else it starts under the window\'s top', () => {
+    const one = (file: string, done: boolean) => ({ ...slices[3], specPath: file, specFile: file, needs: [], checked: done, record: done ? (record('done') as never) : null });
+    const done1 = milestone({ id: 'A', slices: [one('a', true)] });
+    const done2 = milestone({ id: 'B', slices: [one('b', true)] });
+    const now = milestone({ id: 'C', slices: [one('c', true), one('d', false)] });
+    const later = milestone({ id: 'D', slices: [] });
+    const all = [done1, done2, now, later];
+    const shown = entriesOf({ ...plan(), milestones: all } as Plan);
+    assert.equal(openedOn(all, shown)?.id, 'C');
+    // (every slice in: the next to plan; nothing left at all: the last)
+    assert.equal(openedOn([done1, later], shown)?.id, 'D');
+    assert.equal(openedOn([done1, done2], shown)?.id, 'B');
+    const { bands } = mapLayout(all, new Set(['A', 'B']));
+    const c = bands[2];
+    assert.deepEqual(readingAt(bands, 'C', 900), { x: 28, y: 20, zoom: 1 }, 'the folded lines above it are in view');
+    assert.deepEqual(readingAt(bands, 'C', c.h + 60), { x: 28, y: 20 - c.y, zoom: 1 }, 'a short window: it starts just under the top');
+    assert.deepEqual(readingAt(bands, 'nowhere', 900), { x: 28, y: 20, zoom: 1 });
   });
 
   test('Home: Actions required, one card each, the stuck first, with the buttons of its own page', () => {

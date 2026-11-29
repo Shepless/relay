@@ -665,4 +665,19 @@ INSERT INTO delivered_seen (slice_id, seen_at) SELECT id, COALESCE(merged_at, up
 CREATE INDEX items_turn ON items (turn_id, ordinal);
 `,
   },
+  {
+    // A milestone's short tag ("M5"), given once and kept (`MilestoneTags`): the number each milestone of a project was
+    // given the first time it was seen. A row is never changed or removed, so a number is never given twice, whatever
+    // is later added to, moved in or taken out of the roadmap.
+    version: 31,
+    sql: `
+CREATE TABLE milestone_tags (
+  project TEXT NOT NULL,
+  milestone_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (project, milestone_id)
+);
+`,
+  },
 ];

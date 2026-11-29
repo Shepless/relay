@@ -747,7 +747,7 @@ export function FileHistory({ rows, entries, onSlice, now = Date.now() }: { rows
             onClick={entry && onSlice ? () => onSlice(entry.slice.specPath) : undefined}
             sub={
               <>
-                <span>{[entry ? tagOf(entry.milestone.id) : '', row.agent, row.try > 1 ? `try ${row.try}` : ''].filter(Boolean).join(' · ')}</span>
+                <span>{[entry ? tagOf(entry.milestone) : '', row.agent, row.try > 1 ? `try ${row.try}` : ''].filter(Boolean).join(' · ')}</span>
                 <Delta added={row.added} removed={row.removed} />
                 {row.why ? <span>{row.why}</span> : <span className="rl-muted">no reason given</span>}
               </>

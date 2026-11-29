@@ -76,6 +76,11 @@ export type PlanSlice = z.infer<typeof planSliceSchema>;
 
 export const planMilestoneSchema = z.object({
   id: z.string(),
+  /**
+   * Its short tag, as every screen shows it: "M1", "M2"…, "Side" for Side Requests. Given once by the engine and kept
+   * (`MilestoneTags`); never its place in the roadmap.
+   */
+  tag: z.string().optional(),
   title: z.string(),
   /** Where it stands, in words (the same words the agents are given), with what that means. */
   status: z.string(),

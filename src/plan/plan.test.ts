@@ -95,6 +95,38 @@ suite('The plan, wherever Relay runs', () => {
     assert.ok(!loadWorkspaceRoadmap(other).milestones.some((m) => m.slices.some((slice) => slice.title === 'Set up tests for this project')));
   });
 
+  test('a milestone\'s short tag is given once and kept: adding one before others changes no tag, and a removed one\'s number is not given again', async () => {
+    const root = path.join(tmp, 'project');
+    const heading = (id: string) => `## ${id}: The ${id} work\n- Status: scoped\n- Purpose: try it\n`;
+    const roadmap = (...ids: string[]) => write(path.join(root, '.relay', 'roadmap.md'), `# Roadmap\n\n${ids.map(heading).join('\n')}`);
+    // (a plan made new each time, so nothing read earlier is kept: what stays the same is the store's)
+    const tags = async () => {
+      const handlers = planRequests(createPlan(env(root), runtime, () => undefined), { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+      return ((await handlers['host.plan.get']()) as { milestones: { id: string; tag?: string }[] }).milestones.map((m) => [m.id, m.tag]);
+    };
+    // A project seen for the first time: numbered in its roadmap's order; Side Requests is Side and takes no number
+    roadmap('side-requests', 'foundation-and-scrapbook', 'character-studio-3d', 'pose-studio-stencils');
+    assert.deepStrictEqual(await tags(), [['side-requests', 'Side'], ['foundation-and-scrapbook', 'M1'], ['character-studio-3d', 'M2'], ['pose-studio-stencils', 'M3']]);
+    // One put in second: it takes the next number, and every other keeps its own
+    roadmap('side-requests', 'foundation-and-scrapbook', 'a-new-one-put-in-second', 'character-studio-3d', 'pose-studio-stencils');
+    assert.deepStrictEqual(await tags(), [['side-requests', 'Side'], ['foundation-and-scrapbook', 'M1'], ['a-new-one-put-in-second', 'M4'], ['character-studio-3d', 'M2'], ['pose-studio-stencils', 'M3']]);
+    // Put in another order: the same tags
+    roadmap('pose-studio-stencils', 'a-new-one-put-in-second', 'foundation-and-scrapbook', 'character-studio-3d');
+    assert.deepStrictEqual(await tags(), [['pose-studio-stencils', 'M3'], ['a-new-one-put-in-second', 'M4'], ['foundation-and-scrapbook', 'M1'], ['character-studio-3d', 'M2']]);
+    // One removed: its number is not given to the next new one; put back, it is what it was
+    roadmap('foundation-and-scrapbook', 'character-studio-3d');
+    assert.deepStrictEqual(await tags(), [['foundation-and-scrapbook', 'M1'], ['character-studio-3d', 'M2']]);
+    roadmap('foundation-and-scrapbook', 'character-studio-3d', 'voices');
+    assert.deepStrictEqual(await tags(), [['foundation-and-scrapbook', 'M1'], ['character-studio-3d', 'M2'], ['voices', 'M5']]);
+    roadmap('pose-studio-stencils', 'voices');
+    assert.deepStrictEqual(await tags(), [['pose-studio-stencils', 'M3'], ['voices', 'M5']]);
+    // A project whose ids are short tags already shows them as they are, and a new number skips those taken
+    const other = path.join(tmp, 'other');
+    write(path.join(other, '.relay', 'roadmap.md'), `# Roadmap\n\n${['long-one-first', 'M1', 'M2', 'm7', 'long-one-last'].map(heading).join('\n')}`);
+    const otherHandlers = planRequests(createPlan(env(other), runtime, () => undefined), { runtime, root: () => other, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    assert.deepStrictEqual(((await otherHandlers['host.plan.get']()) as { milestones: { id: string; tag?: string }[] }).milestones.map((m) => [m.id, m.tag]), [['long-one-first', 'M8'], ['M1', 'M1'], ['M2', 'M2'], ['m7', 'm7'], ['long-one-last', 'M9']]);
+  });
+
   test('a slice not built yet has the size of its check from its plan\'s lanes, by riskOf, the rule its build uses', async () => {
     const root = path.join(tmp, 'project');
     roadmapIn(path.join(root, '.relay'));

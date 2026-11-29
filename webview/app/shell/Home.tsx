@@ -43,7 +43,7 @@ export function homeActions(
       continue;
     }
     const { slice } = entry;
-    const base = { key: `slice:${slice.specPath}`, kind, where: `${tagOf(entry.milestone.id)} · ${entry.n}`, title: slice.title, open: () => act.open(slice.specPath) };
+    const base = { key: `slice:${slice.specPath}`, kind, where: `${tagOf(entry.milestone)} · ${entry.n}`, title: slice.title, open: () => act.open(slice.specPath) };
     const sides = slice.record?.failure?.owner === 'settle' ? (slice.record.failure.sides ?? []) : undefined;
     if (kind === 'question' && sides && !entry.question) {
       // (two rounds of checking could not settle it: what each side says, and the owner's choice of a new plan or stopping)
@@ -260,7 +260,7 @@ export function DoneRows({ rows, now }: { rows: { project?: ProjectTag; entry: S
             key={`${project?.id ?? ''}:${entry.slice.specPath}`}
             tone="done"
             project={project}
-            n={`${tagOf(entry.milestone.id)} · ${entry.n}`}
+            n={`${tagOf(entry.milestone)} · ${entry.n}`}
             title={entry.slice.reverts ? <><span className="k-hrow-pre">Revert:</span> {entry.slice.title.replace(/^Revert\s+/, '')}</> : entry.slice.title}
             // (its builder's sentence; a slice done before there was one says what was asked)
             line={withCode(delivered?.doesNow ?? entry.slice.outcome ?? 'Done')}
@@ -364,7 +364,7 @@ export function HomePage(props: ProjectHomeProps) {
           {line.milestone ? (
             <>
               <b>
-                {tagOf(line.milestone.id)} {line.milestone.title}
+                {tagOf(line.milestone)} {line.milestone.title}
               </b>{' '}
             </>
           ) : null}
@@ -396,7 +396,7 @@ export function HomePage(props: ProjectHomeProps) {
                     <Row
                       key={row.key}
                       tone={row.entry.slice.queued ? 'work' : 'quiet'}
-                      n={`${tagOf(row.entry.milestone.id)} · ${row.entry.n}`}
+                      n={`${tagOf(row.entry.milestone)} · ${row.entry.n}`}
                       title={row.entry.slice.title}
                       line={row.text}
                       end={row.can === 'build' ? <Button size="sm" onClick={(event) => (event.stopPropagation(), props.onBuild((row.entry as SliceEntry).slice.specPath))}>Build</Button> : null}
@@ -406,7 +406,7 @@ export function HomePage(props: ProjectHomeProps) {
                     <Row
                       key={row.key}
                       tone="quiet"
-                      n={tagOf(row.milestone.id)}
+                      n={tagOf(row.milestone)}
                       title={row.milestone.title}
                       line={row.text}
                       end={row.can === 'plan' ? <Button size="sm" onClick={(event) => (event.stopPropagation(), props.onPlanMilestone((row.milestone as PlanMilestone).id, (row.milestone as PlanMilestone).title))}>Plan it</Button> : null}
@@ -431,7 +431,7 @@ export function HomePage(props: ProjectHomeProps) {
                   milestoneDone(milestone, entries) ? (
                     <button key={milestone.id} type="button" className="k-mrow k-mrow-done" onClick={() => props.onMilestone(milestone.id)}>
                       <span className="k-mrow-top">
-                        <span className="k-mrow-id">{tagOf(milestone.id)}</span>
+                        <span className="k-mrow-id">{tagOf(milestone)}</span>
                         <b>{milestone.title}</b>
                         <span className="k-mrow-line">{milestoneLine(milestone, entries, now)}</span>
                       </span>
@@ -439,7 +439,7 @@ export function HomePage(props: ProjectHomeProps) {
                   ) : (
                   <button key={milestone.id} type="button" className={`k-mrow${milestone === line.milestone ? ' k-mrow-now' : ''}`} onClick={() => props.onMilestone(milestone.id)}>
                     <span className="k-mrow-top">
-                      <span className="k-mrow-id">{tagOf(milestone.id)}</span>
+                      <span className="k-mrow-id">{tagOf(milestone)}</span>
                       <b>{milestone.title}</b>
                       {milestone.slices.length ? (
                         <span className="k-mrow-n">

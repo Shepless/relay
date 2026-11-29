@@ -299,6 +299,29 @@ export function RelayRoot(props: RootProps) {
   );
 }
 
+/**
+ * Which finished milestones are unfolded on the Roadmap, by project, for as long as the window is open: the window's
+ * own memory for the session (it outlives going to another project and back), never the store.
+ */
+const UNFOLDED = {
+  key: (project: string) => `relay.roadmap.unfolded:${project}`,
+  get(project: string): ReadonlySet<string> {
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(this.key(project)) ?? '[]') as unknown;
+      return new Set(Array.isArray(kept) ? kept.filter((id): id is string => typeof id === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  },
+  set(project: string, ids: ReadonlySet<string>): void {
+    try {
+      sessionStorage.setItem(this.key(project), JSON.stringify([...ids]));
+    } catch {
+      // (a window with no storage of its own: it is remembered while this page is shown)
+    }
+  },
+};
+
 function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootProps) {
   // Every project together (A.12): Home across them, with the sections that are not one project's (agents, AI tools)
   const every = everyProject === true;
@@ -379,6 +402,11 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   }, []);
   // A chat the host started for something done here (planning a milestone, working out how to run the product) opens here, in place
   const showChat = (sessionId: string) => open({ kind: 'chat', id: sessionId });
+  // The Roadmap's finished milestones the owner unfolded (every other finished one is a line): kept here for the
+  // session, by project, so it is as they left it when they come back to the Roadmap or to the project
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => UNFOLDED.get(projectId ?? ''));
+  const unfold = useCallback((id: string, open: boolean) => setUnfolded((was) => new Set(open ? [...was, id] : [...was].filter((one) => one !== id))), []);
+  useEffect(() => UNFOLDED.set(projectId ?? '', unfolded), [projectId, unfolded]);
   useEffect(() => {
     // (and a file an agent has for the owner to look at: a mock-up, a picture. Shown here, in the middle, never in a tab)
     const showFile = (path: string, sessionId?: string) => {
@@ -792,6 +820,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       onSlice={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
       onMilestone={(id) => pick({ kind: 'milestone', id })}
       covered={panelOf ? Math.min(820, width * 0.92) : 0}
+      unfolded={unfolded}
+      onUnfold={unfold}
     />
   ) : (
     <Board

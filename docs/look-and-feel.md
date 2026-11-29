@@ -95,6 +95,27 @@ Under the bar: how it stands and where it belongs, its outcome in a sentence, th
 | History | Its story one revision at a time, newest first, each revision a panel: a timeline, oldest step first (built, tested, reviewed, sent back and what each reviewer asked for, put up, the owner's review, merged). Nothing of git is here: that is its Git tab. |
 | Git | Every part is a panel: where it merges, its own copy, its work (commits and files, with lines added and removed), how it goes into the project, and what Relay did with git. Whether its tests passed is not repeated here: that is its Evidence. |
 
+### A milestone's short tag
+
+A milestone is shown by a short tag wherever a slice or a milestone is named in a row, a card or a list: "M5", and
+"M5 · 04" for its fourth slice. Side Requests is "Side" and has no number. Never its id, which in a real project is
+long ("a-pose-character-pipeline-rest-angle-rigging-migration"). A tag is given once and kept: it does not change
+when milestones are put in another order, added or removed. A milestone whose id is already "M1" keeps that.
+Screens read it with `tagOf` from the plan; none works one out.
+
+### The Roadmap
+
+The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.html`, screens C).
+
+- It opens at 100% on the milestone under way, with what is above it in view when that fits. It is never opened
+  fitted to the whole plan.
+- A finished milestone is one line: an arrow, its tag, its title, "Done · 6 slices". The arrow unfolds it and folds
+  it again; its name opens its panel. A milestone under way has no arrow.
+- A milestone with no slices planned yet is one line too: "Not planned yet". Never an empty box.
+- "Milestone", beside the zoom, goes to one ("M5 · title"); a finished one unfolds.
+- Fit shows the whole plan and leaves what is folded folded.
+- What the owner unfolded is remembered for the project while the window is open.
+
 ### A chat
 
 - **What is said to the agent is on the right, in a panel.** The owner's own messages are tinted in Relay's indigo.

@@ -94,7 +94,7 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
     <div className="k-board-wrap">
       <div className="k-board-bar">
         <label htmlFor="board-milestone">Milestone</label>
-        <Select id="board-milestone" className="k-board-pick" label="Milestone" value={only} onChange={setOnly} options={[{ value: 'all', label: 'All milestones' }, ...milestones.map((milestone) => ({ value: milestone.id, label: `${tagOf(milestone.id)} · ${milestone.title}` }))]} />
+        <Select id="board-milestone" className="k-board-pick" label="Milestone" value={only} onChange={setOnly} options={[{ value: 'all', label: 'All milestones' }, ...milestones.map((milestone) => ({ value: milestone.id, label: `${tagOf(milestone)} · ${milestone.title}` }))]} />
         <span className="k-grow" />
         <span className="k-board-hint">Drag a card to build, stop, try again, approve or ask for changes. Relay moves the rest.</span>
       </div>
@@ -206,7 +206,7 @@ function Card({ entry, waiting, current, lifted, onOpen, onAgree, onOnly, onLift
             onOnly();
           }}
         >
-          {tagOf(entry.milestone.id)}
+          {tagOf(entry.milestone)}
         </button>
         <span className="k-bcard-num">{entry.n}</span>
         {entry.slice.checkSize ? <CheckBadge size={entry.slice.checkSize} /> : null}
