@@ -22,9 +22,17 @@ export function words(text: string): string[] {
  */
 export function limitsFor(limits: UsageLimit[], runnerWords: Set<string>, modelWords: Set<string>): UsageLimit[] {
   return limits.filter(l => {
-    const named = words(l.label).filter(w => !GENERIC.has(w) && runnerWords.has(w));
+    const named = limitModels(l.label, runnerWords);
     return !named.length || named.some(w => modelWords.has(w));
   });
+}
+
+/**
+ * The models a limit's label names ("Weekly Fable limit" → fable), from the runner's model words: none for a limit
+ * of the whole tool ("Weekly limit", "Weekly limit (incl. extra usage)"), which then applies to every model.
+ */
+export function limitModels(label: string, runnerWords: Set<string>): string[] {
+  return words(label).filter(w => !GENERIC.has(w) && runnerWords.has(w));
 }
 
 /** The first limit that blocks a model: used up (or at `atPercent`), and not yet reset. */

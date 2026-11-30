@@ -207,7 +207,7 @@ export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
  * are given the reading, so the tools are not asked once per project.
  */
 export type SharedReading =
-  | { kind: 'usage'; runnerKind: string; limits: UsageLimit[] }
+  | { kind: 'usage'; runnerKind: string; limits: UsageLimit[]; full: boolean }
   | { kind: 'offered'; name: string; options: unknown[]; at: number }
   | { kind: 'account'; runnerKind: string; account: { label: string | null; email: string | null; plan: string | null } };
 
@@ -580,7 +580,7 @@ export class Runtime {
       log,
       commandFor: deps.runnerCommandFor,
       readCodex: deps.readCodexUsage,
-      noted: (runnerKind, limits) => this.shareReading({ kind: 'usage', runnerKind, limits }),
+      noted: (runnerKind, limits, full) => this.shareReading({ kind: 'usage', runnerKind, limits, full }),
       // A chat of Relay's own on that runner: opened, asked the one command, closed. Never listed anywhere.
       askRunner: async (runnerKind, command, cwd) => {
         const agent = (deps.agents?.() ?? []).find((candidate) => candidate.runnerKind === runnerKind);
@@ -3180,7 +3180,8 @@ export class Runtime {
   /** A reading another project made (see `SharedReading`): kept as this project's own, and not shared again. */
   takeReading(reading: SharedReading): void {
     if (reading.kind === 'usage') {
-      this.usage.note(reading.runnerKind, reading.limits, { shared: true });
+      // (a reading from a project still on an older Relay says nothing of being full: taken as a limit said by itself)
+      this.usage.note(reading.runnerKind, reading.limits, { full: reading.full === true, shared: true });
     } else if (reading.kind === 'offered') {
       this.offeredElsewhere.set(reading.name, { options: reading.options, at: reading.at });
       this.core.emit({ table: 'sessions', op: 'update', id: `offered:${reading.name}` });
@@ -3232,6 +3233,8 @@ export class Runtime {
 
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
+    // Usage limits that are no longer current are dropped: a store from before that rule kept a refusal for ever
+    this.usage.prune();
     // Chats from before chats had titles are named after what was first asked in them, once
     for (const session of this.journal.listSessions()) {
       if (typeof session.runner?.autoTitle !== 'string') {

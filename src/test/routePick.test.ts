@@ -1,9 +1,9 @@
 import * as assert from 'assert';
-import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
+import { nextRoute, pickRoute, resetSaid, type RouteQuestion } from '../team/RoutePick';
 
 suite('Route pick: which AI tool and model a new chat starts on', () => {
   const NOW = 1_000_000;
-  const limits: Record<string, { label: string; usedPercent: number; resetsAt?: number }[]> = {};
+  const limits: Record<string, { label: string; usedPercent: number; resetsAt?: number; status?: string }[]> = {};
   const ask = (more: Partial<RouteQuestion> = {}) =>
     pickRoute({
       agent: { name: 'Lead', agent: 'Claude Code', model: 'fable', effort: 'high', fallbacks: ['opus', 'Antigravity/gemini-4-argon', 'Cursor/x'] },
@@ -31,8 +31,8 @@ suite('Route pick: which AI tool and model a new chat starts on', () => {
       runner: 'Claude Code',
       model: 'opus',
       effort: 'high',
-      why: 'Claude Code · fable is at 96% of its usage (Current week (Fable only)), so Lead runs on Claude Code · opus here.',
-      tag: 'fable at 96% of its usage',
+      why: 'Lead runs on Claude Code · opus: Fable on Claude Code is at 96%.',
+      tag: 'Fable on Claude Code at 96%',
     });
     // A limit for a model the agent does not use blocks nothing
     limits['Claude Code'] = [{ label: 'Current week (Sonnet only)', usedPercent: 100 }];
@@ -42,8 +42,9 @@ suite('Route pick: which AI tool and model a new chat starts on', () => {
   test('a limit for the whole tool moves the agent to another tool, on that tool\'s own effort; a limit that has reset blocks nothing', () => {
     limits['Claude Code'] = [{ label: 'Current session', usedPercent: 100, resetsAt: NOW + 60_000 }];
     const pick = ask();
-    assert.deepStrictEqual([pick?.runner, pick?.model, pick?.effort, pick?.tag], ['Antigravity', 'gemini-4-argon', undefined, 'fable at 100% of its usage']);
-    assert.match(pick?.why ?? '', /^Claude Code · fable is at 100% of its usage \(Current session\); Claude Code · opus is at 100% of its usage \(Current session\), so Lead runs on Antigravity · gemini-4-argon here\.$/);
+    assert.deepStrictEqual([pick?.runner, pick?.model, pick?.effort, pick?.tag], ['Antigravity', 'gemini-4-argon', undefined, "Claude Code's current session used up"]);
+    // (one limit held back both options on the tool: said once)
+    assert.strictEqual(pick?.why, "Lead runs on Antigravity · gemini-4-argon: Claude Code's current session is used up until " + resetSaid(NOW + 60_000) + '.');
     limits['Claude Code'] = [{ label: 'Current session', usedPercent: 100, resetsAt: NOW - 1 }];
     assert.strictEqual(ask(), undefined);
   });
@@ -104,6 +105,40 @@ suite('Route pick: which AI tool and model a new chat starts on', () => {
     assert.deepStrictEqual([after?.runner, after?.model, after?.sameTool, after?.effort], ['Claude Code', 'opus', false, 'medium']);
     // Everything tried: nothing is left
     assert.strictEqual(nextRoute(question, { runner: 'Claude Code', model: 'opus' }, [from, { runner: 'Antigravity', model: 'gemini-4-neon' }]), undefined);
+  });
+
+  // The owner's tiktok store, 2026-11-30: only Fable is out; the weekly allowance reads 81%
+  const OWNER = [
+    { label: 'Weekly limit', usedPercent: 81, resetsAt: NOW + 4 * 86_400_000 },
+    { label: 'Weekly Fable limit', usedPercent: 100, resetsAt: NOW + 4 * 86_400_000 },
+  ];
+
+  test('a model\'s own limit holds back only that model: Coder on Opus starts on Claude Code, Lead on Fable moves to its next option', () => {
+    limits['Claude Code'] = OWNER;
+    const coder = { name: 'Coder', agent: 'Claude Code', model: 'opus', effort: 'high', fallbacks: ['Antigravity/gemini-4-neon'] };
+    const lead = { name: 'Lead', agent: 'Claude Code', model: 'fable', effort: 'high', fallbacks: ['Antigravity/gemini-4-neon', 'Claude Code/opus'] };
+    const models = () => ['fable', 'opus', 'gemini-4-neon'];
+    assert.strictEqual(ask({ agent: coder, modelsOf: models }), undefined);
+    const moved = ask({ agent: lead, modelsOf: models });
+    assert.deepStrictEqual([moved?.runner, moved?.model, moved?.tag], ['Antigravity', 'gemini-4-neon', 'Fable on Claude Code used up']);
+    assert.strictEqual(moved?.why, `Lead runs on Antigravity · gemini-4-neon: Fable on Claude Code is used up until ${resetSaid(NOW + 4 * 86_400_000)}.`);
+    // After a cut-off, the same: Coder's next option is not held back by Fable's limit
+    const question: RouteQuestion = { agent: { ...coder, fallbacks: ['fable', 'Antigravity/gemini-4-neon'] }, runners: ['Claude Code', 'Antigravity'], limitsOf: (runner) => limits[runner] ?? [], switchAtPercent: 95, modelsOf: () => ['fable', 'opus', 'sonnet', 'gemini-4-neon'], now: NOW };
+    assert.deepStrictEqual([nextRoute(question, { runner: 'Claude Code', model: 'sonnet' })?.model], ['opus']);
+    assert.deepStrictEqual([nextRoute(question, { runner: 'Claude Code', model: 'opus' })?.runner], ['Antigravity']);
+  });
+
+  test('the whole tool is out only on a limit of the whole tool at its cap now; the line says it once, with when it starts again', () => {
+    const coder = { name: 'Coder', agent: 'Claude Code', model: 'opus', effort: 'high', fallbacks: ['Antigravity/gemini-4-neon'] };
+    const resets = new Date(2026, 11, 4, 17, 0).getTime();
+    limits['Claude Code'] = [...OWNER, { label: 'Weekly limit (incl. extra usage)', usedPercent: 100, resetsAt: resets, status: 'rejected' }];
+    const moved = ask({ agent: coder, modelsOf: () => ['opus', 'gemini-4-neon'], now: new Date(2026, 10, 30, 21, 0).getTime() });
+    assert.strictEqual(moved?.why, "Coder runs on Antigravity · gemini-4-neon: Claude Code's weekly limit (incl. extra usage) is used up until Fri 5 pm.");
+    assert.doesNotMatch(moved?.why ?? '', /limit.*limit\b.*limit/);
+    assert.strictEqual(moved?.tag, "Claude Code's weekly limit (incl. extra usage) used up");
+    // Past its reset it holds nothing back
+    assert.strictEqual(ask({ agent: coder, modelsOf: () => ['opus', 'gemini-4-neon'], now: resets + 1 }), undefined);
+    assert.deepStrictEqual([resetSaid(new Date(2026, 11, 1, 9, 30).getTime()), resetSaid(new Date(2026, 11, 2, 0, 0).getTime())], ['Tue 9:30 am', 'Wed 12 am']);
   });
 
   test('an agent whose AI tool is not set up is left alone', () => {

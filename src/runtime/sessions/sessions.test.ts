@@ -462,8 +462,8 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual(models(), [['Coder', ['fake-smart', 'fake-fast']]]);
     // Usage read here is shared; usage given from elsewhere is kept, and not sent back
     shared.length = 0;
-    runtime.usage.note('claude', [{ label: 'Weekly limit', usedPercent: 50 }]);
-    runtime.takeReading({ kind: 'usage', runnerKind: 'antigravity', limits: [{ label: 'Gemini · Weekly limit', usedPercent: 10 }] });
+    runtime.usage.note('claude', [{ label: 'Weekly limit', usedPercent: 50 }], { full: true });
+    runtime.takeReading({ kind: 'usage', runnerKind: 'antigravity', limits: [{ label: 'Gemini · Weekly limit', usedPercent: 10 }], full: true });
     assert.deepEqual(shared.map((reading) => [reading.kind, reading.kind === 'usage' ? reading.runnerKind : '']), [['usage', 'claude']]);
     assert.deepEqual(runtime.usage.list().map((row) => [row.runnerKind, row.usedPercent]), [['antigravity', 10], ['claude', 50]]);
     runtime.takeReading({ kind: 'account', runnerKind: 'claude', account: { label: 'Claude Max', email: null, plan: 'max' } });
@@ -512,7 +512,7 @@ suite('Sessions on the fake runner', function () {
     await Promise.all([lead, coder, critic].map((session) => runtime.sessions.settled(session.id)));
     // (as the AI tool says its limit: reached, and when it starts again)
     const resetsAt = world.time + 30 * 60_000;
-    runtime.usage.note('generic', [{ label: 'Five-hour limit', usedPercent: 100, resetsAt }, { label: 'Weekly limit', usedPercent: 40, resetsAt: world.time + 5 * 24 * 60 * 60_000 }]);
+    runtime.usage.note('generic', [{ label: 'Five-hour limit', usedPercent: 100, resetsAt }, { label: 'Weekly limit', usedPercent: 40, resetsAt: world.time + 5 * 24 * 60 * 60_000 }], { full: true });
     const board = async () => value((await runtime.request('dashboard.get', {})) as Outcome<Dashboard>);
     const stopped = await board();
     assert.deepEqual(stopped.limits, [{ runnerKind: 'generic', tool: 'generic', agents: ['Lead', 'Coder'], sessions: [lead.id, coder.id], resetsAt }]);
