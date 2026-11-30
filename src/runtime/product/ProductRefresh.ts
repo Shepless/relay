@@ -3,7 +3,7 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import type { ProductRefresh as Refresh, RefreshRule } from '../../shared/contracts/product';
 import { MAIN_TARGET } from '../../shared/contracts/product';
-import { andList, refreshDid, refreshLine, refreshingLine, reloadsByItself, rulesMatching } from '../../shared/refresh';
+import { andList, REFRESH_WAITS_LINE, refreshDid, refreshLine, refreshingLine, refusedAsBusy, reloadsByItself, rulesMatching } from '../../shared/refresh';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { RuntimeLog } from '../store/StoreCore';
 import type { ProductRuns } from './ProductRuns';
@@ -12,6 +12,9 @@ import type { ProductRuns } from './ProductRuns';
 const REFRESH_MS = 10 * 60_000;
 /** How long its address may take to answer again after a refresh, when its recipe does not say. */
 const ANSWER_S = 180;
+/** How often a refresh the product refused as busy is tried again, and for how long before it is a failure. */
+const BUSY_RETRY_MS = 2 * 60_000;
+const BUSY_FOR_MS = 60 * 60_000;
 
 /** A merge that landed in the project, as a refresh is told it. */
 export interface Landed {
@@ -39,8 +42,11 @@ export interface ProductRefreshDeps {
   askLead?: (project: string, text: string, title: string) => Promise<void>;
   /** Whether the product's address answers (any answer). A real request when not given. */
   answers?: (url: string) => Promise<boolean>;
-  /** How long after the last merge it waits for more (5 s), and how often it asks the address (1 s): shortened in tests. */
-  timing?: { settleMs?: number; answerMs?: number };
+  /**
+   * How long after the last merge it waits for more (5 s), how often it asks the address (1 s), and how often and for
+   * how long a refresh refused as busy is tried again (every 2 min, for an hour): shortened in tests.
+   */
+  timing?: { settleMs?: number; answerMs?: number; busyRetryMs?: number; busyForMs?: number };
 }
 
 /** What Lead is asked, once for a project, when a merge changed files while its product ran and nothing says what to do then. */
@@ -86,6 +92,8 @@ export class ProductRefresh {
   /** The refreshes under way, by project: for `quiet`. */
   private readonly running = new Map<string, Promise<void>>();
   private readonly reading = new Set<Promise<unknown>>();
+  /** When the product first refused a refresh as busy, by project, while it waits to be tried again. */
+  private readonly busySince = new Map<string, number>();
   private stopped = false;
 
   constructor(private readonly deps: ProductRefreshDeps) {}
@@ -120,6 +128,7 @@ export class ProductRefresh {
     this.timers.forEach((timer) => clearTimeout(timer));
     this.timers.clear();
     this.waiting.clear();
+    this.busySince.clear();
   }
 
   private soon(project: string, ms = this.deps.timing?.settleMs ?? 5000): void {
@@ -183,7 +192,7 @@ export class ProductRefresh {
     const keep = (state: Refresh['state'], line: string, failure: Refresh['failure'] = null) => product.keepRefresh(project, { state, after, beganAt: began, at: state === 'refreshing' ? null : this.deps.now(), did: [...did], line, failure });
     keep('refreshing', refreshingLine(after));
     log.info('product.refreshing', { rules: rules.length, merges: merges.length });
-    let failed: { what: string; lines: string } | undefined;
+    let failed: { what: string; lines: string; busy?: boolean } | undefined;
     for (const rule of rules) {
       failed = await this.runRule(project, rule);
       if (failed) {
@@ -191,6 +200,24 @@ export class ProductRefresh {
       }
       did.push(refreshDid(rule));
     }
+    // Refused because the product is busy (its jobs still running): it waits, one quiet line, and is tried again every
+    // 2 minutes with the merges it was for; a failure only after an hour of that
+    if (failed?.busy && !this.stopped) {
+      const since = this.busySince.get(project) ?? began;
+      if (this.deps.now() - since < (this.deps.timing?.busyForMs ?? BUSY_FOR_MS)) {
+        if (!this.busySince.has(project)) {
+          this.deps.said?.(project, `refresh-waits:${merges.map((merge) => merge.runId).join(',')}`, REFRESH_WAITS_LINE);
+        }
+        this.busySince.set(project, since);
+        this.waiting.set(project, [...merges, ...(this.waiting.get(project) ?? [])]);
+        product.keepRefresh(project, { state: 'refreshing', after, beganAt: since, at: null, did: [], line: REFRESH_WAITS_LINE, failure: null });
+        log.info('product.refresh_waits', { busyMs: this.deps.now() - since });
+        this.soon(project, this.deps.timing?.busyRetryMs ?? BUSY_RETRY_MS);
+        return;
+      }
+      failed = { ...failed, what: `${failed.what.replace(/\.$/, '')}, and it was still busy after an hour of trying again.` };
+    }
+    this.busySince.delete(project);
     // Up to date only once its address answers again (a restart of all of it waited for that already)
     if (!failed && recipe.url && !rules.some((rule) => rule.restart === 'all')) {
       const until = this.deps.now() + (recipe.waitS ?? ANSWER_S) * 1000;
@@ -236,7 +263,7 @@ export class ProductRefresh {
     }
     const doing = rule.restart ? `restarting ${andList(rule.restart)}` : `\`${rule.run}\``;
     const why = done.timedOut ? 'did not finish in time' : `ended with exit code ${done.code ?? 'none'}`;
-    return { what: `${doing} ${why}.`, lines: lastLines(done.tail) };
+    return { what: `${doing} ${why}.`, lines: lastLines(done.tail), ...(rule.run && refusedAsBusy(done) ? { busy: true } : {}) };
   }
 
   /** Said once it is over: a quiet line in the project's chat, and "product refreshed" in each merged slice's events. */

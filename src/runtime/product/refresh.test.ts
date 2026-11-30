@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { RefreshRule, RunRecipe } from '../../shared/contracts/product';
-import { globMatches, parseRefresh, refreshText, reloadsByItself, rulesMatching, sliceLabel } from '../../shared/refresh';
+import { BUSY_EXIT, globMatches, parseRefresh, REFRESH_WAITS_LINE, refreshText, refusedAsBusy, reloadsByItself, rulesMatching, sliceLabel } from '../../shared/refresh';
 import type { CommandRunner } from '../commands/CommandRunner';
 import { recordsRoot } from '../records';
 import { StoreCore } from '../store/StoreCore';
@@ -28,6 +28,9 @@ suite('Run: the running product is brought up to date by itself after a merge (t
   let calls: string[];
   let up: boolean;
   let fails: Set<string>;
+  /** What a failing command prints: the reload script's own refusal while jobs run, unless a test says otherwise. */
+  let failTail: string;
+  let timing: { settleMs: number; answerMs: number; busyRetryMs?: number; busyForMs?: number };
   let slow: Map<string, number>;
   let said: { id: string; text: string }[];
   let events: { runId: string; ok: boolean; text: string }[];
@@ -47,7 +50,7 @@ suite('Run: the running product is brought up to date by itself after a merge (t
         await sleep(wait);
       }
       if ([...fails].some((part) => command.includes(part))) {
-        return { code: 1, timedOut: false, tail: 'Not restarting: 1 generation job(s) still running. Wait for them to finish, then retry.' };
+        return { code: 1, timedOut: false, tail: failTail };
       }
       if (command.includes('config --format json')) {
         return { code: 0, timedOut: false, tail: JSON.stringify({ services: { backend: {}, physics: {}, frontend: { depends_on: { backend: {} } } } }) };
@@ -71,6 +74,8 @@ suite('Run: the running product is brought up to date by itself after a merge (t
     calls = [];
     up = true;
     fails = new Set();
+    timing = { settleMs: 40, answerMs: 5 };
+    failTail = 'Not restarting: 1 generation job(s) still running. Wait for them to finish, then retry.';
     slow = new Map();
     said = [];
     events = [];
@@ -91,7 +96,7 @@ suite('Run: the running product is brought up to date by itself after a merge (t
       ask: async (_project, text) => (read.push(text), 'A generation job was still running, so the reload script refused to restart the daemons. Restarting once it finishes puts it right.'),
       askLead: async (_project, text) => void leadAsked.push(text),
       answers: async () => true,
-      timing: { settleMs: 40, answerMs: 5 },
+      timing,
     });
   });
 
@@ -155,6 +160,7 @@ suite('Run: the running product is brought up to date by itself after a merge (t
   test('a refresh that fails is the Run page\'s failure box: what failed, its last lines, and what Lead found when it read it first; what came after it is not run', async () => {
     recipe({ refresh: RULES });
     fails.add('reload-daemons.sh');
+    failTail = 'Not restarting: the backend at http://localhost:8000 is unreachable, so running jobs cannot be checked. Start it with docker compose up -d.';
     refresh.merged(project, { runId: 'run-3', label: '03', files: ['backend/scripts/a.py'] });
     await sleep(80);
     await refresh.quiet();
@@ -162,13 +168,53 @@ suite('Run: the running product is brought up to date by itself after a merge (t
     const failure = runs.view(project).refresh?.failure;
     assert.equal(runs.view(project).refresh?.state, 'failed');
     assert.equal(failure?.what, 'Refreshing it after 03 merged failed: `scripts/dev/reload-daemons.sh --rebuild` ended with exit code 1.');
-    assert.match(failure?.lines ?? '', /generation job\(s\) still running/);
+    assert.match(failure?.lines ?? '', /is unreachable/);
     assert.equal(failure?.looking, false);
     assert.match(failure?.found ?? '', /^A generation job was still running/);
     assert.equal(read.length, 1, 'Lead read it, once');
     assert.match(read[0], /Do not change anything/);
     assert.deepEqual(events.map((event) => [event.ok, event.text]), [[false, '`scripts/dev/reload-daemons.sh --rebuild` ended with exit code 1.']]);
     assert.equal(said[0].text, failure?.what);
+  });
+
+  test('a refresh the product refuses as busy (its generation jobs still running) waits with one quiet line and is tried again, never the failure box; once the jobs are done it is refreshed', async () => {
+    recipe({ refresh: RULES });
+    fails.add('reload-daemons.sh');
+    Object.assign(timing, { busyRetryMs: 60, busyForMs: 60_000 });
+    refresh.merged(project, { runId: 'run-3', label: '03', files: ['backend/scripts/a.py'] });
+    await sleep(250);
+    const waiting = runs.view(project).refresh;
+    assert.deepEqual([waiting?.state, waiting?.line, waiting?.failure], ['refreshing', REFRESH_WAITS_LINE, null]);
+    assert.ok(ran().filter((command) => command.includes('reload-daemons.sh')).length >= 2, 'tried again');
+    assert.deepEqual(said.map((one) => one.text), [REFRESH_WAITS_LINE], 'said once, however often it is tried');
+    assert.deepEqual(read, [], 'nothing for Lead to read: it is not a failure');
+    fails.clear();
+    await sleep(150);
+    await refresh.quiet();
+    assert.equal(runs.view(project).refresh?.state, 'done');
+    assert.match(said.at(-1)?.text ?? '', /^Refreshed after 03 merged: reloaded the Blender daemons, restarted physics/);
+    assert.deepEqual(events.map((event) => [event.runId, event.ok]), [['run-3', true]], 'one event for the slice, once it is done');
+  });
+
+  test('a refresh still refused as busy after its hour of tries is the failure box', async () => {
+    recipe({ refresh: RULES });
+    fails.add('reload-daemons.sh');
+    Object.assign(timing, { busyRetryMs: 30, busyForMs: 120 });
+    refresh.merged(project, { runId: 'run-3', label: '03', files: ['backend/scripts/a.py'] });
+    await sleep(400);
+    await refresh.quiet();
+    const view = runs.view(project).refresh;
+    assert.equal(view?.state, 'failed');
+    assert.equal(view?.failure?.what, 'Refreshing it after 03 merged failed: `scripts/dev/reload-daemons.sh --rebuild` ended with exit code 1, and it was still busy after an hour of trying again.');
+    assert.deepEqual(said.map((one) => one.text), [REFRESH_WAITS_LINE, view?.failure?.what]);
+  });
+
+  test('what counts as refused because busy: the reload script\'s words, or exit code 75; never a broken one', () => {
+    assert.equal(refusedAsBusy({ code: 1, tail: 'Not restarting: 2 generation job(s) still running. Wait for them to finish, then retry.' }), true);
+    assert.equal(refusedAsBusy({ code: BUSY_EXIT, tail: '' }), true);
+    assert.equal(refusedAsBusy({ code: 1, tail: 'Not restarting: the backend at http://localhost:8000 is unreachable, so running jobs cannot be checked.' }), false);
+    assert.equal(refusedAsBusy({ code: 1, tail: 'backend did not come back within 2 minutes' }), false);
+    assert.equal(refusedAsBusy({ code: 1, timedOut: true, tail: 'still running, retry' }), false);
   });
 
   test('no rules at all: Lead is asked once to work them out (never the owner), and nothing is run; a dev server that reloads by itself needs nothing', async () => {

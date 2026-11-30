@@ -67,6 +67,24 @@ export function refreshLine(input: { after: string; did: readonly string[]; ms: 
 /** The line said while it runs. */
 export const refreshingLine = (after: string): string => `Refreshing after ${after} merged…`;
 
+/** The quiet line while a refresh waits because the product refused it as busy (`refusedAsBusy`). */
+export const REFRESH_WAITS_LINE = 'Refresh waits: generation jobs are running';
+
+/** The exit code a refresh command may use to say "busy, try again later" (sysexits' EX_TEMPFAIL). */
+export const BUSY_EXIT = 75;
+
+/**
+ * Whether a refresh command refused because the product is busy, not because it is broken: it exited with `BUSY_EXIT`,
+ * or what it printed says work is still running (wan-editor's reload-daemons.sh: "Not restarting: 2 generation job(s)
+ * still running. Wait for them to finish, then retry.", exit 1). Such a refusal waits and is tried again.
+ */
+export function refusedAsBusy(done: { code: number | null; timedOut?: boolean; tail: string }): boolean {
+  if (done.timedOut || done.code === 0 || done.code === null) {
+    return false;
+  }
+  return done.code === BUSY_EXIT || /\bjobs?(?:\(s\))? (?:are |is )?still running\b|\bstill running\b.*\b(?:retry|try again)\b|\bbusy\b.*\b(?:retry|try again|later)\b/i.test(done.tail);
+}
+
 /** A merged slice as a refresh names it: its number ("03", from its plan's file), else its title in quotes. */
 export function sliceLabel(specPath: string | undefined, title: string): string {
   const number = specPath ? /^(\d+)/.exec(specPath.split('/').pop() ?? '')?.[1] : undefined;
