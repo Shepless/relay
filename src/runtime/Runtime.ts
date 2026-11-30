@@ -69,6 +69,8 @@ import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
+import { Blobs } from './store/Blobs';
+import { movePayloads, reclaimSpace, sweepBlobs } from './store/payloadMove';
 import { Worktrees } from './worktrees/Worktrees';
 import type { Worktree } from '../shared/contracts/worktrees';
 import { ToolServer } from './mcp/ToolServer';
@@ -190,7 +192,7 @@ export interface RuntimeDeps {
   commandShell?: 'login' | 'none';
   limits?: Partial<OrchestratorLimits>;
   /** Waiting times, shortened in tests. */
-  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number; /** How long after a knowledge check failed it is tried once more (ten minutes). */ upkeepRetryMs?: number; /** The new core's pipeline: its safety-net look, how long an agent may sit idle on a step, how long before something blocked is tried again. */ pipeline?: { tickMs?: number; staleMs?: number; retryMs?: number; answerMs?: number } };
+  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number; /** How long nothing may have been written, with no chat at work, before the room moved payloads left is given back (30 s). */ storeQuietMs?: number; /** How long after a knowledge check failed it is tried once more (ten minutes). */ upkeepRetryMs?: number; /** The new core's pipeline: its safety-net look, how long an agent may sit idle on a step, how long before something blocked is tried again. */ pipeline?: { tickMs?: number; staleMs?: number; retryMs?: number; answerMs?: number } };
 }
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
@@ -373,6 +375,7 @@ export class Runtime {
   /** The kinds of AI tool the team's agents run on. */
   private readonly runnerKinds: () => string[];
   private readonly recordsHome: string | undefined;
+  private readonly storeQuietMs: number;
   private stopping = false;
   /** When each usage limit that stopped work was last seen to start again, by AI tool (`carryOnWhenLimitsReset`). */
   private readonly limitsSeen = new Map<string, number>();
@@ -407,6 +410,11 @@ export class Runtime {
     this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });
     this.slicePlanOf = deps.slicePlan;
     this.journal = new JournalStore(this.core);
+    // (a project's pictures and long tool outputs are kept as files beside its store; one in memory keeps them in its rows)
+    if (deps.storePath !== ':memory:') {
+      this.journal.blobs = new Blobs(nodePath.join(nodePath.dirname(deps.storePath), 'blobs'));
+    }
+    this.storeQuietMs = deps.timing?.storeQuietMs ?? 30_000;
     this.orchestration = new OrchestrationStore(this.core);
     this.projectState = new ProjectState(this.core, this.core.clock);
     this.milestoneTags = new MilestoneTags(this.core);
@@ -1269,9 +1277,11 @@ export class Runtime {
         }
         // (an open chat asks only for what was written since its newest item; the totals tell it if it missed anything)
         const items = params.afterUpdatedAt === undefined ? journal.listItems(session.id, params.afterOrdinal) : journal.listItemsSince(session.id, params.afterUpdatedAt);
-        return { session, turns: journal.listTurns(session.id), items: params.slim ? items.map(slimItem) : items, draft: journal.getDraft(session.id), total: journal.itemTotals(session.id) };
+        // (what the chat shows whole: its pictures, read back from their files. Never a step's: a long chat is hundreds,
+        // and a step's output is read whole only when it is unfolded, by `session.item`)
+        return { session, turns: journal.listTurns(session.id), items: items.map((item) => journal.full(params.slim ? slimItem(item) : item, { steps: false })), draft: journal.getDraft(session.id), total: journal.itemTotals(session.id) };
       },
-      'session.item': (params) => journal.getItem(params.sessionId, params.itemId),
+      'session.item': (params) => ((item) => item && journal.full(item))(journal.getItem(params.sessionId, params.itemId)),
       'session.open': async (params) => {
         const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
         const opened = await sessions.open({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });
@@ -3062,6 +3072,51 @@ export class Runtime {
       this.core.log.info('worktrees.leftovers_removed', { count: removed.length });
     }
     return removed;
+  }
+
+  /**
+   * Big payloads out of the chat rows (docs/plans/performance.md, "Owner's morning", item 6), once the engine has
+   * started: the rows written before are moved, a batch at a time with the engine free between (`movePayloads`); the
+   * files no row names any more are removed (`sweepBlobs`); and the room is given back once, at a quiet moment
+   * (`reclaimSpace`: nothing written for `storeQuietMs` and no chat at work). Each start; a move cut short carries on.
+   */
+  async tidyPayloads(): Promise<{ moved: number; swept: number; reclaimed: 'incremental' | 'vacuumed' | 'none' | 'stopped' }> {
+    const blobs = this.journal.blobs;
+    if (!blobs) {
+      return { moved: 0, swept: 0, reclaimed: 'none' };
+    }
+    const stopped = () => this.stopping;
+    const move = await movePayloads({ core: this.core, blobs, stopped });
+    if (!move.done) {
+      return { moved: move.moved, swept: 0, reclaimed: 'stopped' };
+    }
+    // (files are dated by the disk: real time, not the engine's clock)
+    const swept = await sweepBlobs({ core: this.core, blobs, stopped, now: Date.now() });
+    if (move.moved || swept) {
+      this.core.log.info('store.payloads_moved', { rows: move.moved, files: move.files, swept });
+    }
+    // (a quiet moment: nothing written for a while, and no chat at work; looked for until there is one)
+    let written = Date.now();
+    const unwatch = this.core.onChange(() => (written = Date.now()));
+    try {
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, Math.max(10, Math.min(this.storeQuietMs, 5_000))).unref?.());
+        if (this.stopping) {
+          return { moved: move.moved, swept, reclaimed: 'stopped' };
+        }
+        if (Date.now() - written >= this.storeQuietMs && this.journal.countWorking() === 0) {
+          break;
+        }
+      }
+    } finally {
+      unwatch();
+    }
+    const started = Date.now();
+    const reclaimed = reclaimSpace(this.core);
+    if (reclaimed !== 'none') {
+      this.core.log.info('store.space_reclaimed', { how: reclaimed, ms: Date.now() - started });
+    }
+    return { moved: move.moved, swept, reclaimed };
   }
 
   /** Clears what usage readings left behind before they stopped leaving anything (see `pruneLeftovers`). Once, at start. */

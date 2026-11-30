@@ -638,23 +638,28 @@ export class SliceRecords {
     // The new core: its line, its tries and what holds it are its event list's (one rule each, in core/sliceLog.ts)
     const core = this.deps.ofCore?.(record);
     if (core) {
-      const working = record.state === 'building' || record.state === 'checking' || record.state === 'reviewing' || record.state === 'merging';
+      // (where it is, read from the same event list, at the same moment, as its line, its proof and how its checks stand
+      // (`core.review`): its chip, its steps and its checks never disagree, even before its record is written again)
+      const state = core.state;
+      const working = state === 'building' || state === 'checking' || state === 'reviewing' || state === 'merging';
+      const now = working ? live : null;
       // (held for the baseline: the sentence a slice waiting to start has; stopped by the owner: its word says it all, as for any stopped slice)
       const line = core.view.held?.kind === 'baseline' && core.waits ? core.waits : core.view.held?.kind === 'stopped' ? '' : (core.view.held?.text ?? core.view.line);
       // (its pull request was closed without being merged: the owner's choice between building it again and dropping it)
       const closed = pullRequest?.state === 'closed';
       return {
         ...record,
+        state,
         ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}),
-        live,
-        progress: working ? { stage: record.state as 'building' | 'checking' | 'reviewing' | 'merging', doing: core.view.held ? (core.view.held.kind === 'baseline' && core.waits ? core.waits : `${core.view.held.text} ${core.view.held.will}`.trim()) : live ?? (core.view.line || null), since: core.view.times.startedAt ?? record.updatedAt } : null,
+        live: now,
+        progress: working ? { stage: state, doing: core.view.held ? (core.view.held.kind === 'baseline' && core.waits ? core.waits : `${core.view.held.text} ${core.view.held.will}`.trim()) : now ?? (core.view.line || null), since: core.view.times.startedAt ?? record.updatedAt } : null,
         workChat: chat,
-        detail: record.state === 'done' ? (record.mergeCommit ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}` : 'merged') : record.state === 'failed' ? '' : line,
+        detail: state === 'done' ? (record.mergeCommit ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}` : 'merged') : state === 'failed' ? '' : line,
         tries: core.view.tries.builds ? { n: core.view.tries.builds, of: Math.max(core.view.tries.builds, 3) } : null,
         // (held after its check was passed, its merge is what is tried again; held before, its build: the step it stopped at)
-        retry: record.state === 'failed' ? (!closed && core.approved ? 'merge' : 'build') : null,
+        retry: state === 'failed' ? (!closed && core.approved ? 'merge' : 'build') : null,
         sentBack: [],
-        failure: record.state === 'failed' ? { owner: closed ? 'closed' : core.view.held?.again === 'replan' ? 'replan' : core.view.held?.declined ? 'declined' : null, branch: null, again: closed ? 'Building it again starts from its plan as it stands now, and puts up a new pull request.' : core.view.held?.again === 'replan' ? 'Lead writes a new plan for it first, then it is built and checked again. You are not asked to judge the code.' : core.view.held?.declined ? 'Building it again gives it back to its builder, told that you have read what it said. Putting it back to Planned removes its copy; it waits to be built from its plan.' : 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
+        failure: state === 'failed' ? { owner: closed ? 'closed' : core.view.held?.again === 'replan' ? 'replan' : core.view.held?.declined ? 'declined' : null, branch: null, again: closed ? 'Building it again starts from its plan as it stands now, and puts up a new pull request.' : core.view.held?.again === 'replan' ? 'Lead writes a new plan for it first, then it is built and checked again. You are not asked to judge the code.' : core.view.held?.declined ? 'Building it again gives it back to its builder, told that you have read what it said. Putting it back to Planned removes its copy; it waits to be built from its plan.' : 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
         core: core.view,
       };
     }

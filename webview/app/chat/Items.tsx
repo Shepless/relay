@@ -11,6 +11,8 @@ import { Markdown } from '../Markdown';
 import { Icon, RelayMark, STATE, elapsed, safeDecode, timing, useNow } from '../ui';
 import { LOOP_SAYS, Mark as NextMark, statusOfLoop, statusOfWork } from '../next/status';
 import { turnEndLabel, type TurnBlock } from './model';
+import { hasMoved, isSameOutput, previewOf } from '../../../src/shared/blobRef';
+
 
 /** What the items can ask of the view around them. */
 export interface ItemActions {
@@ -40,6 +42,8 @@ export interface ItemActions {
   /** Shows an HTML file an agent made as a page. */
   preview?(path: string): void;
   openJob?(runId: string): void;
+  /** One item whole (`session.item`): a step unfolded, whose long output the chat was given only the start of. */
+  wholeItem?(itemId: string): Promise<Item | undefined>;
 }
 
 export interface WorkerView {
@@ -357,13 +361,22 @@ const TOOL_STATE_LABEL: Record<string, string> = { pending: 'Waiting', running: 
 
 export function ToolRow({ item, actions }: { item: Item; actions: ItemActions }) {
   const [open, setOpen] = useState(false);
+  // (a step whose output is kept in a file comes with its start only: read whole when it is unfolded, and only then)
+  const [whole, setWhole] = useState<Item | undefined>(undefined);
   const state = typeof item.payload.state === 'string' ? item.payload.state : 'pending';
   const title = stepTitle(item);
   const locations = Array.isArray(item.payload.locations) ? (item.payload.locations as { path?: unknown; line?: unknown }[]).filter((location) => typeof location.path === 'string') : [];
-  const detail = toolDetail(item);
+  const shown = whole && whole.revision === item.revision ? whole : item;
+  const detail = toolDetail(shown);
+  const unfold = () => {
+    if (!open && shown === item && hasMoved(item.payload) && actions.wholeItem) {
+      void actions.wholeItem(item.itemId).then((read) => (read ? setWhole(read) : undefined));
+    }
+    setOpen(!open);
+  };
   return (
     <div className={`tool tool-${state}`} data-call={String(item.payload.callId ?? '')}>
-      <button type="button" className="tool-head" aria-expanded={open} disabled={!detail} onClick={() => setOpen(!open)}>
+      <button type="button" className="tool-head" aria-expanded={open} disabled={!detail} onClick={unfold}>
         <span className={`dot dot-${state}`} aria-hidden="true" />
         <span className="tool-title">{title.split('\n')[0]}</span>
         <span className="tool-state">{TOOL_STATE_LABEL[state] ?? state}</span>
@@ -385,13 +398,14 @@ function toolDetail(item: Item): string {
   const parts: string[] = [];
   for (const piece of Array.isArray(item.payload.content) ? (item.payload.content as any[]) : []) {
     if (piece?.type === 'content' && piece.content?.type === 'text') {
-      parts.push(String(piece.content.text));
+      parts.push(String(previewOf(piece.content.text)));
     } else if (piece?.type === 'diff' && typeof piece.path === 'string') {
       parts.push(`Changed ${piece.path}`);
     }
   }
-  if (!parts.length && item.payload.rawOutput !== undefined) {
-    parts.push(typeof item.payload.rawOutput === 'string' ? item.payload.rawOutput : JSON.stringify(item.payload.rawOutput, null, 2));
+  const raw = previewOf(item.payload.rawOutput);
+  if (!parts.length && raw !== undefined && !isSameOutput(raw)) {
+    parts.push(typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2));
   }
   const joined = parts.join('\n');
   return joined.length > 20000 ? `${joined.slice(0, 20000)}\n… (${joined.length - 20000} more characters)` : joined;

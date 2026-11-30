@@ -279,6 +279,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       stop: (id) => now().stop?.(id),
       openJob: (runId) => now().openJob?.(runId),
       preview: (path) => now().preview?.(path),
+      wholeItem: (itemId) => now().wholeItem?.(itemId) ?? Promise.resolve(undefined),
     };
   }, [cwd, agentName, workers, helping, sliceCard, linkOf]);
 
@@ -318,6 +319,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     },
     openFile,
     openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
+    wholeItem: (itemId) => bridge.request('session.item', { sessionId, itemId }).then((answer) => (answer.ok ? answer.value : undefined), () => undefined),
     answer: (questionId, answer) => {
       // (the same question has buttons in two places, and a double click is easy: one answer is sent)
       if (answered.current.has(questionId)) {

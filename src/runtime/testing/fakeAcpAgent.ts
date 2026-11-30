@@ -16,6 +16,7 @@
  *   {"stop": "max_tokens"}                 ends the turn with that stop reason
  *   {"fail": "text"}                       fails the turn with that error (as a tool says it is out of usage)
  *   {"echoPrompt": true}                   says back the whole prompt text it received
+ *   {"images": true}                       says `images: <sha256 of each picture's data, comma-separated>`
  *   {"folders": true}                      says the folders outside its working folder it was given
  *   {"unknown": true}                      sends an update of a kind Relay does not know
  *   {"context": {"used", "size"}}        reports how full the model's context is
@@ -44,6 +45,7 @@
 import { AgentSideConnection, PROTOCOL_VERSION, RequestError, ndJsonStream } from '@agentclientprotocol/sdk';
 import type { Agent, PromptRequest, PromptResponse } from '@agentclientprotocol/sdk';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -324,6 +326,8 @@ class FakeAgent implements Agent {
         await say(`folders: ${JSON.stringify(this.folders.get(sessionId) ?? [])}`);
       } else if (step.echoPrompt) {
         await say(text);
+      } else if (step.images) {
+        await say(`images: ${params.prompt.flatMap((part) => (part.type === 'image' ? [createHash('sha256').update(part.data).digest('hex')] : [])).join(',')}`);
       } else if (step.relay) {
         const args = fill(step.relay.args ?? {});
         const result = await this.relay(sessionId, step.relay.tool, args);

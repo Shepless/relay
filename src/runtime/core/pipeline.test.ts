@@ -241,6 +241,12 @@ suite('The new core: the slice pipeline', function () {
     const view = (await runtime.request('slices.list', { project: repo })) as { ok: true; value: { core?: { state: string; proof: string } }[] };
     assert.equal(view.value[0].core?.state, 'merged');
     assert.match(view.value[0].core?.proof ?? '', /^tests passed · Small check: Critic approved · merged as [0-9a-f]{7}$/);
+    // Where it is, as its chip and steps read it, comes from the same event list as how its checks stand, even while its
+    // record still says it was being checked (written again a moment later): done, nothing under way, its checks approved
+    runtime['core'].run("UPDATE slices SET state = 'reviewing' WHERE id = ?", slice?.id ?? '');
+    const lagging = runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>);
+    assert.deepEqual([record()?.state, lagging.state, lagging.live, lagging.progress, lagging.core?.review.stage, lagging.detail], ['reviewing', 'done', null, null, 'approved', `merged into ${slice?.mergedInto ?? 'your branch'} as ${slice?.mergeCommit}`]);
+    runtime['core'].run("UPDATE slices SET state = 'done' WHERE id = ?", slice?.id ?? '');
     const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
     assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged', 'Merged']);
     // The tests ran in the build copy, then on the merged result: never in the project folder

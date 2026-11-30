@@ -259,6 +259,14 @@ export class StoreCore {
     });
   }
 
+  /** Runs SQL that takes no values and gives no rows (a PRAGMA, a VACUUM), never inside a transaction of Relay's own. */
+  exec(sql: string): void {
+    if (this.depth > 0) {
+      throw new Error('not inside a transaction');
+    }
+    this.db.exec(sql);
+  }
+
   close(): void {
     if (!this.closed) {
       this.closed = true;

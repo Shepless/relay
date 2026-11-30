@@ -41,6 +41,8 @@ export class TestWorld {
   usageQuietMs = 0;
   /** How long after a knowledge check failed it is tried once more: a moment here. */
   upkeepRetryMs = 100;
+  /** How long the store must be quiet before the room moved payloads left is given back: a moment here. */
+  storeQuietMs = 50;
   /** The new core's pipeline, quick here: an idle agent is given up on, and something blocked tried again, in a moment. */
   pipelineTiming: { tickMs?: number; staleMs?: number; retryMs?: number; answerMs?: number; silentMs?: number } = { staleMs: 250, retryMs: 300, answerMs: 600 };
   /** Tests see what a restart leaves behind unless they set this (the product's default is to carry on). */
@@ -151,7 +153,7 @@ export class TestWorld {
       continueAfterRestart: this.continueAfterRestart,
       runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),
       readCodexUsage: async () => this.codexUsage,
-      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs, usageQuietMs: this.usageQuietMs, upkeepRetryMs: this.upkeepRetryMs, pipeline: this.pipelineTiming },
+      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs, usageQuietMs: this.usageQuietMs, storeQuietMs: this.storeQuietMs, upkeepRetryMs: this.upkeepRetryMs, pipeline: this.pipelineTiming },
     });
     this.opened.push(runtime);
     return runtime;

@@ -25,7 +25,7 @@ import { RemoveChoices } from './Remove';
 import { initialsOf } from '../projects';
 import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
-import { Changes, FileRow, splitActions } from '../kit';
+import { Changes, FileRow, SlideOver, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { HowPage, ProductPage, type ProductPick } from './Product';
@@ -553,6 +553,39 @@ suite('The plan: outcome, checks and tasks', () => {
     // A slice of the old path: its own ruling and evidence, as before
     assert.deepEqual(checkStandingOf(planned({}), { id: 'c', status: null }, 0, shown.slice(0, 1)), { word: 'Shown · waits for code review', tone: 'work' });
     assert.deepEqual(checkStandingOf(planned({}), { id: 'c', status: 'met' }, 0, []), { word: 'Met', tone: 'done' });
+  });
+
+  test('a merged slice of the pipeline: its page and its drawer show it done, from the same event list as its checks, with no work tone and no spinner anywhere on them', () => {
+    // (as the engine sends it: where it is (`record.state`, `shownAs`) and how its checks stand (`core.review`, `reviewOf`) read from one event list)
+    const core = { state: 'merged', held: null, line: '', tries: { noChange: 0, testsFailed: 0, round: 1, replans: 0, builds: 1 }, proof: 'tests passed (12) · normal check: Critic approved · merged as abc1234', review: { stage: 'approved', by: ['Critic'], findings: [] }, times: { startedAt: NOW - 30 * MIN, mergedAt: NOW - MIN, building: 0, testing: 0, checking: 0, held: 0 } };
+    const shown = ['drawer', 'why'].map((checkId, n) => ({ id: n + 1, checkId, kind: 'shown' as const, result: 'passed' as const, text: 'Shown in the product.', files: [], stamp: 't2', by: 'Coder', at: NOW - MIN, current: true }));
+    const merged = planned({
+      checks: [check('drawer', 'The drawer opens from any screen', 'product', null), check('why', 'A failed job says why', 'tests', null)],
+      evidence: shown,
+      acceptance: { total: 2 },
+      status: 'shipped',
+      line: 'Done · merged into your branch as abc1234',
+      record: record('done', { mergeCommit: 'abc1234', mergedInto: 'main', mergedAt: NOW - MIN, detail: 'merged into main as abc1234', live: null, progress: null, workChat: { sessionId: 'coder-7', agent: 'Coder' }, core }) as never,
+    });
+    const one = { ...entry('07'), slice: merged, phase: phaseOf(merged) };
+    assert.equal(one.phase, 'done');
+    const WORKING = /k-chip-work|k-spin|rl-step-now|rl-is-work|rl-evc-work|tone-work|waits for code review|Being checked|Merging/;
+    for (const tab of ['overview', 'evidence'] as const) {
+      const page = renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab={tab} onTab={noop} act={sliceAct} history={[]} now={NOW} />);
+      assert.match(page, /<span class="k-chip k-chip-done">Done<\/span>/, tab);
+      assert.doesNotMatch(page, WORKING, tab);
+      // (in the drawer, the same page under the drawer's bar)
+      const drawer = renderToStaticMarkup(<SlideOver label="Slice" onClose={noop}>{() => <SlicePage bridge={bridge} entry={one} tab={tab} onTab={noop} act={sliceAct} history={[]} now={NOW} />}</SlideOver>);
+      assert.match(drawer, /aria-label="Slice"/);
+      assert.match(drawer, /<span class="k-chip k-chip-done">Done<\/span>/, tab);
+      assert.doesNotMatch(drawer, WORKING, tab);
+    }
+    // Its Evidence heading counts its checks by the same reading as its card in a chat
+    const evidence = renderToStaticMarkup(<SlicePage bridge={bridge} entry={one} tab="evidence" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
+    assert.match(evidence, /<span>Checks<\/span><b class="[^"]*">2 of 2 checked<\/b>/);
+    const card = renderToStaticMarkup(<SliceCard entry={one} act={{} as SliceActions} now={NOW} onOpen={noop} />);
+    assert.match(card, /2 of 2 checked/);
+    assert.doesNotMatch(card, WORKING);
   });
 
   test('nothing waits to be agreed: a plan that can be built is up next, whether or not it was ever agreed, and builds from Build', () => {
