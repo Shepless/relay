@@ -158,7 +158,7 @@ suite('The new core: the slice pipeline', function () {
   const marker = (name: string) => path.join(world.dir, name);
   const record = (specPath = SPEC) => runtime.sliceRecords.get(repo, specPath);
   const events = (specPath = SPEC) => ((slice) => (slice ? runtime.pipeline.log.of(slice.id) : []))(record(specPath));
-  const kinds = (specPath = SPEC) => events(specPath).map((event) => (event.kind === 'state' ? `→${event.data.to}` : event.kind === 'held' ? `held:${event.data.kind}` : event.kind === 'agent_started' ? `${event.data.role}:${event.data.reason ?? event.data.ask ?? ''}` : event.kind === 'test' ? `test:${event.data.cannotStart ? 'cannot start' : event.data.exit}` : event.kind === 'verdict' ? `verdict:${event.data.verdict}${event.data.assumed ? ' (assumed)' : ''}` : event.kind === 'merge' ? `merge:${event.data.step}` : event.kind === 'replan' ? `replan:${event.data.step}` : event.kind === 'diff' ? `diff:${event.data.files}` : event.kind));
+  const kinds = (specPath = SPEC) => events(specPath).map((event) => (event.kind === 'state' ? `→${event.data.to}` : event.kind === 'held' ? `held:${event.data.kind}` : event.kind === 'agent_started' ? `${event.data.role}:${event.data.reason ?? event.data.ask ?? ''}` : event.kind === 'test' ? `test:${event.data.cannotStart ? 'cannot start' : event.data.exit}${event.data.merged ? ' (merged)' : ''}` : event.kind === 'verdict' ? `verdict:${event.data.verdict}${event.data.assumed ? ' (assumed)' : ''}` : event.kind === 'merge' ? `merge:${event.data.step}` : event.kind === 'replan' ? `replan:${event.data.step}` : event.kind === 'diff' ? `diff:${event.data.files}` : event.kind));
   const startOn = async () => {
     world.commands = tests;
     runtime = await world.start();
@@ -214,7 +214,7 @@ suite('The new core: the slice pipeline', function () {
     await startOn();
     await build();
     await merged();
-    assert.deepEqual(kinds(), ['begun', '→building', 'build:build', 'agent_ended', 'copy', 'diff:1', '→testing', 'test:0', '→checking', 'check', 'review:review', 'agent_ended', 'verdict:approve', 'round', 'approved', 'does_now:', 'agent_ended', 'does_now', 'merge:started', 'merge:merged', '→merged']);
+    assert.deepEqual(kinds(), ['begun', '→building', 'build:build', 'agent_ended', 'copy', 'diff:1', '→testing', 'test:0', '→checking', 'check', 'review:review', 'agent_ended', 'verdict:approve', 'round', 'approved', 'does_now:', 'agent_ended', 'does_now', 'merge:started', 'test:0 (merged)', 'merge:merged', '→merged']);
     assert.equal(read('a.txt'), 'built\n');
     assert.equal(subjects().length, 2, subjects().join(' | '));
     assert.equal(git('status', '--porcelain'), '');
@@ -228,7 +228,7 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(view.value[0].core?.state, 'merged');
     assert.match(view.value[0].core?.proof ?? '', /^tests passed · Small check: Critic approved · merged as [0-9a-f]{7}$/);
     const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
-    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged']);
+    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged', 'Merged']);
     // The tests ran in the build copy, then on the merged result: never in the project folder
     assert.equal(tests.calls.some((call) => call.cwd === repo), false);
   });
@@ -280,7 +280,7 @@ suite('The new core: the slice pipeline', function () {
     await startOn();
     await build();
     await merged();
-    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:0', '→checking', 'review:review', '→merged']);
+    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:0', '→checking', 'review:review', 'test:0 (merged)', '→merged']);
     const fix = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.reason === 'tests');
     assert.match(fix[0].data.brief ?? '', /1 failing: parser\n/);
     assert.match(fix[1].data.brief ?? '', /1 failing: parser again\n/);
@@ -356,6 +356,42 @@ suite('The new core: the slice pipeline', function () {
     assert.deepEqual(questions(), []);
   });
 
+  test('an agent silent in the middle of its reply is not left there: Relay ends that go, says so in the list, and gives the step again', async () => {
+    // (tiktok, 2026-11-30: a real reviewer waited 45 minutes on a test run of its own that never ended; Relay's health
+    // look noted "an agent has been in the middle of a reply without doing anything", and the slice sat in Checking)
+    const count = marker('critic-silent');
+    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 4000, tickMs: 200 };
+    world.agents.Critic.onDispatch = steps({ say: 'Waiting for my test run to finish.', nth: { file: count, is: [1] } }, { hang: true, nth: { file: count, is: [1] } }, verdictOf('approve', undefined, { nth: { file: count, is: [2, 3] } }));
+    await startOn();
+    await build();
+    await merged();
+    const asks = events().filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review');
+    assert.deepEqual(asks.map((event) => event.data.why ?? 'verdict'), ['silent', 'verdict']);
+    const said = events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text);
+    assert.equal(said.filter((text) => /^Critic was in the middle of a reply and had done nothing for 1 minutes: Relay ended that go, and gives the step again$/.test(text)).length, 1, said.join(' | '));
+    assert.deepEqual(kinds().filter((kind) => /^verdict/.test(kind)), ['verdict:approve']);
+    assert.deepEqual(questions(), [], 'nothing is asked of the owner');
+  });
+
+  test('an agent that waits on the owner in the middle of its reply is not silent: its go is not ended, however long the owner takes', async () => {
+    world.permissions = 'ask';
+    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 1500, tickMs: 200 };
+    world.agents.Coder.onDispatch = steps({ permission: { id: 'p1', title: 'Run the migration', kind: 'execute' }, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    await build();
+    await waitFor('its builder to ask', () => questions().length === 1);
+    // (well past the silence Relay allows an agent that is merely stuck)
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    assert.equal(events().some((event) => event.kind === 'agent_ended'), false, kinds().join(' '));
+    assert.equal(events().some((event) => event.kind === 'note' && /had done nothing/.test(event.data.text)), false);
+    const asked = questions()[0];
+    const answered = await runtime.request('session.answer', { sessionId: asked.sessionId, questionId: asked.itemId, answer: { optionId: 'allow' } });
+    assert.equal(answered.ok, true, JSON.stringify(answered));
+    await waitFor('its build to end', () => events().some((event) => event.kind === 'agent_ended' && event.data.role === 'build'));
+    assert.deepEqual(events().filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build').map((event) => event.data.ok), [true], kinds().join(' '));
+    assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length, 1, 'the build was given once');
+  });
+
   test('a reviewer that never gives a verdict is no objection for a small check: said plainly in its proof, and it is merged', async () => {
     world.agents.Critic.onDispatch = steps({ say: 'I think it is fine.' });
     await startOn();
@@ -371,7 +407,7 @@ suite('The new core: the slice pipeline', function () {
     await startOn();
     await build();
     await merged();
-    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|verdict|round|approved|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:0', '→checking', 'review:review', 'verdict:approve_with_fixes', 'round', '→building', 'build:small', '→testing', 'test:0', '→checking', 'approved', '→merged']);
+    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|verdict|round|approved|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:0', '→checking', 'review:review', 'verdict:approve_with_fixes', 'round', '→building', 'build:small', '→testing', 'test:0', '→checking', 'approved', 'test:0 (merged)', '→merged']);
     assert.match((events().find((event) => event.kind === 'agent_started' && event.data.reason === 'small') as LogEvent<'agent_started'>).data.brief ?? '', /1\. \[Small\] a\.txt:1: Name the constant\. \(from Critic\)/);
   });
 
@@ -403,7 +439,15 @@ suite('The new core: the slice pipeline', function () {
     await merged();
     assert.deepEqual(subjects(), ['01-parser', 'Changes made outside Relay', 'start']);
     assert.match(read('a.txt'), /^built by /);
-    assert.equal(runtime.orchestration.listTasks(record()?.runId as string).some((task) => task.title.startsWith('Settle a clash')), true);
+    const settle = runtime.orchestration.listTasks(record()?.runId as string).filter((task) => task.title.startsWith('Settle a clash'));
+    assert.equal(settle.length, 1);
+    // Its builder settles it and simply ends its reply, as a real one does: nothing is reported, nobody is asked for a report
+    assert.match(settle[0].spec, /Then end your reply\./);
+    assert.doesNotMatch(settle[0].spec, /report_done/);
+    assert.equal(settle[0].state, 'completed');
+    const chat = runtime.orchestration.listDispatches(settle[0].id)[0].sessionId as string;
+    assert.equal(runtime.journal.listItems(chat).some((item) => item.kind === 'user_message' && /\[not_finished\]/.test(String(item.payload.text))), false, 'it was not told off for not reporting');
+    assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text.replace(/[0-9a-f]{7}/, 'COMMIT')), ['it changes a.txt, which work merged before it changed too: Coder settled the clash in its own copy', '1 file was changed outside Relay and committed as COMMIT: a.txt.']);
     assert.deepEqual(questions(), []);
   });
 
@@ -437,6 +481,34 @@ suite('The new core: the slice pipeline', function () {
     await merged();
     assert.equal(events().some((event) => event.kind === 'agent_ended' && !event.data.ok), true, 'the go that was cut off is on record');
     assert.deepEqual(subjects(), ['01-parser', 'start']);
+  });
+
+  test('Relay is killed while the builder works, and carries on at the next start (the product\'s way): the builder is told to simply end its reply, and a report it makes all the same wakes nobody', async () => {
+    // (what a real builder did, 2026-11-29: told "report with report_done" after the restart, it did, and Lead was woken for a reply with nothing to do)
+    const count = marker('coder-count');
+    world.continueAfterRestart = true;
+    world.agents.Coder.onDispatch = steps({ wait: 60000, nth: { file: count, is: [1] }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    world.agents.Coder.onMail = steps({ write: { path: 'a.txt', text: 'built\n' } }, { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'Built the parser.', doesNow: 'The parser reads a file.' } } });
+    await startOn();
+    await build();
+    await waitFor('the builder to be at work', () => fs.existsSync(count));
+    await runtime.shutdown();
+    runtime = await world.start();
+    await merged();
+    assert.deepEqual(subjects(), ['01-parser', 'start']);
+    const run = runtime.orchestration.getRun(record()?.runId as string);
+    const builder = runtime.orchestration.listRunDispatches(run?.id as string)[0].sessionId as string;
+    const told = runtime.journal.listItems(builder).filter((item) => item.kind === 'user_message').map((item) => String(item.payload.text));
+    assert.equal(kinds().includes('copy'), true, 'how its copy was made ready is still said, though Relay restarted since it was made');
+    assert.match(told[1], /^\[restart\] You were cut off/);
+    assert.match(told[1], /simply end your reply/);
+    assert.doesNotMatch(told[1], /report_done/);
+    // Lead's chat, which is in charge of the job, was sent nothing and made no reply
+    const lead = run?.coordinatorSessionId as string;
+    assert.deepEqual(runtime.orchestration.inbox(lead).filter((message) => message.type === 'worker_done'), []);
+    assert.deepEqual(runtime.journal.listTurns(lead), []);
+    assert.equal(record()?.doesNow, 'The parser reads a file.');
+    assert.deepEqual(questions(), []);
   });
 
   test('the builder runs out of allowance mid-build: the step goes to what it runs on next, in the same copy', async () => {
@@ -480,5 +552,92 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(heldOf(events())?.kind, 'stopped');
     assert.equal(stateOf(events()), 'building');
     assert.equal(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').length, 1, 'its copy, with its work, is kept');
+  });
+
+  // What the first run with real agents showed, or left to be closed (docs/plans/relay-core.md, "Proved with a real agent")
+
+  test('the tests run on the merged result are in the slice\'s list: its Activity says them under Merged, and they are no try of its builder\'s', async () => {
+    await startOn();
+    await build();
+    await merged();
+    const runs = events().filter((event): event is LogEvent<'test'> => event.kind === 'test');
+    assert.deepEqual(runs.map((event) => !!event.data.merged), [false, true]);
+    assert.equal(runs[1].seq > (events().find((event) => event.kind === 'merge' && event.data.step === 'started') as LogEvent).seq, true);
+    assert.equal(triesOf(events()).testsFailed, 0);
+    const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
+    assert.deepEqual(activity.value.filter((entry) => entry.step === 'Merged').map((entry) => entry.text.replace(/[0-9a-f]{7}/, 'COMMIT')), ['ran npm test on the merged result · passed', 'added it to the project as COMMIT']);
+  });
+
+  test('tests that fail on the merged result are said in the list as that, and do not use up the builder\'s three tries', async () => {
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    // (the baseline, its copy, then the merged result fails once and passes once its builder has looked)
+    tests.results = [{ code: 0 }, { code: 0 }, { code: 1, tail: '1 failing: once merged\n' }, { code: 0 }];
+    await startOn();
+    await build();
+    await merged();
+    const runs = events().filter((event): event is LogEvent<'test'> => event.kind === 'test');
+    assert.deepEqual(runs.map((event) => `${event.data.exit}${event.data.merged ? ' merged' : ''}`), ['0', '1 merged', '0 merged']);
+    assert.equal(runs[1].data.tail, '1 failing: once merged\n');
+    assert.equal(triesOf(events()).testsFailed, 0, 'a failure on the merged result is the merge\'s to settle, not one of the three tries');
+    // Who looked, and what it found, is a line of the list between the two runs (the real run, 2026-11-30: the list went from "failed" to "passed" with nothing between)
+    const kinds = events().filter((event) => event.kind === 'note' || (event.kind === 'test' && event.data.merged));
+    assert.deepEqual(kinds.map((event) => event.kind), ['test', 'note', 'test']);
+    assert.match((kinds[1] as LogEvent<'note'>).data.text, /^the tests failed on the merged result: Coder looked, in its own copy\. \S/);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('a reviewer that changes files during its check: they are put back as they were when the tests passed, said in the list, and its verdict stands', async () => {
+    // (Critic is not read only here, as an agent of the owner's own may not be: nothing but the pipeline puts its edits back)
+    world.agents.Critic.onDispatch = steps({ write: { path: 'a.txt', text: 'tidied by the reviewer\n' } }, { write: { path: 'extra.txt', text: 'a file the reviewer added\n' } }, verdictOf('approve'));
+    await startOn();
+    await build();
+    await merged();
+    assert.equal(read('a.txt'), 'built\n', 'what was tested is what was merged');
+    assert.equal(fs.existsSync(path.join(repo, 'extra.txt')), false);
+    const note = events().find((event): event is LogEvent<'note'> => event.kind === 'note' && /during its check/.test(event.data.text));
+    assert.equal(note?.data.text, '2 files were changed in its copy during its check (a.txt, extra.txt): put back as they were when the tests passed. A check only looks');
+    assert.deepEqual(kinds().filter((kind) => /^verdict/.test(kind)), ['verdict:approve']);
+    assert.equal(git('show', '--name-only', '--format=', 'HEAD'), 'a.txt');
+    assert.deepEqual(questions(), []);
+  });
+
+  test('a builder asks Lead something and ends its reply to wait: it is still at its step, the answer wakes it, and it is not given the build a second time', async () => {
+    // (the wait for an answer is longer than an idle agent is given: an agent that waits for an answer is not idle)
+    world.agents.Coder.onDispatch = steps({ relay: { tool: 'ask', args: { question: 'Tabs or spaces?' } }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    world.agents.Coder.onMail = steps({ write: { path: 'a.txt', text: 'built\n' } });
+    world.agents.Lead.onMail = steps({ wait: 1500 }, { relay: { tool: 'reply', args: { messageId: '$message', body: 'Spaces.' } } });
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(kinds().filter((kind) => /^(build|agent_ended|held)/.test(kind)).slice(0, 2), ['build:build', 'agent_ended']);
+    assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length, 1, 'the build was given once');
+    assert.equal(events().some((event) => event.kind === 'agent_ended' && !event.data.ok), false, 'nobody was given up on');
+    assert.equal(read('a.txt'), 'built\n');
+    assert.deepEqual(questions(), []);
+  });
+
+  test('a builder asks Lead something and Lead gives no answer: Relay answers in its place, the builder decides and carries on, and the owner is asked nothing', async () => {
+    world.agents.Coder.onDispatch = steps({ relay: { tool: 'ask', args: { question: 'Tabs or spaces?' } }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    world.agents.Coder.onMail = steps({ write: { path: 'a.txt', text: 'built\n' } });
+    world.agents.Lead.onMail = steps({ say: 'A good question.' });
+    await startOn();
+    await build();
+    await merged();
+    assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length, 1, 'the build was given once');
+    const builder = runtime.orchestration.listRunDispatches(record()?.runId as string)[0].sessionId as string;
+    const told = runtime.journal.listItems(builder).filter((item) => item.kind === 'user_message').map((item) => String(item.payload.text));
+    assert.match(told[1], /Nobody could answer your question in time\. Decide it yourself/);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('what it does now, when its builder says nothing: the plan\'s own outcome, never its title', async () => {
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED });
+    world.slicePlan = () => ({ title: 'The parser', outcome: 'You can open a file and read it line by line.', lanes: [], reviewers: ['Critic'] });
+    await startOn();
+    await build();
+    await merged();
+    const said = events().find((event): event is LogEvent<'does_now'> => event.kind === 'does_now');
+    assert.deepEqual(said?.data, { text: 'You can open a file and read it line by line.', from: 'plan' });
+    assert.equal(record()?.doesNow, 'You can open a file and read it line by line.');
   });
 });

@@ -321,6 +321,11 @@ export class JournalStore {
     return this.core.get<{ items: number; revisions: number }>('SELECT COUNT(*) AS items, COALESCE(SUM(revision), 0) AS revisions FROM items WHERE session_id = ?', sessionId) as { items: number; revisions: number };
   }
 
+  /** When anything was last written in a chat (a word, a step of a tool, a question): its newest item's time; null for a chat with nothing in it. */
+  lastWrittenAt(sessionId: string): number | null {
+    return this.core.get<{ at: number | null }>('SELECT MAX(updated_at) AS at FROM items WHERE session_id = ?', sessionId)?.at ?? null;
+  }
+
   /**
    * When the newest thing in a chat that the owner can see was written; null for a chat with nothing to show. The one
    * rule for "can be seen": a message, a reply, a step, changed files or a question that was asked. Never a notice

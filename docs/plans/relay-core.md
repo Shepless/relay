@@ -1,7 +1,7 @@
 # Relay's core, rebuilt: plan, build, merge, release without falling over
 
-Status: **the seven decisions answered by the owner (2026-11-29). Built so far (2026-11-29; not yet run with a real
-agent on a real project, a real `gh` or a real release): stage 1 (build copies and the merge), stage 2 (the
+Status: **the seven decisions answered by the owner (2026-11-29). Built so far (2026-11-29; run with real agents on frozen copies of Pocket Notes, and on copies of tiktok and
+wan-editor as they really are, both below; not yet with a real `gh` or a real release): stage 1 (build copies and the merge), stage 2 (the
 baseline) and stage 3 (the six-state pipeline on the event list), switched on per project (off for the projects
 Relay already has, on for new ones; Settings › General), and shown on the screens (Ready to build, Relay's notes);
 decisions 1 and 7 for every project (nothing gates a merge, no workflows, knowledge keeps itself up to date,
@@ -177,6 +177,281 @@ Behind the screens there is today, one project switched over at a time, each abl
 
 Order of projects: the three sandboxes, tiktok, wan-editor, argus last. The nightly real run starts in stage 1 and
 grows with each stage.
+
+## Proved with a real agent (2026-11-29/30)
+
+`scripts/live-core.mjs`, on `feat/core`, the evening of 2026-11-29 (22:46 to 23:09 UTC). Real agents: Coder on
+Claude Code (sonnet, low effort, set in the throwaway home), Reviewer and UIDesigner as shipped (Antigravity,
+gemini-4-carbon). The engine was the app's own bundle, started outside the app on a throwaway Relay home; each
+scenario on its own frozen copy of Pocket Notes (`relay-sandbox-notes` at c1d7815, cloned locally, its remote
+removed). Nine slices were built in all (eight, and the dependency scenario once more on the build as committed);
+every one reached Merged at the first go, with no hold and nothing asked of the owner.
+
+| Scenario | Slice | Result | To Merged | Build | Test | Check | Copy ready | Replies (time at work) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| dirty | Count the words in a note | PASS | 33 s | 16 s | 0.4 s | 17 s | 0.1 s | Coder 2 (15 s), Reviewer 1 (12 s) |
+| straight | Show a count of notes in the heading | PASS | 184 s | 25 s | 1.3 s | 158 s | 0.1 s | Coder 2 (22 s), Reviewer 1 (145 s), UIDesigner 1 (25 s) |
+| straight | Tidy the spaces in a note when it is saved | PASS | 49 s | 21 s | 1.6 s | 26 s | 0.2 s | Coder 2 (16 s), Reviewer 1 (13 s) |
+| crash | The first letters of a note | PASS | 52 s | 32 s | 0.5 s | 19 s | not said | Coder 2 (26 s), Reviewer 1 (16 s), and Lead 1 (see 1) |
+| dependency | A link name for a note | merged; one check of the script's own was wrong (see 6) | 179 s | 19 s | 1.0 s | 159 s | 0.0 s | Coder 2 (18 s), Reviewer 1 (155 s) |
+| upgrade | Find a note that shouts | PASS | 32 s | 16 s | 0.3 s | 16 s | 0.0 s | Coder 2 (14 s), Reviewer 1 (12 s) |
+| clash (after the fixes) | Count the pinned notes | PASS | 57 s | 16 s | 0.3 s | 41 s | 0.0 s | Coder 3 (35 s), Reviewer 1 (15 s) |
+| crash (after the fixes) | The first letters of a note | PASS | 40 s | 21 s | 0.2 s | 19 s | not printed | Coder 3 (20 s), Reviewer 1 (14 s) |
+| dependency (as committed, dcaa435) | A link name for a note | PASS | 185 s | 21 s | 0.7 s | 163 s | 0.0 s | Coder 2 (21 s), Reviewer 1 (159 s) |
+
+- **The baseline** ran for real in every scenario: 0.2 to 0.5 s for Pocket Notes as it is (nothing to install,
+  `node --test notes/`, 56 tests), 1.2 s with a real `npm ci`. The recipe came from the project's own files each
+  time; no agent was asked.
+- **Measured, not trusted**, after every scenario: main has exactly one commit per slice, titled with the slice's
+  title, changing only files in its lanes, with a test that proves it; the project's tests pass on a fresh clone
+  of main; the folder is clean and on main, with no branch and no `.relay/` left; the slice's list reads Building
+  → Testing → Checking → Merged with no hold.
+- **dirty:** an edit to a tracked file, an untracked file and a staged file, written into the folder while the
+  slice was being checked, were committed as "Changes made outside Relay" (3 files, in Relay's name) and said
+  afterwards; nothing was lost.
+- **crash:** the engine was killed with SIGKILL one step into the build. Started again, the builder's chat was
+  picked up where it was, and the slice was merged with one commit.
+- **dependency:** the slice added a `file:` package to `package.json` and the lockfile. Relay saw the packages
+  change and installed in its copy before the tests ("packages changed: installed in 0.7 s"); the merged result
+  was tested with it; the baseline's record moved on without a second run; the next build's copy had the package
+  from the kept set, in 27 ms. No network.
+- **upgrade:** the project started in the old state (`.relay/` tracked, then moved out the old way: git refused
+  `git rm --cached` and five `.relay/` entries were left staged, with `.relay/` still in the folder), with a
+  store from before the new core, so the new core was off. The start put the folder right; the new core was
+  switched on; the baseline passed; the slice was merged with no refusal.
+- **clash:** while the slice was checked, another tool added a function of its own at the same place of the same
+  file and its name to the same line. The outside change was committed, and the builder settled the clash in its
+  own copy in one reply; main holds both, working.
+- **What the watch list asked.** A real builder ends its reply without `report_done`: 9 of 9. Real reviewers
+  call the `verdict` tool: 10 of 10, the first time asked. The idle rule was never tripped by a real agent, but see
+  4. Copies were ready in 0.0 to 0.2 s; a real 848 MB `node_modules` (27,000 files) clones copy-on-write in 3.6 s
+  on this machine, measured apart. No extra baseline ran after a merge.
+- **Cost:** the AI tools report no tokens or price for a reply, only how full the context is. A slice took two
+  short replies of Coder's and one of each reviewer's.
+
+### What it found, and what was done
+
+1. **A builder that reports wakes Lead for nothing (seen: crash).** After the restart the builder was told "report
+   with report_done", the old protocol; it did; with nobody of this run of Relay waiting on the task, the report
+   was mailed to the chat in charge, and Lead made a reply with nothing to do. On the owner's own agents that is
+   a reply of Lead's most expensive model for a slice, and a Lead with something to act on. *Fixed:* a step of
+   the pipeline never mails the chat in charge, whoever gave it; a builder carried on after a restart is told to
+   simply end its reply. The real run now fails when Lead makes a reply and nothing was re-planned.
+2. **The start after a crash took 22 s (seen: crash).** Lead's chat, which had never been used, was started again
+   "to be there when its helpers report", and its resume failed twice. *Fixed:* a job of the pipeline does not
+   have its chat started at a restart. Measured after: 2 s.
+3. **The merge still depended on a report (found from every builder reporting nothing; reproduced with a
+   scripted agent).** Tests failing on the merged result went to the builder, and its fix counted only if it
+   called `report_done`: one that fixed it and ended its reply left the slice held for the owner. A clash waited
+   for a report too, and told the builder off for not giving one. *Fixed:* both are steps that end with the
+   reply; what was left is measured. Proved live by the clash scenario: settled in one reply.
+4. **An agent that waits for an answer was taken for an idle one (found from the watch list; reproduced with a
+   scripted agent; no real builder asked anything).** A builder that asks Lead with `ask` and ends its reply, as
+   it is told to, was given up on after 5 seconds, given the build again, and after three goes the slice was held
+   for the owner. *Fixed:* waiting for an answer is not idle; when Lead's chat is at rest and gave none, Relay
+   answers in its place after two minutes.
+5. **After a restart a slice no longer said how its copy was made ready (seen: crash).** It was kept in memory
+   only. *Fixed:* it is kept with the copy.
+6. **The script's own check of the kept packages looked in the wrong folder** (dependency). Corrected, and the
+   scenario run again on the build as committed: the new set holds the package, and so does the next build's copy.
+7. **Closed while here (stage 3's known gaps):** the tests run on the merged result are in the slice's list; a
+   reviewer that changes files has them put back as they were tested; "does now" falls back to the plan's
+   Outcome, never its title.
+
+Each fix has a test with a scripted agent that does what the real one did (`pipeline.test.ts`).
+
+### What is not proven
+
+(As it stood after the first run. The second run, below, closed the first two in part.)
+
+- **The owner's real projects.** Nothing here ran on wan-editor, argus or tiktok. The baseline on a real project
+  (a real install of size, tests that need settings, ports or data) is where 8 of 9 failed test runs in the
+  evidence came from, and it has only been proved on Pocket Notes. `node scripts/live-core.mjs straight --dry
+  --source <project> --records <its records>` runs just the baseline on a frozen copy, with no agent, unless the
+  project's own files give no recipe that passes, when Lead is asked.
+- **The paths a slice takes when something goes wrong, with a real agent:** tests that fail after a build,
+  changes asked for by a reviewer, small fixes, a re-plan by Lead, a reviewer that gives no verdict, an agent out
+  of allowance, tests failing on the merged result, a builder that asks Lead something. Each is proved with a
+  scripted agent only. Nine small, clear slices gave none of them the chance.
+- **Lead planning the slices.** The plans were written as files, in today's format.
+- **The branch that will be released.** This ran on `feat/core`. The other branch has since merged stages 1 and 2
+  and changed what gates a merge; the merged build has to be run through this script before it is trusted.
+- **The screens.** The script asks the engine what a window asks; no window was open.
+- Not changed: a slice's commit lists each file with "no reason given" when its builder reports nothing, which
+  is now every file of every slice.
+
+## Proved on copies of the owner's real projects, and on the paths that go wrong (2026-11-29/30, second run)
+
+`scripts/live-core.mjs port` and five new scenarios (`tests`, `bar`, `together`, `question`, `replan`), on
+`feat/core`, 23:44 to 00:51 UTC. The machine was busy throughout (load 19 to 25 on 11 cores, 18 GB of memory nearly
+all in use: the owner's own agents were working on both projects in the installed app): every time below was
+measured under that, and is an upper bound.
+
+### How a real project was copied (the `port` scenario)
+
+- **The project as it really is**, not a clean clone: `cp -c -R` of the whole folder (copy-on-write: tiktok 141 MB
+  in 1.6 s, wan-editor 4.1 GB in 3.2 s), with its ignored files, installed packages, virtual environment, data and
+  leftover `.relay/`. In the copy only: the remote removed; git's own list of the real build copies cleared (5 or 6
+  for tiktok: `git worktree remove` in the copy would otherwise delete the real folders); credential files removed
+  (tiktok: the 8 files of `.secrets/`; wan-editor: `data/ig-cookies.txt`); `.env` kept with every value blanked but
+  its ports, so the recipe still finds it. Nothing was run in the original folders.
+- **Relay's own data for it:** the store backed up with SQLite's own backup while the app ran (tiktok 22 MB in
+  0.1 s, wan-editor 507 MB in 2.9 s), the records with their git history, and the owner's agents, knowledge, rules,
+  workflows and settings, in a throwaway home under the copy's own id (the id is a hash of the folder's path).
+- **A copied store cannot be started as it is.** Read from the code before anything was started, and the reason the
+  scenario does what follows: at a start, Relay stops every process the store records as running and still finds
+  alive (tiktok's store recorded 120: the owner's working agents), carries on every chat that was cut off, in its
+  AI tool's own session, in the folder the store names, and removes build copies by their recorded path. So in the
+  copied store only: the processes are forgotten, each chat's place in its AI tool is forgotten, work in flight is
+  marked stopped (tiktok: 3 slices building or being reviewed; wan-editor: none), the build queue is emptied
+  (tiktok's held 10 slices), and every path to the real project and the real Relay home is rewritten to the copy's
+  (1,681 values for tiktok, 19,170 for wan-editor; none left, checked). The start then began no reply and no
+  process by itself, on either project. **What this leaves unproven:** carrying work in flight across the switch.
+- One setting of the owner's was changed in the throwaway home (knowledge upkeep off: it starts agents by itself).
+  The engine was given a docker compose project name of its own: tiktok's `docker-compose.yml` names its project
+  `tiktok-dev`, so any `docker compose` command run in a copy of it reaches the owner's running containers.
+
+### tiktok (7308535, 71 planned slices, 9 slice records)
+
+| What | Measured |
+| --- | --- |
+| The store brought up to this build | version 29 to 41 (migrations 30, 31, 32, 40, 41), no error; the engine was ready in 1.4 s |
+| Staged leftovers | none staged, none in the index after the start |
+| The leftover `.relay/` folder (76 files) | left, as designed: "the project's .relay/ is kept: a file in it is not in Relay's records, or newer than the records' copy (worktrees.json)". The installed app wrote `worktrees.json` there after the records had moved out; nothing brings it into the records, so the folder stays for good. Said only in the log |
+| The plan and the history | 14 milestones, 71 slices, read the same; the 6 done slices are shown done; the 3 slice records that changed are the 3 this run had stopped |
+| The baseline, on this build | **"installs, no tests"** in 5.4 to 8.8 s. Recipe: `{"install":["npm --prefix frontend ci"],"test":null,"link":[".venv"],"copy":[".env"],"ports":[RELAY_PRODUCT_PORT 5175, DEV_BACKEND_PORT 8001, DEV_FRONTEND_PORT 5175],"data":[]}`; hooks skipped: commit-msg. **Wrong:** tiktok has two test suites, behind `make test` (in containers). Fixed, see below |
+| Copy ready | cold (a real `npm ci`) 5.5 to 7.6 s; the spare made from the kept packages 1.8 to 2.0 s; a build takes the spare at once |
+| Changes made outside Relay | the real folder had nothing uncommitted. A file left in the folder during the build was committed as "Changes made outside Relay" at the first merge and said afterwards; nothing lost |
+
+**Two real slices of its own roadmap, built side by side** (Safety fixes 06 and 12: the two the owner's own agents
+were on that night). Coder on Claude Code (sonnet, medium), Security as the plans name it (Antigravity), Lead on
+sonnet. Both ended **Merged with nothing asked of the owner**, one commit each, the folder clean.
+
+| Slice | To Merged | What happened |
+| --- | --- | --- |
+| 06 Unified stateless CDN transport | 64 min (building 16 min, checking 47 min) | Built (7 files, +448 −139). Security, first round: changes needed, a real hole ("URL userinfo bypasses credential-header enforcement and sends an Authorization: Basic header on the wire"). The builder fixed it (4 files, +86 −16); Security approved; merged |
+| 12 Presence-only MQTToT connect policy | 64 min (building 17 min, checking 47 min) | Built (4 files, +235 −42). Security: changes needed, twice (the slice's own tests fail in the containers: "71 passed, 2 failed", then "72 passed, 1 failed"). After two rounds **Lead re-planned it** (50 s); built again; Security: changes needed once more; fixed; approved. The merge was then held twice, by itself: "Your data could not be backed up: service "db" is not running So it was not merged: it is tried again once the backup works." (the copy has no database to back up: this run took the backup command out of the copy's records, and the next try merged) |
+
+What the two slices showed:
+
+1. **With no test command, Testing is empty and the check does the tests' work.** "tests: none" five times; each
+   failing test cost a round of a 10 to 18 minute security review, and two of those rounds are what sent slice 12
+   to a re-plan. With `make test` as the recipe's test they go back to the builder as failing tests.
+2. **A reviewer sat 40 minutes in the middle of its reply with nothing written** (06, a go of 45
+   minutes in all: it waited on a test run in containers that never ended; two runs in one copy share one test
+   database, and a run whose `make` is killed leaves its container running).
+   Relay's health look noted "An agent has been in the middle of a reply without doing anything for 15 minutes or
+   more" every three minutes, and the pipeline did nothing. It went on ten minutes after this run stopped the stray
+   container by hand. Fixed, see below.
+3. **tiktok's own commit rule refuses every commit the new core made.** `tools/commit-check.sh 7308535..main`:
+   "3 bad subject(s)": the two slices' titles and "Changes made outside Relay" are not `type(scope): subject`. The
+   installed app's commits on tiktok are the builders' own (`feat(security): …`); the new core's are the slice's
+   title. tiktok's CI runs that check on every pull request. **Not fixed: it is a decision** (see Fit to switch on).
+4. **What was merged is sound.** tiktok's own tests, run by this script on the copy's main afterwards
+   (`make test`, in containers of the copy's own): exit 0 in 373 s; 1,323 backend tests and 187 frontend tests
+   passed. That is also what tiktok's baseline and every slice's Testing will cost with the fix below: about six
+   minutes on a busy machine.
+
+### wan-editor (1ec6223, 52 planned slices, 45 slice records, a 507 MB store)
+
+| What | Measured |
+| --- | --- |
+| The store brought up to this build | version 29 to 41, no error; ready in 3.2 to 4.4 s |
+| Staged leftovers | none |
+| The leftover `.relay/` folder (one file) | removed at the start: every file was safely in the records |
+| The plan and the history | 16 milestones, 52 slices (45 done, 6 agreed, 1 draft); all 45 slice records unchanged across the start |
+| The baseline | **passed** in 303 s. Recipe: `{"install":["npm --prefix backend ci","npm --prefix frontend ci"],"test":"bash scripts/dev/ship-checks.sh","link":[],"copy":[".env"],"ports":[RELAY_PRODUCT_PORT 5174, DEV_BACKEND_PORT 8000, DEV_FRONTEND_PORT 5174],"data":["data/wan-editor.db","data/wan-editor.db-wal","data/wan-editor.db-shm"]}`; hooks skipped: pre-push. The two installs took 168 s, the checks 135 s. Read before it ran: file sizes, the agent guard's own tests, `tsc`, `vue-tsc` and a vite build; nothing paid, no server, no provider |
+| Copy ready | cold 168 s (the two installs). From the kept packages: 12,326 files, 274 MB, cloned in 4.3 s when timed alone. Inside the engine the same step was logged at 39 s and 235 s, and the first build's copy at 34 s ("checkout 11 s, data 23 s" for a 43 MB database): the engine was not answering (below) |
+| Changes made outside Relay | as for tiktok: nothing uncommitted in the real folder; a planted file was committed and said |
+
+**One real slice.** Every not-started slice of wan-editor's roadmap is 3D, anatomy or rigging work, which its
+rules hold behind visual proofs the owner must see. So one Side Request was written for this run, in today's
+format: "Tests for the nearest aspect ratio helper" (a `node:test` file for an existing pure helper). It ended
+**Merged with nothing asked of the owner**: built (1 file, +39); `bash scripts/dev/ship-checks.sh` exit 0; small
+check, Reviewer: its first reply **gave no verdict**, asked again for just the verdict: changes needed (three
+checks of the plan not really tested); the builder fixed it (+20 −1); tests exit 0; Reviewer approved; the tests
+passed on the merged result; merged. 47 minutes in all, of which the agents worked 11 (Coder 352 s over 3 replies,
+Reviewer 322 s over 3).
+
+**Where the other 36 minutes went: the engine could not answer.** On wan-editor's store the Dashboard view was
+rebuilt 58 times in the run, 37 s each at the median and 86 s at the worst: 2,082 of the run's 2,700 seconds. The
+plan took up to 173 s to answer the script, a builder's finished reply was noticed 82 s late, and the builder was
+given its task 8 minutes after Build was pressed. Measured alone, one Dashboard read is 2 to 4 s and returns
+928 KB: `buildDashboard` reads every item of every chat (467 MB) at each change of any table
+(`docs/plans/performance.md`, item 14). It is the same code in the installed v1.0.0, whose engines have used 42
+and 74 minutes of processor in under 7 hours; it is not the new core's, but the new core's steps wait behind it.
+Not fixed here: the fix is planned on the other branch, in the file both branches change.
+
+### The paths a slice takes when something goes wrong, with real agents
+
+| Path | Proved by | How it ended |
+| --- | --- | --- |
+| A reviewer asks for changes | tiktok 06 and 12, wan-editor (above) | Merged, nobody asked |
+| A reviewer gives no verdict | wan-editor (above) | asked again for the verdict; merged |
+| Lead re-plans | tiktok 12, after two rounds of changes | re-planned in 50 s, built again, merged |
+| Tests fail on the merged result | `together`: "A tag may have an underscore" and "A line of a note's tags" side by side on Pocket Notes; the second's test held an example of what the first changed | "tests: exit 1, 59 passed … on the merged result"; its builder fixed it in its own copy in 21 s; "exit 0, 60 passed"; merged in 94 s, nobody asked |
+| A builder asks a question | `question`: a plan that leaves one choice open and says whose it is | 16 s into its build it asked the owner: "Which form should stamp(at) return for the day a note was written?", with two buttons: "29 Nov 2026" and "2026-11-29". Answered; it built that one; merged in 60 s. Plain words, no git, no code |
+| A merge that cannot go through yet | tiktok 12: the data backup failed | held by itself as "retrying", in plain words; merged when the backup no longer failed |
+| Tests fail after a build | **not met.** `tests`, twice (sonnet, then haiku at low effort): both builders ran the whole suite before ending, saw the project's own test that the page loads every module, and put the page right themselves. Merged first go | scripted agent only |
+| Nothing changed, twice, then a re-plan | **not met.** `replan`: the plan named a file that was not there and allowed no new file; the builder made the file and said so ("The spec says `notes/format.js` already exists, but it doesn't … so I'll create them"). Merged first go | scripted agent only (the re-plan itself: tiktok 12) |
+| A reviewer asking for small fixes | **not met.** `bar` (a plan with a stated bar, a haiku builder): approved first go | scripted agent only |
+
+Seven more sandbox slices were built for these (one over the six allowed); all seven merged.
+
+### What this run found, and what was done
+
+1. **A project whose tests are behind its Makefile was taken for one with no tests (tiktok).** *Fixed:* the recipe
+   takes `make test` when the Makefile at the project's top has a `test` target and nothing else names a test
+   command (`makeTest` in `core/recipe.ts`); `check-command: none` in the rules still wins. Scripted test with
+   tiktok's shape. Not yet run for real on tiktok: its first baseline will run both suites in containers.
+2. **An agent silent in the middle of its reply was left there (tiktok 06, 40 minutes).** *Fixed:* after 30
+   minutes with nothing written in its chat, Relay ends that go, closes its AI tool, says so in the slice's list,
+   and the step is given again (a reviewer is asked for just its verdict). An agent that waits on the owner
+   in the middle of its reply is never taken for one. Scripted tests: an agent that hangs, and one that waits for
+   a permission.
+3. **Who fixed the tests on the merged result was not in the slice's list** (`together`: "failed" then "passed"
+   with nothing between). *Fixed:* a note with the builder's name and the first line of what it found.
+4. **The harness's own faults,** corrected: it took "installs, no tests" for a failed baseline; it ran Pocket Notes'
+   test command on another project's clone; it asked the engine for the whole plan twice a second (on a store of
+   wan-editor's size each asking takes seconds).
+   None of fixes 1 to 3 has run with a real agent: the real runs above were on the build before them (b8a83fd).
+
+5. **Not fixed, to decide or to do elsewhere:** the commit subject on a project with a commit rule (tiktok); the
+   Dashboard read (wan-editor); a `.relay/` folder kept for good by one file that is in it and not in the records;
+   tiktok's test runs sharing one database per copy (the project's own, to fix as a slice); a project whose docker
+   compose file names its project is not self-contained in a copy, whatever ports the copy is given.
+
+### What is still not proven
+
+- **The automatic switch of an existing project.** It is not on this branch: the new core was switched on by hand
+  (`host.app.set`, as Settings does). `port` without `--by-hand` waits for Relay to switch by itself and fails with
+  the reason if it does not; it sets `RELAY_SWITCH_EXISTING=1` for the engine, which the joined branch must read
+  where it decides (`SWITCH_EXISTING` in `src/runtime/core/NewCore.ts`: one line,
+  `process.env.RELAY_SWITCH_EXISTING === '1' || …`).
+- **Work in flight across the switch.** Stopped by the scenario before the start, as it must be on a copy.
+- **The real folder's own uncommitted changes:** both folders were clean that night; the file was planted.
+- **tiktok's baseline with `make test`,** and a slice of tiktok's with its tests run by Relay.
+- **The data backup before a merge** on a real project: the copy has no running product to back up.
+- Tests failing after a build, a no-change re-plan, and small fixes, with a real agent (above).
+- The branch that will be released, and the screens: as before.
+
+### Fit to switch on?
+
+- **tiktok: no.** The pipeline carried two real, hard slices to Merged by itself, through real changes asked for
+  and a real re-plan. What stops it: (1) every commit it makes is refused by tiktok's own commit check, which its
+  CI runs; (2) until the fix of this run is in the released build, Relay runs no tests there, and a slice's failing
+  tests are found only by its reviewer; (3) its first baseline with `make test` has not been run; (4) the leftover
+  `.relay/` stays. On first start the owner would see: the plan and history as they are; work in flight carried on
+  by the restart as today (not proven here); "installs, no tests" on the released build's baseline, or, with the
+  fix, a first baseline of about six minutes in containers that holds every build until it passes (it passed when
+  run by hand on the copy).
+- **wan-editor: no, not for what was promised (fast).** Everything measured was correct: the store, the leftovers,
+  the plan, a baseline that passes on the real project, a real slice through changes asked for to Merged. But on
+  its store the engine does not answer for half a minute at a time, so a one-file slice took 47 minutes. That is
+  not the new core's fault and is as true of the installed app tonight, and it is the first thing the owner would
+  see: Build pressed, and minutes before its builder starts. On first start: the plan as it is, a first baseline of
+  about five minutes (two installs, then the ship checks) before anything builds, and a first copy that waits on
+  the same engine.
 
 ## Decisions (owner, 2026-11-29)
 

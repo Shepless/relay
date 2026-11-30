@@ -1,5 +1,5 @@
 import { readySaid } from '../shared/core';
-import { neverSwitched, SWITCH_EXISTING } from '../runtime/core/NewCore';
+import { neverSwitched, switchExistingOn } from '../runtime/core/NewCore';
 import type { Runtime } from '../runtime/Runtime';
 import type { MoveResult } from './PlanStore';
 
@@ -56,7 +56,7 @@ const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1
  */
 export async function switchExisting(deps: SwitchDeps): Promise<SwitchOutcome> {
   const { runtime, root, log } = deps;
-  if (!(deps.enabled ?? SWITCH_EXISTING)) {
+  if (!(deps.enabled ?? switchExistingOn())) {
     return 'off';
   }
   if (neverSwitched(root)) {

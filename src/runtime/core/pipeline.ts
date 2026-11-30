@@ -71,7 +71,7 @@ export interface PipelineDeps {
   /** What an agent runs on next when it is out of allowance (the existing routing). */
   fallbackFor?(session: Session): SessionRoute | undefined;
   /** How often every unfinished slice is looked at again as a safety net, how long an agent may sit idle on its step, how long before something blocked is tried again. */
-  timing?: { tickMs?: number; staleMs?: number; retryMs?: number };
+  timing?: { tickMs?: number; staleMs?: number; retryMs?: number; /** How long an agent's question to Lead may go unanswered, with Lead's chat at rest, before Relay answers in its place. */ answerMs?: number; /** How long an agent may be in the middle of a reply with nothing written in its chat before Relay stops the reply and gives the step again. */ silentMs?: number };
 }
 
 /** A crash, as a test injects one: thrown at a named point of a step, as if Relay had died there. */
@@ -112,6 +112,10 @@ export class Pipeline {
   /** When an agent was first seen sitting idle on its step, and when something blocked was last tried (this run of Relay only). */
   private readonly idleSince = new Map<string, number>();
   private readonly triedAt = new Map<string, number>();
+  /** Since when an agent's question to Lead has been waiting with Lead's chat at rest (this run of Relay only). */
+  private readonly askedSince = new Map<string, number>();
+  /** For an agent in the middle of a reply: what was newest in its chat when it was last looked at, and since when that has not changed (this run of Relay only). */
+  private readonly quietSince = new Map<string, { mark: string; since: number }>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private stopListening: (() => void)[] = [];
   private stopped = true;
@@ -346,6 +350,25 @@ export class Pipeline {
       }
     }
     return carried;
+  }
+
+  /**
+   * The tests Relay ran on a job's merged result, in the merge copy (the merge's step c): written to the slice's list
+   * as they end, so its Activity and its proof show what was run there and not only what was run on its builder's copy.
+   */
+  mergeTested(runId: string, ran: Omit<LogData['test'], 'merged'>): void {
+    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
+    if (record && this.ownsRun(runId)) {
+      this.log.add(record.id, 'test', { ...ran, merged: true }, runId);
+    }
+  }
+
+  /** Something Relay did for a job while merging it (a clash its builder settled), said in its slice's list. */
+  mergeNoted(runId: string, text: string): void {
+    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
+    if (record && this.ownsRun(runId)) {
+      this.log.add(record.id, 'note', { text }, runId);
+    }
   }
 
   /** The owner stops a slice: it is held as stopped, its work kept. Returns its job, for the caller to stop its agents; undefined when there is nothing to stop. */
@@ -618,7 +641,7 @@ export class Pipeline {
     const where = `The slice's plan, as it is now, is at ${recordPath(project, begun.data.specPath)}. Read it there.`;
     const lanes = begun.data.lanes.length ? `You may change files only under: ${begun.data.lanes.join(', ')}.` : '';
     const doesNow = 'If you call report_done, give doesNow: one plain sentence for the owner on what the project does now ("Each note has a Delete button, and Undo brings it back for 8 seconds"). Say what it does, not what you did.';
-    const lastTest = events.filter((event): event is LogEvent<'test'> => event.kind === 'test').at(-1);
+    const lastTest = events.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
     switch (reason) {
       case 'build':
         return [begun.data.spec, where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
@@ -651,6 +674,7 @@ export class Pipeline {
     const dispatch = task ? store.listDispatches(task.id).at(-1) : undefined;
     const end = (ok: boolean, why?: string) => {
       this.idleSince.delete(taskId);
+      this.quietSince.delete(taskId);
       this.add(at, 'agent_ended', { role, step, taskId, agent, ok, ...(why ? { why } : {}), ...(dispatch?.sessionId ? { sessionId: dispatch.sessionId } : {}), ...(round !== undefined ? { round } : {}), ...(key !== undefined ? { key } : {}) });
       return true;
     };
@@ -674,8 +698,58 @@ export class Pipeline {
       const turns = journal.listTurns(dispatch.sessionId);
       const mine = turns.filter((turn) => (turn.startedAt ?? turn.createdAt) >= dispatch.createdAt);
       const busy = turns.some((turn) => turn.state === 'queued' || turn.state === 'running');
-      const waits = journal.listItems(dispatch.sessionId).some((item) => item.kind === 'question' && item.payload.state === 'open');
-      if (busy || waits || !mine.length) {
+      // An agent in the middle of a reply that has written nothing in its chat for a long time is not left there: it
+      // waits on a command of its own that hangs, or its AI tool stopped answering (tiktok, 2026-11-30: a reviewer
+      // waited 45 minutes on a test run in containers that never ended, and its slice sat in Checking). Relay ends
+      // that go itself, and the step is given again like any other go that did not finish
+      const replying = turns.find((turn) => turn.state === 'running');
+      if (replying) {
+        const silentMs = this.deps.timing?.silentMs ?? SILENT_MS;
+        // (timed by this run of Relay from when it last saw the chat change: what is newest in the chat, and when it was first seen so)
+        const mark = `${replying.id}:${journal.lastWrittenAt(dispatch.sessionId) ?? ''}`;
+        const seen = this.quietSince.get(taskId);
+        const last = seen?.mark === mark ? seen.since : Date.now();
+        this.quietSince.set(taskId, { mark, since: last });
+        // (never one that waits on the owner in the middle of its reply: a permission it asked for, a question of its own. That wait is the owner's to end)
+        const asking = () => journal.getSession(dispatch.sessionId as string)?.state === 'needs_user' || journal.listItems(dispatch.sessionId as string).some((item) => item.kind === 'question' && item.payload.state === 'open');
+        if (Date.now() - last > silentMs && asking()) {
+          // (and the silence is counted again from its answer, not from before it asked)
+          this.quietSince.set(taskId, { mark, since: Date.now() });
+        } else if (Date.now() - last > silentMs) {
+          this.quietSince.delete(taskId);
+          this.add(at, 'note', { text: `${agent} was in the middle of a reply and had done nothing for ${Math.max(1, Math.round(silentMs / 60_000))} minutes: Relay ended that go, and gives the step again` });
+          this.deps.log.info('pipeline.silent', { sliceId: at.sliceId, taskId, role, agent });
+          orchestrator.giveUp(dispatch.id, 'silent');
+          // (its AI tool is closed with whatever it was waiting on; the next go starts in a chat of its own)
+          await sessions.close(dispatch.sessionId).catch(() => undefined);
+          return true;
+        }
+        // (looked at again by the pipeline's own tick: a look asked for here, a minute off, would hold back every nearer one)
+      } else {
+        this.quietSince.delete(taskId);
+      }
+      // An agent that ended its reply to wait for an answer is not idle: it is still at its step. One that waits on the
+      // owner waits as long as that takes (its question is with them). One that asked Lead is answered by Lead's chat,
+      // which the question woke; when that chat's reply has ended and it gave no answer, Relay answers in its place,
+      // so nobody waits on nobody
+      const waiting = busy || !mine.length ? undefined : orchestrator.waitingOn(dispatch.sessionId, dispatch);
+      if (waiting?.on === 'lead') {
+        const lead = journal.listTurns(at.run.coordinatorSessionId);
+        const answering = lead.some((turn) => turn.state === 'queued' || turn.state === 'running');
+        const since = answering ? Date.now() : (this.askedSince.get(taskId) ?? Date.now());
+        this.askedSince.set(taskId, since);
+        const wait = this.deps.timing?.answerMs ?? 120_000;
+        if (answering || Date.now() - since < wait) {
+          this.poke(at.sliceId, Math.min(wait, 5000));
+          return false;
+        }
+        this.askedSince.delete(taskId);
+        orchestrator.answerForLead(waiting.question, 'Nobody could answer your question in time. Decide it yourself, the way that fits the slice\'s plan best, say in your reply what you chose and why, and carry on with your task.');
+        this.deps.log.info('pipeline.answered_for_lead', { sliceId: at.sliceId, taskId });
+        return false;
+      }
+      this.askedSince.delete(taskId);
+      if (busy || waiting || !mine.length) {
         this.idleSince.delete(taskId);
         return false;
       }
@@ -761,7 +835,7 @@ export class Pipeline {
       return this.holdToRetry(at, 'Its copy of the project is not there to test.');
     }
     const stamp = (await changes.snapshot(at.copy.path, { runId: run.id })) ?? '';
-    const lastTest = plan.filter((event): event is LogEvent<'test'> => event.kind === 'test').at(-1);
+    const lastTest = plan.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
     const entered = events.filter((event): event is LogEvent<'state'> => event.kind === 'state' && event.data.to === 'testing').at(-1) as LogEvent<'state'>;
     // (already run on exactly these files and passed: not run twice)
     const passed = lastTest && (lastTest.data.exit === 0 || lastTest.data.none) && lastTest.data.stamp === stamp;
@@ -923,12 +997,42 @@ export class Pipeline {
     }
     const given = verdicts();
     if (seats.every((seat) => given.some((verdict) => verdict.data.key === seatKey(seat)))) {
+      // A check only looks. What changed in the copy while it was checked is put back before anything follows
+      await this.setAside(at);
       this.at('verdicts_in', at.sliceId);
       const outcome = outcomeOf(seats.map((seat) => (given.filter((verdict) => verdict.data.key === seatKey(seat)).at(-1) as LogEvent<'verdict'>).data.verdict));
       this.add(at, 'round', { round, outcome });
       return true;
     }
     return moved;
+  }
+
+  /**
+   * A check only looks: what was tested is what is merged. A reviewer that is read only has its edits put back by its
+   * own chat as its reply ends; one that is not (an agent of the owner's own) could leave them in the copy, where
+   * they would be merged unseen by any test. So when the verdicts are in, the copy is measured against the state
+   * the tests passed on, and every file that differs is put back as it was then, and said. The verdicts stand.
+   */
+  private async setAside(at: At): Promise<void> {
+    const { changes } = this.deps;
+    const tested = planOf(at.events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged && (event.data.exit === 0 || !!event.data.none)).at(-1)?.data.stamp;
+    if (!at.copy || !tested) {
+      return;
+    }
+    const now = await changes.snapshot(at.copy.path, { runId: at.run.id });
+    if (!now || now === tested) {
+      return;
+    }
+    const back: string[] = [];
+    for (const file of await changes.diff(at.copy.path, tested, now)) {
+      if (await changes.restoreFile(at.copy.path, tested, file.path)) {
+        back.push(file.path);
+      }
+    }
+    if (back.length) {
+      this.add(at, 'note', { text: `${back.length} file${back.length === 1 ? ' was' : 's were'} changed in its copy during its check (${back.slice(0, 5).join(', ')}${back.length > 5 ? `, and ${back.length - 5} more` : ''}): put back as ${back.length === 1 ? 'it was' : 'they were'} when the tests passed. A check only looks` });
+      this.deps.log.warn('pipeline.check_changed_files', { sliceId: at.sliceId, files: back.length });
+    }
   }
 
   /** What a finished round of the check leads to: the merge, the small fixes, the builder, Lead, or the one question. */
@@ -1012,7 +1116,7 @@ export class Pipeline {
     if (ask === 'verdict') {
       return 'You ended your reply without a verdict. Nothing else is needed from you: call the `verdict` tool now, once, with "approve", "approve_with_fixes" or "changes_needed" (and your findings, if you have any), and end your reply.';
     }
-    const test = planOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test').at(-1);
+    const test = planOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
     const ran = test?.data.none ? 'This project has no tests Relay can run, so it ran none. See for yourself that what covers this change works, and say what you ran.' : `Relay ran the project's tests on exactly this state and they passed (\`${test?.data.command ?? ''}\`). Do not run them again.`;
     const changed = planOf(events).filter((event): event is LogEvent<'diff'> => event.kind === 'diff' && event.data.files > 0).flatMap((event) => event.data.paths);
     const files = [...new Set(changed)];
@@ -1254,4 +1358,6 @@ const first = (text: string): string => {
   return line.length > 240 ? `${line.slice(0, 239).trimEnd()}…` : line;
 };
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const plain = (why: string) => (why === 'out_of_usage' ? 'it ran out of usage' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'gone' ? 'its AI tool went away' : 'its reply failed');
+/** How long an agent may be in the middle of a reply with nothing written in its chat (longer than any one command of an agent's may run, and than the tests Relay runs itself). */
+const SILENT_MS = 30 * 60_000;
+const plain = (why: string) => (why === 'out_of_usage' ? 'it ran out of usage' : why === 'silent' ? 'it had stopped doing anything in the middle of its reply' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'gone' ? 'its AI tool went away' : 'its reply failed');
