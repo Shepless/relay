@@ -90,6 +90,8 @@ let log: ReturnType<typeof logTo> | undefined;
 let views: ViewHub | undefined;
 /** How many agents are mid-step (a turn under way); none until the engine has started. */
 let busyNow = () => 0;
+/** The agents mid-step right now, by name (a live process with a reply running): what quitting for an update waits for. */
+let midStepNow = (): string[] => [];
 /**
  * Whether this project reads the AI tools' models and usage on the timers (A.12): one project does, as the main
  * process says, and the others are given its readings. None reads until told, so a start never asks twice.
@@ -205,8 +207,9 @@ parent?.on('message', (event) => {
     port.start();
     questions.joined(port);
   } else if (message?.type === 'busy?') {
-    // (the main process asks before quitting: how many agents are mid-step)
-    parent?.postMessage({ type: 'busy', id: (event.data as { id?: unknown }).id, count: busyNow() });
+    // (the main process asks before quitting: who is mid-step, as src/app/main/quitWait.ts counts it)
+    const steps = midStepNow();
+    parent?.postMessage({ type: 'busy', id: (event.data as { id?: unknown }).id, count: steps.length, steps });
   } else if (message?.type === 'mainAnswer') {
     const answer = event.data as { id?: number; value?: unknown };
     mainWaiting.get(answer.id as number)?.(answer.value);
@@ -508,6 +511,7 @@ async function main(): Promise<void> {
   });
   // (how many agents are mid-step: quitting waits for them when asked to)
   busyNow = () => runtime.journal.countWorking();
+  midStepNow = () => runtime.sessions.midStep().map((step) => step.agentName);
   // (and for the project switcher and Home across projects: how many are at work, told when it changes)
   let workingTold = -1;
   const tellWorking = () => {

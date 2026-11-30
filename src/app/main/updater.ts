@@ -64,6 +64,36 @@ export function signedBy(data: Buffer, signature: string, key = UPDATE_KEY): boo
   }
 }
 
+/**
+ * When the installed app looks for a newer release (the owner, 2026-11-30: updates must appear fast, without asking):
+ * 15 s after it starts, then every 5 minutes, and whenever its window comes to the front. A look is cheap: GitHub is
+ * asked with the last answer's ETag, and "not changed" (304) costs nothing against its rate limit.
+ */
+export const UPDATE_SCHEDULE = { firstMs: 15_000, everyMs: 5 * 60_000, onFocus: true } as const;
+
+/** Whether to look now: always, unless a look is already under way (it is joined, never doubled). */
+export function checkDue(_why: 'start' | 'timer' | 'asked' | 'focus', checking: boolean): boolean {
+  return !checking;
+}
+
+/** The last answer about the latest release that settled something (nothing newer, or one ready): asked again with its ETag. */
+export interface LatestSeen {
+  etag: string;
+}
+
+/** The headers of a look: the token, and the ETag of the last settled answer, so GitHub can answer "not changed". */
+export function latestHeaders(token: string, seen: LatestSeen | undefined): Record<string, string> {
+  return { Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'Relay', Accept: 'application/vnd.github+json', ...(seen ? { 'If-None-Match': seen.etag } : {}) };
+}
+
+/**
+ * What GitHub's answer about the latest release means: not changed since the last settled answer (304: nothing
+ * newer), no release at all (404), a release to read, or a failure.
+ */
+export function latestAnswer(status: number): 'unchanged' | 'none' | 'release' | 'failed' {
+  return status === 304 ? 'unchanged' : status === 404 ? 'none' : status >= 200 && status < 300 ? 'release' : 'failed';
+}
+
 /** Where an update stands, as the window shows it: one ready to install, or nothing. */
 export type UpdateState = { version: string } | null;
 
@@ -100,7 +130,15 @@ export class Updater {
     return this.ready ? { version: this.ready.version } : null;
   }
 
-  /** Looks for a newer release, and downloads and checks it when there is one. Never throws: a failure is logged. */
+  /** The ETag of the last answer that settled something; dropped when a look fails part-way, so the next one reads it whole. */
+  private seen: LatestSeen | undefined;
+
+  /** Looks for a newer release when it is time to (`checkDue`): at start, the timer, the owner's ask, the window to the front. */
+  checkIfDue(why: 'start' | 'timer' | 'asked' | 'focus'): Promise<void> {
+    return checkDue(why, !!this.checking) ? this.check() : (this.checking as Promise<void>);
+  }
+
+  /** Looks for a newer release, and downloads and checks it at once when there is one. Never throws: a failure is logged. */
   check(): Promise<void> {
     this.checking ??= this.checkNow()
       .catch((error: unknown) => this.deps.log('update.check_failed', { error: String((error as Error)?.message ?? error).slice(0, 200) }))
@@ -114,25 +152,46 @@ export class Updater {
       this.deps.log('update.no_token');
       return;
     }
-    const headers = { Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'Relay' };
-    const answer = await this.deps.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { ...headers, Accept: 'application/vnd.github+json' } });
-    if (answer.status === 404) {
-      return; // (no release yet)
-    }
-    if (!answer.ok) {
-      throw new Error(`GitHub answered ${answer.status}`);
-    }
-    const release = (await answer.json()) as Release;
-    const version = release.tag_name.replace(/^v/, '');
-    if (release.draft || release.prerelease || !newer(version, this.deps.version) || this.ready?.version === version) {
+    const answer = await this.deps.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: latestHeaders(token, this.seen) });
+    const meant = latestAnswer(answer.status);
+    // (every outcome is logged, "nothing newer" too: a missing "Update to" button is explained from update.log)
+    if (meant === 'unchanged') {
+      this.deps.log('update.none', { latest: 'unchanged', running: this.deps.version });
       return;
     }
+    if (meant === 'none') {
+      this.deps.log('update.none', { latest: null, running: this.deps.version });
+      return; // (no release yet)
+    }
+    if (meant === 'failed') {
+      this.seen = undefined;
+      throw new Error(`GitHub answered ${answer.status}`);
+    }
+    const etag = answer.headers.get('etag');
+    const settled = () => {
+      this.seen = etag ? { etag } : undefined;
+    };
+    const release = (await answer.json()) as Release;
+    const version = release.tag_name.replace(/^v/, '');
+    if (this.ready?.version === version) {
+      settled();
+      this.deps.log('update.already_ready', { version });
+      return;
+    }
+    if (release.draft || release.prerelease || !newer(version, this.deps.version)) {
+      settled();
+      this.deps.log('update.none', { latest: version, running: this.deps.version, ...(release.draft ? { draft: true } : {}), ...(release.prerelease ? { prerelease: true } : {}) });
+      return;
+    }
+    // (a newer one: downloaded at once. Its ETag is kept only once it is ready, so a download that fails is tried again)
+    this.seen = undefined;
+    this.deps.log('update.found', { version });
     const assets = assetsOf(release);
     if (!assets) {
       throw new Error(`release ${release.tag_name} has no app and signature`);
     }
     const download = async (url: string) => {
-      const got = await this.deps.fetch(url, { headers: { ...headers, Accept: 'application/octet-stream' } });
+      const got = await this.deps.fetch(url, { headers: { ...latestHeaders(token, undefined), Accept: 'application/octet-stream' } });
       if (!got.ok) {
         throw new Error(`the download answered ${got.status}`);
       }
@@ -159,6 +218,7 @@ export class Updater {
     // (only once it is known to be Relay's own: signed for this Mac, so it can run; one that cannot be is not offered)
     await (this.deps.seal ?? sealHere)(app);
     this.ready = { version, app };
+    settled();
     this.deps.log('update.ready', { version });
     this.deps.tell(this.state());
   }

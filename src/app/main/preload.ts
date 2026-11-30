@@ -84,6 +84,10 @@ contextBridge.exposeInMainWorld('relayApp', {
     install() {
       ipcRenderer.send('relay-install-update');
     },
+    /** While Relay waits for agents to finish their step: quit at once (they carry on after the restart). */
+    now() {
+      ipcRenderer.send('relay-update-now');
+    },
   },
   postMessage(message: unknown) {
     if (port) {
