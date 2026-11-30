@@ -252,3 +252,62 @@ waited behind a Dashboard build (above), and Node's own removal of a folder come
 inside it. Changed: installed folders are taken out by one `rm -rf` (`removeTree`), the parts' folders and the
 data files are cloned side by side, and the Dashboard no longer holds the engine. Not measured again on the real
 project.
+
+## Owner's morning, 2026-11-30
+
+The owner's batch (approved 2026-11-30), on `feat/v2-feedback` after the audit fixes.
+
+**How it was measured.** `scripts/morning.mjs` (`src/app/morningBench.ts`): a real engine with scripted agents on a
+real repository, the plan in the store and the new core on. A fixed morning: 40 chats, each first asked with a
+300 KB message (a pasted picture's worth) and answering with 60 tool calls; half then marked done; one slice built
+by the pipeline from start to merge; a few more replies; then the engine's minute's trim. The plan and the Dashboard
+are watched throughout, as the window watches them. Run on VS Code's Electron as Node, the commit before the batch
+(`d5e837e`, built in a scratch worktree) and the batch, alternately, twice each, on a machine that was also running
+another test suite (so the absolute numbers move; the pairs are what to compare).
+
+| | before (`d5e837e`) | after |
+|---|---|---|
+| Engine CPU time | 4,634 ms; 4,907 ms | 3,850 ms; 2,995 ms |
+| Dashboard builds (count / total ms) | 91 / 2,073; 93 / 2,260 | 91 / 302; 68 / 164 |
+| Plan builds (count / total ms) | 93 / 167; 95 / 209 | 91 / 162; 67 / 308 |
+| Agent processes alive at the end | 5; 5 | 5; 5 |
+| Store size | 17,681 KB | 17,717 KB |
+
+What the numbers say, and what they do not:
+- The Dashboard costs a seventh to a tenth of what it did: it no longer opens each chat's first message, nor reads the
+  chats marked done that it does not show. Its count of builds is still driven by turns and chats' states.
+- The plan's builds are as many: its triggers in this morning are slices, jobs and chats, which it does read.
+- Agents alive is 5 at the end either way here: one engine, and its 20 open chats fill the five warm places. The
+  savings are elsewhere and not in this count: no Lead started for the slice build, the knowledge check's chat closed
+  as it ends, the reviewer closed once its step ended (each proven by its own test), and one limit of five across all
+  open projects instead of five each.
+- The store did not shrink: item 6 (big payloads out of the rows) was not done in this batch.
+
+What was done, each with its test:
+1. **Finished chats closed.** A knowledge check's chat when it ends (`Upkeep.begin`); a helper whose step has ended at
+   the next trim (`Runtime.trimRules`); no Lead started for a slice built by the new core (`SliceRuns.start`,
+   `quietLead`; it starts for a re-plan or a question). Test: `src/app/morning.test.ts`.
+2. **The plan and the Dashboard.** The plan view reads only `PLAN_TABLES`; the Dashboard is not made again for tool
+   calls; a chat's first line is kept on it once (migration 64: `first_line`, `first_at`, backfilled), and of the chats
+   marked done only the 12 most recent and any that asks are read. Test: 600 chats with 200 KB first messages, a tool
+   call makes no build, and a build reads nothing of the done chats it does not show and no first message.
+   (The baselines' minute tick still makes the plan again while a baseline runs: the plan shows "N min so far".)
+3. **One warm-chat limit for the app** (`warmToClose`, `Runtime.warmChats`, `closeWarm` between the engines and the
+   main process).
+4. **No model reading on a timer.** Read when Subscriptions or the Agents page is opened and the last reading is over
+   15 minutes old, when a tool is added or moved to another version, and on request; the card says when they were read.
+5. **Claude's agent without npx**, when npx already has the exact pinned version (`directLaunch`); any other command
+   as set; npx otherwise.
+7. Small ones: the working count is one SQL count, told when a chat's state changes; the git views (`git`,
+   `gitGraph`, `gitJob:`) are told by a watch on `.git` (HEAD, refs, stash) with a 30 s backstop; what an agent
+   started outside its process group is ended with it (`strays`); copies finished jobs left that no record stands for
+   are removed a while after start (`removeLeftoverCopies`).
+- Also: Relay never asks for the macOS keychain (`use-mock-keychain`, `keepOffKeychain`); no agent or tool starts in
+  the home folder, a guarded folder or none (`workingFolder`).
+
+Not done, and why:
+- **6, big payloads out of the chat rows.** It changes how every reader of a chat gets an item (the chat view, Copy
+  reply, `chat_history`, hand-over notes) and needs a background move of existing rows; it was left for a batch of its
+  own rather than done in a hurry at the end of this one.
+- The `changes:` view still looks again every 5 s while shown: it follows a build copy's files, which change with no
+  word to git, so a watch on `.git` does not cover it.

@@ -129,6 +129,39 @@ export class ProcessRegistry {
   }
 
   private async close(record: ProcessRecord): Promise<boolean> {
+    // What it started that left its group (Antigravity's headless browser ran for 8 days at 20% CPU each, 2026-11-30):
+    // found while its parent is still there, and ended with the group
+    const strays = this.inspector.strays?.(record.pid) ?? [];
+    const closed = await this.closeGroup(record);
+    await this.closeStrays(strays, record);
+    return closed;
+  }
+
+  /** Ends what an agent left outside its group: each only while it is still the same process (pid and start time). */
+  private async closeStrays(strays: { pid: number; startedAt: number }[], record: ProcessRecord): Promise<void> {
+    const ours = (stray: { pid: number; startedAt: number }) => this.inspector.inspect(stray.pid)?.startedAt === stray.startedAt;
+    for (const [signal, grace] of [
+      ['SIGTERM', this.timing.termGraceMs],
+      ['SIGKILL', this.timing.killGraceMs],
+    ] as const) {
+      const left = strays.filter(ours);
+      if (!left.length) {
+        return;
+      }
+      left.forEach((stray) => this.inspector.killOne?.(stray.pid, signal));
+      const deadline = Date.now() + grace;
+      while (Date.now() < deadline && strays.some(ours)) {
+        await sleep(this.timing.pollMs);
+      }
+    }
+    if (strays.some(ours)) {
+      this.log.warn('process.stray_left', { pid: record.pid, sessionId: record.sessionId });
+    } else if (strays.length) {
+      this.log.info('process.strays_ended', { pid: record.pid, sessionId: record.sessionId, count: strays.length });
+    }
+  }
+
+  private async closeGroup(record: ProcessRecord): Promise<boolean> {
     for (const [signal, grace] of [
       ['SIGTERM', this.timing.termGraceMs],
       ['SIGKILL', this.timing.killGraceMs],

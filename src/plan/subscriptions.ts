@@ -1,4 +1,4 @@
-import * as os from 'node:os';
+import { workingFolder } from '../runtime/processes/workingFolder';
 import { getAgentDefinitions } from '../config/AgentConfig';
 import { fetchRegistry } from '../config/RegistryClient';
 import { signInCli } from '../config/RunnerKind';
@@ -15,6 +15,7 @@ const WORKING = new Set(['starting', 'working']);
 export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () => void) {
   const asking = new Set<string>();
   const failed = new Set<string>();
+  const readAt = new Map<string, number>();
   const trying = new Map<string, string>();
   const notes = new Map<string, { text: string; bad: boolean; undo: string | null }>();
   let listed: Record<string, string> = {};
@@ -35,6 +36,7 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
       asked: Object.fromEntries(runtime.offered().map((entry) => [entry.name, entry.options as SubscriptionFacts['sessions'][number]['options']])),
       asking,
       failed,
+      readAt,
       listed,
       trying,
       notes,
@@ -45,7 +47,8 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
   /**
    * Asks each AI tool what it offers: the tool is started and closed again, no message is sent.
    * Every tool is asked at the same time, so the slowest one sets how long it takes, not the sum.
-   * Run as soon as Relay is up, every 15 minutes, when a tool is added, and on request.
+   * Run when a place that shows them is opened and the last reading is old (`readings.ts`), when a tool is added or
+   * moved to another version, and on request: never on a timer.
    */
   const inFlight = new Map<string, Promise<void>>();
   const readOne = (name: string, config: RunnerConfig, cwd: string): Promise<void> => {
@@ -58,6 +61,7 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
       const answer = await runtime.request('runners.probe', { name, runnerKind: runnerKindOfCommand(config.command, config.args ?? []), cwd });
       if (answer.ok && answer.value.read) {
         failed.delete(name);
+        readAt.set(name, Date.now());
       } else {
         failed.add(name);
       }
@@ -79,7 +83,8 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
       changed();
     }
   };
-  const cwdNow = () => env.root() ?? os.homedir();
+  // (a probe starts in the project, else in Relay's own empty folder: never the home folder, `workingFolder`)
+  const cwdNow = () => workingFolder(env.root());
 
   /**
    * Moves a tool to another version, safely: the version is started and asked for its models first,

@@ -1120,15 +1120,7 @@ export class SessionManager {
    * `spare` says is in the middle of work. They are marked as closed for sitting idle, so mail starts them again.
    */
   async trimIdle(policy: { keep?: number; maxIdleMs?: number; spare?(session: Session): boolean; finished?(session: Session): boolean; kept?(session: Session): boolean } = {}): Promise<string[]> {
-    const idle: IdleChat[] = [];
-    for (const [sessionId, live] of this.live) {
-      const session = this.deps.journal.getSession(sessionId);
-      if (!session || session.state !== 'idle' || live.turnId || live.pumping || live.closing || this.deps.journal.queuedTurns(sessionId).length > 0 || this.deps.journal.isInternal(sessionId) || policy.spare?.(session)) {
-        continue;
-      }
-      idle.push({ id: sessionId, lastActivity: live.lastActivity, finished: policy.finished?.(session) === true, kept: policy.kept?.(session) === true });
-    }
-    const closing = idleToClose(idle, this.deps.clock.now(), policy.keep, policy.maxIdleMs);
+    const closing = idleToClose(this.idleChats(policy), this.deps.clock.now(), policy.keep, policy.maxIdleMs);
     await Promise.all(
       closing.map(async (sessionId) => {
         await this.close(sessionId);
@@ -1137,6 +1129,35 @@ export class SessionManager {
     );
     if (closing.length) {
       this.deps.log.info('sessions.trimmed', { closed: closing.length, live: this.live.size });
+    }
+    return closing;
+  }
+
+  /** The open chats doing nothing (no reply, no message waiting), as the trim weighs them; `spare` ones left out. */
+  idleChats(policy: { spare?(session: Session): boolean; finished?(session: Session): boolean; kept?(session: Session): boolean } = {}): IdleChat[] {
+    const idle: IdleChat[] = [];
+    for (const [sessionId, live] of this.live) {
+      const session = this.deps.journal.getSession(sessionId);
+      if (!session || session.state !== 'idle' || live.turnId || live.pumping || live.closing || this.deps.journal.queuedTurns(sessionId).length > 0 || this.deps.journal.isInternal(sessionId) || policy.spare?.(session)) {
+        continue;
+      }
+      idle.push({ id: sessionId, lastActivity: live.lastActivity, finished: policy.finished?.(session) === true, kept: policy.kept?.(session) === true });
+    }
+    return idle;
+  }
+
+  /** Closes these chats, when each is still open and doing nothing (the app's one warm-chat limit asked). Their journals stay. */
+  async closeIdle(ids: readonly string[]): Promise<string[]> {
+    const idle = new Set(this.idleChats().map((chat) => chat.id));
+    const closing = ids.filter((id) => idle.has(id));
+    await Promise.all(
+      closing.map(async (sessionId) => {
+        await this.close(sessionId);
+        this.retired.add(sessionId);
+      }),
+    );
+    if (closing.length) {
+      this.deps.log.info('sessions.trimmed', { closed: closing.length, live: this.live.size, app: true });
     }
     return closing;
   }

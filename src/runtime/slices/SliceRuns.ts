@@ -33,6 +33,12 @@ export class SliceRuns {
       planOf?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[] } | undefined;
       /** Why a slice of this project does not start, in plain words (the new core: no baseline, no builds); undefined when it may. */
       held?(cwd: string, specPath: string): string | undefined;
+      /**
+       * The project is on the new core: its pipeline gives every step itself, so the chat in charge of the build is
+       * written with its agent not started (`openClosed`). It starts only when something needs it: a re-plan, or a
+       * question its builder asks it.
+       */
+      quietLead?(cwd: string): boolean;
     },
   ) {}
 
@@ -70,7 +76,7 @@ export class SliceRuns {
     }
     // Looked up before this run exists, so it is never its own "earlier run"
     const previous = this.previousFailure(input.specPath);
-    const opened = await this.deps.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd });
+    const opened = this.deps.quietLead?.(input.cwd) ? ok(this.deps.sessions.openClosed({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd })) : await this.deps.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd });
     if (!opened.ok) {
       return opened;
     }

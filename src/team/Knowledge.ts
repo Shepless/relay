@@ -1,3 +1,4 @@
+import { inGuarded } from '../runtime/processes/workingFolder';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
@@ -123,7 +124,8 @@ export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: stri
   const own = textFiles(dir).filter(p => nodePath.relative(dir, p) !== README).map(p => file(p, nodePath.relative(dir, p)));
   const extra = include.flatMap(inc => {
     const base = inc.startsWith('~/') ? nodePath.join(os.homedir(), inc.slice(2)) : nodePath.isAbsolute(inc) ? inc : root ? nodePath.join(root, inc) : undefined;
-    if (!base) { return []; }
+    // (never a walk of a folder macOS guards, Documents or Desktop: it would ask on Relay's behalf. A project inside one reads its own files only)
+    if (!base || (inGuarded(base) && !(root && !nodePath.relative(root, base).startsWith('..')))) { return []; }
     const paths = fs.existsSync(base) && fs.statSync(base).isFile() ? [base] : textFiles(base);
     return paths.map(p => file(p, root ? projectRelative(root, p) : p));
   });

@@ -1,6 +1,18 @@
 import type { Runtime } from '../runtime/Runtime';
 import { ViewHub, type ViewDef } from '../runtime/views/ViewHub';
+import type { StoreTable } from '../shared/contracts/runtimeApi';
 import type { HostRequestName } from '../shared/contracts/webviewProtocol';
+
+/**
+ * What the plan is read from (`PlanService.get` and the rules it calls): the slices and their jobs, checks and reviews,
+ * the chats that build them and the questions those ask, the copies, milestones and releases, the product's run, the
+ * baselines, the plan's own rows and the project's state. Not a reply's turns or steps, the agents' processes, usage,
+ * messages, knowledge or git's own log: each of those changes many times a minute and none is on the plan.
+ */
+/** How often a git view is looked at again while shown, with nothing said: a backstop to the watch on `.git`. */
+export const GIT_BACKSTOP_MS = 30_000;
+
+export const PLAN_TABLES: readonly StoreTable[] = ['sessions', 'items', 'runs', 'tasks', 'dispatches', 'checks', 'reviews', 'loops', 'review_findings', 'worktrees', 'slices', 'milestones', 'product_runs', 'project_state', 'baselines', 'plan'];
 
 /**
  * The views Relay's screens are kept current with (docs/plans/relay-app.md, A.6), the same in VS Code and in the app.
@@ -20,12 +32,17 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
   // and the step its agent is on: never the text of a reply or a thought as it is written, many times a second. When
   // the reply ends its turn and its chat change, and they are made again then (docs/plans/performance.md, item 14)
   const written = (event: { table: string; op: string; kind?: string }) => event.table === 'items' && event.op === 'update' && (event.kind === 'assistant_message' || event.kind === 'reasoning');
+  // (the Dashboard's lists say what a chat asked, whether it waits and how it ended: never each step of a reply, and an
+  // agent's every tool call made it again, reading every chat. Its line of what a reply is doing is made again when the
+  // reply ends or asks something. The owner's morning, docs/plans/performance.md)
+  const stepOnly = (event: { table: string; op: string; kind?: string }) => written(event) || (event.table === 'items' && event.kind === 'tool_call');
   const defs: Record<string, ViewDef> = {
     // (a job starting or ending changes where its slice stands; a question asked in a chat is an item: of a chat's
     // items only its questions count)
-    plan: { build: host('host.plan.get'), tables: 'all', unless: (event) => event.table === 'items' && event.kind !== 'question', topics: ['plan', 'team'], everyMs: 250 },
+    // (the tables `PlanService.get` reads, and no other: not a reply's turns, the agents' processes or usage)
+    plan: { build: host('host.plan.get'), tables: PLAN_TABLES, unless: (event) => event.table === 'items' && event.kind !== 'question', topics: ['plan', 'team'], everyMs: 250 },
     // (the tables `buildDashboard`, `stoppedByLimit` and the usage rows are read from, and no other)
-    dashboard: { build: () => runtimeValue('dashboard.get'), tables: ['sessions', 'turns', 'items', 'runs', 'tasks', 'dispatches', 'gates', 'checks', 'reviews', 'loops', 'usage_limits'], unless: written, everyMs: 250 },
+    dashboard: { build: () => runtimeValue('dashboard.get'), tables: ['sessions', 'turns', 'items', 'runs', 'tasks', 'dispatches', 'gates', 'checks', 'reviews', 'loops', 'usage_limits'], unless: stepOnly, everyMs: 250 },
     // (the project's own chat: which one it is, made the first time the Project page asks)
     projectChat: { build: host('host.project.chat'), tables: ['sessions'], topics: ['team'], everyMs: 1000 },
     proposals: { build: () => runtimeValue('proposals.list'), tables: ['proposals'] },
@@ -62,9 +79,10 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     productServices: { build: host('host.run.services'), tables: ['product_runs'], everyMs: 1000, refreshMs: 5000 },
     // (a service's log, followed while shown)
     'serviceLog:': { build: hostOf('host.run.serviceLog', 'name'), everyMs: 1000, refreshMs: 2000 },
-    // (git changes outside Relay too, a stash made in a terminal: looked at again every few seconds while shown)
-    git: { build: host('host.git.get'), tables: ['git_actions', 'worktrees'], refreshMs: 5000 },
-    gitGraph: { build: host('host.git.graph'), tables: ['git_actions', 'worktrees', 'runs'], everyMs: 1000, refreshMs: 5000 },
+    // (git changes outside Relay too, a stash made in a terminal: made again when the project's `.git` says so, the topic
+    // 'git' told by the engine's watch on its HEAD and refs, with a look every 30 s as a backstop)
+    git: { build: host('host.git.get'), tables: ['git_actions', 'worktrees'], topics: ['git'], refreshMs: GIT_BACKSTOP_MS },
+    gitGraph: { build: host('host.git.graph'), tables: ['git_actions', 'worktrees', 'runs'], topics: ['git'], everyMs: 1000, refreshMs: GIT_BACKSTOP_MS },
     // Views of one thing, by what follows the colon: a slice by its plan's path, a job by its id
     'history:': { build: hostOf('host.plan.history', 'specPath'), tables: ['slices'], topics: ['plan'] },
     // (a slice's Activity: what its agents read and ran is in their chats' items, which change all the time: looked at every few seconds)
@@ -84,7 +102,7 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     },
     // (a slice's changes, line by line: while it is built its copy changes with no word to Relay, so looked at again every few seconds)
     'changes:': { build: hostOf('host.slice.changes', 'specPath'), tables: ['slices', 'worktrees', 'git_actions'], topics: ['plan'], everyMs: 1500, refreshMs: 5000 },
-    'gitJob:': { build: hostOf('host.git.job', 'runId'), tables: ['git_actions', 'worktrees', 'checks'], everyMs: 1000, refreshMs: 4000 },
+    'gitJob:': { build: hostOf('host.git.job', 'runId'), tables: ['git_actions', 'worktrees', 'checks'], topics: ['git'], everyMs: 1000, refreshMs: GIT_BACKSTOP_MS },
   };
   return new ViewHub(defs, log);
 }

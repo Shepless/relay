@@ -939,6 +939,7 @@ export class Runtime {
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
       // (no baseline, no builds: the new core's rule 4)
       held: (cwd, specPath) => this.newCore.holds(cwd, specPath),
+      quietLead: (cwd) => this.newCore.on(cwd),
     });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
@@ -2951,24 +2952,77 @@ export class Runtime {
     const active = this.orchestration.listRuns().filter((run) => run.state === 'active');
     const inCharge = new Set(active.map((run) => run.coordinatorSessionId));
     const onTask = new Set<string>();
-    const inJob = new Set<string>();
     for (const run of active) {
       for (const dispatch of this.orchestration.listRunDispatches(run.id)) {
-        if (dispatch.sessionId) {
-          inJob.add(dispatch.sessionId);
-          if (!isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
-            onTask.add(dispatch.sessionId);
-          }
+        if (dispatch.sessionId && !isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
+          onTask.add(dispatch.sessionId);
         }
       }
     }
     return this.sessions.trimIdle({
       ...policy,
-      spare: (session) => inCharge.has(session.id) || onTask.has(session.id),
-      // (the project's own chat is not one of the five: it is closed only for sitting idle, and a message starts it again)
-      kept: (session) => this.projectChats.is(session.id),
-      finished: (session) => !!session.parentSessionId && !inJob.has(session.id),
+      ...this.trimRules(inCharge, onTask),
     });
+  }
+
+  /** What the trim spares, keeps out of the count and takes as finished: one place, for the trim and for `warmChats`. */
+  private trimRules(inCharge: ReadonlySet<string>, onTask: ReadonlySet<string>) {
+    return {
+      spare: (session: Session) => inCharge.has(session.id) || onTask.has(session.id),
+      // (the project's own chat is not one of the five: it is closed only for sitting idle, and a message starts it again)
+      kept: (session: Session) => this.projectChats.is(session.id),
+      // (a helper whose step has ended is finished: a reviewer that gave its verdict is not kept warm while the job
+      // goes on. Asked again, as a round 2 asks its reviewers, it is started again from its chat)
+      finished: (session: Session) => !!session.parentSessionId && !onTask.has(session.id),
+    };
+  }
+
+  /**
+   * The chats this engine keeps warm after its own trim, for the app's one limit (`warmToClose` in src/app/warmChats.ts):
+   * idle, open, not spared, not the project's own chat.
+   */
+  warmChats(): { id: string; lastActivity: number }[] {
+    const active = this.orchestration.listRuns().filter((run) => run.state === 'active');
+    const inCharge = new Set(active.map((run) => run.coordinatorSessionId));
+    const onTask = new Set(active.flatMap((run) => this.orchestration.listRunDispatches(run.id).filter((dispatch) => dispatch.sessionId && !isTerminal(DISPATCH_TRANSITIONS, dispatch.state)).map((dispatch) => dispatch.sessionId as string)));
+    return this.sessions
+      .idleChats(this.trimRules(inCharge, onTask))
+      .filter((chat) => !chat.kept && !chat.finished)
+      .map((chat) => ({ id: chat.id, lastActivity: chat.lastActivity }));
+  }
+
+  /** Closes chats the app's one warm-chat limit asked this engine to close, each only if it is still idle. */
+  closeWarm(ids: readonly string[]): Promise<string[]> {
+    return this.sessions.closeIdle(ids);
+  }
+
+  /**
+   * Removes the copies of the project that finished jobs left behind (the Health page's `leftover_copy`; about 380 MB of
+   * copies from versions before 2.0 on the owner's machine): a copy that is ready, whose job ended over an hour ago, and
+   * that no slice's record and no milestone stands for. A copy a record stands for (a slice stopped with its work kept,
+   * one held with its work to merge) is never touched. Once, a while after start. Returns the copies removed.
+   */
+  async removeLeftoverCopies(): Promise<string[]> {
+    if (!this.worktrees) {
+      return [];
+    }
+    const now = this.now();
+    const owned = new Set([...this.core.all<{ runId: string | null }>('SELECT run_id AS runId FROM slices').map((row) => row.runId), ...this.core.all<{ worktreeId: string | null }>('SELECT worktree_id AS worktreeId FROM milestones').map((row) => row.worktreeId)].filter((id): id is string => !!id));
+    const removed: string[] = [];
+    for (const copy of this.worktrees.list().filter((candidate) => candidate.state === 'ready')) {
+      const run = copy.runId ? this.orchestration.getRun(copy.runId) : undefined;
+      if (!run || run.state === 'active' || now - run.updatedAt < 60 * 60_000 || owned.has(run.id) || owned.has(copy.id) || this.activity.busy(run.id)) {
+        continue;
+      }
+      const gone = await this.worktrees.remove(copy.id, { discard: true, byItself: true }).catch(() => undefined);
+      if (gone?.ok) {
+        removed.push(copy.id);
+      }
+    }
+    if (removed.length) {
+      this.core.log.info('worktrees.leftovers_removed', { count: removed.length });
+    }
+    return removed;
   }
 
   /** Clears what usage readings left behind before they stopped leaving anything (see `pruneLeftovers`). Once, at start. */

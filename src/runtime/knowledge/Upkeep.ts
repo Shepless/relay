@@ -246,6 +246,8 @@ export class Upkeep {
         }
         const result: UpkeepResult = turn?.state === 'ended' ? (this.deps.host?.resultOf(this.lastReply(session.id)) ?? 'updated') : 'failed';
         await this.finish(cwd, task, result);
+        // (its work is over: its AI tool is closed now, not left warm until the trim. Its chat and history stay)
+        await sessions.close(session.id).catch(() => undefined);
         return result;
       })().catch((): UpkeepResult => {
         this.deps.log.warn('upkeep.failed', { topic: task.topic });

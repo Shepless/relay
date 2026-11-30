@@ -12,6 +12,7 @@ import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
 import { CHECK_KIND_WORD, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
+import { directLaunch } from '../config/directLaunch';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import type { readSettings } from '../shared/settings';
 import { areaOwners, areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
@@ -157,7 +158,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
           })),
       launchFor: (session) => {
         const config = configOf(session);
-        return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
+        // (an exact npx package npx already has is started straight from its own program, with node: `directLaunch`)
+        return config && { ...directLaunch(config.command, config.args ?? []), env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
       chatsDoneAfterMs: settings.chatsDoneAfterMs(),
       worktreesHome: path.join(relayDir(), 'worktrees'),

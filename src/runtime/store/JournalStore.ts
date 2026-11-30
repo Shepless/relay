@@ -1,10 +1,12 @@
 import type { Item, ItemKind, Session, SessionState, Turn, TurnSource, TurnState } from '../../shared/contracts/journal';
 import { ok, refuse, type Outcome, type StoreCore } from './StoreCore';
 import { SESSION_TRANSITIONS, TURN_TRANSITIONS, isTerminal } from './transitions';
+import { FIRST_LINE_CHARS } from './migrations';
 
 const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind, runner_session_id AS runnerSessionId,
   worktree_id AS worktreeId, parent_session_id AS parentSessionId, dispatch_id AS dispatchId, state, cwd,
-  runner_json AS runnerJson, base_tree AS baseTree, created_at AS createdAt, updated_at AS updatedAt, done_at AS doneAt`;
+  runner_json AS runnerJson, base_tree AS baseTree, created_at AS createdAt, updated_at AS updatedAt, done_at AS doneAt,
+  first_line AS firstLine, first_at AS firstAt`;
 const TURN_COLUMNS = `id, session_id AS sessionId, ordinal, source, state, stop_reason AS stopReason,
   created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, tree_before AS treeBefore, tree_after AS treeAfter`;
 const ITEM_COLUMNS = `session_id AS sessionId, item_id AS itemId, turn_id AS turnId, ordinal, revision, kind,
@@ -262,6 +264,10 @@ export class JournalStore {
           now,
           now,
         );
+        // (what the chat was first asked is kept on the chat, once: `first_line`)
+        if (input.kind === 'user_message' && typeof input.payload.text === 'string') {
+          this.core.run('UPDATE sessions SET first_line = ?, first_at = ? WHERE id = ? AND first_at IS NULL', input.payload.text.trim().slice(0, FIRST_LINE_CHARS), now, input.sessionId);
+        }
         this.core.emit({ table: 'items', op: 'insert', id: itemId, sessionId: input.sessionId, kind: input.kind });
         return ok(this.getItem(input.sessionId, itemId) as Item);
       }
@@ -388,6 +394,23 @@ export class JournalStore {
   // (docs/plans/performance.md, item 14)
 
   /** The questions in a chat that are still open, in the order asked. */
+  /** How many chats are mid-step (working or starting), in one count. */
+  countWorking(): number {
+    return this.core.get<{ n: number }>(`SELECT COUNT(*) AS n FROM sessions WHERE internal = 0 AND state IN ('working', 'starting')`)?.n ?? 0;
+  }
+
+  /** Of these chats, those with a question open, in one read by the index: the lists of chats look at a chat marked done only when it asks. */
+  asking(sessionIds: readonly string[]): Set<string> {
+    if (!sessionIds.length) {
+      return new Set();
+    }
+    return new Set(
+      this.core
+        .all<{ sessionId: string }>(`SELECT session_id AS sessionId FROM items WHERE session_id IN (${sessionIds.map(() => '?').join(', ')}) AND kind = 'question' AND json_extract(payload_json, '$.state') = 'open'`, ...sessionIds)
+        .map((row) => row.sessionId),
+    );
+  }
+
   openQuestions(sessionId: string): Item[] {
     return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND kind = 'question' AND json_extract(payload_json, '$.state') = 'open' ORDER BY ordinal`, sessionId).map(toItem);
   }
