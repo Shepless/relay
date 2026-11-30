@@ -4661,6 +4661,16 @@ button.k-tl-who:hover {
 .q-card > .k-acard-head {
   flex: none;
 }
+/* (a question's quiet Dismiss, in the card's bottom corner, outside its button: the agent is told the owner won't answer) */
+.q-wrap {
+  position: relative;
+  min-width: 0;
+}
+.q-wrap > .q-dismiss {
+  position: absolute;
+  right: var(--k-s-2);
+  bottom: var(--k-s-2);
+}
 .q-n {
   font-size: var(--k-t-xs);
   font-weight: 600;

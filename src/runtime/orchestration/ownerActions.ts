@@ -174,6 +174,7 @@ export const RUNTIME_ACTIONS: Record<string, OwnerAction> = {
   'session.continue': { tool: 'chat_manage', note: 'do: continue' },
   'session.answer': { owner: 'the owner\'s own answer to a question put to them; Lead never answers for them' },
   'session.answers': { owner: 'the owner\'s own answers to questions put to them; Lead never answers for them' },
+  'needs.dismiss': { tool: 'needs_dismiss', note: 'a problem or cut-off card; dismissing a question or a decision is the owner\'s alone' },
   'session.fresh': { tool: 'chat_manage', note: 'do: fresh' },
   'session.setOption': { tool: 'chat_manage', note: 'do: option' },
   'session.move': { tool: 'chat_manage', note: 'do: move' },

@@ -100,7 +100,7 @@ export function fallbacksProblem(entries: string[], runners: string[] | undefine
 
 export type LeadActions = Pick<
   RelayActions,
-  'agents' | 'saveAgent' | 'removeAgents' | 'resetAgent' | 'saveTopic' | 'writeTopicFile' | 'mergeTopics' | 'splitTopic' | 'removeTopics' | 'rules' | 'releaseRecipe' | 'chats' | 'aiTools' | 'setup' | 'gitTidy' | 'settleFailure' | 'removeProject' | 'moveSlice'
+  'agents' | 'saveAgent' | 'removeAgents' | 'resetAgent' | 'saveTopic' | 'writeTopicFile' | 'mergeTopics' | 'splitTopic' | 'removeTopics' | 'rules' | 'releaseRecipe' | 'chats' | 'dismissNeed' | 'aiTools' | 'setup' | 'gitTidy' | 'settleFailure' | 'removeProject' | 'moveSlice'
 >;
 
 /**
@@ -708,6 +708,15 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         did.push(tell(who.sessionId, { kind: 'chat', title, did: line, ...(to ? { to } : {}) }));
       }
       return said(did.join(' '));
+    },
+
+    async dismissNeed(who, input) {
+      const session = chatsOf(who.sessionId).find((one) => one.id === input.chat || titleOf(one).toLowerCase() === input.chat.trim().toLowerCase());
+      if (!session) {
+        return refused(`there is no chat ${input.chat} in this project. Use chat_manage's list to see them`);
+      }
+      const done = runtime.dismissNeed({ sessionId: session.id, ...(input.question ? { questionId: input.question } : {}) }, 'lead');
+      return done.ok ? said(tell(who.sessionId, { kind: 'chat', title: titleOf(session), did: 'dismissed the problem card of' })) : refused(done.detail ?? 'it could not be dismissed');
     },
 
     async aiTools(who, input) {

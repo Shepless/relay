@@ -24,6 +24,7 @@ export function inboxActs(bridge: Bridge, feedback: Feedback, openChat: (session
     answerAll: (sessionId, answers) => void bridge.request('session.answers', { sessionId, answers }).then((answer) => told(answer)),
     decide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => told(answer)),
     carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
+    dismiss: (need) => void bridge.request('needs.dismiss', { sessionId: need.sessionId, ...(need.kind === 'decision' && need.gateId ? { gateId: need.gateId } : need.kind === 'answer' && need.questionId ? { questionId: need.questionId } : {}) }).then((answer) => told(answer)),
     carryOnLimit: (runnerKind) => void bridge.request('usage.carryOn', { runnerKind }).then((answer) => told(answer, answer.ok && answer.value.carriedOn ? 'Carrying on.' : 'Nothing could be carried on yet: its usage is still out.')),
   };
 }

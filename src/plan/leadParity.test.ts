@@ -387,6 +387,18 @@ suite('Lead managing a project, at work', function () {
     assert.equal(closed.isError, false, closed.text);
     assert.deepEqual(asked(), []);
     assert.deepEqual(journal.listItems('helper').filter((item) => item.kind === 'notice').map((item) => item.payload.text), [DISMISS.closed]);
+    // needs_dismiss: a problem card, as its Dismiss does; never a question, which is the owner's
+    journal.createSession({ id: 'broken', agentName: 'Coder', runnerKind: 'generic', cwd: repo });
+    for (const state of ['idle', 'working', 'failed'] as const) {
+      journal.setSessionState('broken', state);
+    }
+    const question = runtime.sessions.askUser('broken', { title: 'Keep going?', options: [{ id: 'yes', label: 'Yes' }] });
+    assert.ok(question.ok);
+    assert.match((await call('needs_dismiss', { chat: 'broken', question: question.value.itemId })).text, /^Refused: a question is the owner's to answer or dismiss/);
+    runtime.sessions.withdraw([{ sessionId: 'broken', item: question.value }], 'the test moved on');
+    const dismissed = await call('needs_dismiss', { chat: 'broken' });
+    assert.equal(dismissed.isError, false, dismissed.text);
+    assert.deepEqual(buildDashboard(journal, orchestration, [], { recent: 12 }).needsYou.filter((need) => need.sessionId === 'broken'), []);
   });
 
   test('the rest: the Agents page read, a slice moved, how it is released, the AI tools, the set-up, git, a failure and the project itself, each card waiting for the click', async () => {

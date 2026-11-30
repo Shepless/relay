@@ -213,6 +213,15 @@ export const runtimeRequests = {
    * The owner's answers to several questions of an agent's own, given together: each is answered (an option, or
    * their words) or skipped, and the agent is told all of them in one message.
    */
+  /**
+   * The owner dismisses a card in "Needs you" (`DISMISS` in src/shared/needs.ts): a question (or a decision) is
+   * cancelled and its agent told "The owner dismissed this question."; a chat that has a problem or was cut off is
+   * left as it is.
+   */
+  'needs.dismiss': {
+    params: z.object({ sessionId, questionId: z.string().min(1).optional(), gateId: z.string().min(1).optional() }),
+    result: z.object({ dismissed: z.literal(true) }),
+  },
   'session.answers': {
     params: z.object({ sessionId, answers: z.array(z.object({ questionId: z.string().min(1), answer: z.union([questionAnswerSchema, z.object({ skip: z.literal(true) })]) })).min(1) }),
     result: z.object({ answered: z.number(), skipped: z.number() }),
