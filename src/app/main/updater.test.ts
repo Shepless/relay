@@ -4,7 +4,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { assetsOf, newer, signedBy, Updater, versionOf, type UpdateState } from './updater';
+import { assetsOf, checkDue, latestAnswer, latestHeaders, newer, signedBy, UPDATE_SCHEDULE, Updater, versionOf, type UpdateState } from './updater';
 
 suite('Updates from GitHub', () => {
   const pair = crypto.generateKeyPairSync('ed25519');
@@ -38,6 +38,43 @@ suite('Updates from GitHub', () => {
     assert.deepEqual([calls.length, told], [1, []]);
   });
 
+  test('when it looks: 15 s after start, every 5 minutes, and whenever the window comes to the front; a look under way is joined, never doubled', () => {
+    assert.deepEqual(UPDATE_SCHEDULE, { firstMs: 15_000, everyMs: 5 * 60_000, onFocus: true });
+    assert.deepEqual([checkDue('start', false), checkDue('timer', false), checkDue('asked', false), checkDue('focus', false)], [true, true, true, true]);
+    assert.deepEqual([checkDue('focus', true), checkDue('timer', true)], [false, false]);
+  });
+
+  test('GitHub is asked with the token and the last settled answer\'s ETag; 304 means nothing newer, 404 no release, anything else not 2xx a failure', () => {
+    assert.equal(latestHeaders('t', undefined).Authorization, 'Bearer t');
+    assert.equal('If-None-Match' in latestHeaders('t', undefined), false);
+    assert.equal(latestHeaders('t', { etag: 'W/"abc"' })['If-None-Match'], 'W/"abc"');
+    assert.deepEqual([304, 404, 200, 403, 500].map(latestAnswer), ['unchanged', 'none', 'release', 'failed', 'failed']);
+  });
+
+  test('every outcome of a look is logged, "nothing newer" with the latest version; the next look sends its ETag, and a 304 is "nothing newer"', async () => {
+    const logged: [string, unknown][] = [];
+    const sent: (string | undefined)[] = [];
+    let answer = (): Response => new Response(JSON.stringify({ tag_name: 'v1.0.0', assets: [] }), { status: 200, headers: { etag: 'W/"one"' } });
+    const fetch = (async (_url: string, init?: { headers?: Record<string, string> }) => (sent.push(init?.headers?.['If-None-Match']), answer())) as unknown as typeof globalThis.fetch;
+    const updater = new Updater({ version: '1.0.0', folder: fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-')), token: async () => 'token', fetch, tell: () => undefined, log: (event, facts) => logged.push([event, facts]) });
+    await updater.checkIfDue('start');
+    assert.deepEqual(logged, [['update.none', { latest: '1.0.0', running: '1.0.0' }]]);
+    answer = () => new Response(null, { status: 304 });
+    await updater.checkIfDue('focus');
+    assert.deepEqual(logged.at(-1), ['update.none', { latest: 'unchanged', running: '1.0.0' }]);
+    // (a failure forgets the ETag: the next look reads the release whole)
+    answer = () => new Response('', { status: 500 });
+    await updater.checkIfDue('timer');
+    assert.deepEqual(logged.at(-1), ['update.check_failed', { error: 'GitHub answered 500' }]);
+    answer = () => new Response(JSON.stringify({ tag_name: 'v1.0.1-rc', assets: [], prerelease: true }), { status: 200 });
+    await updater.checkIfDue('asked');
+    assert.deepEqual(logged.at(-1), ['update.none', { latest: '1.0.1-rc', running: '1.0.0', prerelease: true }]);
+    assert.deepEqual(sent, [undefined, 'W/"one"', 'W/"one"', undefined]);
+    answer = () => new Response('', { status: 404 });
+    await updater.check();
+    assert.deepEqual(logged.at(-1), ['update.none', { latest: null, running: '1.0.0' }]);
+  });
+
   test('a newer release whose signature is not Relay\'s is never kept', async () => {
     const told: UpdateState[] = [];
     const logged: string[] = [];
@@ -48,7 +85,7 @@ suite('Updates from GitHub', () => {
         : new Response(url.endsWith('/zip') ? zip : sign(Buffer.from('the real app')))) as unknown as typeof globalThis.fetch;
     const updater = new Updater({ version: '1.0.0', folder: fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-')), token: async () => 'token', fetch, tell: (state) => told.push(state), log: (event) => logged.push(event) });
     await updater.check();
-    assert.deepEqual([told, updater.state(), logged], [[], null, ['update.bad_signature']]);
+    assert.deepEqual([told, updater.state(), logged], [[], null, ['update.found', 'update.bad_signature']]);
     assert.equal(updater.install('/Applications/Relay.app', 1, () => assert.fail('nothing is ready, so nothing quits')), false);
   });
 

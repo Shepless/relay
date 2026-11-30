@@ -4,7 +4,8 @@ import { execFile, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
 import { addProject, forgetProjectData, listProjects, projectHome, projectId, rememberRemoved, removedProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
-import { Updater, type UpdateState } from './updater';
+import { BUSY_ANSWER_MS, midStepOf, QuitWaiter, type EngineAnswer, type MidStep } from './quitWait';
+import { UPDATE_SCHEDULE, Updater, type UpdateState } from './updater';
 import { keepOffKeychain } from './keychain';
 import { liveNeeds } from './needs';
 import { warmToClose, type WarmChat } from '../warmChats';
@@ -206,7 +207,8 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     const keys = (message as { keys: unknown[] }).keys;
     withdrawNotices((notice) => notice.from === from && keys.includes(notice.key));
   } else if (message?.type === 'busy' && typeof message.id === 'number') {
-    busyAnswers.get(message.id)?.(Number((message as { count?: unknown }).count) || 0);
+    const said = (message as { steps?: unknown }).steps;
+    busyAnswers.get(message.id)?.(Array.isArray(said) ? said.filter((agent): agent is string => typeof agent === 'string') : []);
     busyAnswers.delete(message.id);
   } else if (message?.type === 'engine' && message.state === 'no_project') {
     // (no project yet: the first time Relay is opened outside development. The owner picks its folder)
@@ -657,9 +659,9 @@ function makeTrayMenu(): void {
   tray?.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open Relay', click: () => void showWindow() },
-      ...(updater ? [{ label: 'Check for updates', click: () => void updater?.check() }] : []),
+      ...(updater ? [{ label: 'Check for updates', click: () => void updater?.checkIfDue('asked') }] : []),
       { type: 'separator' },
-      waitingToQuit ? { label: "Don't quit: keep Relay running", click: () => stopWaitingToQuit() } : { label: 'Quit Relay', click: () => app.quit() },
+      quitWaiter.waiting ? { label: "Don't quit: keep Relay running", click: () => stopWaitingToQuit() } : { label: 'Quit Relay', click: () => app.quit() },
     ]),
   );
 }
@@ -733,9 +735,8 @@ function notify(notice: { title: string; body: string; key?: string; open: { kin
 let quitting = false;
 /** The quit question is open, or Relay waits for agents to finish their step before quitting. */
 let asking = false;
-let waitingToQuit = false;
 let nextBusy = 1;
-const busyAnswers = new Map<number, (count: number | null) => void>();
+const busyAnswers = new Map<number, (agents: string[] | null) => void>();
 /** Notifications still on screen: the engine each came from, and the need it is about. */
 const shownNotices = new Map<Notification, { from: Engine; key?: string }>();
 
@@ -759,25 +760,30 @@ function recountNeeds(): void {
 }
 
 /**
- * How many agents are mid-step, asked of the engine. Null when it does not answer in three seconds (it can be busy
- * with git or the store): that is not taken for "none", so nothing is cut off because the engine was slow to say.
- * An engine that is not running, or not up yet, has nobody mid-step.
+ * Who is mid-step in every project, asked of each engine (src/app/main/quitWait.ts): a live agent process with a reply
+ * running. An engine that does not answer in BUSY_ANSWER_MS has nobody it can say, and is logged; one that is not up
+ * has nobody mid-step.
  */
-function busyCount(): Promise<number | null> {
-  const asked = [...engines.values()].map(
-    (one) =>
-      new Promise<number | null>((resolve) => {
-        if (!one.up) {
-          return resolve(0);
-        }
-        const id = nextBusy++;
-        busyAnswers.set(id, resolve);
-        one.child.postMessage({ type: 'busy?', id });
-        setTimeout(() => (busyAnswers.delete(id), resolve(null)), 3000);
-      }),
-  );
-  // (every project's agents: one that did not answer makes the whole count unknown)
-  return Promise.all(asked).then((counts) => (counts.includes(null) ? null : (counts as number[]).reduce((sum, count) => sum + count, 0)));
+function busyNow(): Promise<MidStep[]> {
+  const asked = [...engines.values()].map((one) => {
+    const project = one.entry ? path.basename(one.entry.root) : 'Relay';
+    return new Promise<EngineAnswer>((resolve) => {
+      if (!one.up) {
+        return resolve({ project, steps: [] });
+      }
+      const id = nextBusy++;
+      busyAnswers.set(id, (agents) => resolve({ project, steps: agents === null ? null : agents.map((agent) => ({ agent, project })) }));
+      one.child.postMessage({ type: 'busy?', id });
+      setTimeout(() => (busyAnswers.delete(id), resolve({ project, steps: null })), BUSY_ANSWER_MS);
+    });
+  });
+  return Promise.all(asked).then((answers) => {
+    const { steps, silent } = midStepOf(answers);
+    if (silent.length) {
+      logUpdate('quit.engine_silent', { projects: silent });
+    }
+    return steps;
+  });
 }
 
 /** Quits for good: every engine stops its work as it stands (agents frozen, carried on at the next start), then the app. */
@@ -800,30 +806,26 @@ function quitNow(): void {
   setTimeout(done, 10_000);
 }
 
-/** Quit when no agent is mid-step: looked at every second, until they are done or the owner says not to quit. */
+/**
+ * Waiting to quit (src/app/main/quitWait.ts): until nobody is mid-step, QUIT_CEILING_MS passes (then it quits anyway:
+ * agents freeze where they are and carry on at the next start), or the owner presses "Update now". While it waits,
+ * the update control says who it waits for (`waitingSaid`).
+ */
+const quitWaiter = new QuitWaiter({ busy: busyNow, quit: quitNow, tell: tellUpdate, log: logUpdate, now: Date.now, later: (run, ms) => void setTimeout(run, ms) });
+
+/** Quit when no agent is mid-step (`quitWaiter`). */
 function quitWhenIdle(): void {
-  if (waitingToQuit) {
+  if (quitWaiter.waiting) {
     return;
   }
-  waitingToQuit = true;
+  quitWaiter.start();
   tray?.setTitle(' waiting to quit');
   makeTrayMenu();
-  const look = async () => {
-    if (!waitingToQuit) {
-      return;
-    }
-    const busy = await busyCount();
-    if (!waitingToQuit) {
-      return;
-    }
-    return busy === 0 ? quitNow() : void setTimeout(() => void look(), 1000);
-  };
-  void look();
 }
 
 /** The owner changed their mind while Relay waited to quit. */
 function stopWaitingToQuit(): void {
-  waitingToQuit = false;
+  quitWaiter.cancel();
   showNeeds(needsCount);
   makeTrayMenu();
 }
@@ -831,7 +833,7 @@ function stopWaitingToQuit(): void {
 /** Quitting asks first when agents are mid-step: wait for them, quit now (they carry on next start), or don't quit. */
 async function askToQuit(): Promise<void> {
   // (asked once: a second Cmd-Q while the question is open, or while Relay waits, does not ask again)
-  if (asking || waitingToQuit) {
+  if (asking || quitWaiter.waiting) {
     return;
   }
   asking = true;
@@ -842,14 +844,14 @@ async function askToQuit(): Promise<void> {
   }
 }
 async function askToQuitOnce(): Promise<void> {
-  const busy = await busyCount();
+  const busy = (await busyNow()).length;
   if (busy === 0) {
     return quitNow();
   }
   const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((one) => one.isVisible());
   const options: Electron.MessageBoxOptions = {
     type: 'question',
-    message: busy === null ? 'Agents may be finishing a step' : busy === 1 ? 'An agent is finishing a step' : `${busy} agents are finishing a step`,
+    message: busy === 1 ? 'An agent is finishing a step' : `${busy} agents are finishing a step`,
     detail: "Quit when they're done waits for the step under way, then quits. Quit now stops them where they are; they carry on when Relay next starts.",
     buttons: ["Quit when they're done", 'Quit now', 'Cancel'],
     defaultId: 0,
@@ -882,7 +884,7 @@ function openWindow(): BrowserWindow {
     window.webContents.postMessage('relay-port', null, [port2]);
     window.webContents.send('relay-title', title);
     window.webContents.send('relay-projects', projectsNow());
-    window.webContents.send('relay-update', updater?.state() ?? null);
+    window.webContents.send('relay-update', updateShown());
     // (the page file was written with the theme of its moment: a reload is told the theme as it is now)
     window.webContents.send('relay-theme', theme);
   });
@@ -1035,7 +1037,33 @@ app.whenReady().then(() => {
 
 /** Relay updating itself: only the installed app, never one run from source (the dev window). */
 let updater: Updater | undefined;
-const CHECK_EVERY_MS = 4 * 60 * 60_000;
+/** While Relay waits to quit: who it waits for, as the update control says it (`waitingSaid`). */
+let waiting: string | undefined;
+
+/** What the window's update control shows: the update ready, and, while Relay waits to quit for it, who it waits for. */
+function updateShown(): (NonNullable<UpdateState> & { waiting?: string }) | null {
+  const ready = updater?.state() ?? null;
+  // (a wait for `npm run app:install`'s control file has no update downloaded here: it is said all the same)
+  return ready ? { ...ready, ...(waiting ? { waiting } : {}) } : waiting ? { version: '', waiting } : null;
+}
+
+/** Tells every window what the update control shows now. */
+function tellUpdate(said: string | undefined): void {
+  waiting = said;
+  BrowserWindow.getAllWindows().forEach((window) => window.webContents.send('relay-update', updateShown()));
+}
+
+/** The update's own log (`~/.relay/updates/update.log`): every look, and every quit for one, can be explained from it. */
+function logUpdate(event: string, facts?: Record<string, unknown>): void {
+  const line = `${new Date().toISOString()} ${event}${facts ? ` ${JSON.stringify(facts)}` : ''}`;
+  console.log(`[update] ${line}`);
+  try {
+    fs.mkdirSync(path.join(relayHome(), 'updates'), { recursive: true });
+    fs.appendFileSync(path.join(relayHome(), 'updates', 'update.log'), `${line}\n`);
+  } catch {
+    // (a log that cannot be written is not a reason to stop)
+  }
+}
 
 function checkForUpdates(): void {
   if (!app.isPackaged) {
@@ -1049,26 +1077,22 @@ function checkForUpdates(): void {
     // found, no check ever reached GitHub, and "Update to" never appeared)
     token: () => new Promise((resolve) => execFile('gh', ['auth', 'token'], { timeout: 10_000, env: { ...process.env, ...shellEnv } }, (error, out) => resolve(error ? undefined : String(out).trim() || undefined))),
     fetch: (input, init) => net.fetch(String(input), init as RequestInit),
-    tell: (state: UpdateState) => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send('relay-update', state)),
-    // (kept in a file as well: a check that fails must be findable, not only printed where nobody sees it)
-    log: (event, facts) => {
-      const line = `${new Date().toISOString()} ${event}${facts ? ` ${JSON.stringify(facts)}` : ''}`;
-      console.log(`[update] ${line}`);
-      try {
-        fs.mkdirSync(path.join(relayHome(), 'updates'), { recursive: true });
-        fs.appendFileSync(path.join(relayHome(), 'updates', 'update.log'), `${line}\n`);
-      } catch {
-        // (a log that cannot be written is not a reason to stop)
-      }
-    },
+    tell: () => tellUpdate(waiting),
+    log: logUpdate,
   });
   // (the menu-bar menu gains "Check for updates" now that there is an updater to ask)
   makeTrayMenu();
-  setTimeout(() => void updater?.check(), 60_000).unref();
-  setInterval(() => void updater?.check(), CHECK_EVERY_MS).unref();
+  // (fast, without the owner asking: soon after start, every few minutes, and whenever the window comes to the front)
+  setTimeout(() => void updater?.checkIfDue('start'), UPDATE_SCHEDULE.firstMs).unref();
+  setInterval(() => void updater?.checkIfDue('timer'), UPDATE_SCHEDULE.everyMs).unref();
+  if (UPDATE_SCHEDULE.onFocus) {
+    app.on('browser-window-focus', () => void updater?.checkIfDue('focus'));
+  }
 }
 
 // (the owner pressed "Update to x.y.z": Relay waits for agents to finish their step, quits, and is replaced)
+// ("Update now" while Relay waits: it quits at once, as any quit does)
+ipcMain.on('relay-update-now', () => void quitWaiter.now());
 ipcMain.on('relay-install-update', () => {
   const bundle = path.resolve(app.getPath('exe'), '..', '..', '..');
   updater?.install(bundle, process.pid, quitWhenIdle);

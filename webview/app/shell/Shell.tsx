@@ -296,11 +296,13 @@ export function shown(place: Place): View | undefined {
 export { initialsOf };
 
 /** An update to Relay, ready to install (the app's own, src/app/main/updater.ts; none outside the app). */
-const updateApi = () => (typeof window === 'undefined' ? undefined : (window as unknown as { relayApp?: { update?: { get(): { version: string } | null; on(handler: (value: unknown) => void): () => void; install(): void } } }).relayApp?.update);
+/** While Relay waits to quit for it, `waiting` says who for (src/app/main/quitWait.ts, `waitingSaid`): "Update now" sits beside it. */
+type UpdateShown = { version: string; waiting?: string };
+const updateApi = () => (typeof window === 'undefined' ? undefined : (window as unknown as { relayApp?: { update?: { get(): UpdateShown | null; on(handler: (value: unknown) => void): () => void; install(): void; now?(): void } } }).relayApp?.update);
 
-function useUpdate(): { version: string } | null {
+function useUpdate(): UpdateShown | null {
   const [update, setUpdate] = useState(() => updateApi()?.get() ?? null);
-  useEffect(() => updateApi()?.on((value) => setUpdate((value as { version: string } | null) ?? null)), []);
+  useEffect(() => updateApi()?.on((value) => setUpdate((value as UpdateShown | null) ?? null)), []);
   return update;
 }
 
@@ -1130,7 +1132,15 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         <span className="k-grow" />
         <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
         {/* (an update from GitHub, downloaded and checked: said once, here, where the version is; nothing else asks) */}
-        {update ? (
+        {update?.waiting ? (
+          <span className="rl-ver rl-update-wait" role="status">
+            {update.waiting}
+            {' · '}
+            <button type="button" className="rl-update" title="Quit now and update: agents stop where they are and carry on after the restart." onClick={() => updateApi()?.now?.()}>
+              Update now
+            </button>
+          </span>
+        ) : update ? (
           <button type="button" className="rl-ver rl-update" title={`Relay ${update.version} is ready. Relay waits for its agents to finish the step they are on, restarts, and they carry on.`} onClick={() => updateApi()?.install()}>
             Update to {update.version}
           </button>

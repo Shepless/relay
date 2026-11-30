@@ -337,6 +337,26 @@ export class SessionManager {
     return this.live.has(sessionId);
   }
 
+  /**
+   * The agents mid-step right now (what quitting for an update waits for, src/app/main/quitWait.ts): a live agent
+   * process, not gone, with a reply of its running. Never a chat only recorded as working (no process: a host that
+   * died left it so), and never Relay's own unseen chats (upkeep, probes).
+   */
+  midStep(): { sessionId: string; agentName: string }[] {
+    const { journal } = this.deps;
+    const out: { sessionId: string; agentName: string }[] = [];
+    for (const [sessionId, live] of this.live) {
+      if (!live.turnId || live.gone || journal.isInternal(sessionId) || journal.getTurn(live.turnId)?.state !== 'running') {
+        continue;
+      }
+      const session = journal.getSession(sessionId);
+      if (session) {
+        out.push({ sessionId, agentName: session.agentName });
+      }
+    }
+    return out;
+  }
+
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
   async open(input: OpenInput): Promise<Outcome<Session>> {
     return this.start(this.create(input), undefined);

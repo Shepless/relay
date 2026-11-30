@@ -3887,6 +3887,13 @@ button.composer-file {
 .rl-update:hover {
   text-decoration: underline;
 }
+/* (waiting to quit for it: who it waits for, plainly, and "Update now") */
+.rl-update-wait {
+  overflow-wrap: anywhere;
+}
+.rl-update-wait > .rl-update {
+  font-size: inherit;
+}
 .rl-rail.rl-rail-row {
   flex-direction: row;
   border-right: 0;

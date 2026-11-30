@@ -67,7 +67,7 @@ suite('Lead can do everything the owner can do in Relay: one table, and nothing 
 
   test('what is the owner\'s alone is a short list, each with its reason: secrets and sign-ins, their own answers and words, picking a folder, restarting Relay', () => {
     const only = every.flatMap(([, table]) => Object.entries(table).filter(([, action]) => 'owner' in action)) as [string, { owner: string }][];
-    assert.deepEqual(only.map(([name]) => name).sort(), ['gate.resolve', 'host.adding.act', 'host.subs.add', 'host.subs.edit', 'host.subs.signIn', 'relay-add-again', 'relay-add-project', 'relay-install-update', 'session.answer', 'session.answers', 'session.signIn', 'session.takeBack']);
+    assert.deepEqual(only.map(([name]) => name).sort(), ['gate.resolve', 'host.adding.act', 'host.subs.add', 'host.subs.edit', 'host.subs.signIn', 'relay-add-again', 'relay-add-project', 'relay-install-update', 'relay-update-now', 'session.answer', 'session.answers', 'session.signIn', 'session.takeBack']);
     for (const [name, action] of only) {
       assert.ok(action.owner.length > 20, `${name} says why`);
     }

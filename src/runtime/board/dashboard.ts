@@ -99,6 +99,37 @@ export function stateOf(session: Session, dispatch: Dispatch | undefined, openQu
 
 const ACTIVE: ReadonlySet<WorkState> = new Set(['starting', 'working', 'waiting', 'unknown']);
 
+/**
+ * Whether a chat that stopped with a problem or was cut off has been left as it is (`Runtime.settleChat`: the owner or
+ * Lead dismissed it, or it was a helper whose job ended). Kept on the chat as when (`runner.settledAt`); anything
+ * that moves the chat on after that (a resume, a new failure) is later, and it counts again.
+ */
+export function settledChat(session: Pick<Session, 'runner' | 'updatedAt'>): boolean {
+  const at = session.runner?.settledAt;
+  return typeof at === 'number' && at >= session.updatedAt;
+}
+
+/**
+ * THE rule for whether a helper's job has ended (a chat with a parent or a dispatch): its job's run is over
+ * (completed, failed or stopped), or the chat it helps was marked done, or, for a helper of no job, that chat was
+ * closed. A slice stopped, merged, put back or deleted ends it too: that is told by the engine as it happens
+ * (`Runtime.endSliceQuestions`) and swept at start. A failed or cut-off helper whose job ended is never asked about.
+ */
+export function helperJobEnded(session: Pick<Session, 'parentSessionId' | 'dispatchId'>, sessionOf: (id: string) => Pick<Session, 'doneAt' | 'state'> | undefined, store: Pick<OrchestrationStore, 'getDispatch' | 'getTask' | 'getRun'>): boolean {
+  if (!session.parentSessionId && !session.dispatchId) {
+    return false;
+  }
+  const dispatch = session.dispatchId ? store.getDispatch(session.dispatchId) : undefined;
+  const task = dispatch && store.getTask(dispatch.taskId);
+  const run = task && store.getRun(task.runId);
+  if (run && run.state !== 'active') {
+    return true;
+  }
+  const parent = session.parentSessionId ? sessionOf(session.parentSessionId) : run ? sessionOf(run.coordinatorSessionId) : undefined;
+  // (a job still under way is not over because the chat in charge of it was closed to save memory: only done ends it)
+  return !!parent && (parent.doneAt !== null || (!run && parent.state === 'stopped'));
+}
+
 /** The last thing an agent said, when it ended on a question: what it is waiting to hear. */
 export function lastQuestion(text: string): string | undefined {
   const line = text
@@ -219,7 +250,9 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     if (!questions.length && state === 'waiting') {
       ask({ chatId: session.id, kind: 'answer', text: 'It is waiting for you. Open its chat to see what it asks.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] }, session.updatedAt);
     }
-    if (!questions.length && !limits.limited?.has(session.id) && (state === 'cut_off' || state === 'failed') && (session.state === 'interrupted' || session.state === 'failed')) {
+    // (a chat left as it is, dismissed or a helper whose job ended, is never asked about: `settledChat`, `helperJobEnded`)
+    const leftAsIs = () => settledChat(session) || helperJobEnded(session, (id) => ofEvery.get(id), store);
+    if (!questions.length && !limits.limited?.has(session.id) && (state === 'cut_off' || state === 'failed') && (session.state === 'interrupted' || session.state === 'failed') && !leftAsIs()) {
       ask({ chatId: session.id, kind: state === 'cut_off' ? 'cut_off' : 'failed', text: state === 'cut_off' ? 'Was cut off when the window closed and could not be continued.' : 'Stopped with a problem.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] }, session.updatedAt);
     }
     // The latest attempt per helper chat: an agent given follow-ups is one row, on its latest task

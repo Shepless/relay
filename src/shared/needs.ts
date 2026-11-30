@@ -104,6 +104,26 @@ export function milestoneStanding(milestone: Pick<PlanMilestone, 'slices' | 'rec
   return done ? { word: 'In progress', tone: 'work' } : { word: 'Ready to build', tone: 'quiet' };
 }
 
+/**
+ * Every word of dismissing a card in "Needs you", decided here only (the owner, 2026-11-30: every card can be
+ * dismissed). A question dismissed is cancelled and its agent told `answer`; a chat that has a problem or was cut off
+ * is left as it is (settled), with one quiet line in it. `helperEnded` is the line of a helper whose job ended first.
+ */
+export const DISMISS = {
+  label: 'Dismiss',
+  /** What the control says on hover, on a question's card and on a problem's. */
+  question: 'Dismiss: the agent is told you won\'t answer',
+  problem: 'Dismiss: the chat is left as it is',
+  /** What the agent that asked is told. */
+  answer: 'The owner dismissed this question.',
+  /** The quiet lines in the chat that was left as it was. */
+  dismissed: 'Dismissed, so it was left as it was.',
+  helperEnded: 'Its job ended, so it was left as it was.',
+  closed: 'Closed, so it was left as it was.',
+  /** Lead may dismiss a problem or a cut-off chat, never a question: the owner's answer is theirs. */
+  ownersOnly: 'a question is the owner\'s to answer or dismiss: Lead never does either for them',
+} as const;
+
 /** The key of something an agent asks: the same in the list and on every row made from it. */
 export const askKey = (need: Pick<NeedsYou, 'sessionId' | 'questionId' | 'gateId' | 'kind'>): string => `need:${need.sessionId}:${need.questionId ?? need.gateId ?? need.kind}`;
 

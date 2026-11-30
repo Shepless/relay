@@ -265,4 +265,5 @@ export const APP_ACTIONS: Record<string, OwnerAction> = {
   'relay-add-project': { owner: 'the owner picks a folder on their Mac to bring into Relay; Lead runs inside one project' },
   'relay-add-again': { owner: 'as relay-add-project: bringing a project back is picking it again' },
   'relay-install-update': { owner: 'it quits and restarts Relay, with every chat in it' },
+  'relay-update-now': { owner: 'while Relay waits to update, it quits at once, with every chat in it' },
 };
