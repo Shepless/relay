@@ -8,6 +8,8 @@ export interface Notice {
   title: string;
   body: string;
   open: { kind: 'chat'; sessionId: string } | { kind: 'slice'; specPath: string } | { kind: 'home' };
+  /** The need it is about: when that need goes, the notification is withdrawn (`withdraw`). */
+  key?: string;
 }
 
 /** The kinds of need a notification is shown for (owner, 2026-11-26; as they are since 2026-11-29): a question, a decision, something agents couldn't settle, a usage limit that has stopped work, a milestone ready to release. */
@@ -46,7 +48,7 @@ export function noticeOf(need: Need, plan: Plan | undefined, project: string): N
  * (`needsOf`), read from the views the engine keeps current. `count` is told each time the number changes; `notify`
  * once for each need that is new since the last look, never for what was already waiting when Relay started.
  */
-export function watchNeeds(views: ViewHub, project: string, out: { count(n: number, kinds: Record<NeedKind, number>): void; notify(notice: Notice): void }): () => void {
+export function watchNeeds(views: ViewHub, project: string, out: { count(n: number, kinds: Record<NeedKind, number>): void; notify(notice: Notice): void; /** Needs that have gone since the last look, by key. */ withdraw?(keys: string[]): void }): () => void {
   let seen: Set<string> | undefined;
   let told = '';
   const look = () => {
@@ -73,13 +75,17 @@ export function watchNeeds(views: ViewHub, project: string, out: { count(n: numb
     if (first) {
       return;
     }
+    const gone = [...before].filter((key) => !seen?.has(key));
+    if (gone.length) {
+      out.withdraw?.(gone);
+    }
     for (const ask of asks.filter((one) => !before.has(askKey(one)) && (one.kind === 'answer' || one.kind === 'decision'))) {
-      out.notify({ title: `Relay · ${project}`, body: `${ask.agent} ${ask.kind === 'answer' ? 'asks' : 'needs a decision'}: ${ask.text.split('\n')[0].slice(0, 160)}`, open: { kind: 'home' } });
+      out.notify({ title: `Relay · ${project}`, body: `${ask.agent} ${ask.kind === 'answer' ? 'asks' : 'needs a decision'}: ${ask.text.split('\n')[0].slice(0, 160)}`, open: { kind: 'home' }, key: askKey(ask) });
     }
     for (const need of needs.filter((one) => !before.has(one.key))) {
       const notice = noticeOf(need, plan, project);
       if (notice) {
-        out.notify(notice);
+        out.notify({ ...notice, key: need.key });
       }
     }
   };

@@ -186,7 +186,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         // (an exact npx package npx already has is started straight from its own program, with node: `directLaunch`)
         return config && { ...directLaunch(config.command, config.args ?? []), env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
-      chatsDoneAfterMs: settings.chatsDoneAfterMs(),
+      chatsDoneAfterMs: () => settings.chatsDoneAfterMs(),
       worktreesHome: path.join(relayDir(), 'worktrees'),
       // (beside the project's store and log: ~/.relay/projects/<id>/backups, the id as the app names the project)
       backupsOf: (project) => path.join(relayDir(), 'projects', createHash('sha1').update(path.resolve(project)).digest('hex').slice(0, 12), 'backups'),
@@ -296,7 +296,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       // (always: the setting that turned it off was removed, 2026-11-27; tests may still turn it off)
       continueAfterRestart: options.continueAfterRestart ?? true,
       // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
-      permissions: settings.permissions(),
+      permissions: () => settings.permissions(),
       // Approved work of a slice is merged by the engine itself (the setting can turn this off)
       // (a slice that passed its tests and its check is merged, always: nothing waits for the owner before a merge)
       autoMerge: () => (options.autoMerge ? options.autoMerge() : true),

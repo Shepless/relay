@@ -123,8 +123,8 @@ export interface RuntimeDeps {
   autoMerge?(): boolean;
   /** A project's roadmap as its files say it now: each milestone and the specs of its slices. Without it, slices merge into the user's checkout as jobs do. */
   roadmapFor?(project: string): RoadmapMilestone[] | undefined;
-  /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. */
-  permissions?: 'auto' | 'ask';
+  /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. Read each time it is used. */
+  permissions?(): 'auto' | 'ask';
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order (`tried`: passed over). */
@@ -182,8 +182,8 @@ export interface RuntimeDeps {
   /** Knowledge packs whose review is overdue. */
   stalePacks?(folder: string): string[];
   /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
-  /** A chat left untouched this long, with nothing asked of the user, counts as done. 0 or left out: never. */
-  chatsDoneAfterMs?: number;
+  /** A chat left untouched this long, with nothing asked of the user, counts as done. 0 or left out: never. Read each time it is used. */
+  chatsDoneAfterMs?(): number;
   worktreesHome?: string;
   /** Where a project's backups of its data are kept (`~/.relay/projects/<id>/backups`). None kept without it. */
   backupsOf?: (project: string) => string;
@@ -534,6 +534,7 @@ export class Runtime {
         // (the project's own chat: what Relay has left the owner in it, so its agent can say what Relay suggested)
         return [deps.preambleFor?.(session) ?? '', index, this.projectChats.told(session.id) ?? ''].filter(Boolean).join('\n\n') || undefined;
       },
+      instructionsFor: (session) => deps.preambleFor?.(session),
       asideFor: (session) => this.projectChats.untold(session.id),
       // (a slice's question is one question, however many cards show it: answering one answers them all)
       twinsOf: (sessionId, item) => this.sliceQuestions.twins(sessionId, item),
@@ -604,7 +605,7 @@ export class Runtime {
       },
     });
 
-    this.consents = new Consents(this.core, deps.permissions !== 'ask');
+    this.consents = new Consents(this.core, () => deps.permissions?.() !== 'ask');
     this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login');
     this.copiesHome = deps.worktreesHome;
     this.newCore = new NewCore({
@@ -1632,7 +1633,7 @@ export class Runtime {
         const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
         // (a usage limit that has stopped work is one thing for the owner, not a chat "with a problem" each)
         const limits = this.limitStops();
-        return { ...buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now(), limited: new Set(limits.flatMap((limit) => limit.sessions)) }), projectChats: this.projectChats.all(), limits };
+        return { ...buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs?.(), now: this.core.clock.now(), limited: new Set(limits.flatMap((limit) => limit.sessions)) }), projectChats: this.projectChats.all(), limits };
       },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
@@ -1644,7 +1645,7 @@ export class Runtime {
           return undefined;
         }
         // (read with the same limits as the Dashboard: a chat's own page and the lists can never differ on whether it is done)
-        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER, only: new Set(chatTree(this.core, top.id)), doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
+        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER, only: new Set(chatTree(this.core, top.id)), doneAfterMs: deps.chatsDoneAfterMs?.(), now: this.core.clock.now() });
         const works = [...all.now, ...all.yourTurn, ...all.recent];
         const own = works.find((work) => work.sessionId === params.sessionId);
         if (own) {

@@ -6,6 +6,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMai
 import { addProject, forgetProjectData, listProjects, projectHome, projectId, rememberRemoved, removedProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
 import { Updater, type UpdateState } from './updater';
 import { keepOffKeychain } from './keychain';
+import { liveNeeds } from './needs';
 import { warmToClose, type WarmChat } from '../warmChats';
 import { runsAtOnce, SlotQueue } from '../../runtime/core/testSlots';
 import { parseJsonc } from '../engine/jsonc';
@@ -139,6 +140,7 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     from.up = true;
     from.problem = null;
     needsProject = false;
+    recountNeeds();
     showTitle();
     tellProjects();
     // (what the other projects already read, for this one to show at once; then who reads for all)
@@ -166,7 +168,7 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     from.needs = (message as { count: number }).count;
     const kinds = (message as { kinds?: unknown }).kinds;
     from.kinds = kinds && typeof kinds === 'object' ? (kinds as Record<string, number>) : {};
-    showNeeds([...engines.values()].reduce((sum, one) => sum + (one.needs ?? 0), 0));
+    recountNeeds();
     tellProjects();
   } else if (message?.type === 'working' && typeof (message as { count?: unknown }).count === 'number') {
     from.working = (message as { count: number }).count;
@@ -198,7 +200,11 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     const removing = message as { deleteData?: unknown; said?: unknown };
     void takeOut(from, removing.deleteData === true, typeof removing.said === 'string' ? removing.said : undefined);
   } else if (message?.type === 'notify') {
-    notify(message as unknown as { title: string; body: string; open: { kind: string; sessionId?: string; specPath?: string } }, from);
+    notify(message as unknown as { title: string; body: string; key?: string; open: { kind: string; sessionId?: string; specPath?: string } }, from);
+  } else if (message?.type === 'withdraw' && Array.isArray((message as { keys?: unknown }).keys)) {
+    // (what a notification said no longer needs the owner: it leaves Notification Centre too)
+    const keys = (message as { keys: unknown[] }).keys;
+    withdrawNotices((notice) => notice.from === from && keys.includes(notice.key));
   } else if (message?.type === 'busy' && typeof message.id === 'number') {
     busyAnswers.get(message.id)?.(Number((message as { count?: unknown }).count) || 0);
     busyAnswers.delete(message.id);
@@ -312,6 +318,7 @@ async function takeOut(one: Engine, deleteData = false, said?: string): Promise<
   }
   // (out of the map first: its exit is not taken for a crash to restart)
   engines.delete(entry.id);
+  recountNeeds();
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => (one.child.kill(), resolve()), 10_000);
     one.child.once('exit', () => (clearTimeout(timer), resolve()));
@@ -376,6 +383,7 @@ function startEngine(entry: ProjectEntry | null, /** A folder the owner has just
       return;
     }
     one.up = false;
+    recountNeeds();
     chooseReader();
     console.error(`Relay engine for ${entry?.name ?? 'no project'} stopped (${code}); starting it again`);
     // (one that keeps stopping is not started over and over: after three in a minute it says why, and waits)
@@ -689,19 +697,20 @@ async function engineCouldNotStart(why: string): Promise<void> {
   }
   old.restarts = [];
   engines.delete(old.entry?.id ?? '');
+  recountNeeds();
   await stopEngine(old);
   startEngine(old.entry);
   void window.loadFile(writePage());
 }
 
 /** A notification for one thing that needs the owner; clicking it opens Relay on that thing. */
-function notify(notice: { title: string; body: string; open: { kind: string; sessionId?: string; specPath?: string } }, from: Engine): void {
+function notify(notice: { title: string; body: string; key?: string; open: { kind: string; sessionId?: string; specPath?: string } }, from: Engine): void {
   if (!Notification.isSupported() || typeof notice.title !== 'string' || typeof notice.body !== 'string') {
     return;
   }
   const shown = new Notification({ title: notice.title, body: notice.body, ...(engines.size > 1 && from.entry ? { subtitle: from.entry.name } : {}) });
   // (kept until it is clicked or closed: a notification nothing holds on to stops answering clicks)
-  shownNotices.add(shown);
+  shownNotices.set(shown, { from, key: notice.key });
   shown.on('close', () => shownNotices.delete(shown));
   shown.on('click', () => {
     shownNotices.delete(shown);
@@ -727,8 +736,27 @@ let asking = false;
 let waitingToQuit = false;
 let nextBusy = 1;
 const busyAnswers = new Map<number, (count: number | null) => void>();
-/** Notifications still on screen. */
-const shownNotices = new Set<Notification>();
+/** Notifications still on screen: the engine each came from, and the need it is about. */
+const shownNotices = new Map<Notification, { from: Engine; key?: string }>();
+
+/** Takes notifications off the screen and out of Notification Centre. */
+function withdrawNotices(which: (notice: { from: Engine; key?: string }) => boolean): void {
+  for (const [shown, notice] of shownNotices) {
+    if (which(notice)) {
+      shownNotices.delete(shown);
+      shown.close();
+    }
+  }
+}
+
+/**
+ * The Dock and menu-bar count, worked out again whenever an engine says its count or the set of engines changes (one
+ * taken out, stopped, or up): only engines that are up count. A project taken out takes its notifications with it.
+ */
+function recountNeeds(): void {
+  showNeeds(liveNeeds(engines.values()));
+  withdrawNotices((notice) => ![...engines.values()].includes(notice.from));
+}
 
 /**
  * How many agents are mid-step, asked of the engine. Null when it does not answer in three seconds (it can be busy

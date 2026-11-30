@@ -88,7 +88,7 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
       title: `${need.agent} ${NEEDS_LEAD[need.kind]}`,
       meta: need.text,
       actions: need.kind === 'answer' || need.kind === 'decision' ? need.options.map((option) => ({ label: option.label, run: () => pick(option.id) })) : [{ label: 'Carry on', run: () => act.carryOn(need) }],
-      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { who: need.agent, text: need.question ?? need.text, options: need.options, pick, at: need.at, ...(need.own && need.kind === 'answer' && say ? { say: (text: string) => say(need, text) } : {}) } } : {}),
+      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { ...(need.questionId ? { id: need.questionId } : {}), who: need.agent, text: need.question ?? need.text, options: need.options, pick, at: need.at, ...(need.own && need.kind === 'answer' && say ? { say: (text: string) => say(need, text) } : {}) } } : {}),
       ...(chatTitle ? { chatTitle } : {}),
       open: () => act.openChat(need.chatId),
       chat,

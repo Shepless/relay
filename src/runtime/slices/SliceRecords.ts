@@ -404,10 +404,11 @@ export class SliceRecords {
     }
     if (existing) {
       // (built again: what was ruled of its checks was ruled of other code)
-      // (its evidence and its revisions are kept: evidence from older code is shown as older, and the next approval is the next revision)
+      // (its evidence and its revisions are kept: evidence from older code is shown as older, and the next approval is the next revision;
+      // the code stamp goes, so none of the old build's evidence reads as current before the new build is first checked)
       core.run('DELETE FROM slice_checks WHERE slice_id = ?', existing.id);
       core.run('DELETE FROM slice_tasks WHERE slice_id = ?', existing.id);
-      core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, marked_json = NULL, tier = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
+      core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, marked_json = NULL, tier = NULL, stamp = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
     } else {
       core.run('INSERT INTO slices (id, project, spec_path, state, run_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', core.ids.next(), project, specPath, 'building', run.id, now, now);
     }

@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { cutOffByUsage } from './limits';
 import { FRESH_KIND } from './history';
 import { idleToClose, type IdleChat } from './idle';
@@ -42,6 +43,11 @@ export interface SessionManagerDeps {
    * conversation.
    */
   preambleFor?(session: Session): string | undefined;
+  /**
+   * The part of the preamble the owner edits (house rules and the agent's instructions): kept on the chat as a hash
+   * when sent, and a resumed chat whose instructions changed since is sent the new ones once.
+   */
+  instructionsFor?(session: Session): string | undefined;
   /** For an agent working in a job's own copy of the project: the project folder the copy was made from. */
   projectOf?(session: Session): string | undefined;
   /**
@@ -77,7 +83,7 @@ export interface SessionManagerDeps {
    * unless its agent file names one, and a permission request that still arrives is allowed at once
    * and recorded. 'ask': each request is a card for the user. Read-only agents are refused either way.
    */
-  permissions?: 'auto' | 'ask';
+  permissions?(): 'auto' | 'ask';
   /** Reads what turns change from git. Without it, turns carry no edits. */
   changes?: Changes;
   /**
@@ -355,7 +361,9 @@ export class SessionManager {
     const { differFromSession: _unused, secondOpinion: _second, tier: _tier, route: _route, lookOnly, mayChange, folders, ...row } = input;
     const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
     if (route) {
-      this.deps.journal.setRunnerInfo(session.id, { runner: { route } });
+      // (a route Relay chose is chosen again at each fresh start, for the same need: `reroute`)
+      const need = input.route ? undefined : { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier };
+      this.deps.journal.setRunnerInfo(session.id, { runner: { route, ...(need ? { routeNeed: need } : {}) } });
       this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
       this.deps.log.info('session.routed', { sessionId: session.id, agent: input.agentName, runner: route.runnerKind });
     }
@@ -464,6 +472,9 @@ export class SessionManager {
   private async startRunner(given: Session, earlier: string | undefined, authenticate?: string, attempt = 1): Promise<Outcome<Session>> {
     const { journal, log } = this.deps;
     const internal = journal.isInternal(given.id);
+    if (!internal && !earlier) {
+      given = this.reroute(given);
+    }
     // (a chat that may only read is never started on an AI tool that cannot be held to it: it moves to one that can)
     const held = internal ? { session: given, moved: false } : this.holdToReadOnly(given);
     if ('problem' in held) {
@@ -518,7 +529,7 @@ export class SessionManager {
         closing: false,
         gone: false,
         readOnly: false,
-        access: this.deps.permissions === 'ask' ? 'ask' : 'auto',
+        access: this.deps.permissions?.() === 'ask' ? 'ask' : 'auto',
         lastActivity: this.deps.clock.now(),
       };
       this.live.set(session.id, live);
@@ -593,7 +604,7 @@ export class SessionManager {
     const runner = session.runner;
     const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
     const sealed = !runner?.mayChange && this.deps.projectFolder?.looksOnly(session) === true;
-    return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions === 'ask' ? 'ask' : 'auto';
+    return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto';
   }
 
   /**
@@ -699,6 +710,36 @@ export class SessionManager {
     this.recordOptions(session.id, options);
     const info = this.deps.journal.getSession(session.id)?.runner ?? {};
     this.deps.journal.setRunnerInfo(session.id, { runner: { ...info, readOnly: live.readOnly, access: live.access } });
+  }
+
+  /**
+   * Reads what a live chat's agent may do again, and when it has changed since the chat started (the owner set
+   * Reviewer to read only while its chat was open), puts the AI tool in the mode that fits and records the new level.
+   */
+  private async refreshAccess(sessionId: string, live: Live): Promise<void> {
+    const { journal } = this.deps;
+    const session = journal.getSession(sessionId);
+    if (!session || journal.isInternal(sessionId)) {
+      return;
+    }
+    const access = this.accessOf(session);
+    if (access === live.access) {
+      return;
+    }
+    live.access = access;
+    live.readOnly = access === 'read';
+    const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOption[];
+    const option = options.find((candidate) => candidate.category === 'permission_mode');
+    const mode = option ? modeFor(access, dialectFor(session.runnerKind), option.values.map((candidate) => candidate.id)) : undefined;
+    if (option && mode && option.current !== mode) {
+      try {
+        this.recordOptions(sessionId, await live.adapter.setOption(option.id, mode));
+      } catch {
+        journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'setting_refused', setting: 'mode', wanted: mode } });
+      }
+    }
+    journal.setRunnerInfo(sessionId, { runner: { ...(journal.getSession(sessionId)?.runner ?? {}), readOnly: live.readOnly, access } });
+    this.deps.log.info('session.access_changed', { sessionId, access });
   }
 
   /**
@@ -1475,6 +1516,8 @@ export class SessionManager {
       const asked = journal.getSession(sessionId);
       const watch = folder && before && asked && !asked.worktreeId ? await this.deps.projectFolder?.watch(asked, folder).catch(() => undefined) : undefined;
 
+      // What the agent may do is read again at every turn: a change in Settings reaches a chat already open
+      await this.refreshAccess(sessionId, live);
       // (a stop that arrived while the snapshot was taken is honoured without bothering the runner)
       const prompt = this.promptFor(sessionId, next, live);
       journal.setTurnSent(next.id, prompt.sentChars, prompt.preambleChars);
@@ -1700,6 +1743,32 @@ export class SessionManager {
    * or Relay's from its records), and, when it moves, where it now runs (`route`: another model, or another AI tool).
    * A move is Relay's or the owner's latest word on where it runs: an earlier pick in the chat gives way to it.
    */
+  /**
+   * A fresh start of a chat Relay routed when it was made: routed again, for the same need, so a chat sent to a
+   * fallback while its agent's first choice was near its limit goes back once it has room. Not a route the chat was
+   * given, one the owner or Relay moved it to since (`routeBy`), or one with a model the owner picked in it.
+   */
+  private reroute(session: Session): Session {
+    const { journal } = this.deps;
+    const runner = session.runner ?? {};
+    const need = runner.routeNeed as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier } | undefined;
+    // (not its very first start: it was routed a moment ago, when it was made)
+    if (!need || !runner.capabilities || runner.routeBy || (runner.chosen as { model?: string } | undefined)?.model || !this.deps.routeFor) {
+      return session;
+    }
+    const was = runner.route as SessionRoute | undefined;
+    const route = this.deps.routeFor(session.agentName, need);
+    if (!route || (was && route.runnerKind === was.runnerKind && route.model === was.model && route.effort === was.effort)) {
+      return session;
+    }
+    const { options: _options, capabilities: _capabilities, context: _context, ...rest } = runner as Record<string, unknown>;
+    journal.setRunnerInfo(session.id, { runner: route.runnerKind === session.runnerKind ? { ...runner, route } : { ...rest, route } });
+    journal.setRunnerKind(session.id, route.runnerKind);
+    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
+    this.deps.log.info('session.rerouted', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: route.runnerKind });
+    return journal.getSession(session.id) as Session;
+  }
+
   private prime(sessionId: string, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute }): void {
     const { journal } = this.deps;
     const before = journal.getSession(sessionId) as Session;
@@ -1712,6 +1781,7 @@ export class SessionManager {
     if (input.route) {
       const { sameTool: _same, room: _room, from: _was, ...route } = input.route as NextRoute;
       runner.route = route;
+      runner.routeBy = input.by;
       delete runner.chosen;
       if (route.runnerKind !== before.runnerKind) {
         // (another AI tool: what the old one offered is not what this one offers; it says its own when it starts)
@@ -1946,6 +2016,7 @@ export class SessionManager {
     const parts: PromptPart[] = [];
     const session = this.deps.journal.getSession(sessionId) as Session;
     const preamble = live.preambleDue ? this.deps.preambleFor?.(session) : undefined;
+    const changed = this.instructionsChanged(session, preamble !== undefined || live.preambleDue);
     for (const item of this.deps.journal.listTurnItems(turn.id)) {
       // (a steer the AI tool did not take is kept, unseen, and never sent)
       if (item.kind !== 'user_message' || item.hidden) {
@@ -1967,6 +2038,8 @@ export class SessionManager {
     }
     if (preamble) {
       parts.unshift({ type: 'text', text: preamble });
+    } else if (changed) {
+      parts.unshift({ type: 'text', text: `<instructions-changed>\nYour instructions changed: these replace the ones you were given when this conversation started.\n\n${changed}\n</instructions-changed>` });
     }
     // (said once, at the start of the next prompt: no reply of its own is asked for)
     if (live.wroteOutside) {
@@ -1976,6 +2049,25 @@ export class SessionManager {
     }
     const sentChars = parts.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0);
     return { parts, sentChars, preambleChars: (preamble?.length ?? 0) + (brief?.length ?? 0) };
+  }
+
+  /**
+   * Keeps on the chat a hash of the instructions its agent was given. A chat sent the whole preamble (`fresh`) just
+   * records it; a resumed one whose instructions differ from what it was given is sent the new ones, once.
+   * (A chat from before the hash was kept records it and is sent nothing.)
+   */
+  private instructionsChanged(session: Session, fresh: boolean): string | undefined {
+    if (!this.deps.instructionsFor || this.deps.journal.isInternal(session.id)) {
+      return undefined;
+    }
+    const now = this.deps.instructionsFor(session) ?? '';
+    const hash = createHash('sha256').update(now).digest('hex').slice(0, 16);
+    const given = session.runner?.instructionsHash;
+    if (given === hash) {
+      return undefined;
+    }
+    this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), instructionsHash: hash } });
+    return !fresh && typeof given === 'string' && now.trim() ? now : undefined;
   }
 
   /** What an agent started fresh in a chat is told of what came before: the hand-over note, and the project's state. */
@@ -2143,6 +2235,12 @@ export class SessionManager {
         if (asking && payload.questionKind === 'permission') {
           // One rule for every tool: what the agent may do decides, and the decision is recorded on the card
           const asked = { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title, toolName: (payload as { toolName?: string }).toolName, command: (payload as { command?: string }).command };
+          // (read now, not when the chat started: the level may have changed since)
+          const now = journal.getSession(sessionId);
+          if (now && !journal.isInternal(sessionId)) {
+            asking.access = this.accessOf(now);
+            asking.readOnly = asking.access === 'read';
+          }
           const verdict = decide(asking.access, asked);
           const settle = (option: { id: string } | undefined, more: Record<string, unknown>, reason: string) => {
             journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: option?.id ?? 'refused', ...more } });

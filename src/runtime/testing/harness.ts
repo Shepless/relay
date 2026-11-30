@@ -58,6 +58,8 @@ export class TestWorld {
   codexUsage: { label: string; usedPercent: number; resetsAt?: number }[] | undefined;
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
   permissions: 'auto' | 'ask' = 'ask';
+  /** Settings › Chats: a chat left untouched this long counts as done (0: never). Read each time, as the product does. */
+  chatsDoneAfterMs = 0;
   /** What each agent's file asks for (model, effort, mode, read-only). */
   /** The specs a workflow's sign-off stage marked as agreed. */
   readonly agreed: string[] = [];
@@ -156,7 +158,8 @@ export class TestWorld {
       routeFor: (agentName, need) => this.routeFor?.(agentName, need),
       nextRouteFor: (session, tried) => this.nextRouteFor?.(session, tried),
       routeTo: (session, runner, model) => this.routeTo?.(session, runner, model),
-      permissions: this.permissions,
+      permissions: () => this.permissions,
+      chatsDoneAfterMs: () => this.chatsDoneAfterMs,
       autoMerge: () => this.autoMerge,
       releaseByItself: () => this.releaseByItself,
       pullRequestMode: () => this.pullRequests,

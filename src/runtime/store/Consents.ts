@@ -18,7 +18,7 @@ export class Consents {
   constructor(
     private readonly core: StoreCore,
     /** When true, a project's own commands (its check, its worktree setup) run without asking. */
-    private readonly automatic = false,
+    private readonly automatic: () => boolean = () => false,
   ) {}
 
   /** The key under which consent to run `command` in `folder` for a purpose is kept. */
@@ -31,7 +31,7 @@ export class Consents {
   }
 
   allowed(key: string): boolean {
-    return this.automatic || this.get(key) === 'allow';
+    return this.automatic() || this.get(key) === 'allow';
   }
 
   set(key: string, label: string, value: string): void {

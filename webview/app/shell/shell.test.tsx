@@ -17,7 +17,7 @@ import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { MilestoneBox, mapLayout, openedOn, readingAt } from './Roadmap';
 import { crosses, mapRoutes, pathOf } from './mapRoutes';
-import { ActionCards, DoneRows, WorkingRows, homeActions, questionOf, withCode } from './Home';
+import { ActionCards, DoneRows, WorkingRows, homeActions, questionOf, sentKeyOf, withCode } from './Home';
 import { QuestionDrawer } from './Questions';
 import { DONE_SHOWN, ProjectPage, runSaid } from './Project';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
@@ -856,6 +856,11 @@ suite('The full layout: chats, agents and knowledge', () => {
     card.ask?.say?.('Show me the diff first');
     question?.open?.();
     assert.deepEqual(calls, ['answer:again', 'say:Show me the diff first', 'open the slice']);
+    // Answered, the card is kept hidden by its question, not by its slice: the same slice asking again later shows
+    const again = homeActions(withQuestions(entriesOf(withAsked), chatNeeds({ dashboard: dashboard({ needsYou: [{ ...one, questionId: 'q2', at: NOW }] }) }, act)).entries, [], { retry: noop, open: noop })[0];
+    assert.equal(again.key, card.key);
+    assert.notEqual(sentKeyOf(again), sentKeyOf(card));
+    assert.equal(sentKeyOf(card), ':slice:.relay/milestones/v1/03-grid.md#q1');
     // A question of a chat that builds no slice is filed under "Chat", opens the chat; a decision on a job has no box
     const free = dashboard({ needsYou: [{ ...one, sessionId: 'free', chatId: 'free', runId: null }, { ...one, kind: 'decision', own: undefined, agent: 'Critic', sessionId: 'crit', chatId: 'free', questionId: null, gateId: 'g1', question: undefined, text: 'Release now?', options: [{ id: 'yes', label: 'yes' }] }], yourTurn: [{ ...(work('free', 'Lead', 'idle') as object), title: 'Pose Editor Issues' } as never] });
     const cards = homeActions([], chatNeeds({ dashboard: free }, act), { retry: noop, open: noop });
