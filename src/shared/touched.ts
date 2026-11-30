@@ -41,16 +41,24 @@ export const LINKS_SHOWN = 3;
 
 const keyOf = (link: ReplyLink): string => `${link.to}:${'specPath' in link ? link.specPath : 'id' in link ? link.id : 'milestone' in link ? link.milestone : 'name' in link ? link.name : ''}`;
 
+/** A slice's plan path as one form, so a card's path and a touch's path compare (`./a.md`, `a\\b.md`). */
+const samePath = (specPath: string): string => specPath.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+
 /**
- * The links under one reply, in order, from what its Relay calls touched: one slice acted on is that slice and the
- * Board; several are the Board; a milestone planned or changed is that milestone; items opened are those items; a
- * release, a topic, the product's Run page, its data, Settings; the Roadmap only when the whole roadmap was read and nothing single was.
- * Each once. `exists` leaves out what is no longer there. Nothing touched: no links.
+ * The links under one reply, in order, from what its Relay calls touched (the owner, 2026-11-30: never what the
+ * reply already shows, docs/how-relay-works.md). One slice acted on is that slice, unless the reply shows its card
+ * (`carded`), then the Board; several are the Board; a milestone planned, changed or tried again is that
+ * milestone, and a milestone only opened to be read is none (a slice of it started or read is not the milestone
+ * done anything to); slices opened to be read are those, but not one the reply shows a card for; a release, a topic,
+ * the product's Run page, its data, Settings; the Roadmap only when the whole roadmap was read and nothing single was.
+ * Each once. `exists` leaves out what is no longer there. Nothing touched: no links. The row shows `LINKS_SHOWN`,
+ * then "+N".
  */
-export function linksOf(touched: readonly Touch[], exists: (link: ReplyLink) => boolean = () => true): ReplyLink[] {
+export function linksOf(touched: readonly Touch[], exists: (link: ReplyLink) => boolean = () => true, carded: readonly string[] = []): ReplyLink[] {
   const out: ReplyLink[] = [];
-  const add = (link: ReplyLink) => (exists(link) && !out.some((one) => keyOf(one) === keyOf(link)) ? out.push(link) : undefined);
-  const acted = [...new Set(touched.flatMap((touch) => (touch.kind === 'slice' ? [touch.specPath] : [])))];
+  const cards = new Set(carded.map(samePath));
+  const add = (link: ReplyLink) => (exists(link) && !(link.to === 'slice' && cards.has(samePath(link.specPath))) && !out.some((one) => keyOf(one) === keyOf(link)) ? out.push(link) : undefined);
+  const acted = [...new Set(touched.flatMap((touch) => (touch.kind === 'slice' ? [samePath(touch.specPath)] : [])))];
   if (acted.length === 1) {
     add({ to: 'slice', specPath: acted[0] });
   }
@@ -64,9 +72,7 @@ export function linksOf(touched: readonly Touch[], exists: (link: ReplyLink) => 
   }
   for (const touch of touched) {
     if (touch.kind === 'item' && touch.specPath) {
-      add({ to: 'slice', specPath: touch.specPath });
-    } else if (touch.kind === 'item' && touch.milestone) {
-      add({ to: 'milestone', id: touch.milestone });
+      add({ to: 'slice', specPath: samePath(touch.specPath) });
     }
   }
   for (const touch of touched) {
@@ -82,7 +88,8 @@ export function linksOf(touched: readonly Touch[], exists: (link: ReplyLink) => 
       add({ to: 'settings' });
     }
   }
-  if (!out.length && touched.some((touch) => touch.kind === 'roadmap')) {
+  // (only read: the whole roadmap, or a milestone opened, is the Roadmap, when nothing single is linked)
+  if (!out.length && !acted.length && touched.some((touch) => touch.kind === 'roadmap' || (touch.kind === 'item' && !touch.specPath && !!touch.milestone))) {
     add({ to: 'roadmap' });
   }
   return out;

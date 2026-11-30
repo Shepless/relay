@@ -275,11 +275,19 @@ There is no "Remove" at the foot of the project menu: the owner turned that down
   bubble in place, with its time; nothing moves.
 - **Under a reply, one row that never wraps** (the owner, 2026-11-30, `question-cards.html`, C): the links Relay
   adds, then "Nothing changed" when the reply changed nothing, then "Copy reply" at the right end. The agent never
-  writes a link: they are made from the Relay calls of that turn that went through (a refused one adds none). One
-  slice started, stopped or queued: that slice with how it stands now ("M1 · 19 · Building", then "Done") and Board;
-  several: Board; items opened to be read: those, at most three, then "+N"; only the whole roadmap read: Roadmap; a
-  milestone planned or changed: that milestone ("M1 Safety fixes · 18 of 19 in"); knowledge changed: its topic; the
-  product started or stopped: Run. A thing that no longer exists is not linked; with no Relay call there is no row.
+  writes a link: they are made from the Relay calls of that turn that went through (a refused one adds none). The
+  row never repeats what the reply already shows (the owner, 2026-11-30: "lean, the right info"). One slice started,
+  stopped or queued: that slice with how it stands now ("M1 · 19 · Building", then "Done") and Board, but a slice
+  whose card is in the reply is not linked again, so a slice started from the chat is its card and "Board →"; several:
+  Board; slices opened to be read: those, at most three, then "+N"; a milestone only when it was planned or changed
+  ("M1 Safety fixes · 18 of 19 in"), never because it was read or a slice of it was started; only read (the whole
+  roadmap, or a milestone): Roadmap; knowledge changed: its topic; the product started or stopped: Run. A thing that
+  no longer exists is not linked; with no Relay call there is no row.
+- **Lead's replies are short**, because the screens say the rest (the owner, 2026-11-30): when it acts, one or two
+  sentences on what it did and why it matters now, never the slice's plan, checks, files or code restated, and no
+  headings, lists or bold run-ins; when it answers, directly and in the fewest words that are complete. It names no
+  file, SQL or identifier unless asked about code, and ends with no "Requested → Done" summary unless the owner's own
+  rules ask for one. Said once, in `LEAD_TOOLS_NOTE` (src/plan/runtimeDeps.ts).
   A slice, a milestone, a release and a topic open their drawer over the chat (a whole section, Board or Run, is
   gone to). Every agent's chat has them.
 - **A reply is written as it comes** (the owner, 2026-11-30): its words show the moment the AI tool sends them,

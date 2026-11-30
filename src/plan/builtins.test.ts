@@ -84,6 +84,36 @@ suite('The built-in team', () => {
     assert.equal(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), theirs);
   });
 
+  test('Lead and the house rules keep replies short (the owner, 2026-11-30: "lean, the right info, no info overload"): no closing Requested → Done; the copies before reach an install whose files were not edited, and an edited one keeps the owner\'s words', () => {
+    const shipped = fs.readFileSync(path.join(resources, 'team-defaults', 'Lead.agent.md'), 'utf8');
+    const rules = fs.readFileSync(path.join(resources, 'rules.md'), 'utf8');
+    assert.match(shipped, /Keep your replies to the user short/);
+    assert.match(shipped, /No closing summary/);
+    assert.doesNotMatch(shipped, /Finish with a short summary/);
+    assert.doesNotMatch(rules, /Requested/);
+    assert.match(rules, /never restate what a card or a page in Relay shows/);
+    const fixture = (name: string) => fs.readFileSync(path.resolve(resources, '..', 'src', 'plan', 'fixtures', name), 'utf8');
+    const lead = fixture('Lead.before-2026-11-30.agent.md');
+    // (as on the owner's machine: its front matter changed by them, its instructions Relay's; the rules as Relay wrote them)
+    syncBuiltins(resources, relay);
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), lead.replace('gemini-4-argon', 'gemini-4-neon'));
+    fs.writeFileSync(path.join(relay, 'rules.md'), fixture('rules.before-2026-11-30.md'));
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    const updated = fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8');
+    assert.match(updated, /gemini-4-neon/);
+    assert.match(updated, /Keep your replies to the user short/);
+    assert.equal(fs.readFileSync(path.join(relay, 'rules.md'), 'utf8'), rules);
+    // The owner's own words: left as they are, Lead's and the rules'
+    const theirs = lead.replace('8. Finish with a short summary', '8. Finish with my kind of summary');
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), theirs);
+    fs.writeFileSync(path.join(relay, 'rules.md'), `${fixture('rules.before-2026-11-30.md')}\n- My own rule.\n`);
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    assert.equal(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), theirs);
+    assert.match(fs.readFileSync(path.join(relay, 'rules.md'), 'utf8'), /Requested → Done[\s\S]*My own rule/);
+  });
+
   test('a Tester Relay wrote and nobody changed is removed; one the owner changed stays, as their own agent', () => {
     syncBuiltins(resources, relay);
     const tester = '---\nname: Tester\nagent: Claude Code\n---\nYou are the Tester.\n';

@@ -34,7 +34,7 @@ suite('Links under a reply: what Relay\'s own tools touched', () => {
     assert.deepEqual(linksOf(touched), [{ to: 'slice', specPath: '.relay/milestones/M1/19-presence.md' }, { to: 'board' }]);
   });
 
-  test('19 refused slice_mark calls add nothing; the three items opened with roadmap_item are the links (C2)', async () => {
+  test('19 refused slice_mark calls add nothing; of the three items opened with roadmap_item, the slice is the link, the milestones only read are none (C2)', async () => {
     const { touched, call } = world(new Set(['mark']));
     for (let n = 1; n <= 19; n++) {
       const answer = await call('slice_mark', { slice: `.relay/milestones/M1/${String(n).padStart(2, '0')}-x.md`, as: 'done', reason: 'Its work is on main, I checked the files.' });
@@ -43,7 +43,27 @@ suite('Links under a reply: what Relay\'s own tools touched', () => {
     await call('roadmap_item', { milestone: 'M1' });
     await call('roadmap_item', { slice: '.relay/milestones/M1/19-presence.md' });
     await call('roadmap_item', { milestone: 'side-requests' });
-    assert.deepEqual(linksOf(touched), [{ to: 'milestone', id: 'M1' }, { to: 'slice', specPath: '.relay/milestones/M1/19-presence.md' }, { to: 'milestone', id: 'side-requests' }]);
+    assert.deepEqual(linksOf(touched), [{ to: 'slice', specPath: '.relay/milestones/M1/19-presence.md' }]);
+  });
+
+  test('the owner\'s reply in tiktok, 2026-11-30: a slice started, its card shown, two milestones read: Board alone', async () => {
+    const { touched, call } = world(new Set());
+    await call('roadmap_item', { milestone: 'side-requests' });
+    await call('roadmap_item', { milestone: 'M2' });
+    await call('slice_build', { slice: '.relay/milestones/side-requests/08-per-worker-truncate.md' });
+    // (the card's path as the call wrote it, with "./": the same slice)
+    assert.deepEqual(linksOf(touched, undefined, ['./.relay/milestones/side-requests/08-per-worker-truncate.md']), [{ to: 'board' }]);
+    // (no card where the reply is shown, a chat's own tab: the slice is linked, once)
+    assert.deepEqual(linksOf(touched), [{ to: 'slice', specPath: '.relay/milestones/side-requests/08-per-worker-truncate.md' }, { to: 'board' }]);
+  });
+
+  test('a milestone is linked only for what was done to it: planned, changed, tried again or released; only read, the Roadmap when nothing else is linked', () => {
+    assert.deepEqual(linksOf([{ kind: 'item', milestone: 'M1' }]), [{ to: 'roadmap' }]);
+    assert.deepEqual(linksOf([{ kind: 'item', milestone: 'M1' }, { kind: 'slice', specPath: 'a.md' }], undefined, ['a.md']), [{ to: 'board' }]);
+    assert.deepEqual(linksOf([{ kind: 'milestone', id: 'M1' }, { kind: 'item', milestone: 'M1' }]), [{ to: 'milestone', id: 'M1' }]);
+    assert.deepEqual(linksOf([{ kind: 'release', milestone: 'M1' }, { kind: 'item', milestone: 'M2' }]), [{ to: 'release', milestone: 'M1' }]);
+    // (a slice read that the reply shows a card for is not linked either)
+    assert.deepEqual(linksOf([{ kind: 'item', specPath: 'a.md' }, { kind: 'item', specPath: 'b.md' }], undefined, ['a.md']), [{ to: 'slice', specPath: 'b.md' }]);
   });
 
   test('only the whole roadmap read, and Relay\'s health (which has no page): the Roadmap alone (C2b)', async () => {
