@@ -616,6 +616,7 @@ function makeTrayMenu(): void {
   tray?.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open Relay', click: () => void showWindow() },
+      ...(updater ? [{ label: 'Check for updates', click: () => void updater?.check() }] : []),
       { type: 'separator' },
       waitingToQuit ? { label: "Don't quit: keep Relay running", click: () => stopWaitingToQuit() } : { label: 'Quit Relay', click: () => app.quit() },
     ]),
@@ -983,11 +984,25 @@ function checkForUpdates(): void {
     version: app.getVersion(),
     folder: path.join(relayHome(), 'updates'),
     // (the owner's choice: the gh command's own sign-in reads the private repository's releases)
-    token: () => new Promise((resolve) => execFile('gh', ['auth', 'token'], { timeout: 10_000 }, (error, out) => resolve(error ? undefined : String(out).trim() || undefined))),
+    // (with the owner's shell PATH: opened from the Dock, Relay's own PATH has no /opt/homebrew/bin, so gh was never
+    // found, no check ever reached GitHub, and "Update to" never appeared)
+    token: () => new Promise((resolve) => execFile('gh', ['auth', 'token'], { timeout: 10_000, env: { ...process.env, ...shellEnv } }, (error, out) => resolve(error ? undefined : String(out).trim() || undefined))),
     fetch: (input, init) => net.fetch(String(input), init as RequestInit),
     tell: (state: UpdateState) => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send('relay-update', state)),
-    log: (event, facts) => console.log(`[update] ${event}${facts ? ` ${JSON.stringify(facts)}` : ''}`),
+    // (kept in a file as well: a check that fails must be findable, not only printed where nobody sees it)
+    log: (event, facts) => {
+      const line = `${new Date().toISOString()} ${event}${facts ? ` ${JSON.stringify(facts)}` : ''}`;
+      console.log(`[update] ${line}`);
+      try {
+        fs.mkdirSync(path.join(relayHome(), 'updates'), { recursive: true });
+        fs.appendFileSync(path.join(relayHome(), 'updates', 'update.log'), `${line}\n`);
+      } catch {
+        // (a log that cannot be written is not a reason to stop)
+      }
+    },
   });
+  // (the menu-bar menu gains "Check for updates" now that there is an updater to ask)
+  makeTrayMenu();
   setTimeout(() => void updater?.check(), 60_000).unref();
   setInterval(() => void updater?.check(), CHECK_EVERY_MS).unref();
 }
