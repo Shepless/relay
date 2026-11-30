@@ -7,7 +7,7 @@ import { composeDownCommand, composeNameOf } from './compose';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import { TestWorld } from '../testing/harness';
-import { activityOfLog, checkQuestion, plainSentence, afterChanges, afterNoChange, afterTestsFailed, approvedOf, heldOf, milestoneAllMerged, nextAsk, noVerdictIs, outcomeOf, progressOf, proofOf, shownAs, stateOf, timesOf, triesOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
+import { activityOfLog, checkQuestion, plainSentence, afterChanges, afterNoChange, afterTestsFailed, approvedOf, heldOf, milestoneAllMerged, nextAsk, noVerdictIs, outcomeOf, progressOf, proofOf, reviewOf, shownAs, stateOf, timesOf, triesOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
 
 async function waitFor(what: string, check: () => boolean, ms = 30000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -108,6 +108,10 @@ suite('The new core: a slice read from its event list (pure rules)', () => {
       ['state', { to: 'merged' }],
     );
     assert.equal(proofOf(events), 'tests passed (12) · Small check: Critic approved · merged as abc1234');
+    // How every acceptance check stands, read from the same list (`reviewOf`): the reviewers rule on the whole slice
+    assert.deepEqual(reviewOf(events), { stage: 'approved', by: ['Critic'], findings: [] });
+    assert.deepEqual(reviewOf(events.slice(0, 9)).stage, 'checking');
+    assert.deepEqual(reviewOf(events.slice(0, 6)).stage, 'none');
     assert.deepEqual(timesOf(events, 99_000), { startedAt: 1000, mergedAt: 14_000, building: 4000, testing: 2000, checking: 6000, held: 0 });
     assert.equal(progressOf(events.slice(0, 6)), 'Relay is running the tests');
     assert.deepEqual(

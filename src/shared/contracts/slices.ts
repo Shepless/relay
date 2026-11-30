@@ -148,6 +148,8 @@ export const sliceViewSchema = sliceRecordSchema.extend({
       tries: z.object({ noChange: z.number(), testsFailed: z.number(), round: z.number(), replans: z.number(), builds: z.number() }),
       /** Its proof, in one line: the tests, the check, the commit. */
       proof: z.string(),
+      /** How its check stands, for every acceptance check at once (`reviewOf`): the reviewers rule on the whole slice. */
+      review: z.object({ stage: z.enum(['none', 'checking', 'approved', 'unreviewed']), by: z.array(z.string()), findings: z.array(z.string()) }),
       times: z.object({ startedAt: z.number().nullable(), mergedAt: z.number().nullable(), building: z.number(), testing: z.number(), checking: z.number(), held: z.number() }),
     })
     .optional(),

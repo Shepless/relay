@@ -31,7 +31,7 @@ import { starting, withSlice } from '../actions';
 import { HowPage, ProductPage, type ProductPick } from './Product';
 import type { ProductService, ProductStep } from '../../../src/shared/contracts/product';
 import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
-import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
+import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, knowledgeByAgent } from './Slices';
 import { serviceSaid, startAllOf, cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf, replyLinkSaid } from './model';
 
 const noop = () => undefined;
@@ -525,6 +525,34 @@ suite('The plan: outcome, checks and tasks', () => {
     // Code an agent wrote between backticks is set as code; a stray backtick is left as written
     assert.equal(renderToStaticMarkup(<Inline text="`node --test calculator/` passes with 0 failures; `git diff` is one line." />), '<code>node --test calculator/</code> passes with 0 failures; <code>git diff</code> is one line.');
     assert.equal(renderToStaticMarkup(<Inline text="a ` b" />), 'a ` b');
+  });
+
+  test('a slice of the pipeline is reviewed as a whole: each check stands as its check does, merged "Checked in code review" with who approved, never under way (tiktok, 2026-11-30)', () => {
+    const core = (state: 'building' | 'checking' | 'merged', review: { stage: 'none' | 'checking' | 'approved' | 'unreviewed'; by: string[]; findings: string[] }) => ({ state, held: null, line: '', tries: { noChange: 0, testsFailed: 0, round: 1, replans: 0, builds: 1 }, proof: state === 'merged' ? 'tests passed (12) · normal check: Critic approved · merged as abc1234' : '', review, times: { startedAt: NOW - 30 * MIN, mergedAt: state === 'merged' ? NOW - MIN : null, building: 0, testing: 0, checking: 0, held: 0 } });
+    // (what its builder showed for each check: on the old path, "Shown · waits for code review")
+    const shown = ['drawer', 'why'].map((checkId, n) => ({ id: n + 1, checkId, kind: 'shown' as const, result: 'passed' as const, text: 'Shown in the product.', files: [], stamp: 't2', by: 'Coder', at: NOW - MIN, current: true }));
+    const checks = [check('drawer', 'The drawer opens from any screen', 'product', null), check('why', 'A failed job says why', 'tests', null)];
+    const of = (state: 'building' | 'checking' | 'merged', review: Parameters<typeof core>[1]) => planned({ checks, evidence: shown, acceptance: { total: 2 }, ...(state === 'merged' ? { status: 'shipped' as const } : {}), record: { ...(slices[6].record as object), core: core(state, review) } as never });
+    const standings = (slice: PlanSlice) => (slice.checks ?? []).map((one, index) => checkStandingOf(slice, one, index, (slice.evidence ?? []).filter((item) => item.checkId === one.id)));
+    // Merged, its round approved: every check is checked in code review, with who approved it; no spinner anywhere
+    const merged = of('merged', { stage: 'approved', by: ['Critic', 'Reviewer'], findings: [] });
+    assert.deepEqual(standings(merged), [0, 1].map(() => ({ word: 'Checked in code review', tone: 'done', by: 'Approved by Critic, Reviewer, in code review' })));
+    // (its checks, on its page and in its drawer: the slice's own steps and chip are `standingOf`'s, from its state)
+    const page = at(merged, 'evidence').split('<span>Checks</span>')[1];
+    assert.equal((page.match(/k-chip-done">Checked in code review</g) ?? []).length, 2);
+    assert.doesNotMatch(page, /k-chip-work|rl-evc-work|waits for code review|k-spin/);
+    const card = renderToStaticMarkup(<SliceCard entry={{ ...entry('07'), slice: merged, phase: 'done' }} act={{} as SliceActions} now={NOW} onOpen={noop} />);
+    assert.match(card, /<span>2 checks · 2 of 2 checked<\/span>/);
+    assert.doesNotMatch(card, /k-chip-work|waits for code review|k-spin/);
+    // Being checked; before it, not checked yet
+    assert.deepEqual(standings(of('checking', { stage: 'checking', by: [], findings: [] })).map((one) => [one.word, one.tone]), [['Being checked', 'work'], ['Being checked', 'work']]);
+    assert.deepEqual(standings(of('building', { stage: 'none', by: [], findings: [] })).map((one) => [one.word, one.tone]), [['Not checked yet', 'quiet'], ['Not checked yet', 'quiet']]);
+    // A reviewer's finding that names a check (by its id, or "check 2"): that one is not met until a later round approves
+    assert.deepEqual(standings(of('building', { stage: 'none', by: [], findings: ['`why` is not shown: the error box is empty when a job fails.'] })).map((one) => one.word), ['Not checked yet', 'Not met']);
+    assert.deepEqual(standings(of('checking', { stage: 'checking', by: [], findings: ['Check 1 does not hold on the Settings screen.'] })).map((one) => one.word), ['Not met', 'Being checked']);
+    // A slice of the old path: its own ruling and evidence, as before
+    assert.deepEqual(checkStandingOf(planned({}), { id: 'c', status: null }, 0, shown.slice(0, 1)), { word: 'Shown · waits for code review', tone: 'work' });
+    assert.deepEqual(checkStandingOf(planned({}), { id: 'c', status: 'met' }, 0, []), { word: 'Met', tone: 'done' });
   });
 
   test('nothing waits to be agreed: a plan that can be built is up next, whether or not it was ever agreed, and builds from Build', () => {

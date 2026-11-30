@@ -321,6 +321,40 @@ export function findingsOf(events: readonly LogEvent[], round: number): (CoreFin
 }
 
 /**
+ * How a slice's check stands, for its acceptance checks: the reviewers rule on the whole slice (the `verdict` tool),
+ * never check by check, so every acceptance check stands as the check does. THE rule, read by the slice's page, its
+ * drawer and its card in a chat (`checkStandingOf` in webview/app/shell/Slices.tsx).
+ * - `approved`: the round the code came from was approved (`by`: the reviewers who approved it).
+ * - `unreviewed`: it went on without a review (`approved`, `not_reviewed`), or was merged with none recorded.
+ * - `checking`: its check is under way.
+ * - `none`: not checked yet.
+ * `findings`: what reviewers who asked for changes raised since the last check began, until a later round approves.
+ */
+export interface CoreReview {
+  stage: 'none' | 'checking' | 'approved' | 'unreviewed';
+  by: string[];
+  findings: string[];
+}
+export function reviewOf(events: readonly LogEvent[]): CoreReview {
+  const plan = planOf(events);
+  const state = stateOf(events);
+  const approved = last(plan, 'approved');
+  const check = last(plan, 'check');
+  if (approved && (!check || approved.seq > check.seq)) {
+    if (approved.data.why === 'not_reviewed') {
+      return { stage: 'unreviewed', by: [], findings: [] };
+    }
+    const round = last(plan, 'round')?.data.round;
+    const by = [...new Set(of(plan, 'verdict').filter((event) => event.data.round === round && !event.data.assumed && event.data.verdict !== 'changes_needed').map((event) => event.data.agent))];
+    return { stage: 'approved', by, findings: [] };
+  }
+  const findings = of(plan, 'verdict')
+    .filter((event) => event.seq > (check?.seq ?? -1) && event.data.verdict === 'changes_needed')
+    .flatMap((event) => event.data.findings.map((finding) => finding.text));
+  return { stage: state === 'checking' ? 'checking' : state === 'merged' || state === 'released' ? 'unreviewed' : 'none', by: [], findings };
+}
+
+/**
  * A slice's proof, in one line: the tests Relay ran, who checked it and what they said, and the commit it is in.
  * Each part is there only once it is true.
  */

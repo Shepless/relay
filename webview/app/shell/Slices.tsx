@@ -763,6 +763,33 @@ export function checkStanding(status: 'met' | 'not-met' | 'unknown' | null | und
   return status === 'unknown' ? { word: 'No reviewer checked it', tone: 'quiet' } : { word: 'Nothing shown yet', tone: 'quiet' };
 }
 
+/**
+ * How one acceptance check of a slice stands: THE one rule for the slice's page, its drawer and its card in a chat.
+ * A slice of the pipeline's (`record.core`) is reviewed as a whole, so each check stands as its check does
+ * (`reviewOf` in src/runtime/core/sliceLog.ts): "Checked in code review" once the round its code came from was
+ * approved (with who approved it), "Being checked" while it is, "Not met" while a reviewer's finding names it (its
+ * id, or "check N"), else "Not checked yet". It is never shown under way once merged. Any other slice: its own ruling
+ * and evidence (`checkStanding`).
+ */
+export function checkStandingOf(slice: SliceEntry['slice'], check: { id: string; status?: 'met' | 'not-met' | 'unknown' | null }, index: number, evidence: Evidence[]): { word: string; tone: 'done' | 'bad' | 'work' | 'quiet'; by?: string } {
+  const review = slice.record?.core?.review;
+  if (!review) {
+    return checkStanding(check.status, evidence);
+  }
+  if (review.stage === 'approved') {
+    return { word: 'Checked in code review', tone: 'done', ...(review.by.length ? { by: `Approved by ${review.by.join(', ')}, in code review` } : {}) };
+  }
+  if (review.stage === 'unreviewed') {
+    return { word: 'Not reviewed', tone: 'quiet' };
+  }
+  const id = check.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const named = new RegExp(`(^|[^\\w-])${id}($|[^\\w-])|\\bcheck ${index + 1}\\b|#${index + 1}\\b`, 'i');
+  if (review.findings.some((finding) => named.test(finding))) {
+    return { word: 'Not met', tone: 'bad' };
+  }
+  return review.stage === 'checking' ? { word: 'Being checked', tone: 'work' } : { word: 'Not checked yet', tone: 'quiet' };
+}
+
 /** One thing recorded for a check, as a line: who, what it showed, the files to open, when. */
 function EvidenceLine({ item, act, now }: { item: Evidence; act: SliceActions; now: number }) {
   const who = item.kind === 'review' ? `${item.by || 'A reviewer'} ruled, in code review` : item.kind === 'tests' ? 'Relay ran the tests' : `${item.by || 'An agent'} showed`;
@@ -817,15 +844,16 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
   const evidence = [...(slice.evidence ?? [])].reverse();
   const counted = checksOf(slice);
   // (before anything is built there is nothing to say of how a check stands)
-  const built = evidence.length > 0 || counted.ruled;
+  // (a slice of the pipeline's: from the moment it is building)
+  const built = slice.record?.core ? slice.record.core.state !== 'planned' : evidence.length > 0 || counted.ruled;
   const tests = evidence.filter((item) => item.checkId === null);
   const lastRun = tests.find((item) => item.current);
   const checks = slice.checks ?? [];
   // (evidence for a check the plan no longer lists is still shown, under its id)
   const stray = [...new Set(evidence.filter((item) => item.checkId !== null && !checks.some((check) => check.id === item.checkId)).map((item) => item.checkId as string))];
-  const cards = [...checks, ...stray.map((id) => ({ id, text: `A check the plan no longer lists (${id})`, kind: null, status: null, why: null, evidence: [] as string[] }))].map((check) => {
+  const cards = [...checks, ...stray.map((id) => ({ id, text: `A check the plan no longer lists (${id})`, kind: null, status: null, why: null, evidence: [] as string[] }))].map((check, index) => {
     const own = evidence.filter((item) => item.checkId === check.id);
-    return { ...check, now: own.filter((item) => item.current), older: own.filter((item) => !item.current), standing: checkStanding(check.status, own) };
+    return { ...check, now: own.filter((item) => item.current), older: own.filter((item) => !item.current), standing: checkStandingOf(slice, check, index, own) };
   });
   const met = cards.filter((card) => card.standing.tone === 'done').length;
   return (
@@ -872,6 +900,14 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
                     {/* (a check proved by tests says why it is not, whatever else was shown for it) */}
                     {(!card.now.length || card.kind === 'tests') && card.status === 'not-met' && card.why ? ` · ${card.why}` : ''}
                   </span>
+                  {card.standing.by ? (
+                    <div className="rl-evl">
+                      <Dot of="ok" />
+                      <span className="rl-evl-main">
+                        <span className="rl-evl-who">{card.standing.by}</span>
+                      </span>
+                    </div>
+                  ) : null}
                   {card.now.map((item) => (
                     <EvidenceLine key={item.id} item={item} act={act} now={now} />
                   ))}
@@ -1300,9 +1336,10 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
   const building = phase === 'build' || phase === 'test' || phase === 'review';
   const checks = slice.checks ?? [];
   const evidence = slice.evidence ?? [];
-  const built = evidence.length > 0 || checksOf(slice).ruled;
-  const rows = checks.map((check) => {
-    const standing = checkStanding(check.status, evidence.filter((item) => item.checkId === check.id));
+  const core = slice.record?.core;
+  const built = core ? core.state !== 'planned' : evidence.length > 0 || checksOf(slice).ruled;
+  const rows = checks.map((check, index) => {
+    const standing = checkStandingOf(slice, check, index, evidence.filter((item) => item.checkId === check.id));
     return { key: check.id, text: <Inline text={check.text} />, ...(built ? { word: standing.word, tone: standing.tone } : {}) };
   });
   const met = rows.filter((row) => row.tone === 'done').length;
@@ -1315,7 +1352,7 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
       title={slice.title}
       strip={<Steps entry={entry} history={[]} now={now} />}
       fold={{
-        label: `${rows.length} check${rows.length === 1 ? '' : 's'} · ${built ? `${met} of ${rows.length} met` : 'not built yet'}`,
+        label: `${rows.length} check${rows.length === 1 ? '' : 's'} · ${built ? `${met} of ${rows.length} ${core ? 'checked' : 'met'}` : 'not built yet'}`,
         rows,
         more:
           refine || (building && act.stop) ? (
