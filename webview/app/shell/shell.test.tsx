@@ -1732,7 +1732,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.match(html, /<h2 class="k-hpart-head">Working now<span class="k-hpart-n">2<\/span><button type="button" class="k-hpart-link">Board →<\/button><\/h2>/);
     assert.match(html, /<h2 class="k-hpart-head">Milestones<button type="button" class="k-hpart-link">Roadmap →<\/button><\/h2>/);
     // (a slice at work is named by its milestone's short tag, as everywhere)
-    assert.match(html, /<span class="k-hrow-n">v1 · 02<\/span>Job queue/);
+    assert.match(html, /<span class="k-hrow-n">v1 · 02<\/span><span class="k-hrow-tx" title="Job queue">Job queue<\/span>/);
     // What is next to build is not on this page, and there is no New chat: neither the parts nor their buttons
     assert.doesNotMatch(html, /Up next|New chat|Actions required|>Build<|Plan it/);
     // (the commit is on the slice's own page, not here: stage 5)
@@ -1752,7 +1752,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     const seven = milestone({ slices: [1, 2, 3, 4, 5, 6, 7].map(merged) });
     const html = renderToStaticMarkup(page({ milestones: [seven], entries: entriesOf(plan(seven)), actions: [] }));
     assert.match(html, /<h2 class="k-hpart-head">Done in the last 7 days<span class="k-hpart-n">7<\/span><\/h2>/);
-    assert.deepEqual([...html.matchAll(/<\/span>(Done \d)<\/span><span class="k-hrow-end">/g)].map((match) => match[1]), ['Done 1', 'Done 2', 'Done 3', 'Done 4', 'Done 5'], 'the latest five, newest first');
+    assert.deepEqual([...html.matchAll(/>(Done \d)<\/span><\/span><span class="k-hrow-end">/g)].map((match) => match[1]), ['Done 1', 'Done 2', 'Done 3', 'Done 4', 'Done 5'], 'the latest five, newest first');
     assert.match(html, /<div class="k-more"><button type="button" class="k-btn k-btn-quiet k-btn-sm">Show all 7<\/button><\/div>/);
     // (five or fewer: all of them, and nothing to show more of)
     const five = milestone({ slices: [1, 2, 3, 4, 5].map(merged) });
@@ -1770,7 +1770,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.match(html, /<span class="k-hrow-pre">Revert:<\/span> Core backend/);
     // (what is in backticks in a sentence is shown as code)
     assert.match(renderToStaticMarkup(<>{withCode('Adds the `Ans` key and `Copy`.')}</>), /^Adds the <code class="k-code">Ans<\/code> key and <code class="k-code">Copy<\/code>\.$/);
-    assert.match(html, /Core backend<\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
+    assert.match(html, /Core backend<\/span><\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
     // Nothing done this week either: that part is not shown, and with no roadmap what is shown is the way to get one
     const none = renderToStaticMarkup(page({ milestones: [], entries: [], actions: [], empty: <div className="k-box">This project has no roadmap yet.</div> }));
     assert.match(none, /<aside class="k-side" aria-label="Where the project is"><div class="k-box">This project has no roadmap yet\.<\/div><\/aside>/);
@@ -1847,7 +1847,7 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
 
   test('Done in the last 7 days: the title, what it does now and the time, with a dot until it is opened; no commit', () => {
     const html = renderToStaticMarkup(<DoneRows rows={[{ entry: done(false, 'It answers every request.'), open: noop }, { entry: done(true, null), open: noop }]} now={NOW} />);
-    assert.match(html, /<span class="k-hrow-n">v1 · 01<\/span>Core backend<\/span><span class="k-hrow-end"><span class="k-hrow-new" title="New: you haven’t opened it yet"><\/span>2h ago<\/span><span class="k-hrow-s k-hrow-says">It answers every request\.<\/span>/);
+    assert.match(html, /<span class="k-hrow-n">v1 · 01<\/span><span class="k-hrow-tx" title="Core backend">Core backend<\/span><\/span><span class="k-hrow-end"><span class="k-hrow-new" title="New: you haven’t opened it yet"><\/span>2h ago<\/span><span class="k-hrow-s k-hrow-says">It answers every request\.<\/span>/);
     // (opened: no dot; done before there was a sentence: what was asked)
     assert.match(html, /<span class="k-hrow-end">2h ago<\/span><span class="k-hrow-s k-hrow-says">I can see the core backend\.<\/span>/);
     assert.equal((html.match(/k-hrow-new/g) ?? []).length, 1);

@@ -252,7 +252,9 @@ function Row({ tone, project, n, title, line, end, says, hover, onOpen }: { tone
       <span className="k-hrow-t">
         {project ? <ProjectMark project={project} size="sm" /> : null}
         {n ? <span className="k-hrow-n">{n}</span> : null}
-        {title}
+        <span className="k-hrow-tx" title={typeof title === 'string' ? title : undefined}>
+          {title}
+        </span>
       </span>
       <span className="k-hrow-end">{end}</span>
       <span className={`k-hrow-s${says ? ' k-hrow-says' : ''}`} title={hover}>

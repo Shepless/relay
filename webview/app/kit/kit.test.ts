@@ -35,6 +35,16 @@ function measure(css: string): { kinds: string[]; radius: Record<string, number>
   return { kinds, radius: count('border-radius'), text: count('font-size') };
 }
 
+/** The declarations of the first block whose selectors include `selector` as written, or '' when there is none. */
+function rule(css: string, selector: string): string {
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].split(',').map((one) => one.trim()).includes(selector)) {
+      return match[2];
+    }
+  }
+  return '';
+}
+
 /** Where a stylesheet leaves a block open or closes one it never opened (comments already taken out), or null. */
 function unbalanced(css: string): string | null {
   const open: number[] = [];
@@ -69,6 +79,32 @@ suite('The kit: one look for every piece', () => {
     assert.deepEqual(selectors('k-files'), ['.k-files'], 'only the changed-files card is .k-files');
     assert.ok(selectors('k-edited').includes('.k-edited li span'), 'the chat\'s folded changes are .k-edited');
     assert.ok(selectors('k-tfiles').includes('.k-tfiles'), 'a topic\'s files are .k-tfiles');
+  });
+
+  // (each of these was seen wrong on screen, 2026-11-30)
+  test('pieces line up: a question\'s Dismiss has a strip of its own, a row\'s title ellipsises and its time sits by it, the Board\'s headers are one height, the list\'s bar is level with the page\'s', () => {
+    const kit = read(path.join('kit', 'kit.css'));
+    const app = read('app.css');
+    const theme = read('theme.css');
+    // (Dismiss, a small button, was drawn over the question's second line)
+    assert.match(rule(kit, '.k-btn-sm'), /min-height: 24px;/);
+    assert.match(rule(kit, '.q-card'), /padding-bottom: calc\(var\(--k-s-3\) \+ 24px \+ var\(--k-s-1\)\);/);
+    assert.match(rule(kit, '.q-card'), /height: calc\(114px \+ 24px \+ var\(--k-s-1\)\);/);
+    // (an ellipsis never reaches the bare text of a flex row: the title has a span of its own that cuts with one)
+    assert.match(rule(kit, '.k-hrow-t'), /display: flex;/);
+    assert.doesNotMatch(rule(kit, '.k-hrow-t'), /text-overflow/);
+    assert.match(rule(kit, '.k-hrow-tx'), /min-width: 0;[\s\S]*overflow: hidden;[\s\S]*text-overflow: ellipsis;[\s\S]*white-space: nowrap;/);
+    // (spanning the line under the title too, the time sank beside a two-line sentence)
+    assert.match(rule(kit, '.k-hrow-end'), /grid-row: 1;/);
+    // (min-height counts the content only, so a header with Start all and one without are the same height)
+    assert.match(rule(kit, '.k-bcol-head'), /box-sizing: content-box;\s*min-height: 24px;/);
+    // (the floating page's bar is 8px margin and 1px border down from the column's top; the list's is padded by as
+    // much, and stays at the top)
+    assert.match(rule(theme, ':root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre'), /margin: 8px 8px 8px 0;[\s\S]*border: 1px solid/);
+    assert.match(rule(theme, ':root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list > .k-pagebar'), /top: 0;\s*height: calc\(46px \+ 9px\);\s*padding-top: 9px;\s*background: var\(--r-rail\);/);
+    // (a subscription's name keeps its width; its meta gives way)
+    assert.match(rule(app, '.rl-item-subs'), /grid-template-columns: auto minmax\(0, max-content\) minmax\(0, 1fr\);/);
+    assert.match(rule(app, '.rl-item-subs .rl-ago'), /min-width: 0;[\s\S]*text-overflow: ellipsis;/);
   });
 
   test('the kit\'s own styles take every corner, text size and colour from its tokens', () => {

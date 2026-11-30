@@ -4032,6 +4032,17 @@ button.composer-file {
   align-items: center;
   padding-block: 7px;
 }
+/* (a subscription's name is a short tool name: it keeps its width, and its meta gives way and ellipsises) */
+.rl-item-subs {
+  grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
+}
+.rl-item-subs .rl-ago {
+  justify-self: end;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .rl-item:hover {
   border-color: var(--rl-line-strong);
 }

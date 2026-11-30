@@ -282,9 +282,12 @@ suite('The redesign: the subscriptions drawer', () => {
     assert.match(html, /^<header class="k-pagebar"><h2>Subscriptions<\/h2><button[^>]*>.*Add<\/button><\/header>/);
     assert.ok(html.indexOf('<b>Claude Code</b>') < html.indexOf('<b>Codex</b>'), 'the closest to its limit first');
     // (88%: amber, and only its fullest limit is said; every allowance is on its page)
-    assert.match(html, /<span class="k-mark k-mark-needs" aria-hidden="true"><\/span><b>Claude Code<\/b><span class="rl-ago rl-tone-needs">2 working · Weekly · 88%<\/span>/);
+    assert.match(html, /<span class="k-mark k-mark-needs" aria-hidden="true"><\/span><b>Claude Code<\/b><span class="rl-ago rl-tone-needs" title="2 working · Weekly · 88%">2 working · Weekly · 88%<\/span>/);
     assert.doesNotMatch(html, /Five-hour|k-panel|k-bar/);
-    assert.match(html, /aria-current="true"><span class="k-mark k-mark-done" aria-hidden="true"><\/span><b>Codex<\/b><span class="rl-ago">Weekly · 20%<\/span>/);
+    assert.match(html, /aria-current="true"><span class="k-mark k-mark-done" aria-hidden="true"><\/span><b>Codex<\/b><span class="rl-ago" title="Weekly · 20%">Weekly · 20%<\/span>/);
+    // (its name keeps its width and its meta gives way, which only the subscription rows do: an agent's or a topic's
+    // name gives way to its short word)
+    assert.equal((html.match(/class="rl-item rl-item-one rl-item-subs"/g) ?? []).length, 2);
     assert.match(renderToStaticMarkup(<SubsList subs={[]} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /A subscription is an AI tool/);
     assert.match(renderToStaticMarkup(<SubsList subs={undefined} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /Loading…/);
   });

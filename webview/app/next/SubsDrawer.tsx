@@ -41,12 +41,13 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
         const top = tightest(sub.limits);
         const tone = top ? limitTone(top, now) : undefined;
         const status = subStatus(sub, now);
+        const says = [sub.working ? `${sub.working} working` : '', top ? `${top.label} · ${Math.round(top.usedPercent)}%` : sub.usageSupported ? (reading ? 'reading…' : 'not read yet') : 'not reported'].filter(Boolean).join(' · ');
         return (
-          <button type="button" key={sub.name} className="rl-item rl-item-one" aria-current={selected === sub.name ? 'true' : undefined} onClick={() => onPick(sub.name)}>
+          <button type="button" key={sub.name} className="rl-item rl-item-one rl-item-subs" aria-current={selected === sub.name ? 'true' : undefined} onClick={() => onPick(sub.name)}>
             <span className={`k-mark k-mark-${status === 'work' ? 'work' : tone === 'bad' ? 'bad' : tone === 'needs' ? 'needs' : MARK[status]}`} aria-hidden="true" />
             <b>{sub.name}</b>
-            <span className={`rl-ago${tone ? ` rl-tone-${tone}` : ''}`}>
-              {[sub.working ? `${sub.working} working` : '', top ? `${top.label} · ${Math.round(top.usedPercent)}%` : sub.usageSupported ? (reading ? 'reading…' : 'not read yet') : 'not reported'].filter(Boolean).join(' · ')}
+            <span className={`rl-ago${tone ? ` rl-tone-${tone}` : ''}`} title={says}>
+              {says}
             </span>
           </button>
         );
