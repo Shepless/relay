@@ -11,7 +11,11 @@
  *                                          own name beside its title; with "options", those instead of Allow and Reject;
  *                                          with "command", the shell command it is for, as Claude Code gives it, or
  *                                          "commandLine", as Antigravity gives it;
- *                                          with "input", the tool's whole input: {"CommandLine": "…"})
+ *                                          with "input", the tool's whole input: {"CommandLine": "…"};
+ *                                          with "async", asks without waiting for the answer (`answers` says it later);
+ *                                          with "endOnReject", ends the turn there in silence when refused, as
+ *                                          Antigravity set to request review does)
+ *   {"answers": true}                      waits for every request asked with "async", then says `answers: <each outcome>`
  *   {"wait": ms}                           pauses (a cancel ends the pause and the turn)
  *   {"hang": true}                         never returns and ignores cancel
  *   {"helper": true}                       starts a helper process and says `helper: <pid>`
@@ -279,6 +283,9 @@ class FakeAgent implements Agent {
     steps = steps.map((step) => fill(step) as Step);
 
     let stopReason: PromptResponse['stopReason'] = 'end_turn';
+    /** Requests asked without waiting (`async`), each its outcome once it is answered. */
+    const asking: Promise<string>[] = [];
+    const outcomeOf = (response: { outcome: { outcome: string; optionId?: string } }) => (response.outcome.outcome === 'selected' ? String(response.outcome.optionId) : 'cancelled');
     for (const step of steps) {
       if (cancelled) {
         break;
@@ -293,17 +300,29 @@ class FakeAgent implements Agent {
         const { id, ...rest } = step.toolUpdate;
         await send({ sessionUpdate: 'tool_call_update', toolCallId: id, ...rest });
       } else if (step.permission) {
-        const response = await this.conn.requestPermission({
+        const options = step.permission.options ?? [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+        ];
+        const asked = this.conn.requestPermission({
           sessionId,
           toolCall: { toolCallId: step.permission.id, title: step.permission.title ?? 'Edit file', ...(step.permission.kind ? { kind: step.permission.kind } : {}), ...(step.permission.name ? { _meta: { claudeCode: { toolName: step.permission.name } } } : {}), ...(step.permission.input ? { rawInput: step.permission.input } : step.permission.command ? { rawInput: { command: step.permission.command } } : step.permission.commandLine ? { rawInput: { CommandLine: step.permission.commandLine } } : {}) },
-          options: step.permission.options ?? [
-            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
-          ],
+          options,
         });
-        if (!cancelled) {
-          await say(`permission: ${response.outcome.outcome === 'selected' ? response.outcome.optionId : 'cancelled'}`);
+        if (step.permission.async) {
+          asking.push(asked.then(outcomeOf, () => 'error'));
+          continue;
         }
+        const outcome = outcomeOf(await asked);
+        // (Antigravity set to request review: a refusal ends its reply there, without a word)
+        if (step.permission.endOnReject && (outcome === 'cancelled' || (options as { optionId: string; kind: string }[]).find((option) => option.optionId === outcome)?.kind.startsWith('reject'))) {
+          break;
+        }
+        if (!cancelled) {
+          await say(`permission: ${outcome}`);
+        }
+      } else if (step.answers) {
+        await say(`answers: ${(await Promise.all(asking.splice(0))).join(',')}`);
       } else if (step.wait !== undefined) {
         await new Promise<void>((resolve) => {
           wake = resolve;

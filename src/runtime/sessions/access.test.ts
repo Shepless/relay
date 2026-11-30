@@ -80,6 +80,12 @@ suite('What an agent may do', () => {
       'echo done >&2',
       'docker ps',
       'docker compose logs backend',
+      // Compound reads (Lead on Antigravity, wan-editor, 2026-11-30 23:22: refused, and its turn ended on the refusal)
+      'for f in .relay/milestones/shot-keyframe-studio/*.md; do echo "=== $f ==="; head -n 45 "$f"; done',
+      'for f in a.md b.md; do wc -l "$f" && sed -n 1,20p "$f" | grep -n Outcome; done',
+      'while read line; do echo "$line"; done < list.txt',
+      'if [ -f a.md ]; then cat a.md; else echo none; fi',
+      'ls *.md | while read f; do tail -n 5 "$f"; done',
     ];
     const writes = [
       'echo probe > made.txt',
@@ -104,6 +110,14 @@ suite('What an agent may do', () => {
       'xargs rm < list.txt',
       'echo "unclosed',
       '',
+      // (a loop or a test is only as safe as what it runs)
+      'for f in *.md; do rm "$f"; done',
+      'for f in *.md; do sed -i s/a/b/ "$f"; done',
+      'for f in $(ls); do cat "$f"; done',
+      'while read f; do mv "$f" old/; done < list.txt',
+      'if true; then echo x > a.txt; fi',
+      'for f in *.md; do head "$f"; done > all.txt',
+      'cat <> a.txt',
     ];
     assert.deepEqual(reads.filter((line) => !readsOnly(line)), []);
     assert.deepEqual(writes.filter((line) => readsOnly(line)), []);

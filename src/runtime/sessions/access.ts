@@ -79,6 +79,8 @@ const READERS: ReadonlySet<string> = new Set([
   'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'wc', 'find', 'pwd', 'echo', 'printf', 'which', 'whereis', 'file', 'stat', 'du', 'df', 'tree',
   'sort', 'uniq', 'cut', 'tr', 'nl', 'diff', 'cmp', 'comm', 'jq', 'sed', 'date', 'cd', 'test', '[', 'true', 'false', 'basename', 'dirname', 'realpath', 'readlink',
   'md5', 'md5sum', 'shasum', 'sha256sum', 'xxd', 'hexdump', 'od', 'strings', 'ps', 'whoami', 'uname', 'id', 'hostname', 'type', 'column', 'fold', 'rev', 'seq', 'sleep', 'lsof',
+  // (the shell's `read`, in `while read line; do … done`: it sets a variable from its input)
+  'read',
 ]);
 /** Flags that make a reader write: `find -delete`, `sed -i`, `sort -o`. */
 const WRITING_FLAGS: Record<string, RegExp> = {
@@ -97,7 +99,13 @@ interface Redirect {
   target: string;
 }
 // (a redirect that writes nothing: to nowhere, or onto the other output stream)
-const harmless = (redirect: Redirect) => redirect.target === '/dev/null' || (redirect.op.endsWith('&') && /^(\d|-)$/.test(redirect.target));
+const harmless = (redirect: Redirect) => redirect.op !== '<>' && (redirect.target === '/dev/null' || (redirect.op.endsWith('&') && /^(\d|-)$/.test(redirect.target)));
+/**
+ * The shell's own words that only shape a compound command: a loop (`for f in *.md; do … done`, `while read l; do …
+ * done`), a test (`if … then … fi`), `!`. What they run is read as the commands it is; they run nothing themselves.
+ */
+const LEADING = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', 'time']);
+const CLOSING = new Set(['done', 'fi']);
 
 /**
  * A command line cut into its commands and the operators between them, quotes kept as written. Null when it holds
@@ -157,6 +165,25 @@ function commandsOf(line: string): { words: string[]; redirects: Redirect[] }[] 
     if (char === '<' && (line[index + 1] === '(' || line[index + 1] === '<')) {
       return null;
     }
+    if (char === '<') {
+      // An input redirect (`done < list.txt`, `<&3`) only reads; `<>` opens its file for writing too
+      endWord();
+      const writes = line[index + 1] === '>';
+      if (writes || line[index + 1] === '&') {
+        index++;
+      }
+      while (line[index + 1] === ' ') {
+        index++;
+      }
+      let target = '';
+      while (index + 1 < line.length && !/[\s;&|<>]/.test(line[index + 1])) {
+        target += line[++index];
+      }
+      if (writes) {
+        redirects.push({ op: '<>', target });
+      }
+      continue;
+    }
     if (char === '>' || (char === '&' && line[index + 1] === '>')) {
       // A redirect: the fd before it, the operator, and where it goes
       let said = /^\d$/.test(word) ? word : '';
@@ -207,16 +234,28 @@ function commandsOf(line: string): { words: string[]; redirects: Redirect[] }[] 
 /**
  * True only for a shell command that plainly only reads: every command in it is one that looks (`READERS`, git's and
  * docker's reading commands, sqlite3 opened read only), with no flag that makes it write, and nothing is written by a
- * redirect. Anything else, or anything that cannot be read here, is taken to write: a read-only agent is refused it.
+ * redirect. A compound command is read as the commands in it: loops and tests (`for f in *.md; do echo "$f"; head -n 45
+ * "$f"; done`, `while read l; do … done < list`, `if … then … fi`), `;`, `&&` and pipes. Anything else, or anything
+ * that cannot be read here, is taken to write: a read-only agent is refused it.
  */
 export function readsOnly(line: string): boolean {
   const commands = commandsOf(line.trim());
   if (!commands || !commands.length) {
     return false;
   }
-  return commands.every(({ words, redirects }) => {
+  return commands.every(({ words: said, redirects }) => {
     if (!redirects.every(harmless)) {
       return false;
+    }
+    // (the shell's own words around a command: what is left is the command they run, or nothing)
+    const start = said.findIndex((word) => !LEADING.has(word));
+    const words = start < 0 ? [] : said.slice(start);
+    if (!words.length || (words.length === 1 && CLOSING.has(words[0]))) {
+      return true;
+    }
+    // (`for f in a b c`: it only names what the loop goes over)
+    if (words[0] === 'for') {
+      return /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[1] ?? '') && (words.length === 2 || words[2] === 'in');
     }
     // (variables set for it, or on their own: `M=/a/b; cat $M/x`)
     const rest = words.slice(words.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)));

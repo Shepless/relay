@@ -222,7 +222,7 @@ export function agentTools(
       if (problem) {
         return refused(problem);
       }
-      return before && !plan.get().milestones.some((candidate) => candidate.id === input.id) ? said(`The milestone ${input.id} is deleted.`) : refused('the user did not confirm, so nothing was deleted. Do not ask again unless they tell you to.');
+      return before && !plan.get().milestones.some((candidate) => candidate.id === input.id) ? said(`The milestone ${input.id} is deleted.`) : refused('the user did not confirm, so nothing was deleted. That is their answer, not an error: say in one line that it is still there (they can delete it from the Roadmap), carry on with the rest, and do not ask again unless they tell you to.');
     },
     async saveSlice(who, input) {
       const saved = await plan.saveSlice(input, by(who));
@@ -248,7 +248,7 @@ export function agentTools(
       if (problem) {
         return refused(problem);
       }
-      return find(found.slice.specPath) ? refused('the user did not confirm, so nothing was deleted. Do not ask again unless they tell you to.') : said(`The slice ${found.slice.specPath} is deleted.`);
+      return find(found.slice.specPath) ? refused('the user did not confirm, so nothing was deleted. That is their answer, not an error: say in one line that it is still there (they can delete it from the Roadmap), carry on with the rest, and do not ask again unless they tell you to.') : said(`The slice ${found.slice.specPath} is deleted.`);
     },
     async build(who, input) {
       const root = rootOf();

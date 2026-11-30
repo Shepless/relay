@@ -303,7 +303,8 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
     } else if (item.kind === 'question') {
       if (item.payload.state === 'open') {
         target.questions.push(item);
-      } else if (item.payload.inChat === true || (item.payload.state === 'answered' && !item.payload.automatic)) {
+      } else if (item.payload.questionKind !== 'permission' && (item.payload.inChat === true || (item.payload.state === 'answered' && !item.payload.automatic))) {
+        // (a permission is never answered by what the owner says next: only by its card's buttons, or by Relay)
         asked = String(item.payload.title ?? '');
       }
     } else if (item.kind === 'notice') {

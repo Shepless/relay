@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { cutOffByUsage } from './limits';
+import { carryOnAsk, carryOnSaid, toolErrorIn, toolNameOf, type CarryOn, type CarryOnOutcome } from './toolError';
 import { FRESH_KIND } from './history';
 import { idleToClose, type IdleChat } from './idle';
 import { dialectFor } from '../acp/dialects';
@@ -510,7 +511,7 @@ export class SessionManager {
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
     let starting: RunnerAdapter | undefined;
     try {
-      const adapter = this.deps.adapterFor(session, this.sinkFor(session.id));
+      const adapter = this.deps.adapterFor(session, this.sinkFor(session.id, () => starting));
       starting = adapter;
       const opened = await adapter.open({
         cwd: session.cwd ?? process.cwd(),
@@ -1647,6 +1648,8 @@ export class SessionManager {
       if (await this.afterUsageLimit(sessionId, live, next, end)) {
         return;
       }
+      // (its AI tool failed inside the reply, or stopped it in silence on a step Relay refused: carried on once by itself)
+      this.carryOnAfter(sessionId, live, next, end);
       // Its memory is nearly full, and it has finished what it was saying: Relay starts it fresh by itself, before
       // anything more is sent to it (what waits is sent to the fresh one)
       if (this.freshDue(sessionId, live, end)) {
@@ -2031,6 +2034,57 @@ export class SessionManager {
   }
 
   /**
+   * A reply its AI tool ended on an error of its own, said as the reply's text ("⚠ agent executor error: …", the turn
+   * itself said to have ended), or that ended without a word right after Relay refused a step (Antigravity set to
+   * request review stops the reply on any refusal): the tool's text is kept unseen, one plain line says what happened
+   * (`carryOnSaid`), and Relay carries the reply on once by itself in the same chat, which is told what happened and
+   * what it was asked (`carryOnAsk`). Stopped so again on the reply Relay carried on, the line only says so, and the
+   * owner's next message carries on. Never a reply the owner stopped or a chat of Relay's own; a helper on a task is
+   * carried on by whoever runs the task, and a chat where the owner's message already waits by that message.
+   */
+  private carryOnAfter(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
+    const { journal, log } = this.deps;
+    const session = journal.getSession(sessionId);
+    if (!session || this.frozen || live.quiet || live.stopRequested || end.state !== 'ended' || journal.isInternal(sessionId) || this.live.get(sessionId) !== live) {
+      return;
+    }
+    const items = journal.listTurnItems(turn.id);
+    const messages = items.filter((item) => item.kind === 'assistant_message' && !item.hidden);
+    let why: CarryOn | undefined;
+    for (const item of messages) {
+      const found = typeof item.payload.text === 'string' ? toolErrorIn(item.payload.text) : undefined;
+      if (found) {
+        why = 'tool_error';
+        // (the tool's own words are kept, unseen: the line says it plainly)
+        journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'assistant_message', mode: 'merge', payload: { text: found.rest, toolError: found.error }, hidden: !found.rest });
+      }
+    }
+    const refused = items.filter((item) => item.kind === 'question' && item.payload.refused === 'read_only').at(-1);
+    if (!why && refused && !messages.some((item) => item.ordinal > refused.ordinal && typeof item.payload.text === 'string' && item.payload.text.trim())) {
+      why = 'refused';
+    }
+    if (!why) {
+      return;
+    }
+    const opening = items.find((item) => item.kind === 'user_message');
+    const again = opening?.payload.carryOn !== undefined;
+    const waits = !!session.dispatchId || journal.queuedTurns(sessionId).length > 0 || this.openQuestions(sessionId).some(ownQuestion);
+    const outcome: CarryOnOutcome = again ? 'again' : waits ? 'said' : 'carried';
+    journal.upsertItem({ sessionId, turnId: turn.id, itemId: `${turn.id}:carry-on`, kind: 'notice', payload: { noticeKind: 'carry_on', why, outcome, text: carryOnSaid(why, session.agentName, toolNameOf(session), outcome) } });
+    log.info('turn.carry_on', { sessionId, turnId: turn.id, why, outcome });
+    if (outcome !== 'carried') {
+      return;
+    }
+    // (what it was asked: the owner's words, or what Relay asked it the time before)
+    const asked = opening ? String(journal.full(opening).payload.text ?? '') : '';
+    const step = typeof refused?.payload.command === 'string' ? refused.payload.command : typeof refused?.payload.title === 'string' ? refused.payload.title : undefined;
+    const carried = journal.createTurn({ sessionId, source: 'system' });
+    if (carried.ok) {
+      journal.upsertItem({ sessionId, turnId: carried.value.id, kind: 'user_message', payload: { source: 'system', from: 'Relay', carryOn: why, text: carryOnAsk(why, asked, step) } });
+    }
+  }
+
+  /**
    * An agent working in a job's own copy that wrote in the project folder instead (a full path given to
    * a tool, say): what it wrote goes into its copy, where its work belongs, and the project is put back
    * as it was. Only files its own steps in that reply named, by their full path in the project, are
@@ -2263,7 +2317,7 @@ export class SessionManager {
     }
   }
 
-  private sinkFor(sessionId: string): SessionSink {
+  private sinkFor(sessionId: string, starting?: () => RunnerAdapter | undefined): SessionSink {
     const { journal } = this.deps;
     return {
       item: ({ streamed, ...input }) => {
@@ -2290,23 +2344,29 @@ export class SessionManager {
           const said = payload as { toolKind?: string; command?: string };
           this.headsUp(sessionId, asking?.turnId ?? null, { title: payload.title, toolKind: said.toolKind, command: said.command });
         }
-        if (asking && payload.questionKind === 'permission') {
+        // (the adapter asking: the chat's own, or the one still being started, before the chat is live)
+        const adapter = asking?.adapter ?? starting?.();
+        if (adapter && payload.questionKind === 'permission') {
           // One rule for every tool: what the agent may do decides, and the decision is recorded on the card
           const asked = { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title, toolName: (payload as { toolName?: string }).toolName, command: (payload as { command?: string }).command };
           // (read now, not when the chat started: the level may have changed since)
           const now = journal.getSession(sessionId);
-          if (now && !journal.isInternal(sessionId)) {
+          const internal = journal.isInternal(sessionId);
+          if (asking && now && !internal) {
             asking.access = this.accessOf(now);
             asking.readOnly = asking.access === 'read';
           }
-          const verdict = decide(asking.access, asked);
+          const access: Access = asking?.access ?? (now && !internal ? this.accessOf(now) : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto');
+          const verdict = decide(access, asked);
+          // (settled by Relay, whichever way: never the owner's answer, so the owner's next message is never taken for one)
           const settle = (option: { id: string } | undefined, more: Record<string, unknown>, reason: string) => {
-            journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: option?.id ?? 'refused', ...more } });
-            asking.adapter.answerQuestion(payload.questionId, option ? { optionId: option.id } : { cancel: true });
+            journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking?.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: option?.id ?? 'refused', automatic: true, ...more } });
+            adapter.answerQuestion(payload.questionId, option ? { optionId: option.id } : { cancel: true });
             this.deps.log.info(more.refused ? 'question.refused' : 'question.allowed', { sessionId, questionId: payload.questionId, reason });
           };
           if (verdict === 'refuse') {
-            return settle(payload.options.find((option) => option.kind?.startsWith('reject')), { refused: 'read_only' }, 'read_only');
+            // (the tool's own way to say no, so its step is answered once, as refused: never a cancel it may not take)
+            return settle(payload.options.find((option) => option.kind === 'reject_once') ?? payload.options.find((option) => option.kind?.startsWith('reject')), { refused: 'read_only' }, 'read_only');
           }
           const always = payload.options.find((option) => option.kind === 'allow_always');
           const anyAllow = payload.options.find((option) => option.kind?.startsWith('allow'));
@@ -2316,12 +2376,13 @@ export class SessionManager {
           const own = relayTool(asked);
           if (own) {
             const allow = always ?? anyAllow ?? payload.options.find((option) => !option.kind?.startsWith('reject'));
-            return settle(allow, { automatic: true, relayTool: own, ...(allow ? {} : { refused: 'no_way_to_allow' }) }, 'relay_tool');
+            return settle(allow, { relayTool: own, ...(allow ? {} : { refused: 'no_way_to_allow' }) }, 'relay_tool');
           }
           // (auto: for the rest of the chat where the tool offers that; read only: this once)
-          const allow = verdict === 'allow' ? ((asking.access === 'auto' ? always : payload.options.find((option) => option.kind === 'allow_once')) ?? anyAllow) : undefined;
-          if (allow) {
-            return settle(allow, { automatic: true }, asking.access === 'read' ? 'read_only_safe' : 'automatic');
+          if (verdict === 'allow') {
+            const allow = ((access === 'auto' ? always : payload.options.find((option) => option.kind === 'allow_once')) ?? anyAllow) ?? payload.options.find((option) => !option.kind?.startsWith('reject'));
+            // A request is a card only for an agent that asks: anything else Relay settles itself, even offered nothing that allows
+            return settle(allow, allow ? {} : { refused: 'no_way_to_allow' }, access === 'read' ? 'read_only_safe' : 'automatic');
           }
         }
         journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: this.live.get(sessionId)?.turnId ?? null, kind: 'question', payload });
