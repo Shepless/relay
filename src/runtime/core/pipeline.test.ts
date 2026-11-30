@@ -499,6 +499,19 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(baselineRuns(), before, 'adopted from the merge, not run again');
   });
 
+  test('the slice that fixes the set-up, whose tests cannot start in its copy: its builder is given it back, and the owner is asked in the end; never held for the baseline', async () => {
+    await startOn();
+    tests.results = [{ code: 127, tail: 'sh: npm: command not found\n' }];
+    await runtime.newCore.runBaseline(repo);
+    runtime.newCore.exempt(repo, SPEC);
+    await build();
+    await held('owner');
+    assert.equal(kinds().includes('held:baseline'), false, kinds().join(' '));
+    assert.equal(kinds().includes('build:tests'), true, kinds().join(' '));
+    // (here its builder changed nothing when given it back, so the no-change rule asked first; either way, bounded)
+    assert.equal(questions().length, 1);
+  });
+
   test('a reviewer gives no verdict: asked once more for just the verdict, then replaced once; an agent\'s wording never fails a slice', async () => {
     const count = marker('critic-count');
     world.agents.Critic.onDispatch = steps({ say: 'Looks fine to me, approved!', nth: { file: count, is: [1, 2] } }, verdictOf('approve', undefined, { nth: { file: count, is: [3] } }));

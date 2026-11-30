@@ -659,6 +659,10 @@ export class Pipeline {
     }
     // Its copy could not be made ready: that is the project's recipe, not this slice (rule 4)
     if (!at.copy && (!newCore.passing(at.project) || newCore.baselineOf(at.project)?.running)) {
+      // (the slice made to fix that baseline would wait for itself: the owner is asked)
+      if (this.exempt(at)) {
+        return this.askOwner(at, `"${at.begun.data.title}" is the slice that puts the project's set-up right, but its own copy of the project could not be made ready to build in. Try it again, or stop it?`, ['Tried to make its copy of the project ready.']);
+      }
       return this.holdForBaseline(at, 'Its copy of the project could not be made ready to build in.');
     }
     const session = ended.data.sessionId ? journal.getSession(ended.data.sessionId) : undefined;
@@ -1079,6 +1083,15 @@ export class Pipeline {
           if (check.state === 'not_started') {
             // The command never ran the tests: the recipe's fault, not the slice's (rule 4). Never looked for again from here
             void newCore.runBaseline(project).catch(() => undefined);
+            if (this.exempt(at)) {
+              // (the slice made to fix the set-up is never held for it: its builder is given it, 3 tries in all, then the owner is asked)
+              const cannot = goOf(at.events.concat(at.events.includes(test) ? [] : [test])).filter((event) => event.kind === 'test' && event.data.cannotStart).length;
+              if (cannot < 3) {
+                this.add(at, 'state', { to: 'building', why: 'tests' });
+                return true;
+              }
+              return this.askOwner(at, `"${at.begun.data.title}" is the slice that puts the project's set-up right, but the project's tests still cannot start in its copy after ${cannot} tries (\`${check.command}\`). Try it again, or stop it?`, [`Ran \`${check.command}\` ${cannot} times; it could not start.`]);
+            }
             return this.holdForBaseline(at, `The project's tests could not be run in its copy: \`${check.command}\` could not start.`);
           }
           if (check.state !== 'passed') {
