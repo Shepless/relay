@@ -157,7 +157,12 @@ export class JournalStore {
 
   /** Records the runner's own id for the session (which a later resume needs) and what the runner reported about itself. */
   /** `quiet`: facts kept about a chat (its name, who began it) that are not news: when it last changed stays as it was. */
-  setRunnerInfo(id: string, info: { runnerSessionId?: string; runner?: Record<string, unknown> }, quiet = false): Outcome<Session> {
+  /**
+   * `kind: 'context'`: only how full the agent's memory is (`runner.context`), which comes with every reading of its use,
+   * many times a turn. Said in the change so the views that do not show it are not made again (`contextOnly`,
+   * src/plan/views.ts). It still moves when the chat last changed: that is how a working agent is known not to be silent.
+   */
+  setRunnerInfo(id: string, info: { runnerSessionId?: string; runner?: Record<string, unknown> }, quiet = false, kind?: 'context'): Outcome<Session> {
     return this.core.transaction(() => {
       const changed = this.core.run(
         'UPDATE sessions SET runner_session_id = COALESCE(?, runner_session_id), runner_json = COALESCE(?, runner_json), updated_at = COALESCE(?, updated_at) WHERE id = ?',
@@ -169,7 +174,7 @@ export class JournalStore {
       if (changed.changes === 0) {
         return refuse('not_found', `sessions ${id} does not exist`);
       }
-      this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id });
+      this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id, ...(kind ? { kind } : {}) });
       return ok(this.getSession(id) as Session);
     });
   }

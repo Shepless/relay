@@ -2341,7 +2341,7 @@ export class SessionManager {
       context: (used, size) => {
         const session = journal.getSession(sessionId);
         if (session) {
-          journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), context: { used, size } } });
+          journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), context: { used, size } } }, false, 'context');
         }
       },
     };

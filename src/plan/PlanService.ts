@@ -11,6 +11,7 @@ import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadm
 import { planFiles } from '../roadmap/PlanFiles';
 import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
 import { switchExisting, type SwitchDeps, type SwitchOutcome } from './switchOver';
+import { contextOnly } from './views';
 import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
 import { hadLastWord } from '../roadmap/Finished';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
@@ -303,7 +304,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   const handed = new Map<string, { sessionId: string; at: number; again(): Promise<unknown> }>();
   let settling: NodeJS.Timeout | undefined;
   const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), settle()), 1500));
-  env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'turns' || event.table === 'sessions') && settleSoon()));
+  // (not for how full an agent's memory is: nothing settled here reads it, and it comes many times a turn)
+  env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'turns' || event.table === 'sessions') && !contextOnly(event) && settleSoon()));
   settleLater = settleSoon;
   // (stopped with the plan: nothing it scheduled runs after the store has closed)
   env.onDispose(() => (clearTimeout(settling), clearTimeout(timer)));
