@@ -43,6 +43,39 @@ suite('Journal', () => {
     assert.equal(last.turnId, turn.id);
   });
 
+  test('a turn that ends other than normally leaves no step going: its pending and running steps are finished as stopped; a turn that ends normally is left as it is', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    const turn = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    value(journal.setTurnState(turn.id, 'running'));
+    journal.upsertItem({ sessionId: session.id, itemId: 'a', turnId: turn.id, kind: 'tool_call', payload: { state: 'running', title: 'Run tests' } });
+    journal.upsertItem({ sessionId: session.id, itemId: 'b', turnId: turn.id, kind: 'tool_call', payload: { title: 'Read' } });
+    journal.upsertItem({ sessionId: session.id, itemId: 'c', turnId: turn.id, kind: 'tool_call', payload: { state: 'completed', title: 'Edit' } });
+    value(journal.setTurnState(turn.id, 'stopped'));
+    assert.deepEqual(['a', 'b', 'c'].map((id) => journal.getItem(session.id, id)?.payload.state), ['stopped', 'stopped', 'completed']);
+    assert.equal(journal.getItem(session.id, 'a')?.payload.title, 'Run tests');
+    const fine = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    value(journal.setTurnState(fine.id, 'running'));
+    journal.upsertItem({ sessionId: session.id, itemId: 'd', turnId: fine.id, kind: 'tool_call', payload: { state: 'running' } });
+    value(journal.setTurnState(fine.id, 'ended'));
+    assert.equal(journal.getItem(session.id, 'd')?.payload.state, 'running');
+  });
+
+  test('at the engine\'s start, the steps of a turn cut off by the restart, and those an older version left going on a stopped turn, are finished as stopped', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    const old = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    value(journal.setTurnState(old.id, 'running'));
+    value(journal.setTurnState(old.id, 'stopped'));
+    // (as wan-editor's store had it: a step still running inside a stopped turn)
+    journal.upsertItem({ sessionId: session.id, itemId: 'left', turnId: old.id, kind: 'tool_call', payload: { state: 'running' } });
+    const cut = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    value(journal.setTurnState(cut.id, 'running'));
+    journal.upsertItem({ sessionId: session.id, itemId: 'under', turnId: cut.id, kind: 'tool_call', payload: { state: 'pending' } });
+    journal.recover();
+    assert.deepEqual(['left', 'under'].map((id) => journal.getItem(session.id, id)?.payload.state), ['stopped', 'stopped']);
+  });
+
   test('the same item id in two sessions is two items', () => {
     const { journal } = runtime;
     const a = journal.createSession({ agentName: 'A', runnerKind: 'fake' });

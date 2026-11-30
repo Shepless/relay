@@ -3404,6 +3404,23 @@ export class Runtime {
     }
   }
 
+  /**
+   * At the engine's start: a check's consent card or a workflow's card that nothing waits on any more (its waiter
+   * lived in memory, and Relay was closed) would do nothing when answered. It is withdrawn, with why.
+   */
+  private withdrawOrphanCards(): void {
+    const orphans = this.journal.allOpenQuestions().filter((item) => {
+      const consent = item.payload.consent as { key?: unknown; check?: unknown } | undefined;
+      if (consent?.check === true) {
+        return typeof consent.key !== 'string' || !this.checks.waitsOn(consent.key);
+      }
+      return item.payload.workflow === true && !this.workflows.waitsOn(item.itemId);
+    });
+    if (orphans.length) {
+      this.sessions.withdraw(orphans.map((item) => ({ sessionId: item.sessionId, item })), 'Relay was closed while it waited for this answer');
+    }
+  }
+
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
     // Usage limits that are no longer current are dropped: a store from before that rule kept a refusal for ever
@@ -3465,6 +3482,7 @@ export class Runtime {
     this.sliceRecords.start();
     // (questions left open by slices that are stopped, merged or back to Planned: withdrawn, as a stop does now)
     this.withdrawStaleQuestions();
+    this.withdrawOrphanCards();
     // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
     this.pipeline.start();
     // Relay's own files written by a job are added the moment that job comes to rest

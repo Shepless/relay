@@ -197,6 +197,21 @@ suite('A slice\'s question is one question, in one place', function () {
     runtime = await world.start();
     assert.deepEqual([runtime.journal.getItem(coder.id, left.itemId)?.payload.state, runtime.journal.getItem(coder.id, left.itemId)?.payload.withdrawn], ['cancelled', 'the slice was deleted']);
   });
+
+  test('at the engine\'s start, a check\'s consent card and a workflow\'s card that nothing waits on any more are withdrawn, with why; a setup consent, answered without a waiter, stays', async () => {
+    runtime = await world.start();
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
+    const options = [{ id: 'always', label: 'Always' }];
+    const consent = value(runtime.sessions.askUser(lead.id, { title: 'Run the check?', options, context: { consent: { key: 'check:x', label: 'Run it', check: true } } }));
+    const workflow = value(runtime.sessions.askUser(lead.id, { title: 'Carry on?', options, context: { workflow: true } }));
+    const setup = value(runtime.sessions.askUser(lead.id, { title: 'Run the setup?', options, context: { consent: { key: 'setup:x', label: 'Run it', worktreeId: 'w1' } } }));
+    await runtime.shutdown();
+    runtime = await world.start();
+    for (const card of [consent, workflow]) {
+      assert.deepEqual([runtime.journal.getItem(lead.id, card.itemId)?.payload.state, runtime.journal.getItem(lead.id, card.itemId)?.payload.withdrawn], ['cancelled', 'Relay was closed while it waited for this answer'], String(card.payload.title));
+    }
+    assert.equal(runtime.journal.getItem(lead.id, setup.itemId)?.payload.state, 'open');
+  });
 });
 
 suite('Lead only reads, on every AI tool', function () {

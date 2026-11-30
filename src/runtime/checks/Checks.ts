@@ -104,6 +104,11 @@ export class Checks {
     return true;
   }
 
+  /** Whether a check waits on the owner's consent for this key now (none does after a restart until it asks again). */
+  waitsOn(key: string): boolean {
+    return this.waiting.has(key);
+  }
+
   /** The host is shutting down: nobody will answer the open cards, so the checks waiting on them are refused. */
   cancelWaiting(): void {
     for (const key of [...this.waiting.keys()]) {

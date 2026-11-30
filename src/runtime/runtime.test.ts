@@ -72,8 +72,8 @@ suite('Runtime', () => {
     assert.deepEqual([interrupted?.state, interrupted?.stopReason, interrupted?.endedAt], ['interrupted', 'host_restart', 7000]);
     assert.equal(second.journal.getTurn(done.id)?.state, 'ended');
     assert.equal(second.journal.getTurn(queued.id)?.state, 'queued');
-    // The transcript is intact
-    assert.deepEqual(second.journal.getItem(worker.id, 'call-1')?.payload, { state: 'running' });
+    // The transcript is intact; the step its interrupted turn had going is finished as stopped, never left spinning
+    assert.deepEqual(second.journal.getItem(worker.id, 'call-1')?.payload, { state: 'stopped' });
     assert.deepEqual(
       [dStarting, dReady, dStopping, dSucceeded].map((dispatch) => second.orchestration.getDispatch(dispatch.id)?.state),
       ['start_unknown', 'ready', 'stop_unknown', 'succeeded'],
