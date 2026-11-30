@@ -44,6 +44,13 @@ interface Live {
   of?: string;
   refresh?: ReturnType<typeof setInterval>;
   watchers: Set<(message: ViewMessage) => void>;
+  /** Of its watchers, those that are a window's: not kept up to date while no window is shown (`setShown`). */
+  windows: Set<(message: ViewMessage) => void>;
+  /**
+   * Something it is made from changed while only hidden windows watched it: not made then, and made once when a
+   * window is shown again. Each window still holds the value as last sent, so it is sent only what changed.
+   */
+  behind: boolean;
   value: unknown;
   version: number;
   /** The value is as the store is now (else it is made again before it is sent whole). */
@@ -73,6 +80,8 @@ export class ViewHub {
   /** Kinds of view of one thing, by the part of the name before its colon. */
   private readonly kinds = new Map<string, ViewDef>();
   private disposed = false;
+  /** Whether a window is shown (not hidden, not in the Dock), as the main process says: until it says, one is. */
+  private shown = true;
 
   constructor(
     defs: Record<string, ViewDef>,
@@ -83,7 +92,7 @@ export class ViewHub {
       if (name.endsWith(':')) {
         this.kinds.set(name.slice(0, -1), def);
       } else {
-        this.live.set(name, { def, watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0, gen: 0 });
+        this.live.set(name, { def, watchers: new Set(), windows: new Set(), behind: false, value: undefined, version: 0, fresh: false, again: false, last: 0, gen: 0 });
       }
     }
   }
@@ -95,7 +104,7 @@ export class ViewHub {
     if (!kind) {
       return undefined;
     }
-    const view: Live = { def: kind, of: name.slice(colon + 1), watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0, gen: 0 };
+    const view: Live = { def: kind, of: name.slice(colon + 1), watchers: new Set(), windows: new Set(), behind: false, value: undefined, version: 0, fresh: false, again: false, last: 0, gen: 0 };
     this.live.set(name, view);
     return view;
   }
@@ -103,7 +112,7 @@ export class ViewHub {
   /** A view's value as last made (undefined until made, or when nobody watches it). */
   current(name: string): unknown {
     const view = this.live.get(name);
-    return view?.fresh ? view.value : undefined;
+    return view?.fresh && !view.behind ? view.value : undefined;
   }
 
   /** The views there are. */
@@ -111,23 +120,30 @@ export class ViewHub {
     return [...this.live.keys()];
   }
 
-  /** Starts sending a view: the whole of it first, then its changes. Gives back what stops it. */
-  watch(name: string, send: (message: ViewMessage) => void): () => void {
+  /**
+   * Starts sending a view: the whole of it first, then its changes. Gives back what stops it. A window's watch
+   * (`window`) is kept up to date only while a window is shown; the engine's own (the Dock's count) always is.
+   */
+  watch(name: string, send: (message: ViewMessage) => void, options?: { window?: boolean }): () => void {
     const view = this.live.get(name) ?? this.ofOne(name);
     if (!view) {
       return () => undefined;
     }
     view.watchers.add(send);
+    if (options?.window) {
+      view.windows.add(send);
+    }
     if (view.def.refreshMs && !view.refresh) {
       view.refresh = setInterval(() => this.soon(name, view), view.def.refreshMs);
     }
-    if (view.fresh && view.value !== undefined) {
+    if (view.fresh && !view.behind && view.value !== undefined) {
       send({ type: 'view', view: name, version: view.version, value: view.value });
     } else {
       void this.build(name, view, send);
     }
     return () => {
       view.watchers.delete(send);
+      view.windows.delete(send);
       if (!view.watchers.size) {
         // (nobody shows it: not kept up to date, and made again when next watched; a view of one thing is let go)
         clearTimeout(view.timer);
@@ -137,12 +153,38 @@ export class ViewHub {
         view.refresh = undefined;
         view.retry = undefined;
         view.fresh = false;
+        view.behind = false;
         view.gen += 1;
         if (view.of !== undefined) {
           this.live.delete(name);
         }
       }
     };
+  }
+
+  /**
+   * Whether a window is shown, as the main process says (closing the window only hides it). While none is, a view
+   * watched only by windows is not made again: what changes is noted (`behind`), and it is made once, and sent as
+   * what changed, when a window is shown again. A hidden window shows nothing, and tells nobody anything: the Dock's
+   * count and the notices come from the engine's own watches (src/app/engine/needsWatch.ts), which go on.
+   */
+  setShown(shown: boolean): void {
+    if (shown === this.shown) {
+      return;
+    }
+    this.shown = shown;
+    if (shown) {
+      for (const [name, view] of this.live) {
+        if (view.behind) {
+          this.soon(name, view);
+        }
+      }
+    }
+  }
+
+  /** Whether a view is kept up to date now: watched by the engine itself, or by a window while one is shown. */
+  private kept(view: Live): boolean {
+    return this.shown || view.watchers.size > view.windows.size;
   }
 
   /** A store change: each view read from that table is made again soon. */
@@ -180,6 +222,10 @@ export class ViewHub {
       view.gen += 1;
       return;
     }
+    if (!this.kept(view)) {
+      view.behind = true;
+      return;
+    }
     if (view.timer) {
       return;
     }
@@ -187,6 +233,11 @@ export class ViewHub {
     const wait = Math.max(0, view.last + every - this.now(), (view.ended ?? 0) + REST * (view.took ?? 0) - this.now());
     view.timer = setTimeout(() => {
       view.timer = undefined;
+      // (hidden while it waited: made when a window is shown again)
+      if (!this.kept(view)) {
+        view.behind = view.watchers.size > 0;
+        return;
+      }
       void this.build(name, view);
     }, wait);
   }
@@ -237,6 +288,8 @@ export class ViewHub {
     view.building = (async () => {
       view.last = this.now();
       const gen = view.gen;
+      // (made from the store as it is now: anything that changes from here while hidden marks it behind again)
+      view.behind = false;
       let next: unknown;
       try {
         next = await view.def.build(view.of);
@@ -258,6 +311,7 @@ export class ViewHub {
       // (through JSON, as it crosses: what is compared is what the window has)
       next = JSON.parse(JSON.stringify(next));
       const before = view.value;
+      // (behind while hidden is still fresh: each window holds what it was last sent, so it is sent only what changed)
       const was = view.fresh;
       view.value = next;
       // (fresh only if nobody stopped watching, and nothing changed unwatched, while it was being made: else what it

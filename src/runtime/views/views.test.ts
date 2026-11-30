@@ -233,4 +233,75 @@ suite('Screens that are always current: views made once in the engine', () => {
     assert.equal(made.length, 4, 'made once for all that changed meanwhile');
     hub.dispose();
   });
+
+  test('while no window is shown, a view only windows watch is not made: a change, a topic or its timer waits, and it is made once, sent as what changed, when one is shown again', async () => {
+    let state = { slices: [{ id: 'a', state: 'building' }], at: 1 };
+    let builds = 0;
+    const hub = new ViewHub({ plan: { build: () => (builds++, state), tables: ['slices'], topics: ['plan'], everyMs: 5 } });
+    const got: ViewMessage[] = [];
+    hub.watch('plan', (message) => got.push(message), { window: true });
+    await settle(5);
+    assert.equal(builds, 1);
+    hub.setShown(false);
+    state = { slices: [{ id: 'a', state: 'done' }], at: 1 };
+    hub.changed({ table: 'slices' });
+    hub.told('plan');
+    await settle(30);
+    assert.equal(builds, 1, 'hidden: not made for a change or a topic');
+    assert.equal(hub.current('plan'), undefined, 'and not current meanwhile');
+    hub.setShown(true);
+    await settle(30);
+    assert.equal(builds, 2, 'made once when shown');
+    assert.deepEqual(got.slice(1), [{ type: 'view', view: 'plan', version: 2, patch: [{ path: ['slices', 0, 'state'], value: 'done' }] }], 'sent only what changed, not the whole');
+    assert.deepEqual(hub.current('plan'), state);
+    hub.dispose();
+  });
+
+  test('while no window is shown, a view looked at again on a timer (the Run button\'s port, git) is not made', async () => {
+    let builds = 0;
+    const hub = new ViewHub({ product: { build: () => (builds++, { n: builds }), everyMs: 5, refreshMs: 10 } });
+    hub.watch('product', () => undefined, { window: true });
+    await settle(0);
+    hub.setShown(false);
+    const before = builds;
+    await settle(60);
+    assert.equal(builds, before, 'hidden: its timer makes nothing');
+    hub.setShown(true);
+    await settle(30);
+    assert.ok(builds > before, 'shown: made again');
+    hub.dispose();
+  });
+
+  test('the engine\'s own watch (the Dock\'s count) keeps a view up to date while no window is shown', async () => {
+    let n = 0;
+    let builds = 0;
+    const hub = new ViewHub({ dashboard: { build: () => (builds++, { n }), tables: ['slices'], everyMs: 5 } });
+    const window: ViewMessage[] = [];
+    const engine: ViewMessage[] = [];
+    hub.watch('dashboard', (message) => window.push(message), { window: true });
+    hub.watch('dashboard', (message) => engine.push(message));
+    await settle(5);
+    hub.setShown(false);
+    n = 1;
+    hub.changed({ table: 'slices' });
+    await settle(20);
+    assert.equal(builds, 2);
+    assert.deepEqual(hub.current('dashboard'), { n: 1 });
+    assert.deepEqual(engine.at(-1), { type: 'view', view: 'dashboard', version: 2, patch: [{ path: ['n'], value: 1 }] });
+    hub.setShown(true);
+    await settle(20);
+    assert.equal(builds, 2, 'nothing was behind: not made again when shown');
+    hub.dispose();
+  });
+
+  test('a window that starts watching while hidden is sent the whole view at once', async () => {
+    let builds = 0;
+    const hub = new ViewHub({ git: { build: () => (builds++, { n: builds }), tables: ['slices'], everyMs: 5 } });
+    hub.setShown(false);
+    const got: ViewMessage[] = [];
+    hub.watch('git', (message) => got.push(message), { window: true });
+    await settle(5);
+    assert.deepEqual(got, [{ type: 'view', view: 'git', version: 1, value: { n: 1 } }]);
+    hub.dispose();
+  });
 });

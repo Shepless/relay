@@ -88,6 +88,8 @@ let log: ReturnType<typeof logTo> | undefined;
 /** What the engine has asked the owner and not yet had answered (the app's dialogs). */
 /** The views the screens are kept current with (A.6), and what each window watches. */
 let views: ViewHub | undefined;
+/** Whether a window is shown, as the main process last said: a window's views are kept up to date only then (`ViewHub.setShown`). */
+let windowShown = true;
 /** How many agents are mid-step (a turn under way); none until the engine has started. */
 let busyNow = () => 0;
 /** The agents mid-step right now, by name (a live process with a reply running): what quitting for an update waits for. */
@@ -135,7 +137,7 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     mine.get(watch.view)?.();
     mine.delete(watch.view);
     if (watch.type === 'watch' && views) {
-      mine.set(watch.view, views.watch(watch.view, (sent) => port.postMessage(sent)));
+      mine.set(watch.view, views.watch(watch.view, (sent) => port.postMessage(sent), { window: true }));
       // (a place that shows the AI tools' models was opened: they are read now when the last reading is old)
       if (watch.view === 'subs' || watch.view === 'team') {
         wantModels();
@@ -227,6 +229,10 @@ parent?.on('message', (event) => {
   } else if (message?.type === 'testSlot') {
     // (the app's one limit on Relay's test runs: this run has its slot, or waits behind another)
     testSlots.told(event.data as { id?: unknown; granted?: unknown; behind?: unknown });
+  } else if (message?.type === 'shown') {
+    // (the window hidden, put in the Dock or brought back: its views wait while nobody can see them)
+    windowShown = (event.data as { shown?: unknown }).shown !== false;
+    views?.setShown(windowShown);
   } else if (message?.type === 'attended') {
     attend((event.data as { attended?: unknown }).attended === true);
   } else if (message?.type === 'reading') {
@@ -498,6 +504,7 @@ async function main(): Promise<void> {
 
   // The screens' views, made once here for every window and kept current (A.6)
   views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
+  views.setShown(windowShown);
   // (what git holds changes outside Relay too: its views are told when the project's HEAD or refs change, not polled)
   const stopGit = watchGit(entry.root, () => views?.told('git'));
   env.onDispose(stopGit);
