@@ -1,3 +1,4 @@
+import { browsersIn, type FoundBrowser } from '../browser/agentBrowser';
 import { workingFolder } from './workingFolder';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -43,6 +44,8 @@ export interface ProcessInspector {
   strays?(pid: number): { pid: number; startedAt: number }[];
   /** Signals one process, not its group. */
   killOne?(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean;
+  /** The browsers agents started under Relay's browser folder `home` (`browsersIn`), wherever they now are in the process tree. */
+  browsers?(home: string): FoundBrowser[];
 }
 
 function shellEscape(arg: string): string {
@@ -156,6 +159,15 @@ export class NodeProcessInspector implements ProcessInspector {
     };
     walk(pid, 0);
     return under.filter((child) => groupOf.get(child) !== pid).flatMap((child) => ((seen) => (seen ? [{ pid: child, startedAt: seen.startedAt }] : []))(this.inspect(child)));
+  }
+
+  browsers(home: string): FoundBrowser[] {
+    if (process.platform === 'win32') {
+      return [];
+    }
+    // (-E: each command with its environment, so a browser is known by the profile root it inherited from its agent)
+    const ps = spawnSync('ps', ['-A', '-E', '-ww', '-o', 'pid=', '-o', 'lstart=', '-o', 'command='], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+    return ps.status === 0 ? browsersIn(ps.stdout, home) : [];
   }
 
   killOne(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean {

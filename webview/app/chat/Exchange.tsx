@@ -546,6 +546,15 @@ function NoteLine({ item, actions }: { item: Item; actions: ExchangeActions }) {
       </div>
     );
   }
+  // (an agent about to start an installed app: said before macOS may ask about it; nothing to answer)
+  if (item.payload.noticeKind === 'app_heads_up') {
+    return (
+      <div className="k-ask" role="status" aria-label="Heads-up">
+        <div className="k-ask-head">Heads-up</div>
+        <div className="k-ask-q">{text(item)}</div>
+      </div>
+    );
+  }
   return (
     <div className="k-ev k-ev-quiet">
       <i aria-hidden="true" />

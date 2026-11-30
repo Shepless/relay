@@ -370,6 +370,8 @@ async function main(): Promise<void> {
   const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
   const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
+  // (an agent about to start an installed app: the same words as its card in the chat, as a toast in the window)
+  runtime.onHeadsUp(({ text }) => toWindows({ type: 'say', text }));
   const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
   const plan = createPlan(env, runtime, () => tell('plan'), projectLog);
   // The plan of a project on the new core is kept in Relay's store: brought over once, here or when the new core is

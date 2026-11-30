@@ -97,6 +97,8 @@ export class TestWorld {
   quiet = false;
   /** What starts processes, when a test counts them. */
   spawner: ConstructorParameters<typeof Runtime>[0]['spawner'];
+  /** Where agents' profile roots are made, when a test has one (a folder of this world's). */
+  profilesHome: string | undefined;
 
   /** Opens a runtime on this world's database file; opening twice in a row is "a restart". Its runner is the scripted fake. */
   open(): Runtime {
@@ -105,6 +107,7 @@ export class TestWorld {
       clock: this.clock,
       quiet: this.quiet,
       spawner: this.spawner,
+      profilesHome: this.profilesHome,
       ids: this.ids,
       log: this.log,
       launchFor: (session) => {
