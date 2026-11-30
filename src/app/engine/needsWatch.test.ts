@@ -30,7 +30,8 @@ suite('The menu bar and notifications: what needs the owner', () => {
     const counts: number[] = [];
     const kinds: string[] = [];
     const notices: Notice[] = [];
-    const stop = watchNeeds(hub, 'argus', { count: (n, by) => (counts.push(n), kinds.push(Object.entries(by).filter(([, count]) => count).map(([kind, count]) => `${kind} ${count}`).join(', '))), notify: (notice) => notices.push(notice) });
+    const withdrawn: string[][] = [];
+    const stop = watchNeeds(hub, 'argus', { count: (n, by) => (counts.push(n), kinds.push(Object.entries(by).filter(([, count]) => count).map(([kind, count]) => `${kind} ${count}`).join(', '))), notify: (notice) => notices.push(notice), withdraw: (keys) => withdrawn.push(keys) });
     await settle(10);
     assert.deepEqual([counts, notices.length], [[1], 0], 'the failure was already waiting');
     dashboard = { needsYou: [ask()] };
@@ -44,6 +45,11 @@ suite('The menu bar and notifications: what needs the owner', () => {
     hub.changed({ table: 'slices' });
     await settle(20);
     assert.deepEqual(counts, [1, 2, 1]);
+    // (the failure is settled: a notification about it is withdrawn, by its key; the question's stays)
+    assert.equal(withdrawn.length, 1);
+    assert.match(withdrawn[0][0], /03\.md/);
+    assert.equal(typeof notices[0].key, 'string');
+    assert.notDeepEqual(withdrawn[0], [notices[0].key]);
     // (and of which kind each is, for the project switcher's coloured dots: a failure, then a question too)
     assert.deepEqual(kinds, ['failed 1', 'failed 1, question 1', 'question 1']);
     stop();
@@ -63,7 +69,7 @@ suite('The menu bar and notifications: what needs the owner', () => {
     hub.changed({ table: 'items' });
     await settle(20);
     assert.deepEqual(told.at(-1), [1, 1]);
-    assert.deepEqual(notices, [
+    assert.deepEqual(notices.map(({ key: _key, ...notice }) => notice), [
       { title: 'Relay · argus', body: 'Lead asks: Build it now?', open: { kind: 'home' } },
       { title: 'Relay · argus', body: 'Lead asks: On which branch?', open: { kind: 'home' } },
     ]);

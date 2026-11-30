@@ -496,6 +496,7 @@ async function main(): Promise<void> {
   const stopNeeds = watchNeeds(views, path.basename(entry.root), {
     count: (count, kinds) => parent?.postMessage({ type: 'needs', count, kinds }),
     notify: (notice) => prefsNow().notify && parent?.postMessage({ type: 'notify', ...notice }),
+    withdraw: (keys) => parent?.postMessage({ type: 'withdraw', keys }),
   });
   // (how many agents are mid-step: quitting waits for them when asked to)
   busyNow = () => runtime.journal.countWorking();
