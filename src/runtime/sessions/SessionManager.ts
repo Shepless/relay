@@ -1687,7 +1687,7 @@ export class SessionManager {
       const label = `${next.runner}${next.model ? ` · ${next.model}` : ''}`;
       say(`${was} ran out · ${agent} carries on on ${label}.`, true);
       log.info('turn.moved_after_limit', { sessionId, turnId: turn.id, runner: next.runnerKind });
-      const payload = asked?.payload ?? {};
+      const payload = asked ? journal.full(asked).payload : {};
       await this.restart(sessionId, live, {
         note: this.noteFromRecords(sessionId),
         from: 'records',
@@ -1754,7 +1754,8 @@ export class SessionManager {
       if (item.kind !== 'user_message' || item.hidden) {
         continue;
       }
-      parts.push(...partsOf(item.payload));
+      // (its pictures read back from their files: the AI tool is sent the message whole)
+      parts.push(...partsOf(this.deps.journal.full(item).payload));
     }
     // (what Relay has to say beside the message: only ahead of the owner's own words, and not with the preamble, which says it all)
     const aside = !preamble && turn.source === 'user' ? this.deps.asideFor?.(session) : undefined;

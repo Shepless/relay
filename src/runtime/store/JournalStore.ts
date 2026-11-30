@@ -2,6 +2,7 @@ import type { Item, ItemKind, Session, SessionState, Turn, TurnSource, TurnState
 import { ok, refuse, type Outcome, type StoreCore } from './StoreCore';
 import { SESSION_TRANSITIONS, TURN_TRANSITIONS, isTerminal } from './transitions';
 import { FIRST_LINE_CHARS } from './migrations';
+import { joinPayload, splitPayload, type Blobs } from './Blobs';
 
 const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind, runner_session_id AS runnerSessionId,
   worktree_id AS worktreeId, parent_session_id AS parentSessionId, dispatch_id AS dispatchId, state, cwd,
@@ -38,7 +39,38 @@ export class JournalStore {
   /** Which chats the last `recover` found cut off mid-work, and which it closed because they were idle. */
   lastRecovery: { interrupted: string[]; closed: string[] } = { interrupted: [], closed: [] };
 
+  /**
+   * Where a project's big payloads are kept (`Blobs`): a picture or a long tool output is written there and the row
+   * keeps a reference. None for a store in memory: everything stays in its row.
+   */
+  blobs: Blobs | undefined;
+
   constructor(private readonly core: StoreCore) {}
+
+  /** A payload as its row keeps it: what is big written to its file first (durably), a reference left in its place. */
+  private stored(kind: ItemKind, payload: Record<string, unknown>): string {
+    if (this.blobs) {
+      const split = splitPayload(kind, payload);
+      if (split.pieces.length) {
+        this.blobs.writeSync(split.pieces);
+        return JSON.stringify(split.payload);
+      }
+    }
+    return JSON.stringify(payload);
+  }
+
+  /**
+   * The one way a reader gets an item whole: each moved piece (a picture, a long tool output) read back from its file.
+   * For what shows or sends that piece: the chat's transcript, a message sent again to its agent, one item asked for.
+   * A list, the Dashboard and the plan read rows as they are, and never a file.
+   */
+  full(item: Item): Item {
+    if (!this.blobs) {
+      return item;
+    }
+    const payload = joinPayload(item.payload, this.blobs, (hash) => this.core.log.warn('store.blob_missing', { sessionId: item.sessionId, itemId: item.itemId, hash }));
+    return payload === item.payload ? item : { ...item, payload };
+  }
 
   // Sessions
 
@@ -259,7 +291,7 @@ export class JournalStore {
           input.turnId ?? null,
           next.n,
           input.kind,
-          JSON.stringify(input.payload),
+          this.stored(input.kind, input.payload),
           input.hidden ? 1 : 0,
           now,
           now,
@@ -278,7 +310,7 @@ export class JournalStore {
       const payload = input.mode === 'merge' ? { ...existing.payload, ...input.payload } : input.payload;
       this.core.run(
         `UPDATE items SET payload_json = ?, hidden = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND item_id = ?`,
-        JSON.stringify(payload),
+        this.stored(input.kind, payload),
         (input.hidden ?? existing.hidden) ? 1 : 0,
         now,
         input.sessionId,
@@ -297,7 +329,7 @@ export class JournalStore {
   streamItem(input: { sessionId: string; itemId: string; turnId?: string | null; kind: ItemKind; payload: Record<string, unknown>; /** Only for an item made here: one already written keeps how it is. */ hidden?: boolean }): void {
     const changed = this.core.run(
       'UPDATE items SET payload_json = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND item_id = ? AND kind = ?',
-      JSON.stringify(input.payload),
+      this.stored(input.kind, input.payload),
       this.core.clock.now(),
       input.sessionId,
       input.itemId,

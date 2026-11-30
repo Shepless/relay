@@ -305,9 +305,53 @@ What was done, each with its test:
 - Also: Relay never asks for the macOS keychain (`use-mock-keychain`, `keepOffKeychain`); no agent or tool starts in
   the home folder, a guarded folder or none (`workingFolder`).
 
-Not done, and why:
-- **6, big payloads out of the chat rows.** It changes how every reader of a chat gets an item (the chat view, Copy
-  reply, `chat_history`, hand-over notes) and needs a background move of existing rows; it was left for a batch of its
-  own rather than done in a hurry at the end of this one.
+Not done in that batch, and why:
+- **6, big payloads out of the chat rows.** Left for a batch of its own; built on `feat/payloads` (below).
 - The `changes:` view still looks again every 5 s while shown: it follows a build copy's files, which change with no
   word to git, so a watch on `.git` does not cover it.
+
+### Item 6: big payloads out of the chat rows (built 2026-11-30, `feat/payloads`)
+
+What wan-editor's store held (read only, 2026-11-30): 524 MB, of which `items.payload_json` 471 MB; steps 390 MB,
+the owner's messages 90 MB. Of the characters in steps and messages: pictures 234 MB (the owner's pasted ones, and
+pictures a tool read, each held twice: the chat's copy and the tool's own); texts of over 64 KB that are not pictures
+only 6.5 MB; and most of the rest steps of 4 to 64 KB each, whose output is held twice (9,076 rows, 180 MB).
+
+As built: a picture of over 4 KB in a message or a step, and any one text of a step of over 64 KB, is written to
+`<project home>/blobs/<sha256>` (synced) before its row, which keeps a reference and the first 2,000 characters of a
+text. `JournalStore.full` is the one way back, for the chat's transcript (pictures; a chat read whole also its steps'
+outputs), `session.item`, and a message sent again to its agent. Lists, the Dashboard and the plan never read a file
+(tested: no read while they are made). Message words, replies, thoughts and summaries are never moved, so Copy reply,
+`chat_history` and the hand-over notes read exactly what they read before. Rows written before are moved 5 s after the
+engine starts, 200 rows or 16 MB a batch, the engine free between batches; the place reached is kept, so a move cut
+short carries on. Then files no row names (a deleted chat, a cut-off move), an hour old, are removed. "Delete Relay's
+data too" removes the project's folder, its blobs with it. Relay keeps no backups of its own store.
+
+**Giving the room back.** Relay's stores have `auto_vacuum` none, so `PRAGMA incremental_vacuum` does nothing on them.
+Chosen: one `PRAGMA auto_vacuum = INCREMENTAL; VACUUM` in place, on Relay's one connection, when nothing has been
+written for 30 s and no chat is at work; after it, `incremental_vacuum` gives room back cheaply whenever there is 8 MB
+or more of it. Why not `VACUUM INTO` and a swap: swapping the file under the engine's open connection, with its WAL,
+is the risky step; an in-place VACUUM is SQLite's own transaction (all or nothing on a crash) and needs no swap. Its
+cost is that it holds the engine while it runs: 1.2 s on the made-up store below, once.
+
+Measured on a made-up store of wan-editor's shape (38,280 items: its counts and sizes by kind and band, pictures of
+random bytes, 600 chats; `scripts/payloads-bench.mjs`), on this Mac, VS Code's Electron as Node:
+
+| | before | after the move |
+|---|---|---|
+| Store (`relay.db` + WAL) | 500.8 MB | 256.3 MB (49% smaller) |
+| Files in `blobs/` | none | 450, 122.9 MB |
+| Engine start (open + `start`), median of 3 | 111 ms | 98 ms |
+| The move, the sweep and the VACUUM, in the background | | 5.9 s, of which the VACUUM 1.2 s |
+
+The same with the text limit at 16 KB: 54% smaller. **The store does not shrink by 80% with this rule**: on this
+shape what is left in the rows is mostly steps of 4 to 64 KB, each output held twice (the chat's copy, `content`, and
+the tool's, `rawOutput`). Read on the real store, moving every text of a step over 4 KB would take out about 83%
+(424 of 471 MB, before JSON's escaping). Not done here, for the owner to decide: a lower limit, or keeping a step's
+output once (one file for both copies already happens when both are moved: they are the same bytes). In the tests, a
+store of 4 MB pictures, 1 MB outputs and many small items shrinks by more than 80%.
+
+The first start of each run of the bench is slower (1.4 to 2.2 s), the first after the store was made: most likely
+naming the chats from before chats had titles, which is done once; the medians are of all three.
+
+Not yet measured on the owner's real store, or in the running app.

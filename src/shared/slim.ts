@@ -1,4 +1,5 @@
 import type { Item } from './contracts/journal';
+import { previewOf } from './blobRef';
 
 /**
  * A step (a tool call) as the app's chat needs it: what it was, in whose words, on which file and how it stands.
@@ -24,7 +25,8 @@ export function slimItem(item: Item): Item {
     const kept: Record<string, unknown> = {};
     for (const key of INPUT_KEYS) {
       // (a line of words or a path: never a file's whole text under one of these names)
-      const value = (input as Record<string, unknown>)[key];
+      // (one moved to a file, as it was over 64 KB: the start the row keeps, which is longer than what is kept here)
+      const value = previewOf((input as Record<string, unknown>)[key]);
       if (typeof value === 'string') {
         kept[key] = value.length > 2000 ? value.slice(0, 2000) : value;
       }

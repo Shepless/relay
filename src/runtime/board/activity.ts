@@ -1,4 +1,5 @@
 import { stepTitle } from '../../shared/steps';
+import { previewOf } from '../../shared/blobRef';
 import { CHECK_WORD, type ActivityEntry, type ActivityKind, type ActivityPart, type FileHistoryRow } from '../../shared/contracts/slices';
 import type { Item, Session } from '../../shared/contracts/journal';
 import type { Dispatch, Loop, ReviewFinding, Run, Task } from '../../shared/contracts/orchestration';
@@ -360,8 +361,10 @@ function everyStep(item: Item, cwd: string | null): { parts: ActivityPart[]; pat
   const inside = (file: string) => (base && file.startsWith(`${base}/`) ? file.slice(base.length + 1) : file);
   const located = Array.isArray(item.payload.locations) ? (item.payload.locations as { path?: unknown }[]).find((one) => typeof one.path === 'string')?.path : undefined;
   const raw = (item.payload.rawInput ?? {}) as { command?: unknown };
-  if (item.payload.toolKind === 'execute' && typeof raw.command === 'string' && raw.command.trim()) {
-    return { parts: [words('ran '), { code: firstLine(raw.command) }] };
+  // (a command over 64 KB is in a file: its first line is in the start the row keeps)
+  const command = previewOf(raw.command);
+  if (item.payload.toolKind === 'execute' && typeof command === 'string' && command.trim()) {
+    return { parts: [words('ran '), { code: firstLine(command) }] };
   }
   if (typeof located === 'string' && item.payload.toolKind !== 'execute') {
     return { parts: [words('read '), { code: inside(located) }], path: inside(located) };

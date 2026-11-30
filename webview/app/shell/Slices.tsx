@@ -790,6 +790,19 @@ export function checkStandingOf(slice: SliceEntry['slice'], check: { id: string;
   return review.stage === 'checking' ? { word: 'Being checked', tone: 'work' } : { word: 'Not checked yet', tone: 'quiet' };
 }
 
+/**
+ * Whether there is anything to say yet of how a slice's checks stand, and their count as one line: "N of M checked"
+ * for a slice of the pipeline's, "N of M met" for any other, counted from `checkStandingOf` (a check counts once it is
+ * done). The one reading for its Evidence heading, its drawer and its card in a chat.
+ */
+export function checksCounted(slice: SliceEntry['slice'], standings: readonly { tone: string }[]): { built: boolean; text: string; all: boolean } {
+  const core = slice.record?.core;
+  // (before anything is built there is nothing to say of how a check stands; a slice of the pipeline's, from the moment it is building)
+  const built = core ? core.state !== 'planned' : (slice.evidence ?? []).length > 0 || checksOf(slice).ruled;
+  const met = standings.filter((standing) => standing.tone === 'done').length;
+  return { built, text: built ? `${met} of ${standings.length} ${core ? 'checked' : 'met'}` : 'not built yet', all: built && met === standings.length };
+}
+
 /** One thing recorded for a check, as a line: who, what it showed, the files to open, when. */
 function EvidenceLine({ item, act, now }: { item: Evidence; act: SliceActions; now: number }) {
   const who = item.kind === 'review' ? `${item.by || 'A reviewer'} ruled, in code review` : item.kind === 'tests' ? 'Relay ran the tests' : `${item.by || 'An agent'} showed`;
@@ -842,10 +855,6 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
   /** The checks whose fold was changed by hand: one not met starts open, every other closed. */
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const evidence = [...(slice.evidence ?? [])].reverse();
-  const counted = checksOf(slice);
-  // (before anything is built there is nothing to say of how a check stands)
-  // (a slice of the pipeline's: from the moment it is building)
-  const built = slice.record?.core ? slice.record.core.state !== 'planned' : evidence.length > 0 || counted.ruled;
   const tests = evidence.filter((item) => item.checkId === null);
   const lastRun = tests.find((item) => item.current);
   const checks = slice.checks ?? [];
@@ -855,13 +864,13 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
     const own = evidence.filter((item) => item.checkId === check.id);
     return { ...check, now: own.filter((item) => item.current), older: own.filter((item) => !item.current), standing: checkStandingOf(slice, check, index, own) };
   });
-  const met = cards.filter((card) => card.standing.tone === 'done').length;
+  // (the count, as its card in a chat says it: a slice of the pipeline's "N of M checked", by the one reading of its checks)
+  const counted = checksCounted(slice, cards.map((card) => card.standing));
   return (
     <>
       <div className="k-label">
         <span>Checks</span>
-        {/* (a slice of the pipeline's is proven as a whole, by the tests Relay ran and its reviewers' verdicts: no check is ruled on one by one) */}
-        {slice.record?.core ? <b className={phase === 'done' ? 'rl-ok-text' : ''}>{slice.record.core.proof || 'not built yet'}</b> : <b className={built && met === cards.length ? 'rl-ok-text' : ''}>{built ? `${met} of ${cards.length} met` : 'not built yet'}</b>}
+        <b className={counted.all ? 'rl-ok-text' : ''}>{counted.text}</b>
       </div>
       <div className="k-stack">
         {evidence.length ? (
@@ -880,16 +889,16 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
         ) : null}
         {cards.map((card) => {
           // One line each: what it asks and how it stands. What shows it is a click away; one that is not met is open already
-          const open = (built && card.standing.tone === 'bad') !== toggled.has(card.id);
+          const open = (counted.built && card.standing.tone === 'bad') !== toggled.has(card.id);
           return (
-            <section key={card.id} className={`rl-evc rl-evc-${built ? card.standing.tone : 'quiet'}`}>
+            <section key={card.id} className={`rl-evc rl-evc-${counted.built ? card.standing.tone : 'quiet'}`}>
               <button type="button" className="rl-evc-head rl-evc-toggle" aria-expanded={open} title={open ? 'Hide what shows it' : 'Show what shows it'} onClick={() => setToggled((current) => new Set(current.has(card.id) ? [...current].filter((id) => id !== card.id) : [...current, card.id]))}>
                 <Chevron open={open} />
-                <Dot of={!built ? 'no' : card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
+                <Dot of={!counted.built ? 'no' : card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
                 <span className="rl-evc-text">
                   <Inline text={card.text} />
                 </span>
-                {built ? <span className={`k-chip k-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
+                {counted.built ? <span className={`k-chip k-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
               </button>
               {open ? (
                 <>
@@ -1336,13 +1345,9 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
   const building = phase === 'build' || phase === 'test' || phase === 'review';
   const checks = slice.checks ?? [];
   const evidence = slice.evidence ?? [];
-  const core = slice.record?.core;
-  const built = core ? core.state !== 'planned' : evidence.length > 0 || checksOf(slice).ruled;
-  const rows = checks.map((check, index) => {
-    const standing = checkStandingOf(slice, check, index, evidence.filter((item) => item.checkId === check.id));
-    return { key: check.id, text: <Inline text={check.text} />, ...(built ? { word: standing.word, tone: standing.tone } : {}) };
-  });
-  const met = rows.filter((row) => row.tone === 'done').length;
+  const standings = checks.map((check, index) => checkStandingOf(slice, check, index, evidence.filter((item) => item.checkId === check.id)));
+  const counted = checksCounted(slice, standings);
+  const rows = checks.map((check, index) => ({ key: check.id, text: <Inline text={check.text} />, ...(counted.built ? { word: standings[index].word, tone: standings[index].tone } : {}) }));
   const refine = !!act.refine && phase !== 'done';
   return (
     <ChatCard
@@ -1352,7 +1357,7 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
       title={slice.title}
       strip={<Steps entry={entry} history={[]} now={now} />}
       fold={{
-        label: `${rows.length} check${rows.length === 1 ? '' : 's'} · ${built ? `${met} of ${rows.length} ${core ? 'checked' : 'met'}` : 'not built yet'}`,
+        label: `${rows.length} check${rows.length === 1 ? '' : 's'} · ${counted.text}`,
         rows,
         more:
           refine || (building && act.stop) ? (

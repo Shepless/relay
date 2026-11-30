@@ -92,7 +92,8 @@ export async function removalOf(deps: Omit<RemovalDeps, 'git'>): Promise<Removal
   const plan = deps.plan();
   const slices = (plan?.milestones ?? []).flatMap((milestone) => milestone.slices);
   const [store, records, backups, logs, ...copies] = await Promise.all([
-    Promise.all(['relay.db', 'relay.db-wal', 'relay.db-shm'].map((name) => sizeOf(path.join(deps.home, name)))).then((sizes) => sizes.reduce((a, b) => a + b, 0)),
+    // (the store, with the pictures and long outputs its rows keep as files beside it)
+    Promise.all(['relay.db', 'relay.db-wal', 'relay.db-shm', 'blobs'].map((name) => sizeOf(path.join(deps.home, name)))).then((sizes) => sizes.reduce((a, b) => a + b, 0)),
     sizeOf(path.join(deps.home, 'records')),
     sizeOf(path.join(deps.home, 'backups')),
     Promise.all(['relay.log', 'relay.log.1'].map((name) => sizeOf(path.join(deps.home, name)))).then((sizes) => sizes.reduce((a, b) => a + b, 0)),

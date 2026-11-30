@@ -434,6 +434,9 @@ async function main(): Promise<void> {
   // (and the copies finished jobs left behind, that no record stands for: once, a while after the start)
   const leftovers = setTimeout(() => void runtime.removeLeftoverCopies().catch((error: unknown) => projectLog.warn('app.leftovers_failed', { message: error instanceof Error ? error.message : String(error) })), 45_000);
   env.onDispose(() => clearTimeout(leftovers));
+  // (and the pictures and long tool outputs of rows written before are moved to files, in the background, a batch at a time)
+  const payloads = setTimeout(() => void runtime.tidyPayloads().catch((error: unknown) => projectLog.warn('app.payloads_failed', { message: error instanceof Error ? error.message : String(error) })), 5_000);
+  env.onDispose(() => clearTimeout(payloads));
   // Relay's own actions, as agents are given them: the same as the extension's
   runtime.relayActions = agentTools(runtime, plan, () => entry.root, knowledge, health, async (file, sessionId) => {
     const full = path.isAbsolute(file) ? file : path.resolve(entry.root, file);

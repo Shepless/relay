@@ -88,6 +88,11 @@ export function prepareStore(entry: ProjectEntry): { path: string; copiedFrom?: 
     db.close();
   }
   forgetExtensionProcesses(target);
+  // (and the pictures and long outputs its rows name, kept beside it)
+  const blobs = path.join(path.dirname(source), 'blobs');
+  if (fs.existsSync(blobs)) {
+    fs.cpSync(blobs, path.join(path.dirname(target), 'blobs'), { recursive: true });
+  }
   return { path: target, copiedFrom: source, fresh: false };
 }
 
