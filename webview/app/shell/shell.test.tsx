@@ -599,7 +599,7 @@ suite('The plan: outcome, checks and tasks', () => {
     assert.deepEqual(tabsOf(html), ['Overview:true', 'Steps:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
     const body = html.split('class="k-tabs"')[1];
     // The whole plan first, then the checks, then the tasks
-    assert.match(body, /The whole plan<span class="rl-sub">.*?<span>Checks<\/span><b class="">0 of 2 checked<\/b>.*?<span>Tasks<\/span>.*Add the queue service/);
+    assert.match(body, /The whole plan<span class="rl-sub">.*?<span>Checks<\/span><b class="">0 of 2 checked<\/b>.*?<span>Tasks<\/span><span>1 of 2 done<\/span>.*Add the queue service/);
     // Each check, how it stands by the one rule (`checkStandingOf`): a dot, what it asks and its word; nothing of what shows it
     const rows = [...body.matchAll(/<div class="rl-pitem"(?: title="[^"]*")?><span class="(?:k-spin )?rl-dot(?: rl-dot-\w+)?"[^>]*><\/span><span>([^<]*)<\/span><span class="k-chip k-chip-(\w+)">([^<]+)<\/span><\/div>/g)].map((m) => [m[1], m[2], m[3]]);
     assert.deepEqual(rows, [['The drawer opens from any screen', 'quiet', 'Not checked yet'], ['A failed job says why', 'bad', 'Not met']]);
@@ -617,6 +617,16 @@ suite('The plan: outcome, checks and tasks', () => {
     // The rule, in one place: a record of the old path keeps its Evidence tab, and its Overview no checks
     assert.deepEqual([hasEvidenceTab(planned({})), hasEvidenceTab(building), hasEvidenceTab(draft), hasEvidenceTab(draft, true), hasEvidenceTab(planned({}), true)], [true, false, true, false, true]);
     assert.doesNotMatch(at(planned({}), 'overview'), /<span>Checks<\/span>/);
+  });
+
+  test('its tasks show ticked: each its builder ticked while it is built, and every one once it is merged (the owner, 2026-11-30)', () => {
+    const tasks = (html: string) => [...html.split('<span>Tasks</span>')[1].matchAll(/<div class="rl-pitem"><span class="rl-dot rl-dot-(\w+)"[^>]*><\/span><span>([^<]*)<\/span><\/div>/g)].map((m) => `${m[2]}:${m[1]}`);
+    assert.deepEqual(tasks(at(planned({}), 'overview')), ['Add the queue service:done', 'Show the drawer:open']);
+    // (merged: the list is still shown, every task ticked; the engine's one rule, `tasksDone`, says so)
+    const merged = planned({ status: 'shipped', record: record('done', { mergeCommit: 'abc1234', mergedInto: 'main', mergedAt: NOW - MIN, live: null, progress: null }) as never, tasks: [{ text: 'Add the queue service', done: true }, { text: 'Show the drawer', done: true }] });
+    const page = at(merged, 'overview');
+    assert.match(page, /<span>Tasks<\/span><span>2 of 2 done<\/span>/);
+    assert.deepEqual(tasks(page), ['Add the queue service:done', 'Show the drawer:done']);
   });
 
   test('nothing waits to be agreed: a plan that can be built is up next, whether or not it was ever agreed, and builds from Build', () => {

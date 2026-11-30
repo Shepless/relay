@@ -608,12 +608,13 @@ function Overview({ bridge, entry, act, reverted, checks }: { bridge: Bridge; en
 
 /**
  * A slice's plan: the whole plan file first, opened in Relay's viewer (the owner, 2026-11-30: before the tasks); then,
- * for a slice with no Evidence tab, its checks, each with how it stands; then its tasks. What it needs first and
- * unlocks is not shown here (the owner, 2026-11-26 and 27).
+ * for a slice with no Evidence tab, its checks, each with how it stands; then its tasks, each ticked by the one rule
+ * (`tasksDone` in src/shared/tasks.ts). What it needs first and unlocks is not shown here (the owner, 2026-11-26 and 27).
  */
 function PlanLists({ entry, act, checks }: { entry: SliceEntry; act: SliceActions; checks?: boolean }) {
   const { slice } = entry;
   const tasks = slice.tasks ?? [];
+  const done = tasks.filter((task) => task.done).length;
   return (
     <>
       <div className="rl-plist">
@@ -626,10 +627,9 @@ function PlanLists({ entry, act, checks }: { entry: SliceEntry; act: SliceAction
         </button>
       </div>
       {checks ? <CheckList entry={entry} /> : null}
-      {/* (its tasks are its builder's working notes: once it is done they say nothing to the owner) */}
-      {tasks.length && entry.phase !== 'done' ? (
+      {tasks.length ? (
         <>
-          <Label>Tasks</Label>
+          <Label end={done ? `${done} of ${tasks.length} done` : undefined}>Tasks</Label>
           <div className="rl-plist">
             {tasks.map((task, index) => (
               <div key={index} className="rl-pitem">
