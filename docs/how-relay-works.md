@@ -1259,7 +1259,7 @@ All commands are `npm` scripts in `package.json`.
 | `npm run watch` | Rebuilds as files change. |
 | `npm run lint` | ESLint over `src` and `webview/app`, with no warnings allowed. |
 | `npm run test:runtime` | Compiles the tests, then runs the engine's, the contracts' and the app's tests in plain Node. |
-| `npm test` | The full check. Its `pretest` step compiles the tests, builds, and lints. Then it runs the plain Node tests and a small suite inside VS Code. |
+| `npm test` | The full check. Its `pretest` step compiles the tests and lints, side by side and only what changed since the last run (`scripts/compile-tests.mjs`; it does not build the app: `npm run compile` and `npm run package` do). Then it runs the plain Node tests, several files at a time. `npm test -- --grep "…"` runs only the tests whose names match; `npm test -- src/…/x.test.ts` one file. |
 | `npm run test:soak` | A long run of the soak test: builds cut off by restarts at awkward moments, then checked for anything stuck, doubled or lost. |
 | `npm run inspect` | A read-only summary of a workspace's store: ids, states and counts, never content. |
 | `npm run package` | A production build. |
@@ -1267,7 +1267,10 @@ All commands are `npm` scripts in `package.json`.
 
 `scripts/runtime-test.mjs` runs the plain Node tests with mocha. They need a Node that has `node:sqlite`. It
 uses the Node on the path when that has it, else the one named in `RELAY_TEST_NODE`, else VS Code's own binary
-run as Node.
+run as Node. The files run side by side in `RELAY_TEST_JOBS` processes (half the cores; `RELAY_TEST_JOBS=1`
+runs them one after another in one process), the longest first and the longest of all in parts (its `PARTS`). A
+run has a home of its own (`HOME`, `RELAY_HOME` and a git identity in a temporary folder), so no test reaches the
+owner's `~/.relay`, and each process its own temporary folder (`scripts/test-env.cjs`).
 
 `scripts/dev-window.sh [--reset] [folder]` opens Relay from source in a separate VS Code instance with its own
 user data. It points Relay at `~/.relay-dev`, which starts as a copy of `~/.relay`, so trying a change never

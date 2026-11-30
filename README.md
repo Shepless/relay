@@ -190,7 +190,8 @@ code --install-extension relay-*.vsix
 `scripts/dev-window.sh [folder]` opens a development window that uses `~/.relay-dev`, not your real `~/.relay`.
 After a rebuild (`npm run compile`), reload only that window.
 
-- `npm test`: the full check (type checks, lint, the engine's tests in plain Node, and a small suite in VS Code).
+- `npm test`: the full check (type checks and lint side by side, then the tests in plain Node, several files at a
+  time). `npm test -- --grep "…"` runs only the tests whose names match; `npm test -- src/…/x.test.ts` one file.
 - `npm run test:soak`: a long run of 36 builds cut off by restarts at awkward moments, checked for anything stuck,
   doubled or lost.
 - `npm run inspect`: a read-only summary of a workspace's Relay store (ids, states and counts, never content).

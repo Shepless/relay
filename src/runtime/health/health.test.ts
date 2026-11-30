@@ -39,6 +39,10 @@ suite('Relay watching itself', function () {
   test('a reply left marked as under way with no agent running for it is a problem', async () => {
     const chat = await open();
     value(runtime.sessions.send(chat.id, { source: 'user', text: script({ hang: true }) }));
+    // (its reply under way: waited for, not given a moment)
+    for (const deadline = Date.now() + 10_000; runtime.journal.getSession(chat.id)?.state !== 'working' && Date.now() < deadline; ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     await new Promise((resolve) => setTimeout(resolve, 200));
     // (the window closes mid-reply and nothing picks it up again)
     await runtime.sessions.freezeAll();

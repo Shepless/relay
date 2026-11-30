@@ -35,6 +35,7 @@ export class Changes {
   /** Folders outside git that Relay keeps its own record of, and those it found too large to. */
   private readonly records = new Map<string, Record<string, string> | 'too_large'>();
   private readonly inside = new Map<string, { at: number; yes: boolean }>();
+  private readonly prefixes = new Map<string, { at: number; prefix: string }>();
   /** Each folder's snapshots in order: the last one asked for, and one that has not begun yet. */
   private readonly lines = new Map<string, { last: Promise<void>; waiting?: Promise<string | undefined> }>();
   private readonly instance = ++instances;
@@ -290,8 +291,18 @@ export class Changes {
 
   /** The folder's path inside its repository ('' at the top), as `write-tree --prefix` wants it. */
   private async prefix(folder: string): Promise<string> {
+    // (asked for every snapshot, so the answer is kept for a moment, as whether the folder is in git is)
+    const known = this.prefixes.get(folder);
+    if (known && Date.now() - known.at < 5000) {
+      return known.prefix;
+    }
     const shown = await this.git.run(folder, ['rev-parse', '--show-prefix']);
-    return shown.code === 0 ? shown.stdout.trim() : '';
+    if (shown.code !== 0) {
+      return '';
+    }
+    const prefix = shown.stdout.trim();
+    this.prefixes.set(folder, { at: Date.now(), prefix });
+    return prefix;
   }
 
   /** Runs `work` with a scratch index, started from `tree`. */
