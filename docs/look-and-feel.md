@@ -290,11 +290,14 @@ There is no "Remove" at the foot of the project menu: the owner turned that down
   came before stays above it.
 - **A chat opens at its end**, on the newest message.
 - **The helpers pill** (the owner, 2026-11-30): in the conversation's head, before "Earlier chats", a small pill
-  with a dot and "2 helpers": the helpers this chat's agent started in it. Shown while any is working (the dot the
-  working blue), or once all are finished and some not opened yet ("2 helpers · done", the dot quiet); hidden
-  otherwise. Never what they are doing now. It opens a small pop of the "Sent to N helpers" card's own rows (agent,
-  title cut with "…", state word); a row opens that helper's chat as the card's do. A helper's chat opened is
-  remembered in the window, over a reload. One rule decides it: `helpersPill` (webview/app/chat/HelpersPill.tsx).
+  with a dot and "2 working · 6 new": the helpers this chat's agent started in it that are working (the dot the
+  working blue) and the finished ones not opened yet (the dot quiet when none works). A part is left out when its
+  count is 0; hidden when both are. Never what they are doing now. It opens a slim pop of the "Sent to N helpers"
+  card's own rows (agent, title cut with "…", state word): the working ones first, then the new ones folded into one
+  line, "N done · new ›", which unfolds in place; at most 6 rows, then "+N more in Earlier chats"; "Mark all seen"
+  at the bottom counts every finished one opened. A finished helper once opened leaves the list (it stays in
+  Earlier chats). A row opens that helper's chat as the card's do. A helper's chat opened is remembered in the
+  window, over a reload. One rule decides it: `helpersPill` (webview/app/chat/HelpersPill.tsx).
 - **The owner's message while it waits to be sent** (queued behind a reply, or until the agent starts) is not
   filled: a 1px dashed edge in the kit's border colour, its words muted. Its foot, where the time goes, is a small
   clock and "Waiting to send · sends when Lead finishes" (`queuedSaid`), then two quiet buttons: "Edit" puts its

@@ -2179,6 +2179,22 @@ button.k-file:hover {
 .k-hpill-list > .k-helper:first-child {
   border-top: 0;
 }
+/* (under the rows: the new ones folded into one line, "+N more in Earlier chats", and "Mark all seen") */
+.k-hpill-list > .k-menu-item {
+  border-top: 1px solid var(--k-line);
+  border-radius: 0;
+  font-size: var(--k-t-sm);
+}
+.k-hpill-list > .k-menu-item:first-child {
+  border-top: 0;
+}
+.k-hpill-list > .k-hpill-more {
+  color: var(--k-muted);
+  cursor: default;
+}
+.k-hpill-list > .k-hpill-more:hover {
+  background: none;
+}
 .k-conv > .rl-chat {
   border-top: 1px solid var(--k-line);
 }

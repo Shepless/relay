@@ -15,7 +15,7 @@ import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, 
 import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, keptHelping, readHelping, replyText, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts, type Helping } from './model';
 import { ExchangeView, Lightbox, noticeSaid, routeSaid, sameExchange, unsaid } from './Exchange';
 import { mergeTranscript } from './transcript';
-import { HelpersPillView, helpersPill, markOpened, pillRows, pillSaid } from './HelpersPill';
+import { HelpersPillView, PILL_ROWS, helpersPill, markAllOpened, markOpened, openedHelpers, pillList, pillRows, pillSaid } from './HelpersPill';
 import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { EarlierChats, FileModal } from '../shell/Sections';
@@ -1173,28 +1173,40 @@ suite('The foot of a reply: the links Relay adds, and Copy reply (question-cards
 suite('The helpers pill in the chat head (the owner, 2026-11-30)', () => {
   const helper = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: `pill-${agent.toLowerCase()}`, agent, headline: `${agent} looks at the login form and its error states`, state: 'working', activity: 'Editing src/login.ts', since: 0, reasons: [], result: null, dispatchId: `d-${agent}`, startedAt: 0, endedAt: null, verdict: null, children: [], ...more });
   const chat = { sessionId: 'lead-chat' };
-  const draw = (helpers: WorkNode[], opened: ReadonlySet<string>, startOpen = false) => renderToStaticMarkup(<HelpersPillView pill={helpersPill(chat, helpers, opened)} helpers={helpers} onOpen={() => undefined} startOpen={startOpen} />);
+  const draw = (helpers: WorkNode[], opened: ReadonlySet<string>, startOpen = false, startUnfolded = false) => renderToStaticMarkup(<HelpersPillView pill={helpersPill(chat, helpers, opened)} onOpen={() => undefined} startOpen={startOpen} startUnfolded={startUnfolded} />);
+  const names = (nodes: readonly WorkNode[]) => nodes.map((node) => node.agent);
 
-  test('shown with two at work: the blue dot and "2 helpers", and no live text', () => {
+  test('shown with two at work: the blue dot and "2 working", and no live text', () => {
     const helpers = [helper('Builder'), helper('Reviewer', { state: 'starting' })];
-    assert.deepEqual(helpersPill(chat, helpers, new Set()), { count: 2, working: true, done: false, shown: true });
+    const pill = helpersPill(chat, helpers, new Set())!;
+    assert.deepEqual([names(pill.atWork), names(pill.fresh), pill.shown], [['Builder', 'Reviewer'], [], true]);
     const html = draw(helpers, new Set());
-    assert.match(html, /<button type="button" class="k-hpill k-hpill-work" aria-haspopup="menu" aria-expanded="false"><span class="k-map-dot k-map-dot-work" aria-hidden="true"><\/span>2 helpers<\/button>/);
+    assert.match(html, /<button type="button" class="k-hpill k-hpill-work" aria-haspopup="menu" aria-expanded="false"><span class="k-map-dot k-map-dot-work" aria-hidden="true"><\/span>2 working<\/button>/);
     // (what they are doing now is never in it)
     assert.doesNotMatch(html, /Editing src\/login\.ts/);
   });
 
-  test('all finished and some not opened: "· done", the dot quiet', () => {
+  test('the pill\'s words: "2 working · 6 new", a part dropped when its count is 0', () => {
+    const working = [helper('A'), helper('B', { state: 'waiting' })];
+    const done = ['C', 'D', 'E', 'F', 'G', 'H'].map((name) => helper(name, { state: 'done' }));
+    assert.equal(pillSaid(helpersPill(chat, [...working, ...done], new Set())!), '2 working · 6 new');
+    assert.equal(pillSaid(helpersPill(chat, done, new Set())!), '6 new');
+    assert.equal(pillSaid(helpersPill(chat, [...working, ...done], new Set(done.map((node) => node.sessionId)))!), '2 working');
+  });
+
+  test('all finished and some not opened: "N new", the dot quiet; opened ones leave the list', () => {
     const helpers = [helper('Builder', { state: 'done' }), helper('Reviewer', { state: 'failed' })];
-    const pill = helpersPill(chat, helpers, new Set(['pill-builder']));
-    assert.deepEqual(pill, { count: 2, working: false, done: true, shown: true });
-    assert.equal(pillSaid(pill!), '2 helpers · done');
-    assert.match(draw(helpers, new Set()), /<button type="button" class="k-hpill" aria-haspopup="menu" aria-expanded="false"><span class="k-map-dot" aria-hidden="true"><\/span>2 helpers · done<\/button>/);
+    const pill = helpersPill(chat, helpers, new Set(['pill-builder']))!;
+    assert.deepEqual([names(pill.atWork), names(pill.fresh), pill.shown], [[], ['Reviewer'], true]);
+    assert.equal(pillSaid(pill), '1 new');
+    assert.match(draw(helpers, new Set()), /<button type="button" class="k-hpill" aria-haspopup="menu" aria-expanded="false"><span class="k-map-dot" aria-hidden="true"><\/span>2 new<\/button>/);
+    // (the opened Builder is in no row, folded or not)
+    assert.doesNotMatch(draw(helpers, new Set(['pill-builder']), true, true), /<b>Builder<\/b>/);
   });
 
   test('hidden once all are opened, and when there are none', () => {
     const helpers = [helper('Builder', { state: 'done' }), helper('Reviewer', { state: 'idle' })];
-    assert.deepEqual(helpersPill(chat, helpers, new Set(['pill-builder', 'pill-reviewer'])), { count: 2, working: false, done: false, shown: false });
+    assert.equal(helpersPill(chat, helpers, new Set(['pill-builder', 'pill-reviewer']))?.shown, false);
     assert.equal(draw(helpers, new Set(['pill-builder', 'pill-reviewer'])), '');
     assert.equal(helpersPill(chat, [], new Set()), null);
     assert.equal(draw([], new Set()), '');
@@ -1204,20 +1216,51 @@ suite('The helpers pill in the chat head (the owner, 2026-11-30)', () => {
     assert.equal(helpersPill(chat, [helper('Builder')], new Set(['pill-builder']))?.shown, true);
   });
 
-  test("opened, its list is the card's rows: agent, title and state word; a row asks to open that helper's chat and marks it opened", () => {
-    const helpers = [helper('Builder'), helper('Reviewer', { state: 'done' })];
+  test("opened, its list is the card's rows, working first; the new ones fold into one line that unfolds in place; a row asks to open that helper's chat and marks it opened", () => {
+    const helpers = [helper('Reviewer', { state: 'done' }), helper('Builder')];
     const html = draw(helpers, new Set(), true);
     assert.match(html, /aria-expanded="true"/);
-    assert.match(html, /<span class="k-menu-list k-hpill-list" role="menu"><a href="#" role="menuitem" class="k-helper k-helper-working" title="Open Builder chat"><i aria-hidden="true"><\/i><b>Builder<\/b><span>Builder looks at the login form and its error states<\/span><em>Working<\/em><\/a><a href="#" role="menuitem" class="k-helper k-helper-done" title="Open Reviewer chat"><i aria-hidden="true"><\/i><b>Reviewer<\/b><span>Reviewer looks at the login form and its error states<\/span><em>Done<\/em><\/a><\/span>/);
+    const row = (agent: string, tone: string, word: string) => `<a href="#" role="menuitem" class="k-helper k-helper-${tone}" title="Open ${agent} chat"><i aria-hidden="true"></i><b>${agent}</b><span>${agent} looks at the login form and its error states</span><em>${word}</em></a>`;
+    const markAll = '<button type="button" role="menuitem" class="k-menu-item">Mark all seen</button>';
+    assert.ok(html.includes(`<span class="k-menu-list k-hpill-list" role="menu">${row('Builder', 'working', 'Working')}<button type="button" role="menuitem" class="k-menu-item" aria-expanded="false">1 done · new ›</button>${markAll}</span>`));
+    // Unfolded, the line is the rows it held, in place
+    assert.ok(draw(helpers, new Set(), true, true).includes(`role="menu">${row('Builder', 'working', 'Working')}${row('Reviewer', 'done', 'Done')}${markAll}</span>`));
+    // No new ones: no fold and no "Mark all seen"
+    assert.doesNotMatch(draw([helper('Builder')], new Set(), true), /done · new|Mark all seen/);
     // Closed, the list is there but hidden
     assert.match(draw(helpers, new Set()), /<span class="k-menu-list k-hpill-list" role="menu" hidden="">/);
     const asked: string[] = [];
     const rows = pillRows(helpers, (id) => asked.push(id));
-    rows[1].onOpen();
+    rows[0].onOpen();
     assert.deepEqual(asked, ['pill-reviewer']);
     // (opened, a finished helper no longer keeps the pill up)
     markOpened('pill-reviewer');
-    assert.equal(helpersPill(chat, [helpers[1]], new Set(['pill-reviewer']))?.shown, false);
+    assert.ok(openedHelpers().has('pill-reviewer'));
+    assert.equal(helpersPill(chat, [helpers[0]], openedHelpers())?.shown, false);
+  });
+
+  test('at most 6 rows, then "+N more in Earlier chats"', () => {
+    const working = ['A', 'B', 'C', 'D'].map((name) => helper(name));
+    const done = ['E', 'F', 'G', 'H', 'I'].map((name) => helper(name, { state: 'done' }));
+    const pill = helpersPill(chat, [...done, ...working], new Set())!;
+    assert.deepEqual(pillList(pill, false), { rows: working, fold: '5 done · new ›', more: 0 });
+    const unfolded = pillList(pill, true);
+    assert.equal(PILL_ROWS, 6);
+    assert.deepEqual([names(unfolded.rows), unfolded.fold, unfolded.more], [['A', 'B', 'C', 'D', 'E', 'F'], null, 3]);
+    const html = draw([...done, ...working], new Set(), true, true);
+    assert.equal((html.match(/class="k-helper /g) ?? []).length, 6);
+    assert.match(html, /<span class="k-menu-item k-hpill-more">\+3 more in Earlier chats<\/span><button type="button" role="menuitem" class="k-menu-item">Mark all seen<\/button><\/span>/);
+    // Eight at work, folded: six rows, "+2 more"
+    assert.equal(pillList(helpersPill(chat, ['1', '2', '3', '4', '5', '6', '7', '8'].map((name) => helper(name)), new Set())!, false).more, 2);
+  });
+
+  test('"Mark all seen" marks every finished one opened, in the one store; the working ones stay', () => {
+    const helpers = [helper('Seen1', { state: 'done' }), helper('Seen2', { state: 'failed' }), helper('Busy')];
+    markAllOpened(helpersPill(chat, helpers, openedHelpers())!.fresh.map((node) => node.sessionId));
+    assert.ok(openedHelpers().has('pill-seen1') && openedHelpers().has('pill-seen2'));
+    const after = helpersPill(chat, helpers, openedHelpers())!;
+    assert.deepEqual([names(after.atWork), after.fresh.length, pillSaid(after)], [['Busy'], 0, '1 working']);
+    assert.equal(helpersPill(chat, helpers.slice(0, 2), openedHelpers())?.shown, false);
   });
 });
 
