@@ -159,6 +159,28 @@ suite('Carrying on after a restart', function () {
     assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
   });
 
+  test('a worker whose conversation could not be picked up after a restart is given its task again, not only told to carry on', async () => {
+    const { worker, runId, taskId, dispatchId } = await cutOff(false);
+    world.continueAfterRestart = true;
+    // (its tool cannot resume or load a conversation: the chat starts afresh)
+    world.fakeArgs = ['--no-resume'];
+    const runtime: Runtime = await world.start();
+    await waitFor('the worker to report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(worker.id);
+    world.fakeArgs = [];
+    const items = runtime.journal.listItems(worker.id);
+    assert.deepEqual(items.filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), ['context_not_restored', 'continued_after_restart']);
+    const turns = runtime.journal.listTurns(worker.id);
+    const told = String(items.find((item) => item.turnId === turns[1]?.id && item.kind === 'user_message')?.payload.text);
+    assert.match(told, /^\[restart\] You were cut off\n\nRelay was restarted while you were working, and your earlier conversation could not be picked up again, so you do not remember it\. Here is the task you were given\./);
+    // (the task as it was first given: its ids, its title and spec, and how to finish)
+    for (const line of [`run: ${runId}`, `task: ${taskId}`, `dispatch: ${dispatchId}`, '# long work', 'do it', `call the \`report_done\` tool exactly once with task "${taskId}"`]) {
+      assert.ok(told.includes(line), line);
+    }
+    assert.equal(runtime.orchestration.getDispatch(dispatchId)?.state, 'succeeded');
+  });
+
   test('a quiet start (RELAY_NO_PROBE=1) carries nothing on by itself after a restart: the cut-off worker waits, untold, until the owner writes, and then it is continued', async () => {
     const { worker, taskId, dispatchId } = await cutOff(false);
     world.continueAfterRestart = true;

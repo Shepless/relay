@@ -1007,6 +1007,10 @@ contracts):
   always carried on (the setting that turned this off was removed on 2026-11-27): chats that were working are
   continued, and a review loop is picked up from the step it saved, with the same builder and reviewers. A
   reviewer that already gave its verdict is not asked twice.
+- An agent whose chat is started again but whose conversation its tool could not pick up (it starts afresh, and
+  remembers nothing) is sent its task again, as it was first given (`workerPreamble`), and told to check what is
+  already in its files before it changes anything; only an agent that kept its conversation is told just "carry
+  on" (`Runtime.continueAfterRestart`, from `SessionManager.startedFresh`).
 - A slice whose agent cannot be picked up again (its conversation will not resume) has failed, cut off: its job is
   stopped where it stands, its work stays in its copy, and Relay carries it on once by itself in that copy. Cut off
   a second time, it stays failed for the owner, whose Try again also carries on in the copy. Only the owner's own

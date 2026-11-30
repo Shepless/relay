@@ -84,6 +84,7 @@ import type { Worktree } from '../shared/contracts/worktrees';
 import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
 import { callTool, describeTools, type KnowledgePack, type ToolContext } from './orchestration/tools';
+import { workerPreamble } from './orchestration/workerPreamble';
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
 import type { Session } from '../shared/contracts/journal';
@@ -3901,17 +3902,30 @@ export class Runtime {
           return;
         }
         this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'continued_after_restart' } });
+        // Its conversation could not be picked up (its tool started it afresh): it remembers nothing, so it is given
+        // its task again, as it was first given (`workerPreamble`), with what to check before it changes anything.
+        // Told only "carry on", it had to piece its task together from the inbox and git (2026-11-30)
+        const run = dispatch && task && this.sessions.startedFresh(sessionId) ? this.orchestration.getRun(task.runId) : undefined;
+        const ends = task ? this.orchestrator.coreStep(task.id)?.ends : undefined;
         this.sessions.send(sessionId, {
           source: 'system',
           from: 'Relay',
-          text: [
-            '[restart] You were cut off',
-            ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
-            '',
-            'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
-            // (a step of the new core's pipeline ends as it was told at first: with its reply, or its one verdict)
-            ...(dispatch && task ? [((ends) => (ends === 'turn' ? 'When you are done, simply end your reply: there is nothing you have to report.' : ends === 'verdict' ? 'End with ONE call of the `verdict` tool, then end your reply.' : `When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`))(this.orchestrator.coreStep(task.id)?.ends)] : []),
-          ].join('\n'),
+          text: run && dispatch && task
+            ? [
+                '[restart] You were cut off',
+                '',
+                'Relay was restarted while you were working, and your earlier conversation could not be picked up again, so you do not remember it. Here is the task you were given. What you had already done is still in the files (they are as you left them): check it first (git status, git diff), then carry on from there. Do not start again from the beginning.',
+                '',
+                workerPreamble({ run, task, dispatch, coordinator: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? 'Lead', followUp: false, ends }),
+              ].join('\n')
+            : [
+                '[restart] You were cut off',
+                ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
+                '',
+                'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
+                // (a step of the new core's pipeline ends as it was told at first: with its reply, or its one verdict)
+                ...(dispatch && task ? [ends === 'turn' ? 'When you are done, simply end your reply: there is nothing you have to report.' : ends === 'verdict' ? 'End with ONE call of the `verdict` tool, then end your reply.' : `When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`] : []),
+              ].join('\n'),
         });
         this.sessions.continueQueue(sessionId);
         this.core.log.info('runtime.continued', { sessionId, dispatchId: dispatch?.id ?? null });

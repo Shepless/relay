@@ -467,6 +467,14 @@ export class SessionManager {
     return started;
   }
 
+  /**
+   * Whether a live chat's agent was started without its earlier conversation (its tool could not pick it up, or the
+   * chat moved to another tool) and has not been sent anything since: it remembers nothing of this chat yet.
+   */
+  startedFresh(sessionId: string): boolean {
+    return this.live.get(sessionId)?.preambleDue === true;
+  }
+
   /** Chats being started again right now, by id. */
   private readonly resuming = new Map<string, Promise<Outcome<Session>>>();
 
