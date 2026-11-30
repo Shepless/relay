@@ -12,6 +12,9 @@ import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import { recordsRoot } from '../records';
 
+/** Why a refresh after a merge, left under way when Relay closed, is cut short. */
+export const REFRESH_CUT_SHORT = 'Relay was closed while it was refreshing the running product.';
+
 /** How long starting or stopping the product may take. */
 const RUN_MS = 10 * 60_000;
 
@@ -299,6 +302,35 @@ export class ProductRuns {
       }
     }
     return null;
+  }
+
+  /**
+   * At the engine's start, nothing half-done is kept as if it were going on: a refresh after a merge left under way
+   * is cut short (for each of `projects`), and a failure being read ("Reading what it printed…") is no longer waited on (its reader is gone).
+   */
+  recover(projects: string[]): void {
+    const { core } = this.deps;
+    const now = core.clock.now();
+    for (const project of projects) {
+      const refresh = this.lastRefresh(project);
+      if (refresh?.state === 'refreshing') {
+        this.keepRefresh(project, { ...refresh, state: 'failed', at: now, line: REFRESH_CUT_SHORT, failure: { what: REFRESH_CUT_SHORT, lines: '', found: null, looking: false } });
+      } else if (refresh?.failure?.looking) {
+        this.keepRefresh(project, { ...refresh, failure: { ...refresh.failure, looking: false } });
+      }
+    }
+    for (const row of core.all<{ project: string; startJson: string }>('SELECT project, start_json AS startJson FROM product_runs WHERE start_json IS NOT NULL')) {
+      let start: ProductStart | undefined;
+      try {
+        start = JSON.parse(row.startJson) as ProductStart;
+      } catch {
+        continue;
+      }
+      if (start?.failure?.looking) {
+        core.run('UPDATE product_runs SET start_json = ? WHERE project = ?', JSON.stringify({ ...start, failure: { ...start.failure, looking: false } }), row.project);
+        core.emit({ table: 'product_runs', op: 'update', id: row.project });
+      }
+    }
   }
 
   /** The last refresh of the running product after a merge, as it was kept (`ProductRefresh`). */

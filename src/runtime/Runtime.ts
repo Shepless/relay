@@ -3542,7 +3542,15 @@ export class Runtime {
    * again before a slice's question was one question). Returns how many were withdrawn.
    */
   withdrawSliceQuestions(specPath: string, why: string): number {
-    const own = this.sliceQuestions.openOf(specPath);
+    return this.endSliceQuestions(specPath, why);
+  }
+
+  /**
+   * THE one end path for a slice's cards (docs/how-relay-works.md, "No stale state"): every card open on the slice's
+   * chats is closed, whatever its kind or origin (Relay's own `coreHold` question too), with any card repeating one.
+   */
+  endSliceQuestions(specPath: string, why: string): number {
+    const own = this.sliceQuestions.allOpenOf(specPath);
     const again = own.flatMap((asked) => this.sliceQuestions.twins(asked.sessionId, asked.item)).filter((twin) => !twin.item.payload.linkedTo);
     return this.sessions.withdraw([...own, ...again], why);
   }
@@ -3561,7 +3569,14 @@ export class Runtime {
       seen.add(specPath);
       const records = this.core.all<{ state: string; runId: string | null }>('SELECT state, run_id AS runId FROM slices WHERE spec_path = ?', specPath);
       const record = records[0];
-      if (!record || records.length !== 1) {
+      if (!record) {
+        // (a slice deleted with its card open: nothing is left to answer it for, unless a job of it is still at work)
+        if (!this.orchestration.listRuns().some((run) => run.state === 'active' && run.specPath?.replace(/\\/g, '/') === specPath)) {
+          this.endSliceQuestions(specPath, 'the slice was deleted');
+        }
+        continue;
+      }
+      if (records.length !== 1) {
         continue;
       }
       const why = !record.runId ? 'the slice was put back to Planned' : record.state === 'stopped' ? 'the slice was stopped' : record.state === 'done' ? 'the slice was merged' : undefined;
@@ -3571,10 +3586,31 @@ export class Runtime {
     }
   }
 
+  /**
+   * At the engine's start: a check's consent card or a workflow's card that nothing waits on any more (its waiter
+   * lived in memory, and Relay was closed) would do nothing when answered. It is withdrawn, with why.
+   */
+  private withdrawOrphanCards(): void {
+    const orphans = this.journal.allOpenQuestions().filter((item) => {
+      const consent = item.payload.consent as { key?: unknown; check?: unknown } | undefined;
+      if (consent?.check === true) {
+        return typeof consent.key !== 'string' || !this.checks.waitsOn(consent.key);
+      }
+      return item.payload.workflow === true && !this.workflows.waitsOn(item.itemId);
+    });
+    if (orphans.length) {
+      this.sessions.withdraw(orphans.map((item) => ({ sessionId: item.sessionId, item })), 'Relay was closed while it waited for this answer');
+    }
+  }
+
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
     // Usage limits that are no longer current are dropped: a store from before that rule kept a refusal for ever
     this.usage.prune();
+    // Nothing half-done survives a restart (docs/how-relay-works.md, "No stale state"): a release left releasing is
+    // failed, a refresh left under way is cut short, and a failure no one is reading any more is not "being read"
+    this.releases.recover();
+    this.product.recover(Object.keys(this.projectState.all()).filter((key) => key.startsWith('refreshed:')).map((key) => key.slice('refreshed:'.length)));
     // Chats from before chats had titles are named after what was first asked in them, once
     for (const session of this.journal.listSessions()) {
       if (typeof session.runner?.autoTitle !== 'string') {
@@ -3628,6 +3664,7 @@ export class Runtime {
     this.sliceRecords.start();
     // (questions left open by slices that are stopped, merged or back to Planned: withdrawn, as a stop does now)
     this.withdrawStaleQuestions();
+    this.withdrawOrphanCards();
     // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
     this.pipeline.start();
     // Relay's own files written by a job are added the moment that job comes to rest

@@ -239,7 +239,7 @@ export class JournalStore {
   /** A turn ends in exactly one terminal state, written once. A user stop is `stopped`, not a failure. */
   setTurnState(id: string, to: TurnState, detail: { stopReason?: string } = {}): Outcome<Turn> {
     const now = this.core.clock.now();
-    return this.core.move({
+    const moved = this.core.move({
       table: 'turns',
       id,
       to,
@@ -255,6 +255,24 @@ export class JournalStore {
       set: to === 'running' ? { started_at: now } : isTerminal(TURN_TRANSITIONS, to) ? { ended_at: now, stop_reason: detail.stopReason ?? null } : {},
       event: (turn) => ({ id: turn.id, sessionId: turn.sessionId }),
     });
+    // (a turn that ended other than normally leaves no step still going: what it had under way is finished as stopped)
+    if (moved.ok && (to === 'stopped' || to === 'failed' || to === 'interrupted')) {
+      this.finishSteps(moved.value.sessionId, id);
+    }
+    return moved;
+  }
+
+  /** The steps (`tool_call`) of a turn still pending or running are finished as stopped. Returns how many. */
+  finishSteps(sessionId: string, turnId: string): number {
+    const open = this.core.all<{ itemId: string }>(
+      `SELECT item_id AS itemId FROM items WHERE session_id = ? AND turn_id = ? AND kind = 'tool_call' AND COALESCE(json_extract(payload_json, '$.state'), 'pending') IN ('pending', 'running', 'in_progress')`,
+      sessionId,
+      turnId,
+    );
+    for (const { itemId } of open) {
+      this.upsertItem({ sessionId, itemId, kind: 'tool_call', mode: 'merge', payload: { state: 'stopped' } });
+    }
+    return open.length;
   }
 
   // Items
@@ -517,6 +535,13 @@ export class JournalStore {
       const idle = this.core.all<{ id: string }>(`SELECT id FROM sessions WHERE state = 'idle'`);
       for (const session of idle) {
         this.setSessionState(session.id, 'stopped');
+      }
+      // (steps left going by a turn that ended other than normally before that was done at its end: finished now)
+      for (const turn of this.core.all<{ id: string; sessionId: string }>(
+        `SELECT DISTINCT t.id, t.session_id AS sessionId FROM turns t JOIN items i ON i.turn_id = t.id AND i.session_id = t.session_id
+         WHERE t.state IN ('stopped', 'failed', 'interrupted') AND i.kind = 'tool_call' AND COALESCE(json_extract(i.payload_json, '$.state'), 'pending') IN ('pending', 'running', 'in_progress')`,
+      )) {
+        this.finishSteps(turn.sessionId, turn.id);
       }
       this.lastRecovery = { interrupted: sessions.map((session) => session.id), closed: idle.map((session) => session.id) };
       return { turnsInterrupted: turns.length, sessionsInterrupted: sessions.length, sessionsClosed: idle.length };

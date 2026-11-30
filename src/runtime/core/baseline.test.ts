@@ -387,6 +387,22 @@ suite('The new core: the baseline', function () {
     assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/02-b.md'), undefined);
   });
 
+  test('a failed baseline is run again once main moves past the commit it failed on (a fix made outside Relay), and not before', async () => {
+    nodeProject();
+    await startOn();
+    let broken = true;
+    answer = (one) => (broken && one.command === 'npm test' && /\/baseline$/.test(one.cwd) ? { code: 1, tail: 'a test fails\n' } : {});
+    assert.equal((await runtime.newCore.runBaseline(repo)).state, 'failed');
+    const runs = ran.length;
+    assert.equal(await runtime.newCore.baselineIfDue(repo), undefined, 'main has not moved: nothing new to learn');
+    assert.equal(ran.length, runs);
+    broken = false;
+    write('a.txt', 'the fix, committed in a terminal\n');
+    commit('fix the test');
+    assert.equal((await runtime.newCore.baselineIfDue(repo))?.state, 'passed');
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/02-b.md'), undefined);
+  });
+
   test('a baseline cut short by Relay quitting says nothing of the project: its record is kept as it was, and it is run again at the next start', async () => {
     nodeProject();
     await startOn();

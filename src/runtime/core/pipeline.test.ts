@@ -567,6 +567,41 @@ suite('The new core: the slice pipeline', function () {
     await merged();
   });
 
+  test('the slice that fixes a failing baseline is never held for that baseline: its failing test goes back to its builder', async () => {
+    await startOn();
+    tests.results = [{ code: 1, tail: 'main is broken\n' }];
+    await runtime.newCore.runBaseline(repo);
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'failed');
+    // ("Ask Lead to fix it": this slice is the one let build)
+    runtime.newCore.exempt(repo, SPEC);
+    tests.results = [{ code: 1, tail: 'still broken\n' }, { code: 0 }];
+    await build();
+    await waitFor('its builder to be given the failure', () => kinds().includes('build:tests') || kinds().includes('held:baseline'));
+    assert.equal(kinds().includes('held:baseline'), false, kinds().join(' '));
+    assert.equal(kinds().includes('build:tests'), true, kinds().join(' '));
+    // Merged, its own passing tests are the passing baseline: the failed one is not waited on, nor run a second time
+    const baselineRuns = () => tests.calls.filter((call) => /\/baseline$/.test(call.cwd)).length;
+    const before = baselineRuns();
+    await merged();
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
+    assert.equal(runtime.newCore.baselineOf(repo)?.commit, git('rev-parse', '--short=7', 'main'));
+    assert.equal(baselineRuns(), before, 'adopted from the merge, not run again');
+  });
+
+  test('the slice that fixes the set-up, whose tests cannot start in its copy: its builder is given it back, and the owner is asked in the end; never held for the baseline', async () => {
+    await startOn();
+    tests.results = [{ code: 127, tail: 'sh: npm: command not found\n' }];
+    await runtime.newCore.runBaseline(repo);
+    runtime.newCore.exempt(repo, SPEC);
+    await build();
+    await held('owner');
+    assert.equal(kinds().includes('held:baseline'), false, kinds().join(' '));
+    assert.equal(kinds().includes('build:tests'), true, kinds().join(' '));
+    // (here its builder changed nothing when given it back, so the no-change rule asked first; either way, bounded)
+    assert.equal(questions().length, 1);
+  });
+
   test('a reviewer gives no verdict: asked once more for just the verdict, then replaced once; an agent\'s wording never fails a slice', async () => {
     const count = marker('critic-count');
     world.agents.Critic.onDispatch = steps({ say: 'Looks fine to me, approved!', nth: { file: count, is: [1, 2] } }, verdictOf('approve', undefined, { nth: { file: count, is: [3] } }));

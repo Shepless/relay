@@ -432,6 +432,11 @@ export class NewCore {
     return state === 'passed' || state === 'no_tests';
   }
 
+  /** Whether this slice is one let build while the baseline fails (`exempt`): its own failures are its own, never the baseline's. */
+  isExempt(project: string, specPath: string): boolean {
+    return (this.deps.state.get<string[]>(EXEMPT + real(project)) ?? []).includes(specPath.replace(/\\/g, '/'));
+  }
+
   /** Lets one slice build while the baseline fails: the slice that is to put it right. */
   exempt(project: string, specPath: string): void {
     const key = EXEMPT + real(project);
@@ -448,8 +453,26 @@ export class NewCore {
     return !row || row.state === 'none' || row.cut !== null || row.inputs !== recipeInputs(real(project)) || this.deps.core.clock.now() - (row.at ?? 0) > DAY_MS;
   }
 
-  baselineIfDue(project: string): Promise<Baseline | undefined> {
-    return this.due(project) ? this.runBaseline(project) : Promise.resolve(undefined);
+  async baselineIfDue(project: string): Promise<Baseline | undefined> {
+    return this.due(project) || (await this.mainMoved(project)) ? this.runBaseline(project) : undefined;
+  }
+
+  /**
+   * A baseline that does not pass is run again once main's head is not the commit it failed on: the fix merged, or
+   * main was put right outside Relay. Its cause is the commit, and it is checked again when that changes.
+   */
+  private async mainMoved(project: string): Promise<boolean> {
+    const key = real(project);
+    if (!this.on(project) || this.running.has(key) || this.adding(project)) {
+      return false;
+    }
+    const row = this.deps.core.get<{ state: string; sha: string | null }>('SELECT state, commit_sha AS sha FROM baselines WHERE project = ?', key);
+    if (!row || row.state === 'passed' || row.state === 'no_tests' || row.state === 'none') {
+      return false;
+    }
+    const main = await this.mainOf(key);
+    const head = main ? (await this.deps.git.run(key, ['rev-parse', '-q', '--verify', `refs/heads/${main}^{commit}`]).catch(() => ({ stdout: '' }))).stdout.trim() : '';
+    return !!head && head.slice(0, 7) !== (row.sha ?? '').slice(0, 7);
   }
 
   /** Looks at every project it is on for, at start and every hour after: a baseline that is due is run. */
@@ -864,7 +887,8 @@ export class NewCore {
    */
   private async adoptMerge(project: string, commit: string): Promise<boolean> {
     const baseline = this.baselineOf(project);
-    if (!baseline?.recipe || baseline.state !== 'passed' || this.running.has(project)) {
+    // (whatever the state before: a merge whose own tests passed is the passing baseline, the fix of a failed one too)
+    if (!baseline?.recipe || this.running.has(project)) {
       return false;
     }
     const now = await recipeFromManifests(this.deps.git, project).catch(() => undefined);
@@ -874,7 +898,13 @@ export class NewCore {
     }
     const { core } = this.deps;
     core.transaction(() => {
-      core.run('UPDATE baselines SET inputs = ?, commit_sha = ?, at = ? WHERE project = ?', recipeInputs(project), commit.slice(0, 7), core.clock.now(), project);
+      core.run(
+        `UPDATE baselines SET state = 'passed', missing_json = CASE WHEN state = 'passed' THEN missing_json ELSE '[]' END, tail = CASE WHEN state = 'passed' THEN tail ELSE NULL END, inputs = ?, commit_sha = ?, at = ? WHERE project = ?`,
+        recipeInputs(project),
+        commit.slice(0, 7),
+        core.clock.now(),
+        project,
+      );
       core.emit({ table: 'baselines', op: 'update', id: project });
     });
     this.deps.log.info('baseline.adopted', { project, commit: commit.slice(0, 7) });

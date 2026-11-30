@@ -104,6 +104,11 @@ export class Workflows {
     }
   }
 
+  /** Whether a workflow waits on the answer to this card now (resumed workflows ask again). */
+  waitsOn(itemId: string): boolean {
+    return this.asked.has(itemId);
+  }
+
   /** The host is shutting down: nobody will answer the open cards, and what is under way is cut off, not finished. */
   cancelWaiting(): void {
     this.closing = true;
