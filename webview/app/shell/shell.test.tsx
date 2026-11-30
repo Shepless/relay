@@ -8,7 +8,7 @@ import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { ActivityEntry, SliceEvent, SliceNow, SliceStep } from '../../../src/shared/contracts/slices';
-import { agentsAsking, asksOf, chatsAsking, chatsAtWork, milestoneStanding, needKinds, needsOf } from '../../../src/shared/needs';
+import { agentsAsking, asksOf, chatsAsking, chatsAtWork, milestoneStanding, needKindOf, needKinds, needsOf } from '../../../src/shared/needs';
 import { feedOf, limitRow, startsAgain } from './acts';
 import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
@@ -784,12 +784,16 @@ suite('The full layout: chats, agents and knowledge', () => {
       ['need:crit:g-crit', 'decision'],
       ['need:cut:cut_off', 'cut_off'],
     ]);
-    assert.deepEqual(needKinds(needs), { failed: 2, question: 4, limit: 1, release: 0 });
+    // (a chat that was cut off is a failure, red, never a question: its count, its card and the dots agree)
+    assert.deepEqual(needKinds(needs), { failed: 3, question: 3, limit: 1, release: 0 });
     // The Project page, drawn the way the screen draws it, is that list thing for thing: nothing more, nothing missing
     const act = new Proxy({}, { get: () => noop }) as never;
     const { entries: drawn, others } = feedOf(withAll, board, act, act);
     assert.deepEqual(listedKeys(drawn, others).sort(), needs.map((need) => need.key).sort());
     assert.deepEqual(homeActions(drawn, others, { retry: noop, open: noop }).map((card) => card.key).sort(), needs.map((need) => need.key).sort());
+    const cards = homeActions(drawn, others, { retry: noop, open: noop });
+    assert.deepEqual(cards.map((card) => [card.key, card.kind]).sort(), needs.map((need) => [need.key, needKindOf(need)]).sort(), 'each card is of the kind the one rule says');
+    assert.equal(cards.find((card) => card.key === 'need:cut:cut_off')?.kind, 'failed');
     // The chat list and the agent list say "needs you" for exactly the chats and agents in the list
     assert.deepEqual([[...chatsAsking(needs)].sort(), [...agentsAsking(needs)].sort()], [['chat-3', 'cut', 'free', 'free-2'], ['Coder', 'Critic', 'Docs', 'Lead']]);
     const rows = chatRows(['chat-3', 'free', 'free-2', 'cut', 'quiet'].map((id) => session(id, {})), drawn, board, needs);

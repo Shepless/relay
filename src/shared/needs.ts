@@ -283,12 +283,17 @@ export const agentsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMa
 export type NeedKind = 'failed' | 'question' | 'limit' | 'release';
 /** Most pressing first: what is stuck, what has stopped, what an agent waits on, then the owner's go. */
 export const NEED_KINDS: NeedKind[] = ['failed', 'limit', 'question', 'release'];
+/** What a chat's need is: a question or a decision is a question; a chat that was cut off or has a problem, a failure (red). */
+export const chatNeedKind = (kind: NeedsYou['kind']): 'question' | 'failed' => (kind === 'cut_off' || kind === 'failed' ? 'failed' : 'question');
 export function needKindOf(need: Need): NeedKind {
   if (need.about === 'limit') {
     return 'limit';
   }
   if (need.why === 'release') {
     return 'release';
+  }
+  if (need.about === 'chat' && need.ask) {
+    return chatNeedKind(need.ask.kind);
   }
   if (need.about === 'chat' || need.ask || need.why === 'settle') {
     return 'question';

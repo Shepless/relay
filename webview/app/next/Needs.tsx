@@ -1,4 +1,4 @@
-import { asksOf, DISMISS } from '../../../src/shared/needs';
+import { asksOf, chatNeedKind, DISMISS } from '../../../src/shared/needs';
 import { Button } from '../Button';
 import type { Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
 import { Mark, Pip, type Status, type Step } from './status';
@@ -89,7 +89,7 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
     const dismiss = act.dismiss;
     rows.push({
       key,
-      status: need.kind === 'failed' || need.kind === 'cut_off' ? 'prob' : 'needs',
+      status: chatNeedKind(need.kind) === 'failed' ? 'prob' : 'needs',
       title: `${need.agent} ${NEEDS_LEAD[need.kind]}`,
       meta: need.text,
       actions:
