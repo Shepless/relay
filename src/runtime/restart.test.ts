@@ -122,6 +122,9 @@ suite('Carrying on after a restart', function () {
     await waitFor('the worker to report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
     await runtime.orchestrator.quiet();
     await runtime.sessions.settled(lead.id);
+    // (its report completes the task from inside its reply, which ends only after: a slow machine still has that
+    // reply running here, so it is awaited too, never assumed over)
+    await runtime.sessions.settled(worker.id);
 
     // The cut-off reply is recorded as cut off; the chat was continued, not replaced
     const turns = runtime.journal.listTurns(worker.id);
