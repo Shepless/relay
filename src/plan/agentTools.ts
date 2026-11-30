@@ -361,6 +361,10 @@ export function agentTools(
         const log = await plan.runLogText();
         return said(log.trim() ? log.slice(-6000) : 'There is no log: nothing has been run.');
       }
+      if (input.do === 'refresh') {
+        const done = await plan.runRefresh(input.paths);
+        return done.ok ? said(`${done.text}. Tell the user in a line.`) : refused(done.text);
+      }
       if (input.do === 'restart') {
         const problem = await plan.runRestart();
         return problem ? refused(problem) : said('The product is stopped and started again. Tell the user; ask for status to see when it is up.');

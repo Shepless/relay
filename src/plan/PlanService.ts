@@ -758,6 +758,13 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       changed();
       return done?.ok ? done.value.problem : 'It could not be restarted.';
     },
+    /** Refreshes the running product now by the recipe's refresh rules: all, or those for the paths given. */
+    async runRefresh(paths?: string[]): Promise<{ ok: boolean; text: string }> {
+      const root = rootOf();
+      const done = root ? await runtime.request('product.refresh', { project: root, ...(paths?.length ? { paths } : {}) }) : undefined;
+      changed();
+      return done?.ok ? done.value : { ok: false, text: 'no project folder is open' };
+    },
     /** Backs up the owner's data now (Product › Your data). */
     async runBackup(): Promise<string | null> {
       const root = rootOf();

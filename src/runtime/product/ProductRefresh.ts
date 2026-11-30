@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
-import type { ProductRefresh as Refresh, RefreshRule } from '../../shared/contracts/product';
+import type { ProductRefresh as Refresh, RefreshRule, RunRecipe } from '../../shared/contracts/product';
 import { MAIN_TARGET } from '../../shared/contracts/product';
 import { andList, REFRESH_WAITS_LINE, refreshDid, refreshLine, refreshingLine, refusedAsBusy, reloadsByItself, rulesMatching } from '../../shared/refresh';
 import type { CommandRunner } from '../commands/CommandRunner';
@@ -15,6 +15,9 @@ const ANSWER_S = 180;
 /** How often a refresh the product refused as busy is tried again, and for how long before it is a failure. */
 const BUSY_RETRY_MS = 2 * 60_000;
 const BUSY_FOR_MS = 60 * 60_000;
+
+/** What failed in a refresh: in a sentence, its last lines, and whether the product refused it as busy (`refusedAsBusy`). */
+type Failed = { what: string; lines: string; busy?: boolean };
 
 /** A merge that landed in the project, as a refresh is told it. */
 export interface Landed {
@@ -107,6 +110,43 @@ export class ProductRefresh {
     this.soon(project);
   }
 
+  /**
+   * The running product refreshed now, when asked (Lead's product_run refresh): all of the recipe's refresh rules, or
+   * those whose "when" matches the paths given, in order, as after a merge; then its address must answer again. The
+   * Run page's own record of the last refresh after a merge is left as it is: what came of it is said to whoever asked.
+   */
+  async now(project: string, paths?: readonly string[]): Promise<{ ok: boolean; text: string }> {
+    await this.running.get(project)?.catch(() => undefined);
+    const { product, log } = this.deps;
+    const recipe = product.recipe(project).recipe;
+    if (!recipe) {
+      return { ok: false, text: 'Relay does not know how to run this project yet, so there is nothing to refresh.' };
+    }
+    if (!recipe.refresh?.length) {
+      return { ok: false, text: 'The recipe has no refresh rules (run_recipe_save, refresh), so Relay does not know how to refresh the running product.' };
+    }
+    if (!((await product.standing(project)).up && product.view(project).run?.state === 'running')) {
+      return { ok: false, text: 'The product is not running: there is nothing to refresh, and its next start runs the code as it is.' };
+    }
+    const rules = paths?.length ? rulesMatching(recipe.refresh, paths) : recipe.refresh;
+    if (!rules.length) {
+      return { ok: false, text: `No refresh rule is for ${andList([...paths ?? []])}, so nothing was run.` };
+    }
+    const began = this.deps.now();
+    const did: string[] = [];
+    const work = this.runRules(project, recipe, rules, did);
+    const tracked: Promise<void> = work.then(() => undefined, () => undefined).finally(() => this.running.get(project) === tracked && this.running.delete(project));
+    this.running.set(project, tracked);
+    const failed = await work;
+    const seconds = Math.max(1, Math.round((this.deps.now() - began) / 1000));
+    log.info('product.refreshed_now', { ok: !failed, done: did.length, busy: !!failed?.busy });
+    if (failed) {
+      const done = did.length ? ` Done before it: ${did.join(', ')}.` : '';
+      return { ok: false, text: failed.busy ? `The product refused it as busy: ${failed.what}${done} Try again once its jobs are done.${failed.lines ? `\n\n${failed.lines}` : ''}` : `Refreshing it failed: ${failed.what}${done}${failed.lines ? `\n\n${failed.lines}` : ''}` };
+    }
+    return { ok: true, text: `Refreshed: ${did.join(', ')} · ${seconds} s` };
+  }
+
   /** Resolves once nothing is waiting, running or being read by Lead. For tests and shutdown. */
   async quiet(): Promise<void> {
     for (;;) {
@@ -192,14 +232,7 @@ export class ProductRefresh {
     const keep = (state: Refresh['state'], line: string, failure: Refresh['failure'] = null) => product.keepRefresh(project, { state, after, beganAt: began, at: state === 'refreshing' ? null : this.deps.now(), did: [...did], line, failure });
     keep('refreshing', refreshingLine(after));
     log.info('product.refreshing', { rules: rules.length, merges: merges.length });
-    let failed: { what: string; lines: string; busy?: boolean } | undefined;
-    for (const rule of rules) {
-      failed = await this.runRule(project, rule);
-      if (failed) {
-        break;
-      }
-      did.push(refreshDid(rule));
-    }
+    let failed = await this.runRules(project, recipe, rules, did);
     // Refused because the product is busy (its jobs still running): it waits, one quiet line, and is tried again every
     // 2 minutes with the merges it was for; a failure only after an hour of that
     if (failed?.busy && !this.stopped) {
@@ -218,21 +251,6 @@ export class ProductRefresh {
       failed = { ...failed, what: `${failed.what.replace(/\.$/, '')}, and it was still busy after an hour of trying again.` };
     }
     this.busySince.delete(project);
-    // Up to date only once its address answers again (a restart of all of it waited for that already)
-    if (!failed && recipe.url && !rules.some((rule) => rule.restart === 'all')) {
-      const until = this.deps.now() + (recipe.waitS ?? ANSWER_S) * 1000;
-      const answers = this.deps.answers ?? httpAnswers;
-      let answered = false;
-      while (!answered && !this.stopped && this.deps.now() < until) {
-        answered = await answers(recipe.url).catch(() => false);
-        if (!answered) {
-          await new Promise((resolve) => setTimeout(resolve, this.deps.timing?.answerMs ?? 1000));
-        }
-      }
-      if (!answered) {
-        failed = { what: `After it was refreshed, ${recipe.url.replace(/^https?:\/\//, '').replace(/\/$/, '')} did not answer again within ${recipe.waitS ?? ANSWER_S} s.`, lines: '' };
-      }
-    }
     const ms = this.deps.now() - began;
     if (failed) {
       const what = `Refreshing it after ${after} merged failed: ${failed.what.charAt(0).toLowerCase()}${failed.what.slice(1)}`;
@@ -248,8 +266,38 @@ export class ProductRefresh {
     log.info('product.refreshed', { ok: true, done: did.length, ms });
   }
 
+  /**
+   * The rules run in order, each said in `did` once done; then, unless the whole product was restarted (which waited
+   * for it already), its address must answer again. Undefined when all went well, else what failed.
+   */
+  private async runRules(project: string, recipe: RunRecipe, rules: readonly RefreshRule[], did: string[]): Promise<Failed | undefined> {
+    let failed: Failed | undefined;
+    for (const rule of rules) {
+      failed = await this.runRule(project, rule);
+      if (failed) {
+        return failed;
+      }
+      did.push(refreshDid(rule));
+    }
+    if (recipe.url && !rules.some((rule) => rule.restart === 'all')) {
+      const until = this.deps.now() + (recipe.waitS ?? ANSWER_S) * 1000;
+      const answers = this.deps.answers ?? httpAnswers;
+      let answered = false;
+      while (!answered && !this.stopped && this.deps.now() < until) {
+        answered = await answers(recipe.url).catch(() => false);
+        if (!answered) {
+          await new Promise((resolve) => setTimeout(resolve, this.deps.timing?.answerMs ?? 1000));
+        }
+      }
+      if (!answered) {
+        return { what: `After it was refreshed, ${recipe.url.replace(/^https?:\/\//, '').replace(/\/$/, '')} did not answer again within ${recipe.waitS ?? ANSWER_S} s.`, lines: '' };
+      }
+    }
+    return undefined;
+  }
+
   /** One rule run: undefined when it went well, else what failed and its last lines. */
-  private async runRule(project: string, rule: RefreshRule): Promise<{ what: string; lines: string } | undefined> {
+  private async runRule(project: string, rule: RefreshRule): Promise<Failed | undefined> {
     const { product } = this.deps;
     if (rule.restart === 'all') {
       // (the whole product, through the Run path: its stop command, then its start, which waits for its address)

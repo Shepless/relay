@@ -223,6 +223,7 @@ export const RUNTIME_ACTIONS: Record<string, OwnerAction> = {
   'product.saveRecipe': { tool: 'run_recipe_save' },
   'product.startNew': { tool: 'run_recipe_save', note: 'prove: true' },
   'product.restartService': { tool: 'product_services' },
+  'product.refresh': { tool: 'product_run', note: 'do: refresh; Lead\'s own: the Run page refreshes after a merge by itself, with no button for it' },
   'knowledge.list': { read: 'knowledge_status' },
   'worktrees.list': { read: 'git_status' },
   'worktree.changes': { read: 'git_status' },

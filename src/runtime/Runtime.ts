@@ -1789,6 +1789,7 @@ export class Runtime {
       'product.saveRecipe': (params) => this.product.saveRecipe(params.project, params.recipe),
       'product.startNew': (params) => this.product.startNew(params.project),
       'product.restartService': async (params) => ({ problem: await this.product.restartService(params.project, params.name) }),
+      'product.refresh': (params) => this.refresh.now(params.project, params.paths),
       'product.backup': async (params) => ({ problem: (await this.product.backup(params.project, 'Backed up when you asked')) ?? (this.product.backsUp(params.project) ? null : 'Relay does not know where this project keeps its data yet.') }),
       'product.restore': async (params) => ({ problem: await this.product.restore(params.project, params.id) }),
       'knowledge.list': (params) => {

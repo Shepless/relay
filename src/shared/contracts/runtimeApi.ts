@@ -373,6 +373,8 @@ export const runtimeRequests = {
   /** Starts it again with a newly saved recipe; the one before is put back when that start fails. */
   'product.startNew': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
   'product.restartService': { params: z.object({ project: z.string().min(1), name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** The running product refreshed now by the recipe's refresh rules: all of them, or those whose "when" matches the paths (`ProductRefresh.now`). */
+  'product.refresh': { params: z.object({ project: z.string().min(1), paths: z.array(z.string().min(1)).optional() }), result: z.object({ ok: z.boolean(), text: z.string() }) },
   /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
   'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },

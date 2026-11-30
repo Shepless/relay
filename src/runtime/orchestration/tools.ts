@@ -305,8 +305,12 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'product_run',
     audience: 'chat',
-    description: 'The running product, as the Run button has it: see what is running (status), start it (from the project as it is merged, or one of the targets status lists), stop it, restart the whole of it, or read its log. One runs at a time. Tell the user when you start or stop it.',
-    input: z.object({ do: z.enum(['status', 'start', 'stop', 'restart', 'log']), target: z.string().min(1).optional().describe('For start: one of the targets that status lists. Left out: the user\'s own branch.') }),
+    description: 'The running product, as the Run button has it: see what is running (status), start it (from the project as it is merged, or one of the targets status lists), stop it, restart the whole of it, or read its log. refresh brings the running product up to date now, as Relay does by itself after a merge: the recipe\'s refresh rules (run_recipe_save, refresh), all of them, or those whose "when" matches the paths given; use it rather than running a project\'s reload script yourself. One runs at a time. Tell the user when you start, stop or refresh it.',
+    input: z.object({
+      do: z.enum(['status', 'start', 'stop', 'restart', 'log', 'refresh']),
+      target: z.string().min(1).optional().describe('For start: one of the targets that status lists. Left out: the user\'s own branch.'),
+      paths: z.array(z.string().min(1)).optional().describe('For refresh: the changed paths, from the project folder ("backend/scripts/pose.py"); only the rules for them run. Left out: every rule.'),
+    }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.product(who, args)),
   }),
   tool({
@@ -806,7 +810,7 @@ export const TOUCHES: Readonly<Record<string, (args: Record<string, unknown>) =>
   milestone_save: (args) => (pick(args.id) ? [{ kind: 'milestone', id: pick(args.id) as string }] : [{ kind: 'roadmap' }]),
   slice_save: (args) => (pick(args.milestone) ? [{ kind: 'milestone', id: pick(args.milestone) as string }] : []),
   milestone_remove: () => [{ kind: 'roadmap' }],
-  product_run: (args) => (args.do === 'start' || args.do === 'stop' || args.do === 'restart' ? [{ kind: 'run' }] : []),
+  product_run: (args) => (args.do === 'start' || args.do === 'stop' || args.do === 'restart' || args.do === 'refresh' ? [{ kind: 'run' }] : []),
   product_services: (args) => (args.do === 'restart' ? [{ kind: 'run' }] : []),
   run_recipe_save: () => [{ kind: 'run' }],
   // (how it is built shows as the readiness line, said on the Run page)

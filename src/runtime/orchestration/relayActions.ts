@@ -50,7 +50,7 @@ export interface RelayActions {
   build(who: Who, input: { slice?: string; milestone?: string; when_ready?: boolean }): Promise<Said>;
   tryAgain(who: Who, input: { slice?: string; milestone?: string }): Promise<Said>;
   mark(who: Who, input: { slice: string; as: 'done' | 'not_done'; reason: string }): Promise<Said>;
-  product(who: Who, input: { do: 'status' | 'start' | 'stop' | 'restart' | 'log'; target?: string }): Promise<Said>;
+  product(who: Who, input: { do: 'status' | 'start' | 'stop' | 'restart' | 'log' | 'refresh'; target?: string; paths?: string[] }): Promise<Said>;
   /** The product's services: list them, read one's log, or restart one (Product › Services). */
   services(who: Who, input: { do: 'list' | 'log' | 'restart'; name?: string }): Promise<Said>;
   /** The backups of the owner's data: list them, or take one now (Product › Your data). Restoring is the owner's alone. */

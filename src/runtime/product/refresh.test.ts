@@ -209,6 +209,24 @@ suite('Run: the running product is brought up to date by itself after a merge (t
     assert.deepEqual(said.map((one) => one.text), [REFRESH_WAITS_LINE, view?.failure?.what]);
   });
 
+  test('refreshed now, when Lead asks (product_run refresh): every rule, or those for the paths given; a busy refusal said, never waited on; the Run page\'s record left alone', async () => {
+    recipe({ refresh: RULES });
+    assert.match((await refresh.now(project)).text, /^Refreshed: reloaded the Blender daemons, restarted physics · \d+ s$/);
+    assert.deepEqual(ran(), ['scripts/dev/reload-daemons.sh --rebuild', 'docker compose restart physics']);
+    calls = [];
+    assert.match((await refresh.now(project, ['physics/sim.py'])).text, /^Refreshed: restarted physics · \d+ s$/);
+    assert.deepEqual(ran(), ['docker compose restart physics'], 'only the rules for those paths');
+    assert.deepEqual(await refresh.now(project, ['docs/x.md']), { ok: false, text: 'No refresh rule is for docs/x.md, so nothing was run.' });
+    fails.add('reload-daemons.sh');
+    const busy = await refresh.now(project);
+    assert.equal(busy.ok, false);
+    assert.match(busy.text, /^The product refused it as busy: `scripts\/dev\/reload-daemons\.sh --rebuild` ended with exit code 1\. Try again once its jobs are done\.\n\nNot restarting: 1 generation job/);
+    assert.deepEqual(said, []);
+    assert.equal(runs.view(project).refresh, undefined);
+    up = false;
+    assert.deepEqual(await refresh.now(project), { ok: false, text: 'The product is not running: there is nothing to refresh, and its next start runs the code as it is.' });
+  });
+
   test('what counts as refused because busy: the reload script\'s words, or exit code 75; never a broken one', () => {
     assert.equal(refusedAsBusy({ code: 1, tail: 'Not restarting: 2 generation job(s) still running. Wait for them to finish, then retry.' }), true);
     assert.equal(refusedAsBusy({ code: BUSY_EXIT, tail: '' }), true);
