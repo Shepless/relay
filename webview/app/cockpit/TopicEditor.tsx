@@ -328,7 +328,7 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing, used 
             </span>
           ) : topic.upkeep.state === 'waiting' ? (
             <span className="k-chip" title={topic.upkeep.why}>
-              {topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Check waiting'}
+              {topic.upkeep.off ? 'Deep research is off' : topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Check waiting'}
             </span>
           ) : standing ? (
             <span className={`k-chip k-chip-${standing.tone}`}>{standing.word}</span>

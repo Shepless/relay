@@ -35,12 +35,15 @@ const NAME = '[\\w.-]*[\\w-]\\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,10}';
  */
 const REF = new RegExp(`(?:^|[\\s\`'"(\\[])((?:[\\w.-]+\\/)+(?:${NAME}|(?:${BUILD_FILES}))|(?:${NAME}|${BUILD_FILES}):\\d+)(?::(\\d+))?(?=[\\s\`'")\\],.;:]|$)`, 'g');
 
+/** A host name with a port (`host.docker.internal:8080`, `api.example.com:443`): an address, not a file. */
+const HOST = /^(?:[\w-]+\.)+(?:internal|local|localhost|lan|home|arpa|com|org|net|io|dev|app|cloud|co|uk|us|eu|ai|example|test)$/i;
+
 /** The code files a knowledge file points to (paths as written, without line numbers). */
 export function codeRefs(text: string): string[] {
   const out = new Set<string>();
   for (const m of text.replace(/^---\r?\n[\s\S]*?\r?\n---/, '').matchAll(REF)) {
     const p = m[1].replace(/:\d+$/, '');
-    if (/^https?:|^www\./.test(p) || p.startsWith('.relay/knowledge/') || p.startsWith('..')) { continue; }
+    if (/^https?:|^www\./.test(p) || p.startsWith('.relay/knowledge/') || p.startsWith('..') || HOST.test(p)) { continue; }
     out.add(p);
   }
   return [...out];

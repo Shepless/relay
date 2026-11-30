@@ -12,6 +12,8 @@ export const upkeepStateSchema = z.object({
   why: z.string(),
   since: z.number().nullable(),
   sessionId: z.string().nullable(),
+  /** Waiting for deep research while deep research is off (none a day): it will not start by itself. */
+  off: z.boolean().optional(),
 });
 
 export const knowledgeTopicSchema = z.object({

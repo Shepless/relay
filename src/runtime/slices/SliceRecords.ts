@@ -115,7 +115,17 @@ export class SliceRecords {
     this.soon = this.timer = this.stopListening = undefined;
   }
 
+  /**
+   * A slice's record while it stands for a build. One put back to Planned (`putBack`) has none and reads as Planned to
+   * every reader, as `list` has it: its stored row (kept for its id and history) is reached only by `attach`, which takes
+   * it up again, and `forget`, which deletes it (`raw`).
+   */
   get(project: string, specPath: string): SliceRecord | undefined {
+    return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND spec_path = ? AND run_id IS NOT NULL`, project, norm(specPath));
+  }
+
+  /** A slice's stored row, put back to Planned or not: for `attach` and `forget` only. */
+  private raw(project: string, specPath: string): SliceRecord | undefined {
     return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND spec_path = ?`, project, norm(specPath));
   }
 
@@ -124,7 +134,7 @@ export class SliceRecords {
    * the same name starts fresh (not failed with the old reason, nor done and never to be built).
    */
   forget(project: string, specPath: string): void {
-    const record = this.get(project, specPath);
+    const record = this.raw(project, specPath);
     // (its cards end with it, record or none: nothing is left to answer them for)
     this.deps.questionsEnd?.({ specPath: norm(specPath) }, 'the slice was deleted');
     if (!record) {
@@ -398,7 +408,7 @@ export class SliceRecords {
     }
     const specPath = norm(run.specPath);
     const now = core.clock.now();
-    const existing = this.get(project, specPath);
+    const existing = this.raw(project, specPath);
     if (existing?.runId === run.id) {
       return existing;
     }

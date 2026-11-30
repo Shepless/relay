@@ -1213,14 +1213,24 @@ export class Pipeline {
           if (check.state === 'not_started') {
             // The command never ran the tests: the recipe's fault, not the slice's (rule 4). Never looked for again from here
             void newCore.runBaseline(project).catch(() => undefined);
+            const cannot = goOf(at.events.concat(at.events.includes(test) ? [] : [test])).filter((event) => event.kind === 'test' && event.data.cannotStart).length;
             if (this.exempt(at)) {
               // (the slice made to fix the set-up is never held for it: its builder is given it, 3 tries in all, then the owner is asked)
-              const cannot = goOf(at.events.concat(at.events.includes(test) ? [] : [test])).filter((event) => event.kind === 'test' && event.data.cannotStart).length;
               if (cannot < 3) {
                 this.add(at, 'state', { to: 'building', why: 'tests' });
                 return true;
               }
               return this.askOwner(at, `"${at.begun.data.title}" is the slice that puts the project's set-up right, but the project's tests still cannot start in its copy after ${cannot} tries (\`${check.command}\`). Try it again, or stop it?`, [`Ran \`${check.command}\` ${cannot} times; it could not start.`]);
+            }
+            // (held for the baseline, released when it passes, and still the command cannot start in its copy: not held for ever.
+            // After 3 tries the owner is asked, with what each button does)
+            if (cannot >= BASELINE_TRIES) {
+              return this.askOwner(
+                at,
+                `The project's tests could not start in "${at.begun.data.title}"'s copy, ${cannot} times (\`${check.command}\`), though they start on the project itself. Let Lead look at it, or stop this slice?`,
+                [`Ran \`${check.command}\` in its copy ${cannot} times; it could not start.`, 'Checked the project itself each time in between: its tests start there.'],
+                { again: 'replan', label: 'Let Lead look at it' },
+              );
             }
             return this.holdForBaseline(at, `The project's tests could not be run in its copy: \`${check.command}\` could not start.`);
           }
@@ -1748,6 +1758,8 @@ export class Pipeline {
 const USAGE_BACK = 'usage is back';
 /** Times a slice waits out a usage limit in one go before Relay asks. */
 const USAGE_WAITS = 10;
+/** Times the test command may fail to start in a slice's copy, while it starts on the project, before Relay asks. */
+const BASELINE_TRIES = 3;
 /** The events since a slice last waited out a usage limit (all of them when it never did): what went before is not counted against its agents. */
 const sinceUsage = (events: LogEvent[]): LogEvent[] => {
   let from = 0;
