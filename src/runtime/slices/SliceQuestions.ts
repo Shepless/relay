@@ -71,6 +71,19 @@ export class SliceQuestions {
   }
 
   /**
+   * Every card still open on a slice's chats, of any kind or origin: an agent's own question, Relay's own held-slice
+   * question (`coreHold`), consent, "keep these changes?", a workflow's gate, the owner's go, upkeep. When the slice
+   * ends (stopped, merged, put back, deleted) they all end with it (`Runtime.endSliceQuestions`).
+   */
+  allOpenOf(specPath: string): AskedIn[] {
+    const sessions = this.sessionsOf(specPath);
+    return this.deps.journal
+      .allOpenQuestions()
+      .filter((item) => sessions.has(item.sessionId))
+      .map((item) => ({ sessionId: item.sessionId, item }));
+  }
+
+  /**
    * THE rule: which slice a question is about. Named on it (`specPath`); the card of another question (`linkedTo`):
    * that one's slice; asked in a slice's own job: that slice; else, asked anywhere else, the slice whose job has a
    * question open that it repeats (`repeats`). Undefined: it is about no slice.

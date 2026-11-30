@@ -143,6 +143,60 @@ suite('A slice\'s question is one question, in one place', function () {
       assert.deepEqual(needs(), [], left);
     }
   });
+
+  // ---- One end path for a slice's cards (docs/how-relay-works.md, "No stale state") ----
+
+  /** A card of Relay's own on the chat, of a kind an agent's own question filter leaves out. */
+  const relayCard = (sessionId: string, title: string, kind: Record<string, unknown>): Item => {
+    const asked = value(runtime.sessions.askUser(sessionId, { title, options: [{ id: 'again', label: 'Try again' }] }));
+    runtime.journal.upsertItem({ sessionId, itemId: asked.itemId, kind: 'question', mode: 'merge', payload: kind });
+    return asked;
+  };
+
+  test('a slice stopped with Relay\'s own cards open (its held-slice question, a consent): every one is closed, and nothing is left in Needs you', async () => {
+    runtime = await world.start();
+    const { coder } = await builderAsks();
+    const hold = relayCard(coder.id, 'Try again, or stop it?', { coreHold: { sliceId: 'x' } });
+    const consent = relayCard(coder.id, 'May it run this?', { consent: { id: 'c1' } });
+    runtime.sliceRecords.sync();
+    await runtime.request('slice.stop', { project: repo, specPath: SPEC });
+    for (const card of [hold, consent]) {
+      assert.equal(runtime.journal.getItem(coder.id, card.itemId)?.payload.state, 'cancelled', String(card.payload.title));
+    }
+    assert.deepEqual(runtime.journal.allOpenQuestions().filter((item) => item.sessionId === coder.id), []);
+  });
+
+  test('a slice deleted with a card open: the card ends with it', async () => {
+    runtime = await world.start();
+    const { coder, asked } = await builderAsks();
+    const hold = relayCard(coder.id, 'Try again, or stop it?', { coreHold: { sliceId: 'x' } });
+    runtime.sliceRecords.sync();
+    runtime.sliceRecords.forget(repo, SPEC);
+    for (const card of [asked, hold]) {
+      assert.deepEqual([runtime.journal.getItem(coder.id, card.itemId)?.payload.state, runtime.journal.getItem(coder.id, card.itemId)?.payload.withdrawn], ['cancelled', 'the slice was deleted']);
+    }
+  });
+
+  test('at the engine\'s start, a card left open on a slice that has no record any more, and no job at work, is withdrawn; so is Relay\'s own on a stopped one', async () => {
+    runtime = await world.start();
+    const { coder } = await builderAsks();
+    runtime.sliceRecords.sync();
+    await runtime.request('slice.stop', { project: repo, specPath: SPEC });
+    const hold = relayCard(coder.id, 'Try again, or stop it?', { coreHold: { sliceId: 'x' } });
+    await runtime.shutdown();
+    let raw = new StoreCore({ path: world.storePath });
+    raw.run("UPDATE slices SET state = 'stopped'");
+    raw.close();
+    runtime = await world.start();
+    assert.deepEqual([runtime.journal.getItem(coder.id, hold.itemId)?.payload.state, runtime.journal.getItem(coder.id, hold.itemId)?.payload.withdrawn], ['cancelled', 'the slice was stopped']);
+    const left = relayCard(coder.id, 'Keep these changes?', { changeReview: { id: 'r1' } });
+    await runtime.shutdown();
+    raw = new StoreCore({ path: world.storePath });
+    raw.run('DELETE FROM slices');
+    raw.close();
+    runtime = await world.start();
+    assert.deepEqual([runtime.journal.getItem(coder.id, left.itemId)?.payload.state, runtime.journal.getItem(coder.id, left.itemId)?.payload.withdrawn], ['cancelled', 'the slice was deleted']);
+  });
 });
 
 suite('Lead only reads, on every AI tool', function () {

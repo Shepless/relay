@@ -62,7 +62,7 @@ export interface SliceRecordsDeps {
    * A slice stopped, put back to Planned, or merged: what its job asked the owner is withdrawn everywhere (nobody
    * needs it answered any more), with `why` said quietly in the chat it was asked in.
    */
-  questionsEnd?(record: SliceRecord, why: string): void;
+  questionsEnd?(record: Pick<SliceRecord, 'specPath'>, why: string): void;
   ofCore?(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; waits?: string; /** Its check is passed: what is left is its merge. */ approved?: boolean } | undefined;
 }
 
@@ -125,6 +125,8 @@ export class SliceRecords {
    */
   forget(project: string, specPath: string): void {
     const record = this.get(project, specPath);
+    // (its cards end with it, record or none: nothing is left to answer them for)
+    this.deps.questionsEnd?.({ specPath: norm(specPath) }, 'the slice was deleted');
     if (!record) {
       return;
     }

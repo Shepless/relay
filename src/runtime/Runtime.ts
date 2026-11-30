@@ -3360,7 +3360,15 @@ export class Runtime {
    * again before a slice's question was one question). Returns how many were withdrawn.
    */
   withdrawSliceQuestions(specPath: string, why: string): number {
-    const own = this.sliceQuestions.openOf(specPath);
+    return this.endSliceQuestions(specPath, why);
+  }
+
+  /**
+   * THE one end path for a slice's cards (docs/how-relay-works.md, "No stale state"): every card open on the slice's
+   * chats is closed, whatever its kind or origin (Relay's own `coreHold` question too), with any card repeating one.
+   */
+  endSliceQuestions(specPath: string, why: string): number {
+    const own = this.sliceQuestions.allOpenOf(specPath);
     const again = own.flatMap((asked) => this.sliceQuestions.twins(asked.sessionId, asked.item)).filter((twin) => !twin.item.payload.linkedTo);
     return this.sessions.withdraw([...own, ...again], why);
   }
@@ -3379,7 +3387,14 @@ export class Runtime {
       seen.add(specPath);
       const records = this.core.all<{ state: string; runId: string | null }>('SELECT state, run_id AS runId FROM slices WHERE spec_path = ?', specPath);
       const record = records[0];
-      if (!record || records.length !== 1) {
+      if (!record) {
+        // (a slice deleted with its card open: nothing is left to answer it for, unless a job of it is still at work)
+        if (!this.orchestration.listRuns().some((run) => run.state === 'active' && run.specPath?.replace(/\\/g, '/') === specPath)) {
+          this.endSliceQuestions(specPath, 'the slice was deleted');
+        }
+        continue;
+      }
+      if (records.length !== 1) {
         continue;
       }
       const why = !record.runId ? 'the slice was put back to Planned' : record.state === 'stopped' ? 'the slice was stopped' : record.state === 'done' ? 'the slice was merged' : undefined;
