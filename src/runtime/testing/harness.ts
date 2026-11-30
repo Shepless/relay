@@ -138,6 +138,8 @@ export class TestWorld {
       commandShell: 'none',
       requiredReviewersFor: (files) => this.requiredReviewers(files),
       slicePlan: (cwd, specPath) => this.slicePlan(cwd, specPath),
+      // (never the owner's own: a test writes this one when it is about Antigravity's setting)
+      antigravitySettings: path.join(this.dir, 'antigravity-settings.json'),
       riskRules: (project) => this.riskRules(project),
       roadmapStatus: () => this.roadmap,
       preambleFor: () => this.preamble,

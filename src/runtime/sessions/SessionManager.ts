@@ -95,6 +95,12 @@ export interface SessionManagerDeps {
    * however many cards show it, and answering one answers them all.
    */
   twinsOf?(sessionId: string, item: Item): { sessionId: string; item: Item }[];
+  /**
+   * Whether Relay can hold a chat on this AI tool to read only: it asks Relay before it writes, so a write can be
+   * refused. False for Antigravity set to "always-proceed" (read from its settings each time; `antigravitySettings.ts`).
+   * Left out: every tool can.
+   */
+  keepsReadOnly?(runnerKind: string): boolean;
 }
 
 /** Where a chat runs when that is not simply its agent's own AI tool and model, and why. */
@@ -587,15 +593,15 @@ export class SessionManager {
   }
 
   /**
-   * A chat that may only read, outside a job's copy (Lead, a chat in the project folder), is never run on an AI tool
-   * that cannot be held to read only (`AcpDialect.keepsReadOnly`): such a tool runs commands and edits without asking,
-   * and a write outside the project is seen by no check. It moves to the next option of its agent's list that can be
-   * held, and one line says so ("Lead runs on Claude Code here: Antigravity cannot be kept read-only"). With no such
-   * option it is not started, and the line says what to do. A chat in a copy is checked after each reply as before.
+   * A chat that may only read (Lead, a chat in the project folder, a reviewer) is never run on an AI tool that cannot
+   * be held to read only (`keepsReadOnly`: Antigravity set to "always-proceed"): such a tool runs commands and edits
+   * without asking, and a write outside the project is seen by no check. It moves to the next option of its agent's
+   * list that can be held, and one line says so ("Lead runs on Claude Code here: Antigravity cannot be kept
+   * read-only"). With no such option, or only one out of usage, it is not started, and the line says what to do.
    */
   private holdToReadOnly(session: Session): { session: Session; moved: boolean } | { problem: string } {
-    const holds = (kind: string) => dialectFor(kind).keepsReadOnly !== false;
-    if (holds(session.runnerKind) || session.worktreeId || this.accessOf(session) !== 'read') {
+    const holds = (kind: string) => this.deps.keepsReadOnly?.(kind) !== false;
+    if (this.accessOf(session) !== 'read' || holds(session.runnerKind)) {
       return { session, moved: false };
     }
     const { journal } = this.deps;

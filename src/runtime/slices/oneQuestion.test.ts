@@ -160,10 +160,17 @@ suite('Lead only reads, on every AI tool', function () {
     return String(items(session).at(-1)?.payload.text);
   };
 
+  /** Antigravity's own setting, as the owner's settings file would say it (the test's own file, never the owner's). */
+  const agySays = (toolPermission: string) => fs.writeFileSync(path.join(world.dir, 'antigravity-settings.json'), JSON.stringify({ model: 'Gemini 4 Neon (Medium)', toolPermission }));
+  /** Permission requests as agy 1.5.20 sends them with "request-review" (measured 2026-11-30): the command line in `CommandLine`, "Allow" once or "Deny". */
+  const AGY_OPTIONS = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }];
+  const agyAsks = (command: string) => ({ title: command, kind: 'execute', commandLine: command, options: AGY_OPTIONS });
+
   setup(() => {
     world = new TestWorld();
     world.permissions = 'auto';
-    world.settings = { Lead: { access: 'read' } };
+    world.settings = { Lead: { access: 'read' }, Critic: { access: 'read' } };
+    world.routeFor = (agentName) => ({ runner: 'Antigravity', runnerKind: 'antigravity', model: 'gemini-4-neon', why: `${agentName} runs on Antigravity here.`, tag: 'on Antigravity' });
   });
   teardown(() => world.shutdown());
 
@@ -182,8 +189,32 @@ suite('Lead only reads, on every AI tool', function () {
     assert.equal(await asked(coder, { title: 'echo probe > made.txt', kind: 'execute', command: 'echo probe > made.txt' }), 'permission: allow ok');
   });
 
-  test('a read-only Lead is never run on a tool that cannot be held to it (Antigravity): it moves to the next option that can, and says so in one line; with none, it is not started', async () => {
-    world.routeFor = (agentName) => (agentName === 'Lead' || agentName === 'Coder' ? { runner: 'Antigravity', runnerKind: 'antigravity', model: 'gemini-4-neon', why: 'Fable is at its limit, so it runs on Antigravity here.', tag: 'fable at its limit' } : undefined);
+  test('Antigravity set to request review: Lead and reviewers stay on it; every request is answered at once by the access rule (a builder\'s allowed, a read-only chat\'s write refused, a plain read allowed), and nothing waits for the owner', async () => {
+    agySays('request-review');
+    runtime = world.open();
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const critic = value(await runtime.sessions.open({ agentName: 'Critic', runnerKind: 'generic', cwd: world.dir }));
+    const coder = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir }));
+    assert.deepEqual([lead, critic, coder].map((session) => runtime.journal.getSession(session.id)?.runnerKind), ['antigravity', 'antigravity', 'antigravity']);
+    for (const session of [lead, critic]) {
+      for (const command of ['mv "$GEN/raw_hunyuan_backups" "$GEN/raw_3d_backups"', 'find "$GEN" -maxdepth 2 -name "*anatomy-keys*" -print -delete', 'echo probe > /tmp/outside.txt']) {
+        assert.equal(await asked(session, agyAsks(command)), 'permission: deny ok', command);
+      }
+      assert.equal(await asked(session, { title: 'File made.txt', kind: 'edit', options: AGY_OPTIONS }), 'permission: deny ok');
+      assert.equal(await asked(session, agyAsks('ls -la')), 'permission: allow ok');
+      // (Relay's own tools, as Antigravity titles them, are allowed at every level)
+      assert.equal(await asked(session, { title: 'Run mcp_relay_roadmap_status', kind: 'other', options: AGY_OPTIONS }), 'permission: allow ok');
+    }
+    assert.equal(await asked(coder, agyAsks('echo probe > made.txt')), 'permission: allow ok');
+    assert.equal(await asked(coder, { title: 'File made.txt', kind: 'edit', options: AGY_OPTIONS }), 'permission: allow ok');
+    // Nothing was put to the owner, and no chat waits on them
+    assert.equal(world.events('question.asked').length, 0);
+    assert.deepEqual([lead, critic, coder].map((session) => runtime.journal.getSession(session.id)?.state), ['idle', 'idle', 'idle']);
+    assert.equal(runtime.health.check(Date.now() + 3_600_000).some((finding) => /always proceed/.test(finding.what)), false);
+  });
+
+  test('a read-only chat is never run on a tool that cannot be held to it (Antigravity set to always proceed): Lead and reviewers move to the next option that can, and say so in one line; with none, they are not started; Health says why', async () => {
+    agySays('always-proceed');
     world.nextRouteFor = (session, tried) => (tried?.length ? undefined : { runner: 'Claude Code', runnerKind: 'generic', model: 'opus', why: '', tag: '', sameTool: false, room: true, from: { runner: 'Antigravity', model: 'gemini-4-neon' } });
     runtime = world.open();
     const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
@@ -192,6 +223,10 @@ suite('Lead only reads, on every AI tool', function () {
     assert.ok(items(lead).some((item) => item.kind === 'notice' && item.payload.text === 'Lead runs on Claude Code · opus here: Antigravity cannot be kept read-only.'));
     // There, what writes is refused as on any tool that asks
     assert.equal(await asked(lead, { title: 'rm -rf build', kind: 'execute', command: 'rm -rf build' }), 'permission: reject ok');
+    // A reviewer is held the same way
+    const critic = value(await runtime.sessions.open({ agentName: 'Critic', runnerKind: 'generic', cwd: world.dir }));
+    assert.equal(runtime.journal.getSession(critic.id)?.runnerKind, 'generic');
+    assert.ok(runtime.health.check(Date.now() + 3_600_000).some((finding) => finding.what === 'Antigravity is set to always proceed, so Relay cannot keep its read-only chats from writing; Lead and reviewers run elsewhere.'));
     // An agent that may change files stays where it was routed
     const coder = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir }));
     assert.equal(runtime.journal.getSession(coder.id)?.runnerKind, 'antigravity');

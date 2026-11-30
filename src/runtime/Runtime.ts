@@ -55,6 +55,7 @@ import { SliceRuns } from './slices/SliceRuns';
 import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { SliceQuestions } from './slices/SliceQuestions';
+import { antigravityHoldsReadOnly, antigravityToolPermission } from './acp/dialects/antigravitySettings';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory, planTaken } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
@@ -168,6 +169,8 @@ export interface RuntimeDeps {
   /** A project's budget for its full test run, in minutes (`tests.fullRunBudget`). */
   fullRunBudget?(project: string): number;
   /** How a slice's plan says it is built: its title, the paths it may change, and the reviewers the Lead named in it. */
+  /** Antigravity's own settings file, read (never written) for its `toolPermission`. Left out: the owner's, under the home folder. */
+  antigravitySettings?: string;
   slicePlan?(cwd: string, specPath: string): { title?: string; /** What it is for, in its plan's one sentence. */ outcome?: string; /** The done slice it changes (Request changes). */ follows?: string; lanes: string[]; reviewers: string[]; /** The done slice it takes back out (Revert, stage 5). */ reverts?: string; /** The backup of the owner's data to put back once it is in. */ restoreData?: string } | undefined;
   /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
   riskRules?(project: string): RiskRules;
@@ -489,6 +492,14 @@ export class Runtime {
       asideFor: (session) => this.projectChats.untold(session.id),
       // (a slice's question is one question, however many cards show it: answering one answers them all)
       twinsOf: (sessionId, item) => this.sliceQuestions.twins(sessionId, item),
+      // (Antigravity asks before it acts only when its own setting says so: read each time, and said in Health when it does not)
+      keepsReadOnly: (runnerKind) => {
+        if (runnerKind !== 'antigravity' || antigravityHoldsReadOnly(antigravityToolPermission(deps.antigravitySettings))) {
+          return true;
+        }
+        this.health.note({ kind: 'agent_guard', severity: 'warning', what: 'Antigravity is set to always proceed, so Relay cannot keep its read-only chats from writing; Lead and reviewers run elsewhere.', count: 1, ids: [] }, this.now());
+        return false;
+      },
       // (for an agent started fresh in a chat: the roadmap and where each slice stands, as its own tool would read it)
       stateFor: (session) => roadmapOf((session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? undefined),
       mcpServersFor: (session) => [
