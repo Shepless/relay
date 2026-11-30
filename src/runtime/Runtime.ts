@@ -45,7 +45,7 @@ import { NewCore } from './core/NewCore';
 import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, pullForward, type UpToDate } from './core/update';
 import { Pipeline } from './core/pipeline';
-import { activityOfLog, approvedOf, heldOf, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
+import { activityOfLog, approvedOf, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, stepsOf, timesOf, triesOf } from './core/sliceLog';
 import { heldToBuild, outsideSaid, putRightSaid } from '../shared/core';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
@@ -69,6 +69,7 @@ import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
+import { numberOf } from '../shared/sliceTag';
 import { Blobs } from './store/Blobs';
 import { movePayloads, reclaimSpace, sweepBlobs } from './store/payloadMove';
 import { Worktrees } from './worktrees/Worktrees';
@@ -1725,6 +1726,12 @@ export class Runtime {
         return found && said.size ? { ...found, files: found.files.map((file) => ((one) => (one ? { ...file, who: one.who, why: one.why } : file))(said.get(file.path))) } : found;
       },
       'slice.activity': (params) => this.coreActivity(params.project, params.specPath, params.plan) ?? activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan),
+      // (its timeline: the same Activity, grouped by its steps, `stepsOf`; a slice of the new core's with its times and goes)
+      'slice.steps': (params) => {
+        const record = this.sliceRecords.get(params.project, params.specPath);
+        const core = this.coreActivity(params.project, params.specPath, params.plan);
+        return core && record ? stepsOf(core, { events: this.pipeline.log.of(record.id), now: this.now(), checks: params.plan?.checks }) : stepsOf(activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan));
+      },
       'file.history': (params) => fileHistory({ fileChanges: this.fileChanges, store: this.orchestration, specOf: (sliceId) => this.sliceRecords.specOf(sliceId) }, params.project, params.path),
       'git.job': async (params) => {
         const run = this.orchestration.getRun(params.runId);
@@ -2111,8 +2118,16 @@ export class Runtime {
       return sessionId && this.journal.getSession(sessionId) && !this.journal.isInternal(sessionId) ? sessionId : null;
     };
     const events = this.pipeline.log.of(record.id);
-    // (its first line is the plan it was built from, as for any slice: `planTaken`)
-    return [...(plan && events.length ? [planTaken(events[0].at, plan)] : []), ...activityOfLog(events, kept)];
+    // (its first line is the plan it was built from, as for any slice: `planTaken`, with what its list adds: the files
+    // it may change, and who checks it)
+    const begun = events.find((event): event is Extract<(typeof events)[number], { kind: 'begun' }> => event.kind === 'begun');
+    const taken = plan && events.length ? planTaken(events[0].at, plan) : undefined;
+    if (taken && begun) {
+      const lanes = begun.data.lanes;
+      const said = ['built it from its plan as it stood', [plan?.checks ? `${plan.checks} check${plan.checks === 1 ? '' : 's'}` : '', lanes.length ? `${lanes.length} file${lanes.length === 1 ? '' : 's'} it may change` : '', begun.data.reviewers.length ? `checked by ${begun.data.reviewers.join(' and ')}` : ''].filter(Boolean).join(', ')].filter(Boolean).join(': ');
+      Object.assign(taken, { parts: [{ words: said }], text: said, detail: { ...(taken.detail ?? {}), ...(lanes.length ? { files: lanes.map((path) => ({ path, added: 0, removed: 0, why: null })) } : {}) } });
+    }
+    return [...(taken ? [taken] : []), ...activityOfLog(events, kept)];
   }
 
   private async sliceEnded(record: SliceRecord): Promise<void> {
@@ -2206,7 +2221,7 @@ export class Runtime {
     }
     const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
     const held = heldOf(events);
-    return { ...shown, approved: approvedOf(events), view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), review: reviewOf(events), times: timesOf(events, this.now()) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(this.newCore.view(record.project), this.now()) } : {}) };
+    return { ...shown, approved: approvedOf(events), view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), review: reviewOf(events), times: timesOf(events, this.now()), now: nowSaid(events) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(this.newCore.view(record.project), this.now()) } : {}) };
   }
 
   /**
@@ -2243,10 +2258,18 @@ export class Runtime {
       ...(core ? { core } : {}),
     });
     if (started.ok) {
+      // (a slice of the new core: its builder at work on the clash is a line of its list, from when it starts)
+      const step = core && input.whileMerging ? { role: 'merge' as const, step: core.step, taskId: started.value.taskId, agent: input.agent } : undefined;
+      if (step) {
+        this.pipeline.mergeLogged(input.run.id, 'agent_started', { ...step, reason: 'clash' });
+      }
       const event = await started.value.ended;
       const sessionId = event.kind === 'reported' ? event.sessionId : this.orchestration.getDispatch(started.value.dispatchId)?.sessionId;
       if (sessionId) {
         await this.sessions.settled(sessionId);
+      }
+      if (step) {
+        this.pipeline.mergeLogged(input.run.id, 'agent_ended', { ...step, ok: event.kind === 'reported', ...(event.kind === 'reported' ? {} : { why: event.reason }), ...(sessionId ? { sessionId } : {}) });
       }
     }
     this.core.log.info('clash.settle_ended', { runId: input.run.id, started: started.ok });
@@ -2282,10 +2305,19 @@ export class Runtime {
     if (!started.ok) {
       return null;
     }
+    // (a slice of the new core: its builder at work on the failure is a line of its list, from when it starts)
+    const step = core && input.whileMerging ? { role: 'merge' as const, step: core.step, taskId: started.value.taskId, agent: input.agent } : undefined;
+    if (step) {
+      this.pipeline.mergeLogged(input.run.id, 'agent_started', { ...step, reason: 'repair' });
+    }
     const event = await started.value.ended;
     const sessionId = event.kind === 'reported' ? event.sessionId : this.orchestration.getDispatch(started.value.dispatchId)?.sessionId;
     if (sessionId) {
       await this.sessions.settled(sessionId);
+    }
+    if (step) {
+      const said = event.kind === 'reported' ? event.summary.trim().split('\n')[0].slice(0, 300) : '';
+      this.pipeline.mergeLogged(input.run.id, 'agent_ended', { ...step, ok: event.kind === 'reported', ...(event.kind === 'reported' ? {} : { why: event.reason }), ...(sessionId ? { sessionId } : {}), ...(said ? { said } : {}) });
     }
     this.core.log.info('failure.repair_ended', { runId: input.run.id, reported: event.kind === 'reported' });
     if (core && event.kind === 'reported') {
@@ -2638,6 +2670,31 @@ export class Runtime {
   /** The top of each job's commit, once worked out (`sliceSubject`). */
   private readonly subjects = new Map<string, string>();
 
+  /**
+   * What was merged into main since a commit (a slice's copy started there): how many commits, and which of them are
+   * slices of the project, by their numbers, oldest first. With files, only the commits that changed them.
+   */
+  private async mergedSince(project: string, base: string, files: string[] = []): Promise<{ commits: number; slices: { tag: string; title: string; commit: string; at: number | null }[] } | undefined> {
+    const main = await this.newCore.mainOf(project);
+    if (!main || !base) {
+      return undefined;
+    }
+    const listed = await this.gitRunner.run(project, ['rev-list', `${base}..${main}`, ...(files.length ? ['--', ...files] : [])]);
+    if (listed.code !== 0) {
+      return undefined;
+    }
+    const commits = listed.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+    const slices = this.sliceRecords
+      .list(project)
+      .filter((record) => !!record.mergeCommit && commits.some((commit) => commit.startsWith(record.mergeCommit as string)))
+      .sort((a, b) => (a.mergedAt ?? 0) - (b.mergedAt ?? 0))
+      .map((record) => {
+        const file = nodePath.posix.basename(record.specPath);
+        return { tag: numberOf({ specFile: file, specPath: record.specPath }, 0), title: this.milestones.forSpec(project, record.specPath)?.titles?.[record.specPath] ?? file.replace(/\.md$/i, ''), commit: record.mergeCommit as string, at: record.mergedAt };
+      });
+    return { commits: commits.length, slices };
+  }
+
   private async landCore(run: Run, worktree: Worktree, title: string): Promise<LandResult> {
     const worktrees = this.worktrees as Worktrees;
     const runId = run.id;
@@ -2650,17 +2707,28 @@ export class Runtime {
     }
     const builder = this.builderOf(runId);
     const tried: { agent: string; said: string }[] = [];
+    // Main moved on since its copy started: which slices were merged since, said in its list as the merge begins
+    const base = this.pipeline.baseOf(runId) || worktree.baseCommit;
+    const since = await this.mergedSince(project, base);
+    if (since?.commits) {
+      this.pipeline.mergeLogged(runId, 'merge', { step: 'behind', base, commits: since.commits, slices: since.slices });
+    }
     /** The copy brought up to date on main; a clash is settled by the builder. False when it could not be. */
     const upToDate = async (clash: string[]): Promise<boolean> => {
       if (!builder) {
         return false;
       }
+      // (the clash is in its list as it is found, with the slices merged since that changed the same files)
+      const touched = await this.mergedSince(project, base, clash);
+      this.pipeline.mergeLogged(runId, 'merge', { step: 'clash', files: clash, ...(touched?.slices.length ? { with: touched.slices.map((slice) => slice.tag) } : {}) });
       const named = `${clash.slice(0, 3).join(', ')}${clash.length > 3 ? ` and ${clash.length - 3} more` : ''}`;
       this.orchestration.setLanding(runId, { state: 'adding', files: clash, text: `settling a clash in ${named}, then the tests again` });
       const settled = await this.settleClash({ run, worktreeId: worktree.id, agent: builder, what: title, files: clash, whileMerging: true });
       this.sliceRecords.clashed(runId, clash, settled);
-      // (said in the slice's own list: a clash that was settled is otherwise seen nowhere)
-      this.pipeline.mergeNoted(runId, settled ? `it changes ${named}, which work merged before it changed too: ${builder} settled the clash in its own copy` : `it changes ${named}, which work merged before it changed too: ${builder} could not settle the clash`);
+      // (settled: said in the slice's own list. Not settled: the merge ends on the clash, and the pipeline says that)
+      if (settled) {
+        this.pipeline.mergeLogged(runId, 'merge', { step: 'settled', files: clash });
+      }
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       return settled;
     };
@@ -2673,11 +2741,15 @@ export class Runtime {
         message: message(),
         runId,
         test: async (copy) => {
+          // (said in the slice's list as the run begins, so its line says it while the tests run)
+          const command = this.newCore.testCommand(project);
+          this.pipeline.mergeLogged(runId, 'merge', { step: 'testing', ...(command && command !== 'none' ? { command } : {}) });
           const checked = await this.checks.run({ runId, cwd: copy, askSessionId: run.coordinatorSessionId, project, find: false });
-          // (what was run on the merged result is in the slice's own list: its Activity says it, under Merged)
+          // (what was run on the merged result is in the slice's own list: its Activity says it, under Merged. What failed
+          // is read from the whole output, as for its builder's runs: the failing tests by name first)
           if (checked.kind === 'ran') {
             const check = checked.check;
-            this.pipeline.mergeTested(runId, { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp ?? '', passed: check.passCount, failed: check.failCount, ...(check.state === 'not_started' ? { cannotStart: true } : {}), ...(check.state === 'passed' ? {} : { tail: checked.tail.slice(-4000) }) });
+            this.pipeline.mergeTested(runId, { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp ?? '', passed: check.passCount, failed: check.failCount, ...(check.state === 'not_started' ? { cannotStart: true } : {}), ...(check.state === 'passed' ? {} : { tail: checked.report.slice(0, 6000), ...(checked.failures.length ? { failures: checked.failures.slice(0, 50) } : {}), ...(checked.output ? { output: checked.output } : {}) }) });
           }
           if (checked.kind === 'ran' && checked.check.state === 'not_started') {
             // (the command cannot even start in a fresh copy: the recipe's fault, not the slice's. The baseline is run again, and says so)
@@ -2754,8 +2826,8 @@ export class Runtime {
         return { state: 'tests_failed', files: [], text: result.output.slice(-2000), tried };
       }
       tried.push({ agent: builder, said });
-      // (said in the slice's own list: between the tests that failed there and the tests that passed, who looked and what it found)
-      this.pipeline.mergeNoted(runId, `the tests failed on the merged result: ${builder} looked, in its own copy. ${said.split('\n')[0].slice(0, 300)}`);
+      // (who looked and what it found is in the slice's own list already, between the tests that failed and the next
+      // run: its go at the failure, with its first sentence, `repair`)
       await worktrees.commit(worktree.id, message());
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
     }

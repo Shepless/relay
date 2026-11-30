@@ -87,8 +87,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     gitGraph: { build: host('host.git.graph'), tables: ['git_actions', 'worktrees', 'runs'], topics: ['git'], everyMs: 1000, refreshMs: GIT_BACKSTOP_MS },
     // Views of one thing, by what follows the colon: a slice by its plan's path, a job by its id
     'history:': { build: hostOf('host.plan.history', 'specPath'), tables: ['slices'], topics: ['plan'] },
-    // (a slice's Activity: what its agents read and ran is in their chats' items, which change all the time: looked at every few seconds)
-    'activity:': { build: hostOf('host.slice.activity', 'specPath'), tables: ['slices', 'runs', 'tasks', 'dispatches', 'checks', 'reviews', 'loops', 'file_changes', 'review_findings'], topics: ['plan'], everyMs: 1000, refreshMs: 4000 },
+    // (a slice's timeline: what its agents read and ran is in their chats' items, which change all the time: looked at every few seconds)
+    'steps:': { build: hostOf('host.slice.steps', 'specPath'), tables: ['slices', 'runs', 'tasks', 'dispatches', 'checks', 'reviews', 'loops', 'file_changes', 'review_findings'], topics: ['plan'], everyMs: 1000, refreshMs: 4000 },
     'fileHistory:': { build: hostOf('host.file.history', 'path'), tables: ['file_changes', 'slices'], topics: ['plan'], everyMs: 1000 },
     'given:': { build: hostOf('host.plan.knowledge', 'specPath'), tables: ['knowledge_deliveries', 'slices'], topics: ['plan', 'knowledge'] },
     'job:': {

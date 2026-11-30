@@ -109,6 +109,29 @@ export const sentBackSchema = z.object({
 });
 export type SentBack = z.infer<typeof sentBackSchema>;
 
+/**
+ * Where a slice is now, in one line (`nowSaid` in src/runtime/core/sliceLog.ts, the one rule): the step's word, what is
+ * happening in it, and since when; or, once merged, how long it took. Read by its card in a chat, its drawer and
+ * Home's Working row; a Board card has it as its hover only.
+ */
+export const sliceNowSchema = z.object({
+  step: z.enum(['plan', 'build', 'test', 'check', 'merge']),
+  /** The step's word: Build, Test, Check, Merging, Merged. */
+  word: z.string(),
+  /** What is happening, with files by the last part of their path ("Coder is settling a clash in test_worker_runtime.py"). */
+  text: z.string(),
+  /** The same with whole paths: the hover. */
+  whole: z.string(),
+  /** When the part it is in began: its time counts from here. Null once merged. */
+  since: z.number().nullable(),
+  /** Something went wrong in it, and is being put right. */
+  bad: z.boolean(),
+  done: z.boolean(),
+  /** Times the step has gone round: "Merging ·2". */
+  count: z.number(),
+});
+export type SliceNow = z.infer<typeof sliceNowSchema>;
+
 /** A slice as a screen shows it: its record, with the one line that says where it is now. */
 export const sliceViewSchema = sliceRecordSchema.extend({
   /** What is happening inside its state ("tests passed, being reviewed"), without the state's own word. Empty when there is nothing to add. */
@@ -150,7 +173,9 @@ export const sliceViewSchema = sliceRecordSchema.extend({
       proof: z.string(),
       /** How its check stands, for every acceptance check at once (`reviewOf`): the reviewers rule on the whole slice. */
       review: z.object({ stage: z.enum(['none', 'checking', 'approved', 'unreviewed']), by: z.array(z.string()), findings: z.array(z.string()) }),
-      times: z.object({ startedAt: z.number().nullable(), mergedAt: z.number().nullable(), building: z.number(), testing: z.number(), checking: z.number(), held: z.number() }),
+      times: z.object({ startedAt: z.number().nullable(), mergedAt: z.number().nullable(), building: z.number(), testing: z.number(), checking: z.number(), merging: z.number().optional(), held: z.number() }),
+      /** Where it is now, in one line (`nowSaid`): the card's, the drawer's and Home's "Now:" line. */
+      now: sliceNowSchema.nullable().optional(),
     })
     .optional(),
 });
@@ -199,7 +224,7 @@ export const fileChangeRowSchema = z.object({
 export type FileChangeRow = z.infer<typeof fileChangeRowSchema>;
 
 /** What an entry of a slice's Activity says it was: its mark on the timeline. */
-export const ACTIVITY_KINDS = ['plan', 'handover', 'built', 'covers', 'passed', 'failed', 'asked', 'sentback', 'withfixes', 'ruled', 'approved', 'yours', 'youapproved', 'youchanges', 'added', 'note', 'step'] as const;
+export const ACTIVITY_KINDS = ['plan', 'handover', 'built', 'covers', 'passed', 'failed', 'asked', 'sentback', 'withfixes', 'ruled', 'approved', 'yours', 'youapproved', 'youchanges', 'added', 'note', 'step', 'clash', 'working'] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
 
 /** A piece of an Activity line: words, an agent's name, code, a commit, or lines added and removed. */
@@ -255,8 +280,40 @@ export const activityEntrySchema = z.object({
     .nullable(),
   /** What it points at: a file (a step that read one), a commit, a job. */
   links: z.object({ path: z.string().optional(), commit: z.string().optional(), runId: z.string().optional() }),
+  /** Which of the slice's steps it belongs to in its timeline (`stepsOf`), and which go at that step: the try, the round, the merge's round. */
+  stage: z.enum(['plan', 'build', 'test', 'check', 'merge']).optional(),
+  go: z.number().optional(),
+  /** How long what it says took (milliseconds), when that was measured. */
+  took: z.number().nullable().optional(),
+  /** Under way now: its time counts from `at`. */
+  live: z.boolean().optional(),
+  /** What comes next in its step, not done yet ("then: added to main"). */
+  ahead: z.boolean().optional(),
 });
 export type ActivityEntry = z.infer<typeof activityEntrySchema>;
+
+/**
+ * A slice's timeline (the Steps tab, docs/design/mockups/slice-timeline.html): its Activity grouped by its steps, Plan,
+ * Build, Test, Check and Merging, each with one line that says it whole ("44 min · 3 tries"), and inside each the
+ * goes at it, each with its own head ("Try 2", when, how long, why). Decided by `stepsOf` in src/runtime/core/sliceLog.ts.
+ */
+export const sliceStepSchema = z.object({
+  step: z.enum(['plan', 'build', 'test', 'check', 'merge']),
+  /** As the strip names it: Plan, Build, Test, Check, Merging (Merged once in). */
+  name: z.string(),
+  /** Times it has gone round, shown as "·2" on the step it is in. */
+  count: z.number(),
+  /** The step in one line: "44 min · 3 tries", "18 min · 3 runs, 1 failed", "13 min · a clash and one failed test run". */
+  sum: z.string(),
+  /** When it began. */
+  at: z.number().nullable(),
+  /** The step it is in now: open, the others folded. */
+  now: z.boolean(),
+  goes: z.array(z.object({ head: z.string().nullable(), at: z.number().nullable(), took: z.number().nullable(), why: z.string().nullable(), entries: z.array(activityEntrySchema) })),
+});
+export type SliceStep = z.infer<typeof sliceStepSchema>;
+export const sliceStepsSchema = z.array(sliceStepSchema);
+
 
 /** One change to a file, for its history: which slice and job, which agent, which try, its lines, and why. */
 export const fileHistoryRowSchema = z.object({

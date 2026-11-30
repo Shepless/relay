@@ -54,7 +54,7 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.run.restore': async ({ id }: { id: string }) => ({ problem: await plan.runRestore(id) }),
     'host.run.restartService': async ({ name }: { name: string }) => ({ problem: await plan.runRestartService(name) }),
     'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
-    'host.slice.activity': async ({ specPath }: { specPath: string }) => plan.activity(specPath),
+    'host.slice.steps': async ({ specPath }: { specPath: string }) => plan.steps(specPath),
     'host.file.history': async ({ path: file }: { path: string }) => plan.fileHistory(file),
     'host.plan.knowledge': async ({ specPath }: { specPath: string }) => {
       const root = deps.root();

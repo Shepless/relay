@@ -531,9 +531,18 @@ When it does not go through (`Runtime.landCore`):
   backup is tried again.
 - **Every run of the tests on the merged result is in the slice's list** (a `test` event marked `merged`;
   `Pipeline.mergeTested`), under Merging in its Activity ("Relay ran `npm test` on the merged result · 61
-  passed"). It is not one of the builder's three tries.
-- **Who looked when they failed there is in the list too**: a note between the run that failed and the run that
-  passed, with the builder's name and the first line of what it found (`Pipeline.mergeNoted`).
+  passed"), with the failing tests read from the whole output as for the builder's runs (`failures`, and the
+  report with them first). It is not one of the builder's three tries.
+- **The merge says what it is doing as it does it** (`Pipeline.mergeLogged`, the one way `landCore` writes to a
+  slice's list), so the slice's "Now:" line and its timeline say it while it is under way: as the merge begins,
+  `merge` `behind` when main moved on since its copy started (its base, how many commits, and the slices merged
+  since by their numbers and commits: `Runtime.mergedSince`); a clash as it is found (`merge` `clash` with its files
+  and the slices merged since that changed them; one with `text` is a clash that could not be settled); the
+  builder's go at it (`agent_started` and `agent_ended`, role `merge`, reason `clash`, step `clash#n`); `merge`
+  `settled`; `merge` `testing` as the tests begin on the merged result; and when they failed, the builder's go at
+  the failure (role `merge`, reason `repair`, step `repair#n`), its `agent_ended` carrying the first sentence of
+  what it found (`said`). Its waits for its turn (`waiting_lock`, `waiting_slot`, `gave_way`) are worded in the
+  same one place, `mergeSaid`.
 - **A merge copy that cannot be made ready** (an install that fails) is the recipe's fault, not the slice's: the
   slice's work is kept, and the baseline is run again.
 
@@ -698,7 +707,10 @@ copy's diff measured, a test run with its exit code and the end of its output, t
 asked, each verdict with its findings, each step of the merge, what holds it and why, a retry, a note from
 outside. The list is only added to. There is no other record of where the slice is: its state (`stateOf`), what
 holds it (`heldOf`), its tries (`triesOf`), its proof line (`proofOf`), its times (`timesOf`), its one-line
-progress (`progressOf`) and its Activity (`activityOfLog`) are each one pure function of the list, in that file.
+progress (`progressOf`), its Activity (`activityOfLog`), its timeline by steps (`stepsOf`), how many times the step
+it is in has gone round (`stepCountOf`) and where it is now in one line (`nowSaid`) are each one pure function of
+the list, in that file. Its times count merging on its own, from `merge` `started` until it is merged, not as
+checking.
 The slice's record keeps its old `state` column in step for the screens there are today, by one map (`shownAs`):
 Building → building, Testing → checking, Checking → reviewing (merging once its check is passed), Merged → done.
 The slice's view carries the new facts as `core` (`sliceViewSchema`).
@@ -829,9 +841,12 @@ store. For a project the new core is on for they are one system, each connection
 - **A usage limit.** A step cut off by a limit is given again on what its agent runs on next (`nextRouteFor`). With
   nothing left to run on, the slice is held as `usage` (above): it is not failed, and no question is asked about
   it. Ten waits in one go, and Relay asks.
-- **Activity.** `slice.activity` for such a slice is `activityOfLog` of its event list, after the plan's own first
-  line (`planTaken` in `src/runtime/board/activity.ts`, shared with the old path), in the entry shape and step
-  words the tab has: Plan, Build, Test, Check, Merged. What Relay did in the project folder for the slice's merge
+- **Activity and Steps.** `slice.activity` for such a slice is `activityOfLog` of its event list, after the plan's
+  own first line (`planTaken` in `src/runtime/board/activity.ts`, shared with the old path, with the files it may
+  change and who checks it), in the entry shape and step words there are: Plan, Build, Test, Check, Merged. Each
+  entry also carries the step of the timeline it belongs to and its go there, how long it took, and whether it is
+  under way or what comes next. `slice.steps` (the drawer's Steps tab) is that Activity grouped by `stepsOf`; for a
+  slice of the old path, its Activity grouped by its own step names. What Relay did in the project folder for the slice's merge
   (outside changes committed, the folder put right) is added to the list as notes when the merge ends
   (`folderNotes`, in the sentences of `outsideSaid` and `putRightSaid`).
 
@@ -1061,7 +1076,7 @@ added to a screen.
 | What a moved project's plan pages hold, and whether one was changed by hand | `PlanStore.writePages` (the rows' own words under Relay's first line; `plan_exports` holds each page's fingerprint as last written) | The records' pages; the note that says a page was written over |
 | `.relay/`: where it lives, who writes and commits it | `keepRelay` and `relayOut` in `src/runtime/worktrees/Worktrees.ts` | Every write of a plan, knowledge, receipt or agent file; a job's commit and merge; making a copy |
 | Which chats are at work, as rows | `chatsAtWork` in `src/shared/needs.ts` (a slice's own chat is shown as its slice; the project's own chat is the conversation beside the rows) | The Project page's "Working now" |
-| What happened to a slice, in order, under which step and try, and who did it | `activityOf` in `src/runtime/board/activity.ts`, from the engine's records (the slice's events, its jobs' tasks, goes, reviews and what each check found, test runs, evidence and `file_changes`); a check's step is headed with its size ("Check: Small", "Check: Normal · round 2") | The slice's Activity tab |
+| What happened to a slice, in order, under which step and try, and who did it | `activityOf` in `src/runtime/board/activity.ts`, from the engine's records (the slice's events, its jobs' tasks, goes, reviews and what each check found, test runs, evidence and `file_changes`); a check's step is headed with its size ("Check: Small", "Check: Normal · round 2") | The slice's Steps tab (grouped by `stepsOf`) |
 | Which slices and agents changed a file, when and why | `fileHistory` in `src/runtime/board/activity.ts`, from `file_changes` | The file viewer's History tab |
 | What a slice's agent at work is doing this minute | `liveStep` in `src/runtime/board/activity.ts`, given on the slice's record as `live` | `sliceProgress` (below) |
 | How a slice at work is going: its stage (its builder fixing the check's findings is still the check, fixing failing tests still the tests), what is being done in it, and when its build began; no "usually takes" | `sliceProgress` in `src/runtime/board/progress.ts`, given on the slice's record as `progress`; said by `progressOf` in `webview/app/shell/model.ts` (the stage in `standingOf`'s word, the elapsed time) | The Project page's Working rows ("Check · Coder: fixing 2 findings · 4 min") and the slice's own page. Never the Board's card: a card keeps its height (its tag, number, title and how it stands) |
@@ -1119,7 +1134,7 @@ added to a screen.
 | Where a slice of the new core is: one of six states, read from its event list | `stateOf` in `src/runtime/core/sliceLog.ts` (table `slice_log`); the old `state` column by `shownAs` | The slice's view (`core.state`), `SliceRecords.where`, every screen through the record |
 | What holds a slice of the new core where it is, and what Relay will do or needs | `heldOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.held`, its `detail` and `progress`), the Board's Failed column (held as `owner`), Needs you (the one question; none for a pull request that was closed) |
 | A slice's tries (new core): times nothing was changed, failed test runs, the round of its check, re-plans | `triesOf`, with `LIMITS`, in `src/runtime/core/sliceLog.ts` | The pipeline's moves (`afterNoChange`, `afterTestsFailed`, `afterChanges`, `nextAsk`, `noVerdictIs`), the slice's view |
-| A slice's proof line, its times and its one-line progress (new core) | `proofOf`, `timesOf`, `progressOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.proof`, `core.times`, `core.line`); a done slice's card and pull-request description (`Runtime.delivered`, `describe`); its receipt (`SliceReceiptFacts.pipeline`); `roadmap_item`. No check of such a slice is ruled on one by one |
+| A slice's proof line, its times and its one-line progress (new core) | `proofOf`, `timesOf` (merging counted on its own), `progressOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.proof`, `core.times`, `core.line`); a done slice's card and pull-request description (`Runtime.delivered`, `describe`); its receipt (`SliceReceiptFacts.pipeline`); `roadmap_item`. No check of such a slice is ruled on one by one |
 | How each acceptance check of a slice stands, and the count on its card. A slice of the new core is reviewed as a whole (the `verdict` tool), so every check stands as its check does: "Checked in code review" once the round its code came from was approved, with who approved it; "Being checked" while it is; "Not met" while a finding of a reviewer who asked for changes names it (its id, or "check N"), until a later round approves; else "Not checked yet"; "Not reviewed" when it went on without one. Never under way once merged; the Evidence tab's heading and the card count "N of M checked". Any other slice: its own ruling and evidence, "N of M met" | `reviewOf` in `src/runtime/core/sliceLog.ts` (`core.review`); `checkStandingOf` and the count `checksCounted` in `webview/app/shell/Slices.tsx` (`checkStanding` for the old path) | The slice's Evidence tab and its drawer (`Checks`), its card in a chat (`SliceCard`) |
 | What failed in a test run, and how many: found in its whole output, kept as a file beside the project's store (`test-output/<check>.log`, the newest 40): the failing tests by name with where each failed (pytest's `FAILED` lines and `FAILURES` sections, vitest's and jest's `FAIL` and `×`, mocha's numbered failures, node:test's `not ok`, TypeScript's `error TS`, and make's `*** [target]`), then the start and end of the output, then the file. The count of failures is the failures named (else the reporter's own count): one reading for both | `testFailures` and `failureReport` in `src/runtime/checks/failures.ts`; `Checks.run` (the output by `CommandRunner.run`'s `saveTo`); `parseTestCounts` reads through it | The `test` event (`tail`, `failures`, `output`), the builder's brief, the slice's Activity, Lead's re-plan request, the check's own record |
 | A builder asked to fix failing tests that changes nothing: the tests are run ONCE more on the same files (a test event marked `rerun`, not a try of the builder's). They pass: the failure was flaky, the slice carries on, and a note in its list names the flaky tests. They fail again: the builder is given the failing tests by name once more, plainly; changing nothing again, the slice is held for the owner with the failing tests' names and "Let Lead look at it" / "Stop this slice" (Lead is given what fails, and the slice is built again from its plan) | `Pipeline.building` (the `tests` diff with no files), `testing` (`rerun`) and `rerunFailed`, `buildBrief`; `triesOf` leaves a rerun out; `Pipeline.retry` (Lead's request says why) | The question, the slice's failure (`owner: 'replan'`) |
@@ -1128,7 +1143,11 @@ added to a screen.
 | Whether a slice's plan may change | `Pipeline.planMayChange` for a slice of the pipeline's (Planned, held for the owner, stopped, or a re-plan asked of Lead); else its record's state (`saveSliceFiles`) | `slice_save` with a plan (`PlanService.saveSlice`) |
 | The backup of the owner's data a Revert offers back | For a slice of the pipeline's, the `backup` event of its list (`Pipeline.backedUp`, written in `landCore`'s `beforeMove`; `Pipeline.backupOf`); for one built before, its job's words | `Runtime.delivered` (`restore`) |
 | Whether the new core may be turned off for a project | `Runtime.coreInFlight`: not while a slice is between Building and Merged (held ones too) | Settings' switch (`host.app.set`, refused with the slices named) |
-| A slice's Activity (new core) | `activityOfLog` in `src/runtime/core/sliceLog.ts`, from the event list alone, after the plan's first line (`planTaken` in `src/runtime/board/activity.ts`, the same on the old path) | `slice.activity` (`Runtime.coreActivity`) |
+| A slice's Activity (new core) | `activityOfLog` in `src/runtime/core/sliceLog.ts`, from the event list alone, after the plan's first line (`planTaken` in `src/runtime/board/activity.ts`, the same on the old path) | `slice.activity` (`Runtime.coreActivity`); `slice.steps` |
+| Where a slice is now, in one line: the step's word, what is happening in it ("main moved on (07 and 13 merged) · Coder is settling a clash in test_worker_runtime.py"), since when the part it is in began; once merged, "Plan to merged in 1 h 23 min · merging took 13 min: a clash and one failed test run" | `nowSaid` in `src/runtime/core/sliceLog.ts` (given on the view as `core.now`); the line as shown, with its time and its hover, `nowLine` in `src/shared/core.ts` | The "Now:" line (`NowLine`) of the slice's card in a chat and of its drawer and page; Home's Working row (`progressOf` in `webview/app/shell/model.ts`); a Board card's hover only, never a line on it |
+| How many times the step a slice is in has gone round: its builds, its runs of the tests, its rounds of the check, its rounds of merging (one more after each failed run on the merged result) | `stepCountOf` in `src/runtime/core/sliceLog.ts` (on `core.now.count`) | The "·2" on the step of its strip (`Steps` in `webview/app/shell/Slices.tsx`) and on its group in Steps. A slice of the old path says "Try 2 of 3" instead |
+| A slice's timeline: its Activity grouped by Plan, Build, Test, Check and Merging, each said in a line ("44 min · 3 tries", "18 min · 3 runs, 1 failed", "8 min · round 2 approved by Security"), a head for each go ("Try 2 · sent back by Check, round 1"), the step it is in open | `stepsOf` in `src/runtime/core/sliceLog.ts`, over `activityOfLog` and the event list (`timesOf`, `reviewOf`, `mergeTroubleOf`); for the old path over `activityOf`, by its step names | The drawer's Steps tab (`slice.steps`, `Timeline` in `webview/app/shell/Slices.tsx`), which took the Activity tab's place |
+| What each step of a merge is called, with what another part of the merge records (a wait for the merge lock or a test slot, giving way) | `mergeSaid` and `MERGE_WAIT` in `src/runtime/core/sliceLog.ts` | `nowSaid`, `activityOfLog` |
 | The line of a slice of the new core held for the baseline | `heldToBuild` in `src/shared/core.ts` (the two sentences of `waitsToBuild`; while a check is under way, `checkingSaid`) | `Runtime.coreOf` (`waits`), the slice's view (`detail`, `progress`) |
 | Whether a slice of the new core that passed its check is merged or put up as a pull request, and what its pull request came to | `Runtime.landOrPutUp` (`pullRequestMode`, `PullRequests`) | `Pipeline.merging` (`merge: put_up`, `pr_closed`); the slice's view (`pullRequest`, `failure.owner` `closed`) |
 | Whether a slice of the new core waits for usage, and when it carries on | `Pipeline.holdForUsage` (its agent is out, and `nextRouteFor` gives nothing); `Pipeline.carryOn`, asked by `Runtime.carryOnAfterLimit` | The slice's view (held as `usage`); the limit's card is `stoppedByLimit`, unchanged |

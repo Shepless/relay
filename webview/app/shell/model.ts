@@ -6,6 +6,7 @@ import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, mi
 import { chatTitle } from '../../../src/shared/title';
 import type { ReplyLink } from '../../../src/shared/touched';
 import { numberOf, tagOf } from '../../../src/shared/sliceTag';
+import { lastedSaid, nowLine } from '../../../src/shared/core';
 import type { DeckAsk } from '../next/Needs';
 
 /**
@@ -534,8 +535,7 @@ export function linksOf(entry: Pick<SliceEntry, 'slice'>, entries: SliceEntry[])
 
 /** How long something has been going, in a few characters ("4 min", "1 h 12 min"). Never an estimate of what is left. */
 export function lastedOf(since: number, now: number): string {
-  const minutes = Math.floor(Math.max(0, now - since) / 60_000);
-  return minutes < 60 ? `${Math.max(1, minutes)} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+  return lastedSaid(since, now);
 }
 
 /**
@@ -544,8 +544,15 @@ export function lastedOf(since: number, now: number): string {
  * from the engine's one rule (`sliceProgress`, on its record as `progress`). The Board's card does not say it: a card
  * keeps its height (the owner, 2026-11-30).
  */
-export function progressOf(entry: SliceEntry, now: number): { line: string; doing: string | null; lasted: string | null } {
+export function progressOf(entry: SliceEntry, now: number): { line: string; doing: string | null; lasted: string | null; title?: string } {
   const progress = entry.slice.record?.progress;
+  // (a slice of the new core: the words of its "Now:" line, `nowSaid`, the one rule the card and the drawer read too)
+  const said = entry.slice.record?.core?.now;
+  if (said && !said.done) {
+    const shown = nowLine(said, now);
+    const since = progress?.since ?? entry.slice.record?.core?.times.startedAt ?? null;
+    return { line: shown.text, doing: said.text, lasted: since !== null ? lastedOf(since, now) : null, title: `${said.word} · ${said.whole}` };
+  }
   const word = standingOf(progress ? { ...entry, phase: STATE_PHASE[progress.stage] } : entry).word;
   return { line: [word, progress?.doing].filter(Boolean).join(' · '), doing: progress?.doing ?? null, lasted: progress ? lastedOf(progress.since, now) : null };
 }
