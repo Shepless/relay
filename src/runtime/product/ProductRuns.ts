@@ -914,6 +914,13 @@ export class ProductRuns {
       this.deps.log.info('product.backup_skipped', { why: 'not_running' });
       return { note: 'no backup of your data was taken: the product was not running' };
     }
+    // The service that holds the data is not running (the product counts as running while other services are up):
+    // there is no live data to protect either, so it is merged at once, as for a product that is not running
+    const down = serviceDown(unsafe, this.recipe(project).recipe?.backup);
+    if (down) {
+      this.deps.log.info('product.backup_skipped', { why: 'service_down' });
+      return { note: `no backup of your data was taken: its database (${down}) was not running` };
+    }
     if (tries + 1 >= BACKUP_TRIES) {
       this.deps.log.warn('product.backup_given_up', { tries: tries + 1 });
       return { note: `NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE. Relay tried ${tries + 1} times and each failed. ${unsafe}. Back it up from the Run page before you use what this slice changed` };
@@ -1299,4 +1306,25 @@ function sizeOf(dir: string): number {
 function backupSeq(id: string): number {
   const match = /Z-(\d+)$/.exec(id);
   return match ? Number(match[1]) : 1;
+}
+
+/**
+ * The service a backup needs that is not running, as Docker Compose says it ("service \"db\" is not running", "no such
+ * service: db", "container … is not running"), named by Compose or by the backup command's `exec`/`run <service>`.
+ * Undefined when the backup failed for another reason.
+ */
+export function serviceDown(said: string, command: string | undefined): string | undefined {
+  const named = /service "?([\w.-]+)"? is not running/i.exec(said)?.[1] ?? /no such service:? "?([\w.-]+)/i.exec(said)?.[1];
+  if (named) {
+    return named;
+  }
+  if (!/\bis not running\b/i.test(said)) {
+    return undefined;
+  }
+  // ("docker compose exec -T db pg_dump …": the first word after exec or run and its flags)
+  const words = (command ?? '').split(/\s+/);
+  const at = words.findIndex((word, index) => (word === 'exec' || word === 'run') && words.slice(0, index).some((one) => /compose$/.test(one)));
+  // (flags that take a value: -u, -e, -w and their long forms)
+  const service = at >= 0 ? words.slice(at + 1).find((word, index, rest) => !word.startsWith('-') && !/^(-u|--user|-e|--env|-w|--workdir)$/.test(rest[index - 1] ?? '')) : undefined;
+  return service ?? 'its service';
 }

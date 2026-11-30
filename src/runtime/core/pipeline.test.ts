@@ -8,6 +8,7 @@ import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import { TestWorld } from '../testing/harness';
 import { LocalTestSlots, runsAtOnce, SlotQueue } from './testSlots';
+import { serviceDown } from '../product/ProductRuns';
 import { activityOfLog, checkQuestion, isWait, plainSentence, afterChanges, afterNoChange, afterTestsFailed, approvedOf, heldOf, milestoneAllMerged, nextAsk, noVerdictIs, outcomeOf, progressOf, proofOf, reviewOf, shownAs, stateOf, timesOf, triesOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
 
 async function waitFor(what: string, check: () => boolean, ms = 30000): Promise<void> {
@@ -391,6 +392,21 @@ suite('The new core: the slice pipeline', function () {
     assert.deepEqual(questions(), []);
   });
 
+  test('the product runs but the service that holds its data is down (tiktok, Side Requests 09: "service \\"db\\" is not running"): no live data to protect, so it is merged at once, with a quiet note', async () => {
+    fs.mkdirSync(path.join(fs.realpathSync(world.dir), 'records'), { recursive: true });
+    fs.writeFileSync(path.join(fs.realpathSync(world.dir), 'records', 'run.json'), JSON.stringify({ start: 'make dev', stop: 'make stop', url: 'http://localhost:5199', backup: 'docker compose exec -T db pg_dump -U app app' }));
+    tests.others['docker compose exec -T db pg_dump -U app app'] = { code: 1, tail: 'service "db" is not running' };
+    world.ports[5199] = { pid: '4242', command: 'node server.js' };
+    await startOn();
+    await build();
+    await merged();
+    assert.equal(tests.calls.filter((call) => call.command.includes('pg_dump')).length, 1, 'tried once');
+    assert.equal(kinds().includes('held:retrying'), false, kinds().join(' '));
+    assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text), ['no backup of your data was taken: its database (db) was not running']);
+    assert.equal(record()?.state, 'done');
+    assert.deepEqual([serviceDown('Error: no such service: postgres', undefined), serviceDown('container wan-db-1 is not running', 'docker compose -f x.yml exec -T -u postgres db pg_dumpall'), serviceDown('pg_dump: error: out of disk', 'docker compose exec -T db pg_dump')], ['postgres', 'db', undefined]);
+  });
+
   test('the product is running and its backup fails: the merge is held and tried again by itself, three goes; then it is merged with a loud note, and the owner is never asked', async () => {
     fs.mkdirSync(path.join(fs.realpathSync(world.dir), 'records'), { recursive: true });
     fs.writeFileSync(path.join(fs.realpathSync(world.dir), 'records', 'run.json'), JSON.stringify({ start: 'make dev', stop: 'make stop', url: 'http://localhost:5199', backup: 'make backup' }));
@@ -404,7 +420,11 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(kinds().filter((kind) => kind === 'merge:blocked').length, 2, kinds().join(' '));
     assert.equal(kinds().filter((kind) => kind === 'held:retrying').length, 2);
     const held = events().find((event): event is LogEvent<'held'> => event.kind === 'held');
-    assert.equal(held?.data.text, 'Your data could not be backed up: pg_dump: error: out of disk So it was not merged: Relay tries again by itself.');
+    assert.equal(held?.data.text, 'Your data could not be backed up: pg_dump: error: out of disk.');
+    assert.equal(held?.data.will, 'Relay tries again by itself.');
+    // (each try said once in its Activity, by its hold, in one grammatical line)
+    const said = activityOfLog(events()).map((entry) => entry.text).filter((text) => /backed up/i.test(text));
+    assert.deepEqual(said.slice(0, 2), ['your data could not be backed up: pg_dump: error: out of disk. Relay tries again by itself.', 'your data could not be backed up: pg_dump: error: out of disk. Relay tries again by itself.']);
     assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text), ['NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE. Relay tried 3 times and each failed. Your data could not be backed up: pg_dump: error: out of disk. Back it up from the Run page before you use what this slice changed']);
     assert.deepEqual(questions(), []);
     assert.equal(record()?.state, 'done');

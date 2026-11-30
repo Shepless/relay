@@ -3009,7 +3009,8 @@ export class Runtime {
     const backed = await this.product.backupBeforeMerge(project, title, tries);
     if (backed && 'hold' in backed) {
       this.projectState.set(key, tries + 1);
-      return `${backed.hold} So it was not merged: Relay tries again by itself.`;
+      // (one sentence ending in a full stop; what Relay will do is the hold's own `will`, said once)
+      return `${backed.hold.replace(/[.\s]*$/, '.')} So it was not merged.`;
     }
     if (tries) {
       this.projectState.set(key, undefined);
