@@ -1,7 +1,7 @@
 import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { Menu, Select, memoryPercent } from '../kit';
+import { Menu, Select, memoryPercent, type DetailTarget } from '../kit';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
@@ -20,7 +20,7 @@ import type { TurnBlock } from './model';
 import { TurnView, type WorkerView } from './Items';
 import { buildTranscript, chatStatus, exchangesOf, readHelping, withOpenQuestionsLast, type Helping } from './model';
 import { ExchangeView, type ExchangeActions } from './Exchange';
-import { mergeTranscript, type Kept } from './transcript';
+import { liveCaughtUp, mergeTranscript, placeDelta, withLive, type Kept, type LiveText } from './transcript';
 import { stepTitle } from '../../../src/shared/steps';
 
 /** What a chat shown inside Relay's own window hands back to Relay: nothing it links to opens a tab of its own. */
@@ -39,6 +39,11 @@ export interface ChatInside {
   linkOf?: ExchangeActions['linkOf'];
   /** Agents, where a note from Relay about agent files leads. */
   openAgents?(): void;
+  /**
+   * The one route to a thing's detail (kit/Detail.tsx): the drawer, or the Viewer for a file. `openSlice`, `openJob`,
+   * `openFile` and `openSliceOfRun` above go through it; nothing in a chat opens a dialog of its own for detail.
+   */
+  openDetail?(target: DetailTarget): void;
 }
 
 /** The AI tools by the names the owner knows them by, for the chip beside the message box. */
@@ -115,8 +120,34 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       return load(true);
     }
     kept.current = next;
+    liveCaughtUp(live.current, next);
     setData(next);
   }, [bridge, sessionId, !inside]);
+
+  // A reply as it is written: its words come on the live line the moment its AI tool sends them, and are drawn at the
+  // next frame on top of what is held, ahead of the store (transcript.ts, `withLive`). Nothing is read for them
+  const live = useRef(new Map<string, LiveText>());
+  const [liveAt, setLiveAt] = useState(0);
+  useEffect(() => {
+    live.current = new Map();
+    setLiveAt(0);
+    if (!sessionId || !bridge.onStream) {
+      return;
+    }
+    let frame = 0;
+    const off = bridge.onStream((delta) => {
+      if (delta.sessionId !== sessionId || !placeDelta(live.current, delta, kept.current?.session.id === sessionId ? kept.current.byId.get(delta.itemId) : undefined)) {
+        return;
+      }
+      // (at most one drawing a frame, however many deltas came in it)
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        setLiveAt((at) => at + 1);
+      });
+    });
+    return () => (off(), cancelAnimationFrame(frame));
+  }, [bridge, sessionId]);
+  const shownData = useMemo(() => (data ? withLive(data, live.current) : data), [data, liveAt]);
 
 
   const loadWorkers = useCallback(async () => {
@@ -187,10 +218,12 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       return () => (cancelAnimationFrame(frame), later.forEach(clearTimeout));
     }
     return undefined;
-  }, [data, sessionId]);
+    // (and as a reply's live words come in)
+  }, [data, sessionId, liveAt]);
 
   // (grouped by reply once, for both ways a chat is drawn)
-  const grouped = useMemo(() => (data ? buildTranscript(data.turns, data.items) : []), [data]);
+  // (with the live words of a reply being written: only its item is new, so only its exchange is drawn again)
+  const grouped = useMemo(() => (shownData ? buildTranscript(shownData.turns, shownData.items) : []), [shownData]);
   const blocks = useMemo(() => withOpenQuestionsLast(grouped), [grouped]);
   const status = useMemo(() => (data ? chatStatus(data.session, data.turns, data.items) : undefined), [data]);
   // (the app's chat: exchanges, as signed off; the latest ones only, as the transcript does)

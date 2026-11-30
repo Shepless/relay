@@ -5,7 +5,7 @@ import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Changes, CheckBadge, Choices, Code, ConfirmDialog, Delta, Empty, Facts, FileRow, Hint, Label, PaneBar, Row, Spinner, Switch } from '../kit';
+import { About, BarActions, Changes, ChatCard, CheckBadge, Choices, Code, ConfirmDialog, Delta, Empty, Facts, FileRow, Hint, Label, PaneBar, Row, Spinner, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -1277,37 +1277,45 @@ function ChangesTab({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry;
 
 
 /**
- * A slice started from a chat, as its card in the reply (stage 2, B.3; the signed-off mock-up, screen A): how it
- * stands, where it belongs, its steps and its checks, with the two things that can be done from there. Change the
- * plan stops it first when it is being built, and opens the chat with the Lead about its plan.
+ * A slice started from a chat, as its card in the reply (stage 2, B.3), compact as every card in a chat is (the owner,
+ * 2026-11-30; `ChatCard` decides what shows folded): how it stands, where it belongs and its title on one line, its
+ * live steps, and its checks folded into one line. The header opens the slice in the drawer, where the rest of it is.
+ * Change the plan (which stops it first when it is being built) and Stop are under the fold.
  */
 export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntry; act: SliceActions; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onOpen(): void }) {
   const now = useClock(given);
   const { slice, milestone, phase } = entry;
   const stands = standingOf(entry);
   const building = phase === 'build' || phase === 'test' || phase === 'review';
+  const checks = slice.checks ?? [];
+  const evidence = slice.evidence ?? [];
+  const built = evidence.length > 0 || checksOf(slice).ruled;
+  const rows = checks.map((check) => {
+    const standing = checkStanding(check.status, evidence.filter((item) => item.checkId === check.id));
+    return { key: check.id, text: <Inline text={check.text} />, ...(built ? { word: standing.word, tone: standing.tone } : {}) };
+  });
+  const met = rows.filter((row) => row.tone === 'done').length;
+  const refine = !!act.refine && phase !== 'done';
   return (
-    <section className="k-box rl-slicecard" aria-label={slice.title}>
-      <div className="k-line">
-        <span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>
-        <span className="k-hint">
-          {milestone.title} · slice {entry.n}
-        </span>
-      </div>
-      <h3>
-        <Button variant="link" onClick={onOpen}>
-          {slice.title}
-        </Button>
-      </h3>
-      <Steps entry={entry} history={[]} now={now} />
-      <Checks entry={entry} act={act} now={now} />
-      {act.refine || (building && act.stop) ? (
-        <div className="k-line">
-          {act.refine && phase !== 'done' ? <Button onClick={() => (building && act.stop?.(slice.specPath), act.refine?.(slice.specPath))}>Change the plan</Button> : null}
-          {building && act.stop ? <Button onClick={() => act.stop?.(slice.specPath)}>Stop</Button> : null}
-        </div>
-      ) : null}
-    </section>
+    <ChatCard
+      label={slice.title}
+      chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
+      where={`${milestone.title} · ${entry.n}`}
+      title={slice.title}
+      strip={<Steps entry={entry} history={[]} now={now} />}
+      fold={{
+        label: `${rows.length} check${rows.length === 1 ? '' : 's'} · ${built ? `${met} of ${rows.length} met` : 'not built yet'}`,
+        rows,
+        more:
+          refine || (building && act.stop) ? (
+            <div className="k-line">
+              {refine ? <Button onClick={() => (building && act.stop?.(slice.specPath), act.refine?.(slice.specPath))}>Change the plan</Button> : null}
+              {building && act.stop ? <Button onClick={() => act.stop?.(slice.specPath)}>Stop</Button> : null}
+            </div>
+          ) : null,
+      }}
+      onOpen={onOpen}
+    />
   );
 }
 

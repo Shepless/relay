@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { projectSetupSchema } from './projectSetup';
 import { healthReportSchema } from './health';
 import { viewerFileSchema } from './viewer';
-import { changeEventSchema } from './runtimeApi';
+import { changeEventSchema, streamDeltaSchema } from './runtimeApi';
 import { questionSchema } from './dialogs';
 
 /** The Relay app's four dark themes (owner, 2026-11-26): Original first, as it is the default. Their colours are in webview/app/theme.css. */
@@ -371,5 +371,7 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('showSlice'), specPath: z.string().min(1) }),
   /** A question was answered (in another window) or is no longer asked: its dialog closes. */
   z.object({ type: z.literal('settled'), id: z.number().int() }),
+  /** A few more words of a reply or a thought as they arrive, before the store has them (`StreamDelta`). */
+  z.object({ type: z.literal('stream'), delta: streamDeltaSchema }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

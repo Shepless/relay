@@ -176,7 +176,14 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
           <Work exchange={exchange} />
           {/* (a slice started here: its card, where it stands, updated in place, while the reply goes on) */}
           {exchange.built.map((specPath) => <Fragment key={specPath}>{actions.sliceCard?.(specPath)}</Fragment>)}
-          {running ? null : (
+          {/* (while it works, its answer is written as it comes, in the place it has when done: nothing moves when it ends) */}
+          {running ? (
+            exchange.answer.length ? (
+              <div className="k-answer k-answer-live" ref={answerBox} aria-live="off">
+                <Markdown text={shortIds(withoutSummary(exchange.answer.map(text).join('\n\n')))} onLink={actions.openLink} fileLinks />
+              </div>
+            ) : null
+          ) : (
             <>
               <Helpers exchange={exchange} actions={actions} />
               {exchange.shown.map((path) => (

@@ -50,6 +50,21 @@ export const STORE_TABLES = [
 export type StoreTable = (typeof STORE_TABLES)[number];
 
 /** One committed change. It carries ids only (and what kind of item), never content; a client re-queries what it needs. */
+/**
+ * The words a reply or a thought grew by, the moment its AI tool sent them: the one live line from a runner to an
+ * open chat. Only ever text added at the end (`offset`: how long the text was before it), and only for the item
+ * being written now. The store has the same text a moment later (written together, `STREAM_WRITE_MS`); a window that
+ * missed a delta waits for the store, never guesses.
+ */
+export const streamDeltaSchema = z.object({
+  sessionId: z.string().min(1),
+  itemId: z.string().min(1),
+  kind: z.enum(['assistant_message', 'reasoning']),
+  offset: z.number().int().min(0),
+  text: z.string(),
+});
+export type StreamDelta = z.infer<typeof streamDeltaSchema>;
+
 export const changeEventSchema = z.object({
   table: z.enum(STORE_TABLES),
   op: z.enum(['insert', 'update']),

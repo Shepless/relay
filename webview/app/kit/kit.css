@@ -2877,15 +2877,41 @@ button.k-acard-title:hover {
 .k-chat {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
 }
+/* A chat never scrolls sideways (the owner, 2026-11-30: a run of inline code, a long path or a URL with no place to
+   break made the whole chat twice as wide as the window). Every part of it may be narrower than what it holds; a run
+   of text with no space in it breaks anywhere; a block of code and a table are the only things wider than the
+   column, and each scrolls inside its own box */
 .k-chat-col {
   max-width: 760px;
+  min-width: 0;
   margin: 0 auto;
   padding: 22px var(--k-s-5) 28px;
   display: flex;
   flex-direction: column;
   gap: 22px;
+  overflow-wrap: anywhere;
+}
+.k-chat-col > *,
+.k-ex > *,
+.k-reply > *,
+.k-answer .md > *,
+.k-step > span {
+  min-width: 0;
+  max-width: 100%;
+}
+.k-chat-col .md pre,
+.k-chat-col .md-table,
+.k-chat-col .k-answer table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.k-chat-col .md pre,
+.k-chat-col .md table {
+  /* (their columns and lines keep their widths and scroll in their box: never a word cut in the middle of a cell) */
+  overflow-wrap: normal;
 }
 .k-chat-earlier {
   align-self: center;
@@ -3209,6 +3235,31 @@ details[open] > summary > .k-chev {
   line-height: 1.6;
   color: var(--k-fg);
   min-width: 0;
+}
+/* An answer being written: a soft caret at the end of its last line of text. It takes no room (its width is given
+   back), so nothing moves when it goes as the reply ends */
+.k-answer-live .md > p:last-child::after,
+.k-answer-live .md > :is(ul, ol):last-child > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  margin-left: 1px;
+  margin-right: -3px;
+  border-left: 2px solid var(--k-work);
+  vertical-align: text-bottom;
+  animation: k-caret 1.1s ease-in-out infinite;
+}
+@keyframes k-caret {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-answer-live .md > p:last-child::after,
+  .k-answer-live .md > :is(ul, ol):last-child > li:last-child::after {
+    animation: none;
+  }
 }
 .k-answer .md > :first-child {
   margin-top: 0;
@@ -4951,4 +5002,157 @@ button.k-tl-who:hover {
   padding: 0 var(--k-s-1);
   font-size: var(--k-t-xs);
   line-height: inherit;
+}
+
+/* A large thing linked from a chat (a slice, a milestone, a release, a run), compact (the owner, 2026-11-30; what it
+   shows folded is decided in kit/Detail.tsx, ChatCard): one header line that opens its detail in the drawer, its
+   live steps beside it when they fit, else under it, and one quiet line that unfolds the rest in place */
+.k-ccard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+}
+.k-ccard-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-2) var(--k-s-3);
+  min-width: 0;
+}
+.k-ccard-head {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-row);
+  text-align: left;
+  cursor: pointer;
+}
+.k-ccard-head > .k-chip {
+  flex: none;
+}
+.k-ccard-where {
+  flex: none;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+  white-space: nowrap;
+}
+.k-ccard-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.k-ccard-head:hover .k-ccard-title {
+  color: var(--accent);
+}
+.k-ccard-strip {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.k-ccard-strip .rl-steps {
+  margin: 0;
+  padding: 2px var(--k-s-2);
+}
+.k-ccard-fold {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  cursor: pointer;
+}
+.k-ccard-fold:hover {
+  color: var(--k-fg);
+}
+.k-ccard-chev {
+  display: inline-block;
+  transition: transform 0.12s;
+}
+.k-ccard-fold[aria-expanded='true'] .k-ccard-chev {
+  transform: rotate(90deg);
+}
+.k-ccard-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+}
+.k-ccard-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.k-ccard-row > button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto;
+  gap: var(--k-s-2);
+  align-items: baseline;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.k-ccard-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-ccard-row-whole .k-ccard-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.k-ccard-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--k-faint);
+  transform: translateY(-1px);
+}
+.k-ccard-word {
+  color: var(--k-muted);
+  white-space: nowrap;
+}
+.k-ccard-dot.k-ccard-done {
+  background: var(--k-done);
+}
+.k-ccard-dot.k-ccard-work {
+  background: var(--k-work);
+}
+.k-ccard-dot.k-ccard-needs {
+  background: var(--k-needs);
+}
+.k-ccard-dot.k-ccard-bad {
+  background: var(--k-bad);
+}
+.k-ccard-word.k-ccard-done {
+  color: var(--k-done);
+}
+.k-ccard-word.k-ccard-bad {
+  color: var(--k-bad);
 }

@@ -239,7 +239,25 @@ There is no "Remove" at the foot of the project menu: the owner turned that down
   several: Board; items opened to be read: those, at most three, then "+N"; only the whole roadmap read: Roadmap; a
   milestone planned or changed: that milestone ("M1 Safety fixes · 18 of 19 in"); knowledge changed: its topic; the
   product started or stopped: Run. A thing that no longer exists is not linked; with no Relay call there is no row.
-  A slice opens its drawer; a milestone, the Roadmap at it. Every agent's chat has them.
+  A slice, a milestone, a release and a topic open their drawer over the chat (a whole section, Board or Run, is
+  gone to). Every agent's chat has them.
+- **A reply is written as it comes** (the owner, 2026-11-30): its words show the moment the AI tool sends them,
+  under "Working", in the place the answer has when it is done, with a soft caret in the working colour at the end
+  of its last line. The caret takes no room, so nothing moves when the reply ends. Its thinking grows the same way,
+  folded in its step. A tool that sends its reply in one block shows that block the moment it arrives.
+- **The chat never scrolls sideways.** A run of inline code, a long path or a web address breaks where it must; a
+  block of code and a table each scroll inside their own box; the question a message answers is one line, cut with
+  "…".
+- **A card in a chat is compact** (a slice, a milestone, a release, a run; the owner, 2026-11-30): one header line,
+  its status, where it belongs ("Side Requests · 04") and its title cut with "…"; its live steps on the same line
+  when they fit, else under it; and everything else folded into one quiet line ("4 checks · not built yet ›") that
+  unfolds in place, a line per check, each shown whole on its own click. The header opens the thing in the drawer,
+  where its detail is; nothing on the card is said there twice. What a card shows folded is decided in one place,
+  `ChatCard` (webview/app/kit/Detail.tsx).
+- **Detail opens in the one side drawer, never in a modal or a popup** (the owner, 2026-11-30): a card, a link
+  under a reply, a step that opens anything. A file is the one exception: it opens in the Viewer. One call decides
+  it, `openDetail` (webview/app/kit/Detail.tsx); a screen calls that, never a dialog of its own. A dialog is for
+  confirming something, and a small menu or a picture shown full size is not detail.
 - **"Copy reply"** is a small quiet copy sign, always there at low contrast, full on hover or focus, on every agent
   reply (never on the owner's message or a notice). It copies the whole reply as it was written, every part of the
   agent's message in the turn in order, as markdown; never its steps, its links or the line on what changed. Copied,
@@ -274,6 +292,7 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `k-proj`, `k-conv`, `k-side` | The Project page: its slim top line, the conversation, the narrow column beside it. Classes only. |
 | `k-acard-q`, `k-own`, `k-deck-*`, `k-rev`, `k-answers` | Who asks and the question's first lines; the box for the owner's own words with Send; a deck's head, its Back and Next, the answers to look over, and the answers once sent. Classes only; the rows are the chat's own `k-ask-opt`. |
 | `q-card`, `q-n`, `q-title`; `q-from`, `q-ask`, `q-full`, `q-own`, `q-hint` | A question in Needs you as a card of one height (`QuestionCard`), and the whole of it in the side drawer (`QuestionDrawer`, webview/app/shell/Questions.tsx). Classes only. |
+| `ChatCard`, `openDetail` | A large thing linked from a chat, compact: one header line that opens its detail, its live steps, and the rest under one fold (`k-ccard-*`). `openDetail` is the one route to a thing's detail: the drawer, or the Viewer for a file. |
 | `SlideOver` with `foot` | The side drawer, with a foot under what scrolls: a line on what its button does, then its buttons (`k-slide-foot`). |
 | `rm`, `rm-part`, `rm-safe`, `rm-list`, `rm-li`, `rm-choices`, `rm-type`, `rm-none`; `rm-row`, `rm-menu-sep`, `rm-gone` | Removing a project (`RemoveChoices`, webview/app/shell/Remove.tsx): what is never touched, what is stopped first, what goes either way, Relay's data kept or deleted (the name typed); and in the project menu, each project's "…" where its shortcut is, and the projects removed with their data kept, each with "Add it again". Classes only. |
 | `c-foot`, `c-links`, `c-chip`, `c-copy` | The one row under a reply: the links Relay adds (the chat's result line, made small; three, then "+N") and "Copy reply" at its end. Classes only. |

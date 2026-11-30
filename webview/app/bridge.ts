@@ -1,4 +1,4 @@
-import type { ChangeEvent, RuntimeParams, RuntimeRequestName, RuntimeResponse } from '../../src/shared/contracts/runtimeApi';
+import type { ChangeEvent, StreamDelta, RuntimeParams, RuntimeRequestName, RuntimeResponse } from '../../src/shared/contracts/runtimeApi';
 import { hostToWebviewSchema, type HostRequestName, type UpdateTopic, type WebviewToHost, type hostRequests } from '../../src/shared/contracts/webviewProtocol';
 import type { Question } from '../../src/shared/contracts/dialogs';
 import { applyPatch, sameValue } from '../../src/shared/patch';
@@ -16,6 +16,8 @@ export interface Bridge {
   request<K extends RuntimeRequestName>(name: K, params: RuntimeParams<K>): Promise<RuntimeResponse<K>>;
   host<K extends HostRequestName>(name: K, params: HostParams<K>): Promise<{ ok: true; value: HostResult<K> } | Failure>;
   onChanges(listener: (events: ChangeEvent[]) => void): () => void;
+  /** The words a reply or a thought grew by, the moment they arrived (the app only: elsewhere a chat follows the store). */
+  onStream?(listener: (delta: StreamDelta) => void): () => void;
   /** Called when something a screen shows changed: one topic, or any of several. */
   on(topics: UpdateTopic | UpdateTopic[], listener: () => void): () => void;
   /** Called when the file a Viewer shows changed. */
@@ -68,6 +70,7 @@ export function connect(line?: RelayAppApi): Bridge {
   const vscode = app ?? acquireVsCodeApi();
   const waiting = new Map<number, (response: unknown) => void>();
   const listeners = new Set<(events: ChangeEvent[]) => void>();
+  const streamListeners = new Set<(delta: StreamDelta) => void>();
   const topicListeners = new Set<{ topics: ReadonlySet<UpdateTopic>; listener: () => void }>();
   const refreshListeners = new Set<() => void>();
   const showListeners = new Set<(sessionId: string) => void>();
@@ -141,6 +144,10 @@ export function connect(line?: RelayAppApi): Bridge {
       const real = watched.value;
       watched.layers = watched.layers.filter((layer) => !layer.done || !(layer.shown ? layer.shown(real) : sameValue(layer.apply(real), real)));
       tellView(watched);
+    } else if (message.value.type === 'stream') {
+      for (const listener of [...streamListeners]) {
+        listener(message.value.delta);
+      }
     } else if (message.value.type === 'ask') {
       for (const listener of [...askListeners]) {
         listener(message.value.id, message.value.question);
@@ -176,6 +183,10 @@ export function connect(line?: RelayAppApi): Bridge {
     onChanges(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    onStream(listener) {
+      streamListeners.add(listener);
+      return () => streamListeners.delete(listener);
     },
     on(topics, listener) {
       const entry = { topics: new Set(Array.isArray(topics) ? topics : [topics]), listener };

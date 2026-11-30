@@ -29,7 +29,7 @@ import { ClockProvider, useClock } from '../ui';
 import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
-import { PaneBar, SlideOver } from '../kit';
+import { PaneBar, SlideOver, openDetail, type DetailTarget } from '../kit';
 import { RoadmapMap } from './Roadmap';
 import { Board, type BoardOutcome } from './Board';
 import { homeActions } from './Home';
@@ -58,6 +58,8 @@ export const HOME_ACROSS = 'Home';
 export const LISTED: Section[] = ['agents', 'usage', 'knowledge'];
 /** The sections drawn on the whole middle, what is opened on them sliding over their right (the owner, 2026-11-27). */
 export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
+/** The drawer's name, by what it shows (a thing's detail opened from a chat). */
+const DETAIL_LABEL: Record<Exclude<DetailTarget, { kind: 'file' }>['kind'], string> = { slice: 'Slice', milestone: 'Milestone', job: 'Job', topic: 'Knowledge topic' };
 
 /** Whether a line the main process says once has not been said in this window yet (kept for the window's session). */
 function saidOnce(at: number): boolean {
@@ -398,6 +400,12 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // A file opens over the whole window, wherever it is opened from (signed off 2026-11-27); anything else in place
   const [fileOpen, setFileOpen] = useState<{ path: string; cwd?: string; line?: number; sessionId?: string; at?: number; tab?: 'history' } | null>(null);
   const open = (view: View) => (view.kind === 'file' ? setFileOpen({ path: view.path, cwd: view.cwd, line: view.line, sessionId: view.sessionId, at: Date.now(), tab: view.tab }) : setPlace((current) => go.open(current, view)));
+  // The detail of a thing opened from a chat: in the one drawer, over the chat, which stays where it was; a file in the
+  // Viewer (the one rule, kit/Detail.tsx `openDetail`; the owner, 2026-11-30)
+  const [detail, setDetail] = useState<Exclude<DetailTarget, { kind: 'file' }> | null>(null);
+  const showDetail = useCallback((target: DetailTarget) => openDetail(target, { drawer: setDetail, viewer: (file) => setFileOpen({ path: file.path, cwd: file.cwd, line: file.line, sessionId: file.sessionId, at: Date.now() }) }), []);
+  // (going somewhere else closes it: it belongs to what it was opened over)
+  useEffect(() => setDetail(null), [place.section, place.over.length]);
   // A file an agent showed while the owner was elsewhere: never popped up over what they are doing. Its chat's row
   // says so until that chat is opened, and a notice offers it (the line in the chat's reply opens it too)
   const [shownIn, setShownIn] = useState<Record<string, string>>({});
@@ -591,6 +599,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const under = view?.kind === 'chat' ? [...place.over.slice(0, -1), base].reverse().find((candidate): candidate is Extract<View, { kind: 'slice' }> => candidate?.kind === 'slice') : undefined;
   const sideEntry = slice ?? (view?.kind === 'chat' ? ((under && entryOf(under.specPath)) ?? chatRow?.slice) : undefined);
   const { history } = useSlice(bridge, sideEntry);
+  // (the slice in the drawer, when one is: its own history)
+  const detailEntry = detail?.kind === 'slice' ? entryOf(detail.specPath) : undefined;
+  const { history: detailHistory } = useSlice(bridge, detailEntry);
   // (beside a slice's chat: a link to the slice's Activity, which holds what happened (stage 3 decision 4))
   const chatSlice = view?.kind === 'chat' ? sideEntry : undefined;
 
@@ -610,7 +621,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const sliceCard = useCallback(
     (specPath: string) => {
       const entry = entries.find((candidate) => candidate.slice.specPath === specPath.replace(/\\/g, '/'));
-      return entry ? <SliceCard entry={entry} act={latest.current.sliceAct} onOpen={() => open({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })} /> : null;
+      return entry ? <SliceCard entry={entry} act={latest.current.sliceAct} onOpen={() => showDetail({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })} /> : null;
     },
     [entries, running.view, running.now.state, running.now.target],
   );
@@ -626,13 +637,14 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         return undefined;
       }
       const milestoneId = link.to === 'milestone' || link.to === 'release' ? (milestoneByRef(milestonesNow ?? [], link.to === 'milestone' ? link.id : link.milestone)?.id ?? '') : '';
+      // (a thing's detail opens in the drawer over the chat; a whole section (the Board, the product) is gone to)
       const open = (): void =>
         link.to === 'slice'
-          ? setPlace((current) => go.jump(current, 'slices', { kind: 'slice', specPath: entries.find((entry) => replyLinkSaid(link, milestonesNow ?? [], [entry]))?.slice.specPath ?? link.specPath, tab: 'overview' }))
+          ? showDetail({ kind: 'slice', specPath: entries.find((entry) => replyLinkSaid(link, milestonesNow ?? [], [entry]))?.slice.specPath ?? link.specPath, tab: 'overview' })
           : link.to === 'milestone' || link.to === 'release'
-            ? setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id: milestoneId }))
+            ? showDetail({ kind: 'milestone', id: milestoneId })
             : link.to === 'topic'
-              ? setPlace((current) => go.jump(current, 'knowledge', { kind: 'topic', name: link.name }))
+              ? showDetail({ kind: 'topic', name: link.name })
               : setPlace((current) => go.section(current, link.to === 'run' ? 'product' : link.to));
       return { ...said, open };
     },
@@ -645,13 +657,15 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       // (a note from Relay about agent files that cannot be read: Agents is where they are)
       openAgents: () => setPlace((current) => go.section(current, 'agents')),
       openChat: showChat,
-      openJob: (runId: string) => open({ kind: 'job', runId }),
-      openFile: (path: string, from: { cwd?: string; line?: number; sessionId?: string }) => open({ kind: 'file', path, ...from }),
+      // (everything a chat opens to see its detail goes through the one route: the drawer, or the Viewer for a file)
+      openDetail: showDetail,
+      openJob: (runId: string) => showDetail({ kind: 'job', runId }),
+      openFile: (path: string, from: { cwd?: string; line?: number; sessionId?: string }) => showDetail({ kind: 'file', path, ...from }),
       // (a slice's line or block in a chat opens the slice; a job that builds none opens as the job)
-      openSlice: (specPath: string) => open({ kind: 'slice', specPath, tab: 'overview' }),
+      openSlice: (specPath: string) => showDetail({ kind: 'slice', specPath, tab: 'overview' }),
       openSliceOfRun: (runId: string) => {
         const built = latest.current.entries.find((entry) => entry.slice.runId === runId || entry.slice.copyRunId === runId || entry.slice.record?.runId === runId);
-        open(built ? { kind: 'slice', specPath: built.slice.specPath, tab: 'overview' } : { kind: 'job', runId });
+        showDetail(built ? { kind: 'slice', specPath: built.slice.specPath, tab: 'overview' } : { kind: 'job', runId });
       },
       sliceCard,
     }),
@@ -792,6 +806,36 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         );
       case 'log':
         return <LogView bridge={bridge} />;
+    }
+  })();
+
+  // What the drawer shows of the thing opened from a chat: the same page its own screen shows
+  const detailBody = ((): ReactNode => {
+    switch (detail?.kind) {
+      case 'slice':
+        return detailEntry ? <SlicePage bridge={bridge} entry={detailEntry} tab={detail.tab ?? 'overview'} onTab={(tab) => setDetail({ ...detail, tab })} act={sliceAct} history={detailHistory} entries={entries} onSlice={(specPath) => showDetail({ kind: 'slice', specPath, tab: 'overview' })} /> : <p className="rl-muted rl-mid">This slice is no longer in the plan.</p>;
+      case 'milestone': {
+        const milestone = plan.plan?.milestones.find((candidate) => candidate.id === detail.id);
+        return milestone ? <MilestonePage milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={planActions} more={roadmap} onSlice={(specPath) => showDetail({ kind: 'slice', specPath, tab: 'overview' })} /> : <p className="rl-muted rl-mid">This milestone is no longer in the plan.</p>;
+      }
+      case 'job':
+        return (
+          <div className="rl-embed">
+            <RunView key={detail.runId} bridge={bridge} runId={detail.runId} />
+          </div>
+        );
+      case 'topic': {
+        const topic = topics.find((candidate) => candidate.name === detail.name);
+        return topic ? (
+          <div className="rl-embed">
+            <TopicEditor key={`read:${topic.name}`} bridge={bridge} topicName={topic.name} start="read" used={topic.given} />
+          </div>
+        ) : (
+          <p className="rl-muted rl-mid">Loading…</p>
+        );
+      }
+      default:
+        return null;
     }
   })();
 
@@ -989,6 +1033,15 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           onClose={() => setRemoving(null)}
           onDone={(text) => (setRemoving(null), feedback.done(text))}
         />
+      ) : null}
+      {detail ? (
+        <SlideOver key={`detail:${detail.kind}:${'specPath' in detail ? detail.specPath : 'id' in detail ? detail.id : 'runId' in detail ? detail.runId : detail.name}`} label={DETAIL_LABEL[detail.kind]} onClose={() => setDetail(null)}>
+          {(slots) => (
+            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => (setDetail(null), open({ kind: 'agentEdit', name })), openFile: (path) => showDetail({ kind: 'file', path }) }}>
+              {detailBody}
+            </InsideRelay.Provider>
+          )}
+        </SlideOver>
       ) : null}
       {panelOf ? (
         <SlideOver key={panelOf.kind === 'slice' ? panelOf.specPath : panelOf.id} label={panelOf.kind === 'slice' ? 'Slice' : 'Milestone'} onClose={() => setPlace(go.unpick)}>

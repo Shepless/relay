@@ -5,8 +5,11 @@ import type { AcpDialect } from '../dialects';
 
 type Update = Record<string, unknown> & { sessionUpdate?: unknown };
 
-/** A message's text is written at most this often while it streams: the chunks that arrive in between go in one write. */
-export const STREAM_WRITE_MS = 50;
+/**
+ * A message's text is written to the store at most this often while it streams: the chunks that arrive in between go
+ * in one write. The screen does not wait for it: each chunk goes to the open chat at once (`SessionSink.delta`).
+ */
+export const STREAM_WRITE_MS = 150;
 
 const TOOL_STATES: Record<string, string> = { pending: 'pending', in_progress: 'running', completed: 'completed', failed: 'failed' };
 
@@ -16,7 +19,8 @@ const TOOL_STATES: Record<string, string> = { pending: 'pending', in_progress: '
  * - Message and thought chunks are gathered into one item per unbroken run of the same kind. Its first chunk is
  *   written at once (the item takes its place in the transcript, and the first words show); the chunks after it are
  *   written together, at most every `STREAM_WRITE_MS`, and whatever is still held is written before anything else is
- *   (a tool call, a question, a steer, the turn's end: see `flush`).
+ *   (a tool call, a question, a steer, the turn's end: see `flush`). Each chunk's words also go to the open chat the
+ *   moment they arrive (`SessionSink.delta`): the screen never waits for a write.
  * - A tool call is one item keyed by its call id: the call and every later update write the same
  *   item, so a re-sent or updated call never makes a second row.
  * - An update Relay does not know is counted in the log by kind and otherwise ignored; a malformed
@@ -29,8 +33,8 @@ export class Timeline {
   private segments = 0;
   private open: { kind: 'assistant_message' | 'reasoning'; itemId: string; text: string; blocks: unknown[]; messageId: string | undefined; /** Chunks have arrived that are not written yet. */ held: boolean } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  /** How many chunks arrived, and how many writes they made (for tests and timing). */
-  readonly counts = { chunks: 0, writes: 0 };
+  /** How many chunks arrived, how many writes they made, and how many went to the open chat as they came (for tests and timing). */
+  readonly counts = { chunks: 0, writes: 0, deltas: 0 };
 
   constructor(
     private readonly sink: SessionSink,
@@ -125,6 +129,7 @@ export class Timeline {
       const itemId = messageId ? `msg:${messageId}:${kind}` : `${this.turnId}:${kind === 'reasoning' ? 'r' : 'm'}${++this.segments}`;
       this.open = { kind, itemId, text: '', blocks: [], messageId, held: false };
     }
+    const offset = this.open.text.length;
     this.open.text += text;
     if (content && content.type !== 'text') {
       // Not text (an image, a resource link): kept as sent, beside the text
@@ -134,8 +139,10 @@ export class Timeline {
       // The first of a run is written at once: the item is in its place before anything that follows it
       this.counts.writes += 1;
       this.write(this.open.itemId, kind, this.payloadOf(this.open), 'replace');
+      this.delta(kind, offset, text);
       return;
     }
+    this.delta(kind, offset, text);
     // The rest are gathered: a write per chunk rewrote the whole text each time, some forty times a message
     this.open.held = true;
     this.timer ??= setTimeout(() => {
@@ -148,6 +155,19 @@ export class Timeline {
       }
     }, this.writeEveryMs);
     this.timer.unref?.();
+  }
+
+  /** The words just added to the item being written, to the open chat at once (the store has them with the next write). */
+  private delta(kind: 'assistant_message' | 'reasoning', offset: number, text: string): void {
+    if (!text || !this.open) {
+      return;
+    }
+    this.counts.deltas += 1;
+    try {
+      this.sink.delta?.({ itemId: this.open.itemId, kind, offset, text });
+    } catch {
+      this.log.warn('acp.update_failed', { ...this.facts, turnId: this.turnId, kind: 'delta' });
+    }
   }
 
   private toolCall(update: Update): void {

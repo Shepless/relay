@@ -16,7 +16,7 @@ import { chatTree, deleteChat, deleteInternalChats } from './store/deleteChat';
 import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
 import { pruneLeftovers } from './changes/leftovers';
 import { titleFrom, titleFromSummary } from '../shared/title';
-import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
+import { runtimeRequests, type AgentInfo, type ChangeEvent, type StreamDelta, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
@@ -411,6 +411,14 @@ export class Runtime {
     this.runnerKinds = () => [...new Set((deps.agents?.() ?? []).map((agent) => agent.runnerKind))];
     this.sessions = new SessionManager({
       changes: this.changes,
+      // (a listener that throws never stops the reply being written)
+      onDelta: (delta) => this.streamListeners.forEach((listener) => {
+        try {
+          listener(delta);
+        } catch {
+          // (the window's line closed as it was written to)
+        }
+      }),
       // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
       projectOf: (session) => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined),
       // (the new core: a chat in the project folder only looks there, and what its steps change there is put back)
@@ -1745,6 +1753,16 @@ export class Runtime {
   onChange(listener: (event: ChangeEvent) => void): () => void {
     return this.core.onChange(listener);
   }
+
+  /**
+   * The words of a reply or a thought as its AI tool sends them, ahead of the store (`StreamDelta`): the narrow live
+   * line an open chat draws a reply from while it is written. Nothing else is made from it; no view is made again.
+   */
+  onStream(listener: (delta: StreamDelta) => void): () => void {
+    this.streamListeners.add(listener);
+    return () => this.streamListeners.delete(listener);
+  }
+  private readonly streamListeners = new Set<(delta: StreamDelta) => void>();
 
   /**
    * Run once after construction: closes what an earlier host left running and can prove is ours

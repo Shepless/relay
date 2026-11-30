@@ -1,5 +1,5 @@
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
-import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
+import type { RuntimeResult, StreamDelta } from '../../../src/shared/contracts/runtimeApi';
 import { sameValue } from '../../../src/shared/patch';
 
 type Answer = RuntimeResult<'session.transcript'>;
@@ -77,4 +77,58 @@ function keptList(before: Turn[] | undefined, next: Turn[]): Turn[] {
     return had && sameValue(had, turn) ? had : turn;
   });
   return out.length === before.length && out.every((turn, index) => turn === before[index]) ? before : out;
+}
+
+/** The text of an item as the live line has it: ahead of the store while a reply or a thought is written. */
+export interface LiveText {
+  kind: StreamDelta['kind'];
+  text: string;
+}
+
+const textOf = (item: Item | undefined): string => (item && typeof item.payload.text === 'string' ? item.payload.text : '');
+
+/**
+ * Puts the words a delta carries onto what is live of its item. Only ever at the end: the delta follows on from the
+ * live text, or from the stored text when the live line has nothing yet for it (a chat opened mid-reply). A delta that
+ * follows on from neither (one was missed) is left: the store has the words a moment later. True when it was placed.
+ */
+export function placeDelta(live: Map<string, LiveText>, delta: StreamDelta, stored: Item | undefined): boolean {
+  const had = live.get(delta.itemId)?.text;
+  const kept = textOf(stored);
+  const base = had !== undefined && had.length >= delta.offset ? had : kept.length >= delta.offset ? kept : undefined;
+  if (base === undefined) {
+    return false;
+  }
+  live.set(delta.itemId, { kind: delta.kind, text: base.slice(0, delta.offset) + delta.text });
+  return true;
+}
+
+/** Lets go of what the store has caught up with: the live line is only ever ahead of it. */
+export function liveCaughtUp(live: Map<string, LiveText>, kept: Kept): void {
+  for (const [itemId, entry] of live) {
+    const stored = kept.byId.get(itemId);
+    if (stored && textOf(stored).length >= entry.text.length) {
+      live.delete(itemId);
+    }
+  }
+}
+
+/**
+ * The chat as it is drawn: what is held, with each item the live line is ahead on carrying the live text. Only those
+ * items are new objects; every other one, and so everything drawn from it, is the one from before.
+ */
+export function withLive(kept: Kept, live: ReadonlyMap<string, LiveText>): Kept {
+  if (!live.size) {
+    return kept;
+  }
+  let changed = false;
+  const items = kept.items.map((item) => {
+    const entry = live.get(item.itemId);
+    if (!entry || item.kind !== entry.kind || entry.text.length <= textOf(item).length) {
+      return item;
+    }
+    changed = true;
+    return { ...item, payload: { ...item.payload, text: entry.text } };
+  });
+  return changed ? { ...kept, items } : kept;
 }
