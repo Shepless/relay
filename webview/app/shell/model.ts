@@ -52,6 +52,8 @@ export interface QuestionAsk {
   say?(text: string): void;
   /** When it was asked. */
   at?: number;
+  /** Dismissed without an answer: its agent is told the owner dismissed it (`DISMISS`). */
+  dismiss?(): void;
 }
 
 export interface SliceEntry {
@@ -64,7 +66,7 @@ export interface SliceEntry {
   /** When it last moved, when that is known. */
   at: number | null;
   /** Something an agent of its job asks the owner: the slice waits for that answer, whatever else its record says. */
-  question?: { key: string; title: string; meta?: string; actions: { label: string; run(): void }[]; open?(): void; chat?: { sessionId: string; questionId: string | null }; /** The question, to answer in place (see `InboxRow.ask`). */ ask?: QuestionAsk; /** Several questions at once: how many. Answered together, in the chat they were asked in. */ deck?: number; /** Those questions, each whole, to answer together (see `InboxRow.deckAsk`). */ deckAsk?: DeckAsk };
+  question?: { key: string; title: string; meta?: string; actions: { label: string; run(): void; quiet?: boolean; title?: string }[]; open?(): void; chat?: { sessionId: string; questionId: string | null }; /** The question, to answer in place (see `InboxRow.ask`). */ ask?: QuestionAsk; /** Several questions at once: how many. Answered together, in the chat they were asked in. */ deck?: number; /** Those questions, each whole, to answer together (see `InboxRow.deckAsk`). */ deckAsk?: DeckAsk };
 }
 
 /**

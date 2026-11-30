@@ -1,12 +1,14 @@
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { z } from 'zod';
 import { installBuiltins } from '../config/Builtins';
 import { invalidateAgentConfigs } from '../config/AgentConfig';
 import { APP_ACTIONS, HOST_ACTIONS, RUNTIME_ACTIONS, type OwnerAction } from '../runtime/orchestration/ownerActions';
 import { callTool, describeTools, TOOLS, TOUCHES } from '../runtime/orchestration/tools';
+import { buildDashboard } from '../runtime/board/dashboard';
 import { useRecordsRoot } from '../runtime/records';
 import type { Runtime } from '../runtime/Runtime';
 import { TestWorld } from '../runtime/testing/harness';
@@ -15,6 +17,7 @@ import type { Item, Session } from '../shared/contracts/journal';
 import { hostRequests } from '../shared/contracts/webviewProtocol';
 import { changeSaid, CHANGED_NOTICE } from '../shared/relayChanged';
 import { DEFAULTS, readSettings } from '../shared/settings';
+import { DISMISS } from '../shared/needs';
 import { linksOf } from '../shared/touched';
 import { useWorkspace } from '../utils/Workspace';
 import { agentTools } from './agentTools';
@@ -363,6 +366,39 @@ suite('Lead managing a project, at work', function () {
     assert.ok(runtime.journal.getSession(other.value.id), 'nothing until the click');
     click('Delete');
     await waitFor('the chat to go', () => !runtime.journal.getSession(other.value.id));
+  });
+
+  test('Lead reaches the helpers of its own chats and of slice jobs, marked with who started them, and closes a failed one: it leaves Needs you', async () => {
+    const { journal, orchestration } = runtime;
+    const run = orchestration.createRun({ objective: 'Build 02', coordinatorSessionId: lead.id, specPath: '.relay/milestones/m1/02-export.md' });
+    const task = orchestration.createTask({ runId: run.id, title: 'Build it', spec: 's', role: 'build' });
+    orchestration.setTaskState(task.id, 'ready');
+    orchestration.setTaskState(task.id, 'dispatched');
+    // (a helper works in a copy of its own, outside the project's folder)
+    journal.createSession({ id: 'helper', agentName: 'Coder', runnerKind: 'generic', cwd: path.join(os.tmpdir(), 'a-copy'), parentSessionId: lead.id, dispatchId: 'd-helper' });
+    assert.equal(orchestration.createDispatch({ id: 'd-helper', taskId: task.id, agentName: 'Coder', sessionId: 'helper' }).ok, true);
+    for (const state of ['idle', 'working', 'failed'] as const) {
+      journal.setSessionState('helper', state);
+    }
+    const asked = () => buildDashboard(journal, orchestration, [], { recent: 12 }).needsYou.filter((need) => need.sessionId === 'helper').map((need) => need.kind);
+    assert.deepEqual(asked(), ['failed']);
+    assert.match((await call('chat_manage', { do: 'list' })).text, /^- helper: ".*" with Coder, failed, a helper started by the job building 02-export\.md$/m);
+    const closed = await call('chat_manage', { do: 'close', chats: ['helper'] });
+    assert.equal(closed.isError, false, closed.text);
+    assert.deepEqual(asked(), []);
+    assert.deepEqual(journal.listItems('helper').filter((item) => item.kind === 'notice').map((item) => item.payload.text), [DISMISS.closed]);
+    // needs_dismiss: a problem card, as its Dismiss does; never a question, which is the owner's
+    journal.createSession({ id: 'broken', agentName: 'Coder', runnerKind: 'generic', cwd: repo });
+    for (const state of ['idle', 'working', 'failed'] as const) {
+      journal.setSessionState('broken', state);
+    }
+    const question = runtime.sessions.askUser('broken', { title: 'Keep going?', options: [{ id: 'yes', label: 'Yes' }] });
+    assert.ok(question.ok);
+    assert.match((await call('needs_dismiss', { chat: 'broken', question: question.value.itemId })).text, /^Refused: a question is the owner's to answer or dismiss/);
+    runtime.sessions.withdraw([{ sessionId: 'broken', item: question.value }], 'the test moved on');
+    const dismissed = await call('needs_dismiss', { chat: 'broken' });
+    assert.equal(dismissed.isError, false, dismissed.text);
+    assert.deepEqual(buildDashboard(journal, orchestration, [], { recent: 12 }).needsYou.filter((need) => need.sessionId === 'broken'), []);
   });
 
   test('the rest: the Agents page read, a slice moved, how it is released, the AI tools, the set-up, git, a failure and the project itself, each card waiting for the click', async () => {

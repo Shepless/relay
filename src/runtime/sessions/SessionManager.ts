@@ -12,6 +12,7 @@ import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
 import { FRESH_PERCENT } from '../../shared/limits';
+import { DISMISS } from '../../shared/needs';
 import { linkOf, ownQuestion } from '../../shared/questions';
 import { splitSummary } from '../../shared/summary';
 import type { FileChange } from '../../shared/contracts/changes';
@@ -1115,6 +1116,42 @@ export class SessionManager {
     return updated;
   }
 
+  /**
+   * The owner dismissed a question in "Needs you" (`DISMISS`): it is cancelled everywhere it is shown, and the agent
+   * that asked is told plainly "The owner dismissed this question." (an agent's own question, told with any others
+   * of its own as they are settled). A question its AI tool asked itself is cancelled to it.
+   */
+  dismiss(sessionId: string, questionId: string): Outcome<Item> {
+    const { journal } = this.deps;
+    const item = journal.getItem(sessionId, questionId);
+    if (!item || item.kind !== 'question' || item.payload.state !== 'open') {
+      return refuse('not_found', `question ${questionId} of session ${sessionId} is not waiting`);
+    }
+    const link = linkOf(item);
+    if (link) {
+      const original = journal.getItem(link.sessionId, link.questionId);
+      if (original?.payload.state === 'open') {
+        const dismissed = this.dismiss(link.sessionId, link.questionId);
+        if (!dismissed.ok) {
+          return dismissed;
+        }
+      }
+      const closed = journal.getItem(sessionId, questionId);
+      return closed?.payload.state === 'open' ? this.closeCard(sessionId, questionId, journal.getItem(link.sessionId, link.questionId) ?? original) : ok(closed as Item);
+    }
+    if (item.payload.origin === 'runtime' && ownQuestion(item)) {
+      const updated = journal.upsertItem({ sessionId, itemId: questionId, kind: 'question', mode: 'merge', payload: { state: 'cancelled', dismissed: true, undelivered: true } });
+      this.settleNeedsUser(sessionId);
+      if (updated.ok) {
+        this.answerTwins(sessionId, updated.value, { cancel: true });
+      }
+      this.deliverOwn(sessionId, true);
+      return updated;
+    }
+    const cancelled = this.answer(sessionId, questionId, { cancel: true });
+    return cancelled.ok ? journal.upsertItem({ sessionId, itemId: questionId, kind: 'question', mode: 'merge', payload: { dismissed: true } }) : cancelled;
+  }
+
   /** A card that shows another chat's question, closed as that question was settled (answered with it, or set aside). */
   private closeCard(sessionId: string, questionId: string, settled: Item | undefined): Outcome<Item> {
     const state = settled?.payload.state === 'answered' ? 'answered' : 'cancelled';
@@ -1205,7 +1242,8 @@ export class SessionManager {
     for (const item of waiting) {
       journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { undelivered: false } });
     }
-    const answers: OwnAnswer[] = waiting.map((item) => ({ question: item, answer: item.payload.state === 'answered' ? String(item.payload.answer ?? '') : undefined }));
+    // (one the owner dismissed is told plainly as that: an answer, so the agent does not wait or ask again)
+    const answers: OwnAnswer[] = waiting.map((item) => ({ question: item, answer: item.payload.state === 'answered' ? String(item.payload.answer ?? '') : item.payload.dismissed === true ? DISMISS.answer : undefined }));
     if (!always && answers.every((entry) => entry.answer === undefined)) {
       return;
     }

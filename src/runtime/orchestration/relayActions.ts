@@ -94,6 +94,8 @@ export interface RelayActions {
   rules(who: Who, input: { scope: 'project' | 'app'; text?: string; note?: string }): Promise<Said>;
   releaseRecipe(who: Who, input: { how: 'found' | 'tag' | 'command' | 'none'; command?: string }): Promise<Said>;
   chats(who: Who, input: ChatInput): Promise<Said>;
+  /** A problem or cut-off card in Needs you, left as it is; never a question, which is the owner's. */
+  dismissNeed(who: Who, input: { chat: string; question?: string }): Promise<Said>;
   aiTools(who: Who, input: { do: 'list' | 'update' | 'read_models' | 'refresh_usage' | 'carry_on' | 'remove'; name?: string; version?: string }): Promise<Said>;
   setup(who: Who, input: { do: 'list' | 'fix' | 'note' | 'not_now' | 'hide' | 'forget'; id?: string; action?: string; value?: string }): Promise<Said>;
   gitTidy(who: Who, input: { do: 'drop_stash' | 'remove_copy' | 'commit_first'; stash?: string; copy?: string; message?: string }): Promise<Said>;

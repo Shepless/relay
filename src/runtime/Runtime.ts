@@ -1419,6 +1419,7 @@ export class Runtime {
       },
       'session.answer': (params) => sessions.answer(params.sessionId, params.questionId, params.answer),
       'session.answers': (params) => sessions.answerAll(params.sessionId, params.answers),
+      'needs.dismiss': (params) => this.dismissNeed(params, 'owner'),
       'session.fresh': (params) => sessions.startFresh(params.sessionId),
       'session.setOption': async (params) => {
         const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
@@ -1534,7 +1535,15 @@ export class Runtime {
         // (an empty title goes back to what was first asked)
         return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), title: params.title.trim().slice(0, 80) } }) : undefined;
       },
-      'session.close': (params) => sessions.close(params.sessionId),
+      // (a chat that stopped with a problem or was cut off has no agent to close: closing it leaves it as it is, so it
+      // is no longer asked about)
+      'session.close': async (params) => {
+        const closed = await sessions.close(params.sessionId);
+        if (closed.ok && this.settleChat(params.sessionId, DISMISS.closed)) {
+          return ok(journal.getSession(params.sessionId) as Session);
+        }
+        return closed;
+      },
       'session.resume': (params) => sessions.resume(params.sessionId),
       'session.signIn': (params) => sessions.signIn(params.sessionId, params.methodId),
       'session.setDraft': (params) => {
@@ -3579,6 +3588,26 @@ export class Runtime {
     this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'settled', text: line } });
     this.core.log.info('session.settled', { sessionId });
     return true;
+  }
+
+  /**
+   * A card in "Needs you" dismissed (`DISMISS`). A question or a decision is the owner's alone: cancelled, and its
+   * agent told "The owner dismissed this question.". A chat that stopped with a problem or was cut off is left as it is
+   * (`settleChat`), by the owner or by Lead (`needs_dismiss`).
+   */
+  dismissNeed(input: { sessionId: string; questionId?: string; gateId?: string }, by: 'owner' | 'lead'): Outcome<{ dismissed: true }> {
+    if ((input.questionId || input.gateId) && by !== 'owner') {
+      return refuse('conflict', DISMISS.ownersOnly);
+    }
+    if (input.gateId) {
+      const resolved = this.orchestrator.gateResolve('user', { gateId: input.gateId, resolution: DISMISS.answer });
+      return resolved.ok ? ok({ dismissed: true }) : resolved;
+    }
+    if (input.questionId) {
+      const dismissed = this.sessions.dismiss(input.sessionId, input.questionId);
+      return dismissed.ok ? ok({ dismissed: true }) : dismissed;
+    }
+    return this.settleChat(input.sessionId, DISMISS.dismissed) ? ok({ dismissed: true }) : refuse('illegal_transition', 'that chat has no problem to dismiss: it is not stopped with a problem or cut off, or it was already left as it is');
   }
 
   /** Why a slice has ended (stopped, merged, put back to Planned, deleted), from its record; undefined while it goes on. */

@@ -21,7 +21,8 @@ export interface HomeAction {
   where: string;
   title: string;
   why: string;
-  buttons: { label: string; primary?: boolean; run(): void }[];
+  /** A quiet one (Dismiss) is the kit's small quiet button, never the main one, and says on hover what it does. */
+  buttons: { label: string; primary?: boolean; quiet?: boolean; title?: string; run(): void }[];
   /** More to read, folded under what it says: a release's notes, or the output of one that failed. */
   fold?: { title: string; text: string };
   open?(): void;
@@ -65,7 +66,7 @@ export function homeActions(
       const { question } = entry;
       // (a question is a card, answered in the drawer; several at once are one card and one deck. Filed under its slice:
       // "Open the slice" opens it)
-      out.push(question.ask ? { ...base, why: '', buttons: [], ask: question.ask } : question.deckAsk ? { ...base, why: '', buttons: [], deck: question.deckAsk } : { ...base, ...(question.deck ? { open: question.open ?? base.open } : {}), why: question.deck ? (question.meta ?? '') : question.title, buttons: question.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })) });
+      out.push(question.ask ? { ...base, why: '', buttons: [], ask: question.ask } : question.deckAsk ? { ...base, why: '', buttons: [], deck: question.deckAsk } : { ...base, ...(question.deck ? { open: question.open ?? base.open } : {}), why: question.deck ? (question.meta ?? '') : question.title, buttons: question.actions.map((button, index) => ({ label: button.label, primary: index === 0 && !button.quiet, quiet: button.quiet, title: button.title, run: button.run })) });
     } else if (slice.record?.failure?.owner === 'closed') {
       // (its pull request was closed without being merged: the owner's choice, each button naming what it does)
       out.push({ ...base, word: 'Pull request closed', why: sentence(slice.record.reason ?? 'Its pull request was closed without being merged'), buttons: [{ label: 'Build it again', primary: true, run: () => act.retry(slice.specPath) }, ...(act.drop ? [{ label: 'Drop the slice', run: () => act.drop?.(slice.specPath) }] : [])] });
@@ -83,7 +84,7 @@ export function homeActions(
   for (const row of others) {
     const kind: ActionKind = row.key.startsWith('milestone:') ? 'failed' : row.key.startsWith('limit:') ? 'limit' : row.key.startsWith('release:') ? 'release' : 'question';
     // (a question of a chat's is named by its chat, and answered on its card like a slice's)
-    out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') || kind === 'release' ? 'Milestone' : kind === 'limit' ? 'AI tool' : 'Chat', ...(row.fold ? { fold: row.fold } : {}), ...(kind === 'release' && row.status === 'prob' ? { word: 'Release failed' } : {}), title: row.ask || row.deck ? (row.chatTitle ?? row.title) : row.title, why: row.ask || row.deckAsk ? '' : (row.meta ?? ''), buttons: row.ask || row.deckAsk ? [] : row.actions.map((button, index) => ({ label: button.label, primary: index === 0, run: button.run })), open: row.open, ...(row.ask ? { ask: row.ask } : row.deckAsk ? { deck: row.deckAsk } : {}) });
+    out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') || kind === 'release' ? 'Milestone' : kind === 'limit' ? 'AI tool' : 'Chat', ...(row.fold ? { fold: row.fold } : {}), ...(kind === 'release' && row.status === 'prob' ? { word: 'Release failed' } : {}), title: row.ask || row.deck ? (row.chatTitle ?? row.title) : row.title, why: row.ask || row.deckAsk ? '' : (row.meta ?? ''), buttons: row.ask || row.deckAsk ? [] : row.actions.map((button, index) => ({ label: button.label, primary: index === 0 && !button.quiet, quiet: button.quiet, title: button.title, run: button.run })), open: row.open, ...(row.ask ? { ask: row.ask } : row.deckAsk ? { deck: row.deckAsk } : {}) });
   }
   return out.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
@@ -229,7 +230,7 @@ export function ActionCards({ actions, projects, now }: { actions: (HomeAction &
             {action.buttons.length ? (
               <div className="k-acard-do">
                 {action.buttons.map((button) => (
-                  <Button key={button.label} size="sm" variant={button.primary ? 'primary' : 'secondary'} onClick={button.run}>
+                  <Button key={button.label} size="sm" variant={button.primary ? 'primary' : button.quiet ? 'quiet' : 'secondary'} title={button.title} onClick={button.run}>
                     {button.label}
                   </Button>
                 ))}

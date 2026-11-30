@@ -809,13 +809,34 @@ suite('The full layout: chats, agents and knowledge', () => {
       act,
     );
     assert.deepEqual(rows.map((row) => [row.key, row.status, row.title, row.actions.map((a) => a.label)]), [
-      ['need:s3:cut_off', 'prob', 'Lead was cut off', ['Carry on']],
+      ['need:s3:cut_off', 'prob', 'Lead was cut off', ['Carry on', 'Dismiss']],
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
     ]);
     assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1', chatId: 's1', runId: null, asks: true });
     rows[1].actions[0].run();
     rows[1].open?.();
     assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);
+  });
+
+  test('every card can be dismissed: a quiet Dismiss, never the main button, worded in one place (DISMISS)', () => {
+    const calls: string[] = [];
+    const act = { openChat: noop, answer: noop, say: noop, decide: noop, carryOn: noop, dismiss: (need: { sessionId: string; kind: string }) => void calls.push(`dismiss:${need.sessionId}:${need.kind}`) } as never;
+    const needsYou = [
+      { kind: 'answer' as const, text: 'Which angle mode by default?', own: true, agent: 'Coder', sessionId: 's2', chatId: 's2', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }] },
+      { kind: 'failed' as const, text: 'Stopped with a problem.', agent: 'Coder', sessionId: 's3', chatId: 's3', runId: null, questionId: null, gateId: null, options: [] },
+    ];
+    const rows = chatNeeds({ dashboard: dashboard({ needsYou }) }, act);
+    const cards = homeActions([], rows, { retry: noop, open: noop });
+    // (a problem: Carry on is the main button; Dismiss quiet beside it, saying what it does)
+    const problem = cards.find((card) => card.key === 'need:s3:failed');
+    assert.deepEqual(problem?.buttons.map((button) => [button.label, !!button.primary, !!button.quiet, button.title]), [['Carry on', true, false, undefined], ['Dismiss', false, true, 'Dismiss: the chat is left as it is']]);
+    const drawn = renderToStaticMarkup(<ActionCards actions={cards} now={NOW} />);
+    assert.match(drawn, /class="k-btn k-btn-quiet k-btn-sm"[^>]*title="Dismiss: the chat is left as it is"[^>]*>Dismiss</);
+    // (a question: Dismiss sits beside its card, outside the card's own button, and the agent is told the owner won't answer)
+    assert.match(drawn, /<div class="q-wrap"><button type="button" class="k-acard k-act k-act-question q-card"[\s\S]*?<\/button><button type="button" class="k-btn k-btn-quiet k-btn-sm q-dismiss"[^>]*title="Dismiss: the agent is told you won&#x27;t answer"/);
+    problem?.buttons[1].run();
+    cards.find((card) => card.key === 'need:s2:q1')?.ask?.dismiss?.();
+    assert.deepEqual(calls, ['dismiss:s3:failed', 'dismiss:s2:answer']);
   });
 
   test('a question is a small card of one height in Needs you, with no answers on it; the whole of it opens in the side drawer, answered there (question-cards.html, A1 and A2)', () => {

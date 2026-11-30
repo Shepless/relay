@@ -100,7 +100,7 @@ export function fallbacksProblem(entries: string[], runners: string[] | undefine
 
 export type LeadActions = Pick<
   RelayActions,
-  'agents' | 'saveAgent' | 'removeAgents' | 'resetAgent' | 'saveTopic' | 'writeTopicFile' | 'mergeTopics' | 'splitTopic' | 'removeTopics' | 'rules' | 'releaseRecipe' | 'chats' | 'aiTools' | 'setup' | 'gitTidy' | 'settleFailure' | 'removeProject' | 'moveSlice'
+  'agents' | 'saveAgent' | 'removeAgents' | 'resetAgent' | 'saveTopic' | 'writeTopicFile' | 'mergeTopics' | 'splitTopic' | 'removeTopics' | 'rules' | 'releaseRecipe' | 'chats' | 'dismissNeed' | 'aiTools' | 'setup' | 'gitTidy' | 'settleFailure' | 'removeProject' | 'moveSlice'
 >;
 
 /**
@@ -209,10 +209,35 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
   };
   const ownFiles = (area: KnowledgeArea) => area.files.filter((file) => file.path.startsWith(area.dir + nodePath.sep) && nodePath.basename(file.path) !== 'README.md');
 
-  const chatsOf = () => {
+  /**
+   * The project's chats Lead manages: those in its folder, and the helpers of Lead's own chats and of the project's
+   * slice jobs (a helper works in a copy of its own, so its folder is not the project's), each with who started it.
+   */
+  const chatsOf = (lead?: string) => {
     const root = rootOf();
-    return runtime.journal.listSessions().filter((session) => session.dispatchId === null && (!root || !session.cwd || nodePath.resolve(session.cwd) === nodePath.resolve(root) || session.cwd.startsWith(root + nodePath.sep)));
+    const every = runtime.journal.listSessions();
+    const byId = new Map(every.map((session) => [session.id, session]));
+    const own = every.filter((session) => session.dispatchId === null && (!root || !session.cwd || nodePath.resolve(session.cwd) === nodePath.resolve(root) || session.cwd.startsWith(root + nodePath.sep)));
+    const mine = new Set(own.map((session) => session.id));
+    /** Who started a helper: the chat it helps (its parent, or its job's chat in charge), and the slice that job builds. */
+    const startedBy = (session: (typeof every)[number]) => {
+      const dispatch = session.dispatchId ? runtime.orchestration.getDispatch(session.dispatchId) : undefined;
+      const task = dispatch && runtime.orchestration.getTask(dispatch.taskId);
+      const run = task && runtime.orchestration.getRun(task.runId);
+      const parent = byId.get(session.parentSessionId ?? run?.coordinatorSessionId ?? '');
+      return { parent, specPath: run?.specPath ?? null };
+    };
+    const helpers = every
+      .filter((session) => !mine.has(session.id) && (session.dispatchId !== null || session.parentSessionId !== null))
+      .flatMap((session) => {
+        const { parent, specPath } = startedBy(session);
+        // (Lead's own chats are those with Lead, or the one it is in)
+        const ofLead = !!parent && mine.has(parent.id) && (parent.agentName === leadName(lead) || parent.id === lead);
+        return ofLead || specPath ? [{ ...session, startedBy: specPath ? `the job building ${nodePath.basename(specPath)}` : `${parent?.agentName ?? 'an agent'} in "${parent ? titleOf(parent) : ''}"` }] : [];
+      });
+    return [...own.map((session) => ({ ...session, startedBy: undefined as string | undefined })), ...helpers];
   };
+  const leadName = (lead?: string) => (lead ? (runtime.journal.getSession(lead)?.agentName ?? 'Lead') : 'Lead');
   const titleOf = (session: { id: string; agentName: string; runner: Record<string, unknown> | null }) => chatTitle(session) ?? `${session.agentName}'s chat`;
 
   return {
@@ -563,10 +588,10 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
     },
 
     async chats(who, input) {
-      const all = chatsOf();
+      const all = chatsOf(who.sessionId);
       if (input.do === 'list') {
         const rows = all.filter((session) => session.id !== who.sessionId);
-        return said(rows.length ? rows.map((session) => `- ${session.id}: "${titleOf(session)}" with ${session.agentName}, ${session.state}${session.runner?.done ? ', done' : ''}`).join('\n') : 'There are no other chats in this project.');
+        return said(rows.length ? rows.map((session) => `- ${session.id}: "${titleOf(session)}" with ${session.agentName}, ${session.state}${session.runner?.done ? ', done' : ''}${session.startedBy ? `, a helper started by ${session.startedBy}` : ''}`).join('\n') : 'There are no other chats in this project.');
       }
       if (input.do === 'stop_run') {
         if (!input.run) {
@@ -683,6 +708,15 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         did.push(tell(who.sessionId, { kind: 'chat', title, did: line, ...(to ? { to } : {}) }));
       }
       return said(did.join(' '));
+    },
+
+    async dismissNeed(who, input) {
+      const session = chatsOf(who.sessionId).find((one) => one.id === input.chat || titleOf(one).toLowerCase() === input.chat.trim().toLowerCase());
+      if (!session) {
+        return refused(`there is no chat ${input.chat} in this project. Use chat_manage's list to see them`);
+      }
+      const done = runtime.dismissNeed({ sessionId: session.id, ...(input.question ? { questionId: input.question } : {}) }, 'lead');
+      return done.ok ? said(tell(who.sessionId, { kind: 'chat', title: titleOf(session), did: 'dismissed the problem card of' })) : refused(done.detail ?? 'it could not be dismissed');
     },
 
     async aiTools(who, input) {

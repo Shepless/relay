@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, SlideOver } from '../kit';
+import { DISMISS } from '../../../src/shared/needs';
 import { DECK_START, KEPT, deckBack, deckGo, deckNext, deckPick, deckSent, type DeckState } from '../chat/Deck';
 import type { DeckAsk } from '../next/Needs';
 import { useClock } from '../ui';
@@ -36,7 +37,9 @@ export function QuestionCard({ question, open, projects, now: given, onOpen }: {
   const now = useClock(given);
   const at = atOf(question);
   const n = question.deck?.questions.length ?? 1;
-  return (
+  // (Dismiss sits beside the card, the kit's small quiet button: never its main action, which is opening it)
+  const dismiss = question.ask?.dismiss ?? question.deck?.dismiss;
+  const card = (
     <button type="button" className="k-acard k-act k-act-question q-card" aria-expanded={open} aria-label={`Question from ${whoOf(question)}: ${question.title}. Open the whole question.`} onClick={onOpen}>
       <span className="k-acard-head">
         <span className="k-actpill k-act-question">Question</span>
@@ -57,6 +60,16 @@ export function QuestionCard({ question, open, projects, now: given, onOpen }: {
         <span className="k-acard-who">{whoOf(question)} asks</span> {firstText(question)}
       </span>
     </button>
+  );
+  return dismiss ? (
+    <div className="q-wrap">
+      {card}
+      <Button variant="quiet" size="sm" className="q-dismiss" title={DISMISS.question} aria-label={DISMISS.question} onClick={dismiss}>
+        {DISMISS.label}
+      </Button>
+    </div>
+  ) : (
+    card
   );
 }
 

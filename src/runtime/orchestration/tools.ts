@@ -527,7 +527,7 @@ export const TOOLS: readonly Tool[] = [
     name: 'chat_manage',
     audience: 'lead',
     description:
-      'The project\'s other chats, as the chat screen\'s own controls: list them (each with its id); read one\'s last messages; stop one; steer one (stop it and give it your words); tell one something (after what it is doing); start one fresh; move one to another AI tool or model (runner, model); set one of its picker\'s options (option, value); rename (title, in text); mark done or reopen; close or resume its agent; continue its waiting messages; keep its file changes (path, or all); stop_run (run: a job and every agent in it). Undo of its file changes and delete are cards the user clicks. Never your own chat, and never the user\'s answers to questions.',
+      'The project\'s other chats, as the chat screen\'s own controls, and the helpers of your own chats and of the project\'s slice jobs (each marked with who started it): list them (each with its id); read one\'s last messages; stop one; steer one (stop it and give it your words); tell one something (after what it is doing); start one fresh; move one to another AI tool or model (runner, model); set one of its picker\'s options (option, value); rename (title, in text); mark done or reopen; close or resume its agent; continue its waiting messages; keep its file changes (path, or all); stop_run (run: a job and every agent in it). Undo of its file changes and delete are cards the user clicks. Never your own chat, and never the user\'s answers to questions.',
     input: z.object({
       do: z.enum(['list', 'read', 'stop', 'steer', 'tell', 'fresh', 'move', 'option', 'title', 'done', 'reopen', 'close', 'resume', 'continue', 'keep', 'undo', 'delete', 'stop_run']),
       chats: z.array(z.string().min(1)).max(30).optional().describe('The chats, by their ids as list gives them.'),
@@ -540,6 +540,13 @@ export const TOOLS: readonly Tool[] = [
       run: z.string().min(1).optional(),
     }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.chats(who, args)),
+  }),
+  tool({
+    name: 'needs_dismiss',
+    audience: 'lead',
+    description: 'Dismiss a card in Needs you about a chat that stopped with a problem or was cut off, as its Dismiss does: the chat is left as it is. Never a question or a decision: those are the owner\'s to answer or dismiss, and you never do either for them.',
+    input: z.object({ chat: z.string().min(1).describe('The chat, by its id as chat_manage\'s list gives it.'), question: z.string().min(1).optional() }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.dismissNeed(who, args)),
   }),
   tool({
     name: 'ai_tools',
@@ -865,7 +872,7 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove']);
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
 const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'knowledge_status']);

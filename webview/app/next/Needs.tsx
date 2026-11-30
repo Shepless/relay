@@ -1,4 +1,4 @@
-import { asksOf } from '../../../src/shared/needs';
+import { asksOf, DISMISS } from '../../../src/shared/needs';
 import { Button } from '../Button';
 import type { Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
 import { Mark, Pip, type Status, type Step } from './status';
@@ -10,8 +10,8 @@ export interface InboxRow {
   title: string;
   meta?: string;
   pip?: Step[];
-  /** The buttons on the row, the main one first. */
-  actions: { label: string; run(): void }[];
+  /** The buttons on the row, the main one first. A quiet one (Dismiss) is never the main one, and says on hover what it does. */
+  actions: { label: string; run(): void; quiet?: boolean; title?: string }[];
   /** A click on the row itself: the chat, or the slice. */
   open?(): void;
   /** Waits on something else first. */
@@ -20,7 +20,7 @@ export interface InboxRow {
    * What is asked, to be answered in place: who asks, the question whole, its answers (each with a line on what it
    * means, when the agent gave one), and, for an agent's own question, the owner's own words.
    */
-  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void; say?(text: string): void; /** When it was asked. */ at?: number };
+  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void; say?(text: string): void; /** When it was asked. */ at?: number; /** Dismissed without an answer (`DISMISS`). */ dismiss?(): void };
   /** Several questions of one agent's, open at once: how many. They are answered together, in its chat. */
   deck?: number;
   /** Those questions, each whole, answered together with one Send (`session.answers`, as the chat's own deck sends them). */
@@ -39,6 +39,8 @@ export interface DeckAsk {
   at?: number;
   questions: { id: string; text: string; options: { id: string; label: string; description?: string }[] }[];
   send(answers: { questionId: string; answer: { optionId: string } | { text: string } | { skip: true } }[]): void;
+  /** Every one of them dismissed without an answer (`DISMISS`). */
+  dismiss?(): void;
 }
 
 /** What those rows can do. Each is one request to the host or the engine. */
@@ -51,6 +53,8 @@ export interface InboxActions {
   /** Answers to several of one agent's questions, sent together. */
   answerAll?(sessionId: string, answers: Parameters<DeckAsk['send']>[0]): void;
   carryOn(need: NeedsYou): void;
+  /** The card dismissed (`DISMISS`): a question cancelled and its agent told so; a chat with a problem left as it is. */
+  dismiss?(need: NeedsYou): void;
   /** Carries on the chats a usage limit stopped, on one AI tool. */
   carryOnLimit?(runnerKind: string): void;
   /** Opens Subscriptions, where each AI tool's usage is. */
@@ -75,20 +79,24 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
     if (deck) {
       // Several questions at once: one row, answered together in the chat they were asked in
       const deckAsk: DeckAsk | undefined = act.answerAll
-        ? { who: need.agent, at: need.at, questions: deck.map((one) => ({ id: one.questionId ?? '', text: one.question ?? one.text, options: one.options })), send: (answers) => act.answerAll?.(need.sessionId, answers) }
+        ? { who: need.agent, at: need.at, questions: deck.map((one) => ({ id: one.questionId ?? '', text: one.question ?? one.text, options: one.options })), send: (answers) => act.answerAll?.(need.sessionId, answers), ...(act.dismiss ? { dismiss: () => deck.forEach((one) => act.dismiss?.(one)) } : {}) }
         : undefined;
       rows.push({ key, status: 'needs', title: `${need.agent} asks`, meta: `${deck.length} questions from ${need.agent}.`, deck: deck.length, ...(deckAsk ? { deckAsk } : {}), actions: [{ label: 'Answer', run: () => act.openChat(need.sessionId) }], open: () => act.openChat(need.sessionId), chat, ...(chatTitle ? { chatTitle } : {}) });
       continue;
     }
     const pick = (optionId: string) => (need.kind === 'decision' ? act.decide(need, optionId) : act.answer(need, optionId));
     const say = act.say;
+    const dismiss = act.dismiss;
     rows.push({
       key,
       status: need.kind === 'failed' || need.kind === 'cut_off' ? 'prob' : 'needs',
       title: `${need.agent} ${NEEDS_LEAD[need.kind]}`,
       meta: need.text,
-      actions: need.kind === 'answer' || need.kind === 'decision' ? need.options.map((option) => ({ label: option.label, run: () => pick(option.id) })) : [{ label: 'Carry on', run: () => act.carryOn(need) }],
-      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { ...(need.questionId ? { id: need.questionId } : {}), who: need.agent, text: need.question ?? need.text, options: need.options, pick, at: need.at, ...(need.own && need.kind === 'answer' && say ? { say: (text: string) => say(need, text) } : {}) } } : {}),
+      actions:
+        need.kind === 'answer' || need.kind === 'decision'
+          ? need.options.map((option) => ({ label: option.label, run: () => pick(option.id) }))
+          : [{ label: 'Carry on', run: () => act.carryOn(need) }, ...(dismiss ? [{ label: DISMISS.label, quiet: true, title: DISMISS.problem, run: () => dismiss(need) }] : [])],
+      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { ...(need.questionId ? { id: need.questionId } : {}), who: need.agent, text: need.question ?? need.text, options: need.options, pick, at: need.at, ...(need.own && need.kind === 'answer' && say ? { say: (text: string) => say(need, text) } : {}), ...(dismiss ? { dismiss: () => dismiss(need) } : {}) } } : {}),
       ...(chatTitle ? { chatTitle } : {}),
       open: () => act.openChat(need.chatId),
       chat,
@@ -113,7 +121,7 @@ export function Row({ row }: { row: InboxRow }) {
       {row.actions.length ? (
         <span className="in-actions">
           {row.actions.map((action, index) => (
-            <Button key={action.label} variant={index === 0 && (row.status === 'needs' || row.status === 'prob' || row.status === 'idle') ? 'primary' : 'secondary'} onClick={action.run}>
+            <Button key={action.label} variant={action.quiet ? 'quiet' : index === 0 && (row.status === 'needs' || row.status === 'prob' || row.status === 'idle') ? 'primary' : 'secondary'} size={action.quiet ? 'sm' : undefined} title={action.title} onClick={action.run}>
               {action.label}
             </Button>
           ))}
