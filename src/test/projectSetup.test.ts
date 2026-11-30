@@ -40,6 +40,9 @@ suite('Setting up a project for Relay', () => {
     // Its own check script is offered as the test command
     assert.equal(suggestCheck(root), 'scripts/dev/ship-checks.sh');
     assert.deepStrictEqual(by.check.actions.map((action) => action.id), ['useCheck', 'setCheck']);
+    // On the new core Relay ran the project's tests itself when it checked it can be built: nothing is asked about them
+    const proved = (await inspectProject(root, { agentErrors: [], buildAtOnce: 3, proved: 'make test' })).find((item) => item.id === 'check');
+    assert.deepStrictEqual([proved?.state, proved?.detail, proved?.actions], ['ok', 'Relay tests each build with `make test` (it ran it when it checked that the project can be built).', []]);
     // A build's copy would lack the installed packages and the settings file
     assert.deepStrictEqual(await copiesNeeded(root), { link: ['backend/node_modules', 'frontend/node_modules'], copy: ['.env'] });
     assert.match(by.copies.detail, /missing backend\/node_modules, frontend\/node_modules and \.env/);

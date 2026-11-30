@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CommandRunner } from '../commands/CommandRunner';
+import { composeDownCommand, composeNameOf } from './compose';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import { TestWorld } from '../testing/harness';
@@ -138,6 +139,10 @@ class Tests implements CommandRunner {
     this.calls.push({ cwd: input.cwd, command: input.command });
     if (this.others[input.command]) {
       return { timedOut: false, tail: '', ...this.others[input.command] };
+    }
+    // (what Relay itself asks of Docker about a copy's containers is no run of the tests)
+    if (/\bdocker (compose|ps)\b/.test(input.command)) {
+      return { code: 0, timedOut: false, tail: '' };
     }
     await this.before?.(input.cwd);
     const result = this.results.length > 1 ? (this.results.shift() as { code: number | null; tail?: string }) : this.results[0];
@@ -375,10 +380,17 @@ suite('The new core: the slice pipeline', function () {
   test('the tests fail three times: one plain question, with what Relay tried; the owner\'s Try again gives the builder three more', async () => {
     world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
     tests.results = [{ code: 0 }, { code: 1, tail: 'fails\n' }, { code: 1, tail: 'fails\n' }, { code: 1, tail: 'fails\n' }, { code: 0 }];
+    // (a project whose tests run in containers)
+    fs.writeFileSync(path.join(repo, 'docker-compose.yml'), 'services:\n  db:\n    image: postgres:16\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'its containers');
     await startOn();
     await build();
     await held('owner');
     assert.equal(kinds().filter((kind) => kind === 'test:1').length, 3);
+    // While it waits for the owner, what its tests left running in its copy's own containers is taken down
+    const copy = runtime.worktrees?.list().find((worktree) => worktree.state === 'ready' && /slice/.test(worktree.branch))?.path as string;
+    await waitFor('the held slice\'s containers to be taken down', () => tests.calls.some((call) => call.command === composeDownCommand(composeNameOf(copy), copy)));
     assert.match(String(questions()[0].payload.title), /^"01-parser" is built, but the project's tests still fail on it after 3 tries by Coder, and they pass on the project without it\./);
     const failure = runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).failure;
     assert.equal(failure?.output, 'fails\n');

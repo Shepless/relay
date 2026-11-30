@@ -215,6 +215,8 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
     assert.equal(slicePlanOf(repo, spec)?.title, 'The parser', 'its plan reads from the store as it did from its files');
     assert.equal(notes().length, 1);
     assert.match(notes()[0], /^Relay switched this project to its new core: it builds and merges every slice in copies of its own\. Ready to build: checked just now · installs and its tests pass in \d+ s\. You can turn it off in Settings\.$/);
+    // The check that it can be built ran once: turning the new core on did not run it a second time
+    assert.equal(world.logged.filter((line) => line.event === 'baseline.started').length, 1);
     // The owner turns it off in Settings: that stands at the next start
     await runtime.newCore.set(repo, false);
     assert.equal(await plan.switchOver({ enabled: true }), 'decided');
@@ -282,5 +284,66 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
     assert.equal(outcome, 'switched');
     assert.deepEqual([runtime.newCore.on(repo), plan.planInStore()], [true, true]);
     await runtime.newCore.settled();
+  });
+
+  test('while a project is being switched nothing new is started in it: a slice asked for, or waiting in the queue, says so on its line and is built on the new core by itself once the project is switched', async () => {
+    const first = planAsFiles();
+    write(path.join(records, 'milestones', 'm1', 'roadmap.md'), '---\ntitle: First things\nmilestone: m1\n---\n\n- [ ] `01-parser.md` The parser\n- [ ] `02-printer.md` The printer\n');
+    write(path.join(records, 'milestones', 'm1', '02-printer.md'), `---\ntitle: The printer\n---\n\n${PLAN('The printer')}`);
+    const second = '.relay/milestones/m1/02-printer.md';
+    const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
+    // The first is built the old way (it reports); the second by the pipeline (its reply simply ends)
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: 'printer' }, { wait: 1500, unless: 'printer' }, { ...report({ files: ['a.txt'] }), unless: 'printer' }, { write: { path: 'b.txt', text: 'printed\n' }, only: 'printer', unless: NOT_ASKED });
+    world.agents.Critic.onDispatch = steps(report({ verdict: 'approved' }));
+    world.slicePlan = ((root: string, spec: string) => (spec === first ? { title: 'The parser', lanes: [], reviewers: ['Critic'] } : slicePlanOf(root, spec))) as typeof world.slicePlan;
+    runtime = await world.start();
+    const plan = createPlan(env(repo), runtime, () => undefined);
+    const lineOf = (spec: string) => plan.get().milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.specPath === spec)?.line;
+    const started = await runtime.request('slice.start', { specPath: first, cwd: repo, agentName: 'Lead' });
+    assert.equal(started.ok, true, JSON.stringify(started));
+    await waitFor('the first slice to be building on the old path', () => record(first)?.state === 'building');
+    assert.equal(runtime.newCore.switching(repo), false);
+    let outcome: string | undefined;
+    const switching = plan.switchOver({ enabled: true, everyMs: 40 }).then((result) => (outcome = result));
+    assert.equal(runtime.newCore.switching(repo), true);
+    // Asked for while Relay waits for the first to finish: it is not started on the old path, it waits
+    const asked = await plan.build(second);
+    assert.deepEqual(asked, { problem: 'Relay is moving this project to its new core, which takes as long as installing and testing it once in a fresh copy. This slice starts by itself when that is done.', waits: true });
+    assert.deepEqual(await plan.buildWhenReady(second), { problem: null, queued: true });
+    // (and the queue, looked at again as it is at every change, starts nothing either)
+    await plan.drain();
+    assert.deepEqual([record(second), runtime.activeSpecs().some((entry) => entry.specPath === second)], [undefined, false]);
+    assert.equal(lineOf(second), 'Plan · waiting: Relay is moving this project to its new core');
+    await switching;
+    assert.equal(outcome, 'switched');
+    assert.deepEqual([runtime.newCore.switching(repo), runtime.newCore.on(repo), record(first)?.state], [false, true, 'done']);
+    assert.equal(runtime.pipeline.owns((record(first) as { id: string }).id), false, 'the one in flight finished the way it was started');
+    // The one that waited is started by Relay itself, on the new core, and merged
+    await waitFor('the second slice to be started by itself', () => !!record(second));
+    assert.equal(runtime.pipeline.owns((record(second) as { id: string }).id), true);
+    await merged(second);
+    assert.equal(read('b.txt'), 'printed\n');
+    await runtime.newCore.settled();
+  });
+
+  test('a project that is not switched (its baseline fails) starts what waited in its queue as before', async () => {
+    const spec = planAsFiles();
+    const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' } }, report({ files: ['a.txt'] }));
+    world.agents.Critic.onDispatch = steps(report({ verdict: 'approved' }));
+    world.slicePlan = () => ({ title: 'The parser', lanes: [], reviewers: ['Critic'] });
+    commands.results = [{ code: 1, tail: '1 failing\n' }];
+    runtime = await world.start();
+    const plan = createPlan(env(repo), runtime, () => undefined);
+    // (the queue as a start finds it: the slice was asked for before Relay was closed)
+    runtime.newCore.setSwitching(repo, true);
+    assert.deepEqual(await plan.buildWhenReady(spec), { problem: null, queued: true });
+    runtime.newCore.setSwitching(repo, false);
+    assert.equal(await plan.switchOver({ enabled: true }), 'refused');
+    assert.deepEqual([runtime.newCore.on(repo), runtime.newCore.switching(repo)], [false, false]);
+    await waitFor('the slice that waited to be started the old way', () => !!record(spec));
+    assert.equal(runtime.pipeline.owns((record(spec) as { id: string }).id), false);
+    commands.results = [{ code: 0 }];
+    await waitFor('it to be merged', () => record(spec)?.state === 'done', 60000);
   });
 });

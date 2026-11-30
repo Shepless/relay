@@ -14,7 +14,9 @@ the store) are joined: a slice of the pipeline is shown by the screens there are
 its milestone ready to release, is put up as a pull request where the project asks for that, waits for usage
 instead of failing, and reads its plan from the store. A project Relay already has can be switched over by itself
 at start (its baseline passes and its plan moves identically; never argus), behind `SWITCH_EXISTING`, which is
-false until the owner says the proofs have passed. The overnight queue is not built.** The evidence it rests on is in
+false until the owner says the proofs have passed. That switch was run on copies of tiktok and wan-editor as they
+really are, with their work in flight and their queues left in place ("Proved on the joined branch, switched over
+by itself", below). The overnight queue is not built.** The evidence it rests on is in
 [`relay-core-evidence.md`](relay-core-evidence.md); how what is built works is in
 [how Relay works](../how-relay-works.md#the-new-core-per-project).
 
@@ -494,9 +496,158 @@ tests only: none has run with a real agent or on the real projects yet.
    2 min so far"; a waiting slice: "waiting: checking the project can be built: running its tests, 2 min so
    far"), from one sentence (`checkingSaid` in `src/shared/core.ts`). The baseline still holds every build until
    it passes (rule 4).
-7. **Not done:** the same backup rule on the old path (a project the new core is off for still says "try again
-   once the backup works"); a hook that only runs through `npx commitlint` is asked like any other, and so works
-   only where its packages are installed in the folder asked from.
+7. **Not done:** a hook that only runs through `npx commitlint` is asked like any other, and so works only where
+   its packages are installed in the folder asked from. (The same backup rule on the old path was not done here; it
+   is since: see the run below.)
+
+## Proved on the joined branch, switched over by itself (2026-11-30)
+
+`scripts/live-core.mjs port` on `feat/perf`, 02:37 to 04:04, with no `--by-hand`: the engine was started on a copy
+of each project's real store with `RELAY_SWITCH_EXISTING=1`, and nothing was switched, moved or started by the
+script. The machine was quieter than the night before (load 7 to 10). Copies as before (the whole folder
+copy-on-write, the store by SQLite's own backup, remote removed, credentials stripped, real paths rewritten with
+none left), with three differences: each file keeps its time (Relay compares the times of the leftover `.relay/`
+files with its records'); **work in flight and the build queue are left as they were**, and the build copies of the
+slices in flight are copied too, with the copy's git pointed at them (no path to the real folders left: checked);
+only the processes, each chat's place in its AI tool and replies cut off are forgotten, as they must be on a copy.
+
+### tiktok (c61623a; 2 slices waiting for the owner's review, 10 in the build queue, a 27 MB store)
+
+Four starts, two of which went on to build a slice with real agents. What the start did by itself, each time:
+
+| What | Measured |
+| --- | --- |
+| The store | version 29 to 62, no error; the engine ready in 0.6 to 0.7 s |
+| The leftover `.relay/` (76 files) | gone at the start. 15 of its files were not as the records have them and were written after the records' copy: kept in the records under `kept-from-project/` (13 knowledge and report pages, 2 workflows), and said: "Relay removed its old .relay folder from the project. 15 files in it were not in Relay's records: they are kept there, under "kept from the project": knowledge/frontend-and-ux/README.md, current-state.md, frontend.md, instagram-stealth-hub-ui.md, knowledge/platform/current-state.md and 10 more." |
+| The plan | from its files before, from the store after: 14 milestones, 71 slices, 339 checks, 354 tasks both times; no slice reads differently; its files as they were are kept in `plan-files-before-move/` |
+| The baseline | passed by itself, once, in 83 to 143 s: `npm --prefix frontend ci`, then `make test` (1,466 backend tests and 187 frontend tests, in containers). Recipe: `{"install":["npm --prefix frontend ci"],"test":"make test","link":[".venv"],"copy":[".env"],"ports":[RELAY_PRODUCT_PORT 5175, DEV_BACKEND_PORT 8001, DEV_FRONTEND_PORT 5175],"data":[]}`; hooks skipped: commit-msg |
+| The switch | 147 to 212 s after the start (a minute of it waiting for the two slices in flight, then the baseline). The note, word for word: "Relay switched this project to its new core: it builds and merges every slice in copies of its own. Ready to build: checked just now · installs and its tests pass in 2 min. You can turn it off in Settings." |
+| The containers | **not under a `relay-…` name.** tiktok's Makefile names the Compose project of its tests itself (`docker compose -p tiktok-tests-<a sum of the folder>`), which no setting of Relay's changes; each copy gets one of its own that way (`tiktok-tests-3a2c1e06` for a build's copy). `docker ps` before and after the four runs: the same 41 containers, the same volumes and networks; nothing of the owner's was stopped, removed or entered |
+
+**The work in flight** (slices 03 and 06, both waiting for the owner's review, each in its second build's copy):
+the store's migration makes them "merging" (nothing waits for the owner before a merge), and the start merged both
+the way they were built, in the copy's folder, within 10 s: "Done · merged into main as 34498cf" and "… as 1f9daf6". Their
+earlier builds' copies were removed. Knowledge was then checked by its own agents (three short replies). The switch
+waited for them and looked again a minute later. Neither was lost, stuck, or asked about.
+
+**The queue** (cut to its first slice for this run, 07, which waits for 06): while Relay decided, its line read
+"Plan · waiting: Relay is moving this project to its new core", then "… (checking the project can be built:
+installing what it needs)", then "… (checking the project can be built: running its tests, 1 min so far)".
+1.6 s after the switch its builder had its task, on the new core, in the spare copy (ready in 58 ms).
+
+**Two real slices** (Coder on Claude Code, sonnet, medium; Security as its plans name it, twice for a risky change):
+
+| Slice | Ended | What happened |
+| --- | --- | --- |
+| 07 OutboundCallGate and signed TikTok privacy-settings route (the next of its roadmap; started by itself from the queue) | **held for the owner after 32 min** | Built in 3 min (8 files, +460 −3). **`make test` failed in its copy** ("3 failed, 1466 passed"): back to the builder, fixed, passed. Security, twice over: changes needed (a ticket fencing the wrong account; a raw unsigned client left in). Fixed; tests failed again and were fixed; changes needed again. **Lead re-planned it** (47 s). Built again: one "approve with small fixes", one "changes needed"; fixed; changes needed once more. Then the one question, as the rule table has it: ""OutboundCallGate and signed TikTok privacy-settings route" was built, checked twice and re-planned once, and its reviewers still ask for changes (Security: Remaining from point 8 — High (120s _ig_tickets cache breaks fresh Instagram reads after every sync/re-auth and leaves pagination fences weak past 120s): instagram_ticket caches one ticket per uid in self._ig_tickets for 120s (lines 81, 84…). Try it again, or stop it?" with "Try again" and "Stop this slice". Nothing was merged; its work is kept in its copy |
+| in-ui-updater 01 Design note and signed release-manifest contract (a small one, asked for after the switch) | **Merged in 16 min**, nothing asked | Its builder had its task 2.7 s after Build. Built in 42 s (2 files, +163). `make test` exit 0. Security, twice: changes needed (the manifest asked for the digest of the image that holds it). Fixed; both approved. The tests passed on the merged result; a file left in the folder was committed as `chore: changes made outside Relay` and said; merged as `feat: design note and signed release-manifest contract` |
+
+- **tiktok's own commit rule** on everything committed in the copy since it was made
+  (`tools/commit-check.sh c61623a..main`): **exit 0**. The eight subjects: the two slices' builders' own
+  (`fix(backend): …`, `feat(integrations): …`), the old path's `chore: merge your project's latest (c61623a) into`
+  and `chore: build the slice .relay/milestones/safety-fixes/06-unified-cdn-tra`, and the new core's two above.
+- **After:** the folder clean and on main, no `.relay/`, no branch left; `make test` passes on a fresh clone of main.
+- **The data backup before a merge** was met for real, three times, because the owner's running tiktok answers at the
+  product's address while the copy has no database to dump: "Your data could not be backed up: service "db" is not
+  running So it was not merged: Relay tries again by itself.", twice, then merged with "NO BACKUP OF YOUR DATA WAS
+  TAKEN BEFORE THIS MERGE. Relay tried 3 times and each failed. …". Each go waited a minute and ran the tests on the merged
+  result again (about 90 s): five minutes of the sixteen went on two goes that could not succeed. On the real
+  install the backup has a database to dump.
+- **Speed:** the plan answered in 0.3 s at the median and 0.6 s at the worst; the Dashboard view was made again 55 to
+  104 times a run, never slower than 0.1 s.
+
+### wan-editor (1ec6223; nothing in flight, an empty queue, a 526 MB store)
+
+One start, real agents (Coder on sonnet, low; Reviewer as shipped). Three messages never delivered in the real app
+were marked delivered in the copy, so that no chat of the owner's was woken by old mail in a project whose agents
+can spend money: done by the script, not by Relay.
+
+| What | Measured | The night before |
+| --- | --- | --- |
+| The store | version 29 to 62 with the new index over 500 MB of chat items, no error; the engine ready in **0.8 s** | 3.2 to 4.4 s |
+| The leftover `.relay/` (one file) | gone; nothing needed keeping | the same |
+| The plan | 16 milestones, 52 slices, 338 checks, 221 tasks from its files and from the store; no slice reads differently; all 45 slice records unchanged | read the same |
+| The baseline | passed by itself in **28 s** (the two installs 7 s, `bash scripts/dev/ship-checks.sh` 20 s); the same recipe as before | 303 s on a loaded machine |
+| The switch | **30 s** after the start. "Relay switched this project to its new core: it builds and merges every slice in copies of its own. Ready to build: checked just now · installs and its tests pass in 28 s. You can turn it off in Settings." | by hand |
+| Build pressed to the builder having its task | **2.2 s** | 8 min |
+| A copy made ready | 0.2 s (the spare, made in 2.1 s from the kept packages) | 39 to 235 s |
+| The plan's answer | 0.4 s at the median, 0.6 s at the worst | up to 173 s |
+| The Dashboard view | made again 94 times, 0.1 s at the median, 0.2 s at the worst | 58 times, 37 s at the median |
+
+**One real slice,** the same Side Request as the night before ("Tests for the nearest aspect ratio helper"):
+**Merged in 4 min 34 s** (47 min the night before), nothing asked. Built in 36 s (1 file, +43); the ship checks exit 0
+in 20 s; a small check: Reviewer, "approve with small fixes" (no case told log distance from linear); the builder
+added it in 9 s (+4); tests exit 0; approved; the tests passed on the merged result; merged as `test: tests for the
+nearest aspect ratio helper`, after `chore: changes made outside Relay` for a file left in the folder. The folder
+clean, no `.relay/`, the ship checks pass on a fresh clone of main.
+
+### What the owner is told while Relay decides
+
+- The Project page's own line on the new core says nothing until the project is switched (the line is only shown
+  for a project the new core is on for), and the first check runs before that. A slice that waits says it, with how
+  far along the check is (above). A project with nothing waiting is told by the note, afterwards.
+- One note with buttons was left on wan-editor, as on any project with a finished milestone and no word on how it is
+  released: "How is wan-editor-copy released? Relay found no release script and no version tags in it." (Tag the
+  version and push / Something else… / This project is not released). Not new, and not the switch's.
+
+### What this run found, and what was done
+
+Each was met on the copy, fixed on `feat/perf` with a scripted test, and the run started again. All but the last
+two were then seen working with the real projects' data.
+
+1. **A project with slices in its queue would never be switched,** and builds asked for while Relay decided
+   started the old way (read from the code before the first start: the switch waits for every slice in flight, and
+   the queue kept starting more). *Fixed:* from the moment Relay looks at a project until it has decided, nothing
+   new is started in it; what is asked for waits in the queue, says so on its line, and starts by itself once it is
+   decided, on the new core (or as before, when the project is not switched).
+2. **The two slices in flight failed on tiktok's commit rule:** "your project's latest could not be brought into
+   the job's copy: the project's own rule for commit messages (.githooks/commit-msg) refused it, and no message that
+   follows it could be written". The old path asks an agent to reword, and there was none to ask. *Fixed:* a
+   message the rule refuses is first given the form of the one rule for Relay's messages (`chore: …`, cut to the
+   rule's length), by Relay itself.
+3. **They then failed on the backup:** "your data could not be backed up: service "db" is not running So it was not
+   added: try again once the backup works", and the slice that waited for them could never start. *Fixed:* the old
+   path follows the one rule (decision 4 above): three goes in a row, then merged, with what was not backed up on
+   the Git page.
+4. **The baseline ran twice at a switch** (once to decide, once more on being turned on: 132 s on tiktok with
+   every build held). *Fixed:* a check that has just passed stands; only the spare copy is made.
+5. **The owner was asked how tiktok is tested** ("Relay does not know how to test this project's builds. It looks
+   like `make check` does.", with buttons) minutes before and after Relay had run `make test` itself. *Fixed:* the
+   command a project is tested with is one fact (`Runtime.testCommandOf`): the recipe's on the new core. The same
+   fact sizes a slice's check, so tiktok's slices are no longer sized as those of a project with no tests.
+6. **A copy's containers were left running where the project names them itself.** The owner's installed Relay has
+   left eight `tiktok-tests-…` databases up, one for each build copy, for that reason. *Fixed:* when a copy's
+   containers are taken down, so is every Compose project Docker says was started from inside that copy's folder,
+   whatever its name. Seen working for the baseline's copy and a build's copy.
+7. **The merge copy's containers, and a held slice's, stayed up** (found at the end of the last two tiktok runs).
+   *Fixed:* taken down after every merge, and when a slice is held for the owner. **Scripted tests only:** tiktok's
+   two real slices were spent.
+8. **The script's own faults,** corrected: it ran a project's tests on its fresh clone under no Compose name of its
+   own; it looked for a slice's commit by its title, not by its subject; it gave a fresh clone none of what the
+   recipe gives a copy.
+
+### What is still not proven
+
+- **tiktok's next slice to Merged.** It ended in a question after four checks and a re-plan. The question quotes a
+  reviewer's finding in the reviewer's own words, which is code. Whether a hard slice should end that way, and in
+  those words, is a decision; nothing was changed.
+- **Work in flight that is in the middle of a build or a check** (an agent at work when Relay is updated). Both
+  projects were at rest when copied; tiktok's two slices had only their merge left. A chat cannot be carried on in a
+  copy (its place in the AI tool is the owner's).
+- **A real backup before a merge:** the copy has no database.
+- Fixes 7 above with a real project; the screens (no window was open); `SWITCH_EXISTING` itself is still false.
+- Left as it is: a leftover container of the night before's run (`tiktok-tests-cdn2-db-test-1`, started from that
+  run's own scratch folder) is still up; this run did not start it and did not touch it.
+
+### Fit to switch over on the owner's real install?
+
+- **wan-editor: yes.** Everything it does at the first start was seen on its real store and folder: half a minute
+  to switched, the plan and history identical, and a slice merged in under five minutes with nothing asked.
+- **tiktok: yes for the switch itself; its hardest slices will still come back as a question.** At the first start
+  the owner would see: the two slices that wait for their review merged at once (there is no review before a merge
+  now), with a backup taken since the product runs; the ten queued slices waiting with the line above for two to
+  three minutes; the note; then slice 07 started by itself. What the copy cannot say is how the first minutes go
+  with agents at work at the moment of the update.
 
 ## Decisions (owner, 2026-11-29)
 

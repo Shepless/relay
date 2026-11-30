@@ -1335,6 +1335,11 @@ export class Pipeline {
         });
     this.at('owner_asked', at.sliceId);
     this.add(at, 'held', { kind: 'owner', text, will: 'It waits for your answer.', tried, ...(asked.ok ? { questionId: asked.value.itemId } : {}) });
+    // (the answer may be days away: what its tests left running in its copy's own containers does not wait with it.
+    // tiktok, 2026-11-30: a held slice's test database stayed up after Relay was quit)
+    if (at.copy?.path) {
+      void this.deps.newCore.containersDown(at.copy.path).catch(() => undefined);
+    }
     this.deps.log.info('pipeline.held', { sliceId: at.sliceId, kind: 'owner' });
     return false;
   }

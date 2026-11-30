@@ -60,7 +60,7 @@ import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView 
 import { proofOf } from './board/delivered';
 import { revertIn } from './git/revert';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
-import { ProductRuns } from './product/ProductRuns';
+import { BACKUP_TRIES, ProductRuns } from './product/ProductRuns';
 import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
@@ -272,11 +272,22 @@ export class Runtime {
   }
 
   /**
+   * The command a project's builds are tested with, or undefined when it has none Relay knows of. On the new core,
+   * once its baseline has run, it is the recipe's (what Relay itself ran and saw pass: tiktok's is `make test`,
+   * which nothing else finds); otherwise the one found as before (`resolveProjectCheck`). Asked wherever something
+   * is said or decided from whether the project has tests, so the two never disagree.
+   */
+  testCommandOf(project: string): string | undefined {
+    const proved = this.newCore.testCommand(project);
+    return proved !== undefined ? (proved === 'none' ? undefined : proved) : (resolveProjectCheck(project).command ?? undefined);
+  }
+
+  /**
    * How big a check a slice will get, before it is built: `riskOf` (the one rule) from its plan's lanes, read as the
    * review loop reads them before a build. Its build decides it again from the change; the slice's record keeps that.
    */
   plannedCheck(project: string, lanes: string[], reviewers: string[]): Tier {
-    const rules = { ...this.riskRulesOf(project), noTests: !resolveProjectCheck(project).command, namedReviewers: reviewers.length };
+    const rules = { ...this.riskRulesOf(project), noTests: !this.testCommandOf(project), namedReviewers: reviewers.length };
     return riskOf({ files: lanes.map((path) => ({ path })), planned: true }, rules).tier;
   }
   /** A milestone's release, the last step of the pipeline (rule 7): prepared when its last slice is merged. */
@@ -2416,12 +2427,22 @@ export class Runtime {
       if ((await this.changes.snapshot(worktree.path, { runId })) !== stamp) {
         return { state: 'blocked' as const, files: [], text: 'Files in its copy changed while it was being tested, so it was not added. Try again to test and add it as it is now.' };
       }
-      // (going into the project itself, where the product runs from: the owner's data is backed up first (B.3a), and a
-      // backup that cannot be taken stops it, so nothing reaches the product without a way back)
+      // (going into the project itself, where the product runs from: the owner's data is backed up first (B.3a). What
+      // a backup that cannot be taken means is the one rule, `ProductRuns.backupBeforeMerge`, as on the new core: never
+      // for a product that is not running, a few goes for one that is, never for ever, and the owner is not asked.
+      // Nothing on this path tries a held merge again by itself, so the goes are made here, one after the other.
+      // tiktok, 2026-11-30: two slices that waited for the owner's review when Relay was updated failed on "try
+      // again once the backup works", and the slices that waited for them could never start)
       if (this.worktrees.into(worktree) === worktree.repoRoot && this.product.backsUp(worktree.repoRoot)) {
-        const unsafe = await this.product.backup(worktree.repoRoot, `before "${title}" reaches the product`);
-        if (unsafe) {
-          return { state: 'blocked' as const, files: [], text: `${unsafe} So it was not added: try again once the backup works.` };
+        let backed: Awaited<ReturnType<ProductRuns['backupBeforeMerge']>> = null;
+        for (let tries = 0; tries < BACKUP_TRIES; tries++) {
+          backed = await this.product.backupBeforeMerge(worktree.repoRoot, title, tries);
+          if (!backed || 'note' in backed) {
+            break;
+          }
+        }
+        if (backed && 'note' in backed) {
+          this.git.record({ repoRoot: worktree.repoRoot, place: 'checkout', kind: 'no_backup', outcome: 'note', text: `"${title}": ${backed.note}`, runId, worktreeId: worktree.id });
         }
       }
       const merged = await this.worktrees.merge(worktree.id, this.fileChanges.commitMessage(runId, title), { setAside: options.setAside });

@@ -94,6 +94,8 @@ export class NewCore {
   private readonly flags = new Map<string, Flag>();
   /** One baseline run per project at a time: whoever asks while one runs gets that one. */
   private readonly running = new Map<string, Promise<Baseline>>();
+  /** The projects Relay is moving to the new core by itself, now (`switchExisting`): from the moment it looks to what it decides. */
+  private readonly moving = new Set<string>();
   /** A copy's own ports, by its folder, worked out once. */
   private readonly ports = new Map<string, Promise<Record<string, string>>>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -147,7 +149,13 @@ export class NewCore {
     this.deps.log.info('core.flag', { project: key, on });
     if (on && this.deps.home) {
       await this.mainOf(key);
-      void this.runBaseline(key).catch(() => undefined);
+      // (a project switched over by itself was proved buildable a moment ago, with the flag still off: that check
+      // stands, and only its spare copy is still to be made. Run again here it held every build for as long again)
+      if (this.passing(key) && !this.due(key)) {
+        this.spare(key);
+      } else {
+        void this.runBaseline(key).catch(() => undefined);
+      }
     } else if (this.deps.home) {
       await this.removeSpare(key);
     }
@@ -244,6 +252,9 @@ export class NewCore {
       note: (note) => this.note(project, note, input.runId),
     });
     this.deps.log.info('core.merge', { project, state: result.state, runId: input.runId ?? '' });
+    // (the merge copy is kept from one merge to the next: what the tests on the merged result left running in its
+    // own containers is not. tiktok, 2026-11-30: its test database stayed up after every merge)
+    await this.containersDown(mergeCopyPath(this.deps.home, project), project).catch(() => undefined);
     if (result.state === 'merged') {
       // What it merged may have changed what the recipe is worked out from (a lockfile, a manifest). When the recipe's
       // commands are the same, the tests that just passed on the merged result, installed for the new key, are the
@@ -321,6 +332,24 @@ export class NewCore {
   testCommand(project: string): string | undefined {
     const baseline = this.on(project) ? this.baselineOf(project) : undefined;
     return baseline?.recipe && baseline.state !== 'none' ? (baseline.recipe.test ?? 'none') : undefined;
+  }
+
+  /**
+   * Whether Relay is moving this project to the new core by itself, now. While it is, no new build is started in it
+   * (`plan.buildOne`): one started on the old path would have to finish there before the switch, so a project with
+   * slices waiting in its queue would never be switched; the ones waiting start on the new core once it is.
+   */
+  switching(project: string): boolean {
+    return this.moving.has(real(project));
+  }
+
+  /** Said by `switchExisting` only: when it begins to look at a project, and when it has decided. */
+  setSwitching(project: string, on: boolean): void {
+    if (on) {
+      this.moving.add(real(project));
+    } else {
+      this.moving.delete(real(project));
+    }
   }
 
   /**
@@ -854,15 +883,18 @@ export class NewCore {
   }
 
   /**
-   * The containers a copy's own Compose project left running are taken down, with their volumes: when what ran in
+   * The containers a copy's own Compose projects left running are taken down, with their volumes: when what ran in
    * it was ended by Relay (an agent that had gone silent, a slice the owner stopped) and when the copy is removed.
-   * Only for a copy, only when it has a compose file, only when Docker is there; never the project's own containers.
+   * Its own are the one of Relay's name for it and every one Docker says was started from inside the copy's folder
+   * (`composeDownCommand`). Only for a copy, only when it has a compose file, only when Docker is there; never the
+   * project's own containers.
    */
-  async containersDown(copy: string): Promise<void> {
-    if (!this.isCopy(copy) || !hasCompose(copy)) {
+  async containersDown(copy: string, project?: string): Promise<void> {
+    // (`project`: for a copy whose folder may be gone already, the project it is a copy of says whether there is anything to ask Docker)
+    if (!this.isCopy(copy) || !(hasCompose(copy) || (!!project && hasCompose(project)))) {
       return;
     }
-    await composeDown(this.deps.commands, composeNameOf(copy));
+    await composeDown(this.deps.commands, composeNameOf(copy), copy);
     this.deps.log.info('copy.containers_down', { copy: path.basename(copy) });
   }
 

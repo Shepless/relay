@@ -16,7 +16,7 @@ import { Consents } from '../store/Consents';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
 import { recordsInProject, recordsRoot } from '../records';
-import { refusedBy } from '../core/commitMessage';
+import { fitMessage, refusedBy } from '../core/commitMessage';
 import { NO_HOOKS } from '../core/folder';
 
 const COLUMNS = `id, repo_root AS repoRoot, path, branch, base_commit AS baseCommit, base_tree AS baseTree, run_id AS runId, state, step,
@@ -96,6 +96,17 @@ export class Worktrees {
           this.deps.log.info('commit.reworded', { rounds: round });
         }
         return ok(tried);
+      }
+      // Refused as Relay wrote it: first the same words as a Conventional Commit, shaped to what the rule said (the
+      // one rule for Relay's messages, `fitMessage`). No agent is needed for a rule that only wants `type(scope): subject`
+      // (tiktok's refused "Merge your project's latest (c61623a) into slice/06-…", and the slice failed on it)
+      if (round === 0 && tried === message) {
+        const fitted = await fitMessage(this.deps.git, top, { type: 'chore', title: message }).catch(() => undefined);
+        if (fitted && !fitted.refused && fitted.message !== message && !(await refusedBy(hook, top, fitted.message))) {
+          this.reworded.set(key, fitted.message);
+          this.deps.log.info('commit.reworded', { rounds: 0, how: 'conventional' });
+          return ok(fitted.message);
+        }
       }
       const next = round < 2 ? (await this.reword?.({ folder: top, message: tried, refusal: why }).catch(() => undefined))?.trim() : undefined;
       if (!next || next === tried) {

@@ -48,7 +48,8 @@ const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1
  * - Never while `SWITCH_EXISTING` is false, never for a project of `NEVER_SWITCH`, never twice: what was decided is
  *   kept, so a project the owner turns back off in Settings stays off.
  * - Slices already being built are left to finish as they were started: it waits until no slice of the project is
- *   between Building and Merged, looking every minute.
+ *   between Building and Merged, looking every minute. Nothing new is started meanwhile (`NewCore.switching`): a
+ *   slice asked for, or waiting in the queue, starts by itself once the project is switched, on the new core.
  * - Its baseline is run first, with the flag still off (a failed one stops nothing that way). Then its plan is moved
  *   into the store, which happens only when the store reads exactly as the files do. Both pass: the new core is
  *   turned on. Either does not: nothing is switched, and the project builds as before.
@@ -66,6 +67,20 @@ export async function switchExisting(deps: SwitchDeps): Promise<SwitchOutcome> {
   if (runtime.newCore.on(root) || runtime.projectState.get(DECIDED + root)) {
     return 'decided';
   }
+  // From here to what is decided, nothing new is started in the project (`NewCore.switching`): what is in flight
+  // finishes as it was started, and what is asked for meanwhile waits in the queue
+  runtime.newCore.setSwitching(root, true);
+  deps.changed?.();
+  try {
+    return await decide(deps);
+  } finally {
+    runtime.newCore.setSwitching(root, false);
+    deps.changed?.();
+  }
+}
+
+async function decide(deps: SwitchDeps): Promise<SwitchOutcome> {
+  const { runtime, root, log } = deps;
   const closing = () => deps.closing?.() === true;
   const inFlight = () => runtime.sliceRecords.list(root).some((record) => IN_FLIGHT.has(record.state)) || runtime.activeSpecs().some((entry) => runtime.journal.getSession(entry.sessionId)?.cwd === root);
   let baseline: Awaited<ReturnType<Runtime['newCore']['runBaseline']>> | undefined;
@@ -143,6 +158,5 @@ export async function switchExisting(deps: SwitchDeps): Promise<SwitchOutcome> {
   // ("checked just now": by the clock the baseline's own time was taken with)
   const ready = readySaid({ on: true, main: null, baseline, need: null, outside: [] }, baseline.at ?? Date.now());
   say('core-switched', `Relay switched this project to its new core: it builds and merges every slice in copies of its own. ${ready ? `${ready.head}: ${lowerFirst(ready.rest)}. ` : ''}You can turn it off in Settings.`);
-  deps.changed?.();
   return 'switched';
 }

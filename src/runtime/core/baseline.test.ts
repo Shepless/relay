@@ -185,6 +185,28 @@ suite('The new core: the baseline', function () {
     assert.equal((await recipeFromManifests(new NodeGitRunner(), repo)).test, 'make test-backend');
   });
 
+  test('the command a project is tested with is one fact: what the baseline proved on the new core (`make test`, which nothing else finds), and what is found in its files otherwise; turned on again with that check passed, it is not run a second time', async () => {
+    write('frontend/package.json', JSON.stringify({ name: 'frontend', dependencies: { vue: '3.5.32' }, scripts: { test: 'vitest' } }));
+    write('frontend/package-lock.json', '{}');
+    write('Makefile', '.PHONY: test\n\ntest:\n\ttrue\n');
+    commit('tests behind make');
+    world.commands = scripted;
+    runtime = await world.start();
+    // The new core off: as found before (nothing here names a test command)
+    assert.equal(runtime.testCommandOf(repo), undefined);
+    await runtime.newCore.set(repo, true);
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.baselineOf(repo)?.recipe?.test, 'make test');
+    assert.equal(runtime.testCommandOf(repo), 'make test');
+    // Turned on again with that check passed and nothing changed since: it is not run a second time
+    const runs = () => world.logged.filter((line) => line.event === 'baseline.started').length;
+    const before = runs();
+    await runtime.newCore.set(repo, false);
+    await runtime.newCore.set(repo, true);
+    await runtime.newCore.settled();
+    assert.equal(runs(), before);
+  });
+
   test('turning the new core on runs the baseline: a fresh copy of main, installed, tested once, and saved as the project\'s one record', async () => {
     nodeProject();
     const baseline = await startOn();
@@ -451,10 +473,10 @@ suite('The new core: the baseline', function () {
     assert.equal(name, composeNameOf(inBaseline[0].cwd));
     // The baseline's copy is removed when it has run: what its tests may have left running under its name goes first
     const downs = ran.filter((one) => /docker compose/.test(one.command));
-    assert.equal(downs[0].command, composeDownCommand(name));
-    assert.match(downs[0].command, new RegExp(`docker compose -p '${name}' down -v`));
+    assert.equal(downs[0].command, composeDownCommand(name, inBaseline[0].cwd));
+    assert.match(downs[0].command, new RegExp(`grep -x '${name}'`));
     // (and the spare copy's, made after it and removed: every one is a copy's own name, asked outside the project)
-    assert.ok(downs.every((one) => /docker compose -p 'relay-(baseline|spare)-[0-9a-f]{10}' down -v/.test(one.command) && one.cwd !== repo), downs.map((one) => one.command).join('\n'));
+    assert.ok(downs.every((one) => /grep -x 'relay-(baseline|spare)-[0-9a-f]{10}'/.test(one.command) && /down -v/.test(one.command) && one.cwd !== repo), downs.map((one) => one.command).join('\n'));
     // A build's copy has another name; what is run in the project folder itself has none
     ran = [];
     const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
@@ -471,15 +493,50 @@ suite('The new core: the baseline', function () {
     // Merged, its copy removed: its containers are taken down too
     const landed = await runtime.land(runId);
     assert.equal(landed.state, 'added', JSON.stringify(landed));
-    await waitFor('the copy\'s containers to be taken down', () => ran.some((one) => one.command === composeDownCommand(composeNameOf(copy))));
+    await waitFor('the copy\'s containers to be taken down', () => ran.some((one) => one.command === composeDownCommand(composeNameOf(copy), copy)));
+    // (and the merge copy's, where the tests ran on the merged result: it is kept for the next merge, its containers are not)
+    const mergeCopy = path.join(path.dirname(copy), 'merge');
+    assert.ok(ran.some((one) => one.command === composeDownCommand(composeNameOf(mergeCopy), mergeCopy)), ran.filter((one) => /docker/.test(one.command)).map((one) => one.command.slice(0, 160)).join('\n'));
+  });
+
+  test('a project the new core is off for, as one is until it is switched: a backup that cannot be taken never fails a merge either (the one rule): not running, merged and said; running, three goes and then merged and said', async () => {
+    nodeProject();
+    write('run.json', JSON.stringify({ start: 'make dev', stop: 'make stop', url: 'http://localhost:5199', backup: 'make backup' }), records);
+    answer = (one) => (one.command === 'make backup' ? { code: 1, tail: 'service "db" is not running' } : {});
+    world.commands = scripted;
+    runtime = await world.start();
+    assert.equal(runtime.newCore.on(repo), false);
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
+    const build = async (title: string) => {
+      const { loopId, runId } = value(runtime.reviewLoop.start(lead.id, { title, spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+      await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+      return runId;
+    };
+    const backups = () => ran.filter((one) => one.command === 'make backup').length;
+    const said = () => runtime.git.list(repo).filter((action) => action.kind === 'no_backup').map((action) => action.text);
+    // The product is not running: there is no live data to protect
+    const one = await runtime.land(await build('Add the parser'));
+    assert.equal(one.state, 'added', JSON.stringify(one));
+    assert.equal(backups(), 1);
+    assert.deepEqual(said(), ['"Add the parser": no backup of your data was taken: the product was not running']);
+    // It runs (something answers at its address) and the backup fails all the same: three goes, then merged, said loudly
+    world.ports[5199] = { pid: '4242', command: 'node server.js' };
+    const two = await runtime.land(await build('Add the printer'));
+    assert.equal(two.state, 'added', JSON.stringify(two));
+    assert.equal(backups(), 4);
+    assert.match(said().find((text) => /printer/.test(text)) ?? '', /^"Add the printer": NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE\. Relay tried 3 times and each failed\./);
+    assert.equal(world.events('question.asked').length, 0);
   });
 
   test('a command Relay ends because it ran too long takes its whole group with it, and the containers it started under the copy\'s Compose name', async () => {
-    // (a `docker` of the test's own, first on the path: it has one project, the copy's, and writes down what it is asked)
+    // (a `docker` of the test's own, first on the path, that writes down what it is asked. It has the copy's project
+    // under Relay's name for it; one its own tests named themselves, started from the copy's folder (tiktok's `make
+    // test`: `docker compose -p tiktok-tests-<sum>`); and the owner's, started from the project folder)
     const bin = path.join(world.dir, 'bin');
     const asked = path.join(world.dir, 'docker-asked');
     const name = composeNameOf('/relay/copies/slice-a');
-    write('docker', `#!/bin/sh\necho "$@" >> "${asked}"\n[ "$1 $2" = "compose ls" ] && echo "${name}"\nexit 0\n`, bin);
+    const containers = [`${name}|${world.dir}`, `scratch-tests-1a2b|${world.dir}`, `scratch-tests-1a2b|${world.dir}`, `scratch-parts|${path.join(world.dir, 'backend')}`, `scratch-dev|/owner/project`, `other-tests|${world.dir}-2`, '|'];
+    write('docker', `#!/bin/sh\necho "$@" >> "${asked}"\n[ "$1 $2" = "compose ls" ] && echo "${name}" && echo scratch-dev\n[ "$1" = "ps" ] && printf '%s\\n' ${containers.map((one) => `'${one}'`).join(' ')}\nexit 0\n`, bin);
     fs.chmodSync(path.join(bin, 'docker'), 0o755);
     const was = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${was}`;
@@ -488,13 +545,18 @@ suite('The new core: the baseline', function () {
       const child = path.join(world.dir, 'child-alive');
       const result = await runner.run({ cwd: world.dir, command: `(while true; do date > "${child}"; sleep 0.05; done) & sleep 30`, timeoutMs: 400, env: { COMPOSE_PROJECT_NAME: name } });
       assert.deepEqual([result.code, result.timedOut], [null, true]);
-      assert.deepEqual(fs.readFileSync(asked, 'utf8').trim().split('\n'), ['compose ls -a -q', `compose -p ${name} down -v --remove-orphans --timeout 5`]);
+      // Taken down: Relay's name for the copy, and every project started from inside the copy's folder, once each.
+      // Never the owner's (`scratch-dev`, started from the project folder), nor a folder's whose name only begins the same
+      const said = fs.readFileSync(asked, 'utf8').trim().split('\n');
+      assert.deepEqual(said.filter((line) => / down /.test(line)).sort(), [name, 'scratch-parts', 'scratch-tests-1a2b'].sort().map((one) => `compose -p ${one} down -v --remove-orphans --timeout 5`));
+      assert.equal(said.some((line) => /scratch-dev|other-tests/.test(line)), false);
       // (what it started in the background went with it)
       fs.rmSync(child, { force: true });
       await new Promise((resolve) => setTimeout(resolve, 300));
       assert.equal(fs.existsSync(child), false);
       // A name that is not a copy's is never given to Docker
       assert.equal(composeDownCommand('tiktok-dev'), 'true');
+      assert.doesNotMatch(composeDownCommand('tiktok-dev', world.dir), /tiktok-dev/);
     } finally {
       process.env.PATH = was;
     }

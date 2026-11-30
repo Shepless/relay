@@ -241,6 +241,41 @@ suite('Worktrees', function () {
     assert.notEqual(git(other.path, 'status', '--porcelain').trim(), '');
   });
 
+  test('a project whose rule wants Conventional Commits (tiktok\'s tools/commit-check.sh): Relay\'s own message is given the form the rule asks for by Relay itself, with no agent asked, so bringing the project\'s latest into a job\'s copy never fails on its message', async () => {
+    // The rule as tiktok writes it: `type(scope): subject` from fixed lists, 72 characters at most
+    write('.githooks/commit-msg', '#!/bin/sh\nsubject=$(head -n 1 "$1")\nprintf "%s" "$subject" | grep -Eq "^(feat|fix|chore|docs|test)(\\((backend|frontend|main)\\))?!?: [^ ].*$" || { echo "commit-check: message: \\"$subject\\": not \'type(scope): subject\' with type feat|fix|chore|docs|test and scope backend|frontend|main" >&2; exit 1; }\n[ ${#subject} -le 72 ] || { echo "commit-check: subject is ${#subject} characters; the limit is 72" >&2; exit 1; }\n');
+    fs.chmodSync(path.join(repo, '.githooks/commit-msg'), 0o755);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'chore: a rule for messages');
+    git(repo, 'config', 'core.hooksPath', '.githooks');
+    const asked: string[] = [];
+    trees().reword = async ({ message }) => (asked.push(message), undefined);
+    const lead = await open('Lead');
+    const one = startRun(lead, 'Tidy');
+    await done(one.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(one.runId)?.worktreeId as string);
+    assert.ok(copy);
+    // The project moves on while the job's work waits: its latest is brought into the job's copy before the merge
+    write('other.txt', 'the project moved on\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'feat: the project moved on');
+    assert.equal(value(await trees().commit(copy.id, 'Tidy the notes')).committed, true);
+    assert.equal(git(copy.path, 'log', '--format=%s', '-1').trim(), 'chore: tidy the notes');
+    const synced = await trees().sync(copy.id);
+    assert.equal(synced.ok, true, JSON.stringify(synced));
+    const subject = git(copy.path, 'log', '--format=%s', '-1').trim();
+    assert.match(subject, /^chore: merge your project's latest \([0-9a-f]{7}\) into /);
+    assert.ok(subject.length <= 72, subject);
+    const merged = value(await trees().merge(copy.id, 'Add the tidy step for every kind of note the list can show today'));
+    assert.equal(merged.merged, true);
+    assert.deepEqual(asked, [], 'no agent was asked to reword anything');
+    for (const line of git(repo, 'log', '--format=%s', '-4').trim().split('\n')) {
+      assert.match(line, /^(feat|fix|chore|docs|test)(\((backend|frontend|main)\))?!?: \S/, line);
+      assert.ok(line.length <= 72, line);
+    }
+  });
+
   test('.relay/ has one live copy, the project\'s own: Relay keeps it committed by itself (only it, the owner\'s staging left alone, code hooks not run, the message rule kept, never mid-merge), and a copy\'s edits there go to it, never into the job', async () => {
     // The project's own rules: a commit-msg rule ("feat: ..."), and a pre-commit hook for code that would refuse anything
     write('.githooks/commit-msg', '#!/bin/sh\nhead -n 1 "$1" | grep -Eq "^feat: " || { echo "not a feat: subject" >&2; exit 1; }\n');

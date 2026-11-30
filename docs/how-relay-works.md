@@ -569,7 +569,10 @@ runs, what it is doing (`doing`: making the copy, installing, testing) is said w
 owner's containers or another copy's. That Compose project is taken down with its volumes (`containersDown`) when
 a command of Relay's is ended for running too long, when a silent agent's go is ended, when the owner stops the
 slice and when the copy is removed: only for a project with a compose file, only when Docker has a project of
-that name.
+that name. A project's own commands may name their Compose project themselves, which no setting changes (tiktok's
+`make test` runs `docker compose -p tiktok-tests-<a sum of the folder>`, and leaves its database container up):
+so with it goes every Compose project Docker itself says was started from inside the copy's folder
+(`com.docker.compose.project.working_dir`), whatever it is called. Never one started from anywhere else.
 
 **Relay's commits in a project are Conventional Commits** (`src/runtime/core/commitMessage.ts`): the slice's one
 commit, "Changes made outside Relay", a Revert. The type is from what the slice is (`typeOf`), the subject is its
@@ -618,7 +621,9 @@ copy's env files in place of the project's. The data the recipe lists is copied 
 ever part of a slice's work.
 
 On the new core the test command Relay runs for a project is the recipe's (`NewCore.testCommand`, read by
-`Checks.run`), wherever it runs it.
+`Checks.run`), wherever it runs it. Whether a project has tests at all is asked in one place too
+(`Runtime.testCommandOf`): a project whose tests only the recipe finds (tiktok's `make test`) is never asked how it
+is tested, and its slices are not sized as those of a project with none.
 
 **A copy is ready at once.** How long a copy took to be made ready is measured step by step (`NewCore.prepare`:
 checkout, ports, data, packages) and written to the slice's event list ("copy ready in 1.4 s: checkout 0.9,
@@ -820,12 +825,19 @@ store. For a project the new core is on for they are one system, each connection
 `SWITCH_EXISTING` in `src/runtime/core/NewCore.ts` is false, which it is until the owner says the proofs have
 passed. With it true, a project the new core is off for is switched once, when both of these hold:
 
-1. its baseline passes, run with the flag still off (so a failed one holds nothing up);
+1. its baseline passes, run with the flag still off (so a failed one holds nothing up). It is run once: turning
+   the new core on (`NewCore.set`) does not run a check again that has just passed, it only makes the spare copy;
 2. its plan moves into the store reading exactly as its files do (`PlanStore.move`, which switches the plan only
    then).
 
 Slices being built on the old path are left to finish there: it waits until none of the project's slices is
-between Building and Merged, looking every minute. Either way a note of Relay's with no buttons says what
+between Building and Merged, looking every minute. From the moment it looks until it has decided, nothing new is
+started in the project (`NewCore.switching`, asked in `plan.buildOne`): a build started on the old path would hold
+the switch up until it was merged, and a project with slices waiting in its queue would never be switched. A
+slice asked for meanwhile is answered `SWITCHING_HOLDS` and waits in the queue; its line says "Plan · waiting:
+Relay is moving this project to its new core (checking the project can be built: running its tests, 2 min so
+far)" (`waitsForSwitch` in `src/shared/core.ts`). Once it is decided the queue is looked at again, so what waited
+starts by itself: on the new core, or as before when the project was not switched. Either way a note of Relay's with no buttons says what
 happened in the project's chat: "Relay switched this project to its new core: it builds and merges every slice in
 copies of its own. Ready to build: … You can turn it off in Settings.", or why not, in plain words, with nothing
 changed. What was decided is kept (`core.switch:<folder>`), so it is never tried twice and a project the owner
@@ -985,9 +997,10 @@ added to a screen.
 | Whether a project's git hooks run for Relay's own commits (new core: never) | `hookless` in `src/runtime/core/folder.ts`; `Worktrees.hookless` for a build copy | Every commit, merge and checkout Relay makes in the project and its copies |
 | Whether `.relay/` entries left in a project's index are Relay's leftovers (the commit checked out no longer holds `.relay/`) | `unstageRelay` in `src/runtime/core/folder.ts` | The app's engine at every start (`NewCore.unstageLeftovers`), the merge's step a |
 | What becomes of each file in a `.relay/` folder found in a project, which always goes: removed (the records have it, the same or newer), taken into the records (one of Relay's own settings files, newer in the project), or moved into the records under `kept-from-project/` and said | `removeLeftoverRecords` in `src/app/engine/records.ts`; the note by `keptSaid` in `src/shared/core.ts` | The records' move, at every start; a note in the project's chat (`sayFolder`) |
-| The message of a commit Relay makes in a project: its type, its subject, and what the project's own rule says of it | `fitMessage`, `typeOf` and `subjectOf` in `src/runtime/core/commitMessage.ts` | `Runtime.sliceSubject` (the merge, a pull request's commit), `commitOutside` and `putRight` in `core/folder.ts` |
-| The Docker Compose project name of a copy, and when its containers are taken down | `composeNameOf` and `composeDownCommand` in `src/runtime/core/compose.ts`; `NewCore.envFor`, `agentEnv`, `containersDown` | Every command run in a copy, every agent started in one; a command that ran too long (`ShellCommandRunner`), a silent agent ended, a slice stopped, a copy removed |
-| What a backup of the owner's data that could not be taken means for a merge (new core) | `ProductRuns.backupBeforeMerge` (`isRunning`, `BACKUP_TRIES`) | The merge's `beforeMove` in `Runtime.landCore`; a note of the slice's event list |
+| The message of a commit Relay makes in a project: its type, its subject, and what the project's own rule says of it | `fitMessage`, `typeOf` and `subjectOf` in `src/runtime/core/commitMessage.ts` | `Runtime.sliceSubject` (the merge, a pull request's commit), `commitOutside` and `putRight` in `core/folder.ts`; `Worktrees.messageFor` for a project the new core is off for (a message its rule refuses is first given that form, as `chore: …`, before any agent is asked to reword it) |
+| The command a project's builds are tested with, wherever something is said or decided from whether it has tests | `Runtime.testCommandOf`: the recipe's on the new core once its baseline has run (`NewCore.testCommand`), else `resolveProjectCheck` | The plan's `check`, `plannedCheck`, the set-up item "Tests" (`inspectProject`, `proved`) and its note |
+| The Docker Compose project name of a copy, and when its containers are taken down | `composeNameOf` and `composeDownCommand` in `src/runtime/core/compose.ts` (the copy's name, and every project started from inside its folder); `NewCore.envFor`, `agentEnv`, `containersDown` | Every command run in a copy, every agent started in one; a command that ran too long (`ShellCommandRunner`), a silent agent ended, a slice stopped, a copy removed |
+| What a backup of the owner's data that could not be taken means for a merge | `ProductRuns.backupBeforeMerge` (`isRunning`, `BACKUP_TRIES`) | The merge's `beforeMove` in `Runtime.landCore`, with a note of the slice's event list; a merge of a project the new core is off for (`Runtime.land`: its goes one after the other, since nothing there tries a held merge again, and what was not backed up as a line of the Git page, `no_backup`) |
 | How far along a check that a project can be built is | `checkingSaid` in `src/shared/core.ts`, from the baseline's `doing` (`NewCore.at`) | `readySaid` (Settings › General), `heldToBuild` and `waitsToBuild` (a waiting slice's line) |
 | What the lists of chats read of a chat: its open questions, its summary, what was first asked, the step of a running reply, each by an index and never the chat | `JournalStore.openQuestions`, `firstOfKind`, `lastOfKind`, `lastDoneInTurn` (index `items_kind`, store migration 62; `items_turn`) | `buildDashboard` and `nowItems` in `src/runtime/board/dashboard.ts`; the plan (`planningNow`), the pipeline, the orchestrator |
 | Which store changes make a view again, and how soon after a slow one | `tables` and `unless` of its `ViewDef` in `src/plan/views.ts`; `REST` in `src/runtime/views/ViewHub.ts` (not sooner after it was made than three times what making it took) | `ViewHub.changed` and `soon` |
@@ -1008,6 +1021,7 @@ added to a screen.
 | What Relay did in the project folder for a slice's merge, in the slice's Activity (new core) | `folderNotes` in `Runtime` (from `git_actions`, in the sentences of `outsideSaid` and `putRightSaid`) | `Pipeline.merging`, as notes of the event list |
 | How a slice's plan says it is built: title, outcome, lanes, reviewers, `follows`, `reverts`, `restore-data` | `slicePlanOf` in `src/plan/runtimeDeps.ts`, through `readSliceSpec` (the store for a moved project) | `SliceRuns.start`, the pipeline (`planOf`), `Releases`, `PullRequests`, `revertIfAsked` |
 | Whether a project Relay already has is switched to the new core by itself, and what is said of it | `switchExisting` in `src/plan/switchOver.ts`, with `SWITCH_EXISTING`, `NEVER_SWITCH` and `neverSwitched` in `src/runtime/core/NewCore.ts` | Engine start (`plan.switchOver` in `src/app/engine/main.ts`) |
+| Whether a project is being switched this minute, so nothing new is started in it, and what a slice that waits for that says | `NewCore.switching` (set by `switchExisting` only); `SWITCHING_HOLDS` and `waitsForSwitch` in `src/shared/core.ts` | `plan.buildOne` (every way a build is started), the plan's line of a queued slice |
 | What moves a slice of the new core, and when | `Pipeline.advance` in `src/runtime/core/pipeline.ts` | The engine's start, every change to the slice's job, a one-minute safety net |
 | How an agent's step in the pipeline ends: a builder's reply ending, a reviewer's one verdict | `CoreStep` and `coreTurnEnded` / `giveVerdict` in `src/runtime/orchestration/Orchestrator.ts`; the `verdict` tool | The pipeline (`watch`), `workerPreamble` |
 | Whether a failed test run is the recipe's fault and not a slice's (new core) | `Pipeline.recipeAtFault`: the baseline on main's current commit | Testing, and the merge's failing tests |

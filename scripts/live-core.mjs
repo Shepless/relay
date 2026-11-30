@@ -47,7 +47,7 @@
 // LIVE_REVIEWER_AGENT (as shipped unless set), LIVE_STUCK_MIN (10: a run with no sign of life for this long is stopped).
 
 import { spawnSync, execFileSync, fork } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, openSync, appendFileSync, realpathSync, cpSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, openSync, appendFileSync, realpathSync, cpSync, readlinkSync, symlinkSync, lstatSync, statSync, utimesSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir, homedir } from "node:os";
 import { join, dirname, resolve } from "node:path";
@@ -97,6 +97,12 @@ const portSlices = (flag("slice") ?? "").split(",").map((one) => one.trim()).fil
 const byHand = has("by-hand");
 // (--add-slice file.json: a plan of this run's own, added to the copied records' milestone before the start, for a project whose own not-started slices cannot be built here)
 const portAdd = flag("add-slice");
+// (--stop-work: the work in flight is stopped and the build queue emptied before the start, as the first runs did. Without it
+// they are left as they were, with the build copies of the slices in flight copied too: what the start and the switch do with
+// them is what is being proven. --queue-keep N: only the first N of the build queue are left, since each one that starts is a
+// real build paid for)
+const stopWork = has("stop-work");
+const queueKeep = flag("queue-keep");
 const asked = args.filter((name) => name !== "all");
 const unknown = asked.filter((name) => !SCENARIOS.includes(name));
 if (unknown.length || !existsSync(join(source, ".git"))) {
@@ -335,7 +341,25 @@ const plainEnv = () => {
   delete env.RELAY_LIVE_AGAIN;
   return env;
 };
-const sh = (cwd, command) => spawnSync("/bin/sh", ["-lc", command], { cwd, encoding: "utf8", env: plainEnv() });
+const sh = (cwd, command, env = {}) => spawnSync("/bin/sh", ["-lc", command], { cwd, encoding: "utf8", env: { ...plainEnv(), ...env } });
+/**
+ * The Docker Compose projects started from inside a folder (Docker says where each was started from), taken down
+ * with their volumes: what the run's own commands, or Relay's copies, left running. Returns their names. Never one
+ * started from anywhere else: the owner's own are not named to Docker at all.
+ */
+function composeUnder(folder, down = true) {
+  const said = spawnSync("docker", ["ps", "-a", "--format", '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}'], { encoding: "utf8" });
+  if (said.status !== 0) {
+    return [];
+  }
+  const names = [...new Set(said.stdout.split("\n").map((line) => line.split("|")).filter(([name, at]) => name && at && (at === folder || at.startsWith(`${folder}/`))).map(([name]) => name))];
+  if (down) {
+    for (const name of names) {
+      spawnSync("docker", ["compose", "-p", name, "down", "-v", "--remove-orphans", "--timeout", "5"], { encoding: "utf8" });
+    }
+  }
+  return names;
+}
 class Failed extends Error {}
 const expect = (condition, message) => {
   if (!condition) {
@@ -387,6 +411,7 @@ class Engine {
     const began = Date.now();
     const response = await Promise.race([answer, pause(patience).then(() => ({ ok: false, error: { code: `no answer in ${patience / 60_000} minutes` } }))]);
     this.slowest = Math.max(this.slowest ?? 0, Date.now() - began);
+    ((this.scene.asked ??= {})[name] ??= []).push(Date.now() - began);
     if (Date.now() - began > 10_000) {
       step(`  (the engine took ${seconds(Date.now() - began)} to answer ${name})`);
     }
@@ -567,6 +592,11 @@ async function build(engine, scene, slices, during = async () => undefined) {
     throw new Failed(`dry run: stopped before building. The plan lists: ${listed.join(", ") || "nothing"}`);
   }
   for (const slice of slices) {
+    if (slice.byItself) {
+      step(`"${slice.title}" is not asked for: it waited, and Relay starts it by itself`);
+      continue;
+    }
+    slice.askedAt = Date.now();
     const answer = await engine.ask("host.plan.build", { specPath: specPathOf(slice), agree: true });
     expect(!answer.problem && !answer.needsAgreement, `"${slice.title}" was not started: ${answer.problem ?? answer.needsAgreement}`);
     step(`started "${slice.title}"`);
@@ -649,11 +679,23 @@ function verify(scene, built, { from, extraCommits = [], since = 0, branchesBefo
   rmSync(fresh, { recursive: true, force: true });
   execFileSync("git", ["clone", "-q", "--no-hardlinks", "--branch", "main", scene.project, fresh], { stdio: ["ignore", "pipe", "pipe"] });
   const recipe = scene.baseline?.recipe ?? { install: [], test: PROJECT.test };
+  // (a fresh clone is given what the recipe gives every copy: the files it copies in, as its blanked `.env`, and what it links)
+  for (const file of scene.port ? (recipe.copy ?? []) : []) {
+    if (existsSync(join(scene.project, file)) && !existsSync(join(fresh, file))) {
+      cpSync(join(scene.project, file), join(fresh, file), { recursive: true });
+    }
+  }
+  for (const link of scene.port ? (recipe.link ?? []) : []) {
+    if (existsSync(join(scene.project, link)) && !existsSync(join(fresh, link))) {
+      symlinkSync(join(scene.project, link), join(fresh, link));
+    }
+  }
   let testsMs = 0;
   // (a project of the owner's is tested with its own recipe only: one with no test command has none run here either)
   for (const command of [...recipe.install, recipe.test ?? (scene.port ? undefined : PROJECT.test)].filter(Boolean)) {
     const at = Date.now();
-    const ran = sh(fresh, command);
+    // (a copy of a real project: its commands never meet the project's own Compose name)
+    const ran = sh(fresh, command, scene.port ? { COMPOSE_PROJECT_NAME: `relay-proof-verify-${scene.id}` } : {});
     testsMs = Date.now() - at;
     check(ran.status === 0, `\`${command}\` fails on a fresh clone of main (exit ${ran.status}):\n${`${ran.stdout}${ran.stderr}`.slice(-1500)}`);
   }
@@ -667,8 +709,10 @@ function verify(scene, built, { from, extraCommits = [], since = 0, branchesBefo
     check(anyPath || moves.join(" → ") === "building → testing → checking → merged", `"${slice.title}" went ${moves.join(" → ")} (expected building → testing → checking → merged)`);
     const holds = events.filter((event) => event.kind === "held");
     check(ownerMay || !holds.some((hold) => hold.data.kind === "owner"), `"${slice.title}" was held for the owner: ${holds.find((hold) => hold.data.kind === "owner")?.data.text}`);
-    const body = git("log", "-1", "--format=%b", `--grep=^${slice.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "main");
-    const files = git("log", "-1", "--name-only", "--format=", `--grep=^${slice.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "main").split("\n").filter(Boolean);
+    // (its commit: the one whose subject is its title as Relay writes a commit, `type(scope): title`)
+    const commit = git("log", "--format=%H%x09%s", `${from}..main`).split("\n").map((line) => line.split("\t")).find(([, subject]) => subject && isOf(subject, slice.title))?.[0];
+    const body = commit ? git("log", "-1", "--format=%b", commit) : "";
+    const files = commit ? git("log", "-1", "--name-only", "--format=", commit).split("\n").filter(Boolean) : [];
     check(files.length > 0, `the commit of "${slice.title}" changes no file`);
     // (a plan of the project's own may name no lanes: nothing to hold its files to)
     const outside = slice.lanes && !anyLanes ? files.filter((file) => !slice.lanes.includes(file)) : [];
@@ -702,7 +746,10 @@ function verify(scene, built, { from, extraCommits = [], since = 0, branchesBefo
     const turns = record?.runId ? db.turns(record.runId) : [];
     lines.push({ slice, times, retries, turns, moves, commitBody: body, doesNow: events.find((event) => event.kind === "does_now")?.data });
   }
-  return { problems, lines, subjects, copiesLeft: copies, testsMs };
+  // (what the fresh clone's own test run left running in Docker goes with it)
+  const verifyLeft = scene.port ? composeUnder(fresh) : [];
+  rmSync(fresh, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  return { problems, lines, subjects, copiesLeft: copies, testsMs, verifyLeft };
 }
 
 // ---- The scenarios ----------------------------------------------------------------------------------
@@ -1165,7 +1212,8 @@ function portWorld(name) {
   // (never the project's own name: a tool that names things after the folder, as docker compose does, must not meet the real one's)
   const project = join(real, `${from.split("/").pop()}-copy`);
   const copied = Date.now();
-  const cp = spawnSync("cp", ["-c", "-R", from, project], { encoding: "utf8" });
+  // (-p: each file keeps its time: Relay compares the times of the leftover `.relay/` files with its records')
+  const cp = spawnSync("cp", ["-c", "-p", "-R", from, project], { encoding: "utf8" });
   expect(cp.status === 0 && existsSync(join(project, ".git")), `the project could not be copied: ${cp.stderr.slice(0, 400)}`);
   const copyMs = Date.now() - copied;
   const git = gitIn(project);
@@ -1175,8 +1223,45 @@ function portWorld(name) {
     git("remote", "remove", remote);
   }
   expect(git("remote") === "", "the copy still has a remote");
-  const realCopies = existsSync(join(project, ".git", "worktrees")) ? readdirSync(join(project, ".git", "worktrees")) : [];
-  rmSync(join(project, ".git", "worktrees"), { recursive: true, force: true });
+  const home = join(real, "home");
+  mkdirSync(home, { recursive: true });
+  const admin = join(project, ".git", "worktrees");
+  const realCopies = existsSync(admin) ? readdirSync(admin) : [];
+  // The build copies of work in flight (the store's own list of the ones in use) are copied too, into the throwaway
+  // home at the same place under it, and the copy's git is pointed at them. Every other entry of git's list is cleared.
+  const inUse = stopWork ? [] : JSON.parse(sqlite(`file:${data}/relay.db?mode=ro`, "SELECT json_group_array(path) FROM worktrees WHERE state IN ('creating','ready')") || "[]");
+  const carried = [];
+  for (const name of realCopies) {
+    const pointer = existsSync(join(admin, name, "gitdir")) ? readFileSync(join(admin, name, "gitdir"), "utf8").trim() : "";
+    const folder = pointer.endsWith("/.git") ? pointer.slice(0, -5) : "";
+    if (folder && inUse.includes(folder) && folder.startsWith(`${relayHome}/`) && existsSync(folder)) {
+      const mine = join(home, folder.slice(relayHome.length + 1));
+      mkdirSync(dirname(mine), { recursive: true });
+      const copiedTo = spawnSync("cp", ["-c", "-p", "-R", folder, mine], { encoding: "utf8" });
+      expect(copiedTo.status === 0, `the build copy ${folder} could not be copied: ${copiedTo.stderr.slice(0, 300)}`);
+      writeFileSync(join(admin, name, "gitdir"), `${mine}/.git\n`);
+      writeFileSync(join(mine, ".git"), `gitdir: ${join(admin, name)}\n`);
+      // (what it links to in the real project, as installed packages are, is linked to the copy's instead)
+      for (const link of spawnSync("find", [mine, "-maxdepth", "3", "-type", "l"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)) {
+        const to = readlinkSync(link);
+        const swapped = to.startsWith(`${from}/`) || to === from ? `${project}${to.slice(from.length)}` : to.startsWith(`${relayHome}/`) ? `${home}${to.slice(relayHome.length)}` : undefined;
+        if (swapped) {
+          rmSync(link, { force: true });
+          symlinkSync(swapped, link);
+        }
+      }
+      carried.push({ name, was: folder, now: mine });
+    } else {
+      rmSync(join(admin, name), { recursive: true, force: true });
+    }
+  }
+  // Nothing git knows of, and no link in a carried copy, may still name the real project or the real Relay home
+  for (const one of carried) {
+    const said = [readFileSync(join(admin, one.name, "gitdir"), "utf8"), readFileSync(join(one.now, ".git"), "utf8"), ...spawnSync("find", [one.now, "-maxdepth", "3", "-type", "l"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map((link) => readlinkSync(link))];
+    expect(!said.some((text) => text.includes(`${from}/`) || text.trim() === from || text.includes(`${relayHome}/`)), `the carried build copy ${one.name} still names the real project or the real Relay home`);
+  }
+  const gitLists = git("worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree ")).map((line) => line.slice(9));
+  expect(gitLists.every((folder) => folder === project || folder.startsWith(`${real}/`)), `git in the copy still lists a folder outside the copy: ${gitLists.join(", ")}`);
   // (a folder inside the copy that is a build copy of the REAL repository: its `.git` is a file that points there)
   const pointers = spawnSync("find", [project, "-name", ".git", "-type", "f", "-not", "-path", "*/node_modules/*"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
   for (const pointer of pointers) {
@@ -1189,9 +1274,10 @@ function portWorld(name) {
   git("config", "user.email", "owner@example.test");
   git("config", "user.name", "The owner");
   // Credentials: only among the files git does not keep, and never inside installed packages
-  const loose = execFileSync("git", ["ls-files", "-z", "--others"], { cwd: project, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 }).split("\0").filter(Boolean);
   const removed = [];
   const blanked = [];
+  const strip = (project, label = "") => {
+  const loose = execFileSync("git", ["ls-files", "-z", "--others"], { cwd: project, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 }).split("\0").filter(Boolean);
   for (const file of loose) {
     const leaf = file.split("/").pop();
     const inSecrets = /(^|\/)\.secrets\//.test(file);
@@ -1204,18 +1290,25 @@ function portWorld(name) {
         const found = /^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=)(.*)$/.exec(line);
         return !found ? (line.trim().startsWith("#") || !line.trim() ? line : "") : /PORT/i.test(found[1]) && /^\s*["']?\d{2,5}["']?\s*$/.test(found[2]) ? line : found[1];
       });
+      // (a link to the project's own file is left: that one is blanked where it is)
+      if (lstatSync(join(project, file)).isSymbolicLink()) {
+        continue;
+      }
       writeFileSync(join(project, file), lines.join("\n"));
-      blanked.push(file);
+      blanked.push(`${label}${file}`);
     } else {
       rmSync(join(project, file), { force: true });
-      removed.push(file);
+      removed.push(`${label}${file}`);
     }
+  }
+  };
+  strip(project);
+  for (const one of carried) {
+    strip(one.now, `[${one.name}] `);
   }
   const before = { head: git("rev-parse", "HEAD"), branch: git("symbolic-ref", "--short", "HEAD"), uncommitted: uncommittedOf(project), staged: git("diff", "--cached", "--name-only").split("\n").filter(Boolean), relay: existsSync(join(project, ".relay")), branches: git("branch", "--format=%(refname:short)").split("\n").filter(Boolean) };
 
   // Relay's home for it: the owner's agents, knowledge, rules, workflows and settings; the store and the records under the copy's own id
-  const home = join(real, "home");
-  mkdirSync(home, { recursive: true });
   for (const part of ["agents", "knowledge", "workflows", "rules.md", ".builtins.json"]) {
     if (existsSync(join(relayHome, part))) {
       cpSync(join(relayHome, part), join(home, part), { recursive: true });
@@ -1231,7 +1324,7 @@ function portWorld(name) {
   writeFileSync(join(home, "projects.json"), `${JSON.stringify([{ id, root: project, name: listed?.name ?? from.split("/").pop(), addedAt: listed?.addedAt ?? Date.now() }], null, 2)}\n`);
   const records = join(mine, "records");
   if (existsSync(join(data, "records"))) {
-    cpSync(join(data, "records"), records, { recursive: true });
+    cpSync(join(data, "records"), records, { recursive: true, preserveTimestamps: true });
   }
   // The store: backed up as SQLite backs up a store in use, never copied file by file
   const db = join(mine, "relay.db");
@@ -1246,15 +1339,30 @@ function portWorld(name) {
     milestones: JSON.parse(sqlite(db, "SELECT json_group_array(json_object('key', key, 'state', state)) FROM milestones") || "[]"),
     live: sqlite(db, "SELECT (SELECT COUNT(*) FROM processes WHERE state != 'exited') || ' processes recorded as running, ' || (SELECT COUNT(*) FROM sessions WHERE state IN ('starting','working','needs_user','idle')) || ' chats open, ' || (SELECT COUNT(*) FROM runs WHERE state = 'active') || ' jobs active, ' || (SELECT COUNT(*) FROM worktrees WHERE state IN ('creating','ready')) || ' build copies'"),
     queue: sqlite(db, "SELECT json FROM project_state WHERE key = 'relay.plan.queue'"),
+    inFlight: JSON.parse(sqlite(db, "SELECT json_group_array(json_object('spec', spec_path, 'state', state, 'run', run_id)) FROM slices WHERE state NOT IN ('done','failed','stopped')") || "[]"),
+    waiting: sqlite(db, "SELECT (SELECT COUNT(*) FROM messages WHERE delivered_at IS NULL) || ' messages not delivered, ' || (SELECT COUNT(*) FROM turns WHERE state IN ('running','queued')) || ' replies under way or queued, ' || (SELECT COUNT(*) FROM tasks WHERE state NOT IN ('completed','failed')) || ' tasks open, ' || (SELECT COUNT(*) FROM loops WHERE state = 'running') || ' build-and-check loops running'"),
   };
   // Made safe to start: see the note at the top of this file. Each line is a thing the start would otherwise act on
   const now = Date.now();
-  const safe = [
+  // (always: the real app's processes and its chats' places in their AI tools are never this engine's to act on, a reply
+  // cut off in the real app is not carried on here, and knowledge work is not this run's)
+  const must = [
     "DELETE FROM processes",
     "UPDATE sessions SET runner_session_id = NULL",
     "UPDATE sessions SET state = 'stopped' WHERE state IN ('starting','working','needs_user','idle','interrupted')",
     "UPDATE turns SET state = 'interrupted' WHERE state = 'running'",
     "UPDATE turns SET state = 'stopped' WHERE state = 'queued'",
+    "DELETE FROM standing_answers",
+    "UPDATE project_state SET json = '[]' WHERE key = 'relay.knowledge.queue'",
+    "UPDATE project_state SET json = '{}' WHERE key IN ('relay.plan.planning', 'relay.knowledge.deepRuns')",
+  ];
+  // (LIVE_QUIET_MAIL: mail that was never delivered in the real app is marked delivered, so no chat of the owner's is
+  // woken by it here. For a project whose agents could spend money if one took old mail for a task: said in the run's notes)
+  if (process.env.LIVE_QUIET_MAIL) {
+    must.push(`UPDATE messages SET delivered_at = ${now} WHERE delivered_at IS NULL`);
+  }
+  // (--stop-work: the slices in flight are stopped and the queue emptied, so the start has nothing to carry)
+  const stop = [
     `UPDATE runs SET state = 'stopped', ended_at = ${now}, landing_json = NULL WHERE state = 'active'`,
     "UPDATE dispatches SET state = 'abandoned' WHERE state IN ('starting','start_unknown','ready','stopping','stop_unknown')",
     "UPDATE tasks SET state = 'failed' WHERE state NOT IN ('completed','failed')",
@@ -1264,10 +1372,16 @@ function portWorld(name) {
     "UPDATE gates SET state = 'resolved', resolution = 'cancelled', resolved_by = 'relay' WHERE state = 'open'",
     `UPDATE worktrees SET state = 'removed', removed_at = ${now} WHERE state IN ('creating','ready','failed')`,
     "UPDATE milestones SET worktree_id = NULL",
-    "DELETE FROM standing_answers",
-    "UPDATE project_state SET json = '[]' WHERE key IN ('relay.plan.queue', 'relay.knowledge.queue')",
-    "UPDATE project_state SET json = '{}' WHERE key IN ('relay.plan.planning', 'relay.knowledge.deepRuns')",
+    "UPDATE project_state SET json = '[]' WHERE key = 'relay.plan.queue'",
   ];
+  // (work in flight kept: only the build copies that were not carried over are forgotten, since their folders are not in the copy)
+  const quote = (text) => `'${text.replace(/'/g, "''")}'`;
+  const keepWork = [`UPDATE worktrees SET state = 'removed', removed_at = ${now} WHERE state IN ('creating','ready','failed')${carried.length ? ` AND path NOT IN (${carried.map((one) => quote(one.was)).join(", ")})` : ""}`];
+  const kept = queueKeep === undefined ? undefined : JSON.parse(was.queue || "[]").slice(0, Number(queueKeep));
+  if (kept && !stopWork) {
+    keepWork.push(`UPDATE project_state SET json = ${quote(JSON.stringify(kept))} WHERE key = 'relay.plan.queue'`);
+  }
+  const safe = [...must, ...(stopWork ? stop : keepWork)];
   const refused = [];
   for (const sql of safe) {
     const ran = spawnSync("sqlite3", [db, sql], { encoding: "utf8" });
@@ -1315,7 +1429,10 @@ function portWorld(name) {
       } else if (/\.(md|json|txt|ya?ml)$/.test(entry.name)) {
         const text = readFileSync(full, "utf8");
         if (swaps.some(([old]) => text.includes(old))) {
+          const { atime, mtime } = statSync(full);
           writeFileSync(full, swaps.reduce((made, [old, fresh]) => made.split(old).join(fresh), text));
+          // (it keeps its time, as above)
+          utimesSync(full, atime, mtime);
           recordFiles++;
         }
       }
@@ -1332,7 +1449,8 @@ function portWorld(name) {
   }
   walk(join(home, "agents"));
   walk(join(home, "knowledge"));
-  return { name, dir: real, project, home, id, records, git, from, port: { before, was, removed, blanked, remotes, realCopies, pointers, copyMs, backupMs, rewritten, recordFiles, refused, real: from, relayHome } };
+  const queueNow = JSON.parse(sqlite(db, "SELECT json FROM project_state WHERE key = 'relay.plan.queue'") || "[]");
+  return { name, dir: real, project, home, id, records, git, from, port: { before, was, removed, blanked, remotes, realCopies, carried, queueNow, pointers, copyMs, backupMs, rewritten, recordFiles, refused, real: from, relayHome } };
 }
 
 await scenario(
@@ -1346,8 +1464,16 @@ await scenario(
     step(`credentials: ${port.removed.length} files removed${port.removed.length ? ` (${port.removed.slice(0, 30).join(", ")}${port.removed.length > 30 ? ", …" : ""})` : ""}; ${port.blanked.length} env files kept with their values blanked (${port.blanked.join(", ") || "none"})`);
     step(`as it was copied: ${port.before.uncommitted.length} files not committed${port.before.uncommitted.length ? ` (${port.before.uncommitted.slice(0, 12).map((one) => `${one.code.trim()} ${one.file}`).join(", ")}${port.before.uncommitted.length > 12 ? ", …" : ""})` : ""}; ${port.before.staged.length} staged${port.before.staged.length ? ` (${port.before.staged.slice(0, 8).join(", ")})` : ""}; a .relay/ folder: ${port.before.relay ? `yes (${spawnSync("find", [join(scene.project, ".relay"), "-type", "f"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).length} files)` : "no"}`);
     step(`the store, backed up in ${seconds(port.backupMs)}: version ${port.was.version}; ${port.was.slices.length} slices, ${port.was.milestones.length} milestones; when copied: ${port.was.live}; its build queue: ${port.was.queue || "none"}`);
-    step(`made safe to start: processes forgotten, chats' places in their AI tools forgotten, work in flight stopped, the queue emptied; ${port.rewritten} values rewritten from the real paths to the copy's; ${port.recordFiles} files of the records and the home rewritten${port.refused.length ? `; not applied: ${port.refused.join("; ")}` : ""}`);
+    step(`work in flight when copied: ${port.was.inFlight.length ? port.was.inFlight.map((one) => `${one.spec.split("/").pop()} (${one.state})`).join(", ") : "no slice"}; ${port.was.waiting}; build copies carried into the copy: ${port.carried.length}${port.carried.length ? ` (${port.carried.map((one) => one.name).join(", ")})` : ""}; the queue as the engine will find it: ${JSON.stringify(port.queueNow.map((one) => one.split("/").pop()))}`);
+    if (process.env.LIVE_QUIET_MAIL) {
+      step("mail never delivered in the real app was marked delivered in the copy (LIVE_QUIET_MAIL): no chat is woken by it here");
+    }
+    step(`made safe to start: processes forgotten, chats' places in their AI tools forgotten, ${stopWork ? "work in flight stopped, the queue emptied" : "work in flight and the queue LEFT as they were"}; ${port.rewritten} values rewritten from the real paths to the copy's; ${port.recordFiles} files of the records and the home rewritten${port.refused.length ? `; not applied: ${port.refused.join("; ")}` : ""}`);
 
+    // (what was already asked of the owner in the real app when the store was copied is not this run's)
+    const askedBefore = new Set(db.questions().map((one) => one.itemId));
+    const asksNow = () => db.questions().filter((one) => !askedBefore.has(one.itemId));
+    step(`already asked of the owner when it was copied: ${askedBefore.size} question${askedBefore.size === 1 ? "" : "s"}`);
     // The start: the store is brought up to this build's version, the leftovers are put right
     scene.engine = new Engine(scene);
     const starting = Date.now();
@@ -1377,7 +1503,7 @@ await scenario(
     const startedBy = sqlite(`file:${dbFile}?mode=ro`, `SELECT COUNT(*) FROM turns WHERE created_at >= ${starting}`);
     const live = sqlite(`file:${dbFile}?mode=ro`, "SELECT COUNT(*) FROM processes WHERE state != 'exited'");
     step(`after the start: ${startedBy} replies begun by the start itself, ${live} agent processes running`);
-    if (Number(startedBy) > 0) {
+    if (Number(startedBy) > 0 && stopWork) {
       check0.push(`the start began ${startedBy} replies by itself`);
     }
     // The plan and the history, read by the new build, against the store as it was
@@ -1386,12 +1512,14 @@ await scenario(
     const slicesNow = JSON.parse(sqlite(`file:${dbFile}?mode=ro`, "SELECT json_group_array(json_object('spec', spec_path, 'state', state, 'commit', merge_commit)) FROM slices") || "[]");
     const stopped = new Set(JSON.parse(sqlite(`file:${dbFile}?mode=ro`, "SELECT json_group_array(spec_path) FROM runs WHERE state = 'stopped' AND spec_path IS NOT NULL") || "[]"));
     const moved = port.was.slices.filter((old) => ((now) => !now || now.state !== old.state || now.commit !== old.commit)(slicesNow.find((one) => one.spec === old.spec)));
-    const expected = moved.filter((old) => stopped.has(old.spec));
-    const unexpected = moved.filter((old) => !stopped.has(old.spec));
+    // (a slice that was in flight is carried on by the start: its record moving is what is looked for)
+    const flying = new Set(port.was.inFlight.map((one) => one.spec));
+    const expected = moved.filter((old) => stopped.has(old.spec) || flying.has(old.spec));
+    const unexpected = moved.filter((old) => !stopped.has(old.spec) && !flying.has(old.spec));
     const missing = port.was.slices.filter((old) => !shown.some((one) => one.spec === old.spec));
     const byState = (list) => Object.entries(list.reduce((sum, one) => ({ ...sum, [one.state]: (sum[one.state] ?? 0) + 1 }), {})).map(([state, n]) => `${n} ${state}`).join(", ");
     step(`the plan as the new build reads it: ${(plan.milestones ?? []).length} milestones, ${shown.length} slices (${byState(shown)}); the store had ${port.was.slices.length} slice records (${byState(port.was.slices)}), now ${slicesNow.length} (${byState(slicesNow)})`);
-    step(`  slice records that changed across the start: ${moved.length}${expected.length ? `; ${expected.length} were in flight and were stopped by this run before the start (${expected.map((one) => `${one.spec.split("/").pop()}: ${one.state} → ${slicesNow.find((now) => now.spec === one.spec)?.state ?? "gone"}`).join(", ")})` : ""}${unexpected.length ? `; UNEXPECTED: ${unexpected.map((one) => `${one.spec}: ${one.state} → ${slicesNow.find((now) => now.spec === one.spec)?.state ?? "gone"}`).join(", ")}` : ""}`);
+    step(`  slice records that changed across the start: ${moved.length}${expected.length ? `; ${expected.length} were in flight${stopWork ? " and were stopped by this run before the start" : ""} (${expected.map((one) => `${one.spec.split("/").pop()}: ${one.state} → ${slicesNow.find((now) => now.spec === one.spec)?.state ?? "gone"}`).join(", ")})` : ""}${unexpected.length ? `; UNEXPECTED: ${unexpected.map((one) => `${one.spec}: ${one.state} → ${slicesNow.find((now) => now.spec === one.spec)?.state ?? "gone"}`).join(", ")}` : ""}`);
     if (unexpected.length) {
       check0.push(`${unexpected.length} slice records changed across the start though nothing of theirs was in flight: ${unexpected.map((one) => one.spec).join(", ")}`);
     }
@@ -1407,19 +1535,103 @@ await scenario(
     writeFileSync(join(scene.dir, "plan-after.json"), JSON.stringify({ shown, slicesNow, was: port.was }, null, 2));
 
     // The switch: decided by Relay itself where this build does that, else asked for as Settings would
+    const ro = `file:${dbFile}?mode=ro`;
+    const quoted = (text) => `'${text.replace(/'/g, "''")}'`;
+    const recordOf = (spec) => sqlite(ro, `SELECT state || COALESCE(' (' || reason || ')', '') FROM slices WHERE spec_path = ${quoted(spec)}`) || "no record";
+    const notesOf = () => {
+      try {
+        return JSON.parse(sqlite(ro, "SELECT json_group_array(json(payload_json)) FROM items WHERE kind = 'notice' AND session_id IN (SELECT session_id FROM project_chats)") || "[]").filter((one) => one.noteId);
+      } catch {
+        return [];
+      }
+    };
+    // (the plan as one line per slice: where it is, its title, and its checks word for word, so "identical" is measured)
+    const printOf = (read) => {
+      const all = (read.milestones ?? []).flatMap((milestone) => (milestone.slices ?? []).map((slice) => ({ milestone: milestone.id ?? milestone.key, ...slice })));
+      return { milestones: (read.milestones ?? []).length, slices: all.length, checks: all.reduce((sum, one) => sum + (one.checks?.length ?? 0), 0), tasks: all.reduce((sum, one) => sum + (one.tasks?.length ?? 0), 0), lines: all.map((one) => `${one.milestone}|${one.specPath}|${one.title}|${one.hasSpec}|${(one.checks ?? []).map((check) => `${check.id ?? ""}:${check.text ?? check.title ?? ""}`).join("§")}|${(one.tasks ?? []).map((task) => task.text ?? task.title ?? task).join("§")}`) };
+    };
+    const planBefore = printOf(plan);
+    const fileOf = (spec) => spec.split("/").pop();
+    const allOf = (read) => (read.milestones ?? []).flatMap((milestone) => milestone.slices ?? []);
     let app = await scene.engine.ask("host.app.get");
-    const waitUntil = Date.now() + Number(process.env.LIVE_SWITCH_WAIT_S ?? 90) * 1000;
+    const waitS = Number(process.env.LIVE_SWITCH_WAIT_S ?? 3600);
+    const waitUntil = Date.now() + waitS * 1000;
+    const watched = new Set([...port.was.inFlight.map((one) => one.spec), ...port.queueNow]);
+    const pressed = [];
+    let lastSaid = "";
+    let lastLogged = 0;
+    const switchLog = () => log().filter((line) => /core\.switch|app\.core_switch|app\.plan_move|plan\.(move|moved|refused)|baseline\.(started|finished|error)|records\.|relay_folder|kept/i.test(line));
     while (!app.newCore && !byHand && Date.now() < waitUntil) {
-      await pause(2000);
+      await pause(5000);
       app = await scene.engine.ask("host.app.get");
+      const read = await scene.engine.ask("host.plan.get");
+      // What the owner would be told meanwhile: the Project page's line on the new core, and each waiting slice's own line
+      const core = read.core;
+      const lines = allOf(read).filter((slice) => watched.has(slice.specPath) || slice.queued).map((slice) => `${fileOf(slice.specPath).slice(0, 28)}: "${String(slice.line).replace(/\s+/g, " ").slice(0, 220)}"${slice.queued ? " [queued]" : ""} (record: ${recordOf(slice.specPath).replace(/\s+/g, " ").slice(0, 160)})`);
+      const said = `the Project page's line on the new core: ${core ? JSON.stringify({ on: core.on, baseline: core.baseline?.state, doing: core.baseline?.doing?.step, need: core.need?.text }) : "nothing (the new core is off: no line)"}; ${lines.join("; ") || "no slice in flight or queued"}`;
+      if (said.replace(/\d+ min so far/g, "") !== lastSaid.replace(/\d+ min so far/g, "") || /min so far/.test(said) && said !== lastSaid) {
+        step(`  while Relay decides: ${said}`);
+        lastSaid = said;
+      }
+      const logged = switchLog();
+      for (const line of logged.slice(lastLogged)) {
+        step(`  log: ${line.slice(0, 600)}`);
+      }
+      lastLogged = logged.length;
+      // (LIVE_PRESS_DURING: Build is pressed on the slices asked for while the project's first check runs, as the owner might)
+      if (process.env.LIVE_PRESS_DURING && !pressed.length && !app.newCore && log().some((line) => /baseline\.started/.test(line)) && Date.now() - starting > 45_000) {
+        for (const spec of portSlices) {
+          const listed = allOf(read).find((slice) => slice.specPath === spec || slice.specPath.endsWith(`/${spec}`));
+          expect(listed, `the plan has no slice ${spec}`);
+          const answer = await scene.engine.ask("host.plan.buildWhenReady", { specPath: listed.specPath });
+          const direct = await scene.engine.ask("host.plan.build", { specPath: listed.specPath });
+          pressed.push({ spec: listed.specPath, at: Date.now() });
+          watched.add(listed.specPath);
+          step(`  !!  Build pressed on "${listed.title}" while Relay decides: ${JSON.stringify(answer)}; pressed again, Build says: ${JSON.stringify(direct)}`);
+        }
+      }
     }
+    // (when Relay itself says it switched, in its own log: this script only notices a few seconds later)
+    const switchedSaid = Date.parse(log().find((line) => /core\.switched/.test(line))?.slice(0, 24) ?? "");
+    const switchedAt = Number.isFinite(switchedSaid) ? switchedSaid : Date.now();
     if (!app.newCore) {
       const said = (await scene.engine.ask("host.plan.get")).core;
-      expect(byHand, `the project was not switched to the new core by itself after ${process.env.LIVE_SWITCH_WAIT_S ?? 90} s${said ? `: ${JSON.stringify(said).slice(0, 600)}` : " (and this build says nothing of why: it has no automatic switch; run with --by-hand)"}`);
+      expect(byHand, `the project was not switched to the new core by itself after ${waitS} s${said ? `: ${JSON.stringify(said).slice(0, 600)}` : ""}. In flight: ${port.was.inFlight.map((one) => `${fileOf(one.spec)}: ${one.state} → ${recordOf(one.spec)}`).join("; ") || "nothing"}. Notes: ${notesOf().map((one) => one.text).join(" | ") || "none"}. Log: ${switchLog().slice(-6).join(" | ").slice(0, 1500)}`);
       await scene.engine.ask("host.app.set", { newCore: true });
       step("the new core was switched on by hand (as Settings › General does)");
     } else {
-      step("the new core was switched on by Relay itself");
+      step(`the new core was switched on by Relay itself, ${seconds(switchedAt - starting)} after the engine began to start`);
+    }
+    for (const line of switchLog().slice(lastLogged)) {
+      step(`  log: ${line.slice(0, 600)}`);
+    }
+    // What the switch did with the work that was in flight, and what it left for the owner to answer
+    for (const old of port.was.inFlight) {
+      const now = recordOf(old.spec);
+      step(`  in flight across the switch: ${fileOf(old.spec)}: ${old.state} → ${now.replace(/\s+/g, " ").slice(0, 500)}`);
+      if (!/^(done|building|checking|reviewing|merging)/.test(now)) {
+        check0.push(`${fileOf(old.spec)} was ${old.state} when the project was copied and is now ${now}: not Planned, not being built, not Merged`);
+      }
+    }
+    const since = git("log", "--format=%h %s", `${port.before.head}..HEAD`).split("\n").filter(Boolean);
+    step(`  the folder's main since it was copied: ${since.length} commits${since.length ? `\n${since.map((line) => `         ${line}`).join("\n")}` : ""}; uncommitted: ${git("status", "--porcelain").split("\n").filter(Boolean).length} files`);
+    const open = asksNow();
+    step(`  asked of the owner since the start: ${open.length ? open.map((one) => JSON.stringify(one.title ?? one.text ?? one).slice(0, 400)).join(" | ") : "nothing"}`);
+    const said = notesOf();
+    step(`  Relay's notes in the Project chat (${said.length}), word for word:${said.map((one) => `\n         [${one.noteId}, ${one.state}] ${one.text}${one.actions?.length ? ` {buttons: ${one.actions.map((action) => action.label).join(", ")}}` : ""}`).join("") || " none"}`);
+    // The plan, read from the store now, against the plan as it was read from its files before the switch
+    const planNow = await scene.engine.ask("host.plan.get");
+    const planAfter = printOf(planNow);
+    const differ = planBefore.lines.filter((line, at) => planAfter.lines[at] !== line);
+    step(`  the plan before the switch (from its files): ${planBefore.milestones} milestones, ${planBefore.slices} slices, ${planBefore.checks} checks, ${planBefore.tasks} tasks; after (from Relay's store): ${planAfter.milestones} milestones, ${planAfter.slices} slices, ${planAfter.checks} checks, ${planAfter.tasks} tasks; slices that read differently: ${differ.length}${differ.length ? `\n         ${differ.slice(0, 5).join("\n         ").slice(0, 1500)}` : ""}`);
+    if (!byHand && (differ.length || planBefore.lines.length !== planAfter.lines.length)) {
+      check0.push(`the plan reads differently after the switch: ${differ.length} slices differ, ${planBefore.lines.length} before and ${planAfter.lines.length} after`);
+    }
+    const keptFiles = spawnSync("find", [join(scene.records, "kept-from-project"), "-type", "f"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map((file) => file.slice(scene.records.length + 1));
+    const relayLeft = existsSync(join(scene.project, ".relay")) ? spawnSync("find", [join(scene.project, ".relay"), "-type", "f"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).length : -1;
+    step(`  the project's .relay/ folder: ${relayLeft < 0 ? (port.before.relay ? "gone" : "was not there") : `STILL THERE (${relayLeft} files)`}; kept in the records under kept-from-project/: ${keptFiles.length ? keptFiles.join(", ") : "nothing"}; the plan is in the store: ${existsSync(join(scene.records, "plan-files-before-move")) ? "yes (its files as they were are kept in plan-files-before-move/)" : "no sign of it in the records"}`);
+    if (relayLeft >= 0) {
+      check0.push(`the project's .relay/ folder is still there (${relayLeft} files)`);
     }
     let found;
     try {
@@ -1430,28 +1642,66 @@ await scenario(
       if (core?.need) {
         step(`what the owner is told: ${core.need.text} ${core.need.missing.join(" ")}${core.need.output ? `\n${core.need.output.trim().split("\n").slice(-25).map((line) => `         ${line}`).join("\n")}` : ""}`);
       }
-      for (const line of log().filter((one) => /baseline\.|copy\.(ready|slow|packages)|spare\./.test(one))) {
+      for (const line of log().filter((one) => /baseline\.|copy\.(ready|slow|packages|containers)|spare\./.test(one))) {
         step(`  log: ${line.slice(0, 500)}`);
       }
     }
-    result.notes.push(`store ${port.was.version} → ${versionNow} in a ${seconds(startMs)} start; baseline ${found.state} in ${seconds(found.tookMs)}; recipe: install ${found.recipe.install.join(" && ") || "nothing"}; test ${found.recipe.test ?? "none"}; link ${found.recipe.link.join(", ") || "nothing"}; copy ${found.recipe.copy.join(", ") || "nothing"}; data ${found.recipe.data.join(", ") || "nothing"}; ports ${found.recipe.ports.map((one) => `${one.name}=${one.port}`).join(", ") || "none"}`);
+    result.notes.push(`store ${port.was.version} → ${versionNow} in a ${seconds(startMs)} start; switched by ${byHand && !app.newCore ? "hand" : "Relay itself"} ${seconds(switchedAt - starting)} after the start; baseline ${found.state} in ${seconds(found.tookMs)}; recipe: install ${found.recipe.install.join(" && ") || "nothing"}; test ${found.recipe.test ?? "none"}; link ${found.recipe.link.join(", ") || "nothing"}; copy ${found.recipe.copy.join(", ") || "nothing"}; data ${found.recipe.data.join(", ") || "nothing"}; ports ${found.recipe.ports.map((one) => `${one.name}=${one.port}`).join(", ") || "none"}`);
     // (the spare copy, made from the kept packages, is given a moment: its time is the cached time)
     await pause(Number(process.env.LIVE_SPARE_WAIT_S ?? 20) * 1000);
     for (const line of log().filter((one) => /spare\./.test(one)).slice(-2)) {
       step(`  log: ${line.slice(0, 500)}`);
     }
-    if (dry || !portSlices.length) {
+    const speeds = () => {
+      const lines = log();
+      const facts = (pattern) => lines.filter((line) => pattern.test(line)).map((line) => { try { return JSON.parse(line.slice(line.indexOf("{"))); } catch { return {}; } });
+      const median = (list) => (list.length ? [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] : null);
+      const slow = facts(/views\.slow_build/);
+      const byView = {};
+      for (const one of slow) {
+        const view = one.view ?? one.facts?.view ?? "?";
+        const at = (byView[view] ??= { noted: 0, builds: 0, worst: 0, ms: [] });
+        at.noted++;
+        at.builds += one.builds ?? one.facts?.builds ?? 0;
+        at.worst = Math.max(at.worst, one.worstMs ?? one.facts?.worstMs ?? 0, one.ms ?? one.facts?.ms ?? 0);
+        at.ms.push(one.ms ?? one.facts?.ms ?? 0);
+      }
+      step(`speed: views rebuilt slower than 20 ms (the only ones the engine logs): ${Object.entries(byView).map(([view, at]) => `${view}: ${at.builds + at.noted} builds, median of those noted ${seconds(median(at.ms))}, worst ${seconds(at.worst)}`).join("; ") || "none"}`);
+      for (const [name, times] of Object.entries(scene.asked ?? {})) {
+        if (times.length > 2) {
+          step(`speed: ${name} answered ${times.length} times: median ${seconds(median(times))}, worst ${seconds(Math.max(...times))}`);
+        }
+      }
+      for (const line of lines.filter((one) => /copy\.(ready|slow)|spare\.ready/.test(one))) {
+        step(`  log: ${line.slice(0, 400)}`);
+      }
+    };
+    const leaks = () => {
+      const left = composeUnder(scene.dir, false);
+      step(`Docker Compose projects started from inside the copy and still there: ${left.length ? left.join(", ") : "none"}`);
+      return left;
+    };
+    if (dry || (!portSlices.length && !port.queueNow.length)) {
+      speeds();
       await scene.engine.quit();
-      step(dry ? "dry run: stopped before building" : "no --slice was named: nothing is built");
+      const left = leaks();
+      if (left.length) {
+        check0.push(`Relay left ${left.length} Docker Compose projects of its copies running: ${left.join(", ")} (taken down by this run)`);
+        composeUnder(scene.dir);
+      }
+      step(dry ? "dry run: stopped before building" : "no --slice was named and nothing was queued: nothing is built");
       return { problems: check0, lines: [] };
     }
     const now = await scene.engine.ask("host.plan.get");
-    const all = (now.milestones ?? []).flatMap((milestone) => milestone.slices ?? []);
-    const slices = portSlices.map((spec) => {
+    const all = allOf(now);
+    const named = (spec, more = {}) => {
       const listed = all.find((slice) => slice.specPath === spec || slice.specPath.endsWith(`/${spec}`));
       expect(listed, `the plan has no slice ${spec}`);
-      return { spec: listed.specPath, file: listed.specPath.split("/").pop(), title: listed.title, lanes: listed.lanes?.length ? undefined : undefined };
-    });
+      return { spec: listed.specPath, file: fileOf(listed.specPath), title: listed.title, lanes: undefined, ...more };
+    };
+    // The slices that waited (in the queue as it was copied, or pressed while Relay decided) are started by Relay itself; the others are asked for now
+    const waited = [...new Set([...port.queueNow, ...pressed.map((one) => one.spec)])].map((spec) => named(spec, { byItself: true, from: switchedAt }));
+    const slices = [...waited, ...portSlices.map((spec) => named(spec)).filter((one) => !waited.some((other) => other.spec === one.spec))];
     // A folder with nothing uncommitted is given something, so the first merge meets a change Relay did not make
     let planted = [];
     const from = git("rev-parse", "HEAD");
@@ -1462,19 +1712,43 @@ await scenario(
         step("  !!  the folder had nothing uncommitted, so a file was left in it as another tool would: NOTES-from-another-tool.md");
       }
     });
+    for (const { slice, events } of built) {
+      const given = events.find((event) => event.kind === "agent_started" && event.data.role === "build");
+      const begun = slice.from ?? slice.askedAt;
+      step(`speed: "${slice.title}": ${slice.byItself ? "from the switch (it waited in the queue)" : "from Build pressed"} to its builder being given the task: ${given && begun ? seconds(given.at - begun) : "not measured"}; to the first line of its list: ${events[0] && begun ? seconds(events[0].at - begun) : "–"}`);
+    }
+    speeds();
+    const asks = asksNow();
+    step(`asked of the owner since the start, still open at the end: ${asks.length ? asks.map((one) => JSON.stringify(one.title ?? one.text ?? one).slice(0, 400)).join(" | ") : "nothing"}`);
+    const notesEnd = notesOf();
+    step(`Relay's notes in the Project chat at the end (${notesEnd.length}):${notesEnd.map((one) => `\n         [${one.noteId}, ${one.state}] ${one.text}`).join("") || " none"}`);
     await scene.engine.quit();
+    const left = leaks();
     const outsideWas = [...port.before.uncommitted, ...planted];
-    const checked = verify(scene, built, { from, extraCommits: outsideWas.length ? ["Changes made outside Relay"] : [], since: starting, branchesBefore: port.before.branches, relayMayStay: true, anyPath: true, leadMay: true });
+    const checked = verify(scene, built, { from, extraCommits: outsideWas.length ? ["Changes made outside Relay"] : [], since: starting, branchesBefore: port.before.branches, relayMayStay: false, anyPath: true, leadMay: true });
     checked.problems.unshift(...check0);
+    if (left.length) {
+      checked.problems.push(`Relay left ${left.length} Docker Compose projects of its copies running after it was quit: ${left.join(", ")} (taken down by this run)`);
+      composeUnder(scene.dir);
+    }
+    // The project's own commit rule, on every commit Relay made in the copy
+    if (existsSync(join(scene.project, "tools", "commit-check.sh"))) {
+      const ruled = sh(scene.project, `bash tools/commit-check.sh ${port.before.head}..main`);
+      step(`the project's own commit rule (tools/commit-check.sh ${port.before.head.slice(0, 7)}..main): exit ${ruled.status}${`${ruled.stdout}${ruled.stderr}`.trim() ? `\n${`${ruled.stdout}${ruled.stderr}`.trim().split("\n").map((line) => `         ${line}`).join("\n")}` : ""}`);
+      step(`  the commits it looked at:\n${git("log", "--format=%h %an: %s", `${port.before.head}..main`).split("\n").map((line) => `         ${line}`).join("\n")}`);
+      if (ruled.status !== 0) {
+        checked.problems.push(`the project's own commit rule refuses a commit Relay made: ${`${ruled.stdout}${ruled.stderr}`.trim().slice(0, 600)}`);
+      }
+    }
     // Nothing that was uncommitted is lost: each file is in the folder as it was, and the folder is clean (so it is in main)
     const lost = outsideWas.filter((one) => one.hash && (!existsSync(join(scene.project, one.file)) || sha(join(scene.project, one.file)) !== one.hash));
-    const changedBySlice = new Set(built.flatMap(({ slice }) => git("log", "-1", "--name-only", "--format=", `--grep=^${slice.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "main").split("\n")));
+    const changedBySlice = new Set(checked.subjects.length ? git("log", "--name-only", "--format=", `${from}..main`).split("\n") : []);
     const reallyLost = lost.filter((one) => !changedBySlice.has(one.file));
     if (reallyLost.length) {
       checked.problems.push(`${reallyLost.length} files that were uncommitted in the folder are not as they were: ${reallyLost.slice(0, 10).map((one) => one.file).join(", ")}`);
     }
-    const said = db.gitActions().filter((action) => action.kind === "outside_changes");
-    result.notes.push(`${outsideWas.length} uncommitted files met the first merge${planted.length ? " (planted by this run: the real folder had none)" : ""}; kept: ${outsideWas.length - reallyLost.length}; "Changes made outside Relay" said afterwards: ${said.length ? `yes: ${said.map((one) => one.text).join(" | ").slice(0, 300)}` : "NO"}`);
+    const told = db.gitActions().filter((action) => action.kind === "outside_changes");
+    result.notes.push(`${outsideWas.length} uncommitted files met the first merge${planted.length ? " (planted by this run: the real folder had none)" : ""}; kept: ${outsideWas.length - reallyLost.length}; "Changes made outside Relay" said afterwards: ${told.length ? `yes: ${told.map((one) => one.text).join(" | ").slice(0, 300)}` : "NO"}`);
     return checked;
   },
   portWorld,

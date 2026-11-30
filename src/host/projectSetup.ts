@@ -12,9 +12,9 @@ import type { SetupItem } from '../shared/contracts/projectSetup';
  * whether it has a roadmap, and what about its git state is worth knowing before building. It only
  * looks; every change is made by `fix…` functions, from a click.
  */
-export async function inspectProject(root: string, facts: { agentErrors: string[]; buildAtOnce: number }): Promise<SetupItem[]> {
+export async function inspectProject(root: string, facts: { agentErrors: string[]; buildAtOnce: number; /** The test command the new core proved when it checked the project can be built (`Runtime.testCommandOf`), when it has one. */ proved?: string }): Promise<SetupItem[]> {
   const git = await isGit(root);
-  const items: SetupItem[] = [checkItem(root)];
+  const items: SetupItem[] = [checkItem(root, facts.proved)];
   if (git) {
     items.push(await copiesItem(root));
   }
@@ -44,7 +44,11 @@ export async function inspectProject(root: string, facts: { agentErrors: string[
 
 // ---- How builds are tested --------------------------------------------------------------------
 
-function checkItem(root: string): SetupItem {
+function checkItem(root: string, proved?: string): SetupItem {
+  // (the new core ran it and saw it pass: there is nothing to ask the owner about how the project is tested)
+  if (proved) {
+    return { id: 'check', state: 'ok', title: 'Tests', detail: `Relay tests each build with \`${proved}\` (it ran it when it checked that the project can be built).`, actions: [] };
+  }
   const known = resolveProjectCheck(root);
   if (known.command) {
     return { id: 'check', state: 'ok', title: 'Tests', detail: `Relay tests each build with \`${known.command}\`${known.source === 'rules' ? (recordsInProject(root) ? ' (from .relay/rules.md)' : ' (from this project\'s rules)') : ' (found in the project\'s files)'}.`, actions: [] };

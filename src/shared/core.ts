@@ -105,6 +105,18 @@ export function heldToBuild(core: CoreView | undefined | null, now = Date.now())
   return core?.baseline?.state === 'failed' ? 'waiting until the project can be built: see Relay’s note' : 'waiting until Relay has checked the project can be built';
 }
 
+/**
+ * A slice asked for while Relay moves a project it already had to the new core by itself (`switchExisting`): what
+ * its Build is answered, and the end of its line while it waits ("Plan · waiting: …", `waitsForSwitch`). It starts by
+ * itself after.
+ */
+export const SWITCHING_HOLDS = 'Relay is moving this project to its new core, which takes as long as installing and testing it once in a fresh copy. This slice starts by itself when that is done.';
+/** With how far along the check that it can be built is, while that runs: "waiting: Relay is moving this project to its new core (checking the project can be built: running its tests, 2 min so far)". */
+export function waitsForSwitch(baseline: CoreView['baseline'] | undefined, now = Date.now()): string {
+  const checking = baseline ? checkingSaid({ on: true, main: null, baseline, need: null, outside: [] }, now) : undefined;
+  return `waiting: Relay is moving this project to its new core${checking ? ` (${checking.charAt(0).toLowerCase()}${checking.slice(1)})` : ''}`;
+}
+
 /** A list of files in a line: the first five, a file in the same folder as the one before it by its name alone, then "and 3 more". */
 export function filesSaid(files: string[], shown = 5): string {
   const names = files.slice(0, shown).map((file, index) => {

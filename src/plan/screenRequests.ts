@@ -70,16 +70,18 @@ export function screenRequests(parts: ScreenParts) {
   // Project setup: what is left to set up, read at most every 20 seconds
   let setupOpen = false;
   let setupOpenedAt: number | null = null;
-  let setupCache: { root: string; at: number; items: SetupItem[]; left: string } | undefined;
+  let setupCache: { root: string; at: number; items: SetupItem[]; left: string; proved: string | undefined } | undefined;
   const setupOf = async (project: string): Promise<{ items: SetupItem[]; left: string }> => {
-    if (setupCache && setupCache.root === project && Date.now() - setupCache.at < 20_000) {
+    // (the test command the new core proved: read afresh the moment it changes, as when a project is switched over)
+    const proved = runtime.newCore.on(project) ? runtime.testCommandOf(project) : undefined;
+    if (setupCache && setupCache.root === project && setupCache.proved === proved && Date.now() - setupCache.at < 20_000) {
       return setupCache;
     }
     // (only this project's own agent files: a problem in the shared ones is not this project's to set up)
     const own = path.join(recordsRoot(project), 'agents');
     const agentErrors = loadAgentDefinitions(agentDefinitionLayers([project])).errors.filter((error) => error.includes(own));
-    const items = await inspectProject(project, { agentErrors, buildAtOnce: settings.buildAtOnce() });
-    setupCache = { root: project, at: Date.now(), items, left: items.filter((item) => item.state === 'todo').map((item) => item.id).join(',') };
+    const items = await inspectProject(project, { agentErrors, buildAtOnce: settings.buildAtOnce(), proved });
+    setupCache = { root: project, at: Date.now(), items, left: items.filter((item) => item.state === 'todo').map((item) => item.id).join(','), proved };
     return setupCache;
   };
 
@@ -185,6 +187,10 @@ export function screenRequests(parts: ScreenParts) {
       out.set(`${BASELINE_NOTE}${createHash('sha1').update((core?.need?.missing ?? []).join('\n')).digest('hex').slice(0, 8)}`, { text: notReady, actions: [{ id: 'baselineFix', label: 'Ask Lead to fix it' }, { id: 'baselineRun', label: 'Check again' }], item: 'baseline' as SetupItem['id'] });
     }
     for (const item of items.filter((candidate) => candidate.state === 'todo')) {
+      // (how it is tested is not asked while Relay is moving the project to its new core: the check under way answers it)
+      if (item.id === 'check' && runtime.newCore.switching(project)) {
+        continue;
+      }
       if (item.id === 'check' && !suggestCheck(project)) {
         // (no command, and none that looks like one: the project has no tests Relay can run. Offered once, with the
         // way to have them set up; "Not now" is never asked again)

@@ -16,7 +16,7 @@ import { OFFER_KEY } from '../runtime/checks/FullRuns';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
-import { waitsToBuild } from '../shared/core';
+import { SWITCHING_HOLDS, waitsForSwitch, waitsToBuild } from '../shared/core';
 import { MAIN_TARGET, type ProductService, type ProductView } from '../shared/contracts/product';
 import type { readSettings } from '../shared/settings';
 import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
@@ -363,7 +363,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
           const product = () => (read ??= runtime.product.view(root));
           // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`)
           const core = runtime.newCore.view(root);
-          const held = (specPath: string): string | undefined => (core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
+          // (or that Relay is moving the project to its new core this minute: `waitsForSwitch`)
+          const held = (specPath: string): string | undefined => (runtime.newCore.switching(root) ? waitsForSwitch(runtime.newCore.baselineOf(root)) : core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
@@ -531,7 +532,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         done: roadmap.shippedOrVerifiedCount,
         parallel: inGit,
         limit,
-        check: resolveProjectCheck(root).command ?? null,
+        check: runtime.testCommandOf(root) ?? null,
         // (on the new core "no tests" is what the baseline found, not a guess from the files: it installs, and has none)
         offerTests: (runtime.newCore.on(root) ? runtime.newCore.baselineOf(root)?.state === 'no_tests' : !resolveProjectCheck(root).command) && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
         core: runtime.newCore.view(root),
@@ -577,6 +578,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       // (built and checked, with its work still on its way into the project: a second build would clash with it)
       if (finished.some((entry) => entry.specPath === slice.specPath && !landedOf(entry) && holdsWork(entry.runId))) {
         return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.' };
+      }
+      // A project Relay is moving to its new core this minute starts nothing new on the old path: it would hold the
+      // switch up until it was merged. It waits, and starts on the new core once the project is switched (or as before, if it is not)
+      if (runtime.newCore.switching(root)) {
+        return { problem: SWITCHING_HOLDS, waits: true };
       }
       // The new core: no baseline, no builds. Said here once, in plain words, with what is missing (the plan's `core.need`)
       const held = runtime.newCore.holds(root, slice.specPath);
@@ -1513,7 +1519,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (!root) {
         return Promise.resolve('off');
       }
-      return switchExisting({ runtime, root, move: () => store.move(root), back: () => void store.back(root), lead, log: log ?? { info: () => undefined, warn: () => undefined }, changed, ...options });
+      // (whatever it decides, the slices that waited for it in the queue are started: on the new core, or as before)
+      return switchExisting({ runtime, root, move: () => store.move(root), back: () => void store.back(root), lead, log: log ?? { info: () => undefined, warn: () => undefined }, changed, ...options }).finally(() => drainLater());
     },
     /** Whether this project's plan is in Relay's store. */
     planInStore(): boolean {

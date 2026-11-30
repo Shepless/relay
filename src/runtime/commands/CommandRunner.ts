@@ -56,7 +56,7 @@ export class ShellCommandRunner implements CommandRunner {
     // (ended by Relay in a copy of a project: the containers it started under the copy's own Compose name go with it,
     // or the next run in that copy waits on what this one left running)
     if (timedOut && input.env?.COMPOSE_PROJECT_NAME) {
-      await composeDown(this, input.env.COMPOSE_PROJECT_NAME);
+      await composeDown(this, input.env.COMPOSE_PROJECT_NAME, input.cwd);
     }
     return { code: timedOut ? null : code, timedOut, tail };
   }
