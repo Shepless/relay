@@ -561,7 +561,7 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
   const t1 = { ...turn('t1', 1, 'user', 'ended'), startedAt: 1_000, endedAt: 165_000 };
   const step = (payload: Record<string, unknown>) => item('tool_call', 't1', { state: 'completed', ...payload });
   const items = [
-    item('notice', null, { noticeKind: 'route', text: 'Claude Code · fable is at 100% of its usage (Weekly Fable limit), so Lead runs on Antigravity · gemini-4-neon here.' }),
+    item('notice', null, { noticeKind: 'route', text: 'Lead runs on Antigravity · gemini-4-neon: Fable on Claude Code is used up until Fri 5 pm.' }),
     item('user_message', 't1', { text: 'why have all my current front plate generations for Muscle Russian Beast character stalled at 50%?' }),
     item('reasoning', 't1', { text: 'Initial hypothesis: the generation process is encountering a bottleneck.' }),
     step({ title: 'Run mcp_relay_knowledge_get', toolKind: 'other', rawInput: { pack: 'project-overview', toolSummary: 'Read project-overview knowledge pack' } }),
@@ -587,8 +587,11 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
   });
 
   test('the tool it moved to says why, in one line; its answer is drawn without the summary it wrote in it', () => {
-    assert.equal(routeSaid(one.route ?? ''), 'on Antigravity · gemini-4-neon: Claude Code is at its weekly Fable limit');
+    // (said once, as the engine worded it, after the agent's name)
+    assert.equal(routeSaid(one.route ?? '', 'Lead'), 'runs on Antigravity · gemini-4-neon: Fable on Claude Code is used up until Fri 5 pm.');
+    assert.equal(routeSaid('You moved Lead to Codex.', 'Lead'), 'You moved Lead to Codex.');
     const html = renderToStaticMarkup(<ExchangeView exchange={one} actions={actions} agent="Lead" />);
+    assert.match(html, /<b>Lead<\/b><span class="k-rroute">runs on Antigravity · gemini-4-neon: Fable on Claude Code is used up until Fri 5 pm\.<\/span>/);
     assert.match(html, /class="k-you">why have all my current/);
     assert.match(html, /Worked 2m 44s · 1 command · 1 file read · 2 knowledge/);
     assert.match(html, /<a href="#" title="file:\/\/\/work\/project\/backend\/src\/services\/siray.service.ts#L347-L350" class="k-fl">siray.service.ts:347–350<\/a>/);

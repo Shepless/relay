@@ -27,7 +27,7 @@ export interface UsageDeps {
   /** Reads Codex's own record of its limits. Replaced in tests. */
   readCodex?(): Promise<UsageLimit[] | undefined>;
   /** Told of every reading made here (not of one given from elsewhere), to share it with Relay's other projects. */
-  noted?(runnerKind: string, limits: UsageLimit[]): void;
+  noted?(runnerKind: string, limits: UsageLimit[], full: boolean): void;
   /** The least time between two readings of the same runner. */
   minIntervalMs?: number;
 }
@@ -42,6 +42,36 @@ export interface UsageDeps {
  * - Codex records them in its own session files, which are read.
  * - Antigravity prints them for `agy -p /usage`.
  */
+/** A limit as the store keeps it, with when a full reading last reported it (null: only ever said by itself). */
+type KeptLimit = UsageRow & { readAt: number | null };
+
+/**
+ * Whether a kept limit is current: THE rule for it. Not when the newest full reading of its AI tool (`newestRead`)
+ * did not report it and nothing has said it since (a full reading replaces the tool's limits), nor when it was only
+ * ever said by itself (a refusal as a reply was cut off, not a reading) and its reset has passed. A limit read in
+ * full whose reset has passed stays: it shows as reset until the next reading (`UsageService.list`).
+ */
+export function limitIsCurrent(row: Pick<KeptLimit, 'updatedAt' | 'readAt' | 'resetsAt'>, newestRead: number | undefined, now: number): boolean {
+  if (row.readAt === null && typeof row.resetsAt === 'number' && row.resetsAt <= now) {
+    return false;
+  }
+  // (a second's grace: before each reading was noted at one time, its rows' times could differ by a millisecond)
+  return newestRead === undefined || row.updatedAt >= newestRead - READ_GRACE_MS;
+}
+
+const READ_GRACE_MS = 1000;
+
+/** The kept limits that are current (`limitIsCurrent`), each tool's newest full reading worked out from them. */
+function currentRows(rows: KeptLimit[], now: number): KeptLimit[] {
+  const newestRead = new Map<string, number>();
+  for (const row of rows) {
+    if (row.readAt !== null && row.readAt > (newestRead.get(row.runnerKind) ?? -Infinity)) {
+      newestRead.set(row.runnerKind, row.readAt);
+    }
+  }
+  return rows.filter((row) => limitIsCurrent(row, newestRead.get(row.runnerKind), now));
+}
+
 export class UsageService {
   private readonly lastRead = new Map<string, number>();
   /** When each runner last said its own figures (Claude Code's limit events). */
@@ -51,54 +81,91 @@ export class UsageService {
   constructor(private readonly deps: UsageDeps) {}
 
   /**
-   * Every runner's limits, as they stand now. This is the one place that says so: a limit whose reset time has
-   * passed has reset (it is not still full because it was when last read), and a Claude limit kept under an older
-   * name of it is the same limit, the newest reading of it counting.
+   * Every runner's limits, as they stand now. This is the one place that says so: only a limit that is current
+   * (`limitIsCurrent`); a limit whose reset time has passed has reset (it is not still full because it was when last
+   * read); and a Claude limit kept under an older name of it is the same limit, the newest reading of it counting.
    */
   list(): UsageRow[] {
     const now = this.deps.core.clock.now();
-    const rows = this.deps.core.all<UsageRow>(
-      `SELECT runner_kind AS runnerKind, label, used_percent AS usedPercent, resets_at AS resetsAt, status, updated_at AS updatedAt
-       FROM usage_limits ORDER BY runner_kind, label`,
-    );
     const newest = new Map<string, UsageRow>();
-    for (const row of rows) {
+    for (const kept of currentRows(this.rows(), now)) {
+      const row: UsageRow = { runnerKind: kept.runnerKind, label: kept.label, usedPercent: kept.usedPercent, resetsAt: kept.resetsAt, status: kept.status, updatedAt: kept.updatedAt };
       const named = row.runnerKind === 'claude' ? { ...row, label: limitLabel(row.label) } : row;
       const current = typeof named.resetsAt === 'number' && named.resetsAt <= now ? { ...named, usedPercent: 0, status: null } : named;
       const key = `${current.runnerKind}\u0000${current.label}`;
-      const kept = newest.get(key);
-      if (!kept || (current.updatedAt ?? 0) > (kept.updatedAt ?? 0)) {
+      const before = newest.get(key);
+      if (!before || (current.updatedAt ?? 0) > (before.updatedAt ?? 0)) {
         newest.set(key, current);
       }
     }
     return [...newest.values()].sort((a, b) => a.runnerKind.localeCompare(b.runnerKind) || a.label.localeCompare(b.label));
   }
 
-  /** Records limits for a runner; a newer reading of a window replaces the older one. */
-  note(runnerKind: string, limits: UsageLimit[], from: { shared?: boolean } = {}): void {
+  /**
+   * Removes every limit that is no longer current (`limitIsCurrent`): one the newest full reading of its AI tool no
+   * longer reports, or one only said by itself whose reset has passed. Run after each note and when the engine
+   * starts, so a store kept from before this rule stops showing a tool as out on a stale refusal.
+   */
+  prune(): void {
+    const { core } = this.deps;
+    const rows = this.rows();
+    const kept = new Set(currentRows(rows, core.clock.now()));
+    const gone = rows.filter((row) => !kept.has(row));
+    if (!gone.length) {
+      return;
+    }
+    core.transaction(() => {
+      for (const row of gone) {
+        core.run('DELETE FROM usage_limits WHERE runner_kind = ? AND label = ?', row.runnerKind, row.label);
+      }
+      for (const runnerKind of new Set(gone.map((row) => row.runnerKind))) {
+        core.emit({ table: 'usage_limits', op: 'update', id: runnerKind });
+      }
+    });
+    this.deps.log.info('usage.pruned', { limits: gone.map((row) => `${row.runnerKind}: ${row.label}`).join('; ') });
+  }
+
+  private rows(): KeptLimit[] {
+    return this.deps.core.all<KeptLimit>(
+      `SELECT runner_kind AS runnerKind, label, used_percent AS usedPercent, resets_at AS resetsAt, status, updated_at AS updatedAt, read_at AS readAt
+       FROM usage_limits ORDER BY runner_kind, label`,
+    );
+  }
+
+  /**
+   * Records limits for a runner. `full`: a full reading of the tool's usage (Claude Code's `/usage`, Codex's own
+   * record, Antigravity's `/usage`), which replaces that tool's limits: one it no longer reports is removed. Otherwise
+   * a limit said by itself (Claude Code's limit event, as when a reply is cut off), which replaces only its own row
+   * and ends at its reset or at the next full reading that does not report it.
+   */
+  note(runnerKind: string, limits: UsageLimit[], from: { full: boolean; shared?: boolean }): void {
     if (!limits.length) {
       return;
     }
     if (!from.shared) {
-      this.deps.noted?.(runnerKind, limits);
+      this.deps.noted?.(runnerKind, limits, from.full);
     }
     const { core } = this.deps;
+    // (one time for the whole reading: a row it did not touch is older than it)
+    const at = core.clock.now();
     core.transaction(() => {
       for (const limit of limits) {
         core.run(
-          `INSERT INTO usage_limits (runner_kind, label, used_percent, resets_at, status, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(runner_kind, label) DO UPDATE SET used_percent = excluded.used_percent, resets_at = excluded.resets_at, status = excluded.status, updated_at = excluded.updated_at`,
+          `INSERT INTO usage_limits (runner_kind, label, used_percent, resets_at, status, updated_at, read_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(runner_kind, label) DO UPDATE SET used_percent = excluded.used_percent, resets_at = excluded.resets_at, status = excluded.status, updated_at = excluded.updated_at, read_at = coalesce(excluded.read_at, usage_limits.read_at)`,
           runnerKind,
           limit.label,
           limit.usedPercent,
           limit.resetsAt ?? null,
           limit.status ?? null,
-          core.clock.now(),
+          at,
+          from.full ? at : null,
         );
       }
       core.emit({ table: 'usage_limits', op: 'update', id: runnerKind });
     });
-    this.deps.log.info('usage.noted', { runner: runnerKind, limits: limits.length, highest: Math.max(...limits.map((limit) => limit.usedPercent)) });
+    this.deps.log.info('usage.noted', { runner: runnerKind, full: from.full, limits: limits.length, highest: Math.max(...limits.map((limit) => limit.usedPercent)) });
+    this.prune();
   }
 
   /** A notification a runner sent outside the protocol proper. Claude's carries its limits. */
@@ -107,7 +174,7 @@ export class UsageService {
       const limit = claudeRateLimitEvent(params);
       if (limit) {
         this.lastPushed.set(runnerKind, this.deps.core.clock.now());
-        this.note(runnerKind, [limit]);
+        this.note(runnerKind, [limit], { full: false });
       }
     }
   }
@@ -143,7 +210,7 @@ export class UsageService {
 
   private async read(runnerKind: string): Promise<void> {
     if (runnerKind === 'codex') {
-      this.note('codex', (await (this.deps.readCodex ?? readCodexRateLimits)()) ?? []);
+      this.note('codex', (await (this.deps.readCodex ?? readCodexRateLimits)()) ?? [], { full: true });
     } else if (runnerKind === 'antigravity') {
       const command = this.deps.commandFor?.('antigravity');
       if (!command) {
@@ -154,7 +221,7 @@ export class UsageService {
       try {
         const result = await this.deps.commands.run({ cwd: scratch, command: `'${command.replace(/'/g, `'\\''`)}' -p /usage`, timeoutMs: 30_000, tailChars: 20_000 });
         if (result.code === 0) {
-          this.note('antigravity', parseAntigravityUsage(result.tail));
+          this.note('antigravity', parseAntigravityUsage(result.tail), { full: true });
         } else {
           this.deps.log.warn('usage.read_failed', { runner: runnerKind, code: result.code, timedOut: result.timedOut });
         }
@@ -167,7 +234,7 @@ export class UsageService {
       const scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'relay-usage-'));
       try {
         const answer = await this.deps.askRunner('claude', '/usage', scratch);
-        this.note('claude', answer ? parseUsageMarkdown(answer) : []);
+        this.note('claude', answer ? parseUsageMarkdown(answer) : [], { full: true });
       } finally {
         await fs.promises.rm(scratch, { recursive: true, force: true });
       }

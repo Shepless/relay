@@ -176,7 +176,7 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
               {agent.charAt(0).toUpperCase()}
             </span>
             <b>{agent}</b>
-            {exchange.route ? <span className="k-rroute">{routeSaid(exchange.route)}</span> : null}
+            {exchange.route ? <span className="k-rroute">{routeSaid(exchange.route, agent)}</span> : null}
           </div>
           <Work exchange={exchange} />
           {/* (a slice started here: its card, where it stands, updated in place, while the reply goes on) */}
@@ -257,10 +257,12 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
   );
 }, sameExchange);
 
-/** "on Antigravity · gemini-4-neon: Claude Code is at its weekly Fable limit", from Relay's notice of the move. */
-export function routeSaid(route: string): string {
-  const moved = /^(.+?) is at (\d+)% of its usage \((.+?)\), so \w+ runs on (.+?) here\.?$/.exec(route);
-  return moved ? `on ${moved[4]}: ${moved[1].split(' · ')[0]} is at its ${moved[3].replace(/ limit$/i, '').replace(/^\w/, (first) => first.toLowerCase())} limit` : route;
+/**
+ * Relay's notice of the move, said once, as the engine worded it (`pickRoute`), after the agent's name: "runs on
+ * Antigravity · gemini-4-neon: Claude Code's weekly limit is used up until Fri 5 pm." beside "Coder".
+ */
+export function routeSaid(route: string, agent: string): string {
+  return route.startsWith(`${agent} `) ? route.slice(agent.length + 1) : route;
 }
 
 function OpeningView({ opening, queued, turnId, actions, agent, loopTitles }: { opening: NonNullable<Exchange['opening']>; queued: boolean; turnId?: string; actions: ExchangeActions; agent: string; loopTitles: string[] }) {

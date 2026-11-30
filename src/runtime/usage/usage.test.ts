@@ -5,6 +5,7 @@ import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { claudeRateLimitEvent } from './claudeUsage';
+import { limitIsCurrent } from './UsageService';
 
 const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps });
 async function waitFor(what: string, check: () => boolean, ms = 8000): Promise<void> {
@@ -37,13 +38,39 @@ suite('Usage, sign-in and what a job costs', function () {
     runtime = await world.start();
     // (yesterday: "Current week (Fable)" at 100%, reset since; today: "Weekly · Fable" at 2%)
     world.time = 1_000_000;
-    runtime.usage.note('claude', [{ label: 'Weekly Fable limit', usedPercent: 100, resetsAt: 1_500_000 }]);
+    runtime.usage.note('claude', [{ label: 'Weekly Fable limit', usedPercent: 100, resetsAt: 1_500_000 }], { full: true });
     world.time = 2_000_000;
-    runtime.usage.note('claude', [{ label: 'Weekly · Fable', usedPercent: 2, resetsAt: 9_000_000 }]);
+    runtime.usage.note('claude', [{ label: 'Weekly · Fable', usedPercent: 2, resetsAt: 9_000_000 }], { full: true });
     assert.deepEqual(limits(), [['claude', 'Weekly Fable limit', 2, 9_000_000, null]]);
     // (alone, a reading whose reset has passed is not still full)
-    runtime.usage.note('codex', [{ label: 'Weekly limit', usedPercent: 100, resetsAt: 1_900_000, status: 'rejected' }]);
+    runtime.usage.note('codex', [{ label: 'Weekly limit', usedPercent: 100, resetsAt: 1_900_000, status: 'rejected' }], { full: true });
     assert.deepEqual(limits().find((row) => row[0] === 'codex'), ['codex', 'Weekly limit', 0, 1_900_000, null]);
+  });
+
+  test('a full reading replaces the tool\'s limits; a limit said by itself ends at its reset or at the next full reading that does not report it', async () => {
+    runtime = await world.start();
+    world.time = 1_000_000;
+    runtime.usage.note('codex', [{ label: '5-hour limit', usedPercent: 30 }, { label: 'Weekly limit', usedPercent: 60 }], { full: true });
+    // (a reading without a limit removes it)
+    world.time = 2_000_000;
+    runtime.usage.note('codex', [{ label: 'Weekly limit', usedPercent: 61 }], { full: true });
+    assert.deepEqual(limits(), [['codex', 'Weekly limit', 61, null, null]]);
+    // A refusal as a reply is cut off is kept until its reset passes, and then it is gone, not shown as reset
+    runtime.usage.note('claude', [{ label: 'Weekly limit (incl. extra usage)', usedPercent: 100, resetsAt: 3_000_000, status: 'rejected' }], { full: false });
+    assert.deepEqual(limits().filter((row) => row[0] === 'claude'), [['claude', 'Weekly limit (incl. extra usage)', 100, 3_000_000, 'rejected']]);
+    world.time = 3_000_001;
+    assert.deepEqual(limits().filter((row) => row[0] === 'claude'), []);
+    // …or until a newer full reading of that tool does not report it, whichever comes first
+    runtime.usage.note('claude', [{ label: 'Weekly limit (incl. extra usage)', usedPercent: 100, resetsAt: 9_000_000, status: 'rejected' }], { full: false });
+    world.time = 3_100_000;
+    runtime.usage.note('claude', [{ label: 'Weekly limit', usedPercent: 80 }, { label: 'Weekly Fable limit', usedPercent: 100, resetsAt: 9_000_000 }], { full: true });
+    assert.deepEqual(limits().filter((row) => row[0] === 'claude'), [['claude', 'Weekly Fable limit', 100, 9_000_000, null], ['claude', 'Weekly limit', 80, null, null]]);
+    // A limit said by itself after the reading changes only its own row; the reading's other limits stay
+    world.time = 3_200_000;
+    runtime.usage.note('claude', [{ label: 'Weekly limit', usedPercent: 81, status: 'allowed_warning' }], { full: false });
+    assert.deepEqual(limits().filter((row) => row[0] === 'claude'), [['claude', 'Weekly Fable limit', 100, 9_000_000, null], ['claude', 'Weekly limit', 81, null, 'allowed_warning']]);
+    assert.deepEqual(limitIsCurrent({ updatedAt: 5, readAt: null, resetsAt: 10 }, undefined, 10), false);
+    assert.deepEqual(limitIsCurrent({ updatedAt: 5, readAt: 5, resetsAt: 10 }, 5, 10), true);
   });
 
   test('each runner\'s limits are kept current from its own source, without a model call and without being asked', async () => {

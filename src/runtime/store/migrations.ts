@@ -851,4 +851,16 @@ ALTER TABLE sessions ADD COLUMN first_at INTEGER;
 ${FIRST_LINE_BACKFILL}
 `,
   },
+  {
+    // When the last full reading of an AI tool's usage reported each limit (null: the limit was only ever said by
+    // itself, as Claude Code does when a reply is cut off). A limit the newest full reading no longer reports is not
+    // current, and one only said by itself ends at its reset (`UsageService`, `limitIsCurrent`): a rejection kept from
+    // 12:59 made the owner's whole Claude Code look out for hours after only Fable ran out (2026-11-30). Limits kept
+    // before this had no status when read in full (a limit said by itself always has one).
+    version: 65,
+    sql: `
+ALTER TABLE usage_limits ADD COLUMN read_at INTEGER;
+UPDATE usage_limits SET read_at = updated_at WHERE status IS NULL;
+`,
+  },
 ];

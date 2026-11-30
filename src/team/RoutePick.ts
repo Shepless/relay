@@ -1,5 +1,5 @@
 import type { UsageLimit } from '../shared/contracts/usage';
-import { blockingLimit, limitsFor, modelProviderOf, planRoute, routeKey, routeOrder, words, type Route } from './ModelRouting';
+import { blockingLimit, limitModels, limitsFor, modelProviderOf, planRoute, routeKey, routeOrder, words, type Route } from './ModelRouting';
 
 /**
  * Which AI tool and model a new chat for an agent starts on (design, section 5.2): the agent's own,
@@ -49,18 +49,14 @@ export function pickRoute(question: RouteQuestion): RoutePick | undefined {
   if (!routes.length) {
     return undefined;
   }
-  const blockedBy = (route: Route) => {
-    const runnerWords = new Set([...MODEL_WORDS, ...question.modelsOf(route.runner).flatMap(words)]);
-    return blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWords, new Set(words(route.model ?? ''))), question.switchAtPercent, question.now);
-  };
-  const choice = planRoute(routes, blockedBy, question.differFrom ? { diverseFrom: question.differFrom } : {}, { defaultEffort: agent.effort });
+  const choice = planRoute(routes, (route) => blockerOf(question, route), question.differFrom ? { diverseFrom: question.differFrom } : {}, { defaultEffort: agent.effort });
   const own = routeKey(choice.route) === routeKey(set[0]);
   const skipped = choice.skipped.filter((entry, index, all) => all.findIndex((other) => routeKey(other.route) === routeKey(entry.route)) === index);
-  const full = (entry: (typeof skipped)[number]) => `${label(entry.route)} is at ${Math.round(entry.limit.usedPercent)}% of its usage (${entry.limit.label})`;
+  const said = limitsSaid(question, skipped);
   // Effort names belong to an AI tool: on another tool the agent runs on that tool's own choice
   const pick = { runner: choice.route.runner, model: choice.route.model, effort: choice.route.runner === agent.agent ? agent.effort : undefined };
   if (skipped.some((entry) => routeKey(entry.route) === routeKey(choice.route))) {
-    return { ...pick, why: `Every option for ${agent.name} is at its usage limit: ${skipped.map(full).join('; ')}. Trying ${label(choice.route)} anyway.`, tag: 'every option is at its usage limit' };
+    return { ...pick, why: `Every option for ${agent.name} is at its usage limit: ${said.join('; ')}. Trying ${label(choice.route)} anyway.`, tag: 'every option is at its usage limit' };
   }
   if (question.avoid && !own && !skipped.length) {
     return { ...pick, why: `${agent.name} runs on ${label(choice.route)} here: a second opinion from a different model family than the first reviewer.`, tag: 'a second opinion from another model family' };
@@ -73,10 +69,47 @@ export function pickRoute(question: RouteQuestion): RoutePick | undefined {
   if (own) {
     return undefined;
   }
-  const first = skipped[0];
-  return first
-    ? { ...pick, why: `${skipped.map(full).join('; ')}, so ${agent.name} runs on ${label(choice.route)} here.`, tag: `${first.route.model ?? first.route.runner} at ${Math.round(first.limit.usedPercent)}% of its usage` }
-    : undefined;
+  return skipped.length ? { ...pick, why: `${agent.name} runs on ${label(choice.route)}: ${said.join('; ')}.`, tag: limitsSaid(question, skipped.slice(0, 1), { short: true })[0] } : undefined;
+}
+
+/**
+ * The limit that leaves THIS option (an AI tool and a model) no room, or nothing: THE rule for it, for the option a
+ * chat starts on (`pickRoute`) and the one it carries on on (`nextRoute`). A limit that names a model ("Weekly Fable
+ * limit") holds back only that model; one that names none ("Weekly limit") holds back the whole tool. Only limits
+ * that are current reach here (`UsageService.list`).
+ */
+function blockerOf(question: RouteQuestion, route: Route): UsageLimit | undefined {
+  return blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWordsOf(question, route.runner), new Set(words(route.model ?? ''))), question.switchAtPercent, question.now);
+}
+
+const runnerWordsOf = (question: RouteQuestion, runner: string) => new Set([...MODEL_WORDS, ...question.modelsOf(runner).flatMap(words)]);
+
+/** "Fri 5 pm", "Mon 9:30 am": when a limit starts again, in the owner's own time. */
+export function resetSaid(at: number): string {
+  const when = new Date(at);
+  const hours = when.getHours();
+  const minutes = when.getMinutes();
+  return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][when.getDay()]} ${hours % 12 || 12}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''} ${hours < 12 ? 'am' : 'pm'}`;
+}
+
+/**
+ * What the limits that held options back say, each once: THE wording for it. A limit of one model is said of that
+ * model ("Fable on Claude Code is used up until Fri 5 pm"), a limit of the whole tool of the tool ("Claude Code's
+ * weekly limit is used up until Fri 5 pm"); its label is said as it is, so "limit" is never said twice. `short`: for
+ * the agent's card, without when it starts again.
+ */
+function limitsSaid(question: RouteQuestion, skipped: { route: Route; limit: UsageLimit }[], options: { short?: boolean } = {}): string[] {
+  const now = question.now ?? Date.now();
+  const lines = skipped.map(({ route, limit }) => {
+    const model = limitModels(limit.label, runnerWordsOf(question, route.runner))[0];
+    const what = model ? `${model.charAt(0).toUpperCase()}${model.slice(1)} on ${route.runner}` : `${route.runner}'s ${/^[A-Z][a-z]/.test(limit.label) ? limit.label.charAt(0).toLowerCase() + limit.label.slice(1) : limit.label}`;
+    const used = limit.status === 'rejected' || limit.usedPercent >= 100 ? 'used up' : `at ${Math.round(limit.usedPercent)}%`;
+    if (options.short) {
+      return `${what} ${used}`;
+    }
+    return `${what} is ${used}${limit.resetsAt && limit.resetsAt > now ? ` until ${resetSaid(limit.resetsAt)}` : ''}`;
+  });
+  return lines.filter((line, index) => lines.indexOf(line) === index);
 }
 
 /**
@@ -91,10 +124,7 @@ export function nextRoute(question: RouteQuestion, current: Route, tried: Route[
   const { agent } = question;
   const out = new Set([current, ...tried].map(routeKey));
   const routes = routeOrder(agent, question.runners).filter((route) => question.runners.includes(route.runner) && !out.has(routeKey(route)));
-  const room = routes.find((route) => {
-    const runnerWords = new Set([...MODEL_WORDS, ...question.modelsOf(route.runner).flatMap(words)]);
-    return !blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWords, new Set(words(route.model ?? ''))), question.switchAtPercent, question.now);
-  });
+  const room = routes.find((route) => !blockerOf(question, route));
   // (with every other option at its limit too, the first of them is still better than the one that just ran out)
   const next = room ?? routes[0];
   return next && { runner: next.runner, model: next.model, effort: next.runner === agent.agent ? agent.effort : undefined, sameTool: next.runner === current.runner, room: !!room, from: current, why: `${label(current)} ran out of usage, so ${agent.name} carries on on ${label(next)}.`, tag: `${current.model ?? current.runner} ran out of usage` };
