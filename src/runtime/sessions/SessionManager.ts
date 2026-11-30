@@ -83,7 +83,7 @@ export interface SessionManagerDeps {
    * unless its agent file names one, and a permission request that still arrives is allowed at once
    * and recorded. 'ask': each request is a card for the user. Read-only agents are refused either way.
    */
-  permissions?: 'auto' | 'ask';
+  permissions?(): 'auto' | 'ask';
   /** Reads what turns change from git. Without it, turns carry no edits. */
   changes?: Changes;
   /**
@@ -529,7 +529,7 @@ export class SessionManager {
         closing: false,
         gone: false,
         readOnly: false,
-        access: this.deps.permissions === 'ask' ? 'ask' : 'auto',
+        access: this.deps.permissions?.() === 'ask' ? 'ask' : 'auto',
         lastActivity: this.deps.clock.now(),
       };
       this.live.set(session.id, live);
@@ -604,7 +604,7 @@ export class SessionManager {
     const runner = session.runner;
     const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
     const sealed = !runner?.mayChange && this.deps.projectFolder?.looksOnly(session) === true;
-    return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions === 'ask' ? 'ask' : 'auto';
+    return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto';
   }
 
   /**

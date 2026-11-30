@@ -997,6 +997,26 @@ suite('Sessions on the fake runner', function () {
     assert.equal(((runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current, 'default');
   });
 
+  test('Relay\'s "ask first" and "chats done after" settings reach an engine already running, with no restart', async () => {
+    world.permissions = 'ask';
+    const session = await open();
+    send(session, script({ permission: { id: 'p1', title: 'Edit a.txt', kind: 'edit' } }, { say: ' ok' }));
+    await waitFor('the card', () => state(session) === 'needs_user');
+    value(runtime.sessions.answer(session.id, items(session).find((item) => item.kind === 'question')!.itemId, { optionId: 'allow' }));
+    await runtime.sessions.settled(session.id);
+    world.permissions = 'auto';
+    send(session, script({ permission: { id: 'p2', title: 'Edit a.txt', kind: 'edit' } }, { say: ' ok' }));
+    await runtime.sessions.settled(session.id);
+    const cards = items(session).filter((item) => item.kind === 'question');
+    assert.deepEqual([cards.length, cards.at(-1)?.payload.answer, cards.at(-1)?.payload.automatic], [2, 'allow', true]);
+    // A chat left untouched counts as done once the owner shortens the setting
+    const yours = async () => ((await runtime.request('dashboard.get', {})) as { ok: true; value: { yourTurn: { sessionId: string }[] } }).value.yourTurn.map((work) => work.sessionId);
+    world.time += 10 * 24 * 60 * 60 * 1000;
+    assert.deepEqual(await yours(), [session.id]);
+    world.chatsDoneAfterMs = 3 * 24 * 60 * 60 * 1000;
+    assert.deepEqual(await yours(), []);
+  });
+
   test('a resumed chat whose instructions were edited is told the new ones once', async () => {
     world.preamble = '<agent-instructions>BE KIND</agent-instructions>';
     const session = await open();
