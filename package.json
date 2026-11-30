@@ -162,7 +162,7 @@
             "Claude Code": {
               "command": "npx",
               "args": [
-                "@agentclientprotocol/claude-agent-acp@0.108.1"
+                "@agentclientprotocol/claude-agent-acp@0.113.0"
               ],
               "env": {}
             },
@@ -219,7 +219,7 @@
         },
         "relay.plan.buildAtOnce": {
           "type": "number",
-          "default": 3,
+          "default": 4,
           "minimum": 1,
           "maximum": 8,
           "description": "How many slices of a plan may be built at the same time. Each is built in its own copy of the project, so this only applies to projects that are in git; elsewhere builds run one at a time."

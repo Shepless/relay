@@ -9,7 +9,8 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const mocha = require.resolve("mocha/bin/mocha.js");
 // (the app's component tests render to markup in Node; they are compiled by webview/tsconfig.test.json)
-const args = [mocha, "--ui", "tdd", "out/{runtime,shared,app,plan}/**/*.test.js", "out/webview-test/webview/**/*.test.js", ...process.argv.slice(2)];
+// (out/test: the tests under src/test; host and previewPage need VS Code itself, which the app no longer runs on)
+const args = [mocha, "--ui", "tdd", "out/{runtime,shared,app,plan,test}/**/*.test.js", "out/webview-test/webview/**/*.test.js", "--ignore", "out/test/{host,previewPage}.test.js", ...process.argv.slice(2)];
 
 function hasSqlite(command, env) {
   const probe = spawnSync(command, ["-e", "require('node:sqlite')"], { env, stdio: "ignore" });

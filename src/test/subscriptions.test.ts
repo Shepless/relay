@@ -23,11 +23,11 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
 
   test('each subscription carries its command, agents at work, usage, models and the agents on it', () => {
     assert.deepStrictEqual(
-      buildSubscriptions(facts).map((sub) => [sub.name, sub.kind, sub.command, sub.working, sub.usageSupported, sub.limits.map((row) => row.label), sub.models.map((model) => model.id), sub.agents]),
+      buildSubscriptions(facts).map((sub) => [sub.name, sub.kind, sub.command, sub.working, sub.usageSupported, sub.limits.map((row) => row.label), sub.models.map((model) => model.id), sub.agents, sub.fallbacks]),
       [
-        ['Claude Code', 'claude', 'npx @agentclientprotocol/claude-agent-acp@latest', 2, true, ['Current session'], ['fable', 'opus'], ['Lead', 'Reviewer']],
-        ['Antigravity', 'antigravity', 'agy acp', 0, true, ['Weekly limit'], [], ['Lead', 'Reviewer']],
-        ['Mine', 'generic', 'my-agent', 0, false, [], [], []],
+        ['Claude Code', 'claude', 'npx @agentclientprotocol/claude-agent-acp@latest', 2, true, ['Current session'], ['fable', 'opus'], ['Lead'], ['Reviewer']],
+        ['Antigravity', 'antigravity', 'agy acp', 0, true, ['Weekly limit'], [], ['Reviewer'], ['Lead']],
+        ['Mine', 'generic', 'my-agent', 0, false, [], [], [], []],
       ],
     );
   });

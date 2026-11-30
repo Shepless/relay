@@ -612,7 +612,7 @@ suite('Roadmap', () => {
     const rm = loadWorkspaceRoadmap(root, { receipts: [r] });
     // (a job's report never makes a slice done: only its record, or a tick, does)
     assert.strictEqual(findSlice(rm, specPath)!.slice.status, 'draft');
-    assert.deepStrictEqual(findSlice(rm, specPath)!.slice.receipt!.acceptance, { met: 2, total: 2 });
+    assert.deepStrictEqual(findSlice(rm, specPath)!.slice.receipt!.acceptance, { met: 2, total: 2, spec: (spec as { bodyHash: string }).bodyHash });
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
   });
