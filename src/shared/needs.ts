@@ -155,13 +155,14 @@ export interface Asked {
  * Which slice each thing asked belongs to, decided here only: a question (not a chat that was cut off or failed)
  * asked in a chat that builds a slice is that slice's (`specPath`); else one asked in a slice's own job; or, when it
  * names no job, in its chat, as long as no other slice that is still open shares that chat. A slice takes one. What
- * is left belongs to no slice, and is filed under "Chat".
+ * is left belongs to no slice, and is filed under "Chat". A slice that is done or stopped asks nothing: its questions
+ * are withdrawn with it (the engine, `Runtime.withdrawSliceQuestions`), and none is ever shown on it as waiting.
  */
 export function asksOfSlices(slices: Pick<PlanSlice, 'specPath' | 'record' | 'checked' | 'chatId' | 'sessionId'>[], asked: Asked[]): Map<string, string> {
   const taken = new Set<string>();
   const tied = new Map<string, string>();
   const chatOf = (slice: (typeof slices)[number]) => slice.chatId ?? slice.sessionId;
-  const open = slices.filter((slice) => slicePhase(slice) !== 'done');
+  const open = slices.filter((slice) => slicePhase(slice) !== 'done' && slicePhase(slice) !== 'stopped');
   for (const slice of open) {
     const chat = chatOf(slice);
     const runId = slice.record?.runId;

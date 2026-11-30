@@ -7,5 +7,12 @@ import type { Item } from './contracts/journal';
  */
 export function ownQuestion(item: Pick<Item, 'payload'>): boolean {
   const { payload } = item;
-  return payload.origin === 'runtime' && payload.questionKind !== 'permission' && !payload.consent && !payload.changeReview && !payload.upkeep && !payload.workflow && !payload.coreHold && !payload.ownerGo && typeof payload.gateId !== 'string';
+  // (the card of a question asked in another chat, `linkedTo`, is that question's: not one of this agent's own)
+  return payload.origin === 'runtime' && !linkOf(item) && payload.questionKind !== 'permission' && !payload.consent && !payload.changeReview && !payload.upkeep && !payload.workflow && !payload.coreHold && !payload.ownerGo && typeof payload.gateId !== 'string';
+}
+
+/** The question another question's card shows, when it is such a card: one question shown in a second chat (`SessionManager.showQuestion`). */
+export function linkOf(item: Pick<Item, 'payload'>): { sessionId: string; questionId: string } | undefined {
+  const link = item.payload.linkedTo as { sessionId?: unknown; questionId?: unknown } | undefined;
+  return link && typeof link.sessionId === 'string' && typeof link.questionId === 'string' ? { sessionId: link.sessionId, questionId: link.questionId } : undefined;
 }

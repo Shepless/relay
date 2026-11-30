@@ -54,6 +54,7 @@ import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
 import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
+import { SliceQuestions } from './slices/SliceQuestions';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory, planTaken } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
@@ -329,6 +330,8 @@ export class Runtime {
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
   readonly sliceRecords: SliceRecords;
+  /** Which slice a question is about, and its one question (docs/how-relay-works.md, "One question, one place"). */
+  readonly sliceQuestions: SliceQuestions;
   /** The record of the work: each file an agent changed for a job, turn by turn, with its reason. */
   readonly fileChanges: FileChanges;
   /** Milestones as branches: where slices are merged, and merged into the project when all are done. */
@@ -416,6 +419,7 @@ export class Runtime {
     }
     this.storeQuietMs = deps.timing?.storeQuietMs ?? 30_000;
     this.orchestration = new OrchestrationStore(this.core);
+    this.sliceQuestions = new SliceQuestions({ journal: this.journal, store: this.orchestration });
     this.projectState = new ProjectState(this.core, this.core.clock);
     this.milestoneTags = new MilestoneTags(this.core);
     this.planRows = new PlanRows(this.core);
@@ -483,6 +487,8 @@ export class Runtime {
         return [deps.preambleFor?.(session) ?? '', index, this.projectChats.told(session.id) ?? ''].filter(Boolean).join('\n\n') || undefined;
       },
       asideFor: (session) => this.projectChats.untold(session.id),
+      // (a slice's question is one question, however many cards show it: answering one answers them all)
+      twinsOf: (sessionId, item) => this.sliceQuestions.twins(sessionId, item),
       // (for an agent started fresh in a chat: the roadmap and where each slice stands, as its own tool would read it)
       stateFor: (session) => roadmapOf((session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? undefined),
       mcpServersFor: (session) => [
@@ -725,6 +731,12 @@ export class Runtime {
       worktrees: this.worktrees,
       limits: deps.limits,
       knowledgeForTask: deps.knowledgeForTask,
+      questions: this.sliceQuestions,
+      titleOf: (specPath) => {
+        // (the slice's own project: where its record is kept)
+        const project = this.core.get<{ project: string }>('SELECT project FROM slices WHERE spec_path = ? ORDER BY updated_at DESC LIMIT 1', specPath)?.project;
+        return project ? deps.slicePlan?.(project, specPath)?.title : undefined;
+      },
     });
     const gitRunner = deps.git ?? new NodeGitRunner();
     this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });
@@ -833,6 +845,8 @@ export class Runtime {
       },
       ended: (record) => void this.sliceEnded(record).catch(() => log.warn('slice.result_failed', { sliceId: record.id })),
       ofCore: (record) => this.coreOf(record),
+      // (a slice stopped, put back to Planned or merged: what its job asked the owner is withdrawn everywhere)
+      questionsEnd: (record, why) => this.withdrawSliceQuestions(record.specPath, why),
       supersede: (project, specPath, keepRunId) => {
         // An earlier build of the slice, never merged: the merged one replaces it
         for (const run of this.orchestration.listRuns().filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
@@ -3170,6 +3184,41 @@ export class Runtime {
     this.health.note({ kind: 'agent_guard', severity: 'warning', what: 'An agent changed files it may not change (read only, outside its copy, or not knowledge). Relay put them back or moved them into its copy.', count: 1, ids: [sessionId] }, this.now());
   }
 
+  /**
+   * A slice that is stopped, put back to Planned or merged has nothing to ask the owner: what its job asked is
+   * withdrawn everywhere (`SessionManager.withdraw`), and so is any question repeating it (old data: Lead asked it
+   * again before a slice's question was one question). Returns how many were withdrawn.
+   */
+  withdrawSliceQuestions(specPath: string, why: string): number {
+    const own = this.sliceQuestions.openOf(specPath);
+    const again = own.flatMap((asked) => this.sliceQuestions.twins(asked.sessionId, asked.item)).filter((twin) => !twin.item.payload.linkedTo);
+    return this.sessions.withdraw([...own, ...again], why);
+  }
+
+  /**
+   * At the engine's start: the questions still open of slices that are stopped, merged or back to Planned (left by a
+   * version from before they were withdrawn with their slice) are withdrawn now, as a stop does.
+   */
+  private withdrawStaleQuestions(): void {
+    const seen = new Set<string>();
+    for (const item of this.journal.allOpenQuestions()) {
+      const specPath = this.sliceQuestions.sliceOfSession(item.sessionId);
+      if (!specPath || seen.has(specPath)) {
+        continue;
+      }
+      seen.add(specPath);
+      const records = this.core.all<{ state: string; runId: string | null }>('SELECT state, run_id AS runId FROM slices WHERE spec_path = ?', specPath);
+      const record = records[0];
+      if (!record || records.length !== 1) {
+        continue;
+      }
+      const why = !record.runId ? 'the slice was put back to Planned' : record.state === 'stopped' ? 'the slice was stopped' : record.state === 'done' ? 'the slice was merged' : undefined;
+      if (why) {
+        this.withdrawSliceQuestions(specPath, why);
+      }
+    }
+  }
+
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
     // Chats from before chats had titles are named after what was first asked in them, once
@@ -3223,6 +3272,8 @@ export class Runtime {
     // Slices are brought in step with what was carried on or cut off, and approved work that was never
     // merged (the window closed first) is merged now
     this.sliceRecords.start();
+    // (questions left open by slices that are stopped, merged or back to Planned: withdrawn, as a stop does now)
+    this.withdrawStaleQuestions();
     // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
     this.pipeline.start();
     // Relay's own files written by a job are added the moment that job comes to rest

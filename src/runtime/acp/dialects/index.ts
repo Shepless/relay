@@ -19,7 +19,13 @@ export const codexDialect: AcpDialect = {
 /** Antigravity (`agy acp`). No session `_meta`; it ignores the folder filter when listing sessions. */
 // Measured on 2026-11-19: in "default" Antigravity wrote a file without asking Relay; in "plan" it did not
 // write, still ran a command, and replied normally (it does not wait for a plan to be approved).
-export const antigravityDialect: AcpDialect = { kind: 'antigravity', modes: { read: ['plan', 'default'], auto: ['auto'], ask: ['default'] } };
+// Measured again on 2026-11-30 with agy 1.5.20 (a scripted client, in a temporary folder): in "default", "accept-edits"
+// and with `--sandbox` it ran `echo probe > file`, wrote a file with its own editing tool and wrote outside its folder,
+// and sent no permission request at all; in "plan" it held back only because the model chose to (the owner's Lead, in
+// "plan", ran `mv`, `find -delete` and Blender on files outside the project). Whether it asks is its own user setting
+// (`toolPermission` in ~/.gemini/antigravity-cli/settings.json, "always-proceed" here); `agy acp` takes no setting of a
+// session's own (`--settings` is refused) and nothing over the protocol changes it. So it cannot be held to read only.
+export const antigravityDialect: AcpDialect = { kind: 'antigravity', modes: { read: ['plan', 'default'], auto: ['auto'], ask: ['default'] }, keepsReadOnly: false };
 
 /** Any other runner that speaks the protocol. */
 export const genericDialect: AcpDialect = { kind: 'generic' };

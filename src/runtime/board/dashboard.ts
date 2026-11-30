@@ -186,7 +186,8 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
   const node = (session: Session, attempt: { dispatch: Dispatch; task: Task } | undefined, seen: Set<string>): WorkNode => {
     const turns = journal.listTurns(session.id);
     const items = nowItems(journal, session.id, turns);
-    const questions = items.filter((item) => item.kind === 'question' && item.payload.state === 'open');
+    // (a card that shows another chat's question, `linkedTo`, is that question: listed once, where it was asked)
+    const questions = items.filter((item) => item.kind === 'question' && item.payload.state === 'open' && !item.payload.linkedTo);
     const state = stateOf(session, attempt?.dispatch, questions.length);
     const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as { category: string; current: string | null }[];
     const current = (category: string) => options.find((option) => option.category === category)?.current ?? undefined;

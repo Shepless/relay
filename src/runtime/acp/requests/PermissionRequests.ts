@@ -18,6 +18,10 @@ export class PermissionRequests {
     const questionId = `perm:${callId ?? 'none'}:${++this.counter}`;
     // (Claude Code says the tool's own name beside its title: "mcp__relay__roadmap_status")
     const toolName = (params.toolCall?._meta as { claudeCode?: { toolName?: unknown } } | null | undefined)?.claudeCode?.toolName;
+    // (the command line of a shell command, as the AI tool gives it: Claude Code's `command`, Antigravity's `CommandLine`)
+    const raw = (params.toolCall?.rawInput ?? {}) as { command?: unknown; CommandLine?: unknown; cmd?: unknown };
+    const said = [raw.command, raw.CommandLine, raw.cmd].find((value) => typeof value === 'string' || (Array.isArray(value) && value.every((part) => typeof part === 'string')));
+    const command = Array.isArray(said) ? said.join(' ') : (said as string | undefined);
     const options = (params.options ?? []).map((option) => ({ id: option.optionId, label: option.name, kind: option.kind }));
     return new Promise((resolve) => {
       this.waiting.set(questionId, { optionIds: new Set(options.map((option) => option.id)), resolve });
@@ -31,6 +35,7 @@ export class PermissionRequests {
         // What kind of action it is (read, edit, execute, ...), when the runner says
         ...(typeof params.toolCall?.kind === 'string' ? { toolKind: params.toolCall.kind } : {}),
         ...(typeof toolName === 'string' ? { toolName } : {}),
+        ...(command ? { command } : {}),
       });
     });
   }

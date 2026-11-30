@@ -21,6 +21,12 @@ export interface AcpDialect {
    * left out uses the usual names. Proven per tool by the live check.
    */
   modes?: Partial<Record<'read' | 'auto' | 'ask', string[]>>;
+  /**
+   * False for an AI tool that Relay cannot hold to read only: it runs shell commands and edits files without asking
+   * Relay first, in every mode, so nothing can be refused (and a write outside the project, which no check after the
+   * reply sees, cannot be stopped). A chat that may only read is not run on such a tool (`SessionManager`, `readOnlyRoute`).
+   */
+  keepsReadOnly?: boolean;
   /** For a subagent's own updates: the tool call that started it. */
   parentCallId?(update: Record<string, unknown>): string | undefined;
 }

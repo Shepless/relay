@@ -447,6 +447,11 @@ export class JournalStore {
     );
   }
 
+  /** Every question still open, in every chat, oldest first: for the rare call that has to look across chats (`SliceQuestions`). */
+  allOpenQuestions(): Item[] {
+    return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE kind = 'question' AND json_extract(payload_json, '$.state') = 'open' ORDER BY created_at, ordinal`).map(toItem);
+  }
+
   openQuestions(sessionId: string): Item[] {
     return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND kind = 'question' AND json_extract(payload_json, '$.state') = 'open' ORDER BY ordinal`, sessionId).map(toItem);
   }

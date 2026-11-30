@@ -9,7 +9,7 @@ import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
 import { FRESH_PERCENT } from '../../shared/limits';
-import { ownQuestion } from '../../shared/questions';
+import { linkOf, ownQuestion } from '../../shared/questions';
 import { splitSummary } from '../../shared/summary';
 import type { FileChange } from '../../shared/contracts/changes';
 import type { StreamDelta } from '../../shared/contracts/runtimeApi';
@@ -90,6 +90,11 @@ export interface SessionManagerDeps {
   continueAfterRestart?: boolean;
   /** How long a stopped turn may take to return before its runner is closed. */
   stopGraceMs?: number;
+  /**
+   * The other open records of the same question (`SliceQuestions.twins`): a slice's question is one question,
+   * however many cards show it, and answering one answers them all.
+   */
+  twinsOf?(sessionId: string, item: Item): { sessionId: string; item: Item }[];
 }
 
 /** Where a chat runs when that is not simply its agent's own AI tool and model, and why. */
@@ -446,10 +451,21 @@ export class SessionManager {
     return started;
   }
 
-  private async startRunner(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string, attempt = 1): Promise<Outcome<Session>> {
+  private async startRunner(given: Session, earlier: string | undefined, authenticate?: string, attempt = 1): Promise<Outcome<Session>> {
     const { journal, log } = this.deps;
+    const internal = journal.isInternal(given.id);
+    // (a chat that may only read is never started on an AI tool that cannot be held to it: it moves to one that can)
+    const held = internal ? { session: given, moved: false } : this.holdToReadOnly(given);
+    if ('problem' in held) {
+      journal.upsertItem({ sessionId: given.id, turnId: this.waiting.has(given.id) ? (journal.queuedTurns(given.id)[0]?.id ?? null) : null, kind: 'notice', payload: { noticeKind: 'runner_start_failed', text: held.problem } });
+      log.warn('session.read_only_not_held', { sessionId: given.id, agent: given.agentName, runner: given.runnerKind });
+      const failed = journal.setSessionState(given.id, 'failed');
+      return failed.ok ? refuse('conflict', held.problem) : failed;
+    }
+    const session = held.session;
+    // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)
+    const earlierRunnerSessionId = held.moved ? undefined : earlier;
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
-    const internal = journal.isInternal(session.id);
     let starting: RunnerAdapter | undefined;
     try {
       const adapter = this.deps.adapterFor(session, this.sinkFor(session.id));
@@ -558,6 +574,66 @@ export class SessionManager {
   }
 
   /**
+   * What a chat's agent may do, the one reading of it: its agent file's level, except that a chat asked only to look
+   * reads only, and so does every chat in the project folder of a project on the new core; one given work that
+   * changes files (knowledge kept in Relay's records) keeps its level, and is watched.
+   */
+  private accessOf(session: Session): Access {
+    const wanted = this.deps.settingsFor?.(session) ?? {};
+    const runner = session.runner;
+    const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
+    const sealed = !runner?.mayChange && this.deps.projectFolder?.looksOnly(session) === true;
+    return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions === 'ask' ? 'ask' : 'auto';
+  }
+
+  /**
+   * A chat that may only read, outside a job's copy (Lead, a chat in the project folder), is never run on an AI tool
+   * that cannot be held to read only (`AcpDialect.keepsReadOnly`): such a tool runs commands and edits without asking,
+   * and a write outside the project is seen by no check. It moves to the next option of its agent's list that can be
+   * held, and one line says so ("Lead runs on Claude Code here: Antigravity cannot be kept read-only"). With no such
+   * option it is not started, and the line says what to do. A chat in a copy is checked after each reply as before.
+   */
+  private holdToReadOnly(session: Session): { session: Session; moved: boolean } | { problem: string } {
+    const holds = (kind: string) => dialectFor(kind).keepsReadOnly !== false;
+    if (holds(session.runnerKind) || session.worktreeId || this.accessOf(session) !== 'read') {
+      return { session, moved: false };
+    }
+    const { journal } = this.deps;
+    const on = session.runner?.route as SessionRoute | undefined;
+    const tool = on?.runner ?? session.runnerKind.charAt(0).toUpperCase() + session.runnerKind.slice(1);
+    const tried: { runner: string; model?: string }[] = [];
+    let next: NextRoute | undefined;
+    for (let step = 0; step < 12; step++) {
+      next = this.deps.nextRouteFor?.(session, tried);
+      if (!next || holds(next.runnerKind)) {
+        break;
+      }
+      tried.push({ runner: next.runner, model: next.model });
+    }
+    if (!next || !holds(next.runnerKind)) {
+      return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only: it runs commands and changes files without asking Relay. Give ${session.agentName} an option on Claude Code or Codex (Settings › Agents), and send your message again.` };
+    }
+    // (every option that can be held is out of usage: not started there to be cut off at once, and moved back here again)
+    if (next.room === false) {
+      return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only; ${next.runner}${next.model ? ` · ${next.model}` : ''}, its next option that can be, is at its usage limit. Send your message again once it has room, or give ${session.agentName} another option on Claude Code or Codex (Settings › Agents).` };
+    }
+    const why = `${session.agentName} runs on ${next.runner}${next.model ? ` · ${next.model}` : ''} here: ${tool} cannot be kept read-only.`;
+    const route: SessionRoute = { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why, tag: `${tool} cannot be kept read-only` };
+    // (a chat with a conversation already: the agent on the new tool starts from Relay's notes of it, as any move does)
+    const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
+    if (talked) {
+      this.prime(session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay', route });
+    } else {
+      const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(session.runner ?? {}) } as Record<string, unknown>;
+      journal.setRunnerInfo(session.id, { runner: { ...runner, route } });
+      journal.setRunnerKind(session.id, route.runnerKind);
+    }
+    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: why } });
+    this.deps.log.info('session.read_only_moved', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: route.runnerKind });
+    return { session: journal.getSession(session.id) as Session, moved: true };
+  }
+
+  /**
    * Puts the session on what its agent file asks for, using the options the runner reports. A value
    * the runner does not offer is said in the transcript, with what is offered, and the session runs
    * on the runner's own choice. A read-only agent is started in the runner's planning mode when it
@@ -579,11 +655,7 @@ export class SessionManager {
     if (chosen?.effort) {
       wanted.effort = chosen.effort;
     }
-    const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
-    // (in the project folder of a project on the new core every chat only looks, whatever its agent may usually do;
-    // one given work that changes files outside it, knowledge kept in Relay's records, keeps its level and is watched)
-    const sealed = !runner?.mayChange && this.deps.projectFolder?.looksOnly(this.deps.journal.getSession(session.id) ?? session) === true;
-    live.access = runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions === 'ask' ? 'ask' : 'auto';
+    live.access = this.accessOf(this.deps.journal.getSession(session.id) ?? session);
     live.readOnly = live.access === 'read';
     let options = reported;
     const apply = async (category: RunnerOption['category'], value: string | undefined, name: string) => {
@@ -846,8 +918,69 @@ export class SessionManager {
     return ok(this.deps.journal.getTurn(turnId));
   }
 
+  /**
+   * Shows, in a chat, the card of a question asked in another (`linkedTo`): the same question, in one more place. Its
+   * answer is the question's own (`answer` passes it on), so the agent that asked it gets it, and the card here closes
+   * with it. Nothing is asked of the owner twice: it is no second thing in any list.
+   */
+  showQuestion(sessionId: string, of: { sessionId: string; itemId: string }, context: Record<string, unknown> = {}): Outcome<Item> {
+    const { journal } = this.deps;
+    const original = journal.getItem(of.sessionId, of.itemId);
+    if (!journal.getSession(sessionId) || original?.kind !== 'question') {
+      return refuse('not_found', `question ${of.itemId} of session ${of.sessionId} does not exist`);
+    }
+    const asker = journal.getSession(of.sessionId)?.agentName ?? 'An agent';
+    const shown = journal.upsertItem({
+      sessionId,
+      turnId: this.live.get(sessionId)?.turnId ?? null,
+      kind: 'question',
+      payload: { questionKind: original.payload.questionKind ?? 'choice', title: original.payload.title, options: original.payload.options ?? [], state: original.payload.state, origin: 'runtime', linkedTo: { sessionId: of.sessionId, questionId: of.itemId }, askedBy: asker, ...context },
+    });
+    if (shown.ok) {
+      journal.upsertItem({ sessionId, itemId: shown.value.itemId, kind: 'question', mode: 'merge', payload: { questionId: shown.value.itemId } });
+    }
+    return shown.ok ? ok(journal.getItem(sessionId, shown.value.itemId) as Item) : shown;
+  }
+
+  /**
+   * Withdraws open questions nobody needs answered any more (their slice was stopped, put back to Planned, or merged):
+   * each leaves every list and card, the cards that show it close with it, and the chat it was asked in says so in
+   * one quiet line. Nothing is told to the agent that asked: its work is not going on.
+   */
+  withdraw(questions: { sessionId: string; item: Item }[], why: string): number {
+    const { journal } = this.deps;
+    let count = 0;
+    const chats = new Set<string>();
+    for (const { sessionId, item } of questions) {
+      const now = journal.getItem(sessionId, item.itemId);
+      if (now?.kind !== 'question' || now.payload.state !== 'open') {
+        continue;
+      }
+      // (the cards that show it, in other chats: closed with it)
+      const cards = (this.deps.twinsOf?.(sessionId, now) ?? []).filter((twin) => {
+        const link = linkOf(twin.item);
+        return !!link && link.sessionId === sessionId && link.questionId === item.itemId;
+      });
+      journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { state: 'cancelled', withdrawn: why } });
+      count += 1;
+      for (const card of cards) {
+        journal.upsertItem({ sessionId: card.sessionId, itemId: card.item.itemId, kind: 'question', mode: 'merge', payload: { state: 'cancelled', withdrawn: why } });
+        this.settleNeedsUser(card.sessionId);
+      }
+      if (!linkOf(now) && !chats.has(sessionId)) {
+        chats.add(sessionId);
+        journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'question_withdrawn', text: `Question withdrawn: ${why}.` } });
+      }
+      this.settleNeedsUser(sessionId);
+    }
+    if (count) {
+      this.deps.log.info('question.withdrawn', { count, why });
+    }
+    return count;
+  }
+
   /** Answers an open question from its card. */
-  answer(sessionId: string, questionId: string, answer: QuestionAnswer): Outcome<Item> {
+  answer(sessionId: string, questionId: string, answer: QuestionAnswer, cascade = true): Outcome<Item> {
     const { journal } = this.deps;
     const live = this.live.get(sessionId);
     const item = journal.getItem(sessionId, questionId);
@@ -857,6 +990,19 @@ export class SessionManager {
     }
     if (item.payload.state !== 'open') {
       return refuse('illegal_transition', `question ${questionId} was already ${String(item.payload.state)}`);
+    }
+    // The card of a question asked in another chat: the answer is that question's, and goes to whoever asked it
+    const link = linkOf(item);
+    if (link) {
+      const original = journal.getItem(link.sessionId, link.questionId);
+      if (original?.payload.state === 'open') {
+        const given = this.answer(link.sessionId, link.questionId, answer);
+        if (!given.ok) {
+          return given;
+        }
+      }
+      const closed = journal.getItem(sessionId, questionId);
+      return closed?.payload.state === 'open' ? this.closeCard(sessionId, questionId, journal.getItem(link.sessionId, link.questionId) ?? original) : ok(closed as Item);
     }
     if (fromRuntime) {
       const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string }[]) : [];
@@ -879,6 +1025,9 @@ export class SessionManager {
       payload: { ...(cancelled ? { state: 'cancelled' } : { state: 'answered', answer: 'optionId' in answer ? answer.optionId : answer.text }), ...(own ? { undelivered: true } : {}) },
     });
     this.settleNeedsUser(sessionId);
+    if (cascade && updated.ok) {
+      this.answerTwins(sessionId, updated.value, answer);
+    }
     if (own) {
       this.deliverOwn(sessionId);
       return updated;
@@ -893,6 +1042,37 @@ export class SessionManager {
       }
     }
     return updated;
+  }
+
+  /** A card that shows another chat's question, closed as that question was settled (answered with it, or set aside). */
+  private closeCard(sessionId: string, questionId: string, settled: Item | undefined): Outcome<Item> {
+    const state = settled?.payload.state === 'answered' ? 'answered' : 'cancelled';
+    const closed = this.deps.journal.upsertItem({ sessionId, itemId: questionId, kind: 'question', mode: 'merge', payload: { state, ...(state === 'answered' ? { answer: settled?.payload.answer } : {}), shownOnly: true } });
+    this.settleNeedsUser(sessionId);
+    return closed;
+  }
+
+  /**
+   * The owner answered one record of a question: every other record of it still open is answered with it
+   * (`twinsOf`). A card that only shows it closes; another record (old data: Lead asked the builder's question again)
+   * is answered as its own, and its asker told. An answer one record does not offer is given in its words.
+   */
+  private answerTwins(sessionId: string, answered: Item, answer: QuestionAnswer): void {
+    const options = Array.isArray(answered.payload.options) ? (answered.payload.options as { id: string; label: string }[]) : [];
+    for (const twin of this.deps.twinsOf?.(sessionId, answered) ?? []) {
+      const now = this.deps.journal.getItem(twin.sessionId, twin.item.itemId);
+      if (now?.payload.state !== 'open') {
+        continue;
+      }
+      if (linkOf(now)) {
+        this.closeCard(twin.sessionId, now.itemId, answered);
+        continue;
+      }
+      const theirs = Array.isArray(now.payload.options) ? (now.payload.options as { id: string }[]) : [];
+      const given: QuestionAnswer = 'optionId' in answer && !theirs.some((option) => option.id === answer.optionId) ? { text: options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId } : answer;
+      const done = this.answer(twin.sessionId, now.itemId, given, false);
+      this.deps.log.info('question.answered_with_twin', { sessionId: twin.sessionId, questionId: now.itemId, ok: done.ok });
+    }
   }
 
   /**
@@ -924,6 +1104,13 @@ export class SessionManager {
       journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { ...(skipped ? { state: 'cancelled', skipped: true } : { state: 'answered', answer: 'optionId' in given ? given.optionId : (given as { text: string }).text }), undelivered: true } });
     }
     this.settleNeedsUser(sessionId);
+    for (const [index, item] of (items as Item[]).entries()) {
+      const given = answers[index].answer;
+      const now = journal.getItem(sessionId, item.itemId);
+      if (now) {
+        this.answerTwins(sessionId, now, 'skip' in given ? { cancel: true } : given);
+      }
+    }
     // (told even when every one was skipped: the agent waits to hear, and is told that nothing was answered)
     this.deliverOwn(sessionId, true);
     return ok({ answered, skipped: answers.length - answered });
@@ -1914,7 +2101,7 @@ export class SessionManager {
         const asking = this.live.get(sessionId);
         if (asking && payload.questionKind === 'permission') {
           // One rule for every tool: what the agent may do decides, and the decision is recorded on the card
-          const asked = { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title, toolName: (payload as { toolName?: string }).toolName };
+          const asked = { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title, toolName: (payload as { toolName?: string }).toolName, command: (payload as { command?: string }).command };
           const verdict = decide(asking.access, asked);
           const settle = (option: { id: string } | undefined, more: Record<string, unknown>, reason: string) => {
             journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: option?.id ?? 'refused', ...more } });

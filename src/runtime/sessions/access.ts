@@ -18,6 +18,8 @@ export interface Asked {
   title: string;
   /** The tool's own name, when the AI tool gives it apart from the title ("mcp__relay__roadmap_status"). */
   toolName?: string;
+  /** For a shell command (kind `execute`): the command line, when the AI tool gives it apart from the title. */
+  command?: string;
 }
 
 /** The name every AI tool is given for Relay's own tool server (`Runtime`, `mcpServersFor`). */
@@ -57,17 +59,198 @@ export function changesFiles(asked: Asked): boolean {
 /**
  * The one rule for every permission request, whatever the tool:
  * one of Relay's own tools is allowed, at every level; otherwise a read-only agent is refused what
- * changes files and allowed everything else; an agent on auto is allowed; an agent that asks has its
- * request shown to the user.
+ * changes files, and a shell command that is not plainly one that only reads (`readsOnly`), and is
+ * allowed everything else; an agent on auto is allowed; an agent that asks has its request shown to
+ * the user. (A shell command can write anywhere, outside the project too, where no check after the
+ * reply sees it: it is refused when asked, 2026-11-30.)
  */
 export function decide(access: Access, asked: Asked): 'allow' | 'refuse' | 'ask' {
   if (relayTool(asked)) {
     return 'allow';
   }
   if (access === 'read') {
-    return changesFiles(asked) ? 'refuse' : 'allow';
+    return changesFiles(asked) || (/^execute$/i.test(asked.toolKind ?? '') && !readsOnly(asked.command ?? asked.title)) ? 'refuse' : 'allow';
   }
   return access === 'auto' ? 'allow' : 'ask';
+}
+
+/** Commands that only look, whatever they are given (besides the flags `WRITING_FLAGS` names). */
+const READERS: ReadonlySet<string> = new Set([
+  'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'wc', 'find', 'pwd', 'echo', 'printf', 'which', 'whereis', 'file', 'stat', 'du', 'df', 'tree',
+  'sort', 'uniq', 'cut', 'tr', 'nl', 'diff', 'cmp', 'comm', 'jq', 'sed', 'date', 'cd', 'test', '[', 'true', 'false', 'basename', 'dirname', 'realpath', 'readlink',
+  'md5', 'md5sum', 'shasum', 'sha256sum', 'xxd', 'hexdump', 'od', 'strings', 'ps', 'whoami', 'uname', 'id', 'hostname', 'type', 'column', 'fold', 'rev', 'seq', 'sleep', 'lsof',
+]);
+/** Flags that make a reader write: `find -delete`, `sed -i`, `sort -o`. */
+const WRITING_FLAGS: Record<string, RegExp> = {
+  find: /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/,
+  sed: /^(-i.*|--in-place.*|-[a-zA-Z]*i[a-zA-Z]*)$/,
+  sort: /^(-o.*|--output.*)$/,
+  tree: /^-o$/,
+};
+/** What git does that only reads. */
+const GIT_READS: ReadonlySet<string> = new Set(['log', 'status', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'grep', 'describe', 'shortlog', 'cat-file', 'rev-list', 'merge-base', 'reflog', 'whatchanged', 'name-rev', 'for-each-ref', 'show-ref', 'var', 'help', 'version']);
+/** What docker does that only reads. */
+const DOCKER_READS: ReadonlySet<string> = new Set(['ps', 'logs', 'inspect', 'images', 'version', 'info', 'stats', 'top', 'port']);
+/** A redirect of output: its operator (`>`, `2>>`, `2>&`, `&>`) and where it goes. */
+interface Redirect {
+  op: string;
+  target: string;
+}
+// (a redirect that writes nothing: to nowhere, or onto the other output stream)
+const harmless = (redirect: Redirect) => redirect.target === '/dev/null' || (redirect.op.endsWith('&') && /^(\d|-)$/.test(redirect.target));
+
+/**
+ * A command line cut into its commands and the operators between them, quotes kept as written. Null when it holds
+ * something that runs a command of its own that cannot be read here: `$(…)`, backticks, `<(…)`, a here-document.
+ */
+function commandsOf(line: string): { words: string[]; redirects: Redirect[] }[] | null {
+  const out: { words: string[]; redirects: Redirect[] }[] = [];
+  let words: string[] = [];
+  let redirects: Redirect[] = [];
+  let word = '';
+  let quote: '"' | "'" | null = null;
+  const endWord = () => {
+    if (word) {
+      words.push(word);
+    }
+    word = '';
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length || redirects.length) {
+      out.push({ words, redirects });
+    }
+    words = [];
+    redirects = [];
+  };
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index];
+    if (quote === "'") {
+      if (char === "'") {
+        quote = null;
+      } else {
+        word += char;
+      }
+      continue;
+    }
+    if (char === '`' || (char === '$' && line[index + 1] === '(')) {
+      return null;
+    }
+    if (quote === '"') {
+      if (char === '"') {
+        quote = null;
+      } else if (char === '\\' && index + 1 < line.length) {
+        word += line[++index];
+      } else {
+        word += char;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === '\\' && index + 1 < line.length) {
+      word += line[++index];
+      continue;
+    }
+    if (char === '<' && (line[index + 1] === '(' || line[index + 1] === '<')) {
+      return null;
+    }
+    if (char === '>' || (char === '&' && line[index + 1] === '>')) {
+      // A redirect: the fd before it, the operator, and where it goes
+      let said = /^\d$/.test(word) ? word : '';
+      if (said) {
+        word = '';
+      }
+      endWord();
+      if (char === '&') {
+        said += '&';
+        index++;
+      }
+      said += '>';
+      if (line[index + 1] === '>') {
+        said += '>';
+        index++;
+      }
+      if (line[index + 1] === '&') {
+        said += '&';
+        index++;
+      }
+      while (line[index + 1] === ' ') {
+        index++;
+      }
+      let target = '';
+      while (index + 1 < line.length && !/[\s;&|]/.test(line[index + 1])) {
+        target += line[++index];
+      }
+      redirects.push({ op: said, target });
+      continue;
+    }
+    if (char === ';' || char === '|' || char === '&' || char === '\n' || char === '(' || char === ')' || char === '{' || char === '}') {
+      endCommand();
+      continue;
+    }
+    if (/\s/.test(char)) {
+      endWord();
+      continue;
+    }
+    word += char;
+  }
+  if (quote) {
+    return null;
+  }
+  endCommand();
+  return out;
+}
+
+/**
+ * True only for a shell command that plainly only reads: every command in it is one that looks (`READERS`, git's and
+ * docker's reading commands, sqlite3 opened read only), with no flag that makes it write, and nothing is written by a
+ * redirect. Anything else, or anything that cannot be read here, is taken to write: a read-only agent is refused it.
+ */
+export function readsOnly(line: string): boolean {
+  const commands = commandsOf(line.trim());
+  if (!commands || !commands.length) {
+    return false;
+  }
+  return commands.every(({ words, redirects }) => {
+    if (!redirects.every(harmless)) {
+      return false;
+    }
+    // (variables set for it, or on their own: `M=/a/b; cat $M/x`)
+    const rest = words.slice(words.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)));
+    if (words.every((word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word))) {
+      return true;
+    }
+    const [first, ...args] = rest;
+    const name = first.replace(/^.*\//, '');
+    if (name === 'git') {
+      const sub = args.find((arg) => !arg.startsWith('-'));
+      if (sub === 'branch' || sub === 'tag' || sub === 'remote' || sub === 'stash' || sub === 'worktree' || sub === 'config') {
+        // (only as a listing: `git branch`, `git branch -a`, `git tag -l`, `git remote -v`, `git stash list`, `git config --get x`)
+        const after = args.slice(args.indexOf(sub) + 1);
+        return sub === 'stash' || sub === 'worktree' ? after[0] === 'list' : sub === 'config' ? after.some((arg) => /^--(get|get-all|list|get-regexp)$|^-l$/.test(arg)) : after.every((arg) => /^-(a|r|l|v|vv|-list|-all|-verbose|-remotes|-show-current|-contains|-merged|-no-merged)$/.test(arg));
+      }
+      return !!sub && GIT_READS.has(sub);
+    }
+    if (name === 'docker') {
+      const sub = args.find((arg) => !arg.startsWith('-'));
+      return !!sub && (DOCKER_READS.has(sub) || (sub === 'compose' && ['ps', 'logs', 'config', 'ls', 'images', 'top'].includes(args[args.indexOf(sub) + 1] ?? '')));
+    }
+    if (name === 'sqlite3') {
+      return args.includes('-readonly') || args.some((arg) => /mode=ro\b/.test(arg));
+    }
+    if (!READERS.has(name)) {
+      return false;
+    }
+    const writing = WRITING_FLAGS[name];
+    // (sed's own `w file` command, alone or after a substitution, writes too)
+    if (name === 'sed' && args.some((arg) => /(^|[;}\n])\s*[wW](\s+\S|$)|\/[gpiIme0-9]*w(\s+\S|$)/.test(arg))) {
+      return false;
+    }
+    return !writing || !args.some((arg) => writing.test(arg));
+  });
 }
 
 /**
