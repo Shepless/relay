@@ -159,6 +159,37 @@ suite('Carrying on after a restart', function () {
     assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
   });
 
+  test('a quiet start (RELAY_NO_PROBE=1, a throwaway copy for a screenshot) carries nothing on and ends nothing; the owner\'s first message carries the work on as a start would', async () => {
+    const { lead, worker, taskId, dispatchId } = await cutOff(false);
+    world.continueAfterRestart = true;
+    world.quiet = true;
+    const { NodeProcessSpawner } = await import('./processes/ProcessSpawner');
+    const real = new NodeProcessSpawner();
+    const started: string[] = [];
+    world.spawner = { spawn: (spec) => (started.push(spec.command), real.spawn(spec)) };
+    try {
+      const runtime: Runtime = await world.start();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.deepEqual(started, [], 'no agent was started');
+      assert.deepEqual([runtime.sessions.isLive(lead.id), runtime.sessions.isLive(worker.id)], [false, false]);
+      assert.deepEqual(runtime.journal.listTurns(worker.id).map((turn) => [turn.source, turn.state]), [['dispatch', 'interrupted']], 'not told to carry on');
+      assert.deepEqual([runtime.orchestration.getDispatch(dispatchId)?.state, runtime.orchestration.getTask(taskId)?.state], ['ready', 'dispatched'], 'and nothing ended in its place: it can still be carried on');
+      // The owner writes: what the start held back is done now, once
+      const other = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir }));
+      assert.equal((await runtime.request('session.send', { sessionId: other.id, text: JSON.stringify({ steps: [{ say: 'hi' }] }) })).ok, true);
+      assert.equal(runtime.quiet, false);
+      await waitFor('the worker to report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+      await runtime.orchestrator.quiet();
+      await runtime.sessions.settled(lead.id);
+      await runtime.sessions.settled(worker.id);
+      assert.deepEqual(runtime.journal.listTurns(worker.id).map((turn) => [turn.source, turn.state]), [['dispatch', 'interrupted'], ['system', 'ended']]);
+      assert.equal(runtime.journal.listItems(worker.id).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'continued_after_restart').length, 1, 'carried on once');
+    } finally {
+      world.quiet = false;
+      world.spawner = undefined;
+    }
+  });
+
   test('a build, check and review that was cut off is handed back to the agent in charge once, with its worker not left running', async () => {
     const { lead, worker, runId, taskId, dispatchId, loopId } = await cutOff(true);
     world.continueAfterRestart = true;

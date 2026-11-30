@@ -1283,9 +1283,12 @@ touches the agents, workflows and knowledge the installed Relay uses. After `npm
 window.
 
 Started with `RELAY_NO_PROBE=1`, the app's engines start no AI tool by themselves (no reading of what a tool
-offers or of its usage, no question asked aside, no knowledge upkeep, no timed full test run) until the owner sends
-a message: for a throwaway copy started for a screenshot check (`RELAY_APP_SHOT`), so macOS does not ask for
-permissions on behalf of a development build.
+offers or of its usage, no question asked aside, no knowledge upkeep, no timed full test run) and start no work
+(work cut off by the last stop is neither carried on nor ended, approved work is not merged, the new core's slices
+do not move on, no baseline runs, releases and pull requests are not looked at) until the owner sends a message,
+when all of it is done once as a start does it (`Runtime.liftQuiet`): for a throwaway copy started for a screenshot
+check (`RELAY_APP_SHOT`), so macOS does not ask for permissions on behalf of a development build, and no agent
+works in the copied store on the owner's subscription.
 
 `scripts/release.mjs` does a release in one go. It stops unless it is on `main` with nothing uncommitted and
 nothing new on the remote. It then runs the type check, lint and `npm test`; raises the version (patch unless

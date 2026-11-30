@@ -116,8 +116,9 @@ export interface RuntimeDeps {
   continueAfterRestart?: boolean;
   /**
    * Start no AI tool by itself (RELAY_NO_PROBE=1): no reading of what a tool offers, no usage reading, no question
-   * asked aside, no knowledge upkeep and no timed full test run, until the owner sends a message. For a throwaway
-   * copy of the app started for a screenshot check, where a started AI tool makes macOS ask for permissions.
+   * asked aside, no knowledge upkeep and no timed full test run, and no work carried on or started (`liftQuiet`),
+   * until the owner sends a message. For a throwaway copy of the app started for a screenshot check, where a started
+   * AI tool makes macOS ask for permissions.
    */
   quiet?: boolean;
   /** Approved work of a slice is merged by itself (always, in the product; a test turns it off to drive the merge step by step). */
@@ -429,6 +430,10 @@ export class Runtime {
   private readonly toolNameFor: (runnerKind: string) => string | undefined;
   /** Nothing is started by Relay itself yet (`RuntimeDeps.quiet`): lifted by the owner's first message. */
   private quietStart = false;
+  /** A quiet start held back carrying work on and starting work by itself, until the owner writes (`liftQuiet`). */
+  private held = false;
+  /** Looks at every project's milestones for a release to prepare (set by `start`). */
+  private releaseAll: () => void = () => undefined;
   private readonly gitRunner: GitRunner;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -682,7 +687,8 @@ export class Runtime {
       activity: () => this.git,
       roadmap: (project) => deps.roadmapFor?.(project),
       check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
-      autoMerge: () => deps.autoMerge?.() ?? true,
+      // (never while a quiet start holds work back: the owner has not written yet)
+      autoMerge: () => !this.held && (deps.autoMerge?.() ?? true),
       // (the merge queue: in the same line as a job's or a slice's work going into the project)
       inLine: (work) => this.inTurn({ id: `milestone:${++this.milestoneMerges}`, name: 'a milestone' }, work),
       beforeMerge: async (project, title) => (this.product.backsUp(project) ? this.product.backup(project, `before the milestone "${title}" reaches the product`) : null),
@@ -921,7 +927,8 @@ export class Runtime {
       pullRequestOf: (runId) => this.pullRequests.of(runId),
       holdsWork: (runId) => this.holdsWork(runId),
       chatBusy: (sessionId) => this.chatBusy(sessionId),
-      autoMerge: () => deps.autoMerge?.() ?? true,
+      // (never while a quiet start holds work back: the owner has not written yet)
+      autoMerge: () => !this.held && (deps.autoMerge?.() ?? true),
       headOf: async (runId) => {
         const run = this.orchestration.getRun(runId);
         const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
@@ -1913,9 +1920,10 @@ export class Runtime {
     if (!checked.ok) {
       return { ok: false, error: { code: 'invalid_params', issues: checked.issues } };
     }
-    // (the owner wrote something: from here Relay starts what it needs as always)
+    // (the owner wrote something: from here Relay starts what it needs as always, and carries on what a quiet start held)
     if (name === 'session.send' || name === 'session.start') {
       this.quietStart = false;
+      await this.liftQuiet();
     }
     try {
       const answer = await (this.handlers[name] as (params: unknown) => unknown)(checked.value);
@@ -3726,23 +3734,11 @@ export class Runtime {
       }
     }
     const report = await this.processes.reconcile((sessionId) => !!this.journal.getSession(sessionId));
-    // A build, check and review that was under way is picked up from its saved progress (it starts
-    // waiting on its tasks again before their chats are continued); one that cannot be is ended.
-    const running = this.orchestration.lastRecovery.loops;
-    const cut = running.filter((loopId) => !(this.carryOn && this.reviewLoop.resume(loopId)));
-    for (const loopId of cut) {
-      this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
+    // (a quiet start carries nothing on and starts no work by itself until the owner writes: `liftQuiet`)
+    this.held = this.quietStart;
+    if (!this.held) {
+      await this.carryOnAfterRestart();
     }
-    // A workflow that was under way is carried on from its stage: it waits again on what it had started, before those chats are continued
-    this.rewatchConsults();
-    this.workflows.resume(this.carryOn);
-    if (this.carryOn) {
-      await this.continueAfterRestart(cut);
-      this.orchestrator.restartUnconfirmed(cut);
-    }
-    // Work that could not be continued has no runner any more
-    this.orchestrator.recover(cut);
-    this.orchestration.lastRecovery = { loops: [] };
     // (jobs left open from before jobs were closed when over)
     this.closeFinishedJobs();
     // Slices are brought in step with what was carried on or cut off, and approved work that was never
@@ -3752,7 +3748,9 @@ export class Runtime {
     this.withdrawStaleQuestions();
     this.withdrawOrphanCards();
     // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
-    this.pipeline.start();
+    if (!this.held) {
+      this.pipeline.start();
+    }
     // A helper that fails or is cut off after its job ended, or whose job ends after it failed, is left as it is at once
     this.core.onChange((event) => {
       if (event.table === 'sessions' && event.sessionId) {
@@ -3775,7 +3773,9 @@ export class Runtime {
     void this.keepRelayFolder().catch(() => undefined);
     this.milestones.start();
     // (the new core: a baseline that is due is run, now and every hour)
-    this.newCore.start();
+    if (!this.held) {
+      this.newCore.start();
+    }
     // (a run Relay last said was running is looked at again: it may have been stopped while Relay was closed)
     void this.product.lookAgainAll().catch(() => undefined);
     // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
@@ -3790,11 +3790,14 @@ export class Runtime {
     this.fullRunTimer = setInterval(time, 10 * 60_000);
     this.fullRunTimer.unref?.();
     // A milestone whose last slice is merged has its release prepared: looked at when a slice moves, and now
-    const releases = () => {
+    const releases = (this.releaseAll = () => {
+      if (this.held) {
+        return;
+      }
       for (const { project } of this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices')) {
         void this.releases.sync(project).catch(() => undefined);
       }
-    };
+    });
     this.core.onChange((event) => {
       if (event.table === 'slices' && !this.stopping) {
         clearTimeout(this.releaseSoon);
@@ -3804,11 +3807,57 @@ export class Runtime {
     });
     releases();
     // Pull requests Relay opened are looked at every few minutes while it runs
-    this.pullRequests.start();
+    if (!this.held) {
+      this.pullRequests.start();
+    }
     // Work a usage limit stopped is carried on when the limit starts again
     this.limitTimer = setInterval(() => void this.carryOnWhenLimitsReset().catch(() => undefined), 60_000);
     this.limitTimer.unref?.();
     return report;
+  }
+
+  /**
+   * What was under way when Relay last stopped is carried on, or ended where it cannot be (engine start). A build,
+   * check and review that was under way is picked up from its saved progress (it starts waiting on its tasks again
+   * before their chats are continued); one that cannot be is ended.
+   */
+  private async carryOnAfterRestart(): Promise<void> {
+    const running = this.orchestration.lastRecovery.loops;
+    const cut = running.filter((loopId) => !(this.carryOn && this.reviewLoop.resume(loopId)));
+    for (const loopId of cut) {
+      this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
+    }
+    // A workflow that was under way is carried on from its stage: it waits again on what it had started, before those chats are continued
+    this.rewatchConsults();
+    this.workflows.resume(this.carryOn);
+    if (this.carryOn) {
+      await this.continueAfterRestart(cut);
+      this.orchestrator.restartUnconfirmed(cut);
+    }
+    // Work that could not be continued has no runner any more
+    this.orchestrator.recover(cut);
+    this.orchestration.lastRecovery = { loops: [] };
+  }
+
+  /**
+   * The owner wrote in a quiet start (RELAY_NO_PROBE=1): what the start held back is done now, once, as a start
+   * does it. Work cut off by the last stop is carried on (or ended where it cannot be), approved work is merged,
+   * the new core's slices move on, a due baseline runs, releases and pull requests are looked at. Until then a
+   * throwaway copy started for a screenshot showed the copied store as it is and started no agent by itself; nothing
+   * was ended or written in its place, so the work can still be carried on.
+   */
+  private async liftQuiet(): Promise<void> {
+    if (!this.held || this.stopping) {
+      return;
+    }
+    this.held = false;
+    await this.carryOnAfterRestart();
+    this.closeFinishedJobs();
+    this.sliceRecords.sync();
+    this.pipeline.start();
+    this.newCore.start();
+    this.releaseAll();
+    this.pullRequests.start();
   }
 
   /**
