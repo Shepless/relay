@@ -1284,7 +1284,10 @@ window.
 Started with `RELAY_NO_PROBE=1`, the app's engines start no AI tool by themselves (no reading of what a tool
 offers or of its usage, no question asked aside, no knowledge upkeep, no timed full test run) until the owner sends
 a message: for a throwaway copy started for a screenshot check (`RELAY_APP_SHOT`), so macOS does not ask for
-permissions on behalf of a development build.
+permissions on behalf of a development build. What a restart would carry on (chats cut off, builds and reviews
+under way, workflows, the new core's slices and baselines) and the engine's own merges are held, as they were, and
+carried on when that first message comes: a copy of the owner's store names the owner's real agent conversations,
+and a quiet copy must never write into them.
 
 `scripts/release.mjs` does a release in one go. It stops unless it is on `main` with nothing uncommitted and
 nothing new on the remote. It then runs the type check, lint and `npm test`; raises the version (patch unless

@@ -159,6 +159,27 @@ suite('Carrying on after a restart', function () {
     assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
   });
 
+  test('a quiet start (RELAY_NO_PROBE=1) carries nothing on by itself after a restart: the cut-off worker waits, untold, until the owner writes, and then it is continued', async () => {
+    const { worker, taskId, dispatchId } = await cutOff(false);
+    world.continueAfterRestart = true;
+    world.quiet = true;
+    const runtime: Runtime = await world.start();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // Nothing was resumed, sent or ended: the worker's chat, its task and its attempt are as the restart left them
+    assert.equal(runtime.sessions.isLive(worker.id), false);
+    assert.deepEqual(runtime.journal.listTurns(worker.id).map((turn) => turn.source), ['dispatch']);
+    assert.deepEqual(runtime.journal.listItems(worker.id).filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), []);
+    assert.deepEqual([runtime.orchestration.getDispatch(dispatchId)?.state, runtime.orchestration.getTask(taskId)?.state], ['ready', 'dispatched']);
+    // The owner writes: what was held is carried on, as a start that was not quiet would have
+    assert.equal((await runtime.request('session.start', { agentName: 'Lead', cwd: world.dir, text: 'hello' })).ok, true);
+    assert.equal(runtime.quiet, false);
+    await waitFor('the worker to report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(worker.id);
+    assert.deepEqual(runtime.journal.listItems(worker.id).filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), ['continued_after_restart']);
+    assert.equal(runtime.orchestration.getDispatch(dispatchId)?.state, 'succeeded');
+  });
+
   test('a build, check and review that was cut off is handed back to the agent in charge once, with its worker not left running', async () => {
     const { lead, worker, runId, taskId, dispatchId, loopId } = await cutOff(true);
     world.continueAfterRestart = true;
