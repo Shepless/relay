@@ -12,6 +12,12 @@ import type { HostRequestName } from '../shared/contracts/webviewProtocol';
 /** How often a git view is looked at again while shown, with nothing said: a backstop to the watch on `.git`. */
 export const GIT_BACKSTOP_MS = 30_000;
 
+/**
+ * How often the Dashboard is made again while shown, with nothing said: "Your turn" depends on the time (a quiet chat
+ * leaves it after `chatsDoneAfterMs`), and time passing changes no table.
+ */
+export const DASHBOARD_REFRESH_MS = 60_000;
+
 export const PLAN_TABLES: readonly StoreTable[] = ['sessions', 'items', 'runs', 'tasks', 'dispatches', 'checks', 'reviews', 'loops', 'review_findings', 'worktrees', 'slices', 'milestones', 'product_runs', 'project_state', 'baselines', 'plan'];
 
 /**
@@ -42,7 +48,7 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     // (the tables `PlanService.get` reads, and no other: not a reply's turns, the agents' processes or usage)
     plan: { build: host('host.plan.get'), tables: PLAN_TABLES, unless: (event) => event.table === 'items' && event.kind !== 'question', topics: ['plan', 'team'], everyMs: 250 },
     // (the tables `buildDashboard`, `stoppedByLimit` and the usage rows are read from, and no other)
-    dashboard: { build: () => runtimeValue('dashboard.get'), tables: ['sessions', 'turns', 'items', 'runs', 'tasks', 'dispatches', 'gates', 'checks', 'reviews', 'loops', 'usage_limits'], unless: stepOnly, everyMs: 250 },
+    dashboard: { build: () => runtimeValue('dashboard.get'), tables: ['sessions', 'turns', 'items', 'runs', 'tasks', 'dispatches', 'gates', 'checks', 'reviews', 'loops', 'usage_limits'], unless: stepOnly, everyMs: 250, refreshMs: DASHBOARD_REFRESH_MS },
     // (the project's own chat: which one it is, made the first time the Project page asks)
     projectChat: { build: host('host.project.chat'), tables: ['sessions'], topics: ['team'], everyMs: 1000 },
     proposals: { build: () => runtimeValue('proposals.list'), tables: ['proposals'] },

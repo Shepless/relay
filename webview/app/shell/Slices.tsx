@@ -1387,8 +1387,14 @@ function KnowledgeTab({ bridge, entry, act, now }: { bridge: Bridge; entry: Slic
   );
 }
 
-/** The owner's notes on a slice's change, kept while the window is open, so a tab switch or a new view loses none. */
+/**
+ * The owner's notes on a slice's change, kept while the window is open, so a tab switch or a new view loses none. Kept
+ * by the slice's build (`notesKey`): a slice built again is different code, and notes on the old lines do not carry over.
+ */
 const drafts = new Map<string, Record<string, string>>();
+
+/** Which build of a slice its line notes are on: its plan's path and the job that built it. */
+export const notesKey = (slice: { specPath: string; runId: string | null }): string => `${slice.specPath}#${slice.runId ?? ''}`;
 
 /**
  * Changes: what the slice changed, line by line, from git (Relay's own diff viewer, docs/plans/relay-app.md, A.7):
@@ -1397,9 +1403,21 @@ const drafts = new Map<string, Record<string, string>>();
 function ChangesTab({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry; act: SliceActions }) {
   const { specPath } = entry.slice;
   const changes = useView<SliceChanges | null>(bridge, `changes:${specPath}`);
-  const [notes, setNotes] = useState<Record<string, string>>(() => drafts.get(specPath) ?? {});
+  const build = notesKey(entry.slice);
+  const [notes, setNotes] = useState<Record<string, string>>(() => drafts.get(build) ?? {});
+  const [notesOf, setNotesOf] = useState(build);
+  if (notesOf !== build) {
+    // (built again while shown: the notes on the old build's lines go)
+    setNotesOf(build);
+    setNotes(drafts.get(build) ?? {});
+  }
   const keep = (next: Record<string, string>) => {
-    drafts.set(specPath, next);
+    for (const key of drafts.keys()) {
+      if (key.startsWith(`${specPath}#`) && key !== build) {
+        drafts.delete(key);
+      }
+    }
+    drafts.set(build, next);
     setNotes(next);
   };
   if (changes === undefined) {

@@ -62,8 +62,7 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
     await waitFor('its record to say done', () => record(specPath)?.state === 'done');
   };
   const notes = () => runtime.projectChats.notes(repo).map((note) => note.text);
-  const env = (root: string): PlanEnv => {
-    const state = new Map<string, unknown>();
+  const env = (root: string, state = new Map<string, unknown>()): PlanEnv => {
     return {
       root: () => root,
       watchRecords: () => () => undefined,
@@ -131,7 +130,10 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
     runtime = await world.start();
     await runtime.newCore.set(repo, true);
     await runtime.newCore.settled();
-    const plan = createPlan(env(repo), runtime, () => undefined);
+    // (the old loop's news of a finished job, left from before the switch: not kept on the new core)
+    const state = new Map<string, unknown>([['relay.plan.finished', [{ runId: 'old-run', specPath: '.relay/milestones/m1/01-a.md', title: 'Old', at: 1, sessionId: 'gone', chatDone: true, dismissed: true, landed: true }]]]);
+    const plan = createPlan(env(repo, state), runtime, () => undefined);
+    await waitFor('the old loop\'s news to be cleared', () => (state.get('relay.plan.finished') as unknown[]).length === 0);
     assert.equal(plan.movePlan()?.state, 'moved');
     assert.equal(plan.planInStore(), true);
     // A Side Request, written and started as Lead does it: its plan is rows, and its page is written from them

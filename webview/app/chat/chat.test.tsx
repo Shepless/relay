@@ -20,7 +20,7 @@ import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { EarlierChats, FileModal } from '../shell/Sections';
 import { memoryPercent } from '../kit';
-import { DECK_START, Deck, deckBack, deckGo, deckNext, deckPick, deckSent, type DeckState } from './Deck';
+import { DECK_START, Deck, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, type DeckState } from './Deck';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
 let ordinal = 0;
@@ -1218,5 +1218,13 @@ suite('The helpers pill in the chat head (the owner, 2026-11-30)', () => {
     // (opened, a finished helper no longer keeps the pill up)
     markOpened('pill-reviewer');
     assert.equal(helpersPill(chat, [helpers[1]], new Set(['pill-reviewer']))?.shown, false);
+  });
+});
+
+suite('A deck kept while the owner looks elsewhere', () => {
+  test('is kept by the set of its questions: the same questions in any order are one deck; a question more or less is another', () => {
+    assert.equal(deckKeptKey(['q1', 'q2', 'q3']), deckKeptKey(['q3', 'q1', 'q2']));
+    assert.notEqual(deckKeptKey(['q1', 'q2', 'q3']), deckKeptKey(['q1', 'q2']));
+    assert.notEqual(deckKeptKey(['q1', 'q2']), deckKeptKey(['q1', 'q4']));
   });
 });

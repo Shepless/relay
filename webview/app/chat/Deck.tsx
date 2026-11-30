@@ -55,18 +55,34 @@ const idOf = (item: Item) => String(item.payload.questionId ?? item.itemId);
 /** An answer in words: the picked answer's own, or what the owner typed. */
 export const answerSaid = (item: Item, answer: DeckAnswer | undefined): string | undefined => (!answer ? undefined : 'text' in answer ? answer.text : (optionsOf(item).find((option) => option.id === answer.optionId)?.label ?? answer.optionId));
 
-/** Decks under way, by their first question: what was answered so far is kept while the owner looks elsewhere in Relay (the chat's deck and the question drawer's are one). */
+/**
+ * Decks under way, by the set of their questions (`deckKeptKey`): what was answered so far is kept while the owner
+ * looks elsewhere in Relay (the chat's deck and the question drawer's are one). A deck whose questions change is
+ * another deck: its answers start again, never placed on questions they were not given to.
+ */
 export const KEPT = new Map<string, DeckState>();
+
+/** A deck's key in `KEPT`: its question ids, in any order. */
+export const deckKeptKey = (ids: string[]): string => [...ids].sort().join('\n');
 
 export function Deck({ questions, agent, onSend, initial }: { questions: Item[]; agent: string; onSend(answers: ReturnType<typeof deckSent>): void; /** Where it starts (a test, the gallery); left out, where the owner left it. */ initial?: DeckState }) {
   const ids = questions.map(idOf);
-  const key = ids[0];
+  const key = deckKeptKey(ids);
   const [state, setState] = useState<DeckState>(() => initial ?? KEPT.get(key) ?? DECK_START);
   const at = Math.min(state.at, ids.length);
   const question = questions[at];
   const kept = question ? state.answers[idOf(question)] : undefined;
   // What is in the box: the owner's own words for this question, as typed so far
   const [typed, setTyped] = useState(kept && 'text' in kept ? kept.text : '');
+  const [stateOf, setStateOf] = useState(key);
+  if (stateOf !== key) {
+    // (its questions changed while shown: the answers kept for this set of them, or none)
+    const now = KEPT.get(key) ?? DECK_START;
+    const shown = questions[now.at] ? now.answers[idOf(questions[now.at])] : undefined;
+    setStateOf(key);
+    setState(now);
+    setTyped(shown && 'text' in shown ? shown.text : '');
+  }
   const move = (next: DeckState) => {
     KEPT.set(key, next);
     setState(next);

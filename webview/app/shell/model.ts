@@ -2,7 +2,7 @@ import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Session } from '../../../src/shared/contracts/journal';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { PHASE_WORD, SIDE_REQUESTS, type SliceEvent } from '../../../src/shared/contracts/slices';
-import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, milestoneStanding, slicePhase, sliceWaits, type Need, type NeedKind } from '../../../src/shared/needs';
+import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, milestoneProgress, milestoneStanding, slicePhase, sliceWaits, type Need, type NeedKind } from '../../../src/shared/needs';
 import { chatTitle } from '../../../src/shared/title';
 import type { ReplyLink } from '../../../src/shared/touched';
 import { numberOf, tagOf } from '../../../src/shared/sliceTag';
@@ -630,9 +630,11 @@ export function replyLinkSaid(link: ReplyLink, milestones: PlanMilestone[], entr
       if (!milestone) {
         return undefined;
       }
-      const own = entries.filter((entry) => entry.milestone.id === milestone.id);
-      const done = own.filter((entry) => entry.phase === 'done').length;
-      return !own.length ? { label: milestoneName(milestone), word: 'Not planned yet', tone: 'quiet' } : done === own.length ? { label: milestoneName(milestone), word: 'Done', tone: 'done' } : { label: milestoneName(milestone), word: `${done} of ${own.length} in`, tone: done || own.some((entry) => entry.group === 'active') ? 'work' : 'quiet' };
+      // (its word from the one rule, `milestoneStanding`; only while slices are still going in, how far it is)
+      const standing = milestoneStanding(milestone);
+      const { done, total } = milestoneProgress(milestone);
+      const going = total > 0 && (standing.word === 'Being built' || standing.word === 'In progress' || standing.word === 'Ready to build');
+      return going ? { label: milestoneName(milestone), word: `${done} of ${total} in`, tone: standing.tone } : { label: milestoneName(milestone), word: standing.word, tone: standing.tone };
     }
     case 'release': {
       const milestone = milestoneByRef(milestones, link.milestone);
