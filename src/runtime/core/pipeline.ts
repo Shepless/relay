@@ -748,6 +748,14 @@ export class Pipeline {
     }
   }
 
+  /** The running product was brought up to date after a job's merge (`ProductRefresh`): written to its slice's list as "product refreshed". */
+  refreshed(runId: string, refreshed: { ok: boolean; text: string; ms: number }): void {
+    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
+    if (record && this.ownsRun(runId)) {
+      this.log.add(record.id, 'refreshed', refreshed, runId);
+    }
+  }
+
   /** Gives the build, or a fix, to the builder. A step begun before a crash is found again by its name, never given twice. */
   private async startBuilder(at: At, reason: BuildReason, how: { route?: SessionRoute; fresh?: boolean } = {}): Promise<boolean> {
     const { orchestrator, changes, journal } = this.deps;

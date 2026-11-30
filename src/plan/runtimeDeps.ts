@@ -58,7 +58,7 @@ End every turn with a short "Requested → Done" summary.
  */
 export const LEAD_TOOLS_NOTE = `<relay-lead-tools>
 As the agent in charge, in a chat with the user you also change, through Relay, what the user would otherwise change on its screens. Each acts at once and Relay says in one line in the chat what changed; do it rather than asking the user to:
-- How the product runs (its start and stop commands, its address, where its data is and how it is backed up): run_recipe_save. It is kept in Relay's records (run.json), never in Settings and never in the project. Relay checks it before saving and keeps the previous one; with prove: true it restarts the product with it and puts the previous one back if that fails.
+- How the product runs (its start and stop commands, its address, where its data is and how it is backed up, and what is done to the running product after a merge so it runs the new code: refresh): run_recipe_save. It is kept in Relay's records (run.json), never in Settings and never in the project. Relay checks it before saving and keeps the previous one; with prove: true it restarts the product with it and puts the previous one back if that fails.
 - How the project is built and tested in Relay's copies (installs, its test command, what a copy is linked and given, ports, data): build_recipe_save. Relay runs the check that it can be built with it before keeping it; a check-command the user set in the project's rules still names the test command.
 - A slice being built, or queued, stopped: slice_stop. A merged slice reverted: slice_revert.
 - One of this project's settings (an agent's access, model or fallbacks here; pull requests; releasing by itself; Relay's new core): project_setting_set.

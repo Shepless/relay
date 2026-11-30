@@ -63,6 +63,8 @@ import { proofOf } from './board/delivered';
 import { revertIn } from './git/revert';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
 import { BACKUP_TRIES, ProductRuns } from './product/ProductRuns';
+import { ProductRefresh } from './product/ProductRefresh';
+import { sliceLabel } from '../shared/refresh';
 import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
@@ -183,6 +185,8 @@ export interface RuntimeDeps {
   portOwner?: (port: number) => Promise<{ pid: string; command: string } | undefined>;
   /** Whether the product's address answers (a start is running only once it does): a real request when left out. */
   addressAnswers?: (url: string) => Promise<boolean>;
+  /** How long a refresh after a merge waits for more merges, and how often it asks the address: shortened in tests. */
+  refreshTiming?: { settleMs?: number; answerMs?: number };
   /** A failed start of the product is read by Lead before the owner is asked (on unless false: tests). */
   readFailedStarts?: boolean;
   /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
@@ -364,6 +368,8 @@ export class Runtime {
   readonly milestones: Milestones;
   /** Running the product for the owner to test: main, or a milestone's work so far. */
   readonly product: ProductRuns;
+  /** Brings the running product up to date by itself after a merge changes files (the recipe's `refresh`). */
+  readonly refresh: ProductRefresh;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
   /** Everything Relay does with git, and what it left behind (Library › Git). */
@@ -700,7 +706,38 @@ export class Runtime {
         }
       },
     });
-    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf, portOwner: deps.portOwner, answers: deps.addressAnswers, ask: deps.readFailedStarts === false ? undefined : (project, text) => this.askAside(deps, project, text) });
+    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf, portOwner: deps.portOwner, answers: deps.addressAnswers, ask: deps.readFailedStarts === false ? undefined : (project, text) => this.askAside(deps, project, text), state: this.projectState });
+    this.refresh = new ProductRefresh({
+      product: this.product,
+      commands: this.commands,
+      log,
+      now: () => this.core.clock.now(),
+      state: this.projectState,
+      answers: deps.addressAnswers,
+      timing: deps.refreshTiming,
+      ask: deps.readFailedStarts === false ? undefined : (project, text) => this.askAside(deps, project, text),
+      // (said afterwards, as a note of Relay's in the project's chat: it asks nothing)
+      said: (project, id, text) => {
+        if (this.projectChats.post(project, { id, text, actions: [] })) {
+          this.projectChats.settle(project, id, { state: 'done' });
+        }
+      },
+      sliceEvent: (runId, refreshed) => this.pipeline.refreshed(runId, refreshed),
+      // (Lead is given the work in a chat of its own, the way it works out how the product runs: never the owner)
+      askLead: async (project, text, title) => {
+        const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
+        const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
+        if (!agent || this.quietStart) {
+          return;
+        }
+        const opened = await this.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: project });
+        if (!opened.ok) {
+          return;
+        }
+        this.journal.setRunnerInfo(opened.value.id, { runner: { ...(opened.value.runner ?? {}), title } });
+        this.sessions.send(opened.value.id, { source: 'system', from: 'Relay', text });
+      },
+    });
     // (a copy removed by any path, by hand, replaced by a newer build or tidied away, stops the product running from it first)
     if (this.worktrees) {
       this.worktrees.leaving = async (folder) => {
@@ -1965,8 +2002,15 @@ export class Runtime {
       }
       this.orchestrator.landing.add(runId);
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
+      // (where it lands, read before its copy goes with the merge: the running product there is refreshed after it)
+      const landingRun = this.orchestration.getRun(runId);
+      const into = (landingRun?.worktreeId ? this.worktrees?.get(landingRun.worktreeId)?.repoRoot : undefined) ?? this.sliceRecords.ofRun(runId)?.project;
       try {
         const result = await this.landNow(runId, options);
+        if (result.state === 'added' && into && result.files.length) {
+          const record = this.sliceRecords.ofRun(runId);
+          this.refresh.merged(into, { runId, label: sliceLabel(record?.specPath, this.pipeline.titleOf(runId) ?? landingRun?.objective.split('\n')[0].slice(0, 60) ?? 'the work'), files: result.files });
+        }
         // (cut short by Relay quitting, a question cancelled by the quit: not a verdict. It waits, to be added on the
         // next start, rather than being recorded as refused or blocked for good)
         if (this.sessions.closing && result.state !== 'added' && result.state !== 'nothing') {
@@ -3465,6 +3509,7 @@ export class Runtime {
    */
   async freeze(): Promise<void> {
     this.stopping = true;
+    this.refresh.stop();
     this.usageSoon.forEach((timer) => clearTimeout(timer));
     this.usageSoon.clear();
     this.upkeep.stop();

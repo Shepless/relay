@@ -90,6 +90,8 @@ export class TestWorld {
   ports: Record<number, { pid: string; command: string }> = {};
   /** Ports whose product's address does not answer (`addressAnswers`). */
   silent = new Set<number>();
+  /** How long a refresh of the running product after a merge waits for more merges (5 s when not set). */
+  refreshTiming: { settleMs?: number; answerMs?: number } | undefined;
   roadmap = 'Milestone v1: 2 slices';
   /** Set to script what project commands (setup, the check) do, instead of running them. */
   commands: CommandRunner | undefined;
@@ -136,6 +138,7 @@ export class TestWorld {
       // (a product the scripted commands start answers at once, unless a test says its address is silent)
       addressAnswers: async (url) => !this.silent.has(Number(/:(\d+)/.exec(url.replace(/^\w+:\/\//, ''))?.[1] ?? 0)),
       readFailedStarts: false,
+      refreshTiming: this.refreshTiming,
       recordsHome: this.records ? path.join(this.dir, 'records') : undefined,
       commands: this.commands,
       commandShell: 'none',

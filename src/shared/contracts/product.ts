@@ -1,6 +1,23 @@
 import { z } from 'zod';
 
 /**
+ * One rule of what is done to the RUNNING product after a merge changes files (`refresh` of the recipe): when any
+ * file the merge changed matches `when`, its `run` command is run in the project folder, or its `restart` services
+ * are restarted (Docker Compose), or the whole product is stopped and started again (`restart: "all"`).
+ */
+export const refreshRuleSchema = z.object({
+  /** Paths from the project folder, as globs (`backend/scripts/*.py`, `physics/**`), or `"*"` for any change. */
+  when: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
+  /** A command run in the project folder (`scripts/dev/reload-daemons.sh --rebuild`). */
+  run: z.string().min(1).optional(),
+  /** Docker Compose services to restart (`["physics"]`), or `"all"`: the product stopped and started through the Run path. */
+  restart: z.union([z.array(z.string().min(1)).min(1), z.literal('all')]).optional(),
+  /** What it does, in a few plain words for the owner ("reloaded the Blender daemons"). */
+  what: z.string().min(1).optional(),
+});
+export type RefreshRule = z.infer<typeof refreshRuleSchema>;
+
+/**
  * How a project's product is run, worked out once (by Lead) and kept with the project in
  * `.relay/run.json`. From then on the engine runs it: no agent is involved in starting or stopping.
  */
@@ -28,6 +45,11 @@ export const runRecipeSchema = z.object({
   steps: z.array(z.string()).optional(),
   /** How long its address may take to answer once `start` has ended, in seconds (3 minutes when not said). */
   waitS: z.number().positive().optional(),
+  /**
+   * What is done to the running product after a merge changes files, rule by rule, in order (`refreshRuleSchema`).
+   * Not set: nothing is done, and Lead is asked once to work it out. An empty list: nothing is needed (it reloads by itself).
+   */
+  refresh: z.array(refreshRuleSchema).optional(),
 });
 export type RunRecipe = z.infer<typeof runRecipeSchema>;
 
@@ -123,6 +145,34 @@ export const productRunSchema = z.object({
 });
 export type ProductRun = z.infer<typeof productRunSchema>;
 
+/**
+ * The last refresh of the running product after a merge (`ProductRefresh`): under way, done (its one quiet line), or
+ * failed (the Run page's failure box: what failed, what Lead found, the last lines).
+ */
+export const productRefreshSchema = z.object({
+  state: z.enum(['refreshing', 'done', 'failed']),
+  /** The merged slices it is for, as they are named ("03", "03 and 04"). */
+  after: z.string(),
+  beganAt: z.number(),
+  /** When it ended; null while it is under way. */
+  at: z.number().nullable(),
+  /** What was done, each in a few words ("restarted physics"). */
+  did: z.array(z.string()),
+  /** The one line said in the Project chat and on the Run page (`refreshLine`). */
+  line: z.string(),
+  failure: z
+    .object({
+      /** What failed, in a sentence: the failure box's heading. */
+      what: z.string(),
+      /** The last lines of what failed. */
+      lines: z.string(),
+      found: z.string().nullable(),
+      looking: z.boolean(),
+    })
+    .nullable(),
+});
+export type ProductRefresh = z.infer<typeof productRefreshSchema>;
+
 /** Home's "Run the product": the recipe (null until it is worked out), what can be run, and what is running. */
 /** One backup of the owner's data (Product › Your data), taken before work reached the running product, or when asked. */
 export const productBackupSchema = z.object({
@@ -142,6 +192,8 @@ export const productViewSchema = z.object({
   run: productRunSchema.nullable(),
   /** The backups of the owner's data, newest first (the last 10 are kept). */
   backups: z.array(productBackupSchema).optional(),
+  /** The last refresh after a merge, while the run it was made on lasts (`ProductRefresh`). */
+  refresh: productRefreshSchema.optional(),
 });
 export type ProductView = z.infer<typeof productViewSchema>;
 

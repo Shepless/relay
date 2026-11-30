@@ -36,7 +36,7 @@ type OwnerGo = { act: 'restore'; backup: string; at: string; project: string } |
 const ON = /^(on|yes|true|1)$/i;
 const OFF = /^(off|no|false|0)$/i;
 /** The run recipe's fields as the line says them. */
-const RUN_FIELDS: Record<string, string> = { start: 'its start command', stop: 'its stop command', url: 'its address', content: 'where its data is', backup: 'its backup command', restore: 'its restore command' };
+const RUN_FIELDS: Record<string, string> = { start: 'its start command', stop: 'its stop command', url: 'its address', content: 'where its data is', backup: 'its backup command', restore: 'its restore command', refresh: 'what is done to it after a merge' };
 const BUILD_FIELDS: Record<string, string> = { install: 'what it installs', test: 'its test command', link: 'the folders a copy is linked', copy: 'the files a copy is given', ports: 'its ports', data: 'its data files' };
 
 /** The knowledge topics, as the Knowledge screen has them (the extension's knowledge part; the app's in stage 1 step 4). */
@@ -463,7 +463,7 @@ export function agentTools(
       const changes = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
       const before = runtime.product.recipe(root).recipe;
       if (!Object.keys(changes).length) {
-        return refused('say what changes: start, stop, url, content, backup or restore');
+        return refused('say what changes: start, stop, url, content, backup, restore or refresh');
       }
       if (!before && (!changes.start || !changes.stop)) {
         return refused('Relay does not know how to run this project yet, so give both its start and its stop command');

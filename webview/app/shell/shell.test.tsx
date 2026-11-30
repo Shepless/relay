@@ -1249,9 +1249,41 @@ suite('Run while it starts (docs/design/mockups/run-starting.html, signed off 20
     assert.match(shown, /<footer class="editor-actions">.*>Change with Lead<\/button>.*>Edit<\/button><\/footer>/);
     const html = renderToStaticMarkup(<HowPage project="tiktok" recipe={recipe} running={running} act={act} editing refusedAtFirst={{ field: 'start', problem: 'Docker Compose cannot read it: open missing.yml: no such file or directory.' }} />);
     assert.match(html, /<footer class="editor-actions">.*>Cancel<\/button>.*class="k-btn k-btn-primary"[^>]*>Save<\/button><\/footer>/);
-    assert.deepEqual([...html.matchAll(/<span class="k-field-name">([^<]+)<\/span>/g)].map((match) => match[1]), ['Start', 'Stop', 'Address', 'Backup']);
+    assert.deepEqual([...html.matchAll(/<span class="k-field-name">([^<]+)<\/span>/g)].map((match) => match[1]), ['Start', 'Stop', 'Address', 'Backup', 'After a merge']);
     assert.ok(html.includes(`<label class="k-field"><span class="k-field-name">Start</span><input class="k-input" type="text" aria-label="Start" value="${recipe.start.replace(/&&/g, '&amp;&amp;')}"/><span class="run-refused">Docker Compose cannot read it: open missing.yml: no such file or directory.</span></label>`), html);
     assert.equal((html.match(/run-refused/g) ?? []).length, 1, 'under its own field only');
+  });
+
+  test('How it runs › After a merge: one more field under Details, one rule a line; shown as each rule\'s paths and what it does; the Run page says the refresh in one quiet line, and a failed one in the failure box', () => {
+    const rules = [
+      { when: 'backend/scripts/*.py', run: 'scripts/dev/reload-daemons.sh --rebuild', what: 'reloaded the Blender daemons' },
+      { when: ['backend/scripts/*.py', 'physics/**'], restart: ['physics'] },
+    ];
+    const withRules = { ...recipe, refresh: rules };
+    const running = (extra: Record<string, unknown> = {}) => ({ view: { recipe: withRules, problem: null, targets: [], backups: [], run: { target: 'main', state: 'running', url: recipe.url, reason: null, copied: false, startedAt: NOW - 30 * MIN }, ...extra }, now: { target: 'main', state: 'running' }, setup: noop, start: noop, stop: noop, open: noop, log: noop }) as never;
+    const html = renderToStaticMarkup(<HowPage project="wan-editor" recipe={withRules} running={running()} act={act} editing />);
+    assert.ok(
+      html.includes(
+        '<label class="k-field"><span class="k-field-name">After a merge</span><textarea class="k-input" rows="3" aria-label="After a merge" placeholder="backend/scripts/*.py: run scripts/dev/reload-daemons.sh # reloaded the daemons">backend/scripts/*.py: run scripts/dev/reload-daemons.sh --rebuild # reloaded the Blender daemons\nbackend/scripts/*.py, physics/**: restart physics</textarea><span class="k-field-help">Done by itself to the running product after each merge that changes those files. One rule a line: the paths, then run a command, restart services, or restart all; after #, what it does in a few words.</span></label>',
+      ),
+      html,
+    );
+    const shown = renderToStaticMarkup(<HowPage project="wan-editor" recipe={withRules} running={running()} act={act} />);
+    assert.match(shown, /<dt>After a merge<\/dt><dd><span class="k-stack"><span class="k-line"><code class="k-code">backend\/scripts\/\*\.py<\/code><span>reloaded the Blender daemons<\/span><\/span><span class="k-line"><code class="k-code">backend\/scripts\/\*\.py, physics\/\*\*<\/code><span>restarted physics<\/span><\/span><\/span><\/dd>/);
+    assert.match(renderToStaticMarkup(<HowPage project="wan-editor" recipe={recipe} running={running()} act={act} />), /<dt>After a merge<\/dt><dd>not set yet: Lead works it out the first time a merge changes files while it runs<\/dd>/);
+    assert.match(renderToStaticMarkup(<HowPage project="wan-editor" recipe={{ ...recipe, refresh: [] }} running={running()} act={act} />), /<dt>After a merge<\/dt><dd>nothing: it reloads by itself<\/dd>/);
+    // The Run page: the one quiet line once it is done
+    const line = 'Refreshed after 03 merged: reloaded the Blender daemons, restarted physics · 12 s';
+    const done = { state: 'done', after: '03', beganAt: NOW - 1 * MIN, at: NOW - 1 * MIN + 12_000, did: ['reloaded the Blender daemons', 'restarted physics'], line, failure: null };
+    const overview = renderToStaticMarkup(<ProductPage bridge={bridge} project="wan-editor" running={running({ refresh: done })} services={[]} picked={{ page: 'overview' }} onPick={noop} act={act} />);
+    assert.ok(overview.includes(`<p class="rl-muted run-refreshed">${line}</p>`), overview);
+    // A failed one: the failure box, Lead's reading first, buttons that say what they do
+    const what = 'Refreshing it after 03 merged failed: `scripts/dev/reload-daemons.sh --rebuild` ended with exit code 1.';
+    const failed = { ...done, state: 'failed', did: [], line: what, failure: { what, lines: 'Not restarting: 1 generation job(s) still running.', found: 'A generation job was still running.', looking: false } };
+    const box = renderToStaticMarkup(<ProductPage bridge={bridge} project="wan-editor" running={running({ refresh: failed })} services={[]} picked={{ page: 'overview' }} onPick={noop} act={act} />);
+    assert.match(box, /<section class="k-box k-box-bad rl-failure"><div class="k-line"><span class="k-chip k-chip-accent k-chip-bad">Failed<\/span><span class="k-hint">the refresh after 03 merged<\/span><\/div><h3>Refreshing it after 03 merged failed: /);
+    assert.match(box, /What Lead found.*<p>A generation job was still running\.<\/p>.*>Let Lead fix the refresh<\/button>.*>Restart it instead<\/button>/);
+    assert.doesNotMatch(box, /run-refreshed|>Retry</);
   });
 });
 
