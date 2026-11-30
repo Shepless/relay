@@ -180,6 +180,31 @@ suite('Carrying on after a restart', function () {
     assert.equal(runtime.orchestration.getDispatch(dispatchId)?.state, 'succeeded');
   });
 
+  test('a chat whose agent was moved to another AI tool since it was made moves with it when started again: its tool is set, the old tool\'s conversation is not asked for, and the agent starts from Relay\'s notes', async () => {
+    const first = await world.start();
+    const chat = value(await first.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir }));
+    value(first.sessions.send(chat.id, { source: 'user', text: JSON.stringify({ steps: [{ say: 'hello' }] }) }));
+    await first.sessions.settled(chat.id);
+    const before = first.journal.getSession(chat.id) as Session;
+    assert.ok(before.runnerSessionId);
+    await first.shutdown();
+    // (made on Claude Code; its agent has been moved since, so its runner now starts on another tool)
+    const raw = new StoreCore({ path: world.storePath });
+    raw.run(`UPDATE sessions SET runner_kind = 'claude' WHERE id = ?`, chat.id);
+    raw.close();
+    world.launchKind = () => 'generic';
+    const runtime: Runtime = await world.start();
+    value(await runtime.sessions.resume(chat.id));
+    const now = runtime.journal.getSession(chat.id) as Session;
+    assert.equal(now.runnerKind, 'generic');
+    assert.notEqual(now.runnerSessionId, before.runnerSessionId, "the old tool's conversation was not sent to the new one");
+    assert.equal(now.runner?.route, undefined, 'it follows its agent: no route is pinned on it');
+    assert.equal((now.runner?.handover as { from?: string } | undefined)?.from, 'records');
+    const notices = runtime.journal.listItems(chat.id).filter((item) => item.kind === 'notice');
+    assert.deepEqual(notices.map((item) => [item.payload.noticeKind, item.payload.text]), [['route', "Coder now runs on Generic, not Claude Code: it starts again here from Relay's notes of this chat."]]);
+    assert.deepEqual(world.events('session.agent_moved').map((facts) => [facts.from, facts.to]), [['claude', 'generic']]);
+  });
+
   test('a build, check and review that was cut off is handed back to the agent in charge once, with its worker not left running', async () => {
     const { lead, worker, runId, taskId, dispatchId, loopId } = await cutOff(true);
     world.continueAfterRestart = true;

@@ -112,6 +112,11 @@ export interface SessionManagerDeps {
    * Left out: every tool can.
    */
   keepsReadOnly?(runnerKind: string): boolean;
+  /**
+   * The AI tool a chat's runner is started on now (`launchFor`'s, by the same reading of its agent): it differs from
+   * the chat's recorded one when its agent was moved to another tool since the chat was made. Left out: never moved.
+   */
+  launchKindFor?(session: Session): string | undefined;
 }
 
 /** Where a chat runs when that is not simply its agent's own AI tool and model, and why. */
@@ -496,6 +501,9 @@ export class SessionManager {
     if (!internal && !earlier) {
       given = this.reroute(given);
     }
+    // (its agent was moved to another AI tool since this chat was made: the chat moves with it, before anything reads its tool)
+    const followed = internal ? undefined : this.followAgent(given);
+    given = followed ?? given;
     // (a chat that may only read is never started on an AI tool that cannot be held to it: it moves to one that can)
     const held = internal ? { session: given, moved: false } : this.holdToReadOnly(given);
     if ('problem' in held) {
@@ -506,7 +514,7 @@ export class SessionManager {
     }
     const session = held.session;
     // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)
-    const earlierRunnerSessionId = held.moved ? undefined : earlier;
+    const earlierRunnerSessionId = held.moved || followed ? undefined : earlier;
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
     let starting: RunnerAdapter | undefined;
     try {
@@ -626,6 +634,36 @@ export class SessionManager {
     const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
     const sealed = !runner?.mayChange && this.deps.projectFolder?.looksOnly(session) === true;
     return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto';
+  }
+
+  /**
+   * A chat whose agent now runs on another AI tool than the one the chat was made on (the owner moved the agent since:
+   * 2026-11-30, a Coder made on Claude Code was started on Antigravity after a restart, still labelled, spoken to and
+   * resumed as Claude Code, and lost its conversation). Its runner is started from the agent as it is now
+   * (`launchFor`), so the chat is moved to that tool first: its tool is set, what the old tool offered is dropped,
+   * the old tool's conversation id is not sent (the caller drops it), and a chat with a conversation starts from
+   * Relay's notes of it, as any move to another tool does. One line says so. Not a chat routed somewhere on purpose
+   * (its route decides where it runs). Undefined when nothing moved.
+   */
+  private followAgent(session: Session): Session | undefined {
+    const now = session.runner?.route ? undefined : this.deps.launchKindFor?.(session);
+    if (!now || now === session.runnerKind) {
+      return undefined;
+    }
+    const { journal, log } = this.deps;
+    const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
+    if (talked) {
+      this.prime(session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
+    }
+    // (what the old tool offered, and a model picked on it, are not this one's: it says its own when it starts)
+    const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(journal.getSession(session.id)?.runner ?? {}) } as Record<string, unknown>;
+    journal.setRunnerInfo(session.id, { runner });
+    journal.setRunnerKind(session.id, now);
+    const tool = (kind: string) => (kind === 'claude' ? 'Claude Code' : kind.charAt(0).toUpperCase() + kind.slice(1));
+    const why = `${session.agentName} now runs on ${tool(now)}, not ${tool(session.runnerKind)}: ${talked ? 'it starts again here from Relay\'s notes of this chat.' : 'this chat starts there.'}`;
+    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: why } });
+    log.info('session.agent_moved', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: now });
+    return journal.getSession(session.id) as Session;
   }
 
   /**
