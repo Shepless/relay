@@ -326,14 +326,29 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         return pick && { ...pick, runnerKind: kindOf(pick.runner) };
       },
       // Where a chat carries on when a usage limit cut its reply off: the agent's next option with room
-      nextRouteFor: (session) => {
+      // (the agent's fallback list, in its order: `nextRoute`)
+      nextRouteFor: (session, tried) => {
         const asked = routeQuestion(session.agentName);
         if (!asked) {
           return undefined;
         }
         const on = session.runner?.route as { runner: string; model?: string } | undefined;
-        const next = nextRoute(asked.question, on ? { runner: on.runner, model: on.model } : { runner: asked.definition.agent, model: asked.definition.model });
+        // (a model the owner picked in the chat is what it is on now)
+        const chosen = (session.runner?.chosen as { model?: string } | undefined)?.model;
+        const current = on ? { runner: on.runner, model: on.model } : { runner: asked.definition.agent, model: asked.definition.model };
+        const next = nextRoute(asked.question, chosen ? { ...current, model: chosen } : current, tried);
         return next && { ...next, runnerKind: asked.kindOf(next.runner) };
+      },
+      // An AI tool the owner picked for a chat in its picker: where that runs, on the agent's own effort when it is its own tool
+      routeTo: (session, runner, model) => {
+        const configs = getAgentConfigs();
+        const tool = configs[runner];
+        if (!tool || tool.definition) {
+          return undefined;
+        }
+        const definition = configs[session.agentName]?.definition;
+        const label = `${runner}${model ? ` · ${model}` : ''}`;
+        return { runner, runnerKind: runnerKindOfCommand(tool.command, tool.args ?? []), model, effort: definition && definition.agent === runner ? definition.effort : undefined, why: `You moved ${session.agentName} to ${label}.`, tag: `moved to ${label}` };
       },
       // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
       preambleFor: (session) => {

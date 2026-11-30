@@ -98,21 +98,48 @@ suite('Start fresh: an agent starts again with a summary, in the same chat (the 
     assert.ok(board.ok && ![...board.value.yourTurn, ...board.value.now, ...board.value.recent].some((work) => JSON.stringify(work).includes('Decided: ship v1')));
   });
 
-  test('the hand-over note cannot be had: nothing is closed, and the chat says why in a line', async () => {
+  test('the hand-over note cannot be had: the conversation it was asked in is not carried on; Relay starts it fresh from its own notes of the chat', async () => {
     world.agents = { Lead: { onMail: [{ stop: 'refusal' }] } };
     const session = await open();
     await say(session, script({ context: { used: 62, size: 100 } }, { say: 'Hello.' }));
     const old = now(session).runnerSessionId;
     const answer = await fresh(session);
-    assert.equal(answer.ok, false);
-    assert.match(answer.ok ? '' : answer.error.issues.join(' '), /Lead could not be started fresh: it gave no hand-over note\. Nothing was closed\./);
-    assert.equal(now(session).runnerSessionId, old, 'the same session with its AI tool');
-    assert.equal(runtime.sessions.isLive(session.id), true);
-    assert.deepEqual(now(session).runner?.context, { used: 62, size: 100 }, 'its memory is as it was');
-    assert.deepEqual(shown(session).at(-1), ['notice', 'it gave no hand-over note.']);
-    assert.deepEqual(items(session).at(-1)?.payload, { noticeKind: 'fresh_failed', agent: 'Lead', by: 'owner', text: 'it gave no hand-over note.' });
-    // The conversation carries on as it was: the agent still holds it, and is told nothing over again
-    assert.doesNotMatch(await promptOf(session), /fresh-start|WHAT EVERY AGENT/);
+    assert.equal(answer.ok, true, answer.ok ? '' : answer.error.issues.join(' '));
+    assert.notEqual(now(session).runnerSessionId, old, 'a new session: the one that holds the request for a note is not carried on');
+    assert.deepEqual(now(session).runner?.context, { used: 0, size: 100 });
+    assert.deepEqual(items(session).at(-1)?.payload, { noticeKind: 'fresh_start', agent: 'Lead', by: 'owner', fromRecords: true, text: "Lead started fresh from Relay's notes of this chat." });
+    assert.ok(!items(session).some((item) => item.payload.noticeKind === 'fresh_failed'), 'never "could not be started fresh"');
+    // The note is Relay's, from what the chat shows: never the request for a note it kept unseen
+    const handover = now(session).runner?.handover as { note: string; from: string };
+    assert.equal(handover.from, 'records');
+    assert.match(handover.note, /^Relay wrote this note from its records of the chat/);
+    assert.ok(handover.note.includes('Lead: Hello.'));
+    assert.ok(!handover.note.includes('[hand_over]'));
+    const first = await promptOf(session);
+    assert.match(first, /Relay wrote you the hand-over note below from its records of the chat/);
+  });
+
+  test('a hand-over a usage limit cut off, then a model picked, then a message: the message is answered, with nothing of the hand-over in it, by a fresh session primed from Relay\'s notes', async () => {
+    world.fakeArgs = ['--options'];
+    // (on its first model it is out of usage: whatever it is asked, the request for a note too)
+    world.agents = { Lead: { onMail: [{ fail: "You've hit your Fable limit · resets Dec 4 at 5pm (Europe/London).", model: 'fake-smart' }, { say: NOTE, notModel: 'fake-smart' }] } };
+    const session = await open();
+    await say(session, script({ say: 'We ship v1 on port 8080.' }));
+    const old = now(session).runnerSessionId;
+    const answer = await fresh(session);
+    assert.equal(answer.ok, true, answer.ok ? '' : answer.error.issues.join(' '));
+    assert.notEqual(now(session).runnerSessionId, old);
+    assert.equal((now(session).runner?.handover as { from: string }).from, 'records');
+    // The owner picks another model, then writes: the reply is the answer to what they wrote, and nothing else
+    const model = ((now(session).runner?.options ?? []) as { id: string; category: string }[]).find((option) => option.category === 'model');
+    value(await runtime.sessions.setOption(session.id, model?.id ?? 'model', 'fake-fast'));
+    const reply = await promptOf(session);
+    assert.ok(reply.includes('{"steps"'), 'its prompt is the owner\'s message');
+    assert.ok(!reply.includes('[hand_over]') && !reply.includes('Write the hand-over note'), 'nothing of the hand-over request');
+    assert.match(reply, /<hand-over-note>\nRelay wrote this note from its records of the chat/);
+    assert.ok(reply.includes('Lead: We ship v1 on port 8080.'));
+    // The request for a note and what came of it stay unseen
+    assert.ok(items(session).filter((item) => item.payload.handover === true).every((item) => item.hidden));
   });
 
   test('never mid-reply, and never while a question of the agent’s own is open', async () => {
@@ -125,7 +152,7 @@ suite('Start fresh: an agent starts again with a summary, in the same chat (the 
     value(runtime.sessions.askUser(session.id, { title: 'Which port?', options: [{ id: '8080', label: '8080' }] }));
     const asking = await fresh(session);
     assert.match(asking.ok ? '' : asking.error.issues.join(' '), /Lead has asked you something\. Answer it first/);
-    assert.ok(!items(session).some((item) => item.payload.noticeKind === 'fresh_start' || item.payload.noticeKind === 'fresh_failed' || item.hidden), 'nothing was asked of the agent, and nothing said in the chat');
+    assert.ok(!items(session).some((item) => item.payload.noticeKind === 'fresh_start' || item.hidden), 'nothing was asked of the agent, and nothing said in the chat');
   });
 
   test('a message sent while it is started fresh waits, and is the first thing the fresh agent reads', async () => {

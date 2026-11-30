@@ -547,37 +547,124 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual((await board()).limits, []);
   });
 
-  test('a reply cut off by a usage limit is picked up once on the agent\'s next model, in the same chat; an option on another tool is said instead', async () => {
+  test('a reply cut off by a usage limit carries on by itself on the agent\'s next option, in its fallback list\'s order: another model of the same tool in the same conversation; said in one line', async () => {
     world.fakeArgs = ['--options', '--all-options'];
-    world.nextRouteFor = (session) => (session.agentName === 'Coder' ? { runner: 'Tool', runnerKind: 'generic', model: 'Fast', sameTool: true, why: 'w', tag: 't' } : session.agentName === 'Critic' ? { runner: 'Other Tool', runnerKind: 'generic', model: 'x', sameTool: false, why: 'w', tag: 't' } : undefined);
+    world.nextRouteFor = (session) => (session.agentName === 'Coder' ? { runner: 'Tool', runnerKind: 'generic', model: 'Fast', sameTool: true, why: 'w', tag: 't' } : session.agentName === 'Lead' ? undefined : { runner: 'Tool', runnerKind: 'generic', model: 'Fast', sameTool: true, room: false, why: 'w', tag: 't' });
     const coder = await open('Coder');
     const model = (session: Session) => ((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'model')?.current;
     assert.equal(model(coder), 'fake-smart');
-    send(coder, script({ say: 'You have reached your usage limit.' }));
+    send(coder, script({ say: 'You have reached your usage limit.', model: 'fake-smart' }, { say: 'Done on the fast one.', notModel: 'fake-smart' }));
     await runtime.sessions.settled(coder.id);
-    // The chat moved to the next model and was told to carry on; the second cut-off in a row is left alone
+    // The chat moved to the next model, kept its conversation, was told to carry on, and did
     assert.equal(model(coder), 'fake-fast');
     const turns = runtime.journal.listTurns(coder.id);
     assert.deepEqual(turns.map((turn) => [turn.source, turn.state]), [['user', 'ended'], ['system', 'ended']]);
     assert.match(String(runtime.journal.listTurnItems(turns[1].id).find((item) => item.kind === 'user_message')?.payload.text), /^Your last reply was cut off because the AI tool ran out of usage on the model you were on\. You are now on another model\. Carry on from where you stopped; do not start again\. What you were asked:/);
-    assert.deepEqual(items(coder).filter((item) => item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.text]), [['route', 'Coder ran out of usage part-way through its reply, so this chat carries on on Tool · Fast.']]);
+    assert.equal(items(coder).filter((item) => item.kind === 'assistant_message').at(-1)?.payload.text, 'Done on the fast one.');
+    assert.deepEqual(items(coder).filter((item) => item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.text, item.payload.moved]), [['usage_limit', 'Smart ran out · Coder carries on on Fast in this chat.', true]]);
     assert.equal(world.events('turn.retried_after_limit').length, 1);
-    // An option on another AI tool cannot take the chat's memory: nothing is switched, and the chat says what to do
+    // Further replies stay there; its record says where it runs now
+    assert.equal((runtime.journal.getSession(coder.id)?.runner?.route as { model?: string } | undefined)?.model, 'Fast');
+    // Nothing has room: the one line says so, with when it starts again and where to pick another; the chat is marked for Needs you
     const critic = await open('Critic');
-    send(critic, script({ say: 'Usage limit reached.' }));
+    send(critic, script({ say: "You've hit your Fable limit · resets Dec 4 at 5pm (Europe/London)." }));
     await runtime.sessions.settled(critic.id);
     assert.deepEqual([runtime.journal.listTurns(critic.id).length, model(critic)], [1, 'fake-smart']);
-    assert.match(String(items(critic).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Critic ran out of usage\. Its next option is Other Tool · x, on another AI tool, which cannot pick up this chat's memory\. Start a new chat/);
+    assert.deepEqual(items(critic).filter((item) => item.kind === 'notice').map((item) => item.payload.text), ['Every option for Critic is out of usage until Dec 4 at 5pm. Pick another model below, or add one under "If its usage runs out" on the Agents page.']);
+    assert.equal((runtime.journal.getSession(critic.id)?.runner?.limited as { turnId?: string } | undefined)?.turnId, runtime.journal.listTurns(critic.id)[0].id);
     // No other option at all
     const lead = await open('Lead');
     send(lead, script({ say: 'Rate limit exceeded.' }));
     await runtime.sessions.settled(lead.id);
-    assert.match(String(items(lead).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Lead ran out of usage and has nothing else set to run on\./);
+    assert.match(String(items(lead).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Smart is out of usage, and Lead has nothing else set to run on\. Pick another model below, or add one under "If its usage runs out" on the Agents page\.$/);
     // An ordinary reply changes nothing
     const other = await open('Docs');
     send(other, script({ say: 'All done.' }));
     await runtime.sessions.settled(other.id);
     assert.deepEqual(items(other).filter((item) => item.kind === 'notice'), []);
+  });
+
+  test('the fallback list is the order: cut off with [another tool, a model of the same tool], the same chat carries on on the other tool, from a note Relay writes from its records, and the cut-off message is answered', async () => {
+    world.fakeArgs = ['--options'];
+    // Lead's list: Antigravity · gemini-4-neon first, then Claude Code · opus (both the scripted runner here)
+    const order = [
+      { runner: 'Antigravity', runnerKind: 'antigravity', model: 'fake-fast' },
+      { runner: 'Claude Code', runnerKind: 'generic', model: 'opus' },
+    ];
+    const asked: { tried: number }[] = [];
+    world.nextRouteFor = (_session, tried = []) => {
+      asked.push({ tried: tried.length });
+      const next = order.find((route) => !tried.some((done) => done.runner === route.runner && done.model === route.model));
+      return next && { ...next, sameTool: next.runnerKind === 'generic', room: true, from: { runner: 'Claude Code', model: 'fable' }, why: 'w', tag: 't' };
+    };
+    const lead = await open('Lead');
+    await new Promise<void>((resolve) => {
+      send(lead, script({ say: 'We ship v1 on port 8080.' }));
+      void runtime.sessions.settled(lead.id).then(resolve);
+    });
+    const old = runtime.journal.getSession(lead.id)?.runnerSessionId;
+    send(lead, script({ fail: "You've hit your Fable limit · resets Dec 4 at 5pm (Europe/London).", model: 'fake-smart' }, { echoPrompt: true, notModel: 'fake-smart' }));
+    await runtime.sessions.settled(lead.id);
+    const now = runtime.journal.getSession(lead.id) as Session;
+    // The same chat, on the other tool, in a new session of it
+    assert.equal(now.id, lead.id);
+    assert.equal(now.runnerKind, 'antigravity');
+    assert.notEqual(now.runnerSessionId, old);
+    assert.deepEqual([(now.runner?.route as { runner: string }).runner, (now.runner?.route as { model: string }).model], ['Antigravity', 'fake-fast']);
+    // One line: what ran out, and where it carries on; the AI tool's own error is not said again
+    const lines = items(lead).filter((item) => item.kind === 'notice' && !item.hidden);
+    assert.deepEqual(lines.filter((item) => item.payload.noticeKind === 'usage_limit').map((item) => [item.payload.text, item.payload.moved]), [['Smart ran out · Lead carries on on Antigravity · fake-fast.', true]]);
+    // Primed from Relay's records: the note holds the conversation, and was not written by the model that ran out
+    const handover = now.runner?.handover as { note: string; from: string; by: string };
+    assert.deepEqual([handover.from, handover.by], ['records', 'relay']);
+    assert.ok(handover.note.includes('Lead: We ship v1 on port 8080.'));
+    assert.ok(!items(lead).some((item) => item.payload.handover === true), 'the model that ran out was never asked for a note');
+    // The cut-off message is sent again, and answered there: its first prompt carries the note, then the message
+    const turns = runtime.journal.listTurns(lead.id);
+    assert.deepEqual(turns.map((turn) => [turn.source, turn.state]), [['user', 'ended'], ['user', 'failed'], ['system', 'ended']]);
+    const answer = String(items(lead).filter((item) => item.kind === 'assistant_message').at(-1)?.payload.text);
+    assert.match(answer, /<hand-over-note>\nRelay wrote this note from its records of the chat/);
+    assert.match(answer, /The last message in this chat was cut off before it was answered/);
+    assert.ok(answer.indexOf('</fresh-start>') < answer.indexOf('The last message in this chat'));
+    assert.equal(world.events('turn.moved_after_limit').length, 1);
+    // Further replies stay on that option
+    send(lead, script({ say: 'still here' }));
+    await runtime.sessions.settled(lead.id);
+    assert.equal(runtime.journal.getSession(lead.id)?.runnerKind, 'antigravity');
+  });
+
+  test('the picker shows the chat\'s live model; a pick applies at once, unblocks a chat a limit stopped, and is kept when its agent starts again', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Coder: { model: 'fake-smart' } };
+    const coder = await open('Coder');
+    const model = () => ((runtime.journal.getSession(coder.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'model')?.current;
+    send(coder, script({ say: 'Usage limit reached.' }));
+    await runtime.sessions.settled(coder.id);
+    assert.ok(runtime.journal.getSession(coder.id)?.runner?.limited, 'stopped by the limit, with nothing else set');
+    // The owner picks another model: applied to the running chat, the limit no longer holds it, and its next message runs there
+    value(await runtime.sessions.setOption(coder.id, 'model', 'fake-fast'));
+    assert.equal(model(), 'fake-fast');
+    assert.equal(runtime.journal.getSession(coder.id)?.runner?.limited, undefined);
+    assert.deepEqual(runtime.journal.getSession(coder.id)?.runner?.chosen, { model: 'fake-fast' });
+    send(coder, script({ say: 'on fast', model: 'fake-fast' }));
+    await runtime.sessions.settled(coder.id);
+    assert.equal(items(coder).filter((item) => item.kind === 'assistant_message').at(-1)?.payload.text, 'on fast');
+    // Closed and started again: on the owner's pick, not the agent file's model
+    value(await runtime.sessions.close(coder.id));
+    value(await runtime.sessions.resume(coder.id));
+    assert.equal(model(), 'fake-fast');
+    // A chat that is not running keeps a pick for its next start
+    value(await runtime.sessions.close(coder.id));
+    value(await runtime.sessions.setOption(coder.id, 'model', 'fake-smart'));
+    assert.equal(model(), 'fake-smart');
+    value(await runtime.sessions.resume(coder.id));
+    assert.equal(model(), 'fake-smart');
+    // Moved to another AI tool in the picker: the same chat carries on there, from Relay's notes, said in one line
+    const moved = await runtime.request('session.move', { sessionId: coder.id, runner: 'Antigravity', model: 'fake-fast' });
+    assert.equal(moved.ok, true, moved.ok ? '' : moved.error.issues.join(' '));
+    assert.equal((runtime.journal.getSession(coder.id)?.runner?.handover as { from: string }).from, 'records');
+    assert.equal(items(coder).filter((item) => item.payload.noticeKind === 'fresh_start').at(-1)?.payload.text, "Coder carries on on Antigravity · fake-fast, from Relay's notes of this chat.");
+    assert.equal(model(), 'fake-fast');
   });
 
   test("a message to a closed chat is in the chat before its agent is live, and is sent once it is; a second one sent meanwhile waits behind it, in order", async () => {

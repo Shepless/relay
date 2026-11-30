@@ -7,7 +7,8 @@ import { Markdown, lexing, tokensOf } from '../Markdown';
 import { JobStrip, NowStrip, SHOWN, StartForm, latest } from './ChatView';
 import { NOT_RECALLING, recallStep } from './recall';
 import { factsOf, fingerprintOf } from '../failures';
-import { Composer } from './Composer';
+import { Composer, toolChoices } from './Composer';
+import { problemOf } from '../feedback';
 import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
@@ -735,14 +736,38 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.notEqual(exchangesOf(buildTranscript([], [{ ...waiting, revision: 2 }]), null, stepTitle)[0].sig, alone[0].sig);
   });
 
-  test('a failed reply is one line, its usage limit in it; its error is not said again as its message', () => {
+  test('a chat\'s picker offers the AI tool it is on, its agent\'s fallbacks in their order, then the other tools set up; a refusal the chat already says is not said again above the message box', () => {
+    const team = { runners: ['Claude Code', 'Antigravity', 'Codex'], agents: [{ name: 'Lead', runsOn: 'Claude Code', model: 'fable', fallbacks: ['Antigravity/gemini-4-neon', 'Claude Code/opus'] }] };
+    assert.deepEqual(toolChoices(team, 'Lead', undefined), {
+      current: 'Claude Code',
+      choices: [
+        { runner: 'Claude Code', model: undefined, label: 'Claude Code' },
+        { runner: 'Antigravity', model: 'gemini-4-neon', label: 'Antigravity · gemini-4-neon' },
+        { runner: 'Codex', model: undefined, label: 'Codex' },
+      ],
+    });
+    // Moved to Antigravity: that is the one it is on, and Claude Code is offered on the model its list names first
+    assert.deepEqual(toolChoices(team, 'Lead', 'Antigravity')?.choices.map((choice) => choice.label), ['Antigravity', 'Claude Code · fable', 'Codex']);
+    assert.equal(toolChoices(team, 'Nobody', undefined), undefined);
+    // (one error, said once)
+    assert.equal(problemOf({ ok: false, error: { code: 'said_in_chat', issues: ['Lead could not switch.'] } }), undefined);
+    assert.equal(problemOf({ ok: false, error: { code: 'refused', issues: ['Lead is in the middle of a reply.'] } }), 'Lead is in the middle of a reply.');
+  });
+
+  test('a reply a usage limit cut off is one line, Relay\'s: the AI tool\'s error and its words for it are not said again', () => {
     const limit = "You've hit your Fable limit · resets Nov 27 at 5pm (Europe/London). Switch to another model, or manage usage credits at https://claude.ai/settings/usage, to continue.";
-    const t4 = turn('t4', 4, 'user', 'ended');
-    const failed = exchangesOf(buildTranscript([t4], [item('user_message', 't4', { text: 'move the pose dropdown' }), item('assistant_message', 't4', { text: limit }), item('notice', 't4', { noticeKind: 'turn_failed', text: `Internal error: ${limit}` }), item('notice', null, { noticeKind: 'usage_limit', text: "Lead ran out of usage. Its next option is Antigravity · gemini-4-argon, on another AI tool, which cannot pick up this chat's memory. Start a new chat to carry on there, or wait until its usage starts again." })]), null, stepTitle)[0];
-    assert.deepEqual([failed.answer.length, failed.failure?.cause, failed.failure?.next], [0, "You've hit your Fable limit · resets Nov 27 at 5pm (Europe/London)", 'Antigravity · gemini-4-argon']);
-    const html = renderToStaticMarkup(<ExchangeView exchange={failed} actions={actions} agent="Lead" />);
-    assert.match(html, /This reply failed: You&#x27;ve hit your Fable limit · resets Nov 27 at 5pm \(Europe\/London\)\. Lead&#x27;s next option is Antigravity · gemini-4-argon, which can&#x27;t pick up this chat&#x27;s memory\./);
-    assert.doesNotMatch(html, /Nothing changed/);
+    const t4 = turn('t4', 4, 'user', 'failed');
+    const of = (said: Record<string, unknown>) => exchangesOf(buildTranscript([t4], [item('user_message', 't4', { text: 'move the pose dropdown' }), item('assistant_message', 't4', { text: limit }), item('notice', 't4', { noticeKind: 'turn_failed', text: `Internal error: ${limit}` }), item('notice', 't4', { noticeKind: 'usage_limit', ...said })]), null, stepTitle)[0];
+    // Relay moved it on: a quiet line saying what it did
+    const moved = of({ moved: true, text: 'Fable 5.2 ran out · Lead carries on on Opus 5.5 in this chat.' });
+    assert.deepEqual([moved.answer.length, moved.failure, moved.limit], [0, undefined, { text: 'Fable 5.2 ran out · Lead carries on on Opus 5.5 in this chat.', moved: true }]);
+    const html = renderToStaticMarkup(<ExchangeView exchange={moved} actions={actions} agent="Lead" />);
+    assert.match(html, /<div class="k-ev k-ev-quiet"><i aria-hidden="true"><\/i><span>Fable 5\.2 ran out · Lead carries on on Opus 5\.5 in this chat\.<\/span><\/div>/);
+    assert.doesNotMatch(html, /This reply failed|hit your Fable limit|Nothing changed/);
+    // Nothing has room: the one line says so, and what the owner can do
+    const stuck = renderToStaticMarkup(<ExchangeView exchange={of({ text: 'Every option for Lead is out of usage until Dec 4 at 5pm. Pick another model below, or add one under "If its usage runs out" on the Agents page.' })} actions={actions} agent="Lead" />);
+    assert.match(stuck, /<div class="k-ev k-ev-bad"><i aria-hidden="true"><\/i><span>Every option for Lead is out of usage until Dec 4 at 5pm\./);
+    assert.equal(stuck.match(/k-ev-bad/g)?.length, 1);
   });
 
   test("a slice being built names it once; reports and Relay's own request are one line; files Relay put back are not in the chat", () => {

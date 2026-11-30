@@ -205,12 +205,21 @@ export const runtimeRequests = {
   /**
    * "Start fresh": the chat's agent starts again with a summary of the conversation and the project as it stands (a
    * hand-over note from the agent, then a new session with its AI tool for the same chat). The chat and everything in
-   * it stay. Refused mid-reply and while a question of the agent's is open; when the note cannot be had, nothing is
-   * closed and the chat says why. Answers once it is done.
+   * it stay. Refused mid-reply and while a question of the agent's is open; when the agent cannot write the note,
+   * Relay writes it from its records and starts fresh all the same. Answers once it is done.
    */
   'session.fresh': { params: sessionOnly, result: sessionSchema },
+  /** The owner's pick in a chat's picker: applied to the running chat at once, and kept on the chat for every start after. */
   'session.setOption': {
     params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
+    result: sessionSchema,
+  },
+  /**
+   * The owner moves a chat to another AI tool (and model) in its picker: the same chat carries on there, started from a
+   * note Relay writes from its records (`SessionManager.moveChat`). On the same tool it is a model pick.
+   */
+  'session.move': {
+    params: z.object({ sessionId, runner: z.string().min(1), model: z.string().min(1).optional() }),
     result: sessionSchema,
   },
   /** Deletes a chat for good, with the chats of the agents that helped in it and the records of its jobs. Refused while any of them is working. */
@@ -457,7 +466,7 @@ export type RuntimeResult<K extends RuntimeRequestName> = z.infer<(typeof runtim
 
 export type RuntimeResponse<K extends RuntimeRequestName> =
   | { ok: true; value: RuntimeResult<K> }
-  | { ok: false; error: { code: 'unknown_request' | 'invalid_params' | 'not_found' | 'refused' | 'failed'; issues: string[] } };
+  | { ok: false; error: { code: 'unknown_request' | 'invalid_params' | 'not_found' | 'refused' | 'said_in_chat' | 'failed'; issues: string[] } };
 
 /** The names of every request, for a client that must check one it was handed. */
 export const RUNTIME_REQUEST_NAMES = Object.keys(runtimeRequests) as RuntimeRequestName[];

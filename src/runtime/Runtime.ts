@@ -31,7 +31,7 @@ import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
 import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
-import { SessionManager, type AgentSettings, type SessionRoute } from './sessions/SessionManager';
+import { SessionManager, type AgentSettings, type NextRoute, type SessionRoute } from './sessions/SessionManager';
 import { riskOf, type RiskRules, type Tier } from './review/risk';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
@@ -117,8 +117,10 @@ export interface RuntimeDeps {
   permissions?: 'auto' | 'ask';
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
   settingsFor?(session: Session): AgentSettings | undefined;
-  /** Where a chat whose reply was cut off by a usage limit could carry on. */
-  nextRouteFor?(session: Session): (SessionRoute & { sameTool: boolean }) | undefined;
+  /** Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order (`tried`: passed over). */
+  nextRouteFor?(session: Session, tried?: { runner: string; model?: string }[]): NextRoute | undefined;
+  /** Where a chat runs when the owner picks another AI tool for it in its picker. */
+  routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
   routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }): SessionRoute | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
@@ -422,6 +424,7 @@ export class Runtime {
       settingsFor: deps.settingsFor,
       routeFor: deps.routeFor,
       nextRouteFor: deps.nextRouteFor,
+      routeTo: deps.routeTo,
       // (the next chat for this agent should see the limit, so it starts on a fallback)
       onUsageLimit: (session) => void this.request('usage.refresh', { runnerKind: session.runnerKind }),
       permissions: deps.permissions,
@@ -1257,6 +1260,7 @@ export class Runtime {
         const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
         return set.ok ? journal.getSession(params.sessionId) : set;
       },
+      'session.move': (params) => sessions.moveChat(params.sessionId, params.runner, params.model),
       'runners.probe': async (params) => {
         // (a quiet start: no AI tool is started to be asked what it offers)
         if (this.quietStart) {
@@ -1728,7 +1732,7 @@ export class Runtime {
         return { ok: false, error: { code: 'not_found', issues: [] } };
       }
       if (isOutcome(answer)) {
-        return answer.ok ? { ok: true, value: answer.value as RuntimeResult<K> } : { ok: false, error: { code: answer.reason === 'not_found' ? 'not_found' : 'refused', issues: [answer.detail] } };
+        return answer.ok ? { ok: true, value: answer.value as RuntimeResult<K> } : { ok: false, error: { code: answer.reason === 'not_found' ? 'not_found' : answer.reason === 'said_in_chat' ? 'said_in_chat' : 'refused', issues: [answer.detail] } };
       }
       return { ok: true, value: answer as RuntimeResult<K> };
     } catch {

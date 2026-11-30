@@ -79,14 +79,31 @@ suite('Route pick: which AI tool and model a new chat starts on', () => {
     const question: RouteQuestion = { agent: { name: 'Lead', agent: 'Claude Code', model: 'fable', effort: 'high', fallbacks: ['opus', 'Antigravity/gemini-4-argon'] }, runners: ['Claude Code', 'Antigravity'], limitsOf: (runner) => limits[runner] ?? [], switchAtPercent: 95, modelsOf: () => ['fable', 'opus', 'gemini-4-argon'], now: NOW };
     const from = { runner: 'Claude Code', model: 'fable' };
     limits['Claude Code'] = [{ label: 'Current week (Fable only)', usedPercent: 100 }];
-    assert.deepStrictEqual(nextRoute(question, from), { runner: 'Claude Code', model: 'opus', effort: 'high', sameTool: true, why: 'Claude Code · fable ran out of usage, so Lead carries on on Claude Code · opus.', tag: 'fable ran out of usage' });
-    // The whole tool is out: the next option is on another tool, which a chat cannot move to with its memory
+    assert.deepStrictEqual(nextRoute(question, from), { runner: 'Claude Code', model: 'opus', effort: 'high', sameTool: true, room: true, from, why: 'Claude Code · fable ran out of usage, so Lead carries on on Claude Code · opus.', tag: 'fable ran out of usage' });
+    // The whole tool is out: the next option is on another tool (the chat carries on there, from Relay's notes)
     limits['Claude Code'] = [{ label: 'Current session', usedPercent: 100 }];
     const other = nextRoute(question, from);
-    assert.deepStrictEqual([other?.runner, other?.model, other?.sameTool, other?.effort], ['Antigravity', 'gemini-4-argon', false, undefined]);
+    assert.deepStrictEqual([other?.runner, other?.model, other?.sameTool, other?.effort, other?.room], ['Antigravity', 'gemini-4-argon', false, undefined, true]);
     // Already on a fallback: the one after it; and nothing when there is no other option
     assert.strictEqual(nextRoute(question, { runner: 'Claude Code', model: 'opus' })?.model, 'gemini-4-argon');
     assert.strictEqual(nextRoute({ ...question, agent: { ...question.agent, fallbacks: [] } }, from), undefined);
+    // Every other option at its limit too: the first is given, saying it has no room
+    limits.Antigravity = [{ label: 'Weekly limit', usedPercent: 100 }];
+    assert.deepStrictEqual([nextRoute(question, from)?.model, nextRoute(question, from)?.room], ['opus', false]);
+  });
+
+  test('the fallback list is the order (the owner, 2026-11-30): another AI tool listed before a model of the same tool comes first; options already cut off are passed over', () => {
+    // Lead as the owner set it: fable, then Antigravity · gemini-4-neon, then Claude Code · opus
+    const question: RouteQuestion = { agent: { name: 'Lead', agent: 'Claude Code', model: 'fable', effort: 'medium', fallbacks: ['Antigravity/gemini-4-neon', 'Claude Code/opus'] }, runners: ['Claude Code', 'Antigravity'], limitsOf: (runner) => limits[runner] ?? [], switchAtPercent: 95, modelsOf: () => ['fable', 'opus', 'gemini-4-neon'], now: NOW };
+    const from = { runner: 'Claude Code', model: 'fable' };
+    limits['Claude Code'] = [{ label: 'Current week (Fable only)', usedPercent: 100 }];
+    const next = nextRoute(question, from);
+    assert.deepStrictEqual([next?.runner, next?.model, next?.sameTool, next?.room, next?.effort], ['Antigravity', 'gemini-4-neon', false, true, undefined]);
+    // Cut off there too: the one after it, the same tool's opus, on the agent's own effort
+    const after = nextRoute(question, { runner: 'Antigravity', model: 'gemini-4-neon' }, [from]);
+    assert.deepStrictEqual([after?.runner, after?.model, after?.sameTool, after?.effort], ['Claude Code', 'opus', false, 'medium']);
+    // Everything tried: nothing is left
+    assert.strictEqual(nextRoute(question, { runner: 'Claude Code', model: 'opus' }, [from, { runner: 'Antigravity', model: 'gemini-4-neon' }]), undefined);
   });
 
   test('an agent whose AI tool is not set up is left alone', () => {

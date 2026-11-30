@@ -7,7 +7,7 @@ import type { UpkeepHost } from '../knowledge/Upkeep';
 import type { TaskKnowledge } from '../orchestration/knowledge';
 import { Runtime } from '../Runtime';
 import type { Tier } from '../review/risk';
-import type { SessionRoute } from '../sessions/SessionManager';
+import type { NextRoute, SessionRoute } from '../sessions/SessionManager';
 import type { LogFacts, RuntimeLog } from '../store/StoreCore';
 
 /** What runtime tests replace the outside world with: a clock that only moves when told, ids that count up, a log that remembers. */
@@ -68,7 +68,9 @@ export class TestWorld {
   upkeepHost?: UpkeepHost;
   /** What the resolver would find for a task, when a test has knowledge to give. */
   taskKnowledge?: (input: { session: { agentName: string }; taskText: string; role: string }) => TaskKnowledge[];
-  nextRouteFor?: (session: { agentName: string }) => (SessionRoute & { sameTool: boolean }) | undefined;
+  nextRouteFor?: (session: { agentName: string; runner: Record<string, unknown> | null }, tried?: { runner: string; model?: string }[]) => NextRoute | undefined;
+  /** Where a chat runs when the owner picks another AI tool for it: here any tool, on the scripted runner. */
+  routeTo?: (session: { agentName: string }, runner: string, model: string | undefined) => SessionRoute | undefined = (session, runner, model) => ({ runner, runnerKind: runner === 'Antigravity' ? 'antigravity' : 'generic', model, why: `You moved ${session.agentName} to ${runner}.`, tag: 'moved' });
   routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }) => SessionRoute | undefined;
   /** Keep Relay's own record of folders that are not in git, as the product does. */
   records = false;
@@ -132,7 +134,8 @@ export class TestWorld {
       preambleFor: () => this.preamble,
       settingsFor: (session) => this.settings[session.agentName],
       routeFor: (agentName, need) => this.routeFor?.(agentName, need),
-      nextRouteFor: (session) => this.nextRouteFor?.(session),
+      nextRouteFor: (session, tried) => this.nextRouteFor?.(session, tried),
+      routeTo: (session, runner, model) => this.routeTo?.(session, runner, model),
       permissions: this.permissions,
       autoMerge: () => this.autoMerge,
       releaseByItself: () => this.releaseByItself,

@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
-import { FRESH_FAILED_KIND, FRESH_KIND } from './history';
+import { FRESH_KIND } from './history';
 import { idleToClose, type IdleChat } from './idle';
 import { dialectFor } from '../acp/dialects';
 import { decide, modeFor, relayTool, type Access } from './access';
@@ -56,8 +56,13 @@ export interface SessionManagerDeps {
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
   routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }): SessionRoute | undefined;
-  /** Where a chat whose reply was cut off by a usage limit could carry on: the agent's next option that has room. */
-  nextRouteFor?(session: Session): (SessionRoute & { sameTool: boolean }) | undefined;
+  /**
+   * Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order, the
+   * first option after the one it is on that has room (`tried`: options already cut off for this message, passed over).
+   */
+  nextRouteFor?(session: Session, tried?: { runner: string; model?: string }[]): NextRoute | undefined;
+  /** Where a chat runs when the owner picks another AI tool for it in its picker; nothing when that tool is not set up. */
+  routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
   /** Told when a reply was cut off by a usage limit, so the figures can be read again at once. */
   onUsageLimit?(session: Session): void;
   /**
@@ -97,6 +102,9 @@ export interface SessionRoute {
   tag: string;
 }
 
+/** The next option for a chat a usage limit cut off: whether it is on the same AI tool, whether it has room, and what it ran out on. */
+export type NextRoute = SessionRoute & { sameTool: boolean; room?: boolean; from?: { runner: string; model?: string } };
+
 export interface AgentSettings {
   model?: string;
   effort?: string;
@@ -113,8 +121,6 @@ export interface TurnEnded {
 
 interface Live {
   adapter: RunnerAdapter;
-  /** The last reply was cut off by a usage limit and has been picked up once already. */
-  retriedAfterLimit?: boolean;
   /** The turn the adapter is working on. */
   turnId: string | undefined;
   stopRequested: boolean;
@@ -143,6 +149,9 @@ interface Live {
 
 /** How much of the project's state an agent started fresh is given at most; the rest it reads with its tools. */
 const STATE_CHARS = 8000;
+/** How much of a chat a hand-over note Relay writes from its records holds at most, and of any one message in it. */
+const NOTE_CHARS = 12000;
+const NOTE_ONE_CHARS = 1500;
 
 /**
  * What an agent is asked before it is started fresh: the note its next session starts from. It begins as mail does
@@ -229,6 +238,8 @@ export class SessionManager {
   private readonly openListeners = new Set<(session: Session) => void>();
   private readonly answerListeners = new Set<(sessionId: string, question: Item, answer: QuestionAnswer) => void>();
   private readonly ownListeners = new Set<(sessionId: string, answers: OwnAnswer[]) => void>();
+  /** Options a usage limit cut off for the message each chat is on: passed over when it moves on, forgotten after a reply that ends. */
+  private readonly limitTried = new Map<string, { runner: string; model?: string }[]>();
   /** Sessions closed only to free memory: mail may start them again without the user. */
   private readonly retired = new Set<string>();
 
@@ -551,12 +562,20 @@ export class SessionManager {
    */
   private async applySettings(session: Session, live: Live, reported: RunnerOption[]): Promise<void> {
     const wanted = { ...(this.deps.settingsFor?.(session) ?? {}) };
-    const route = this.deps.journal.getSession(session.id)?.runner?.route as SessionRoute | undefined;
+    const runner = this.deps.journal.getSession(session.id)?.runner;
+    const route = runner?.route as SessionRoute | undefined;
     if (route) {
       wanted.model = route.model;
       wanted.effort = route.effort;
     }
-    const runner = this.deps.journal.getSession(session.id)?.runner;
+    // What the owner picked in the chat wins over both, every time it starts: their choice is kept until they change it
+    const chosen = runner?.chosen as { model?: string; effort?: string } | undefined;
+    if (chosen?.model) {
+      wanted.model = chosen.model;
+    }
+    if (chosen?.effort) {
+      wanted.effort = chosen.effort;
+    }
     const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
     // (in the project folder of a project on the new core every chat only looks, whatever its agent may usually do;
     // one given work that changes files outside it, knowledge kept in Relay's records, keeps its level and is watched)
@@ -938,19 +957,112 @@ export class SessionManager {
     }
   }
 
+  /**
+   * The owner's pick in the chat's picker (its model, its effort, a switch). It applies to the running chat at once,
+   * and is kept on the chat (`chosen`): applied again whenever its agent starts, so a restart does not undo it. A chat
+   * that is not running keeps it for its next start. A chat a usage limit stopped is no longer held by it: the next
+   * message runs on what was picked. A pick its AI tool will not take is said in the chat, in one line naming what to
+   * pick instead, and the refusal says it was said there (`said_in_chat`), so the screen does not say it again.
+   */
   async setOption(sessionId: string, optionId: string, value: string): Promise<Outcome<RunnerOption[]>> {
+    const { journal } = this.deps;
+    const session = journal.getSession(sessionId);
+    if (!session) {
+      return refuse('not_found', `sessions ${sessionId} does not exist`);
+    }
+    const options = (session.runner?.options ?? []) as RunnerOption[];
+    const option = options.find((candidate) => candidate.id === optionId);
+    const keep = (recorded: RunnerOption[]) => {
+      const now = journal.getSession(sessionId)?.runner ?? {};
+      const { limited: _limited, ...rest } = now;
+      const chosen = { ...((now.chosen as Record<string, string> | undefined) ?? {}) };
+      if (option?.category === 'model') {
+        chosen.model = value;
+      } else if (option?.category === 'effort') {
+        chosen.effort = value;
+      }
+      journal.setRunnerInfo(sessionId, { runner: { ...rest, options: recorded, ...(Object.keys(chosen).length ? { chosen } : {}) } });
+      this.limitTried.delete(sessionId);
+    };
     const live = this.live.get(sessionId);
-    if (!live) {
-      return refuse('not_found', `session ${sessionId} is not running`);
+    if (!live || live.closing) {
+      // (not running: kept, and applied when its agent starts)
+      if (!option || !option.values.some((candidate) => candidate.id === value)) {
+        return refuse('conflict', `${session.agentName}'s AI tool does not offer that here.`);
+      }
+      const recorded = options.map((candidate) => (candidate.id === optionId ? { ...candidate, current: value } : candidate));
+      keep(recorded);
+      return ok(recorded);
     }
     try {
-      const options = await live.adapter.setOption(optionId, value);
-      this.recordOptions(sessionId, options);
-      return ok(options);
+      const recorded = await live.adapter.setOption(optionId, value);
+      keep(recorded);
+      return ok(recorded);
     } catch {
       this.deps.log.warn('session.option_refused', { sessionId, optionId });
-      return refuse('conflict', `the runner did not accept ${optionId}`);
+      const said = (id: string | null | undefined) => option?.values.find((candidate) => candidate.id === id)?.label ?? id ?? '';
+      const instead = option?.values.find((candidate) => candidate.id !== value && candidate.id !== option.current && candidate.id !== 'default');
+      const text = `${session.agentName}'s AI tool would not switch to ${said(value)}${option?.current ? `; it stays on ${said(option.current)}` : ''}.${instead ? ` Pick another, such as ${instead.label}.` : ''}`;
+      journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'option_refused', text } });
+      return refuse('said_in_chat', text);
     }
+  }
+
+  /**
+   * The owner moves a chat to another AI tool (or another model of one) in its picker. On the same tool it is a model
+   * pick (`setOption`). On another, the chat stays and its agent carries on there: a new session of that tool, started
+   * from a hand-over note Relay writes from its own records of the chat (`noteFromRecords`), said in one line. It stays
+   * there until the owner picks again. Refused mid-reply, in words.
+   */
+  async moveChat(sessionId: string, runner: string, model?: string): Promise<Outcome<Session>> {
+    const { journal } = this.deps;
+    const session = journal.getSession(sessionId);
+    if (!session) {
+      return refuse('not_found', `sessions ${sessionId} does not exist`);
+    }
+    const route = this.deps.routeTo?.(session, runner, model);
+    if (!route) {
+      return refuse('conflict', `${runner} is not set up. Set it up on the Subscriptions page first.`);
+    }
+    const on = (session.runner?.route as SessionRoute | undefined)?.runner;
+    if (route.runnerKind === session.runnerKind && (!on || on === runner)) {
+      // (the same AI tool: only its model changes, in the same conversation)
+      const models = ((session.runner?.options ?? []) as RunnerOption[]).find((option) => option.category === 'model');
+      const lower = model?.toLowerCase();
+      const value = models?.values.find((candidate) => candidate.id === model) ?? models?.values.find((candidate) => candidate.id.toLowerCase() === lower || candidate.label.toLowerCase() === lower);
+      if (!model) {
+        return ok(session);
+      }
+      if (!models || !value) {
+        return refuse('conflict', `${runner} does not offer ${model} here.`);
+      }
+      const set = await this.setOption(sessionId, models.id, value.id);
+      return set.ok ? ok(journal.getSession(sessionId) as Session) : set;
+    }
+    const label = `${runner}${model ? ` · ${model}` : ''}`;
+    const note = this.noteFromRecords(sessionId);
+    const said = { noticeKind: FRESH_KIND, agent: session.agentName, by: 'owner', fromRecords: true, text: `${session.agentName} carries on on ${label}, from Relay's notes of this chat.` };
+    const live = this.live.get(sessionId);
+    if (!live) {
+      // (not running: it starts there, from the note, with the next message)
+      this.prime(sessionId, { note, from: 'records', by: 'owner', route });
+      journal.upsertItem({ sessionId, kind: 'notice', payload: said });
+      return ok(journal.getSession(sessionId) as Session);
+    }
+    if (live.closing || this.frozen) {
+      return refuse('conflict', `${session.agentName}'s chat is closing. Pick again in a moment.`);
+    }
+    if (live.turnId || live.pumping || journal.queuedTurns(sessionId).length) {
+      return refuse('conflict', `${session.agentName} is in the middle of a reply. It can be moved once it has finished.`);
+    }
+    const work = this.restart(sessionId, live, { note, from: 'records', by: 'owner', route, said });
+    live.pumping = work.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      live.pumping = undefined;
+    });
+    return work;
   }
 
   /**
@@ -1209,7 +1321,10 @@ export class SessionManager {
         }
       }
       this.finishTurn(sessionId, live, next, end);
-      await this.afterUsageLimit(sessionId, live, next, end);
+      // (moved to another AI tool: a new session carries the chat on, and this one's queue ends)
+      if (await this.afterUsageLimit(sessionId, live, next, end)) {
+        return;
+      }
       // Its memory is nearly full, and it has finished what it was saying: Relay starts it fresh by itself, before
       // anything more is sent to it (what waits is sent to the fresh one)
       if (this.freshDue(sessionId, live, end)) {
@@ -1249,8 +1364,9 @@ export class SessionManager {
    * project as it stands. This is a hand-off, not the AI tool's own compacting: the agent is asked, in a reply the
    * owner is not shown, for a hand-over note; its session with the AI tool is closed; and a new one is started for the
    * SAME chat, which is told the note and the project's state ahead of the first thing it reads. The chat and
-   * everything in it stay. Refused mid-reply and while a question of the agent's is open. When the note cannot be
-   * had, nothing is closed, and the chat says why.
+   * everything in it stay. Refused mid-reply and while a question of the agent's is open. When the agent cannot write
+   * the note (its model is out of usage, its reply failed), Relay writes it from its records and starts fresh anyway
+   * (`handOver`): a fresh start is never left half done.
    */
   async startFresh(sessionId: string): Promise<Outcome<Session>> {
     const { journal } = this.deps;
@@ -1288,22 +1404,22 @@ export class SessionManager {
 
   /**
    * The hand-off itself. `live` must be idle and held by the caller (it is the chat's running work until this ends).
+   * The agent, with its memory, writes the note; then a new session of it starts from that note (`restart`). It is
+   * never left half done: a request for a note stays in the conversation it was asked in, so when the note cannot be
+   * had (the reply failed, was stopped, gave nothing, or a usage limit cut it off) that conversation is not carried on.
+   * Relay writes the note from its own records instead and starts from that (`freshFromRecords`). A chat whose last
+   * reply a usage limit cut off is not asked at all: its model has nothing left.
    */
   private async handOver(sessionId: string, live: Live, by: 'owner' | 'relay'): Promise<Outcome<Session>> {
     const { journal, log } = this.deps;
-    const session = journal.getSession(sessionId) as Session;
-    const agent = session.agentName;
-    const failed = (why: string): Outcome<Session> => {
-      live.freshTried = true;
-      // (said in the chat, in a line: nothing was closed, and the conversation carries on as it was)
-      journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: FRESH_FAILED_KIND, agent, by, text: why } });
-      log.warn('session.fresh_failed', { sessionId, by });
-      return refuse('conflict', `${agent} could not be started fresh: ${why} Nothing was closed.`);
-    };
+    const agent = (journal.getSession(sessionId) as Session).agentName;
+    if (this.stoppedByLimitNow(sessionId)) {
+      return this.freshFromRecords(sessionId, live, by, true);
+    }
     // (a) The hand-over note, asked for in a reply the owner is not shown: the request and what it writes are kept unseen
     const turn = journal.createTurn({ sessionId, source: 'system' });
     if (!turn.ok || !journal.setTurnState(turn.value.id, 'running').ok) {
-      return failed('its chat could not take the request.');
+      return this.freshFromRecords(sessionId, live, by, false);
     }
     journal.upsertItem({ sessionId, turnId: turn.value.id, kind: 'user_message', hidden: true, payload: { text: HAND_OVER_ASK, source: 'system', from: 'Relay', handover: true } });
     live.turnId = turn.value.id;
@@ -1326,23 +1442,90 @@ export class SessionManager {
       // (a card that guards something may still be open: the chat goes back to waiting on it)
       journal.setSessionState(sessionId, end.stopReason === 'runner_exited' ? 'failed' : this.openQuestions(sessionId).length ? 'needs_user' : 'idle');
     }
-    if (stopped || end.state !== 'ended' || !note) {
-      return failed(stopped ? 'it was stopped while it wrote its hand-over note.' : end.state !== 'ended' ? `its AI tool did not finish the hand-over note${end.error ? ` (${end.error.replace(/\.$/, '')})` : ''}.` : 'it gave no hand-over note.');
+    const limit = !stopped && cutOffByUsage(end, note);
+    if (stopped || end.state !== 'ended' || !note || limit) {
+      log.warn('session.fresh_note_missing', { sessionId, by, limit });
+      return this.freshFromRecords(sessionId, live, by, limit);
     }
-    // (b) Its session with the AI tool is closed. (Still in the list of live chats while it closes: a message sent now waits)
+    // (b) to (d): its session with the AI tool is closed, and a new one is started for the same chat from the note
+    const started = await this.restart(sessionId, live, { note, from: 'agent', by, said: { noticeKind: FRESH_KIND, agent, by } });
+    if (started.ok) {
+      log.info('session.fresh_started', { sessionId, by, noteChars: note.length });
+    }
+    return started;
+  }
+
+  /**
+   * A fresh start from Relay's own records, when the agent could not write its note: on the same option, or, when a
+   * usage limit is why, on the next option of its fallback list that has room. Said in one line.
+   */
+  private freshFromRecords(sessionId: string, live: Live, by: 'owner' | 'relay', limit: boolean): Promise<Outcome<Session>> {
+    const session = this.deps.journal.getSession(sessionId) as Session;
+    const next = limit ? this.deps.nextRouteFor?.(session, this.limitTried.get(sessionId) ?? []) : undefined;
+    const route = next && next.room !== false ? next : undefined;
+    const on = route ? ` on ${route.runner}${route.model ? ` · ${route.model}` : ''}` : '';
+    const text = `${session.agentName} started fresh${on} from Relay's notes of this chat.`;
+    return this.restart(sessionId, live, { note: this.noteFromRecords(sessionId), from: 'records', by, route, said: { noticeKind: FRESH_KIND, agent: session.agentName, by, fromRecords: true, text } });
+  }
+
+  /** Whether a chat's last reply was cut off by a usage limit with nothing else to run on (`stoppedByLimit`'s mark on it). */
+  private stoppedByLimitNow(sessionId: string): boolean {
+    const limited = this.deps.journal.getSession(sessionId)?.runner?.limited as { turnId?: unknown } | undefined;
+    return !!limited && this.deps.journal.listTurns(sessionId).at(-1)?.id === limited.turnId;
+  }
+
+  /**
+   * What a new session of a chat's agent is to start from, written on the chat: the hand-over note (the agent's own,
+   * or Relay's from its records), and, when it moves, where it now runs (`route`: another model, or another AI tool).
+   * A move is Relay's or the owner's latest word on where it runs: an earlier pick in the chat gives way to it.
+   */
+  private prime(sessionId: string, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute }): void {
+    const { journal } = this.deps;
+    const before = journal.getSession(sessionId) as Session;
+    const { limited: _limited, ...runner } = { ...(before.runner ?? {}) } as Record<string, unknown>;
+    const context = runner.context as { size?: unknown } | undefined;
+    runner.handover = { note: input.note, at: this.deps.clock.now(), by: input.by, from: input.from };
+    if (typeof context?.size === 'number') {
+      runner.context = { used: 0, size: context.size };
+    }
+    if (input.route) {
+      const { sameTool: _same, room: _room, from: _was, ...route } = input.route as NextRoute;
+      runner.route = route;
+      delete runner.chosen;
+      if (route.runnerKind !== before.runnerKind) {
+        // (another AI tool: what the old one offered is not what this one offers; it says its own when it starts)
+        delete runner.options;
+        delete runner.capabilities;
+        delete runner.context;
+        journal.setRunnerKind(sessionId, route.runnerKind);
+      }
+    }
+    journal.setRunnerInfo(sessionId, { runner });
+  }
+
+  /**
+   * Starts a chat's agent again in the same chat, on a new session of its AI tool (or of another, `route`), from a
+   * hand-over note (`prime`): the old session is closed; the chat, and everything in it, stays. `said` is the line
+   * the chat shows once the new session is up; `resend` is a message the new session is sent first. `live` must be
+   * idle and held by the caller.
+   */
+  private async restart(sessionId: string, live: Live, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute; said?: Record<string, unknown>; resend?: SendInput }): Promise<Outcome<Session>> {
+    const { journal, log } = this.deps;
+    // (still in the list of live chats while it closes: a message sent now waits)
     live.closing = true;
     await live.adapter.close().catch(() => undefined);
     await this.deps.registry.closeSession(sessionId).catch(() => undefined);
     if (this.frozen) {
       return refuse('conflict', 'Relay is closing');
     }
-    // (c) A new one is started for the same chat: not the old conversation continued, so it is told everything an agent
-    // is told first, then the note and the project's state (`briefFor`). Its memory is empty until then
     this.live.delete(sessionId);
     journal.setSessionState(sessionId, 'stopped');
-    const before = journal.getSession(sessionId) as Session;
-    const context = before.runner?.context as { size?: unknown } | undefined;
-    journal.setRunnerInfo(sessionId, { runner: { ...(before.runner ?? {}), handover: { note, at: this.deps.clock.now(), by }, ...(typeof context?.size === 'number' ? { context: { used: 0, size: context.size } } : {}) } });
+    this.prime(sessionId, input);
+    if (input.resend) {
+      // (sent the moment the new session is live; a start that fails is said on it, as for any message that waits)
+      this.record(sessionId, input.resend);
+      this.waiting.add(sessionId);
+    }
     const moved = journal.setSessionState(sessionId, 'starting');
     if (!moved.ok) {
       return moved;
@@ -1352,13 +1535,13 @@ export class SessionManager {
     void starting.finally(() => this.resuming.get(sessionId) === starting && this.resuming.delete(sessionId));
     const started = await starting;
     if (!started.ok) {
-      // (the start says why in the chat, as any start that fails does; Resume carries the old conversation on)
-      log.warn('session.fresh_not_started', { sessionId, by });
+      // (the start says why in the chat, as any start that fails does)
+      log.warn('session.restart_not_started', { sessionId, by: input.by, from: input.from });
       return started;
     }
-    // (d) Said in the thread, quietly, where it happened
-    journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: FRESH_KIND, agent, by } });
-    log.info('session.fresh_started', { sessionId, by, noteChars: note.length });
+    if (input.said) {
+      journal.upsertItem({ sessionId, kind: 'notice', payload: input.said });
+    }
     const next = this.live.get(sessionId);
     if (next) {
       next.held = false;
@@ -1368,64 +1551,133 @@ export class SessionManager {
   }
 
   /**
-   * A reply that was cut short by a usage limit is picked up again on the agent's next option when
-   * that is another model of the same AI tool: the chat keeps its memory, is told what happened, and
-   * carries on. An option on another tool cannot take over a chat's memory, so that is said instead.
-   * Tried once per message: a second cut-off in a row is left as it is.
+   * The hand-over note Relay writes from its own records of a chat, for when its agent cannot write one (its model
+   * is out of usage, it moves to another AI tool, its note did not come): what the owner asked last, then the
+   * conversation, newest kept when it is long (the rest the agent reads with chat_history). Only what the chat shows:
+   * what Relay keeps unseen (an earlier request for a note, say) is never in it. The project's state is added beside
+   * it when the agent starts (`briefFor`).
    */
-  private async afterUsageLimit(sessionId: string, live: Live, turn: Turn, end: TurnEnd): Promise<void> {
+  noteFromRecords(sessionId: string): string {
+    const { journal } = this.deps;
+    const agent = journal.getSession(sessionId)?.agentName ?? 'The agent';
+    const said = journal.listItems(sessionId).filter((item) => !item.hidden && (item.kind === 'user_message' || item.kind === 'assistant_message' || item.kind === 'summary'));
+    const who = (item: Item) => (item.kind === 'assistant_message' ? agent : item.kind === 'summary' ? `${agent} (summary of that reply)` : typeof item.payload.from === 'string' ? item.payload.from : 'The user');
+    const lines = said.flatMap((item) => {
+      const text = String(item.payload.text ?? '').trim();
+      return text ? [`${who(item)}: ${text.length > NOTE_ONE_CHARS ? `${text.slice(0, NOTE_ONE_CHARS)} …` : text}`] : [];
+    });
+    const kept: string[] = [];
+    let size = 0;
+    for (let index = lines.length - 1; index >= 0 && (size + lines[index].length <= NOTE_CHARS || !kept.length); index -= 1) {
+      kept.unshift(lines[index]);
+      size += lines[index].length;
+    }
+    const asked = said.filter((item) => item.kind === 'user_message' && typeof item.payload.from !== 'string').at(-1);
+    return [
+      'Relay wrote this note from its records of the chat (the agent before you could not write one).',
+      ...(asked ? ['', 'What the user asked last:', String(asked.payload.text ?? '').trim()] : []),
+      '',
+      kept.length < lines.length ? `The conversation so far, its last ${kept.length} of ${lines.length} messages (read earlier ones with chat_history):` : 'The conversation so far:',
+      ...kept,
+    ].join('\n');
+  }
+
+  /**
+   * A reply cut off by a usage limit carries on by itself on the next option of the agent's fallback list, in its
+   * order, that has room (`nextRouteFor`; the rule table, docs/how-relay-works.md). On the same AI tool, the chat's
+   * model is switched and it carries on in the same conversation, told where it stopped. On another AI tool, the same
+   * chat carries on there: a new session of that tool, started from a note Relay writes from its records (the model
+   * that ran out never writes it), and sent the message that was cut off. One line says what Relay did. It stays
+   * there until the owner picks another. With nothing that has room, the line says so and what the owner can do, and
+   * the chat is marked (`limited`, for `stoppedByLimit`). Returns true when the chat moved to a new session (the queue
+   * of the old one ends).
+   */
+  private async afterUsageLimit(sessionId: string, live: Live, turn: Turn, end: TurnEnd): Promise<boolean> {
     const { journal, log } = this.deps;
     const items = journal.listTurnItems(turn.id);
     const reply = items.filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('');
     if (live.stopRequested || !cutOffByUsage(end, reply)) {
-      live.retriedAfterLimit = false;
-      return;
+      if (end.state === 'ended') {
+        this.limitTried.delete(sessionId);
+      }
+      return false;
     }
     const session = journal.getSession(sessionId) as Session;
     this.deps.onUsageLimit?.(session);
     if (journal.isInternal(sessionId)) {
-      return;
+      return false;
     }
-    const limited = () => journal.setRunnerInfo(sessionId, { runner: { ...(journal.getSession(sessionId)?.runner ?? {}), limited: { turnId: turn.id, at: this.deps.clock.now() } } });
-    if (live.retriedAfterLimit) {
-      // (cut off again on what it was moved to: it has stopped, and that is one thing in "Needs you", `stoppedByLimit`)
-      limited();
-      return;
-    }
-    live.retriedAfterLimit = true;
-    const next = this.deps.nextRouteFor?.(session);
-    // (said in its chat, and kept on the chat as the reply a limit stopped: while that reply is its last, the limit is
-    // one thing in "Needs you", `stoppedByLimit`)
-    const say = (text: string) => {
-      journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'usage_limit', text } });
-      limited();
-    };
-    if (!next) {
-      say(`${session.agentName} ran out of usage and has nothing else set to run on. It can carry on when its usage starts again; add something under "If its usage runs out" in the Team tab to avoid this.`);
-      return;
-    }
-    const options = (journal.getSession(sessionId)?.runner?.options ?? []) as RunnerOption[];
+    const agent = session.agentName;
+    const options = (session.runner?.options ?? []) as RunnerOption[];
     const models = options.find((option) => option.category === 'model');
-    const model = next.sameTool && next.model ? models?.values.find((value) => value.id === next.model || value.id.toLowerCase() === next.model?.toLowerCase() || value.label.toLowerCase() === next.model?.toLowerCase()) : undefined;
-    if (!models || !model) {
-      say(`${session.agentName} ran out of usage. Its next option is ${next.runner}${next.model ? ` · ${next.model}` : ''}, ${next.sameTool ? 'which its AI tool does not offer here' : "on another AI tool, which cannot pick up this chat's memory"}. Start a new chat to carry on there, or wait until its usage starts again.`);
-      return;
-    }
-    try {
-      this.recordOptions(sessionId, await live.adapter.setOption(models.id, model.id));
-    } catch {
-      say(`${session.agentName} ran out of usage, and its AI tool would not switch to ${model.label}.`);
-      return;
-    }
-    const { sameTool: _same, ...route } = next;
-    journal.setRunnerInfo(sessionId, { runner: { ...(journal.getSession(sessionId)?.runner ?? {}), route } });
-    journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'route', text: `${session.agentName} ran out of usage part-way through its reply, so this chat carries on on ${next.runner} · ${model.label}.` } });
-    log.info('turn.retried_after_limit', { sessionId, turnId: turn.id });
-    // The same chat, so it remembers everything up to the cut-off: it is told what happened and what it was on
+    const was = models?.values.find((value) => value.id === models.current)?.label ?? models?.current ?? 'Its model';
+    const until = /resets ([^.(\n]+?)\s*(?:\(|\.|$)/im.exec(`${end.error ?? ''}\n${reply}`)?.[1];
+    const say = (text: string, moved: boolean) => journal.upsertItem({ sessionId, turnId: turn.id, kind: 'notice', payload: { noticeKind: 'usage_limit', text, ...(moved ? { moved: true } : {}) } });
+    const limited = () => journal.setRunnerInfo(sessionId, { runner: { ...(journal.getSession(sessionId)?.runner ?? {}), limited: { turnId: turn.id, at: this.deps.clock.now() } } });
+    const tried = [...(this.limitTried.get(sessionId) ?? [])];
     const asked = items.find((item) => item.kind === 'user_message');
-    const again = journal.createTurn({ sessionId, source: 'system' });
-    if (again.ok) {
-      journal.upsertItem({ sessionId, turnId: again.value.id, kind: 'user_message', payload: { source: 'system', from: 'Relay', text: `Your last reply was cut off because the AI tool ran out of usage on the model you were on. You are now on another model. Carry on from where you stopped; do not start again. What you were asked:\n\n${String(asked?.payload.text ?? '')}` } });
+    for (;;) {
+      const next = this.deps.nextRouteFor?.(journal.getSession(sessionId) as Session, tried);
+      const from = next?.from;
+      if (from && !tried.some((route) => route.runner === from.runner && route.model === from.model)) {
+        tried.push(from);
+      }
+      this.limitTried.set(sessionId, tried);
+      if (!next || next.room === false || tried.some((route) => route.runner === next.runner && route.model === next.model)) {
+        // (said in its chat, and kept on the chat as the reply a limit stopped: while that reply is its last, the limit is
+        // one thing in "Needs you", `stoppedByLimit`)
+        say(`${next ? `Every option for ${agent} is out of usage` : `${was} is out of usage, and ${agent} has nothing else set to run on`}${until ? ` until ${until}` : ''}. Pick another model below, or add one under "If its usage runs out" on the Agents page.`, false);
+        limited();
+        return false;
+      }
+      tried.push({ runner: next.runner, model: next.model });
+      const { sameTool: _same, room: _room, from: _from, ...route } = next;
+      if (next.sameTool) {
+        const lower = next.model?.toLowerCase();
+        const model = next.model ? models?.values.find((value) => value.id === next.model || value.id.toLowerCase() === lower || value.label.toLowerCase() === lower) : undefined;
+        if (!models || !model) {
+          continue;
+        }
+        try {
+          this.recordOptions(sessionId, await live.adapter.setOption(models.id, model.id));
+        } catch {
+          continue;
+        }
+        const { limited: _limited, chosen: _chosen, ...runner } = journal.getSession(sessionId)?.runner ?? {};
+        journal.setRunnerInfo(sessionId, { runner: { ...runner, route } });
+        say(`${was} ran out · ${agent} carries on on ${model.label} in this chat.`, true);
+        log.info('turn.retried_after_limit', { sessionId, turnId: turn.id });
+        // The same chat, so it remembers everything up to the cut-off: it is told what happened and what it was on
+        const again = journal.createTurn({ sessionId, source: 'system' });
+        if (again.ok) {
+          journal.upsertItem({ sessionId, turnId: again.value.id, kind: 'user_message', payload: { source: 'system', from: 'Relay', text: `Your last reply was cut off because the AI tool ran out of usage on the model you were on. You are now on another model. Carry on from where you stopped; do not start again. What you were asked:\n\n${String(asked?.payload.text ?? '')}` } });
+        }
+        return false;
+      }
+      if (session.dispatchId) {
+        // (a helper on a task: its task is given again on its next option by whoever runs the task, in a new chat)
+        say(`${was} ran out of usage part-way through this reply.`, false);
+        limited();
+        return false;
+      }
+      const label = `${next.runner}${next.model ? ` · ${next.model}` : ''}`;
+      say(`${was} ran out · ${agent} carries on on ${label}.`, true);
+      log.info('turn.moved_after_limit', { sessionId, turnId: turn.id, runner: next.runnerKind });
+      const payload = asked?.payload ?? {};
+      await this.restart(sessionId, live, {
+        note: this.noteFromRecords(sessionId),
+        from: 'records',
+        by: 'relay',
+        route,
+        resend: {
+          source: 'system',
+          from: 'Relay',
+          text: `The last message in this chat was cut off before it was answered: the AI tool it was on ran out of usage. You carry on from here. Answer it now:\n\n${String(payload.text ?? '')}`,
+          images: Array.isArray(payload.images) ? (payload.images as { mimeType: string; data: string }[]) : undefined,
+          files: Array.isArray(payload.files) ? (payload.files as { path: string; name: string }[]) : undefined,
+        },
+      });
+      return true;
     }
   }
 
@@ -1513,7 +1765,7 @@ export class SessionManager {
     const state = this.deps.stateFor?.(session)?.trim();
     return [
       '<fresh-start>',
-      'You are carrying on a conversation with the user that is already under way, from a fresh start: the agent before you in this chat (the same role as you) was running out of room, and wrote you the hand-over note below. Everything said earlier is still in the chat for the user to read. You can read it back with the chat_history tool: by words, or the last messages before the fresh start. When the user refers to something said earlier, look it up; never ask them to repeat themselves.',
+      `You are carrying on a conversation with the user that is already under way, from a fresh start: the agent before you in this chat (the same role as you) ${(handover as { from?: unknown }).from === 'records' ? 'could not carry on, and Relay wrote you the hand-over note below from its records of the chat' : 'was running out of room, and wrote you the hand-over note below'}. Everything said earlier is still in the chat for the user to read. You can read it back with the chat_history tool: by words, or the last messages before the fresh start. When the user refers to something said earlier, look it up; never ask them to repeat themselves.`,
       'Knowledge packs you were given before went with the old conversation: read one again with knowledge_get and again: true when you need it.',
       '',
       '<hand-over-note>',
