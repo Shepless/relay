@@ -979,6 +979,43 @@ suite('Sessions on the fake runner', function () {
     assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
   });
 
+  test('a Reviewer set to read only while its chat is open has its next write refused, and its tool put in the mode that fits', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Reviewer: { access: 'auto' } };
+    const reviewer = value(await runtime.sessions.open({ agentName: 'Reviewer', runnerKind: 'generic', cwd: world.dir }));
+    send(reviewer, script({ permission: { id: 'w1', title: 'Edit a.txt', kind: 'edit' } }, { say: ' ok' }));
+    await runtime.sessions.settled(reviewer.id);
+    assert.equal(items(reviewer).filter((item) => item.kind === 'question').at(-1)?.payload.answer, 'allow');
+    // The owner sets Reviewer to read only in Settings; the chat stays open
+    world.settings = { Reviewer: { readOnly: true } };
+    send(reviewer, script({ permission: { id: 'w2', title: 'Edit a.txt', kind: 'edit' } }, { say: ' ok' }));
+    await runtime.sessions.settled(reviewer.id);
+    const card = items(reviewer).filter((item) => item.kind === 'question').at(-1);
+    assert.deepEqual([card?.payload.answer, card?.payload.refused], ['reject', 'read_only']);
+    const runner = runtime.journal.getSession(reviewer.id)?.runner;
+    assert.deepEqual([runner?.access, runner?.readOnly], ['read', true]);
+    assert.equal(((runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current, 'default');
+  });
+
+  test('a resumed chat whose instructions were edited is told the new ones once', async () => {
+    world.preamble = '<agent-instructions>BE KIND</agent-instructions>';
+    const session = await open();
+    send(session, script({ echoPrompt: true }));
+    await runtime.sessions.settled(session.id);
+    await runtime.sessions.close(session.id);
+    world.preamble = '<agent-instructions>BE BRIEF</agent-instructions>';
+    value(await runtime.sessions.resume(session.id));
+    send(session, script({ echoPrompt: true }));
+    send(session, script({ echoPrompt: true }));
+    await runtime.sessions.settled(session.id);
+    const said = items(session).filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text));
+    assert.deepEqual(said.map((text) => [text.includes('BE KIND'), text.includes('Your instructions changed:'), text.includes('BE BRIEF')]), [
+      [true, false, false],
+      [false, true, true],
+      [false, false, false],
+    ]);
+  });
+
   test('log lines of concurrent turns carry their own turn ids', async () => {
     const a = await open('A');
     const b = await open('B');

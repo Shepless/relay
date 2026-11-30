@@ -531,6 +531,7 @@ export class Runtime {
         // (the project's own chat: what Relay has left the owner in it, so its agent can say what Relay suggested)
         return [deps.preambleFor?.(session) ?? '', index, this.projectChats.told(session.id) ?? ''].filter(Boolean).join('\n\n') || undefined;
       },
+      instructionsFor: (session) => deps.preambleFor?.(session),
       asideFor: (session) => this.projectChats.untold(session.id),
       // (a slice's question is one question, however many cards show it: answering one answers them all)
       twinsOf: (sessionId, item) => this.sliceQuestions.twins(sessionId, item),
