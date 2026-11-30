@@ -354,7 +354,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'slice_stop',
     audience: 'lead',
-    description: 'Stop a slice that is being built, or take one out of the queue, as the Board\'s Stop does. Its work so far is kept in its copy; building it again carries on from there.',
+    description: 'Stop a slice that is being built, or take one out of the queue, as the Board\'s Stop does, only when the user asks for that or the slice should not be built at all. Its work so far is kept in its copy; building it again carries on from there, and anything its job asked the user is withdrawn. Never stop a slice to do its work yourself: you only read; a slice\'s work is done in its own copy by its builder, tested, checked and merged by Relay. When the user answers its question, the answer goes to its builder and the build carries on.',
     input: z.object({ slice: id(SLICE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.stopSlice(who, args)),
   }),
@@ -549,9 +549,10 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'ask_user',
     audience: 'any',
-    description: 'Ask the user a question, shown as a card in the chat. Returns at once: end your turn, and their answer arrives as a new message. Never wait in a loop. Several questions asked before you end your turn are answered together: you get one message with every answer (one the user skipped is said as skipped).',
+    description: 'Ask the user a question, shown as a card in the chat. Returns at once: end your turn, and their answer arrives as a new message. Never wait in a loop. Several questions asked before you end your turn are answered together: you get one message with every answer (one the user skipped is said as skipped). A question about a slice that the agent building it has already asked is not asked twice: you are told so (alreadyAsked), its card is shown in your chat, and the answer goes to that agent.',
     input: z.object({
       question: z.string().min(1),
+      slice: z.string().optional().describe('When the question is about a slice: its plan\'s path. If the agent working on that slice has a question open, it is that question.'),
       options: z.array(z.string().min(1)).optional().describe('Choices to offer. Leave out for a free-text answer.'),
       details: z.array(z.string()).optional().describe('One short line for each choice, in the same order, on what choosing it means. Leave out when the choices speak for themselves.'),
     }),

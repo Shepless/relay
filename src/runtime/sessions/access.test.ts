@@ -1,12 +1,14 @@
 import * as assert from 'node:assert/strict';
-import { changesFiles, decide, modeFor, relayTool } from './access';
+import { changesFiles, decide, modeFor, readsOnly, relayTool } from './access';
 import { dialectFor } from '../acp/dialects';
 
 suite('What an agent may do', () => {
   test('one rule decides every permission request: read only is refused what changes files, auto is allowed, asks goes to the user', () => {
     const asked = (toolKind: string | undefined, title = 'Something') => ({ toolKind, title });
     // Read only: by the kind the tool gives...
-    assert.deepEqual(['edit', 'delete', 'move', 'read', 'search', 'execute', 'fetch', 'think', 'other', 'switch_mode'].map((kind) => decide('read', asked(kind))), ['refuse', 'refuse', 'refuse', 'allow', 'allow', 'allow', 'allow', 'allow', 'allow', 'allow']);
+    assert.deepEqual(['edit', 'delete', 'move', 'read', 'search', 'execute', 'fetch', 'think', 'other', 'switch_mode'].map((kind) => decide('read', asked(kind))), ['refuse', 'refuse', 'refuse', 'allow', 'allow', 'refuse', 'allow', 'allow', 'allow', 'allow']);
+    // (a shell command is allowed only when it plainly only reads: "Something" is no such command)
+    assert.deepEqual([decide('read', asked('execute', 'git diff')), decide('read', { toolKind: 'execute', title: 'Run a command', command: 'ls -la' }), decide('read', { toolKind: 'execute', title: 'ls', command: 'rm -rf x' })], ['allow', 'allow', 'refuse']);
     // ... and by the title when it gives none
     assert.deepEqual(['Edit a.txt', 'Write src/a.ts', 'Create a file', 'Delete it', 'Rename a.ts', 'git diff', 'report_done', 'Read a.ts'].map((title) => decide('read', asked(undefined, title))), ['refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'allow', 'allow', 'allow']);
     // (a kind, when given, is believed over the title)
@@ -46,8 +48,8 @@ suite('What an agent may do', () => {
     const codex = ['read-only', 'workspace-write', 'agent', 'agent-full-access'];
     const pick = (kind: string, offered: string[]) => (['read', 'auto', 'ask'] as const).map((access) => modeFor(access, dialectFor(kind), offered));
     assert.deepEqual(pick('claude', claude), ['default', 'auto', 'default']);
-    // (Antigravity's planning mode does not wait for approval, and is the one of its modes that holds read only)
-    assert.deepEqual(pick('antigravity', antigravity), ['plan', 'auto', 'default']);
+    // (Antigravity asks before it acts in "default" when its own setting says to; in "plan" it would first ask to write its plan)
+    assert.deepEqual(pick('antigravity', antigravity), ['default', 'auto', 'default']);
     assert.deepEqual(pick('codex', codex), ['read-only', 'agent', 'read-only']);
     // A tool Relay has no table for: its own read-only mode if it has one, else the mode that asks
     assert.deepEqual(pick('generic', ['Plan', 'Default', 'Auto', 'Read-Only']), ['Read-Only', 'Auto', 'Default']);
@@ -62,5 +64,48 @@ suite('What an agent may do', () => {
     assert.deepEqual(off({ nativeSubagents: true, readOnly: true }), ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
     assert.deepEqual(off({ nativeSubagents: false, readOnly: true }), ['Task', 'Agent', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
     assert.deepEqual([off({ nativeSubagents: true }), off({ nativeSubagents: false })], [undefined, ['Task', 'Agent']]);
+  });
+
+  test('a shell command is taken to only read when every command in it plainly only reads; anything else, or anything that cannot be read, writes', () => {
+    const reads = [
+      'ls -la',
+      'ls -ld ~/WAN/a ~/WAN/b 2>&1; ls -la ~/WAN/*keys* 2>&1 | head -n 20; git log -n 6 --oneline',
+      'find ~/WAN/generations -maxdepth 2 \\( -name "*anatomy-keys*" -o -name "*.kendoll.*" \\) 2>&1 | sort',
+      'sed -n 1,80p a.ts',
+      'grep -rn "a|b>c" src',
+      'git status && git diff --stat',
+      'git branch -a',
+      'sqlite3 -readonly data/app.db "SELECT id FROM characters"',
+      'M=/a/b; cat $M/x.md 2>/dev/null | head -150',
+      'echo done >&2',
+      'docker ps',
+      'docker compose logs backend',
+    ];
+    const writes = [
+      'echo probe > made.txt',
+      'ls >> out.txt',
+      'mv "$GEN/raw_hunyuan_backups" "$GEN/raw_3d_backups"',
+      'find "$GEN" -maxdepth 2 -name "*anatomy-keys*" -print -delete',
+      'find . -name x -exec rm {} \\;',
+      'sed -i s/a/b/ a.ts',
+      'sed s/a/b/w out.txt a.ts',
+      'sort -o a.txt a.txt',
+      'cat $(echo a.txt)',
+      'cat `ls`',
+      'git commit -m x',
+      'git branch -D old',
+      'git checkout main',
+      'sqlite3 data/app.db "DELETE FROM characters"',
+      'echo a | tee a.txt',
+      '/opt/homebrew/bin/blender -b -P polish.py',
+      'python3 script.py',
+      'set -euo pipefail\nGEN="$HOME/WAN/generations"\nmv a b',
+      'rm -rf build',
+      'xargs rm < list.txt',
+      'echo "unclosed',
+      '',
+    ];
+    assert.deepEqual(reads.filter((line) => !readsOnly(line)), []);
+    assert.deepEqual(writes.filter((line) => readsOnly(line)), []);
   });
 });

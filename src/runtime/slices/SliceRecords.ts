@@ -58,6 +58,11 @@ export interface SliceRecordsDeps {
    * records show it (`shownAs`) and what its view adds, both read from that list. Undefined for any other slice.
    * `waits`: for one held for the baseline, the end of its line (`heldToBuild`, the sentence a waiting slice has).
    */
+  /**
+   * A slice stopped, put back to Planned, or merged: what its job asked the owner is withdrawn everywhere (nobody
+   * needs it answered any more), with `why` said quietly in the chat it was asked in.
+   */
+  questionsEnd?(record: SliceRecord, why: string): void;
   ofCore?(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; waits?: string; /** Its check is passed: what is left is its merge. */ approved?: boolean } | undefined;
 }
 
@@ -157,6 +162,7 @@ export class SliceRecords {
     core.run('UPDATE slices SET run_id = NULL, state = ?, reason = NULL, marked_json = NULL, updated_at = ? WHERE id = ?', 'stopped', core.clock.now(), record.id);
     core.emit({ table: 'slices', op: 'update', id: record.id });
     this.deps.log.info('slice.put_back', { sliceId: record.id, runId: record.runId });
+    this.deps.questionsEnd?.(record, 'the slice was put back to Planned');
   }
 
   ofRun(runId: string): SliceRecord | undefined {
@@ -863,6 +869,9 @@ export class SliceRecords {
     if (state === 'done' || state === 'failed') {
       // (as it stands now: with its merge, when it has one)
       this.deps.ended?.(this.get(record.project, record.specPath) as SliceRecord);
+    }
+    if (state !== record.state && (state === 'stopped' || state === 'done')) {
+      this.deps.questionsEnd?.(record, state === 'stopped' ? 'the slice was stopped' : 'the slice was merged');
     }
   }
 }

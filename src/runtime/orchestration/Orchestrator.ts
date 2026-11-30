@@ -7,6 +7,7 @@ import type { AgentInfo } from '../../shared/contracts/runtimeApi';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import { cutOffByUsage } from '../sessions/limits';
 import type { OwnAnswer, SessionManager, SessionRoute, TurnEnded } from '../sessions/SessionManager';
+import type { SliceQuestions } from '../slices/SliceQuestions';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
@@ -36,6 +37,10 @@ export interface OrchestratorDeps {
   limits?: Partial<OrchestratorLimits>;
   /** The knowledge that fits a task, found by the host's resolver from the task's words and the files it names. */
   knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
+  /** Which slice a question is about, and the question a slice's job has open (`SliceQuestions`). */
+  questions?: Pick<SliceQuestions, 'repeats'>;
+  /** A slice's title, by its plan's path, for telling which slice a question names. */
+  titleOf?(specPath: string): string | undefined;
 }
 
 type Reply = Outcome<Record<string, unknown>>;
@@ -751,8 +756,27 @@ export class Orchestrator {
     this.later(this.wake(sessionId, `${lead}\n\n${parts.join('\n\n')}`, 'user', answers.map((entry) => ({ question: title(entry), answer: entry.answer ?? null }))));
   }
 
-  /** A question to the user, from any agent. Returns at once; the answer starts a new turn. */
-  askUser(caller: string, input: { question: string; options?: string[]; details?: string[] }): Reply {
+  /**
+   * A question to the user, from any agent. Returns at once; the answer starts a new turn. A slice's question is ONE
+   * question: asked by a chat that works on no slice (Lead) while that slice's job has it open, nothing new is asked.
+   * Its card is shown in the caller's chat as well, linked to the same question, and the caller is told who asked it
+   * and that the answer goes to them (`SliceQuestions.repeats`, the one rule for "the same slice").
+   */
+  askUser(caller: string, input: { question: string; options?: string[]; details?: string[]; slice?: string }): Reply {
+    const repeated = this.deps.questions?.repeats(caller, { text: [input.question, ...(input.options ?? []), ...(input.details ?? [])].join('\n'), slice: input.slice, titleOf: this.deps.titleOf });
+    if (repeated) {
+      const { asked, specPath } = repeated;
+      const asker = this.deps.journal.getSession(asked.sessionId)?.agentName ?? 'The agent at work on it';
+      const title = String(asked.item.payload.title ?? '');
+      const shown = this.deps.sessions.showQuestion(caller, { sessionId: asked.sessionId, itemId: asked.item.itemId }, { specPath });
+      this.deps.log.info('question.already_asked', { sessionId: caller, by: asked.sessionId, questionId: asked.item.itemId });
+      return ok({
+        questionId: asked.item.itemId,
+        alreadyAsked: true,
+        ...(shown.ok ? { shownAs: shown.value.itemId } : {}),
+        next: `${asker} already asked this: "${title}". It is waiting for the owner on the slice (${specPath}); their answer goes to ${asker}, and the slice's build carries on with it. Its card is shown in your chat too. Do not ask it again, and do not stop the slice or do its work yourself: end your turn.`,
+      });
+    }
     const asked = this.deps.sessions.askUser(caller, {
       title: input.question,
       questionKind: input.options?.length ? 'choice' : 'text',
