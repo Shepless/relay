@@ -53,7 +53,7 @@ export interface LogData {
   /** The copy measured against where it started, or against where this fix began. */
   diff: { reason: BuildReason; files: number; added: number; removed: number; paths: string[] };
   /** A run of the project's tests by Relay, on its builder's copy or (`merged`) on the merged result. `exit` 0 passed. `cannotStart`: the command never ran the tests. `none`: the project has no tests. */
-  test: { command: string; exit: number | null; stamp: string; cannotStart?: boolean; none?: boolean; passed?: number | null; failed?: number | null; /** What failed (`failureReport`): the failing tests with their blocks, then the start and end of the output. */ tail?: string; /** The failing tests by name, from the same reading as `failed`. */ failures?: string[]; /** The file that holds the whole output. */ output?: string; /** Run on the merged result, in the merge copy (the merge's step c): not a try of its builder's. */ merged?: boolean };
+  test: { command: string; exit: number | null; stamp: string; cannotStart?: boolean; none?: boolean; passed?: number | null; failed?: number | null; /** What failed (`failureReport`): the failing tests with their blocks, then the start and end of the output. */ tail?: string; /** The failing tests by name, from the same reading as `failed`. */ failures?: string[]; /** The file that holds the whole output. */ output?: string; /** Run on the merged result, in the merge copy (the merge's step c): not a try of its builder's. */ merged?: boolean; /** Run once more on the same files, its builder having changed nothing (a flaky test passes): not a try of its builder's. */ rerun?: boolean };
   /** The size of its check and who is asked, decided for a round. */
   check: { round: number; tier: string; why: string; seats: Seat[] };
   /** One reviewer's verdict for a round. `assumed`: it gave none, and a small check takes that as no objection. */
@@ -188,7 +188,7 @@ export function triesOf(events: readonly LogEvent[]): Tries {
   const plan = planOf(events);
   return {
     noChange: of(plan, 'diff').filter((event) => (event.data.reason === 'build' || event.data.reason === 'nochange' || event.data.reason === 'replanned') && event.data.files === 0).length,
-    testsFailed: of(plan, 'test').filter((event) => event.data.exit !== 0 && !event.data.cannotStart && !event.data.none && !event.data.merged).length,
+    testsFailed: of(plan, 'test').filter((event) => event.data.exit !== 0 && !event.data.cannotStart && !event.data.none && !event.data.merged && !event.data.rerun).length,
     round: Math.min(LIMITS.rounds, of(plan, 'round').filter((event) => event.data.outcome === 'changes').length + 1),
     replans: of(goOf(events), 'replan').filter((event) => event.data.step === 'done' || event.data.step === 'unavailable').length,
     builds: of(events, 'agent_started').filter((event) => event.data.role === 'build').length,
@@ -400,6 +400,9 @@ export function progressOf(events: readonly LogEvent[]): string {
     return why === 'tests' ? `fixing the failing tests · try ${tries.testsFailed + 1} of ${LIMITS.tests}` : why === 'review' ? 'fixing what the check asked for' : why === 'small' ? 'making the small fixes of its check' : why === 'nochange' ? 'asked again: nothing was changed' : why === 'replanned' ? 'building from the new plan' : why === 'clash' ? 'settling a clash' : last(goOf(events), 'replan')?.data.step === 'asked' ? 'Lead is re-planning it' : '';
   }
   if (state === 'testing') {
+    if (last(planOf(events), 'state')?.data.why === 'rerun') {
+      return 'Relay is running the tests again on the same files';
+    }
     return `Relay is running the tests${tries.testsFailed ? ` · try ${tries.testsFailed + 1} of ${LIMITS.tests}` : ''}`;
   }
   if (state === 'checking') {

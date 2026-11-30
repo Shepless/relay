@@ -578,24 +578,23 @@ export class Pipeline {
       }
       return this.askOwner(at, `Relay asked ${at.begun.data.builder} to build "${at.begun.data.title}" ${tries.noChange} times${tries.replans ? ', and had Lead re-plan it in between' : ''}, and nothing in the project was changed. It may already do what its plan asks, or its plan may ask for something that cannot be built as written. Try it again, or stop it?`, [`Asked ${at.begun.data.builder} to build it, ${tries.noChange} times: nothing was changed.`, ...(tries.replans ? ['Had Lead re-plan it once.'] : [])]);
     }
-    // Asked to fix failing tests, it changed nothing: the files are as they failed, so the tests are not run again on
-    // them (tiktok, 2026-11-30: 25 minutes a run, for the same failure). It is told once more, with the whole failure
-    // and plainly what to do; changing nothing again, the owner is asked, with what fails
+    // Asked to fix failing tests, it changed nothing. The tests are run ONCE more on the same files: a flaky test passes
+    // the second time, and the slice carries on with a note naming it (`testing`). Failing again, its builder is given
+    // the failing tests by name once more, plainly; changing nothing again after that, the owner is asked, with what fails
     const failedRun = planOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
     // (unless the project itself was proven again since that run, its baseline held and released: then the same files may pass)
     const reproven = events.some((event) => event.kind === 'released' && event.seq > (failedRun?.seq ?? 0));
     if (last.data.reason === 'tests' && last.data.files === 0 && !reproven) {
-      const lastTest = failedRun;
-      const unchanged = planOf(events).filter((event) => event.kind === 'diff' && event.data.reason === 'tests' && event.data.files === 0 && event.seq > (lastTest?.seq ?? 0)).length;
-      if (unchanged < 2) {
-        return this.startBuilder(at, 'tests');
+      if (!failedRun?.data.rerun) {
+        this.add(at, 'state', { to: 'testing', why: 'rerun' });
+        return true;
       }
-      const names = lastTest?.data.failures ?? [];
+      const names = failedRun.data.failures ?? [];
       const what = names.length ? (names.length === 1 ? `the test "${names[0]}"` : `${names.length} tests (${names.slice(0, 3).map((name) => `"${name}"`).join(', ')}${names.length > 3 ? ' and more' : ''})`) : 'the project\'s tests';
       return this.askOwner(
         at,
-        `"${at.begun.data.title}" is built, but ${what} still fail${names.length === 1 ? 's' : ''} on it, and ${at.begun.data.builder} could not find why: it was given the failure twice and changed nothing. Let Lead look at it, or stop this slice?`,
-        [`Gave ${at.begun.data.builder} what failed, twice, with the whole output; it changed nothing either time.`, 'Did not run the tests again on the same files.'],
+        `"${at.begun.data.title}" is built, but ${what} still fail${names.length === 1 ? 's' : ''} on it, and ${at.begun.data.builder} could not find why: it changed nothing, the tests failed again on the same files, and given them by name it changed nothing again. Let Lead look at it, or stop this slice?`,
+        [`Gave ${at.begun.data.builder} what failed, with the whole output; it changed nothing.`, 'Ran the tests again on the same files: they failed the same way, so it is not a flaky test.', `Gave ${at.begun.data.builder} the failing tests by name once more; it changed nothing again.`],
         { again: 'replan', label: 'Let Lead look at it' },
       );
     }
@@ -626,7 +625,7 @@ export class Pipeline {
     }
     this.add(at, 'diff', { reason, files: files.length, added: files.reduce((sum, file) => sum + file.added, 0), removed: files.reduce((sum, file) => sum + file.removed, 0), paths: files.slice(0, 60).map((file) => file.path) });
     // (a fix that changed nothing still goes on: the tests say whether it stands, and its reviewers look again. Not one
-    // for failing tests: the same files fail the same way, so the tests are not run again on them: see `building`)
+    // for failing tests: `building` decides, the tests run once more on the same files to tell a flaky test)
     if (files.length || (!whole && reason !== 'tests')) {
       this.add(at, 'state', { to: 'testing' });
     }
@@ -811,9 +810,9 @@ export class Pipeline {
       }
       case 'tests': {
         // (what failed, found in the whole output: the failing tests by name first, then the start and end, and the file)
-        const after = events.filter((event) => event.kind === 'diff' && event.data.reason === 'tests' && event.data.files === 0 && event.seq > (lastTest?.seq ?? 0)).length;
-        const again = after
-          ? 'You changed nothing, so the tests were not run again: the same files fail the same way. Read what failed below, and the whole output in its file. Find the failing test, find why it fails, and change the code (or the test, when the test is what is wrong). If you cannot find it, say exactly what you looked at and what you found.'
+        const names = lastTest?.data.failures ?? [];
+        const again = lastTest?.data.rerun
+          ? `You changed nothing, so Relay ran the tests again on the same files, and they failed the same way: it is not a flaky test. What fails${names.length ? `: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ' and more' : ''}` : ' is below'}. Read what failed below, and the whole output in its file. Find the failing test, find why it fails, and change the code (or the test, when the test is what is wrong). If you cannot find it, say exactly what you looked at and what you found.`
           : `The project's tests failed on what you left (\`${lastTest?.data.command ?? test ?? 'the tests'}\`, exit code ${lastTest?.data.exit ?? 'none'}). Fix it. Relay runs them again when your reply ends.`;
         return [again, '```', (lastTest?.data.tail ?? '').slice(-8000), '```', tests].join('\n\n');
       }
@@ -1014,11 +1013,13 @@ export class Pipeline {
     const stamp = (await changes.snapshot(at.copy.path, { runId: run.id })) ?? '';
     const lastTest = plan.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
     const entered = events.filter((event): event is LogEvent<'state'> => event.kind === 'state' && event.data.to === 'testing').at(-1) as LogEvent<'state'>;
+    // (run again on the same files, its builder having changed nothing: once, to tell a flaky test from a real failure, `building`)
+    const rerun = entered.data.why === 'rerun';
     // (already run on exactly these files and passed: not run twice)
     const passed = lastTest && (lastTest.data.exit === 0 || lastTest.data.none) && lastTest.data.stamp === stamp;
     if (!passed && lastTest && lastTest.seq > entered.seq && !lastTest.data.cannotStart && lastTest.data.stamp === stamp) {
       // (it failed in this stay, and what followed was cut short: decided again from the same run)
-      return this.testsFailed(at, lastTest);
+      return rerun ? this.rerunFailed(at) : this.testsFailed(at, lastTest);
     }
     if (!passed) {
       // Its packages are made to fit its files first, by Relay (a slice that added a dependency, a copy brought up to
@@ -1051,14 +1052,20 @@ export class Pipeline {
         } else {
           const check = ran.check;
           // (what failed is found in the whole output, not its end: the failing tests by name, where each failed, and the file of all of it)
-          const test = this.add(at, 'test', { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp || stamp, ...(check.state === 'not_started' ? { cannotStart: true } : {}), passed: check.passCount, failed: check.failCount, ...(check.state === 'passed' ? {} : { tail: ran.report, ...(ran.failures.length ? { failures: ran.failures.slice(0, 50) } : {}), ...(ran.output ? { output: ran.output } : {}) }) });
+          const test = this.add(at, 'test', { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp || stamp, ...(rerun ? { rerun: true } : {}), ...(check.state === 'not_started' ? { cannotStart: true } : {}), passed: check.passCount, failed: check.failCount, ...(check.state === 'passed' ? {} : { tail: ran.report, ...(ran.failures.length ? { failures: ran.failures.slice(0, 50) } : {}), ...(ran.output ? { output: ran.output } : {}) }) });
           if (check.state === 'not_started') {
             // The command never ran the tests: the recipe's fault, not the slice's (rule 4). Never looked for again from here
             void newCore.runBaseline(project).catch(() => undefined);
             return this.holdForBaseline(at, `The project's tests could not be run in its copy: \`${check.command}\` could not start.`);
           }
           if (check.state !== 'passed') {
-            return this.testsFailed(at, test);
+            return rerun ? this.rerunFailed(at) : this.testsFailed(at, test);
+          }
+          if (rerun) {
+            // (they failed before on exactly these files, and pass now: a flaky test, named in the slice's list; it carries on)
+            const before = plan.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged && event.data.exit !== 0 && event.seq < test.seq).at(-1);
+            const names = before?.data.failures ?? [];
+            this.add(at, 'note', { text: `flaky: ${names.length ? names.slice(0, 3).map((name) => `"${name}"`).join(', ') + (names.length > 3 ? ' and more' : '') : 'the tests'} failed, then passed when run again on the same files` });
           }
         }
       }
@@ -1069,6 +1076,12 @@ export class Pipeline {
     if (round?.data.outcome === 'fixes') {
       this.add(at, 'approved', { why: 'fixes_made' });
     }
+    return true;
+  }
+
+  /** The tests run again on the same files failed again: not a flaky test. Its builder is given them by name once more (not a try of its own). */
+  private rerunFailed(at: At): boolean {
+    this.add(at, 'state', { to: 'building', why: 'tests' });
     return true;
   }
 

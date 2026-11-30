@@ -82,7 +82,7 @@ class Outputs implements CommandRunner {
   }
 }
 
-suite('A failing test the builder cannot find: named to it, not run again on the same files, then the owner is asked', function () {
+suite('A failing test the builder cannot find: run once more on the same files (a flaky one carries on), then named to it, then the owner is asked', function () {
   this.timeout(120000);
   let world: TestWorld;
   let runtime: Runtime;
@@ -110,10 +110,8 @@ suite('A failing test the builder cannot find: named to it, not run again on the
     useRecordsRoot((project) => path.join(project, '.relay'));
   });
 
-  test('the brief names the failing test though build output came after it; a builder that changes nothing is not tested again; after the second, the owner is asked with the test\'s name', async () => {
-    const outputs = new Outputs();
-    // (the baseline passes; the build's tests fail with the failure early and a build's output after it)
-    outputs.outputs = [{ code: 0, text: '206 passed' }, { code: 2, text: TIKTOK }];
+  /** Starts the slice on a project whose baseline passes, with the builder scripted: it builds, then changes nothing when asked to fix. */
+  async function build(outputs: Outputs) {
     world.commands = outputs;
     world.agents.Coder.onDispatch = [
       { write: { path: 'a.txt', text: 'built\n' }, unless: 'tests failed|You changed nothing|what it does now' },
@@ -126,6 +124,14 @@ suite('A failing test the builder cannot find: named to it, not run again on the
     const spec = '.relay/milestones/m1/01-parser.md';
     assert.equal((await runtime.request('slice.start', { specPath: spec, cwd: repo, agentName: 'Lead' })).ok, true);
     const events = () => ((record) => (record ? runtime.pipeline.log.of(record.id) : []))(runtime.sliceRecords.get(repo, spec));
+    return { events, runs: () => outputs.runs - runsAfterBaseline };
+  }
+
+  test('a real failure: the brief names the failing test though build output came after it; changing nothing, the tests run once more on the same files and fail again; given the tests by name it changes nothing again, and the owner is asked with the test\'s name', async () => {
+    const outputs = new Outputs();
+    // (the baseline passes; the build's tests fail with the failure early and a build's output after it, every time)
+    outputs.outputs = [{ code: 0, text: '206 passed' }, { code: 2, text: TIKTOK }];
+    const { events, runs } = await build(outputs);
     await waitFor('the slice to be held for the owner', () => heldOf(events())?.kind === 'owner', 60000);
     // The failing test is named in what the builder was given, and in the test's own event
     const test = events().find((event): event is LogEvent<'test'> => event.kind === 'test' && event.data.exit !== 0);
@@ -136,10 +142,13 @@ suite('A failing test the builder cannot find: named to it, not run again on the
     assert.equal(fixes.length, 2);
     assert.match(fixes[0].data.brief ?? '', /test_error_contract_wiring\.py::test_paused_collection_is_503/);
     assert.match(fixes[0].data.brief ?? '', /assert 500 == 503/);
-    assert.match(fixes[1].data.brief ?? '', /^You changed nothing, so the tests were not run again/);
-    // Never run again on the same files: one run for the build, none for the two fixes that changed nothing
-    assert.equal(outputs.runs - runsAfterBaseline, 1);
-    assert.deepEqual(events().filter((event) => event.kind === 'test').length, 1);
+    assert.match(fixes[1].data.brief ?? '', /^You changed nothing, so Relay ran the tests again on the same files, and they failed the same way: it is not a flaky test\. What fails: tests\/unit\/test_error_contract_wiring\.py::test_paused_collection_is_503\./);
+    // Run once more on the same files, and only once: the build's run, then the one rerun (not a try of the builder's)
+    assert.equal(runs(), 2);
+    const tests = events().filter((event): event is LogEvent<'test'> => event.kind === 'test');
+    assert.deepEqual(tests.map((one) => [one.data.exit, one.data.rerun ?? false]), [[2, false], [2, true]]);
+    assert.equal(tests[0].data.stamp, tests[1].data.stamp, 'on the same files');
+    assert.ok(!events().some((event) => event.kind === 'note' && /flaky/.test(event.data.text)));
     // The owner is asked, in plain words, with the test's name and the two named answers
     const held = heldOf(events());
     assert.match(held?.text ?? '', /the test "tests\/unit\/test_error_contract_wiring\.py::test_paused_collection_is_503" still fails on it, and Coder could not find why/);
@@ -148,5 +157,22 @@ suite('A failing test the builder cannot find: named to it, not run again on the
     assert.equal(asked.length, 1);
     assert.deepEqual((asked[0].payload.options as { label: string }[]).map((option) => option.label), ['Let Lead look at it', 'Stop this slice']);
     assert.equal(stateOf(events()), 'building');
+  });
+
+  test('a flaky failure: the builder changes nothing, the tests run once more on the same files and pass; the slice carries on, and a note in its list names the flaky test', async () => {
+    const outputs = new Outputs();
+    // (the baseline passes; the build's tests fail once, then pass on the same files)
+    outputs.outputs = [{ code: 0, text: '206 passed' }, { code: 2, text: TIKTOK }, { code: 0, text: '206 passed' }];
+    const { events, runs } = await build(outputs);
+    await waitFor('the slice to carry on past its tests', () => ['checking', 'merging', 'merged', 'done'].includes(stateOf(events()) as string) || !!heldOf(events()), 60000);
+    assert.ok(!heldOf(events()), 'nobody is asked');
+    const tests = events().filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged);
+    assert.deepEqual(tests.map((one) => [one.data.exit, one.data.rerun ?? false]), [[2, false], [0, true]]);
+    assert.equal(tests[0].data.stamp, tests[1].data.stamp, 'on the same files');
+    assert.ok(runs() >= 2);
+    const note = events().find((event): event is LogEvent<'note'> => event.kind === 'note' && /flaky/.test(event.data.text));
+    assert.equal(note?.data.text, 'flaky: "tests/unit/test_error_contract_wiring.py::test_paused_collection_is_503" failed, then passed when run again on the same files');
+    // (one fix was asked for; the rerun was not a try of the builder's)
+    assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build' && event.data.reason === 'tests').length, 1);
   });
 });
