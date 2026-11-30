@@ -705,7 +705,8 @@ export class ProductRuns {
         }
       })
       .filter((backup): backup is ProductBackup => !!backup)
-      .sort((a, b) => b.at - a.at);
+      // (two in the same millisecond: the one made second has the higher "-n" on its folder)
+      .sort((a, b) => b.at - a.at || backupSeq(b.id) - backupSeq(a.id));
   }
 
   /** Whether the project has data Relay can back up: files listed in its recipe, or a backup command. */
@@ -725,7 +726,22 @@ export class ProductRuns {
       return null;
     }
     const at = Date.now();
-    const id = `${new Date(at).toISOString().replace(/[:.]/g, '-')}`;
+    // (a folder of its own, always: two backups in the same millisecond, the one taken just before a restore and the
+    // one being restored, shared a folder, and the restore brought back what it was meant to undo)
+    const stamp = new Date(at).toISOString().replace(/[:.]/g, '-');
+    fs.mkdirSync(home, { recursive: true });
+    let id = stamp;
+    for (let n = 2; ; n++) {
+      try {
+        fs.mkdirSync(path.join(home, id));
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw error;
+        }
+        id = `${stamp}-${n}`;
+      }
+    }
     const dir = path.join(home, id);
     fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
     try {
@@ -1162,4 +1178,10 @@ function sizeOf(dir: string): number {
     total += entry.isDirectory() ? sizeOf(at) : entry.isFile() ? fs.statSync(at).size : 0;
   }
   return total;
+}
+
+/** Which of a millisecond's backups a folder is: 1 for the first, n for "<stamp>-n". */
+function backupSeq(id: string): number {
+  const match = /Z-(\d+)$/.exec(id);
+  return match ? Number(match[1]) : 1;
 }

@@ -1400,6 +1400,31 @@ suite('Review loop, checks and receipts', function () {
     assert.equal((await get()).backups?.length, 10, 'the last 10 are kept');
   });
 
+  test('two backups in the same millisecond each get a folder of their own, and a restore brings back the one asked for', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 10 }, () => ({ code: 0 })));
+    runtime = await world.start();
+    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', content: ['data'] }));
+    fs.mkdirSync(path.join(repo, 'data'));
+    fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'version one\n');
+    const get = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
+    const realNow = Date.now;
+    const frozen = realNow();
+    Date.now = () => frozen;
+    try {
+      await runtime.request('product.backup', { project: repo });
+      const first = (await get()).backups?.[0];
+      fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'version two, damaged\n');
+      // (the restore backs up the damaged data first, in the same millisecond as the backup it restores)
+      assert.deepEqual(value((await runtime.request('product.restore', { project: repo, id: first?.id as string })) as Outcome<{ problem: string | null }>), { problem: null });
+      assert.equal(fs.readFileSync(path.join(repo, 'data', 'app.db'), 'utf8'), 'version one\n');
+      const after = (await get()).backups ?? [];
+      assert.equal(new Set(after.map((backup) => backup.id)).size, 2, 'two folders');
+      assert.equal(after[0].why, 'Your data as it was before a restore', 'the one made second is listed first');
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   test("Docker Compose's list of services is read as each service's state and port, in either of its formats", () => {
     const lines = '{"Service":"db","State":"running","Publishers":[{"PublishedPort":5432}],"ExitCode":0}\n{"Service":"backup-trial","State":"exited","Publishers":[],"ExitCode":1}\n';
     assert.deepEqual(composeServices(lines), [
