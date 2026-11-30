@@ -171,10 +171,14 @@ export class Releases {
   sync(project: string): Promise<void> {
     return this.inLine(project, async () => {
       const recipe = this.recipe(project)?.recipe;
+      const milestones = (this.deps.roadmap(project) ?? []).filter((milestone) => milestone.key !== SIDE_REQUESTS.id);
       if (!recipe || recipe.kind === 'none') {
+        // (no recipe now: a release left ready or failed on a milestone given a slice since still goes)
+        for (const milestone of milestones.filter((one) => this.unmerged(project, one.key).length)) {
+          this.dropWaiting(this.get(project, milestone.key));
+        }
         return;
       }
-      const milestones = (this.deps.roadmap(project) ?? []).filter((milestone) => milestone.key !== SIDE_REQUESTS.id);
       const tags = this.deps.tagOf(project, milestones.map((milestone) => milestone.key));
       for (const milestone of milestones) {
         const slices = milestone.slices.map((specPath) => ({ specPath, merged: this.deps.slice(project, specPath) }));
@@ -183,10 +187,7 @@ export class Releases {
         const record = this.get(project, milestone.key);
         if (!complete) {
           // (a slice was added to it since: it is not ready as it stands)
-          if (record?.state === 'ready') {
-            this.deps.core.run('DELETE FROM releases WHERE id = ?', record.id);
-            this.deps.core.emit({ table: 'milestones', op: 'update', id: record.id });
-          }
+          this.dropWaiting(record);
           continue;
         }
         const holds = milestone.slices;
@@ -217,6 +218,20 @@ export class Releases {
     });
   }
 
+  /** A release ready or failed on a milestone that is not complete as it stands: it no longer waits, and goes. */
+  private dropWaiting(record: ReleaseRecord | undefined): void {
+    if (record?.state === 'ready' || record?.state === 'failed') {
+      this.deps.core.run('DELETE FROM releases WHERE id = ?', record.id);
+      this.deps.core.emit({ table: 'milestones', op: 'update', id: record.id });
+    }
+  }
+
+  /** The slices of a milestone not merged, as the roadmap stands now: none when it may be released. */
+  private unmerged(project: string, milestone: string): string[] {
+    const slices = (this.deps.roadmap(project) ?? []).find((one) => one.key === milestone)?.slices ?? [];
+    return slices.length ? slices.filter((specPath) => !this.deps.slice(project, specPath)) : ['(none planned)'];
+  }
+
   /** "Not yet": it stays ready, and is quiet. Its milestone's page still offers Release. */
   notYet(project: string, milestone: string): boolean {
     const record = this.get(project, milestone);
@@ -242,6 +257,12 @@ export class Releases {
       }
       if (!saved || saved.kind === 'none') {
         return 'Relay does not know how this project is released.';
+      }
+      // (checked again here, from the roadmap as it is now: a slice added since it was prepared is not left out)
+      const left = this.unmerged(project, milestone);
+      if (left.length) {
+        this.dropWaiting(before);
+        return `Not every slice of this milestone is merged yet (${left.map((specPath) => specPath.split('/').pop()?.replace(/\.md$/, '') ?? specPath).join(', ')}). It can be released once they are.`;
       }
       const { git, log } = this.deps;
       const remote = await remoteOf(git, project);

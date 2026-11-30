@@ -134,8 +134,11 @@ export function asksOf(dashboard: Dashboard | undefined): { key: string; ask: Ne
 /** The key of a milestone's release that waits for the owner's go (or failed). */
 export const releaseKey = (milestoneId: string): string => `release:${milestoneId}`;
 
-/** Whether a milestone's release waits on the owner: it is ready, or it failed, and they have not said "Not yet". */
-export const releaseWaits = (milestone: Pick<PlanMilestone, 'release'>): boolean => !!milestone.release && !milestone.release.notYet && (milestone.release.state === 'ready' || milestone.release.state === 'failed');
+/**
+ * Whether a milestone's release waits on the owner: it is ready, or it failed, and they have not said "Not yet".
+ * Decided on read from the milestone as it stands: one given a slice since it was prepared does not wait.
+ */
+export const releaseWaits = (milestone: Pick<PlanMilestone, 'release' | 'slices' | 'record'>): boolean => !!milestone.release && !milestone.release.notYet && (milestone.release.state === 'ready' || milestone.release.state === 'failed') && milestoneProgress(milestone).complete;
 
 /** The key of a usage limit that has stopped work: one for each AI tool. */
 export const limitKey = (runnerKind: string): string => `limit:${runnerKind}`;

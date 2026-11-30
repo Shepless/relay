@@ -57,7 +57,8 @@ suite('Release is the last step, and pull-request mode', function () {
   };
   const release = () => runtime.releases.get(repo, 'first');
   /** What needs the owner, by the one rule, from the release as the plan's milestone carries it. */
-  const needs = () => needsOf({ milestones: [{ id: 'first', title: 'First things', slices: [], release: runtime.releases.view(repo, 'first') }] } as unknown as Plan, undefined);
+  // (the milestone as the roadmap has it now: its slices, each as merged as its record says)
+  const needs = () => needsOf({ milestones: [{ id: 'first', title: 'First things', slices: ((world.milestones ?? []).find((one) => one.key === 'first')?.slices ?? []).map((specPath) => ({ specPath, checked: false, record: slice(specPath) })), release: runtime.releases.view(repo, 'first') }] } as unknown as Plan, undefined);
   const write = (file: string, text: string, mode?: number) => {
     fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
     fs.writeFileSync(path.join(repo, file), text, mode ? { mode } : {});
@@ -188,6 +189,24 @@ suite('Release is the last step, and pull-request mode', function () {
     assert.equal(value((await runtime.request('release.go', { project: repo, milestone: 'first' })) as Outcome<{ problem: string | null }>).problem, 'This milestone is not ready to release.');
     await runtime.releases.sync(repo);
     assert.equal(release()?.state, 'released');
+  });
+
+  test('a slice added to a milestone that is ready to release: Needs you no longer says ready, and Release refuses with why', async () => {
+    releaseScript('works');
+    runtime = await world.start();
+    value((await runtime.request('release.saveRecipe', { project: repo, recipe: { kind: 'command', command: './scripts/release.sh' }, from: 'it has a release script, scripts/release.sh' })) as Outcome<{ proved: unknown }>);
+    world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
+    const lead = await open();
+    await merged(lead, A, 'Add the sum');
+    await waitFor('its release to be prepared', () => release()?.state === 'ready');
+    assert.equal(needs().length, 1);
+    // Lead adds a slice to it; nothing about the slices table moved
+    world.milestones = [{ key: 'first', title: 'First things', slices: [A, B], titles: { [A]: 'Add the sum', [B]: 'Fix the rounding bug' } }];
+    assert.deepEqual(needs(), [], 'decided on read: it is not complete as it stands');
+    const said = value((await runtime.request('release.go', { project: repo, milestone: 'first' })) as Outcome<{ problem: string | null }>).problem;
+    assert.match(said ?? '', /^Not every slice of this milestone is merged yet \(02-fix\)\./);
+    assert.equal(there('tag', '--list').trim(), '', 'nothing was released');
+    assert.equal(release(), undefined, 'its ready release went');
   });
 
   test('"Release by itself": the milestone is released when its last slice is merged, with no card, and Relay says so afterwards in the project\'s chat', async () => {
