@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { BLOB_KEY, isBlobRef, type BlobRef } from '../../shared/blobRef';
+import { BLOB_KEY, SAME_KEY, isBlobRef, isSameOutput, type BlobRef, type SameOutput } from '../../shared/blobRef';
 
-export { BLOB_KEY, isBlobRef, previewOf, type BlobRef } from '../../shared/blobRef';
+export { BLOB_KEY, SAME_KEY, isBlobRef, isSameOutput, previewOf, type BlobRef, type SameOutput } from '../../shared/blobRef';
 
 /**
  * Big payloads out of the chat rows (docs/plans/performance.md, "Owner's morning", item 6). A pasted picture or a
@@ -15,9 +15,14 @@ export { BLOB_KEY, isBlobRef, previewOf, type BlobRef } from '../../shared/blobR
  * base64 `type`) of over `IMAGE_OVER` characters, in a message or a step; and any one text of over `TEXT_OVER`
  * characters in a step (what a tool was given or gave back). Message words (what was asked and answered, a summary,
  * a thought) are never moved: Copy reply, `chat_history` and the hand-over notes read them as they are.
+ *
+ * A step's output is kept once: an AI tool sends it twice, as what the chat shows (`content`) and as its own
+ * (`rawOutput`). Where the second is the first again (`sameOutputOf`), the row keeps only a mark of how to make it.
  */
-/** A text of a step longer than this goes to a file. */
-export const TEXT_OVER = 64 * 1024;
+/** A text of a step longer than this goes to a file (the owner, 2026-11-30: the store to shrink dramatically). */
+export const TEXT_OVER = 4 * 1024;
+/** A step's two copies of its output are kept once when they are at least this long. */
+export const SAME_OVER = 256;
 /** A picture longer than this (in base64 characters) goes to a file. */
 export const IMAGE_OVER = 4096;
 /** How much of a moved text stays in the row. */
@@ -52,6 +57,70 @@ function pieceOf(value: string, kind: 'image' | 'text'): Piece | undefined {
   return { bytes, ref: { [BLOB_KEY]: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, kind, preview: value.slice(0, PREVIEW_CHARS) } };
 }
 
+/** The texts of a step's `content`, in order (a block that is not text makes it none: nothing to compare). */
+function contentTexts(content: unknown): string[] | undefined {
+  if (!Array.isArray(content) || !content.length) {
+    return undefined;
+  }
+  const texts: string[] = [];
+  for (const piece of content as { type?: unknown; content?: { type?: unknown; text?: unknown } }[]) {
+    if (piece?.type !== 'content' || piece.content?.type !== 'text' || typeof piece.content.text !== 'string') {
+      return undefined;
+    }
+    texts.push(piece.content.text);
+  }
+  return texts;
+}
+
+/** A step's own output made again from what the chat shows of it, by its mark. Undefined when it cannot be. */
+export function outputFrom(content: unknown, mark: SameOutput): unknown {
+  const texts = contentTexts(content);
+  if (!texts) {
+    return undefined;
+  }
+  if (mark[SAME_KEY] === 'texts') {
+    return texts.map((text) => ({ type: 'text', text }));
+  }
+  if (texts.length !== 1) {
+    return undefined;
+  }
+  const [text] = texts;
+  const before = mark.before ?? '';
+  const after = mark.after ?? '';
+  return text.startsWith(before) && text.endsWith(after) && text.length >= before.length + after.length ? text.slice(before.length, text.length - after.length) : undefined;
+}
+
+/**
+ * How a step's own output (`rawOutput`) is made again from what the chat shows of it (`content`), when it is the same
+ * text: that text (`text`), or inside a fence the tool put round it (`text`, with what is before and after), or the
+ * same texts as blocks of its own (`texts`). Undefined when it is anything else, or short: then it is kept as it is.
+ * Every mark is checked by making the output again from it, exactly.
+ */
+export function sameOutputOf(payload: Record<string, unknown>): SameOutput | undefined {
+  const raw = payload.rawOutput;
+  const texts = contentTexts(payload.content);
+  if (!texts || raw === undefined || isSameOutput(raw)) {
+    return undefined;
+  }
+  const candidates: SameOutput[] = [];
+  if (typeof raw === 'string' && raw.length >= SAME_OVER && texts.length === 1) {
+    const at = texts[0].indexOf(raw);
+    if (at >= 0) {
+      const before = texts[0].slice(0, at);
+      const after = texts[0].slice(at + raw.length);
+      // (only a fence or nothing round it: never a text that merely holds the output somewhere inside it)
+      if (before.length <= 40 && after.length <= 10) {
+        candidates.push({ [SAME_KEY]: 'text', ...(before ? { before } : {}), ...(after ? { after } : {}) });
+      }
+    }
+  }
+  if (Array.isArray(raw) && raw.length === texts.length && texts.join('').length >= SAME_OVER) {
+    candidates.push({ [SAME_KEY]: 'texts' });
+  }
+  const wanted = JSON.stringify(raw);
+  return candidates.find((mark) => JSON.stringify(outputFrom(payload.content, mark)) === wanted);
+}
+
 const isImageHolder = (holder: Record<string, unknown>): boolean =>
   typeof holder.mimeType === 'string' || typeof holder.media_type === 'string' || holder.type === 'image' || holder.type === 'base64';
 
@@ -65,6 +134,11 @@ export function splitPayload(kind: string, payload: Record<string, unknown>): { 
   }
   const pieces: Piece[] = [];
   const texts = kind === 'tool_call';
+  // (a step's output kept once: its own copy made again from the chat's when it is read)
+  const same = texts ? sameOutputOf(payload) : undefined;
+  if (same) {
+    payload = { ...payload, rawOutput: same };
+  }
   const walk = (value: unknown, holder: Record<string, unknown> | undefined, key: string | undefined): unknown => {
     if (typeof value === 'string') {
       const image = key === 'data' && holder !== undefined && isImageHolder(holder) && value.length > IMAGE_OVER;
@@ -84,7 +158,7 @@ export function splitPayload(kind: string, payload: Record<string, unknown>): { 
       });
       return changed ? out : value;
     }
-    if (typeof value === 'object' && value !== null && !isBlobRef(value)) {
+    if (typeof value === 'object' && value !== null && !isBlobRef(value) && !isSameOutput(value)) {
       const record = value as Record<string, unknown>;
       let out: Record<string, unknown> | undefined;
       for (const [name, one] of Object.entries(record)) {
@@ -269,10 +343,19 @@ export class Blobs {
 }
 
 /**
- * The one way a reader gets an item's whole payload back: each reference replaced by what it stands for. A file that
- * is missing (it should never be) leaves the start of its text, or an empty picture, and is told to `missing`.
+ * The one way a reader gets an item's whole payload back: each reference replaced by what it stands for, and a step's
+ * own output made again from what the chat shows. A file that is missing (it should never be) leaves the start of its
+ * text, or an empty picture, and is told to `missing`.
  */
-export function joinPayload(payload: Record<string, unknown>, blobs: Blobs, missing?: (hash: string) => void): Record<string, unknown> {
+export function joinPayload(payload: Record<string, unknown>, blobs: Blobs | undefined, missing?: (hash: string) => void): Record<string, unknown> {
+  const joined = blobs ? joinFiles(payload, blobs, missing) : payload;
+  if (!isSameOutput(joined.rawOutput)) {
+    return joined;
+  }
+  return { ...joined, rawOutput: outputFrom(joined.content, joined.rawOutput) };
+}
+
+function joinFiles(payload: Record<string, unknown>, blobs: Blobs, missing?: (hash: string) => void): Record<string, unknown> {
   const walk = (value: unknown): unknown => {
     if (isBlobRef(value)) {
       const read = blobs.read(value);

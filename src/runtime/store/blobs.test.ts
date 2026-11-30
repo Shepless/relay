@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import type { Item, Session } from '../../shared/contracts/journal';
 import { chatHistory } from '../sessions/history';
 import { TestWorld } from '../testing/harness';
-import { BLOB_KEY, Blobs, ORPHAN_AGE_MS, TEXT_OVER } from './Blobs';
+import { BLOB_KEY, Blobs, ORPHAN_AGE_MS, SAME_KEY, TEXT_OVER, sameOutputOf } from './Blobs';
 import { JournalStore } from './JournalStore';
 import { MOVED_KEY, movePayloads, payloadsMoved, reclaimSpace, sweepBlobs } from './payloadMove';
 import { StoreCore } from './StoreCore';
@@ -75,7 +75,8 @@ suite('Big payloads out of the chat rows', function () {
     const before = storeBytes(world.storePath);
     journal.blobs = new Blobs(path.join(world.dir, 'blobs'));
     const moved = await movePayloads({ core, blobs: journal.blobs, stopped: () => false, pause: async () => undefined });
-    assert.deepEqual([moved.done, moved.moved], [true, 6 * 5]);
+    // (the pictures and long outputs, and each small step whose output is kept once)
+    assert.deepEqual([moved.done, moved.moved], [true, 6 * (5 + 100)]);
     assert.equal(payloadsMoved(core), true);
     assert.equal(reclaimSpace(core), 'vacuumed', 'a store made with auto_vacuum none is rewritten once, in place');
     const after = storeBytes(world.storePath);
@@ -112,10 +113,12 @@ suite('Big payloads out of the chat rows', function () {
     journal.setTurnState(turn.id, 'running');
     journal.setTurnState(turn.id, 'ended');
     journal.blobs = blobs;
+    // (a chat read whole is given each step as its row keeps it, and reads the step whole when it is unfolded: here, every one)
+    const unfolded = (answer: unknown) => ((read) => ({ ...read, value: { ...read.value, items: read.value.items.map((item) => journal.full(item)) } }))(answer as { ok: true; value: { items: Item[] } });
     const readers = async () => ({
-      transcript: await runtime.request('session.transcript', { sessionId: chat.id }),
+      transcript: unfolded(await runtime.request('session.transcript', { sessionId: chat.id })),
       slim: await runtime.request('session.transcript', { sessionId: chat.id, slim: true }),
-      since: await runtime.request('session.transcript', { sessionId: chat.id, afterUpdatedAt: 0 }),
+      since: unfolded(await runtime.request('session.transcript', { sessionId: chat.id, afterUpdatedAt: 0 })),
       item: await runtime.request('session.item', { sessionId: chat.id, itemId: 'log' }),
       history: chatHistory(journal.listItems(chat.id), {}),
       note: runtime.sessions.noteFromRecords(chat.id),
@@ -127,6 +130,11 @@ suite('Big payloads out of the chat rows', function () {
     const big = rowBytes();
     const moved = await movePayloads({ core: runtime['core'], blobs, stopped: () => false });
     assert.equal(moved.moved, 4, 'the message, the picture read, the long output and the long command');
+    // Opening the chat reads its picture, and no step's file
+    blobs.reads = 0;
+    await runtime.request('session.transcript', { sessionId: chat.id });
+    await runtime.request('session.transcript', { sessionId: chat.id, slim: true });
+    assert.equal(blobs.reads, 2, 'the picture, once for each');
     assert.ok(rowBytes() < big / 20, `${big} → ${rowBytes()} bytes in the rows`);
     assert.equal(blobsOf().length, 3, 'one file for the picture (in the message and twice in the step), one for the output, one for the command');
     // Lists and the Dashboard read rows as they are, never a file
@@ -136,9 +144,12 @@ suite('Big payloads out of the chat rows', function () {
     assert.equal(blobs.reads, 0);
     assert.deepEqual(await readers(), before);
     // A row keeps where its piece is and the start of a text
-    const row = JSON.parse(runtime['core'].get<{ json: string }>("SELECT payload_json AS json FROM items WHERE item_id = 'log'")?.json ?? '{}') as { rawOutput: Record<string, unknown> };
-    assert.deepEqual(Object.keys(row.rawOutput).sort(), [BLOB_KEY, 'kind', 'preview', 'size'].sort());
-    assert.equal(row.rawOutput.preview, long.slice(0, 2000));
+    const row = JSON.parse(runtime['core'].get<{ json: string }>("SELECT payload_json AS json FROM items WHERE item_id = 'log'")?.json ?? '{}') as { content: { content: { text: Record<string, unknown> } }[]; rawOutput: Record<string, unknown> };
+    const ref = row.content[0].content.text;
+    assert.deepEqual(Object.keys(ref).sort(), [BLOB_KEY, 'kind', 'preview', 'size'].sort());
+    assert.equal(ref.preview, long.slice(0, 2000));
+    // (and the step's own copy of its output, the same text, is kept once: a mark of how to make it)
+    assert.deepEqual(row.rawOutput, { [SAME_KEY]: 'text' });
     // The message is sent to its agent again with its picture whole (as when a chat carries on after a limit)
     const runningTurn = value(journal.createTurn({ sessionId: chat.id, source: 'user' }));
     const promptFor = (runtime.sessions as unknown as { promptFor(sessionId: string, turn: unknown, live: unknown): { parts: { type: string; data?: string }[] } }).promptFor.bind(runtime.sessions);
@@ -248,6 +259,55 @@ suite('Big payloads out of the chat rows', function () {
     const memory = new JournalStore(new StoreCore({ path: ':memory:' }));
     assert.equal(memory.blobs, undefined);
     core.close();
+  });
+
+  test('a step\'s output is kept once: the same text, in a fence, or as blocks of its own; anything else as it is; made again exactly', () => {
+    const core = new StoreCore({ path: world.storePath, clock: world.clock, ids: world.ids });
+    const journal = new JournalStore(core);
+    journal.blobs = new Blobs(path.join(world.dir, 'blobs'));
+    journal.createSession({ id: 's', agentName: 'Lead', runnerKind: 'fake' });
+    const text = output(3000, 'kept once');
+    const asContent = (shown: string) => [{ type: 'content', content: { type: 'text', text: shown } }];
+    const cases: Record<string, Record<string, unknown>> = {
+      same: { callId: 'a', content: asContent(text), rawOutput: text },
+      fenced: { callId: 'b', content: asContent(`\`\`\`console\n${text}\n\`\`\``), rawOutput: text },
+      blocks: { callId: 'c', content: asContent(text), rawOutput: [{ type: 'text', text }] },
+      other: { callId: 'd', content: asContent(text), rawOutput: { output: text, exit: 0 } },
+      inside: { callId: 'e', content: asContent(`${'a long preface that is no fence at all, '.repeat(3)}${text}`), rawOutput: text },
+      short: { callId: 'f', content: asContent('ok'), rawOutput: 'ok' },
+    };
+    const marks = Object.fromEntries(Object.entries(cases).map(([name, payload]) => [name, sameOutputOf(payload)?.[SAME_KEY] ?? null]));
+    assert.deepEqual(marks, { same: 'text', fenced: 'text', blocks: 'texts', other: null, inside: null, short: null });
+    for (const [name, payload] of Object.entries(cases)) {
+      journal.upsertItem({ sessionId: 's', itemId: name, kind: 'tool_call', payload });
+      assert.deepEqual(journal.full(journal.getItem('s', name) as Item).payload, payload, name);
+    }
+    assert.ok((core.get<{ n: number }>("SELECT octet_length(payload_json) AS n FROM items WHERE item_id = 'same'")?.n ?? 0) < JSON.stringify(text).length + 200, 'the text once');
+    // A later update of what the chat shows alone: the step's own output stays what it was
+    journal.upsertItem({ sessionId: 's', itemId: 'same', kind: 'tool_call', payload: { content: asContent('changed') }, mode: 'merge' });
+    assert.deepEqual(journal.full(journal.getItem('s', 'same') as Item).payload, { callId: 'a', content: asContent('changed'), rawOutput: text });
+    core.close();
+  });
+
+  test('opening a chat of 360 steps reads no step\'s file; a step unfolded reads its own', async () => {
+    const runtime = world.open();
+    const journal = runtime.journal;
+    const blobs = journal.blobs as Blobs;
+    journal.createSession({ id: 'long', agentName: 'Coder', runnerKind: 'generic', cwd: world.dir });
+    for (let n = 0; n < 360; n++) {
+      journal.upsertItem({ sessionId: 'long', itemId: `step${n}`, kind: 'tool_call', payload: textCall(`c${n}`, output(10 * 1024, `s${n}`)) });
+    }
+    assert.equal(blobsOf().length, 360);
+    blobs.reads = 0;
+    const whole = ((await runtime.request('session.transcript', { sessionId: 'long' })) as unknown as { value: { items: Item[] } }).value;
+    const slim = ((await runtime.request('session.transcript', { sessionId: 'long', slim: true })) as unknown as { value: { items: Item[] } }).value;
+    await runtime.request('dashboard.get', {});
+    await runtime.request('sessions.list', {});
+    assert.equal(blobs.reads, 0);
+    assert.deepEqual([whole.items.length, slim.items.length], [360, 360]);
+    const unfolded = ((await runtime.request('session.item', { sessionId: 'long', itemId: 'step7' })) as unknown as { value: Item }).value;
+    assert.equal(blobs.reads, 1);
+    assert.equal(unfolded.payload.rawOutput, output(10 * 1024, 's7'));
   });
 
   test('what the engine does a moment after it starts: the rows moved, the files no row names cleared, and the room given back once nothing is written', async () => {

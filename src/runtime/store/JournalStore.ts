@@ -2,7 +2,7 @@ import type { Item, ItemKind, Session, SessionState, Turn, TurnSource, TurnState
 import { ok, refuse, type Outcome, type StoreCore } from './StoreCore';
 import { SESSION_TRANSITIONS, TURN_TRANSITIONS, isTerminal } from './transitions';
 import { FIRST_LINE_CHARS } from './migrations';
-import { joinPayload, splitPayload, type Blobs } from './Blobs';
+import { isSameOutput, joinPayload, splitPayload, type Blobs } from './Blobs';
 
 const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind, runner_session_id AS runnerSessionId,
   worktree_id AS worktreeId, parent_session_id AS parentSessionId, dispatch_id AS dispatchId, state, cwd,
@@ -51,7 +51,7 @@ export class JournalStore {
   private stored(kind: ItemKind, payload: Record<string, unknown>): string {
     if (this.blobs) {
       const split = splitPayload(kind, payload);
-      if (split.pieces.length) {
+      if (split.payload !== payload) {
         this.blobs.writeSync(split.pieces);
         return JSON.stringify(split.payload);
       }
@@ -60,12 +60,14 @@ export class JournalStore {
   }
 
   /**
-   * The one way a reader gets an item whole: each moved piece (a picture, a long tool output) read back from its file.
-   * For what shows or sends that piece: the chat's transcript, a message sent again to its agent, one item asked for.
-   * A list, the Dashboard and the plan read rows as they are, and never a file.
+   * The one way a reader gets an item whole: each moved piece (a picture, a long tool output) read back from its file,
+   * and a step's own output made again. For what shows or sends that piece: one item asked for (a step the owner
+   * unfolds), a message sent again to its agent, and the chat's transcript, which reads its pictures but no step
+   * (`steps: false`: a step is sent as its row keeps it, with the start of each long text, and read whole when it
+   * is unfolded). A list, the Dashboard and the plan read rows as they are, and never a file.
    */
-  full(item: Item): Item {
-    if (!this.blobs) {
+  full(item: Item, read: { steps?: boolean } = {}): Item {
+    if (read.steps === false && item.kind === 'tool_call') {
       return item;
     }
     const payload = joinPayload(item.payload, this.blobs, (hash) => this.core.log.warn('store.blob_missing', { sessionId: item.sessionId, itemId: item.itemId, hash }));
@@ -307,7 +309,9 @@ export class JournalStore {
         this.core.log.warn('store.item_kind_change_refused', { sessionId: input.sessionId, itemId, from: existing.kind, to: input.kind });
         return refuse('conflict', `item ${itemId} is a ${existing.kind}; it cannot become a ${input.kind}`);
       }
-      const payload = input.mode === 'merge' ? { ...existing.payload, ...input.payload } : input.payload;
+      // (a step's own output kept once is made from what the chat shows: when only that changes, its own output is made first, as it was)
+      const base = input.mode === 'merge' && isSameOutput(existing.payload.rawOutput) && 'content' in input.payload && !('rawOutput' in input.payload) ? this.full(existing).payload : existing.payload;
+      const payload = input.mode === 'merge' ? { ...base, ...input.payload } : input.payload;
       this.core.run(
         `UPDATE items SET payload_json = ?, hidden = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND item_id = ?`,
         this.stored(input.kind, payload),

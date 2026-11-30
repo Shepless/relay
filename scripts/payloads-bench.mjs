@@ -73,9 +73,19 @@ const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length 
       }
     });
   }
+  // (and one long chat, to time its opening: 360 steps of the store's usual size, with a reply after every ninth)
+  journal.createSession({ id: "long", agentName: "Coder", runnerKind: "generic", cwd: dir });
+  core.transaction(() => {
+    for (let i = 0; i < 360; i++) {
+      journal.upsertItem({ sessionId: "long", kind: "tool_call", payload: shape.find((part) => part.kind === "tool_call" && part.count === n(8776)).make(100000 + i) });
+      if (i % 9 === 8) {
+        journal.upsertItem({ sessionId: "long", kind: "assistant_message", payload: { text: words(970, `reply ${i}`) } });
+      }
+    }
+  });
   core.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   core.close();
-  console.log(`made: ${written} items`);
+  console.log(`made: ${written} items, and a chat of 360 steps`);
 }
 
 const logged = [];
@@ -94,8 +104,30 @@ const startTimes = async () => {
   return times;
 };
 
-const before = { store: sizeOf(["relay.db", "relay.db-wal"]), start: await startTimes() };
-console.log(`before: store ${mb(before.store)}; start ${before.start.map((ms) => ms.toFixed(0)).join(", ")} ms`);
+/** Opening the long chat as the app does (`slim`) and as a chat read whole: ms, median of 7, and the files read. */
+const chatOpen = async () => {
+  const runtime = open();
+  await runtime.start();
+  const blobs = runtime.journal.blobs;
+  const time = async (slim) => {
+    const times = [];
+    let bytes = 0;
+    for (let run = 0; run < 7; run++) {
+      const at = performance.now();
+      const answer = await runtime.request("session.transcript", { sessionId: "long", ...(slim ? { slim: true } : {}) });
+      times.push(performance.now() - at);
+      bytes = JSON.stringify(answer).length;
+    }
+    return { ms: Math.round(median(times) * 10) / 10, kb: Math.round(bytes / 1024) };
+  };
+  blobs.reads = 0;
+  const result = { app: await time(true), whole: await time(false), filesRead: blobs.reads };
+  await runtime.shutdown();
+  return result;
+};
+
+const before = { store: sizeOf(["relay.db", "relay.db-wal"]), start: await startTimes(), chat: await chatOpen() };
+console.log(`before: store ${mb(before.store)}; start ${before.start.map((ms) => ms.toFixed(0)).join(", ")} ms; open the 360-step chat ${JSON.stringify(before.chat)}`);
 
 // 2. The move, as the engine does it a moment after its start
 const runtime = open();
@@ -108,7 +140,8 @@ clearInterval(alive);
 const tookMs = performance.now() - at;
 await runtime.shutdown();
 const reclaim = logged.find((line) => line.event === "store.space_reclaimed")?.facts;
-const after = { store: sizeOf(["relay.db", "relay.db-wal"]), blobs: folderBytes(path.join(dir, "blobs")), files: fs.readdirSync(path.join(dir, "blobs")).length, start: await startTimes() };
+const after = { store: sizeOf(["relay.db", "relay.db-wal"]), blobs: folderBytes(path.join(dir, "blobs")), files: fs.readdirSync(path.join(dir, "blobs")).length, start: await startTimes(), chat: await chatOpen() };
 console.log(JSON.stringify({ tidied, moveAndReclaimMs: Math.round(tookMs), reclaim }));
 console.log(`after: store ${mb(after.store)} (${((1 - after.store / before.store) * 100).toFixed(0)}% smaller); files ${after.files}, ${mb(after.blobs)}; start ${after.start.map((ms) => ms.toFixed(0)).join(", ")} ms`);
+console.log(`open the 360-step chat: before ${JSON.stringify(before.chat)}, after ${JSON.stringify(after.chat)}`);
 console.log(`start, median: before ${median(before.start).toFixed(0)} ms, after ${median(after.start).toFixed(0)} ms`);

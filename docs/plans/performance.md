@@ -347,7 +347,7 @@ random bytes, 600 chats; `scripts/payloads-bench.mjs`), on this Mac, VS Code's E
 The same with the text limit at 16 KB: 54% smaller. **The store does not shrink by 80% with this rule**: on this
 shape what is left in the rows is mostly steps of 4 to 64 KB, each output held twice (the chat's copy, `content`, and
 the tool's, `rawOutput`). Read on the real store, moving every text of a step over 4 KB would take out about 83%
-(424 of 471 MB, before JSON's escaping). Not done here, for the owner to decide: a lower limit, or keeping a step's
+(424 of 471 MB, before JSON's escaping). Done in the second pass below; first left for the owner to decide: a lower limit, or keeping a step's
 output once (one file for both copies already happens when both are moved: they are the same bytes). In the tests, a
 store of 4 MB pictures, 1 MB outputs and many small items shrinks by more than 80%.
 
@@ -355,3 +355,26 @@ The first start of each run of the bench is slower (1.4 to 2.2 s), the first aft
 naming the chats from before chats had titles, which is done once; the medians are of all three.
 
 Not yet measured on the owner's real store, or in the running app.
+
+**Second pass, the same day** (the coordinator, for the owner: "the store to shrink dramatically"):
+- A step's output is kept once. Where `rawOutput` is the text `content` shows (as it is, inside a fence the tool put
+  round it, or as text blocks of its own), the row keeps a mark of how to make it again, checked exactly when it is
+  written; `JournalStore.full` makes it. Rows written before are gone through again (`payloads.moved.2`).
+- The limit for a step's texts is 4 KB (64 KB before). Message, reply, thought and summary words still never move;
+  the preview is still a text's first 2,000 characters, so lists and the app's chat look the same.
+- Opening a chat reads no step's file. The transcript sends a step as its row keeps it (the preview of each long
+  text) and reads only its pictures; a step is read whole (`session.item`) when the owner unfolds it (`ToolRow`).
+  The Dashboard, lists and the plan read none (tested, with a chat of 360 steps in files: no read on opening it,
+  one on unfolding a step).
+
+The same made-up store of wan-editor's shape (plus one chat of 360 steps of its usual size), the same Mac:
+
+| | before | after the move |
+|---|---|---|
+| Store (`relay.db` + WAL) | 508.0 MB | 80.2 MB (84% smaller) |
+| Files in `blobs/` | none | 9,886, 220.8 MB |
+| Engine start (open + `start`), median of 3 | 89 ms | 37 ms |
+| Opening the 360-step chat as the app does (slim), median of 7 | 8.1 ms, 156 KB | 1.6 ms, 156 KB |
+| Opening it read whole (a chat in a tab of its own) | 10.1 ms, 7,313 KB | 1.5 ms, 980 KB |
+| Step files read on opening it | 0 | 0 |
+| The move, the sweep and the VACUUM, in the background | | 70 s (26,038 rows in batches, the engine free between), of which the VACUUM 0.45 s |

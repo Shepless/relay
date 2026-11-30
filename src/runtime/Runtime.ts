@@ -1277,8 +1277,9 @@ export class Runtime {
         }
         // (an open chat asks only for what was written since its newest item; the totals tell it if it missed anything)
         const items = params.afterUpdatedAt === undefined ? journal.listItems(session.id, params.afterOrdinal) : journal.listItemsSince(session.id, params.afterUpdatedAt);
-        // (what the chat shows whole: a picture, and in a chat read whole a step's output, read back from its file)
-        return { session, turns: journal.listTurns(session.id), items: items.map((item) => journal.full(params.slim ? slimItem(item) : item)), draft: journal.getDraft(session.id), total: journal.itemTotals(session.id) };
+        // (what the chat shows whole: its pictures, read back from their files. Never a step's: a long chat is hundreds,
+        // and a step's output is read whole only when it is unfolded, by `session.item`)
+        return { session, turns: journal.listTurns(session.id), items: items.map((item) => journal.full(params.slim ? slimItem(item) : item, { steps: false })), draft: journal.getDraft(session.id), total: journal.itemTotals(session.id) };
       },
       'session.item': (params) => ((item) => item && journal.full(item))(journal.getItem(params.sessionId, params.itemId)),
       'session.open': async (params) => {

@@ -1,4 +1,4 @@
-import { BLOB_KINDS, IMAGE_OVER, ORPHAN_AGE_MS, refsInJson, splitPayload, type Blobs } from './Blobs';
+import { BLOB_KINDS, ORPHAN_AGE_MS, refsInJson, splitPayload, type Blobs } from './Blobs';
 import type { StoreCore } from './StoreCore';
 
 /**
@@ -12,7 +12,10 @@ import type { StoreCore } from './StoreCore';
  * own pieces). A file written for a row that was then not rewritten is named by nothing, and the sweep
  * (`sweepBlobs`) removes it later. The row keeps its revision and its time: what it holds is the same.
  */
-export const MOVED_KEY = 'payloads.moved';
+// (`.2`: the rule of 2026-11-30, steps' texts over 4 KB and their output kept once; a store moved by the first rule is gone through again)
+export const MOVED_KEY = 'payloads.moved.2';
+/** Rows smaller than this have nothing to move or keep once. */
+const ROW_OVER = 1024;
 export const BATCH = 200;
 export const BATCH_BYTES = 16 * 1024 * 1024;
 
@@ -73,7 +76,7 @@ export async function movePayloads(deps: MoveDeps): Promise<{ rows: number; move
     const found = core.all<{ id: number; bytes: number }>(
       `SELECT rowid AS id, octet_length(payload_json) AS bytes FROM items WHERE rowid > ? AND kind IN (${KINDS}) AND octet_length(payload_json) > ? ORDER BY rowid LIMIT ?`,
       at.to,
-      IMAGE_OVER,
+      ROW_OVER,
       limit,
     );
     if (!found.length) {
@@ -103,7 +106,7 @@ export async function movePayloads(deps: MoveDeps): Promise<{ rows: number; move
         continue;
       }
       const split = splitPayload(row.kind, payload);
-      if (!split.pieces.length) {
+      if (split.payload === payload) {
         continue;
       }
       await blobs.write(split.pieces);
