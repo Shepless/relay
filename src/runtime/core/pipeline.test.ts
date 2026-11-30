@@ -552,6 +552,18 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(kinds().some((kind) => kind === 'build:tests'), false, 'its builder was never sent to fix it');
   });
 
+  test('the test command cannot start in the slice\'s copy only, though the baseline passes: after 3 tries the owner is asked, with named buttons, not held for ever', async () => {
+    await startOn();
+    // (it starts on the project itself, and never in the slice's copy)
+    tests.decide = (cwd) => (/\/baseline$/.test(cwd) ? { code: 0 } : { code: 127, tail: 'sh: npm: command not found\n' });
+    await build();
+    await held('owner');
+    assert.equal(kinds().filter((kind) => kind === 'test:cannot start').length, 3, kinds().join(' '));
+    const [question] = questions();
+    assert.match(String(question?.payload.title), /could not start in "[^"]+"'s copy, 3 times/);
+    assert.deepEqual((question?.payload.options as { label: string }[]).map((option) => option.label), ['Let Lead look at it', 'Stop this slice']);
+  });
+
   test('a failure the project shows without the slice is the recipe\'s too: main is tested again before the builder is asked', async () => {
     await startOn();
     // (main moved since the baseline was proven: another tool committed there)

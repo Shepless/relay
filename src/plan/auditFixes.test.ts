@@ -153,16 +153,24 @@ suite('The audit of v2.0.0, fixed: a slice of the new core, end to end', functio
     assert.equal(said.value.some((entry) => entry.text.startsWith('did not build it, on purpose: Not built, on purpose')), true);
     // Put back to Planned: its job stopped, its copy removed, and every screen reads it as Planned
     const copy = runtime.orchestration.getRun(record(spec)?.runId as string)?.worktreeId as string;
+    const id = record(spec)?.id;
     assert.equal(await plan.putBack(spec), null);
-    assert.equal(stateOf(events(spec)), 'planned');
-    assert.equal(record(spec)?.runId, null);
+    // (its stored row is kept for its history, and reads as Planned to every reader: no record, not "stopped")
+    assert.equal(record(spec), undefined);
+    const sliceState = (runtime.fullRuns as unknown as { deps: { sliceState(project: string, specPath: string): string | undefined } }).deps.sliceState;
+    assert.equal(sliceState(repo, spec), undefined, 'Runtime.sliceState reads it as Planned');
+    const after = (await runtime.request('slice.activity', { project: repo, specPath: spec })) as { ok: true; value: unknown[] };
+    assert.deepEqual(after.value, [], 'its Activity is a Planned slice\'s');
+    assert.equal(stateOf(runtime.pipeline.log.of(id as string)), 'planned');
     assert.equal(runtime.worktrees?.get(copy)?.state, 'removed');
     assert.deepEqual(questions(), [], 'its question is closed');
     const planned = sliceOf(plan, spec);
     assert.deepEqual([planned?.record, planned?.line], [null, 'Plan · ready to build']);
     assert.deepEqual(runtime.pipeline.log.unfinished(), [], 'nothing for the pipeline to move');
-    // Built again later: from its plan, as a new build, and merged
+    // Built again later: from its plan, as a new build (its kept row taken up again by attach), and merged
     assert.equal((await plan.build(spec)).problem, null);
+    await waitFor('its record to be taken up again', () => !!record(spec));
+    assert.equal(record(spec)?.id, id, 'the same record, with its history');
     await merged(spec);
     assert.equal(git('show', 'main:a.txt'), 'built');
     assert.equal(builds(spec).length, 2);
@@ -275,6 +283,11 @@ suite('The audit of v2.0.0, fixed: a slice of the new core, end to end', functio
     assert.equal(runtime.pipeline.ownsRun(record(spec)?.runId as string), true);
     await plan.putBack(spec);
     assert.deepEqual(runtime.coreInFlight(repo), []);
+    // A put-back slice deleted: its kept row and its history go cleanly with it
+    const core = (runtime as unknown as { core: { get<T>(sql: string, ...args: unknown[]): T | undefined } }).core;
+    assert.ok(core.get('SELECT id FROM slices WHERE project = ? AND spec_path = ?', repo, spec), 'its row is kept while put back');
+    runtime.sliceRecords.forget(repo, spec);
+    assert.equal(core.get('SELECT id FROM slices WHERE project = ? AND spec_path = ?', repo, spec), undefined);
   });
 
   // ---- 9. A superseded copy is removed once -----------------------------------------------------------------------

@@ -41,10 +41,12 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
   const upkeepOf = (name: string) => {
     const running = active.get(name);
     const waiting = queue.find((entry) => entry.topic === name);
+    // (with no deep research a day, a deep entry is not waiting for anything: it says so)
+    const off = waiting?.kind === 'deep' && upkeepSettings().deepPerDay === 0;
     return running
       ? { state: 'running' as const, kind: running.kind, why: '', since: running.since, sessionId: running.sessionId ?? null }
       : waiting
-        ? { state: 'waiting' as const, kind: waiting.kind, why: waiting.why, since: null, sessionId: null }
+        ? { state: 'waiting' as const, kind: waiting.kind, why: off ? 'Deep research is off in Settings, so it does not start by itself.' : waiting.why, since: null, sessionId: null, ...(off ? { off: true } : {}) }
         : { state: 'none' as const, kind: null, why: '', since: null, sessionId: null };
   };
   const today = () => new Date().toISOString().slice(0, 10);
@@ -60,6 +62,22 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
     saveQueue();
   };
   const flagsOf = (name: string): Flag[] => issues.filter((issue) => issue.area === name && issue.kind !== 'notes').map((issue) => ({ kind: issue.kind, ref: issue.ref, text: issue.text }));
+  /**
+   * Each waiting entry made again from its cause (`planFor`, the one rule) as things stand now: an
+   * entry whose plan has gone (the flags were dealt with, the topic was filled in, the topic is gone)
+   * leaves the queue, and one whose plan changed takes the new kind and reason.
+   */
+  const rebuild = () => {
+    const root = env.root();
+    const areas = root ? topicsIn(root) : [];
+    const { deepShare } = upkeepSettings();
+    queue = queue.flatMap((entry) => {
+      const area = areas.find((candidate) => candidate.name === entry.topic);
+      const plan = area && planFor(area, flagsOf(area.name), deepShare);
+      return plan ? [{ topic: entry.topic, kind: plan.kind, why: plan.why }] : [];
+    });
+    saveQueue();
+  };
 
   /** Starts one piece of upkeep now, in a chat of its own. */
   const start = async (entry: Waiting): Promise<string | undefined> => {
@@ -129,7 +147,10 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
         // What was flagged has been dealt with; the next check says if anything is left
         issues = issues.filter((issue) => issue.area !== task.topic);
         env.state.set(STORE_KEY, { issues, at: checkedAt });
-      } else if (result === 'needs_deep') {
+      }
+      // (what waits is made again from its cause: a topic just put right no longer waits)
+      rebuild();
+      if (result === 'needs_deep') {
         want({ topic: task.topic, kind: 'deep', why: 'a quick check found it needs more than a quick look' });
       }
       changed();
@@ -165,8 +186,7 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
           want({ topic: area.name, kind: plan.kind, why: plan.why });
         }
       }
-      queue = queue.filter((entry) => !root || topicsIn(root).some((area) => area.name === entry.topic));
-      saveQueue();
+      rebuild();
       void pump();
     })().finally(() => {
       checking = undefined;
@@ -177,9 +197,30 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
   // Soon after start when the last check is over a day old, then daily
   const first = setTimeout(() => runtime.now() - checkedAt > DAY && void check(), 30_000);
   const daily = setInterval(() => void check(), DAY);
-  // Topic files changed (by an agent, by hand, by git): contents pages are kept up to date and the tab reads again
+  /**
+   * The topics' own health checked again (no outside services: what their files say and point to),
+   * after their files changed: a flag such as "file is gone" goes as soon as it is put right, not a
+   * day later. The sources' findings from the last full check are kept.
+   */
+  const recheck = async (): Promise<void> => {
+    const fresh: HealthIssue[] = [];
+    const areas = projectAreas();
+    for (const area of areas) {
+      try {
+        fresh.push(...(await checkArea(area, area.reviewEvery)));
+      } catch {
+        log(`knowledge health: a topic could not be checked`);
+      }
+    }
+    const own = new Set(['notes', 'age', 'missing-ref', 'changed-ref']);
+    issues = [...issues.filter((issue) => !own.has(issue.kind) && areas.some((area) => area.name === issue.area)), ...fresh];
+    env.state.set(STORE_KEY, { issues, at: checkedAt });
+    rebuild();
+    changed();
+  };
+  // Topic files changed (by an agent, by hand, by git): contents pages are kept up to date, the topics' health is checked again and the tab reads again
   let timer: NodeJS.Timeout | undefined;
-  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed()), 400));
+  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), void (checking ?? recheck())), 400));
   const contents = watchKnowledge();
   env.onDispose(() => contents.dispose());
   for (const folder of env.folders()) {
@@ -189,6 +230,7 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
 
   return {
     check,
+    recheck,
     get(): KnowledgeMap {
       const owners = areaOwners();
       const used = new Map<string, { given: number; saved: number; characters: number; last: number | null }>();

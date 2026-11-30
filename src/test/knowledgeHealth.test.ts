@@ -9,6 +9,11 @@ import { createArea, readArea } from '../team/Knowledge';
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { env: { ...process.env, GIT_AUTHOR_DATE: process.env.GD, GIT_COMMITTER_DATE: process.env.GD } }).toString();
 
 suite('Knowledge health', () => {
+  test('a host name with a port is an address, not a file that could be gone (tiktok\'s current-state.md)', () => {
+    assert.deepStrictEqual(codeRefs('The API is at `host.docker.internal:8080`, api.example.com:443 and db.local:5432; its code is in src/api/server.ts and config.ts:12.').sort(),
+      ['config.ts', 'src/api/server.ts']);
+  });
+
   test('code references, verified dates and review periods are read', () => {
     assert.deepStrictEqual(codeRefs('Stencils render in `backend/scripts/render.py:240` and frontend/src/App.vue; see render.py:12 and https://x.com/a/b.ts.').sort(),
       ['backend/scripts/render.py', 'frontend/src/App.vue', 'render.py'].sort());

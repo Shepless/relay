@@ -84,8 +84,68 @@ suite('The screens’ parts, wherever Relay runs', () => {
     const team = teamHost(env, runtime, subs.catalogs, () => undefined);
     const knowledge = knowledgeHost(env, runtime, () => undefined);
     const health = healthHost(env, runtime, () => undefined);
-    return { root, records, env, plan, screens: screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell: (topic) => told.push(topic) }) };
+    return { root, records, env, plan, knowledge, screens: screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell: (topic) => told.push(topic) }) };
   }
+
+  const until = async (what: string, ok: () => boolean, ms = 8000) => {
+    const end = Date.now() + ms;
+    while (!ok()) {
+      if (Date.now() > end) {
+        throw new Error(`timed out waiting for ${what}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+
+  test('knowledge upkeep waiting is made again from its cause on every check: a topic filled in no longer waits for deep research', async () => {
+    saved['knowledge.checkSources'] = false;
+    saved['knowledge.deepPerDay'] = 0;
+    const { root, records, knowledge } = inTheApp();
+    const { createArea } = await import('../team/Knowledge');
+    const area = createArea(path.join(records, 'knowledge'), 'Payments', 'how card payments work', 'project', root);
+    await knowledge.check();
+    const upkeep = () => knowledge.get().topics.find((topic) => topic.name === area.name)?.upkeep;
+    assert.strictEqual(upkeep()?.state, 'waiting', 'nearly empty: it waits for deep research');
+    assert.strictEqual(upkeep()?.kind, 'deep');
+    // Filled in by hand: its plan has gone, and so has its place in the queue
+    fs.writeFileSync(path.join(area.dir, 'overview.md'), `# Overview\n\n${words(80)}\n`);
+    await knowledge.check();
+    assert.strictEqual(upkeep()?.state, 'none');
+  });
+
+  test('with no deep research a day, a topic that needs it says "Deep research is off", not that it waits', async () => {
+    saved['knowledge.checkSources'] = false;
+    saved['knowledge.deepPerDay'] = 0;
+    const { root, records, knowledge } = inTheApp();
+    const { createArea } = await import('../team/Knowledge');
+    const area = createArea(path.join(records, 'knowledge'), 'Payments', 'how card payments work', 'project', root);
+    await knowledge.check();
+    const upkeep = knowledge.get().topics.find((topic) => topic.name === area.name)?.upkeep;
+    assert.strictEqual(upkeep?.off, true);
+    assert.match(upkeep?.why ?? '', /^Deep research is off/);
+    // (with one a day it waits, as before)
+    saved['knowledge.deepPerDay'] = 1;
+    assert.strictEqual(knowledge.get().topics.find((topic) => topic.name === area.name)?.upkeep.off, undefined);
+  });
+
+  test('a topic\'s health is checked again when its files change: "file is gone" goes once the file is back, and a host name is never taken for a file', async () => {
+    saved['knowledge.checkSources'] = false;
+    saved['knowledge.deepPerDay'] = 0;
+    const { root, records, knowledge } = inTheApp();
+    const { createArea } = await import('../team/Knowledge');
+    const area = createArea(path.join(records, 'knowledge'), 'Payments', 'how card payments work', 'project', root);
+    const toCheck = () => knowledge.get().topics.find((topic) => topic.name === area.name)?.toCheck.map((issue) => issue.text) ?? [];
+    // (written after the host was made: only the folder watch sees it)
+    fs.writeFileSync(path.join(area.dir, 'current-state.md'), `# Current state\n\nThe API runs at \`host.docker.internal:8080\` and is in \`src/pay.ts\`. ${words(80)}\n`);
+    await until('the topic to be checked again', () => toCheck().some((text) => /src\/pay\.ts/.test(text)));
+    assert.strictEqual(toCheck().some((text) => /host\.docker\.internal/.test(text)), false, toCheck().join(' | '));
+    // The file is put back, and the topic touched: the flag goes without waiting a day
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'pay.ts'), 'export {};\n');
+    fs.appendFileSync(path.join(area.dir, 'current-state.md'), '\nChecked.\n');
+    await until('the flag to go', () => !toCheck().some((text) => /src\/pay\.ts.*no longer exists/.test(text)));
+  });
 
   test('every part answers in the app: knowledge, team, AI tools, health, git, setup, folders', async () => {
     const { root, screens } = inTheApp();
