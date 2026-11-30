@@ -635,6 +635,12 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     // (Relay's own request to a chat is still its quiet line)
     const kick = exchangesOf(buildTranscript([t4], [item('user_message', 't4', { text: 'Build the roadmap slice specified in .relay/milestones/M1/01-a.md', source: 'system' })]), null, stepTitle);
     assert.equal(kick[0].opening?.kind, 'kickoff');
+    // (its line never shows Relay's own kind: "[restart] You were cut off" reads "You were cut off"; the whole of it still opens under it)
+    const restart = exchangesOf(buildTranscript([t4], [item('user_message', 't4', { text: '[restart] You were cut off\n\nRelay was restarted while you worked.', source: 'system', from: 'Relay' })]), null, stepTitle);
+    assert.deepEqual(restart[0].opening?.kind === 'kickoff' && restart[0].opening.text, 'You were cut off');
+    const line = renderToStaticMarkup(<ExchangeView exchange={restart[0]} actions={actions} agent="Lead" />);
+    assert.match(line, /<span>You were cut off<\/span> · <a href="#" aria-expanded="false">Read the request<\/a>/);
+    assert.doesNotMatch(line, /\[restart\]/);
   });
 
   test('several questions at once are one deck: one at a time, each answer kept, Back, Skip or Next, the answers to look over, and one Send (screens B1 to B4)', () => {
