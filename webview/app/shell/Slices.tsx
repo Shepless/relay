@@ -23,7 +23,8 @@ import { lastedSaid, tookSaid } from '../../../src/shared/core';
  * where its work is in git, and the knowledge its agents were given.
  */
 export type SliceTab = 'steps' | 'overview' | 'evidence' | 'changes' | 'git' | 'knowledge';
-export const SLICE_TABS: [SliceTab, string][] = [['steps', 'Steps'], ['overview', 'Overview'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['git', 'Git'], ['knowledge', 'Knowledge']];
+// (Overview first, then Steps: the owner, 2026-11-30. A caller may still open it on Steps, as a slice's card in a chat does)
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['steps', 'Steps'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['git', 'Git'], ['knowledge', 'Knowledge']];
 /** The step of a slice's timeline each step of its strip opens. */
 const STRIP_STEP: Record<Step, SliceStep['step']> = { plan: 'plan', build: 'build', test: 'test', review: 'check', done: 'merge' };
 
@@ -588,22 +589,31 @@ function Overview({ bridge, entry, act, reverted }: { bridge: Bridge; entry: Sli
       <Waiting bridge={bridge} entry={entry} act={act} reverted={reverted} />
       {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
       {phase !== 'done' ? <SentBackList entry={entry} /> : null}
-      {/* (the plan as lists: its checks, its tasks and where it fits; the whole file one click away. It is changed by talking to Lead: "Review plan", in the bar) */}
+      {/* (the plan: the whole file one click away, then its tasks. It is changed by talking to Lead: "Review plan", in the bar) */}
       {slice.hasSpec ? <PlanLists entry={entry} act={act} /> : <p className="k-empty">Its plan is not written yet.</p>}
     </>
   );
 }
 
 /**
- * A slice's plan as lists: its tasks, then the whole plan file, opened in Relay's viewer. Its checks are on
- * Evidence, and what it needs first and unlocks is not shown here (the owner, 2026-11-26 and 27).
+ * A slice's plan: the whole plan file first, opened in Relay's viewer (the owner, 2026-11-30: before the tasks); then
+ * its tasks. Its checks are on Evidence, and what it needs first and unlocks is not shown here (the owner, 2026-11-26
+ * and 27).
  */
 function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
   const { slice } = entry;
   const tasks = slice.tasks ?? [];
   return (
     <>
-      {/* (its checks are on Evidence, with how each stands and what shows it) */}
+      <div className="rl-plist">
+        <button type="button" className="rl-pitem rl-pgo" onClick={() => act.openFile(slice.specPath)}>
+          <Icon name="file" />
+          <span>
+            The whole plan<span className="rl-sub">{slice.specFile}: its goal, its rules, what must not change and how to check</span>
+          </span>
+          <span className="rl-muted">Open ›</span>
+        </button>
+      </div>
       {/* (its tasks are its builder's working notes: once it is done they say nothing to the owner) */}
       {tasks.length && entry.phase !== 'done' ? (
         <>
@@ -620,15 +630,6 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
           </div>
         </>
       ) : null}
-      <div className="rl-plist">
-        <button type="button" className="rl-pitem rl-pgo" onClick={() => act.openFile(slice.specPath)}>
-          <Icon name="file" />
-          <span>
-            The whole plan<span className="rl-sub">{slice.specFile}: its goal, its rules, what must not change and how to check</span>
-          </span>
-          <span className="rl-muted">Open ›</span>
-        </button>
-      </div>
     </>
   );
 }

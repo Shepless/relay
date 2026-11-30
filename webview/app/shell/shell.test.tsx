@@ -91,7 +91,8 @@ suite('The full layout: where a slice is', () => {
 suite('The full layout: a slice\'s steps and knowledge', () => {
   test('the slice page\'s tabs, the knowledge its agents were given, and when it reached each step', () => {
     // The slice page's tabs: Steps is where Activity was, and first (docs/design/mockups/slice-timeline.html)
-    assert.deepEqual(SLICE_TABS.map(([, label]) => label), ['Steps', 'Overview', 'Evidence', 'Changes', 'Git', 'Knowledge']);
+    // (Overview first, then Steps: the owner, 2026-11-30)
+    assert.deepEqual(SLICE_TABS.map(([, label]) => label), ['Overview', 'Steps', 'Evidence', 'Changes', 'Git', 'Knowledge']);
     const given = (sessionId: string, agent: string, topic: string, runId = 'r2') => ({ sessionId, agent, role: 'build' as const, task: null, runId, current: runId === 'r2', topic, full: true, hash: 'h', at: 1, characters: 400, notResent: 0 });
     assert.deepEqual(knowledgeByAgent([given('s1', 'Coder', 'old', 'r1'), given('s2', 'Coder', 'queue'), given('s3', 'Reviewer', 'queue'), given('s2', 'Coder', 'media')]).map((group) => [group.agent, group.current, group.rows.map((row) => row.topic)]), [
       ['Coder', false, ['old']],
@@ -325,7 +326,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     const html = page('02', 'overview', history);
     assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn" title="Opens Coder\&#x27;s chat">Open its work<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-work">Merging<\/span><span class="k-hint">Foundation · slice 02 <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>(?!<h1)/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
-    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Steps:false', 'Overview:true', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
+    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Steps:false', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
     assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><button type="button" class="k-strip-btn"><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<\/button><\/li>.*?<\/ol><div class="k-tabs"/);
     assert.doesNotMatch(html, /Work complete|The slice<|When it is approved/);
@@ -466,9 +467,9 @@ suite('The plan: outcome, checks and tasks', () => {
     // (its name once, in the page's bar; its outcome under where it belongs)
     assert.match(html, /<h1 class="k-page-title">Timeline<\/h1>.*<\/div><p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
     assert.doesNotMatch(html, /k-heading/);
-    // (its plan as lists: its tasks, then the whole plan one click away, in Relay's viewer; its checks are on Evidence)
+    // (its plan: the whole plan one click away, in Relay's viewer, then its tasks (the owner, 2026-11-30); its checks are on Evidence)
     assert.doesNotMatch(html, /<span>Checks<\/span>/);
-    assert.match(html, /<span>Tasks<\/span>.*Add the queue service/);
+    assert.match(html, /The whole plan<span class="rl-sub">.*<span>Tasks<\/span>.*Add the queue service/);
     assert.match(html, /<button type="button" class="rl-pitem rl-pgo">.*The whole plan<span class="rl-sub">[^<]*: its goal, its rules, what must not change and how to check<\/span>/);
     // "Review plan" is always in the bar
     assert.match(html, /<footer class="editor-actions">.*?Review plan<\/button>/);
@@ -2185,11 +2186,11 @@ suite('A slice\'s "Now:" line and its steps (docs/design/mockups/slice-timeline.
     assert.match(rule('.k-now-time'), /flex: none;/);
   });
 
-  test('the drawer: the strip, each step a button to its group, the "Now:" line under it, and Steps first among its tabs; once merged, one line says how long it took', () => {
+  test('the drawer: the strip, each step a button to its group, the "Now:" line under it, opened on Steps (Overview first among its tabs); once merged, one line says how long it took', () => {
     const page = (key: 'a' | 'd') => renderToStaticMarkup(<SlicePage bridge={bridge} entry={at(key)} tab="steps" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />);
     const a = page('a');
     assert.match(a, /<ol class="rl-steps" aria-label="Where it is">(<li class="rl-step rl-step-past"[^>]*><button type="button" class="k-strip-btn">.*?<\/button><\/li>){4}<li class="rl-step rl-step-now" aria-current="step"[^>]*><button type="button" class="k-strip-btn"><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<\/button><\/li><\/ol><div class="k-now-pad"><div class="k-now" title="[^"]+"><b>Now:<\/b>/);
-    assert.deepEqual([...a.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Steps:true', 'Overview:false', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
+    assert.deepEqual([...a.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:false', 'Steps:true', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
     assert.match(a, /<p class="k-empty">Reading what happened…<\/p>$/, 'its steps are read from the engine');
     assert.doesNotMatch(a, />Activity</, 'Steps took the Activity tab\'s place');
     const d = page('d');
