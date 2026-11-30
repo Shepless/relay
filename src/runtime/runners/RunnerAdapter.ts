@@ -94,6 +94,11 @@ export interface TurnEnd {
 export interface SessionSink {
   /** `streamed`: the growing text of an item already written once; written as it is, with nothing read back. */
   item(input: { itemId?: string; kind: ItemKind; payload: Record<string, unknown>; mode?: 'replace' | 'merge'; hidden?: boolean; streamed?: boolean }): void;
+  /**
+   * The words an item being written grew by, the moment they arrived (`offset`: its text's length before them): passed
+   * straight on to the open chat, ahead of the store, which has them a moment later through `item`.
+   */
+  delta?(input: { itemId: string; kind: 'assistant_message' | 'reasoning'; offset: number; text: string }): void;
   /** The runner needs the user: recorded as a question item, and the session shows as needing them. */
   question(payload: QuestionPayload): void;
   /** A question the runner no longer waits on (the turn was stopped, or the runner withdrew it). */

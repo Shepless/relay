@@ -31,7 +31,7 @@ suite('A reply\'s text is written in gathered chunks (performance, item 5)', () 
       ['t1:m1', 'Once ', false],
       ['t1:m1', 'Once upon a time there was a store.', true],
     ]);
-    assert.deepEqual(timeline.counts, { chunks: 8, writes: 2 });
+    assert.deepEqual(timeline.counts, { chunks: 8, writes: 2, deltas: 8 });
     // (nothing held: the window passing again writes nothing)
     await wait(60);
     assert.equal(writes.length, 2);

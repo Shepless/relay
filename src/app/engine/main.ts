@@ -341,6 +341,14 @@ async function main(): Promise<void> {
     }, 30);
   });
 
+  // The words of a reply as they arrive go to every window at once, not gathered: a chat draws them as they come and
+  // never waits for the store or a reading of the chat (docs/look-and-feel.md, "A reply is written as it comes")
+  runtime.onStream((delta) => {
+    for (const port of ports) {
+      port.postMessage({ type: 'stream', delta });
+    }
+  });
+
   // The screens' parts, as in the extension: the plan, knowledge, team, AI tools and health, on the app's environment
   const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
   const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));

@@ -1195,13 +1195,14 @@ suite('Run while it starts (docs/design/mockups/run-starting.html, signed off 20
 });
 
 suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
-  test('a slice started from a chat is a card in the reply: how it stands, where it belongs, its steps and checks, with Change the plan and Stop while it is built', () => {
+  test('a slice started from a chat is a compact card in the reply: how it stands, where it belongs and its title on one line, its steps, and its checks folded into one line (Change the plan and Stop under the fold)', () => {
     const calls: string[] = [];
     const act = { refine: (specPath: string) => calls.push(`refine ${specPath}`), stop: (specPath: string) => calls.push(`stop ${specPath}`) } as unknown as SliceActions;
     const html = renderToStaticMarkup(<SliceCard entry={entry('07')} act={act} now={NOW} onOpen={() => undefined} />);
-    assert.match(html, /<section class="k-box rl-slicecard" aria-label="Timeline">.*Foundation · slice 07.*<h3><button[^>]*>Timeline<\/button><\/h3>.*rl-steps.*Checks.*>Change the plan<\/button><button[^>]*>Stop<\/button>/);
-    // (not being built: nothing to stop)
-    assert.doesNotMatch(renderToStaticMarkup(<SliceCard entry={entry('04')} act={act} now={NOW} onOpen={() => undefined} />), />Stop</);
+    assert.match(html, /^<section class="k-ccard" aria-label="Timeline"><div class="k-ccard-top"><button type="button" class="k-ccard-head" title="Open Timeline"><span class="k-chip k-chip-work">Building<\/span><span class="k-ccard-where">Foundation · 07<\/span><b class="k-ccard-title">Timeline<\/b><\/button><div class="k-ccard-strip"><ol class="rl-steps"/);
+    assert.match(html, /<button type="button" class="k-ccard-fold" aria-expanded="false"><span>\d+ checks? · [^<]+<\/span>/);
+    // (folded: no check and no button shows)
+    assert.doesNotMatch(html, /k-ccard-row|>Stop<|>Change the plan</);
   });
 
   test('a milestone is shown by the short tag the plan gives it, never worked out by a screen; Side Requests is Side', () => {

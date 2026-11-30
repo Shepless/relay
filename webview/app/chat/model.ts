@@ -282,7 +282,8 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
   /** A question answered in the chat: the next thing the owner says answers it. */
   let asked: string | undefined;
   const take = (target: Exchange, item: Item) => {
-    target.sig += `|${item.itemId}:${item.revision}`;
+    // (a reply or a thought being written grows ahead of its revision, on the live line: its length is part of it)
+    target.sig += `|${item.itemId}:${item.revision}${(item.kind === 'assistant_message' || item.kind === 'reasoning') && typeof item.payload.text === 'string' ? `:${item.payload.text.length}` : ''}`;
     if (item.kind === 'tool_call' || item.kind === 'reasoning') {
       const step = stepOf(item, cwd, title);
       if (step) {

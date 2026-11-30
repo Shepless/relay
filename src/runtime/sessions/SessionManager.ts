@@ -12,6 +12,7 @@ import { FRESH_PERCENT } from '../../shared/limits';
 import { ownQuestion } from '../../shared/questions';
 import { splitSummary } from '../../shared/summary';
 import type { FileChange } from '../../shared/contracts/changes';
+import type { StreamDelta } from '../../shared/contracts/runtimeApi';
 import type { Changes } from '../changes/Changes';
 import type { Tier } from '../review/risk';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
@@ -21,6 +22,8 @@ import { ok, refuse, type Clock, type Outcome, type RuntimeLog } from '../store/
 
 export interface SessionManagerDeps {
   journal: JournalStore;
+  /** The words a reply or a thought grew by, as they arrive: for the open chat, ahead of the store (`Runtime.onStream`). */
+  onDelta?(delta: StreamDelta): void;
   /**
    * An agent changed files it may not (read only, or outside its copy) and Relay put them back or moved them: noted in
    * Health, not said in the chat, where there is nothing for the owner to do about it (the owner, 2026-11-27).
@@ -1883,6 +1886,8 @@ export class SessionManager {
           journal.upsertItem({ sessionId, turnId, ...input, ...hidden });
         }
       },
+      // (a reply the owner is not shown is not streamed to them either)
+      delta: (input) => (this.live.get(sessionId)?.quiet ? undefined : this.deps.onDelta?.({ sessionId, ...input })),
       question: (payload: QuestionPayload) => {
         const asking = this.live.get(sessionId);
         if (asking && payload.questionKind === 'permission') {
