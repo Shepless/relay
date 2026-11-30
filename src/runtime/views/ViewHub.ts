@@ -201,9 +201,13 @@ export class ViewHub {
     }
   }
 
-  /** A view that could not be made (or had nothing yet) and is still to be shown: tried again in a few seconds. */
+  /**
+   * A view that could not be made (or had nothing yet) and is still to be shown: what it last was is no longer current
+   * (`current` gives nothing for it), and it is tried again in a few seconds, for as long as it is watched.
+   */
   private tryAgain(name: string, view: Live): void {
-    if (!view.watchers.size || view.retry || view.value !== undefined) {
+    view.fresh = false;
+    if (!view.watchers.size || view.retry) {
       return;
     }
     view.retry = setTimeout(() => {

@@ -88,23 +88,34 @@ suite('Screens that are always current: views made once in the engine', () => {
     hub.dispose();
   });
 
-  test('a view that fails to be made keeps what it had, and says so in the log', async () => {
+  test('a view that fails to be made is no longer current, says so in the log, and is tried again while it is shown', async function () {
+    this.timeout(6000);
     const warned: string[] = [];
     let fail = false;
+    let n = 1;
     const hub = new ViewHub({ plan: { build: () => {
           if (fail) {
             throw new Error('no');
           }
-          return { ok: 1 };
+          return { ok: n };
         }, tables: 'all', everyMs: 5 } }, { warn: (event) => void warned.push(event) });
     const got: ViewMessage[] = [];
     hub.watch('plan', (message) => got.push(message));
     await settle(1);
+    assert.deepEqual(hub.current('plan'), { ok: 1 });
     fail = true;
     hub.changed({ table: 'slices' });
     await settle(20);
+    // (the window keeps what it shows, but what it had is not served as current: the Dock count waits for a good one)
     assert.equal(got.length, 1);
     assert.deepEqual(warned, ['views.build_failed']);
+    assert.equal(hub.current('plan'), undefined);
+    // Nothing else changes; it is made again by itself, and the new value is sent
+    fail = false;
+    n = 2;
+    await settle(3200);
+    assert.deepEqual(hub.current('plan'), { ok: 2 });
+    assert.equal(got.length, 2);
     hub.dispose();
   });
   test('a view of one thing is made for what follows its colon, and let go when nobody shows it', async () => {
