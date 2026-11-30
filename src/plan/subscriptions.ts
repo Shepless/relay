@@ -9,6 +9,24 @@ import type { HostEnv } from './hostEnv';
 import { buildSubscriptions, commandOfListed, listedVersions, packageOf, runnerCatalogs, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
 
 type RunnerConfig = { command: string; args?: string[]; env?: Record<string, string> };
+
+/** What the host remembers of each tool between readings: a failed start and a note, with when each was made. */
+export type ToolMemory = { failed: Set<string>; failedAt: Map<string, number>; notes: Map<string, unknown>; noteAt: Map<string, number> };
+
+/**
+ * Forgets what a newer reading or a successful start (`at`) has overtaken: a failure from before it no longer says
+ * the tool "is not starting at all", and a note from before it (with its undo) no longer names the version to go back to.
+ */
+export function forgetBefore(memory: ToolMemory, name: string, at: number): void {
+  if ((memory.failedAt.get(name) ?? Infinity) < at) {
+    memory.failed.delete(name);
+    memory.failedAt.delete(name);
+  }
+  if ((memory.noteAt.get(name) ?? Infinity) < at) {
+    memory.notes.delete(name);
+    memory.noteAt.delete(name);
+  }
+}
 const WORKING = new Set(['starting', 'working']);
 
 /** The Subscriptions tab's side of the host: the AI tools in `relay.agents`, and adding and removing them. */
@@ -18,15 +36,24 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
   const readAt = new Map<string, number>();
   const trying = new Map<string, string>();
   const notes = new Map<string, { text: string; bad: boolean; undo: string | null }>();
+  const memory: ToolMemory = { failed, failedAt: new Map(), notes, noteAt: new Map() };
+  const fail = (name: string) => (failed.add(name), memory.failedAt.set(name, Date.now()));
   let listed: Record<string, string> = {};
   const runners = () => relayAgentsSetting<RunnerConfig>();
   const facts = (): SubscriptionFacts => {
     const set = runners();
+    const sessions = runtime.journal.listSessions();
+    // (a chat of the tool that started since it failed, or since its note: what they say is out of date)
+    for (const name of new Set([...failed, ...notes.keys()])) {
+      const kind = runnerKindOfCommand(set[name]?.command ?? '', set[name]?.args ?? []);
+      const started = Math.max(-Infinity, ...sessions.filter((session) => session.runnerKind === kind && session.runnerSessionId).map((session) => session.updatedAt));
+      forgetBefore(memory, name, started);
+    }
     return {
       runners: set,
       kindOf: (runner) => runnerKindOfCommand(set[runner]?.command ?? '', set[runner]?.args ?? []),
       agents: [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf),
-      sessions: runtime.journal.listSessions().map((session) => ({
+      sessions: sessions.map((session) => ({
         runnerKind: session.runnerKind,
         working: WORKING.has(session.state),
         options: (Array.isArray(session.runner?.options) ? session.runner.options : []) as SubscriptionFacts['sessions'][number]['options'],
@@ -57,16 +84,19 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
       return running;
     }
     asking.add(name);
+    const started = Date.now();
     const work = (async () => {
       const answer = await runtime.request('runners.probe', { name, runnerKind: runnerKindOfCommand(config.command, config.args ?? []), cwd });
       if (answer.ok && answer.value.read) {
+        // (a newer reading: an older failure and note are forgotten)
         failed.delete(name);
+        forgetBefore(memory, name, started);
         readAt.set(name, Date.now());
       } else {
-        failed.add(name);
+        fail(name);
       }
     })()
-      .catch(() => void failed.add(name))
+      .catch(() => void fail(name))
       .finally(() => {
         asking.delete(name);
         inFlight.delete(name);
@@ -111,11 +141,13 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
       if (worked) {
         await save({ ...runners(), [name]: candidate });
         failed.delete(name);
+        memory.failedAt.delete(name);
       }
     } catch {
       worked = false;
     }
     trying.delete(name);
+    memory.noteAt.set(name, Date.now());
     notes.set(
       name,
       worked

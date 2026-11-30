@@ -31,7 +31,7 @@ import { starting, withSlice } from '../actions';
 import { HowPage, ProductPage, type ProductPick } from './Product';
 import type { ProductService, ProductStep } from '../../../src/shared/contracts/product';
 import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
-import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, knowledgeByAgent } from './Slices';
+import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, notesKey, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, knowledgeByAgent } from './Slices';
 import { serviceSaid, startAllOf, cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf, replyLinkSaid } from './model';
 
 const noop = () => undefined;
@@ -2118,6 +2118,14 @@ suite('Removing a project from Relay (question-cards.html, B)', () => {
     assert.deepEqual(replyLinkSaid({ to: 'milestone', id: 'nope' }, milestones, all), undefined);
     assert.deepEqual(replyLinkSaid({ to: 'board' }, milestones, all), { label: 'Board' });
   });
+
+  test('a milestone link says "Done" only by `milestoneStanding`: every slice in but its merge failed reads "Not merged"; merged reads "Merged"', () => {
+    const allIn = slices.map((one) => ({ ...one, record: null, checked: true }));
+    const failed = milestone({ tag: 'M1', slices: allIn, record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'conflict', mergeCommit: null, mergedAt: null } } as never);
+    assert.deepEqual(replyLinkSaid({ to: 'milestone', id: 'M1' }, [failed], entriesOf(plan(failed))), { label: 'M1 Foundation', word: 'Not merged', tone: 'bad' });
+    const merged = milestone({ tag: 'M1', slices: allIn, record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc', mergedAt: 1 } } as never);
+    assert.deepEqual(replyLinkSaid({ to: 'milestone', id: 'M1' }, [merged], entriesOf(plan(merged))), { label: 'M1 Foundation', word: 'Merged', tone: 'done' });
+  });
 });
 
 suite('A slice\'s "Now:" line and its steps (docs/design/mockups/slice-timeline.html)', () => {
@@ -2233,5 +2241,14 @@ suite('A slice\'s "Now:" line and its steps (docs/design/mockups/slice-timeline.
     const board = renderToStaticMarkup(<Board milestones={[milestone()]} entries={[at('c')]} act={{} as never} />);
     assert.doesNotMatch(board, /k-now|Now:|Coder is fixing it<\//);
     assert.match(board, /<div class="k-bcard"[^>]* title="Merging · the merged result failed its tests \(backend\) · Coder is fixing it · [^"]+"/);
+  });
+});
+
+suite('Line notes on a slice’s change', () => {
+  test('are kept by the build they were written on: a slice built again starts with none', () => {
+    const specPath = '.relay/milestones/v1/07-timeline.md';
+    assert.equal(notesKey({ specPath, runId: 'run-1' }), notesKey({ specPath, runId: 'run-1' }));
+    assert.notEqual(notesKey({ specPath, runId: 'run-1' }), notesKey({ specPath, runId: 'run-2' }));
+    assert.notEqual(notesKey({ specPath, runId: null }), notesKey({ specPath, runId: 'run-1' }));
   });
 });

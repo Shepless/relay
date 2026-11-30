@@ -365,6 +365,28 @@ suite('The new core: the baseline', function () {
     assert.equal(records1(), 1, 'still one record');
   });
 
+  test('a test command edited in the rules is used at once: builds are held while the baseline proves it, not an hour later', async () => {
+    nodeProject();
+    await startOn();
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md'), undefined);
+    write('rules.md', '# Rules\n\ncheck-command: npm run test:fast\n', records);
+    assert.match(runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md') ?? '', /checking this project again with the test command now named in its rules/);
+    await runtime.newCore.runBaseline(repo);
+    assert.equal(runtime.newCore.testCommand(repo), 'npm run test:fast');
+    assert.equal(runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md'), undefined);
+    // A command that fails: held by the failed baseline, never started over and over
+    answer = (one) => (one.command === 'npm run test:broken' ? { code: 1, tail: '1 failing\n' } : {});
+    agentSays = () => 'install: none\ntest: none';
+    write('rules.md', '# Rules\n\ncheck-command: npm run test:broken\n', records);
+    runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md');
+    await runtime.newCore.runBaseline(repo);
+    const runs = ran.length;
+    assert.match(runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md') ?? '', /Nothing is built in this project/);
+    runtime.newCore.holds(repo, '.relay/milestones/m1/01-a.md');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(ran.length, runs, 'not run again');
+  });
+
   test('a re-run that fails stops new builds and says so; it fails nothing that is already being built', async () => {
     nodeProject();
     world.agents.Coder.onDispatch = [{ wait: 600 }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];

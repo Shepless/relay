@@ -410,7 +410,9 @@ export class NewCore {
     }
     const baseline = this.baselineOf(project);
     if (baseline?.state === 'passed' || baseline?.state === 'no_tests') {
-      return undefined;
+      // (the test command the owner names in the rules is used at once: one edited since the baseline ran is proved
+      // again before anything is built with it, not up to an hour later, when the next look finds the baseline due)
+      return baseline.recipe && (ruled(real(project), baseline.recipe).test ?? null) !== (baseline.recipe.test ?? null) ? this.checkAgain(project) : undefined;
     }
     if (specPath && (this.deps.state.get<string[]>(EXEMPT + real(project)) ?? []).includes(specPath.replace(/\\/g, '/'))) {
       return undefined;
@@ -424,6 +426,12 @@ export class NewCore {
       return 'Relay is still checking that this project can be installed and tested in a fresh copy of it. Slices start once that has passed.';
     }
     return `Nothing is built in this project until it can be installed and tested in a fresh copy of it. ${baseline.missing.join(' ')}`.trim();
+  }
+
+  /** Starts the baseline again (once: one under way is waited for) and says why nothing is built meanwhile. */
+  private checkAgain(project: string): string {
+    void this.runBaseline(project).catch(() => undefined);
+    return 'Relay is checking this project again with the test command now named in its rules. Slices start once that has passed.';
   }
 
   /** Whether the project's last baseline passed (its tests pass, or it installs and has none). */

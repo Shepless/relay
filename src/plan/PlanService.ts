@@ -199,8 +199,14 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         latest.set(run.specPath.replace(/\\/g, '/'), run);
       }
     }
-    const unseen = [...latest].filter(([, run]) => !seen.has(run.id) && !finished.some((entry) => entry.runId === run.id) && !runtime.activity.building(run.id));
+    // (the old loop's news of finished jobs: never kept on a project on the new core, where its records say what is done)
+    const oldLoop = !runtime.newCore.on(root);
+    const unseen = [...latest].filter(([, run]) => oldLoop && !seen.has(run.id) && !finished.some((entry) => entry.runId === run.id) && !runtime.activity.building(run.id));
     let changedNews = false;
+    if (!oldLoop && finished.length) {
+      finished = [];
+      changedNews = true;
+    }
     if (unseen.length) {
       const { roadmap } = load(root);
       for (const [specPath, run] of unseen) {
@@ -965,6 +971,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       }
       // (its record goes with it: a slice written later under the same name starts fresh)
       runtime.sliceRecords.forget(root, specPath);
+      // (and the old loop's news of its jobs: matched by its path, it would be taken for a slice written later under the same name)
+      if (finished.some((entry) => entry.specPath === specPath)) {
+        finished = finished.filter((entry) => entry.specPath !== specPath);
+        saveFinished();
+      }
       await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
       return null;
