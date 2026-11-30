@@ -242,8 +242,9 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
       readLeaving();
     });
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
-  // The app's theme (null inside VS Code, whose own theme decides): General is shown only when there is one to pick
-  const [theme, setTheme] = useState<Theme | null>(null);
+  // The app's theme: undefined until it has been read, null inside VS Code, whose own theme decides. General is left out
+  // only when there is none to pick, never while it is being read (the engine may still be starting)
+  const [theme, setTheme] = useState<Theme | null | undefined>(undefined);
   useEffect(() => {
     void bridge.host('host.theme.get', {}).then((answer) => answer.ok && setTheme(answer.value.theme));
   }, [bridge]);
@@ -258,7 +259,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
   const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => (key === 'newCore' ? void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs())) : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on })));
   const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
-  const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
+  const tab: SettingsTab = chosenTab ?? (theme === null ? 'approvals' : 'general');
   // What the tables are made from: read when its tab is opened, and again as things change
   const data = useView<{ answers: RuntimeResult<'answers.list'> }>(bridge, 'settingsTables');
   const noted = todo.length + (health?.now.length ?? 0);
@@ -322,52 +323,58 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
         </div>
       ) : null}
       <div className="k-tabs" role="tablist">
-        {SETTINGS_TABS.filter(([id]) => id !== 'general' || theme).map(([id, label]) => (
+        {SETTINGS_TABS.filter(([id]) => id !== 'general' || theme !== null).map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
             {label}
           </button>
         ))}
       </div>
-      {tab === 'general' && theme ? (
+      {tab === 'general' && theme !== null ? (
         // (the approved design: each setting one row, its name and help on the left and its control on the right)
         <div className="rl-narrowcol">
-          <Settings>
-            {appPrefs ? (
-              <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
-                <Switch label="Start at log-in" on={appPrefs.startAtLogin} onChange={(on) => void choosePref('startAtLogin', on)} />
-              </Setting>
-            ) : null}
-            <Setting name="Theme" help="All four are dark. It can be changed any time.">
-              <Select
-                label="Theme"
-                value={theme}
-                onChange={(value) => void chooseTheme(value as Theme)}
-                options={[
-                  { value: 'original', label: 'Original' },
-                  { value: 'graphite', label: 'Graphite' },
-                  { value: 'midnight', label: 'Midnight' },
-                  { value: 'carbon', label: 'Carbon' },
-                ]}
-              />
-            </Setting>
-            {appPrefs ? (
-              <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work. Clicking one opens it.">
-                <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => void choosePref('notify', on)} />
-              </Setting>
-            ) : null}
-            {appPrefs && typeof appPrefs.newCore === 'boolean' ? (
-              // (for this project only: docs/plans/relay-core.md. Off, the project is built and merged as before)
-              <Setting name="Relay’s new core" help="For this project. On: every change is built in a copy, only Relay’s merge writes to the project folder, and nothing is built until the project installs and its tests run in a fresh copy.">
-                <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={(on) => void choosePref('newCore', on)} />
-              </Setting>
-            ) : null}
-            {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={baseline} /> : null}
-            {appPrefs && onRemove ? (
-              <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
-                <Button onClick={onRemove}>Remove…</Button>
-              </Setting>
-            ) : null}
-          </Settings>
+          {theme === undefined && !appPrefs ? (
+            <p className="k-empty">Reading…</p>
+          ) : (
+            <Settings>
+              {appPrefs ? (
+                <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
+                  <Switch label="Start at log-in" on={appPrefs.startAtLogin} onChange={(on) => void choosePref('startAtLogin', on)} />
+                </Setting>
+              ) : null}
+              {theme ? (
+                <Setting name="Theme" help="All four are dark. It can be changed any time.">
+                  <Select
+                    label="Theme"
+                    value={theme}
+                    onChange={(value) => void chooseTheme(value as Theme)}
+                    options={[
+                      { value: 'original', label: 'Original' },
+                      { value: 'graphite', label: 'Graphite' },
+                      { value: 'midnight', label: 'Midnight' },
+                      { value: 'carbon', label: 'Carbon' },
+                    ]}
+                  />
+                </Setting>
+              ) : null}
+              {appPrefs ? (
+                <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work. Clicking one opens it.">
+                  <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => void choosePref('notify', on)} />
+                </Setting>
+              ) : null}
+              {appPrefs && typeof appPrefs.newCore === 'boolean' ? (
+                // (for this project only: docs/plans/relay-core.md. Off, the project is built and merged as before)
+                <Setting name="Relay’s new core" help="For this project. On: every change is built in a copy, only Relay’s merge writes to the project folder, and nothing is built until the project installs and its tests run in a fresh copy.">
+                  <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={(on) => void choosePref('newCore', on)} />
+                </Setting>
+              ) : null}
+              {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={baseline} /> : null}
+              {appPrefs && onRemove ? (
+                <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
+                  <Button onClick={onRemove}>Remove…</Button>
+                </Setting>
+              ) : null}
+            </Settings>
+          )}
           <Feedback said={feedback.said} />
         </div>
       ) : tab === 'tests' ? (
@@ -416,7 +423,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
               ))}
             </div>
           ) : (
-            <p className="k-empty">Nothing yet.</p>
+            <p className="k-empty">{data === undefined ? 'Reading…' : 'Nothing yet.'}</p>
           )}
         </div>
       ) : null}

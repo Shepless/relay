@@ -23,7 +23,7 @@ import { DONE_SHOWN, ProjectPage, runSaid } from './Project';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { RemoveChoices } from './Remove';
 import { initialsOf } from '../projects';
-import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, TestsTab, TopicList, topicStanding } from './Sections';
+import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, SettingsSection, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { Changes, FileRow, SlideOver, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
@@ -2017,6 +2017,15 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     });
     const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={entriesOf(plan(milestone({ slices: [shown] })))[0]} tab="evidence" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />);
     assert.match(html, /<span class="rl-k">Proved by tests · No passing test covers it: what was shown is not one of the project&#x27;s tests\.<\/span>/);
+  });
+
+  // (while the engine starts, nothing is read yet: General was missing, the page jumped to it later, and Approvals said
+  // "Nothing yet." of what had not been read)
+  test('Settings before anything has been read: every tab, General open, and "Reading…", never "Nothing yet."', () => {
+    const html = renderToStaticMarkup(<SettingsSection bridge={bridge} setup={undefined} health={undefined} now={NOW} onSetupFix={noop} onSetupHide={noop} onCopyHealth={noop} onClearHealth={noop} />);
+    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)<\/button>/g)].map((tab) => `${tab[2]}${tab[1] === 'true' ? ' (open)' : ''}`), ['General (open)', 'Approvals', 'Tests']);
+    assert.match(html, /<div class="rl-narrowcol"><p class="k-empty">Reading…<\/p>/);
+    assert.doesNotMatch(html, /Nothing yet|k-settings/);
   });
 
   test('Settings › Tests: the full run against its budget with its bar, when it was last timed and with what, the budget, and the effort switch', () => {
