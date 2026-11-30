@@ -561,7 +561,11 @@ export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {
  * name of Run's page. (Which state it is in is the engine's one rule, `ProductRuns.standing`, read through
  * `useRunning`.) One that is up though Relay did not start it is running too, with `note` to say so.
  */
-export function runSaid(product: { state: string; url: string | null; outside?: boolean } | undefined): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; url?: string; note?: string } {
+export function runSaid(product: { state: string; url: string | null; outside?: boolean; goneAt?: number } | undefined): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; url?: string; note?: string } {
+  // (Relay's own run, found stopped when it was looked at again: nothing failed, it was stopped outside Relay)
+  if (product?.state === 'stopped' && product.goneAt) {
+    return { tone: 'quiet', word: 'Stopped', note: `it was stopped outside Relay at about ${new Date(product.goneAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` };
+  }
   if (product?.state === 'running') {
     return { tone: 'done', word: 'Running', ...(product.url ? { url: product.url.replace(/^https?:\/\//, '').replace(/\/$/, '') } : {}), ...(product.outside ? { note: 'started outside Relay' } : {}) };
   }
@@ -573,10 +577,13 @@ export function runSaid(product: { state: string; url: string | null; outside?: 
  * service's own. A service that ended by itself with exit code 0 did its job and finished (a one-shot: a migration, an
  * `-init`): "Finished", quietly, never a red "Stopped". One that ended any other way went wrong (`failed`).
  */
-export function serviceSaid(service: { state: 'running' | 'stopped' | 'exited' | 'starting' | 'unknown'; exitCode: number | null }): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; failed: boolean } {
+export function serviceSaid(service: { state: 'running' | 'stopped' | 'exited' | 'starting' | 'waiting' | 'unknown'; exitCode: number | null; health?: string | null }): { tone: 'done' | 'bad' | 'work' | 'quiet' | 'open'; word: string; failed: boolean } {
   switch (service.state) {
     case 'running':
-      return { tone: 'done', word: 'Running', failed: false };
+      // (a healthy one just runs: only one whose health check fails gets a word of its own)
+      return service.health === 'unhealthy' ? { tone: 'bad', word: 'Unhealthy', failed: true } : { tone: 'done', word: 'Running', failed: false };
+    case 'waiting':
+      return { tone: 'open', word: 'Waiting', failed: false };
     case 'starting':
       return { tone: 'work', word: 'Starting', failed: false };
     case 'exited':

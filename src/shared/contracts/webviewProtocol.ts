@@ -11,7 +11,7 @@ export type Theme = (typeof THEMES)[number];
 import { knowledgeMapSchema, topicEditSchema, topicLinkSchema } from './knowledge';
 import { planSchema } from './plan';
 import { activityEntrySchema, fileHistoryRowSchema, sliceEventSchema, sliceKnowledgeSchema } from './slices';
-import { productServiceSchema, productViewSchema } from './product';
+import { productServiceSchema, productViewSchema, runRecipeSchema } from './product';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
@@ -134,6 +134,12 @@ export const hostRequests = {
   },
   /** Has Lead work out how the project is run, once, and write the recipe. */
   'host.run.setup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** "Let Lead fix it, then start again" on a failed start: Lead is given what failed, in the project's chat. */
+  'host.run.fix': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Run › How it runs › Save: checked, then saved (`ProductRuns.saveRecipe`); refused with why, and which field. */
+  'host.run.saveRecipe': { params: z.object({ recipe: runRecipeSchema }), result: z.object({ problem: z.string().nullable(), field: z.enum(['start', 'stop', 'url', 'backup', 'restore']).optional() }) },
+  /** "Restart it with the new command": the one before is put back when it fails. */
+  'host.run.restartNew': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Product › Services: each service of the running product, with its state and port. */
   'host.run.services': { params: z.object({}), result: z.array(productServiceSchema) },
   /** A service's log, newest last (its last 300 lines). */

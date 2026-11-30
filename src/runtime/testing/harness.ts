@@ -84,6 +84,8 @@ export class TestWorld {
   requiredReviewers: (files: string[]) => { agent: string; reason: string }[] = () => [];
   /** What listens on each port of "this computer", for a product's start. */
   ports: Record<number, { pid: string; command: string }> = {};
+  /** Ports whose product's address does not answer (`addressAnswers`). */
+  silent = new Set<number>();
   roadmap = 'Milestone v1: 2 slices';
   /** Set to script what project commands (setup, the check) do, instead of running them. */
   commands: CommandRunner | undefined;
@@ -124,6 +126,9 @@ export class TestWorld {
       worktreesHome: path.join(this.dir, 'worktrees'),
       backupsOf: () => path.join(this.dir, 'backups'),
       portOwner: async (port) => this.ports[port],
+      // (a product the scripted commands start answers at once, unless a test says its address is silent)
+      addressAnswers: async (url) => !this.silent.has(Number(/:(\d+)/.exec(url.replace(/^\w+:\/\//, ''))?.[1] ?? 0)),
+      readFailedStarts: false,
       recordsHome: this.records ? path.join(this.dir, 'records') : undefined,
       commands: this.commands,
       commandShell: 'none',
