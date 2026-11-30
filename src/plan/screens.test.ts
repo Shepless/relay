@@ -86,16 +86,6 @@ suite('The screens’ parts, wherever Relay runs', () => {
     const health = healthHost(env, runtime, () => undefined);
     return { root, records, env, plan, knowledge, screens: screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell: (topic) => told.push(topic) }) };
   }
-
-  const until = async (what: string, ok: () => boolean, ms = 8000) => {
-    const end = Date.now() + ms;
-    while (!ok()) {
-      if (Date.now() > end) {
-        throw new Error(`timed out waiting for ${what}`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-  };
   const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
 
   test('knowledge upkeep waiting is made again from its cause on every check: a topic filled in no longer waits for deep research', async () => {
@@ -136,15 +126,25 @@ suite('The screens’ parts, wherever Relay runs', () => {
     const { createArea } = await import('../team/Knowledge');
     const area = createArea(path.join(records, 'knowledge'), 'Payments', 'how card payments work', 'project', root);
     const toCheck = () => knowledge.get().topics.find((topic) => topic.name === area.name)?.toCheck.map((issue) => issue.text) ?? [];
-    // (written after the host was made: only the folder watch sees it)
+    // (written after the host was made: only a change to its files has it checked again. What the folder watch calls
+    // is called here and awaited: the watch itself is the operating system's, and may see a change late or, just
+    // after it was set up, not at all, so it is not what this waits on)
     fs.writeFileSync(path.join(area.dir, 'current-state.md'), `# Current state\n\nThe API runs at \`host.docker.internal:8080\` and is in \`src/pay.ts\`. ${words(80)}\n`);
-    await until('the topic to be checked again', () => toCheck().some((text) => /src\/pay\.ts/.test(text)));
+    await knowledge.touched();
+    assert.ok(toCheck().some((text) => /src\/pay\.ts/.test(text)), toCheck().join(' | '));
     assert.strictEqual(toCheck().some((text) => /host\.docker\.internal/.test(text)), false, toCheck().join(' | '));
     // The file is put back, and the topic touched: the flag goes without waiting a day
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(path.join(root, 'src', 'pay.ts'), 'export {};\n');
     fs.appendFileSync(path.join(area.dir, 'current-state.md'), '\nChecked.\n');
-    await until('the flag to go', () => !toCheck().some((text) => /src\/pay\.ts.*no longer exists/.test(text)));
+    await knowledge.touched();
+    assert.strictEqual(toCheck().some((text) => /src\/pay\.ts.*no longer exists/.test(text)), false, toCheck().join(' | '));
+    // (a change while a full check is under way is re-checked after that check, never dropped)
+    fs.rmSync(path.join(root, 'src', 'pay.ts'));
+    const full = knowledge.check();
+    await knowledge.touched();
+    await full;
+    assert.ok(toCheck().some((text) => /src\/pay\.ts/.test(text)), toCheck().join(' | '));
   });
 
   test('every part answers in the app: knowledge, team, AI tools, health, git, setup, folders', async () => {

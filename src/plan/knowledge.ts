@@ -219,18 +219,31 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
     changed();
   };
   // Topic files changed (by an agent, by hand, by git): contents pages are kept up to date, the topics' health is checked again and the tab reads again
+  // (several changes close together are one re-check; one that comes while a full check is under way is re-checked
+  // after it, never dropped: that check may have read the files before the change. The promise is that re-check's)
   let timer: NodeJS.Timeout | undefined;
-  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), void (checking ?? recheck())), 400));
+  let touching: Promise<void> | undefined;
+  const touched = (): Promise<void> =>
+    (touching ??= new Promise<void>((done) => {
+      timer = setTimeout(() => {
+        timer = undefined;
+        touching = undefined;
+        changed();
+        void (checking ? checking.then(recheck) : recheck()).then(done, done);
+      }, 400);
+    }));
   const contents = watchKnowledge();
   env.onDispose(() => contents.dispose());
   for (const folder of env.folders()) {
-    env.onDispose(watchFolder(`${recordsRoot(folder)}/knowledge`, touched));
+    env.onDispose(watchFolder(`${recordsRoot(folder)}/knowledge`, () => void touched()));
   }
   env.onDispose(() => (clearTimeout(first), clearInterval(daily), clearTimeout(timer)));
 
   return {
     check,
     recheck,
+    /** What the folder watch calls when a topic's files change: resolves once the re-check it starts has finished. */
+    touched,
     get(): KnowledgeMap {
       const owners = areaOwners();
       const used = new Map<string, { given: number; saved: number; characters: number; last: number | null }>();
