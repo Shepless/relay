@@ -63,8 +63,8 @@ export interface LogData {
   begun: { runId: string; title: string; builder: string; /** The build task as given, the plan's file, the paths it may change and the reviewers its plan names. */ spec: string; specPath: string; lanes: string[]; reviewers: string[]; /** The commit of main its copy started from, when its copy was there as it began (the merge's `behind` says it again, from the copy itself). */ base?: string };
   /** Its build copy was made ready: how long each step took (milliseconds), and whether its packages came from the cache. */
   copy: { ms: number; steps: { name: string; ms: number; how?: string }[]; spare?: boolean };
-  /** It entered a state. */
-  state: { to: CoreState; why?: string };
+  /** It entered a state. `from: 'merge'`: it gave way at the merge (its merged result failed twice, or a clash needs its builder), and is back in its own copy. */
+  state: { to: CoreState; why?: string; from?: 'merge' };
   /** An agent was given a step of it. `step` names the step so that it is found again, never given twice. */
   agent_started: { role: AgentRole; step: string; taskId: string; agent: string; reason?: BuildReason | MergeReason; round?: number; key?: string; ask?: 'review' | 'verdict' | 'fallback'; stamp?: string; brief?: string };
   /** Its turn ended (ok), or it never finished (not ok, with why). */
@@ -100,7 +100,14 @@ export interface LogData {
     with?: string[];
     /** For `testing`: the command run on the merged result. */
     command?: string;
+    /** For `gave_way`: why it let go of the merge lock and went back to its own copy: its merged result failed twice (`tests`, with the output in `text`), or a clash needs its builder (`clash`). */
+    why?: 'tests' | 'clash';
+    /** For a wait: what it waits for, as its line says it ("the tests of M2 11"); on the event that ends it, how long it waited in all. */
+    behind?: string | null;
+    ms?: number;
   };
+  /** One of the merge's own steps ended (`mergeSlice`): how long it took, in milliseconds. Its time is the merge's own (the timeline's Merging step); no line of its own. */
+  merge_step: { name: 'tidied' | 'combined' | 'tested' | 'moved'; ms: number };
   /** Something holds it where it is. */
   held: { kind: HeldKind; text: string; will: string; tried: string[]; questionId?: string; /** What the owner's go-ahead does when it is not "from where it is": `replan`, built again from a new plan of Lead's. */ again?: 'replan'; /** For `usage`: the chat a usage limit stopped. */ sessionId?: string; /** Its builder did not build it, on purpose: the owner's choice is to put it back to Planned or to build it again. */ declined?: true };
   /** What held it no longer does. */
@@ -161,6 +168,8 @@ export const LIMITS = {
   asks: 3,
   /** Times an agent that died, was cut off or could not start is started again in a row. */
   restarts: 3,
+  /** Times a slice gives way at the merge in a go (its merged result failed twice, or a clash), before the owner is asked. */
+  gaveWay: 3,
 } as const;
 
 const of = <K extends LogKind>(events: readonly LogEvent[], kind: K): LogEvent<K>[] => events.filter((event) => event.kind === kind) as unknown as LogEvent<K>[];
@@ -268,6 +277,43 @@ export function outcomeOf(verdicts: readonly CoreVerdict[]): 'approve' | 'fixes'
 /** What Relay does when its builder's turn ended with nothing changed (rule 3: asked again, then Lead re-plans once, then one question). */
 export function afterNoChange(tries: Pick<Tries, 'noChange' | 'replans'>): 'again' | 'replan' | 'ask' {
   return tries.noChange < LIMITS.noChange ? 'again' : tries.replans < LIMITS.replans ? 'replan' : 'ask';
+}
+
+/** The note a run that failed and then passed on exactly the same files leaves (the one flaky rule): in a builder's copy and on the merged result alike. */
+export function flakyNote(names: readonly string[], merged = false): string {
+  return `flaky: ${names.length ? names.slice(0, 3).map((name) => `"${name}"`).join(', ') + (names.length > 3 ? ' and more' : '') : 'the tests'} failed, then passed when run again on the same files${merged ? ' (on the merged result)' : ''}`;
+}
+
+/** How many times a slice gave way at the merge in the go it is on (`LIMITS.gaveWay`). */
+export function gaveWayOf(events: readonly LogEvent[]): number {
+  return of(goOf(events), 'merge').filter((event) => event.data.step === 'gave_way').length;
+}
+
+/**
+ * The wait a slice is in now, or undefined: one begun, not ended, and with nothing but waits and notes after it (a
+ * wait cut short by Relay quitting is never ended, and is over once anything else happens to the slice).
+ */
+export function waitingOf(events: readonly LogEvent[]): LogEvent<'merge'> | undefined {
+  for (let at = events.length - 1; at >= 0; at--) {
+    const event = events[at];
+    if (isWait(event)) {
+      return event.data.ms === undefined ? event : undefined;
+    }
+    if (event.kind !== 'note') {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Whether an event is a wait for the merge lock or a test slot (`waiting_lock`, `waiting_slot`). */
+export function isWait(event: LogEvent): event is LogEvent<'merge'> {
+  return event.kind === 'merge' && (event.data.step === 'waiting_lock' || event.data.step === 'waiting_slot');
+}
+
+/** A wait in words, as a slice's line says it (`mergeWords`): "waiting for the tests of M2 11 to finish", "waiting to merge, after M2 11". */
+export function waitLine(wait: LogData['merge']): string {
+  return mergeWords(wait, 'now') ?? '';
 }
 
 /** What Relay does when the tests failed on what its builder left (3 tries in all, then one question). */
@@ -426,9 +472,13 @@ export interface Times {
   checking: number;
   merging: number;
   held: number;
+  /** Of those, how long it waited for the merge lock, and for a test slot (`wait`). */
+  waitingMerge: number;
+  waitingTests: number;
 }
 export function timesOf(events: readonly LogEvent[], now: number): Times {
-  const times: Times = { startedAt: last(events, 'begun') ? of(events, 'begun')[0].at : null, mergedAt: null, building: 0, testing: 0, checking: 0, merging: 0, held: 0 };
+  const times: Times = { startedAt: last(events, 'begun') ? of(events, 'begun')[0].at : null, mergedAt: null, building: 0, testing: 0, checking: 0, merging: 0, held: 0, waitingMerge: 0, waitingTests: 0 };
+  let waitSince: { on: 'merge' | 'tests'; at: number } | null = null;
   let state: CoreState = 'planned';
   let since = 0;
   let merging = false;
@@ -445,6 +495,11 @@ export function timesOf(events: readonly LogEvent[], now: number): Times {
     }
   };
   for (const event of events) {
+    // (a wait never ended, cut short by a quit, is over once anything else happens to the slice)
+    if (waitSince && !isWait(event) && event.kind !== 'note') {
+      times[waitSince.on === 'merge' ? 'waitingMerge' : 'waitingTests'] += Math.max(0, event.at - waitSince.at);
+      waitSince = null;
+    }
     if (event.kind === 'state') {
       close(event.at);
       lift(event.at);
@@ -462,10 +517,22 @@ export function timesOf(events: readonly LogEvent[], now: number): Times {
       heldSince ??= event.at;
     } else if (event.kind === 'released' || event.kind === 'retried' || event.kind === 'begun') {
       lift(event.at);
+    } else if (isWait(event)) {
+      const on = event.data.step === 'waiting_lock' ? 'merge' : 'tests';
+      if (event.data.ms !== undefined) {
+        // (its length as measured; a wait begun and ended with no start on record is counted all the same)
+        times[on === 'merge' ? 'waitingMerge' : 'waitingTests'] += event.data.ms;
+        waitSince = null;
+      } else {
+        waitSince ??= { on, at: event.at };
+      }
     }
   }
   close(now);
   lift(now);
+  if (waitSince) {
+    times[waitSince.on === 'merge' ? 'waitingMerge' : 'waitingTests'] += Math.max(0, now - waitSince.at);
+  }
   return times;
 }
 
@@ -475,13 +542,18 @@ export function progressOf(events: readonly LogEvent[]): string {
   if (held) {
     return held.text;
   }
+  const waiting = waitingOf(events);
+  if (waiting) {
+    return waitLine(waiting.data);
+  }
   const state = stateOf(events);
   const tries = triesOf(events);
   const open = openSteps(events);
   const builder = open.find((step) => step.data.role === 'build');
   if (state === 'building') {
     const why = builder?.data.reason;
-    return why === 'tests' ? `fixing the failing tests · try ${tries.testsFailed + 1} of ${LIMITS.tests}` : why === 'review' ? 'fixing what the check asked for' : why === 'small' ? 'making the small fixes of its check' : why === 'nochange' ? 'asked again: nothing was changed' : why === 'replanned' ? 'building from the new plan' : why === 'clash' ? 'settling a clash' : last(goOf(events), 'replan')?.data.step === 'asked' ? 'Lead is re-planning it' : '';
+    const fromMerge = last(events, 'state')?.data.from === 'merge';
+    return fromMerge && why === 'tests' ? 'fixing what fails on the merged result' : fromMerge && why === 'clash' ? 'settling a clash with what was merged before it' : why === 'tests' ? `fixing the failing tests · try ${tries.testsFailed + 1} of ${LIMITS.tests}` : why === 'review' ? 'fixing what the check asked for' : why === 'small' ? 'making the small fixes of its check' : why === 'nochange' ? 'asked again: nothing was changed' : why === 'replanned' ? 'building from the new plan' : why === 'clash' ? 'settling a clash' : last(goOf(events), 'replan')?.data.step === 'asked' ? 'Lead is re-planning it' : '';
   }
   if (state === 'testing') {
     if (last(planOf(events), 'state')?.data.why === 'rerun') {
@@ -616,14 +688,23 @@ export function failedPart(test: LogData['test']): string | null {
  * What each step of a merge is called (`MergeStep`): THE words, read by the "Now:" line (`now`, under way) and the
  * timeline (`done`, once it is over). A step another part of the merge records is worded here and nowhere else.
  */
-const MERGE_WAIT: Partial<Record<MergeStep, { now: string; done: string }>> = {
-  waiting_lock: { now: 'waiting for the merge lock', done: 'waited for the merge lock' },
-  waiting_slot: { now: 'waiting for a test slot', done: 'waited for a test slot' },
-  gave_way: { now: 'gave way to another slice', done: 'gave way to another slice' },
-};
 export function mergeSaid(event: LogEvent<'merge'>, when: 'now' | 'done'): string | undefined {
-  const wait = MERGE_WAIT[event.data.step];
-  return wait ? `${wait[when]}${event.data.text ? `: ${lowerFirst(event.data.text)}` : ''}` : undefined;
+  return mergeWords(event.data, when);
+}
+/** `mergeSaid` for what a merge event carries: a wait as a slice's line says it ("waiting for the tests of M2 11 in tiktok to finish"). */
+export function mergeWords(data: LogData['merge'], when: 'now' | 'done'): string | undefined {
+  const { step, behind, ms, why, files, text } = data;
+  const took = when === 'done' && ms !== undefined ? ` ${lasted(ms)}` : '';
+  if (step === 'waiting_lock') {
+    return `${when === 'now' ? 'waiting' : `waited${took}`} ${behind ? `to merge${when === 'now' ? '' : ','} after ${behind}` : 'for the merge lock'}${text ? `: ${lowerFirst(text)}` : ''}`;
+  }
+  if (step === 'waiting_slot') {
+    return `${when === 'now' ? 'waiting' : `waited${took}`} for ${behind ? `${behind} to finish` : 'a test slot'}${text ? `: ${lowerFirst(text)}` : ''}`;
+  }
+  if (step === 'gave_way') {
+    return why ? `merge: gave way (${why === 'clash' ? `a clash with work merged before it${files?.length ? `, in ${files.slice(0, 3).join(', ')}` : ''}` : 'its merged result failed'}) · back to building` : `gave way to another slice${text ? `: ${lowerFirst(text)}` : ''}`;
+  }
+  return undefined;
 }
 
 /** "main moved on (07 and 13 merged)": what had been merged since its copy started, by the slices' numbers. */
@@ -688,6 +769,13 @@ export function nowSaid(events: readonly LogEvent[]): SliceNow | null {
   const held = heldOf(events);
   if (held) {
     return said(lowerFirst(firstSentence(held.text)), held.since, { bad: held.kind === 'owner' });
+  }
+  // (waiting its turn, for the merge lock or a test slot, in its own tests as at the merge: said from when the wait began)
+  const waiting = waitingOf(events);
+  if (waiting) {
+    const began = [...events].reverse().find((event) => isWait(event) && event.data.step === waiting.data.step && event.data.ms !== undefined && event.seq < waiting.seq);
+    const first = events.filter((event) => isWait(event) && event.data.step === waiting.data.step && event.seq > (began?.seq ?? -1))[0] ?? waiting;
+    return said(mergeWords(waiting.data, 'now') ?? '', first.at);
   }
   const go = goOf(events);
   const open = openSteps(go);
@@ -968,7 +1056,12 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
         } else if (step === 'testing') {
           mergeTesting = event;
         } else if (wait) {
-          add(at, 'Merged', 'note', [RELAY], [words(wait)]);
+          // (a wait is said once it is over, with how long it took; while it lasts, as the last line, under way)
+          if (!isWait(event) || event.data.ms !== undefined || events.at(-1) === event) {
+            add(at, step === 'gave_way' ? 'Merged' : stepNow(), 'note', [RELAY], [words(wait)], step === 'gave_way' && event.data.why === 'tests' && text ? { text: `\`\`\`
+${text.slice(-1500)}
+\`\`\`` } : null);
+          }
         } else if (step === 'merged') {
           add(at, 'Merged', 'added', [RELAY], commit ? [words('added it to the project as '), { commit: commit.slice(0, 7) }, ...(files?.length ? [words(` · ${filesWord(files.length)}`)] : [])] : [words('added it to the project')], null, commit ? { commit } : {});
         } else if (step === 'nothing') {
@@ -1016,6 +1109,7 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
         add(at, 'Merged', 'note', [event.data.from === 'plan' ? RELAY : { name: begun?.data.builder ?? 'Its builder', sessionId: null }], [words(event.data.from === 'plan' ? `took what it does now from its plan: ${event.data.text}` : `said what it does now: ${event.data.text}`)], null, {}, { stage: 'merge' });
         break;
       case 'round':
+      case 'merge_step':
         break;
     }
   }
@@ -1160,6 +1254,8 @@ export function copyLine(copy: LogData['copy']): string {
   return `copy ready in ${seconds(copy.ms)} s${copy.spare ? ' (a spare kept ready)' : ''}${steps.length ? `: ${steps.join(', ')}` : ''}`;
 }
 
+/** A length of time in a few words: "40 s", "3 min". */
+const lasted = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.round(ms / 60_000)} min`);
 /** Why an agent did not finish, in plain words. */
 function plainWhy(why: string | undefined): string {
   return why === 'out_of_usage' ? 'it ran out of usage' : why === 'silent' ? 'it had stopped doing anything in the middle of its reply' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'stopped' ? 'it was stopped' : why === 'gone' ? 'its AI tool went away' : 'its reply failed';

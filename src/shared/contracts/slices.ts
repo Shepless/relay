@@ -173,7 +173,7 @@ export const sliceViewSchema = sliceRecordSchema.extend({
       proof: z.string(),
       /** How its check stands, for every acceptance check at once (`reviewOf`): the reviewers rule on the whole slice. */
       review: z.object({ stage: z.enum(['none', 'checking', 'approved', 'unreviewed']), by: z.array(z.string()), findings: z.array(z.string()) }),
-      times: z.object({ startedAt: z.number().nullable(), mergedAt: z.number().nullable(), building: z.number(), testing: z.number(), checking: z.number(), merging: z.number().optional(), held: z.number() }),
+      times: z.object({ startedAt: z.number().nullable(), mergedAt: z.number().nullable(), building: z.number(), testing: z.number(), checking: z.number(), merging: z.number().optional(), held: z.number(), /** Of those, how long it waited for the merge lock and for a test slot. */ waitingMerge: z.number().optional(), waitingTests: z.number().optional() }),
       /** Where it is now, in one line (`nowSaid`): the card's, the drawer's and Home's "Now:" line. */
       now: sliceNowSchema.nullable().optional(),
     })

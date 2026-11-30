@@ -192,7 +192,7 @@ suite('The "Now:" line and the step timeline, from the event list (slice-timelin
     const waiting = list(...BEFORE, ['17:20:40', 'merge', { step: 'waiting_lock' }]);
     assert.equal(nowSaid(waiting)?.text, 'waiting for the merge lock');
     assert.equal(activityOfLog(waiting).at(-1)?.text, 'is waiting for the merge lock');
-    const went = list(...BEFORE, ['17:20:40', 'merge', { step: 'waiting_slot' }], ['17:21:40', 'merge', { step: 'gave_way', text: '08 is being merged first' }], ['17:22:00', 'merge', { step: 'testing', command: 'make test' }]);
-    assert.deepEqual(activityOfLog(went).filter((entry) => !entry.ahead).slice(-3).map((entry) => entry.text), ['waited for a test slot', 'gave way to another slice: 08 is being merged first', 'is running make test on the merged result']);
+    const went = list(...BEFORE, ['17:20:40', 'merge', { step: 'waiting_slot' }], ['17:21:30', 'merge', { step: 'waiting_slot', ms: 50_000 }], ['17:21:40', 'merge', { step: 'gave_way', text: '08 is being merged first' }], ['17:22:00', 'merge', { step: 'testing', command: 'make test' }]);
+    assert.deepEqual(activityOfLog(went).filter((entry) => !entry.ahead).slice(-3).map((entry) => entry.text), ['waited 50 s for a test slot', 'gave way to another slice: 08 is being merged first', 'is running make test on the merged result']);
   });
 });

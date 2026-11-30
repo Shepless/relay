@@ -95,6 +95,8 @@ export class TestWorld {
   roadmap = 'Milestone v1: 2 slices';
   /** Set to script what project commands (setup, the check) do, instead of running them. */
   commands: CommandRunner | undefined;
+  /** The app-wide test slots, when a test has them (two worlds may share one, as two engines share the main process's). */
+  testSlots: ConstructorParameters<typeof Runtime>[0]['testSlots'];
   /** Start no AI tool by itself until the owner sends a message (RELAY_NO_PROBE=1). */
   quiet = false;
   /** What starts processes, when a test counts them. */
@@ -141,6 +143,7 @@ export class TestWorld {
       refreshTiming: this.refreshTiming,
       recordsHome: this.records ? path.join(this.dir, 'records') : undefined,
       commands: this.commands,
+      testSlots: this.testSlots,
       commandShell: 'none',
       requiredReviewersFor: (files) => this.requiredReviewers(files),
       slicePlan: (cwd, specPath) => this.slicePlan(cwd, specPath),

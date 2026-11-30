@@ -18,6 +18,7 @@ import { InstallCache } from './installCache';
 import { forgetMerge, mergeCopyPath, mergeSlice, tidyFolder, type MergeInput, type MergeNote, type MergeResult } from './merge';
 import { furnish, hooksOf, portsFor, recipeAsk, recipeFoundIn, recipeFromManifests, recipeInputs } from './recipe';
 import { watchFolder, type FolderWatch } from './seal';
+import type { TestSlots } from './testSlots';
 
 export interface NewCoreDeps {
   core: StoreCore;
@@ -31,6 +32,8 @@ export interface NewCoreDeps {
   activity(): GitActivity | undefined;
   /** Asks an agent in a chat of Relay's own that only looks, in a folder: its reply, or undefined when none could answer. */
   ask?(folder: string, text: string): Promise<string | undefined>;
+  /** The app-wide test slots (`TestSlots`): a baseline's run of the tests takes one, as a slice's does. */
+  testSlots?: TestSlots;
 }
 
 /** What is kept of the flag for one project (`project_state`, key `newCore:<its folder>`). */
@@ -744,7 +747,11 @@ export class NewCore {
       return { ok: true, state: 'no_tests' };
     }
     this.at(project, 'test');
-    const tested = await this.deps.commands.run({ cwd: copy, command: recipe.test, env: await this.envFor(copy, project, recipe), timeoutMs: 30 * 60_000, onOutput: (text) => this.stepLine(project, text) });
+    const env = await this.envFor(copy, project, recipe);
+    const command = recipe.test;
+    // (in a test slot, as every run of the tests Relay makes: while it waits, its step's line says for what)
+    const release = await this.deps.testSlots?.take(`the baseline of ${path.basename(project)}`, (behind) => this.stepLine(project, `waiting for ${behind} to finish`));
+    const tested = await this.deps.commands.run({ cwd: copy, command, env, timeoutMs: 30 * 60_000, onOutput: (text) => this.stepLine(project, text) }).finally(() => release?.());
     if (tested.code === 0) {
       return { ok: true, state: 'passed' };
     }

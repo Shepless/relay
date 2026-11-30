@@ -7,6 +7,8 @@ import { addProject, forgetProjectData, listProjects, projectHome, projectId, re
 import { Updater, type UpdateState } from './updater';
 import { keepOffKeychain } from './keychain';
 import { warmToClose, type WarmChat } from '../warmChats';
+import { runsAtOnce, SlotQueue } from '../../runtime/core/testSlots';
+import { parseJsonc } from '../engine/jsonc';
 
 /**
  * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
@@ -38,6 +40,27 @@ interface Engine {
 const engines = new Map<string, Engine>();
 /** What each engine last said it keeps warm (its idle open chats), for the app's one limit. */
 const warm = new Map<Engine, WarmChat[]>();
+/**
+ * The app's one limit on Relay's own test runs at once, for every project (`SlotQueue`): each engine asks here for a
+ * slot for each run (src/app/engine/testSlots.ts). How many: the setting `tests.runsAtOnce` in Relay's settings, read
+ * as each run asks; 0 or none is decided by the computer (`runsAtOnce`: one up to 12 cores).
+ */
+const testSlots = new SlotQueue(() => {
+  try {
+    const home = process.env.RELAY_HOME ?? path.join(app.getPath('home'), '.relay');
+    return runsAtOnce((parseJsonc(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')) as Record<string, unknown> | null)?.['tests.runsAtOnce']);
+  } catch {
+    return runsAtOnce(undefined);
+  }
+});
+/** Each engine's place in that queue: a number of its own, so its runs are told apart from another engine's. */
+const slotPlaces = new Map<Engine, string>();
+const slotPlace = (engine: Engine): string => {
+  if (!slotPlaces.has(engine)) {
+    slotPlaces.set(engine, `${slotPlaces.size + 1}`);
+  }
+  return slotPlaces.get(engine) as string;
+};
 /** What the window shows (a project's id, or 'all'), and the project it talks to: the one shown, or the last one. */
 let place: WindowPlace = { shown: 'all', project: null };
 const focused = (): Engine | undefined => engines.get(place.project ?? '');
@@ -158,6 +181,15 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     for (const [key, ids] of close) {
       keys.get(key)?.child.postMessage({ type: 'closeWarm', ids });
       warm.set(keys.get(key) as Engine, (warm.get(keys.get(key) as Engine) ?? []).filter((chat) => !ids.includes(chat.id)));
+    }
+  } else if (message?.type === 'testSlot' && typeof message.id === 'number') {
+    // The app's one limit on Relay's own test runs at once (`SlotQueue`): first asked, first served, across every project
+    const asked = message as { id: number; op?: unknown; label?: unknown };
+    const key = `${slotPlace(from)}:${asked.id}`;
+    if (asked.op === 'take') {
+      testSlots.take(key, String(asked.label ?? 'another test run'), from.entry?.name ?? '', () => from.child.postMessage({ type: 'testSlot', id: asked.id, granted: true }), (behind) => from.child.postMessage({ type: 'testSlot', id: asked.id, behind }), slotPlace(from));
+    } else if (asked.op === 'give') {
+      testSlots.give(key);
     }
   } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
     shareReading((message as { reading: { kind?: unknown } }).reading, from);
@@ -337,8 +369,9 @@ function startEngine(entry: ProjectEntry | null, /** A folder the owner has just
   // If an engine dies (not on quitting), it is started again: its store recovers as on any start, and the window
   // loads again on a new line to it (A.10). Agents carry on as they do after a restart.
   child.on('exit', (code) => {
-    // (what it kept warm went with it)
+    // (what it kept warm went with it, and the test slots it held or waited for)
     warm.delete(one);
+    testSlots.drop(slotPlace(one));
     if (engines.get(key) !== one || quitting) {
       return;
     }

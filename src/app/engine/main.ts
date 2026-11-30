@@ -34,6 +34,7 @@ import { importVsCodeSettings, readExtensionState, SettingsFiles } from './setti
 import { readSettings } from '../../shared/settings';
 import { logTo } from './log';
 import { watchReadings } from './readings';
+import { EngineTestSlots } from './testSlots';
 import { addingHost, addingRequests } from '../../plan/adding';
 
 /**
@@ -101,6 +102,8 @@ let attend: (on: boolean) => void = () => undefined;
 let wantModels: () => void = () => undefined;
 /** Closes these idle chats: the main process asks, for the app's one warm-chat limit. */
 let closeWarm: (ids: string[]) => void = () => undefined;
+/** This engine's side of the app's one limit on Relay's own test runs at once: the main process keeps the queue (`SlotQueue`). */
+const testSlots = new EngineTestSlots((message) => parent?.postMessage(message));
 let takeReading: (reading: SharedReading) => void = () => undefined;
 /** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
 let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
@@ -218,6 +221,9 @@ parent?.on('message', (event) => {
     // (the app's one warm-chat limit: these of this engine's idle chats are closed)
     const ids = (event.data as { ids?: unknown }).ids;
     closeWarm(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
+  } else if (message?.type === 'testSlot') {
+    // (the app's one limit on Relay's test runs: this run has its slot, or waits behind another)
+    testSlots.told(event.data as { id?: unknown; granted?: unknown; behind?: unknown });
   } else if (message?.type === 'attended') {
     attend((event.data as { attended?: unknown }).attended === true);
   } else if (message?.type === 'reading') {
@@ -292,8 +298,8 @@ async function main(): Promise<void> {
   useWorkspace({ folders: () => [entry.root], setting: appSetting, onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
   // The built-in agents, workflows and house rules, as the extension installs them
   installBuiltins(installRoot);
-  const runtime: Runtime = new Runtime(
-    runtimeDeps(
+  const runtime: Runtime = new Runtime({
+    ...runtimeDeps(
       {
         storePath: store.path,
         log: projectLog,
@@ -306,7 +312,9 @@ async function main(): Promise<void> {
       },
       () => runtime,
     ),
-  );
+    // Relay's own test runs take a slot of the app's one limit, kept by the main process for every project (`TestSlots`)
+    ...(parent ? { testSlots } : {}),
+  });
   // A project whose plan is in Relay's store is read from there from the first reading on (docs/plans/relay-core.md, rule 2)
   planStore(runtime, projectLog);
   // (what any project reads of the AI tools is shared with the others through the main process)

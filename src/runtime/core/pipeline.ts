@@ -18,7 +18,8 @@ import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import type { NewCore } from './NewCore';
-import { afterChanges, afterNoChange, afterTestsFailed, approvedOf, checkQuestion, findingsOf, lastFindingsOf, goOf, heldOf, LIMITS, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, restartsOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
+import { afterChanges, afterNoChange, afterTestsFailed, approvedOf, checkQuestion, findingsOf, flakyNote, gaveWayOf, isWait, lastFindingsOf, goOf, heldOf, LIMITS, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, restartsOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
+import type { TestSlots } from './testSlots';
 
 export interface PipelineInput {
   runId: string;
@@ -56,7 +57,11 @@ export interface PipelineDeps {
    * `pr_closed` when it was closed without being merged; merged on the remote, the folder is brought up to date from
    * there and it is `added` like any merge.
    */
-  land(runId: string): Promise<{ state: string; files: string[]; text: string; tried?: { agent: string; said: string }[]; number?: number | null; url?: string | null }>;
+  land(runId: string): Promise<{ state: string; files: string[]; text: string; tried?: { agent: string; said: string }[]; number?: number | null; url?: string | null; /** It let go of the merge lock: its merged result failed twice, or a clash needs its builder. It goes back to its own copy (`giveWay`). */ gaveWay?: 'tests' | 'clash' }>;
+  /** The app-wide test slots (`TestSlots`): every run of the project's tests Relay makes takes one. Without it, runs are not held back. */
+  testSlots?: TestSlots;
+  /** A job's slice as a line names it ("M2 11"), for what another run waiting on its tests says. */
+  nameOf?(runId: string): string | undefined;
   /** What Relay did in the project folder by itself for a job's merge, since a time: outside changes committed, the folder put right. One sentence each. */
   folderNotes?(runId: string, since: number): string[];
   /** Whether a chat is still stopped by a usage limit with nothing else to run on (the one rule, `stoppedByLimit`). */
@@ -308,7 +313,7 @@ export class Pipeline {
     const held = heldOf(events);
     const state = stateOf(events);
     // (put up as a pull request: it waits on the project's own checks, perhaps for days, and takes no place among the builds under way)
-    const putUp = planOf(events).filter((event): event is LogEvent<'merge'> => event.kind === 'merge').at(-1)?.data.step === 'put_up';
+    const putUp = planOf(events).filter((event): event is LogEvent<'merge'> => event.kind === 'merge' && !isWait(event)).at(-1)?.data.step === 'put_up';
     return state !== 'merged' && state !== 'released' && held?.kind !== 'owner' && held?.kind !== 'stopped' && !putUp;
   }
 
@@ -375,7 +380,7 @@ export class Pipeline {
    * how its go ended. Written to its slice's list as it happens, so its "Now:" line and its timeline say it while it
    * is under way. The one way the merge writes to a slice's list; nothing for a job that is not the pipeline's.
    */
-  mergeLogged<K extends 'merge' | 'test' | 'note' | 'agent_started' | 'agent_ended'>(runId: string, kind: K, data: LogData[K]): void {
+  mergeLogged<K extends 'merge' | 'merge_step' | 'test' | 'note' | 'agent_started' | 'agent_ended'>(runId: string, kind: K, data: LogData[K]): void {
     const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
     if (record && this.ownsRun(runId)) {
       this.log.add(record.id, kind, data, runId);
@@ -386,6 +391,47 @@ export class Pipeline {
   baseOf(runId: string): string | undefined {
     const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
     return record ? this.log.of(record.id).filter((event): event is LogEvent<'begun'> => event.kind === 'begun' && event.data.runId === runId).at(-1)?.data.base : undefined;
+  }
+
+  /** One of the merge's own steps ended for a job, with how long it took: recorded in its slice's list (`merge_step`). */
+  mergeStep(runId: string, name: LogData['merge_step']['name'], ms: number): void {
+    this.mergeLogged(runId, 'merge_step', { name, ms: Math.max(0, Math.round(ms)) });
+  }
+
+  /** A job's slice waits its turn (for the merge lock, or a test slot), or its wait ended (`ms`): written to its list, so its line and its times say it. */
+  waited(runId: string, on: 'merge' | 'tests', behind: string | null, ms?: number): void {
+    this.mergeLogged(runId, 'merge', { step: on === 'merge' ? 'waiting_lock' : 'waiting_slot', behind, ...(ms !== undefined ? { ms: Math.max(0, Math.round(ms)) } : {}) });
+  }
+
+  /** What another run waiting on a job's tests is told they are: "the tests of M2 11". */
+  testsLabel(runId: string): string {
+    return `the tests of ${this.deps.nameOf?.(runId) ?? this.titleOf(runId)?.slice(0, 60) ?? 'another slice'}`;
+  }
+
+  /**
+   * Runs one of Relay's test runs for a job in a test slot (`TestSlots`: at most N at once on this computer, across
+   * every project). Waiting for one is in its slice's list: when it begins, whom it waits for, and how long it took.
+   */
+  async inTestSlot<T>(runId: string, work: () => Promise<T>): Promise<T> {
+    const slots = this.deps.testSlots;
+    if (!slots) {
+      return work();
+    }
+    let since: number | undefined;
+    let behind: string | null = null;
+    const release = await slots.take(this.testsLabel(runId), (who) => {
+      since ??= Date.now();
+      behind = who;
+      this.waited(runId, 'tests', who);
+    });
+    if (since !== undefined) {
+      this.waited(runId, 'tests', behind, Date.now() - since);
+    }
+    try {
+      return await work();
+    } finally {
+      release();
+    }
   }
 
   /** The owner stops a slice: it is held as stopped, its work kept. Returns its job, for the caller to stop its agents; undefined when there is nothing to stop. */
@@ -570,7 +616,10 @@ export class Pipeline {
     const reason = (entered.data.why ?? 'build') as BuildReason;
     const last = since.filter((event): event is LogEvent<'agent_ended'> | LogEvent<'diff'> => (event.kind === 'agent_ended' && event.data.role === 'build') || event.kind === 'diff').at(-1);
     if (!last) {
-      return this.startBuilder(at, reason);
+      // Back from the merge, which it gave way at: main is brought into its copy first, by Relay, so its builder sees
+      // what the merged result's tests saw (or the clash, left marked)
+      const back = entered.data.from === 'merge' ? await this.backInCopy(at, reason) : undefined;
+      return back ?? this.startBuilder(at, reason);
     }
     if (last.kind === 'agent_ended') {
       const given = since.filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.taskId === last.data.taskId).at(-1);
@@ -592,6 +641,12 @@ export class Pipeline {
         return this.askReplan(at, why);
       }
       return this.askOwner(at, `Relay asked ${at.begun.data.builder} to build "${at.begun.data.title}" ${tries.noChange} times${tries.replans ? ', and had Lead re-plan it in between' : ''}, and nothing in the project was changed. It may already do what its plan asks, or its plan may ask for something that cannot be built as written. Try it again, or stop it?`, [`Asked ${at.begun.data.builder} to build it, ${tries.noChange} times: nothing was changed.`, ...(tries.replans ? ['Had Lead re-plan it once.'] : [])]);
+    }
+    // Back from the merge to fix what failed on the merged result, it changed nothing: its own tests are run on its copy
+    // as it is now (main brought in), and a pass takes it back to the merge queue. Bounded by `LIMITS.gaveWay`
+    if (last.data.reason === 'tests' && last.data.files === 0 && entered.data.from === 'merge') {
+      this.add(at, 'state', { to: 'testing' });
+      return true;
     }
     // Asked to fix failing tests, it changed nothing. The tests are run ONCE more on the same files: a flaky test passes
     // the second time, and the slice carries on with a note naming it (`testing`). Failing again, its builder is given
@@ -630,6 +685,25 @@ export class Pipeline {
       } else {
         const now = await changes.snapshot(at.copy.path, { runId: at.run.id });
         files = now && now !== stamp ? (await changes.diff(at.copy.path, stamp, now)).map((file) => ({ path: file.path, added: file.added ?? 0, removed: file.removed ?? 0 })) : [];
+      }
+    }
+    // A clash its builder was to settle in its copy: whether it is settled is measured (`Worktrees.settled`: no marker
+    // left, main part of its branch), never taken from what it said. Not settled: the one question
+    if (reason === 'clash' && at.copy && worktrees) {
+      const named = await this.clashFiles(at);
+      if (!(await worktrees.settled(at.copy.id))) {
+        // (left unsettled, the merge in its copy is undone: brought in again and asked once more, then the one question)
+        if (goOf(at.events).filter((event) => event.kind === 'agent_started' && event.data.reason === 'clash').length < 2) {
+          this.add(at, 'note', { text: `${at.begun.data.builder} left the clash unsettled: Relay brings main into its copy again and asks once more` });
+          this.add(at, 'state', { to: 'building', why: 'clash', from: 'merge' });
+          return true;
+        }
+        this.add(at, 'merge', { step: 'clash', files: named });
+        return this.askOwner(at, `"${at.begun.data.title}" is built and checked, but it changes the same lines as other work that was merged first, and ${at.begun.data.builder} could not bring the two together. Try it again, or stop it?`, [`Asked ${at.begun.data.builder} to settle the overlap in its own copy.`]);
+      }
+      const said = `it changes ${named.slice(0, 3).join(', ')}${named.length > 3 ? ` and ${named.length - 3} more` : ''}, which work merged before it changed too: ${at.begun.data.builder} settled the clash in its own copy`;
+      if (named.length && !at.events.some((event) => event.kind === 'note' && event.data.text === said)) {
+        this.add(at, 'note', { text: said });
       }
     }
     this.at('measured', at.sliceId);
@@ -778,7 +852,7 @@ export class Pipeline {
     const n = events.filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length + 1;
     const step = `build#${n}`;
     const adopted = this.adopt(at, step);
-    const brief = this.buildBrief(at, reason);
+    const brief = this.buildBrief(at, reason, reason === 'clash' ? await this.clashFiles(at) : []);
     const stamp = at.copy ? await changes.snapshot(at.copy.path, { runId: run.id }) : undefined;
     if (adopted) {
       this.add(at, 'agent_started', { role: 'build', step, taskId: adopted.id, agent: begun.data.builder, reason, stamp, brief: adopted.spec });
@@ -804,7 +878,42 @@ export class Pipeline {
     return this.deps.store.listTasks(at.run.id).find((task) => !known.has(task.id) && this.deps.orchestrator.coreStep(task.id)?.step === step);
   }
 
-  private buildBrief(at: At, reason: BuildReason): string {
+  /**
+   * Back in its own copy after giving way at the merge, before its builder is given the step: main is brought into the
+   * copy by Relay (`Worktrees.sync`). For failing tests, a clash on the way makes it a clash to settle; for a clash, it
+   * is left marked in the files for its builder, and when nothing clashes any more it goes straight to its tests.
+   * Undefined: its builder is given the step now. Safe to run again: a clash already left marked is left as it is.
+   */
+  private async backInCopy(at: At, reason: BuildReason): Promise<boolean | undefined> {
+    const { worktrees, git } = this.deps;
+    if (!at.copy || !worktrees) {
+      return this.holdToRetry(at, 'Its copy of the project is not there to bring main into.');
+    }
+    if ((await git.run(at.copy.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0) {
+      return undefined;
+    }
+    const synced = await worktrees.sync(at.copy.id, { keep: reason === 'clash' });
+    if (!synced.ok) {
+      return this.holdToRetry(at, `Relay could not bring main into its copy (${synced.detail}).`);
+    }
+    if (synced.value.clash.length && reason !== 'clash') {
+      this.add(at, 'state', { to: 'building', why: 'clash', from: 'merge' });
+      return true;
+    }
+    if (!synced.value.clash.length && reason === 'clash') {
+      this.add(at, 'state', { to: 'testing' });
+      return true;
+    }
+    return undefined;
+  }
+
+  /** The files a clash in its copy is in (git's own list while a merge is under way there), else the ones the merge named. */
+  private async clashFiles(at: At): Promise<string[]> {
+    const marked = at.copy ? (await this.deps.git.run(at.copy.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean) : [];
+    return marked.length ? marked : (goOf(at.events).filter((event): event is LogEvent<'merge'> => event.kind === 'merge' && event.data.step === 'gave_way').at(-1)?.data.files ?? []);
+  }
+
+  private buildBrief(at: At, reason: BuildReason, clash: string[] = []): string {
     const { begun, events, project } = at;
     const test = this.deps.newCore.testCommand(project);
     const tests = test && test !== 'none' ? `Relay runs the project's tests itself (\`${test}\`) on exactly what you leave in this folder, as soon as your reply ends. Do not run the whole suite yourself; run only what you need while working.` : 'This project has no tests Relay can run. Run whatever proves your change yourself.';
@@ -832,6 +941,20 @@ export class Pipeline {
         return ['The plan of this slice was rewritten by Lead. Build what it now asks for, changing what is already in this folder; do not start again from nothing.', page ? `The new plan:\n\n${page.trim()}` : '', where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
       }
       case 'tests': {
+        // Back from the merge: what failed is the merged result's, run twice (it is not a flaky test), and main is in its copy now
+        const entered = events.filter((event): event is LogEvent<'state'> => event.kind === 'state' && event.data.to === 'building').at(-1);
+        const mergedRun = entered?.data.from === 'merge' ? events.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !!event.data.merged && event.data.exit !== 0 && event.seq < entered.seq).at(-1) : undefined;
+        if (mergedRun) {
+          const failing = mergedRun.data.failures ?? [];
+          return [
+            `Your work passed its tests in this folder, but combined with what was merged into main since, the project's tests fail on the merged result (\`${mergedRun.data.command}\`). They were run twice there and failed both times, so it is not a flaky test.${failing.length ? ` What fails: ${failing.slice(0, 5).join(', ')}${failing.length > 5 ? ' and more' : ''}.` : ''}`,
+            'Relay has brought main into this folder, so it now holds what the merged result held. Find why the tests fail on it and fix it here. Do not start the work again, and change no more than the fix needs.',
+            '```',
+            (mergedRun.data.tail ?? '').slice(-8000),
+            '```',
+            `${tests} When they pass, Relay merges it again.`,
+          ].join('\n\n');
+        }
         // (what failed, found in the whole output: the failing tests by name first, then the start and end, and the file)
         const names = lastTest?.data.failures ?? [];
         const again = lastTest?.data.rerun
@@ -846,7 +969,12 @@ export class Pipeline {
         return [reason === 'small' ? 'The check approved your work with small fixes. Make them. There is no second check; Relay runs the tests again and merges it.' : 'The check asks for changes. Make them. Relay then runs the tests again, and the same reviewers look at their own points once more.', `The points:\n${points.map((point) => `${point.n}. [${point.severity === 'must' ? 'Must' : 'Small'}] ${point.file ? `${point.file}${point.line ? `:${point.line}` : ''}: ` : ''}${point.text} (from ${point.agent})`).join('\n')}`, 'If a point is wrong, leave it and say why in a sentence in your reply.', tests].join('\n\n');
       }
       case 'clash':
-        return ['Settle the clash in this folder, keeping what both changes were for.', tests].join('\n\n');
+        return [
+          `Other work was merged into main before this was, and both changed ${clash.length ? clash.join(', ') : 'the same files'}. Relay has begun bringing main into this folder: ${clash.length === 1 ? 'that file holds' : 'those files hold'} git's conflict markers (<<<<<<<, =======, >>>>>>>).`,
+          'Settle each clash so that what BOTH changes were for is kept, and remove every marker. Change nothing else, and do not start the work again.',
+          'When the files are right, stage them with `git add` and finish the merge with `git commit --no-edit`. Then end your reply. If you cannot settle it, say why in your reply.',
+          `${tests} When they pass, Relay merges it again.`,
+        ].join('\n\n');
     }
   }
 
@@ -1062,7 +1190,9 @@ export class Pipeline {
       if (!command || command === 'none') {
         this.add(at, 'test', { command: '', exit: 0, stamp, none: true });
       } else {
-        const ran = await checks.run({ runId: run.id, cwd: at.copy.path, askSessionId: run.coordinatorSessionId, project, find: false });
+        const copyPath = at.copy.path;
+        // (in a test slot: at most N of Relay's test runs at once on this computer, `TestSlots`)
+        const ran = await this.inTestSlot(run.id, () => checks.run({ runId: run.id, cwd: copyPath, askSessionId: run.coordinatorSessionId, project, find: false }));
         // (Relay is quitting: its command was cut short, which says nothing of the slice)
         if (this.stopped || this.deps.sessions.closing) {
           return false;
@@ -1087,8 +1217,7 @@ export class Pipeline {
           if (rerun) {
             // (they failed before on exactly these files, and pass now: a flaky test, named in the slice's list; it carries on)
             const before = plan.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged && event.data.exit !== 0 && event.seq < test.seq).at(-1);
-            const names = before?.data.failures ?? [];
-            this.add(at, 'note', { text: `flaky: ${names.length ? names.slice(0, 3).map((name) => `"${name}"`).join(', ') + (names.length > 3 ? ' and more' : '') : 'the tests'} failed, then passed when run again on the same files` });
+            this.add(at, 'note', { text: flakyNote(before?.data.failures ?? []) });
           }
         }
       }
@@ -1387,7 +1516,8 @@ export class Pipeline {
           return said === 'moved';
         }
       }
-      const lastMerge = plan.filter((event): event is LogEvent<'merge'> => event.kind === 'merge').at(-1);
+      // (a wait for the lock or a test slot is no step of its own: what went before it is)
+      const lastMerge = plan.filter((event): event is LogEvent<'merge'> => event.kind === 'merge' && !isWait(event)).at(-1);
       // (put up as a pull request and waiting on the project's own checks: looked at again, nothing new is said)
       const putUp = lastMerge?.data.step === 'put_up';
       const startedAt = lastMerge?.data.step === 'started' || putUp ? (lastMerge as LogEvent<'merge'>).at : this.add(at, 'merge', { step: 'started' }).at;
@@ -1420,6 +1550,9 @@ export class Pipeline {
         this.deps.log.info('pipeline.held', { sliceId: at.sliceId, kind: 'owner', why: 'pr_closed' });
         return false;
       }
+      if (result.gaveWay && (result.state === 'tests_failed' || result.state === 'clash')) {
+        return this.giveWay(at, result.gaveWay, result);
+      }
       if (result.state !== 'added' && result.state !== 'nothing') {
         this.add(at, 'merge', { step: result.state === 'clash' ? 'clash' : result.state === 'tests_failed' ? 'tests_failed' : 'blocked', files: result.files, text: result.text });
         if (result.state === 'clash') {
@@ -1451,6 +1584,31 @@ export class Pipeline {
     this.add(at, 'state', { to: 'merged' });
     this.deps.log.info('pipeline.merged', { sliceId: at.sliceId, runId: run.id });
     return false;
+  }
+
+  /**
+   * It let go of the merge lock (`Runtime.landCore` gave it back at once): its merged result failed its tests twice,
+   * or a clash needs its builder. The next approved slice merges straight away; this one goes back to Building in its
+   * own copy (`backInCopy` brings main in there), and when it passes its tests again it joins the back of the merge
+   * queue. A failure main shows without it is the recipe's (`recipeAtFault`). After `LIMITS.gaveWay` goes in one go,
+   * the one question.
+   */
+  private async giveWay(at: At, why: 'tests' | 'clash', result: { state: string; files: string[]; text: string }): Promise<boolean> {
+    const { begun, project } = at;
+    if (why === 'tests' && (await this.recipeAtFault(project))) {
+      return this.stopped ? false : this.holdForBaseline(at, 'The project\'s tests fail on the project as it is, before this slice.');
+    }
+    const goes = gaveWayOf(this.log.of(at.sliceId));
+    if (goes >= LIMITS.gaveWay) {
+      this.add(at, 'merge', { step: why === 'clash' ? 'clash' : 'tests_failed', files: result.files, text: result.text });
+      return why === 'clash'
+        ? this.askOwner(at, `"${begun.data.title}" is built and checked, but it keeps clashing with other work merged before it: ${begun.data.builder} settled it ${goes} times in its own copy, and each time other work merged first changed the same lines again. Try it again, or stop it?`, [`Had ${begun.data.builder} settle a clash in its own copy, ${goes} times.`])
+        : this.askOwner(at, `"${begun.data.title}" is built and checked, but once it is combined with what was merged before it the project's tests fail, and ${begun.data.builder} could not fix that in ${goes} goes. Try it again, or stop it?`, ['Ran the tests on the merged result twice each time: they failed both times, so it is not a flaky test.', `Sent it back to ${begun.data.builder} ${goes} times, with main brought into its copy and the failing tests named.`]);
+    }
+    this.add(at, 'merge', { step: 'gave_way', why, files: result.files, ...(why === 'tests' && result.text ? { text: result.text } : {}) });
+    this.add(at, 'state', { to: 'building', why, from: 'merge' });
+    this.deps.log.info('pipeline.gave_way', { sliceId: at.sliceId, runId: at.run.id, why, goes: goes + 1 });
+    return true;
   }
 
   /**
