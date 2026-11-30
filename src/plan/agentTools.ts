@@ -216,14 +216,6 @@ export function agentTools(
       const saved = await plan.saveMilestone(input, by(who));
       return saved.problem ? refused(saved.problem) : said(`${saved.added ? 'Added' : 'Saved'} the milestone ${saved.id}. It shows on the user's Roadmap now.${saved.added ? ' It has no slices yet: add them with slice_save.' : ''}`);
     },
-    async removeMilestone(who, input) {
-      const before = plan.get().milestones.some((candidate) => candidate.id === input.id);
-      const problem = await plan.deleteMilestone(input.id, by(who));
-      if (problem) {
-        return refused(problem);
-      }
-      return before && !plan.get().milestones.some((candidate) => candidate.id === input.id) ? said(`The milestone ${input.id} is deleted.`) : refused('the user did not confirm, so nothing was deleted. Do not ask again unless they tell you to.');
-    },
     async saveSlice(who, input) {
       const saved = await plan.saveSlice(input, by(who));
       if (saved.problem) {
@@ -238,17 +230,6 @@ export function agentTools(
       const askedInChat = !!chat && chat.dispatchId === null && chat.runner?.byOwner === true;
       const next = askedInChat ? 'The user asked for it in this chat, so start it now with slice_build.' : 'It can be built when its turn comes (slice_build).';
       return said(`${saved.added ? 'Added' : 'Saved'} the slice ${saved.specPath}. It shows on the user's Roadmap now. ${next}`);
-    },
-    async removeSlice(who, input) {
-      const found = find(input.slice);
-      if (!found) {
-        return noSlice(input.slice);
-      }
-      const problem = await plan.deleteSlice(found.slice.specPath, by(who));
-      if (problem) {
-        return refused(problem);
-      }
-      return find(found.slice.specPath) ? refused('the user did not confirm, so nothing was deleted. Do not ask again unless they tell you to.') : said(`The slice ${found.slice.specPath} is deleted.`);
     },
     async build(who, input) {
       const root = rootOf();

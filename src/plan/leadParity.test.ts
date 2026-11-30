@@ -401,6 +401,53 @@ suite('Lead managing a project, at work', function () {
     assert.deepEqual(buildDashboard(journal, orchestration, [], { recent: 12 }).needsYou.filter((need) => need.sessionId === 'broken'), []);
   });
 
+  test('Lead deletes a slice or a milestone only through a card the owner clicks (never a window\'s dialog, which with no window was taken for a refusal); one being worked on is refused before any card', async () => {
+    const write = (file: string, text: string) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text));
+    const plan = (title: string) => `---\ntitle: ${title}\n---\n\n## Outcome\n\nIt works.\n\n## Acceptance\n\n- [ ] It works (proof: tests | id: works)\n\n## Tasks\n\n- [ ] Write it\n`;
+    write(path.join(records, 'roadmap.md'), '# Roadmap\n\n## m1: First things\n\n- status: active\n\n## m2: Later things\n\n- status: scoped\n');
+    write(path.join(records, 'milestones', 'm1', 'roadmap.md'), '---\ntitle: First things\nmilestone: m1\n---\n\n- [ ] `01-parser.md` The parser\n');
+    write(path.join(records, 'milestones', 'm2', 'roadmap.md'), '---\ntitle: Later things\nmilestone: m2\n---\n\n- [ ] `01-printer.md` The printer\n');
+    write(path.join(records, 'milestones', 'm1', '01-parser.md'), plan('The parser'));
+    write(path.join(records, 'milestones', 'm2', '01-printer.md'), plan('The printer'));
+    const parser = path.join(records, 'milestones', 'm1', '01-parser.md');
+    assert.match((await call('slice_remove', { slice: '.relay/milestones/m1/09-nothing.md' })).text, /^Refused: \.relay\/milestones\/m1\/09-nothing\.md is not a slice of this project's roadmap/);
+    assert.match((await call('milestone_remove', { id: 'm9' })).text, /^Refused: there is no milestone "m9"/);
+    assert.equal(card(), undefined, 'a refusal puts no card up');
+    // A card, at once: nothing is deleted, and Lead is not told the owner refused
+    const asked = await call('slice_remove', { slice: '.relay/milestones/m1/01-parser.md' });
+    assert.equal(asked.isError, false, asked.text);
+    assert.match(asked.text, /The user is asked, on a card in this chat\. Only their click on "Delete" does it/);
+    assert.equal(card().payload.title, 'Delete the slice "The parser"? Its plan file and its line in First things are removed.');
+    assert.deepEqual((card().payload.options as { label: string }[]).map((option) => option.label), ['Delete', 'Keep']);
+    assert.equal(lines().at(-1), 'Lead asked you whether to delete the slice "The parser" from tiktok.');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(fs.existsSync(parser), 'nothing until the click');
+    click('Keep');
+    await waitFor('"kept"', () => lines().at(-1) === 'Nothing was done: you chose not to delete the slice "The parser" from tiktok.');
+    assert.ok(fs.existsSync(parser));
+    await call('slice_remove', { slice: '01-parser.md' });
+    click('Delete');
+    await waitFor('the slice to go', () => !fs.existsSync(parser));
+    await waitFor('the line', () => lines().at(-1) === 'The slice "The parser" is deleted, as you said.');
+    assert.doesNotMatch(fs.readFileSync(path.join(records, 'milestones', 'm1', 'roadmap.md'), 'utf8'), /The parser/);
+    // A milestone with a slice being built: refused, with the reason, before any card
+    const spec = '.relay/milestones/m2/01-printer.md';
+    const run = runtime.orchestrator.runCreate(lead.id, { objective: 'build the printer', specPath: spec });
+    assert.ok(run.ok);
+    await waitFor('its record', () => runtime.sliceRecords.get(repo, spec)?.state === 'building');
+    const open = runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question').length;
+    assert.match((await call('slice_remove', { slice: spec })).text, /^Refused: It is being worked on\. Stop its chat first, then delete it\./);
+    assert.match((await call('milestone_remove', { id: 'm2' })).text, /^Refused: One of its slices is being worked on\. Stop its chat first, then delete the milestone\./);
+    assert.equal(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question').length, open, 'no card was put up');
+    // A milestone nobody is working on: its card says what goes
+    const m1 = await call('milestone_remove', { id: 'm1' });
+    assert.equal(m1.isError, false, m1.text);
+    assert.equal(card().payload.title, 'Delete the milestone "First things"? Its entry in the roadmap and its 0 slice plans are removed. Work already merged stays in your project.');
+    click('Delete');
+    await waitFor('the milestone to go', () => !fs.existsSync(path.join(records, 'milestones', 'm1')));
+    await waitFor('the line', () => lines().at(-1) === 'The milestone "First things" is deleted (work already merged stays in the project), as you said.');
+  });
+
   test('the rest: the Agents page read, a slice moved, how it is released, the AI tools, the set-up, git, a failure and the project itself, each card waiting for the click', async () => {
     // The Agents page, read
     assert.match((await call('agent_read', {})).text, /^The agents \(8\):\n- Lead \(in charge\): built in\. Runs on Claude Code · fable · medium; access Relay's own;[\s\S]*\n- Architect: built in\. Runs on Claude Code · fable · high; access read only;/);

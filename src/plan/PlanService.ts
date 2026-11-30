@@ -73,6 +73,26 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()), merged: new Set(runtime.sliceRecords.list(root).filter((record) => record.state === 'done').map((record) => record.specPath)), unfinished: new Set(runtime.sliceRecords.list(root).filter((record) => record.state !== 'done').map((record) => record.specPath)) }) };
   };
 
+  // What stops a slice or a milestone from being deleted now: one rule, asked by the delete itself and by Lead before
+  // it puts up its card. Being worked on: its record, or a job of its still at work (one that failed while its chat
+  // still works, or one just starting)
+  const sliceBusy = (root: string, specPath: string) => ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(runtime.sliceRecords.get(root, specPath)?.state ?? '') || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath);
+  const deleteSliceProblem = (specPath: string): string | null => {
+    const root = rootOf();
+    if (!root || !findSlice(load(root).roadmap, specPath)) {
+      return 'That slice is no longer in the roadmap.';
+    }
+    return sliceBusy(root, specPath) ? 'It is being worked on. Stop its chat first, then delete it.' : null;
+  };
+  const deleteMilestoneProblem = (id: string): string | null => {
+    const root = rootOf();
+    const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
+    if (!root || !milestone) {
+      return 'That milestone is no longer in the roadmap.';
+    }
+    return milestone.slices.some((slice) => sliceBusy(root, slice.specPath)) ? 'One of its slices is being worked on. Stop its chat first, then delete the milestone.' : null;
+  };
+
   // (set further down, once what settles a finished slice is defined)
   let settleLater: () => void = () => undefined;
   let gitLater: () => Promise<void> = async () => undefined;
@@ -938,17 +958,16 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
      * Deletes a slice the owner no longer wants: its line in its milestone's list and its plan file. Asked
      * once; refused while it is being built or merged. What was already merged stays in the project.
      */
-    async deleteSlice(specPath: string, by?: string, /** Asked already (Lead moving a slice it wrote that was never built): not asked again. */ asked = false): Promise<string | null> {
+    /** Why a slice cannot be deleted now (gone, or being worked on), or null when it can: asked before a delete, and by Lead before its card. */
+    deleteSliceProblem,
+    async deleteSlice(specPath: string, by?: string, /** Asked already (Lead moving a slice it wrote that was never built, or the owner's click on Lead's card): not asked again. */ asked = false): Promise<string | null> {
       const root = rootOf();
       const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
-      if (!root || !found) {
-        return 'That slice is no longer in the roadmap.';
+      const problem = deleteSliceProblem(specPath);
+      if (!root || !found || problem) {
+        return problem ?? 'That slice is no longer in the roadmap.';
       }
       const state = runtime.sliceRecords.get(root, specPath)?.state;
-      // (its record, or a job of its still at work: one that failed while its chat still works, or one just starting)
-      if (state === 'building' || state === 'checking' || state === 'reviewing' || state === 'awaiting' || state === 'merging' || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath)) {
-        return 'It is being worked on. Stop its chat first, then delete it.';
-      }
       const sure = asked || await env.confirm({ message: `${by ? `${by} asks to delete` : 'Delete'} the slice "${found.slice.title}"${by ? '. Delete it?' : '?'}`, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}`, action: 'Delete' });
       if (!sure) {
         return null;
@@ -981,17 +1000,16 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       return null;
     },
     /** Deletes a milestone the owner no longer wants: its entry in the roadmap, and its folder with every slice plan in it. */
-    async deleteMilestone(id: string, by?: string): Promise<string | null> {
+    /** Why a milestone cannot be deleted now (gone, or one of its slices being worked on), or null when it can. */
+    deleteMilestoneProblem,
+    async deleteMilestone(id: string, by?: string, /** Asked already (the owner's click on Lead's card): not asked again. */ asked = false): Promise<string | null> {
       const root = rootOf();
       const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
-      if (!root || !milestone) {
-        return 'That milestone is no longer in the roadmap.';
+      const problem = deleteMilestoneProblem(id);
+      if (!root || !milestone || problem) {
+        return problem ?? 'That milestone is no longer in the roadmap.';
       }
-      const busy = milestone.slices.some((slice) => ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(runtime.sliceRecords.get(root, slice.specPath)?.state ?? '') || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath));
-      if (busy) {
-        return 'One of its slices is being worked on. Stop its chat first, then delete the milestone.';
-      }
-      const sure = await env.confirm({ message: `${by ? `${by} asks to delete` : 'Delete'} the milestone "${milestone.title}"${by ? '. Delete it?' : '?'}`, detail: `Its entry in the roadmap and its ${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'} are removed. Work already merged stays in your project.`, action: 'Delete' });
+      const sure = asked || await env.confirm({ message: `${by ? `${by} asks to delete` : 'Delete'} the milestone "${milestone.title}"${by ? '. Delete it?' : '?'}`, detail: `Its entry in the roadmap and its ${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'} are removed. Work already merged stays in your project.`, action: 'Delete' });
       if (!sure) {
         return null;
       }

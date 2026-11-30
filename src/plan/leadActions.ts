@@ -73,7 +73,9 @@ type Step =
   | { do: 'copy_discard'; worktreeId: string }
   | { do: 'commit'; message: string }
   | { do: 'settle'; specPath?: string; milestoneId?: string; action: 'switch' | 'allow' }
-  | { do: 'project_remove'; work: 'later' | 'merge' | 'discard'; data: 'keep' | 'delete'; name: string };
+  | { do: 'project_remove'; work: 'later' | 'merge' | 'discard'; data: 'keep' | 'delete'; name: string }
+  | { do: 'slice_delete'; specPath: string }
+  | { do: 'milestone_delete'; id: string };
 /** A card Lead put up for what only the owner's click does (`what`: "remove the agents A and B from tiktok"; `did`: what is true once it is done). */
 export interface OwnerCard {
   act: 'card';
@@ -100,7 +102,7 @@ export function fallbacksProblem(entries: string[], runners: string[] | undefine
 
 export type LeadActions = Pick<
   RelayActions,
-  'agents' | 'saveAgent' | 'removeAgents' | 'resetAgent' | 'saveTopic' | 'writeTopicFile' | 'mergeTopics' | 'splitTopic' | 'removeTopics' | 'rules' | 'releaseRecipe' | 'chats' | 'dismissNeed' | 'aiTools' | 'setup' | 'gitTidy' | 'settleFailure' | 'removeProject' | 'moveSlice'
+  'agents' | 'saveAgent' | 'removeAgents' | 'resetAgent' | 'saveTopic' | 'writeTopicFile' | 'mergeTopics' | 'splitTopic' | 'removeTopics' | 'rules' | 'releaseRecipe' | 'chats' | 'dismissNeed' | 'aiTools' | 'setup' | 'gitTidy' | 'settleFailure' | 'removeProject' | 'moveSlice' | 'removeSlice' | 'removeMilestone'
 >;
 
 /**
@@ -157,6 +159,11 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         const done = parts?.host ? ((await parts.host('host.project.remove', { work: step.work, data: step.data, name: step.name })) as { problem: string | null } | undefined) : undefined;
         return done ? done.problem : 'the project cannot be removed from here';
       }
+      // (asked at the click again: it may have gone, or begun to be worked on, since the card was put up)
+      case 'slice_delete':
+        return plan.deleteSlice(step.specPath, undefined, true);
+      case 'milestone_delete':
+        return plan.deleteMilestone(step.id, undefined, true);
     }
   };
   runtime.sessions.onRuntimeAnswer((sessionId, question, answer) => {
@@ -883,6 +890,35 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       return card(who, { steps: [{ do: 'project_remove', work: input.work, data: input.data, name }], what, did: `${name} is removed from Relay`, yes: 'Remove it', no: 'Keep it' }, `Remove ${name} from Relay? ${work.charAt(0).toUpperCase()}${work.slice(1)}; ${data}. Its folder is not touched.`);
     },
 
+    // ---- The roadmap: deleting is the owner's click on a card (never a window's dialog: with no window open it was
+    // cancelled at once, and Lead was told the owner refused; with one open and nobody at it, Lead's reply waited on it)
+    async removeSlice(who, input) {
+      const want = input.slice.replace(/\\/g, '/').replace(/^\.\//, '');
+      const milestone = plan.get().milestones.find((one) => one.slices.some((slice) => slice.specPath === want || slice.specFile === want));
+      const slice = milestone?.slices.find((one) => one.specPath === want) ?? milestone?.slices.find((one) => one.specFile === want);
+      if (!milestone || !slice) {
+        return refused(`${input.slice} is not a slice of this project's roadmap. Read roadmap_status for the slices there are.`);
+      }
+      const problem = plan.deleteSliceProblem(slice.specPath);
+      if (problem) {
+        return refused(problem);
+      }
+      const merged = runtime.sliceRecords.get(rootOf() ?? '', slice.specPath)?.state === 'done';
+      return card(who, { steps: [{ do: 'slice_delete', specPath: slice.specPath }], what: `delete the slice "${slice.title}" from ${project()}`, did: `The slice "${slice.title}" is deleted${merged ? ' (the work it merged stays in the project)' : ''}`, yes: 'Delete', no: 'Keep' }, `Delete the slice "${slice.title}"? Its plan file and its line in ${milestone.title} are removed.${merged ? ' The work it merged stays in your project.' : ''}`);
+    },
+    async removeMilestone(who, input) {
+      const milestones = plan.get().milestones;
+      const milestone = milestones.find((one) => one.id === input.id);
+      if (!milestone) {
+        return refused(`there is no milestone "${input.id}". Milestones: ${names(milestones.map((one) => one.id)) || 'none'}`);
+      }
+      const problem = plan.deleteMilestoneProblem(milestone.id);
+      if (problem) {
+        return refused(problem);
+      }
+      const count = `${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'}`;
+      return card(who, { steps: [{ do: 'milestone_delete', id: milestone.id }], what: `delete the milestone "${milestone.title}" from ${project()}`, did: `The milestone "${milestone.title}" is deleted (work already merged stays in the project)`, yes: 'Delete', no: 'Keep' }, `Delete the milestone "${milestone.title}"? Its entry in the roadmap and its ${count} are removed. Work already merged stays in your project.`);
+    },
     async moveSlice(who, input) {
       const root = rootOf();
       const milestones = plan.get().milestones;
