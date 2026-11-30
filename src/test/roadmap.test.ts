@@ -6,12 +6,11 @@ import * as nodePath from 'node:path';
 
 import {
   deriveSliceStatus, findSlice, rollUpMilestone, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
-  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem, withoutMilestone, withoutSliceLine,
+  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, specBodyHash, tickSliceChecklistItem, withoutMilestone, withoutSliceLine,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
 import { newMilestoneList, newSliceFile, saveMilestoneFiles, saveSliceFiles, withMilestone, withPlan, withSliceLine } from '../roadmap/RoadmapEdit';
 import { hadLastWord } from '../roadmap/Finished';
-import { roadmapBoardModel } from '../roadmap/BoardModel';
 import { acceptanceItems, checkAcceptance } from '../roadmap/Verification';
 import { listRunReceipts, parseRunReceipt, receiptInputFrom, receiptLine, writeRunReceipt, type RunReceipt } from '../roadmap/Receipts';
 import { formatResolvedKnowledge, resolveKnowledge } from '../team/KnowledgeResolver';
@@ -298,14 +297,14 @@ suite('Roadmap', () => {
     assert.strictEqual(withoutMilestone(roadmap, 'M9'), undefined);
   });
 
-  test('agreed-hash: agreed when it matches the body, drifted after an edit', () => {
+  test('agreed-hash gates nothing: a plan agreed, edited since, or never agreed is the same, not merged', () => {
     const body = parseFrontMatter(specText()).body;
     const hash = specBodyHash(body);
     const agreed = parseSliceSpec(specText(`agreed-hash: ${hash}\n`), '/x');
     const entry = { specFile: '01-journal.md', title: 'J', checked: false, depends: [], lanes: [], line: 1 };
-    assert.strictEqual(deriveSliceStatus(entry, 'a/01-journal.md', agreed, {}).status, 'agreed');
+    assert.strictEqual(deriveSliceStatus(entry, 'a/01-journal.md', agreed, {}).status, 'draft');
     const drifted = parseSliceSpec(specText(`agreed-hash: ${hash}\n`, 'Body text, edited.'), '/x');
-    assert.strictEqual(deriveSliceStatus(entry, 'a/01-journal.md', drifted, {}).status, 'drifted');
+    assert.strictEqual(deriveSliceStatus(entry, 'a/01-journal.md', drifted, {}).status, 'draft');
     assert.strictEqual(deriveSliceStatus(entry, 'a/01-journal.md', parseSliceSpec(specText(), '/x'), {}).status, 'draft');
   });
 
@@ -353,7 +352,7 @@ suite('Roadmap', () => {
     assert.strictEqual(listRunReceipts(root).length, 2);
   });
 
-  test('derived status and bottom-up rollup: draft, agreed, drifted, building, verified, shipped', () => {
+  test('derived status and bottom-up rollup: draft, building, shipped (merged: its record says done, or it is ticked)', () => {
     const root = tmp();
     write(root, '.relay/roadmap.md', PROJECT);
     write(root, '.relay/milestones/v2-live/roadmap.md', MILESTONE.replace('- [ ] not-a-spec — Broken line\n', ''));
@@ -362,11 +361,10 @@ suite('Roadmap', () => {
     write(root, '.relay/milestones/v2-live/02-roadmaps.md', specText().replace('title: Journal', 'title: Roadmaps'));
     write(root, '.relay/milestones/v2-live/03-cockpit.md', specText(`agreed-hash: ${specBodyHash(body)}\n`));
     const spec1 = '.relay/milestones/v2-live/01-journal.md';
-    const spec3 = '.relay/milestones/v2-live/03-cockpit.md';
 
     let rm = loadWorkspaceRoadmap(root);
     const statuses = () => findSlice(rm, spec1) && rm.milestones.find(m => m.id === 'v2')!.slices.map(s => s.status);
-    assert.deepStrictEqual(statuses(), ['draft', 'shipped', 'agreed']);
+    assert.deepStrictEqual(statuses(), ['draft', 'shipped', 'draft']);
     const v2 = () => rm.milestones.find(m => m.id === 'v2')!;
     assert.deepStrictEqual(rm.milestones.map(m => m.id), ['v1', 'v2', 'someday-ideas']);
     // 02 and 03 wait on 01 (02 ticked already: done, so not listed as ready)
@@ -379,23 +377,19 @@ suite('Roadmap', () => {
     rm = loadWorkspaceRoadmap(root, { activeSpecs: new Set(['01-journal']) });
     assert.strictEqual(statuses()![0], 'building');
 
-    write(root, spec3, specText(`agreed-hash: ${specBodyHash(body)}\n`, 'Edited after sign-off.'));
-    rm = loadWorkspaceRoadmap(root);
-    assert.strictEqual(statuses()![2], 'drifted');
-
+    // A job's report never makes a slice merged, approved, on main or not (the audit's finding 11)
     const verified = receipt({ spec: spec1, checkPassed: true, verdict: 'approved', baseSha: 'aaaaaaa', headSha: 'bbbbbbb' });
-    const failed = receipt({ spec: spec1, checkPassed: false, verdict: 'approved' });
-    rm = loadWorkspaceRoadmap(root, { receipts: [failed, verified] });
-    assert.strictEqual(statuses()![0], 'draft', 'the latest receipt counts, not an older verified one');
-    rm = loadWorkspaceRoadmap(root, { receipts: [verified], isAncestorOfMain: () => false });
-    assert.strictEqual(statuses()![0], 'verified');
+    rm = loadWorkspaceRoadmap(root, { receipts: [verified], isAncestorOfMain: () => true });
+    assert.strictEqual(statuses()![0], 'draft');
+    assert.deepStrictEqual(v2().slices.map(s => s.unblocked), [true, false, false]);
+    // Its record says done: merged, and what needs it is unblocked
+    rm = loadWorkspaceRoadmap(root, { merged: new Set([spec1]) });
+    assert.strictEqual(statuses()![0], 'shipped');
     assert.deepStrictEqual(v2().slices.map(s => s.unblocked), [true, true, true]);
     assert.deepStrictEqual([v2().shippedOrVerifiedCount, rm.totalSlices, rm.shippedOrVerifiedCount, rm.progressPct], [2, 3, 2, 67]);
-    rm = loadWorkspaceRoadmap(root, { receipts: [verified], isAncestorOfMain: sha => sha === 'bbbbbbb' });
-    assert.strictEqual(statuses()![0], 'shipped');
-    // a verified run that made no commits is not "shipped" just because its HEAD is on main
-    rm = loadWorkspaceRoadmap(root, { receipts: [{ ...verified, headSha: 'aaaaaaa' }], isAncestorOfMain: () => true });
-    assert.strictEqual(statuses()![0], 'verified');
+    // A record that says it is not done wins over a tick
+    rm = loadWorkspaceRoadmap(root, { unfinished: new Set(['.relay/milestones/v2-live/02-roadmaps.md']) });
+    assert.strictEqual(statuses()![1], 'draft');
 
     // (the roadmap as agents are told it is written from the plan the screens show: src/shared/planStatus.ts, tested in src/plan/planStatus.test.ts)
   });
@@ -530,18 +524,6 @@ suite('Roadmap', () => {
     }
   });
 
-  test('shouldTickSlice: a built and checked slice is ticked whether or not its work has reached main yet', () => {
-    const spec = parseSliceSpec(specText(), '/x');
-    const good = receipt({ checkPassed: true, verdict: 'approved' });
-    // (merged into main makes it "shipped": it is ticked all the same)
-    assert.strictEqual(shouldTickSlice({ checked: false, status: 'shipped', receipt: good, spec }, false), true);
-    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: good, spec }, false), true);
-    assert.strictEqual(shouldTickSlice({ checked: true, status: 'shipped', receipt: good, spec }, false), false, 'already ticked');
-    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: good, spec }, true), false, 'its work still waits in a copy');
-    assert.strictEqual(shouldTickSlice({ checked: false, status: 'building', receipt: good, spec }, false), false);
-    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: { ...good, checkPassed: false }, spec }, false), false);
-  });
-
   test('receiptVerified: acceptance for the current body adds a condition, never replaces approval', () => {
     const spec = parseSliceSpec(specText(), '/x');
     const approved = receipt({ checkPassed: true, verdict: 'approved' });
@@ -560,7 +542,7 @@ suite('Roadmap', () => {
     assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined, verdict: 'unreviewed' }, spec), false);
   });
 
-  test('the newest evidence receipt counts: a later turn that only talked keeps verified, one that changed files does not', () => {
+  test('the newest evidence receipt is the one kept with a slice (a later turn that only talked is not evidence); it never makes the slice merged', () => {
     const specPath = '.relay/milestones/v2-live/01-journal.md';
     const entry = { specFile: '01-journal.md', title: 'J', checked: false, depends: [], lanes: [], line: 1 };
     const spec = parseSliceSpec(specText(), '/x');
@@ -568,16 +550,12 @@ suite('Roadmap', () => {
     const chat = receipt({ spec: specPath, run: 'r2', files: [], verdict: 'unreviewed' });
     const edit = receipt({ spec: specPath, run: 'r3', files: ['src/a.ts'], verdict: 'unreviewed' });
     const talked = deriveSliceStatus(entry, specPath, spec, { receipts: [chat, verified] });
-    assert.deepStrictEqual([talked.status, talked.receipt?.run], ['verified', 'r1']);
-    assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [edit, chat, verified] }).status, 'draft');
+    assert.deepStrictEqual([talked.status, talked.receipt?.run], ['draft', 'r1']);
+    assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [edit, chat, verified] }).receipt?.run, 'r3');
     // (a check outcome, a verdict or acceptance results each make a receipt evidence too)
     for (const over of [{ checkPassed: false }, { verdict: 'changes-needed' as const }, { acceptance: { met: 0, total: 1, spec: '1c#00000000' } }]) {
-      assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [receipt({ spec: specPath, ...over }), verified] }).status, 'draft', JSON.stringify(over));
+      assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [receipt({ spec: specPath, run: 'r9', ...over }), verified] }).receipt?.run, 'r9', JSON.stringify(over));
     }
-    // acceptance for the current body: all met keeps verified, one unmet takes it away
-    const withAcc = (met: number) => receipt({ spec: specPath, checkPassed: true, verdict: 'approved', acceptance: { met, total: 2, spec: spec.bodyHash } });
-    assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [withAcc(2)] }).status, 'verified');
-    assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [withAcc(1)] }).status, 'draft');
   });
 
   test('deriving status reads no file and starts no process: receipts in memory, a root that does not exist', () => {
@@ -613,10 +591,10 @@ suite('Roadmap', () => {
       for (const [k, v] of saved) { const [tag, n] = k.split('.'); (tag === 'fs' ? fsMod : cpMod)[n] = v; }
     }
     assert.deepStrictEqual(touched, []);
-    assert.deepStrictEqual(results, ['verified', 'shipped', 'draft']);
+    assert.deepStrictEqual(results, ['draft', 'draft', 'draft']);
   });
 
-  test('readSliceSpec goes through the .relay/ guard; board and status carry met and total', () => {
+  test('readSliceSpec goes through the .relay/ guard; a receipt carries met and total, and makes nothing done', () => {
     const root = tmp();
     const outside = tmp();
     write(root, '.relay/roadmap.md', PROJECT);
@@ -632,17 +610,14 @@ suite('Roadmap', () => {
     const specPath = '.relay/milestones/v2-live/01-journal.md';
     const r = receipt({ spec: specPath, checkPassed: true, verdict: 'approved', acceptance: { met: 2, total: 2, spec: (spec as { bodyHash: string }).bodyHash } });
     const rm = loadWorkspaceRoadmap(root, { receipts: [r] });
-    assert.strictEqual(findSlice(rm, specPath)!.slice.status, 'verified');
-    const board = roadmapBoardModel(rm);
-    const bs = board.milestones.find(m => m.id === 'v2')!.slices[0];
-    assert.deepStrictEqual(bs.receipt!.acceptance, { met: 2, total: 2 });
-    const plain = roadmapBoardModel(loadWorkspaceRoadmap(root, { receipts: [{ ...r, acceptance: undefined }] }));
-    assert.ok(!('acceptance' in plain.milestones.find(m => m.id === 'v2')!.slices[0].receipt!), 'a receipt without results has no counts');
+    // (a job's report never makes a slice done: only its record, or a tick, does)
+    assert.strictEqual(findSlice(rm, specPath)!.slice.status, 'draft');
+    assert.deepStrictEqual(findSlice(rm, specPath)!.slice.receipt!.acceptance, { met: 2, total: 2 });
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
   });
-  test('agreeing a spec stamps its fingerprint, so it reads as agreed until its body is edited', () => {
-    const statusOf = (text: string) => deriveSliceStatus({ specFile: '01-journal.md', title: 'J', checked: false, depends: [], lanes: [], line: 1 }, 'a/01-journal.md', parseSliceSpec(text, '/x'), {}).status;
+  test('agreeing a spec stamps its fingerprint (the old core\'s sign-off); the stamp makes nothing ready or done', () => {
+    const statusOf = (text: string) => ((spec) => (spec.agreedHash ? (spec.agreedHash === spec.bodyHash ? 'agreed' : 'drifted') : 'draft'))(parseSliceSpec(text, '/x'));
     const root = tmp();
     const rel = '.relay/milestones/v2-live/01-journal.md';
     const file = write(root, rel, specText());
@@ -792,14 +767,12 @@ suite('Roadmap edits', () => {
     assert.deepStrictEqual(load().errors, []);
     assert.strictEqual(fs.readFileSync(nodePath.join(root, b.specPath), 'utf8'), `# Dark theme\n\n${PLAN}`);
 
-    // Changed: by its path or its file's name; only its line when no plan is given; an agreed plan that changes reads as changed
-    assert.strictEqual(agreeSpec(root, b.specPath), undefined);
-    assert.strictEqual(findSlice(load(), b.specPath)?.slice.status, 'agreed');
+    // Changed: by its path or its file's name; only its line when no plan is given
     const renamed = saved(saveSliceFiles(root, load(), { milestone: 'M1', slice: '02-dark-theme.md', title: 'Dark theme for the calculator', after: 'first' }, none));
     assert.deepStrictEqual([renamed.added, renamed.touched], [false, ['.relay/milestones/M1/roadmap.md']]);
-    assert.deepStrictEqual(load().milestones[0].slices.map((slice) => [slice.specFile, slice.title, slice.status]), [['02-dark-theme.md', 'Dark theme for the calculator', 'agreed'], ['01-precedence-engine.md', 'Precedence engine', 'draft']]);
+    assert.deepStrictEqual(load().milestones[0].slices.map((slice) => [slice.specFile, slice.title, slice.status]), [['02-dark-theme.md', 'Dark theme for the calculator', 'draft'], ['01-precedence-engine.md', 'Precedence engine', 'draft']]);
     saved(saveSliceFiles(root, load(), { milestone: 'M1', slice: b.specPath, plan: PLAN.replace('Add the tokens', 'Add the tokens and a test') }, none));
-    assert.strictEqual(findSlice(load(), b.specPath)?.slice.status, 'drifted');
+    assert.match(fs.readFileSync(nodePath.join(root, b.specPath), 'utf8'), /Add the tokens and a test/);
 
     // Refused, in words an agent can act on
     const problemOf = (made: object) => ('problem' in made ? String(made.problem) : '');

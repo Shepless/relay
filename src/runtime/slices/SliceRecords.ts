@@ -58,7 +58,7 @@ export interface SliceRecordsDeps {
    * records show it (`shownAs`) and what its view adds, both read from that list. Undefined for any other slice.
    * `waits`: for one held for the baseline, the end of its line (`heldToBuild`, the sentence a waiting slice has).
    */
-  ofCore?(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; waits?: string } | undefined;
+  ofCore?(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; waits?: string; /** Its check is passed: what is left is its merge. */ approved?: boolean } | undefined;
 }
 
 /**
@@ -138,8 +138,25 @@ export class SliceRecords {
     return this.deps.core.get<{ specPath: string }>('SELECT spec_path AS specPath FROM slices WHERE id = ?', sliceId)?.specPath;
   }
 
+  /** The project's slices that stand for a build: one put back to Planned (`putBack`) has none, and reads as Planned. */
   list(project: string): SliceRecord[] {
-    return this.deps.core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? ORDER BY created_at, rowid`, project);
+    return this.deps.core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND run_id IS NOT NULL ORDER BY created_at, rowid`, project);
+  }
+
+  /**
+   * A slice of the new core put back to Planned (`Pipeline.putBack`): its record keeps its id and its history, and no
+   * longer stands for a build, so every screen reads it as Planned until it is built again (`attach` takes it up).
+   */
+  putBack(sliceId: string): void {
+    const record = this.byId(sliceId);
+    if (!record?.runId) {
+      return;
+    }
+    const { core } = this.deps;
+    this.note(record, 'state', null, 'put back to Planned');
+    core.run('UPDATE slices SET run_id = NULL, state = ?, reason = NULL, marked_json = NULL, updated_at = ? WHERE id = ?', 'stopped', core.clock.now(), record.id);
+    core.emit({ table: 'slices', op: 'update', id: record.id });
+    this.deps.log.info('slice.put_back', { sliceId: record.id, runId: record.runId });
   }
 
   ofRun(runId: string): SliceRecord | undefined {
@@ -634,9 +651,10 @@ export class SliceRecords {
         workChat: chat,
         detail: record.state === 'done' ? (record.mergeCommit ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}` : 'merged') : record.state === 'failed' ? '' : line,
         tries: core.view.tries.builds ? { n: core.view.tries.builds, of: Math.max(core.view.tries.builds, 3) } : null,
-        retry: record.state === 'failed' ? (closed ? 'build' : 'merge') : null,
+        // (held after its check was passed, its merge is what is tried again; held before, its build: the step it stopped at)
+        retry: record.state === 'failed' ? (!closed && core.approved ? 'merge' : 'build') : null,
         sentBack: [],
-        failure: record.state === 'failed' ? { owner: closed ? 'closed' : core.view.held?.again === 'replan' ? 'replan' : null, branch: null, again: closed ? 'Building it again starts from its plan as it stands now, and puts up a new pull request.' : core.view.held?.again === 'replan' ? 'Lead writes a new plan for it first, then it is built and checked again. You are not asked to judge the code.' : 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
+        failure: record.state === 'failed' ? { owner: closed ? 'closed' : core.view.held?.again === 'replan' ? 'replan' : core.view.held?.declined ? 'declined' : null, branch: null, again: closed ? 'Building it again starts from its plan as it stands now, and puts up a new pull request.' : core.view.held?.again === 'replan' ? 'Lead writes a new plan for it first, then it is built and checked again. You are not asked to judge the code.' : core.view.held?.declined ? 'Building it again gives it back to its builder, told that you have read what it said. Putting it back to Planned removes its copy; it waits to be built from its plan.' : 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
         core: core.view,
       };
     }

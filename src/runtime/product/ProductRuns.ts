@@ -226,7 +226,7 @@ export class ProductRuns {
    * Backs up the project's data (B.3a): the files its recipe lists, and what its backup command writes, into a folder
    * of their own; the last 10 are kept. A problem in a line, or null (also when there is nothing to back up).
    */
-  async backup(project: string, why: string): Promise<string | null> {
+  async backup(project: string, why: string, /** Told the backup's id once it is made. */ made?: (id: string, at: number) => void): Promise<string | null> {
     const { recipe } = this.recipe(project);
     const home = this.deps.backupsOf?.(project);
     if (!recipe || !home || !this.backsUp(project)) {
@@ -262,6 +262,7 @@ export class ProductRuns {
     }
     this.deps.log.info('product.backed_up', { id });
     this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
+    made?.(id, at);
     return null;
   }
 
@@ -280,13 +281,15 @@ export class ProductRuns {
    * - not taken with the product running: `hold`, and the merge is tried again; at the `BACKUP_TRIES`th go in a row
    *   (`tries` so far, counted by whoever merges) the merge goes on with a loud `note`. The owner is never asked.
    */
-  async backupBeforeMerge(project: string, title: string, tries = 0): Promise<{ hold: string } | { note: string } | null> {
+  async backupBeforeMerge(project: string, title: string, tries = 0): Promise<{ hold: string } | { note: string } | { id: string; at: number } | null> {
     if (!this.backsUp(project)) {
       return null;
     }
-    const unsafe = await this.backup(project, `before "${title}" reaches the product`);
+    let made: { id: string; at: number } | undefined;
+    const unsafe = await this.backup(project, `before "${title}" reaches the product`, (id, at) => (made = { id, at }));
     if (!unsafe) {
-      return null;
+      // (the backup's id, for the slice's event list: what Revert offers back)
+      return made ?? null;
     }
     if (!(await this.isRunning(project))) {
       this.deps.log.info('product.backup_skipped', { why: 'not_running' });

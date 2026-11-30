@@ -98,6 +98,11 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
       // (Relay's new core, for this project: the one switch, kept in its store by `NewCore.set`)
       const root = env.root();
       if (typeof chosen.newCore === 'boolean' && root && chosen.newCore !== runtime.newCore.on(root)) {
+        // (never while a slice is between Building and Merged: its pipeline would go on, and the old path would merge it)
+        const busy = chosen.newCore ? [] : runtime.coreInFlight(root);
+        if (busy.length) {
+          return { problem: `${busy.length === 1 ? `"${busy[0]}" is` : `${busy.length} slices are`} being built on the new core. Turn it off once ${busy.length === 1 ? 'it is' : 'they are'} merged, or stopped and put back to Planned.` };
+        }
         // (what will happen is said in one plain sentence first, in the app's own dialog; cancelled, nothing changes)
         const said = chosen.newCore ? CORE_ON : CORE_OFF;
         if (await env.confirm({ message: said.message, detail: said.detail, action: said.action })) {
@@ -105,7 +110,7 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
           coreSet(chosen.newCore);
         }
       }
-      return {};
+      return { problem: null };
     },
     // Taking this project out of Relay (the owner, 2026-11-30, docs/design/mockups/question-cards.html, B): what it
     // would do, read for the drawer; then done as chosen there, and the main process stops this engine and takes it

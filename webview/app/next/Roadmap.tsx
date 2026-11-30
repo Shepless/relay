@@ -244,7 +244,7 @@ function MilestoneCard({ milestone, entries, actions, more, onSlice, onMilestone
         </div>
       ) : done < total ? (
         <div className="rm-foot rm-foot-quiet">
-          When all {total} are done and the tests pass, this milestone is merged into <code>{into}</code> by itself.
+          Each slice is merged into <code>{into}</code> by itself as soon as its tests pass and its check is passed.
         </div>
       ) : null}
     </Panel>

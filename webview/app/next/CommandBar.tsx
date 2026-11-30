@@ -47,7 +47,7 @@ export function CommandBar({ open, commands, onClose }: { open: boolean; command
           ref={input}
           id="relay-command"
           value={query}
-          placeholder="Build next, agree a spec, open a chat, new chat…"
+          placeholder="Build next, open a chat, new chat…"
           autoComplete="off"
           aria-label="What do you want to do?"
           onChange={(event) => (setQuery(event.target.value), setIndex(0))}

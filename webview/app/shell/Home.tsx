@@ -46,7 +46,7 @@ const ORDER: ActionKind[] = NEED_KINDS;
 export function homeActions(
   entries: SliceEntry[],
   others: InboxRow[],
-  act: { fix?(specPath: string): void; /** Takes the slice out of the roadmap, after asking once. */ drop?(specPath: string): void; retry(specPath: string): void; open(specPath: string): void; replan?(specPath: string): void; stop?(specPath: string): void },
+  act: { fix?(specPath: string): void; /** Takes the slice out of the roadmap, after asking once. */ drop?(specPath: string): void; retry(specPath: string): void; open(specPath: string): void; replan?(specPath: string): void; stop?(specPath: string): void; /** Its builder did not build it, on purpose: back to Planned. */ putBack?(specPath: string): void },
 ): HomeAction[] {
   const out: HomeAction[] = [];
   for (const entry of entries) {
@@ -69,6 +69,9 @@ export function homeActions(
     } else if (slice.record?.failure?.owner === 'closed') {
       // (its pull request was closed without being merged: the owner's choice, each button naming what it does)
       out.push({ ...base, word: 'Pull request closed', why: sentence(slice.record.reason ?? 'Its pull request was closed without being merged'), buttons: [{ label: 'Build it again', primary: true, run: () => act.retry(slice.specPath) }, ...(act.drop ? [{ label: 'Drop the slice', run: () => act.drop?.(slice.specPath) }] : [])] });
+    } else if (slice.record?.failure?.owner === 'declined') {
+      // (its builder did not build it, on purpose, and said why: its words, and the owner's two named choices)
+      out.push({ ...base, word: 'Not built', why: sentence(slice.record.reason ?? 'Its builder did not build it, on purpose'), buttons: [...(act.putBack ? [{ label: 'Put it back to Planned', primary: true, run: () => act.putBack?.(slice.specPath) }] : []), { label: 'Build it again', primary: !act.putBack, run: () => act.retry(slice.specPath) }] });
     } else if (slice.record?.failure?.owner === 'replan') {
       // (its check was still not satisfied after its rounds and a re-plan: the owner's choice, the button naming what it does)
       out.push({ ...base, why: sentence(slice.record.reason ?? 'Its check is still not satisfied'), buttons: [{ label: 'Build it again from a new plan', primary: true, run: () => act.retry(slice.specPath) }] });

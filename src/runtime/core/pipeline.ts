@@ -63,6 +63,8 @@ export interface PipelineDeps {
   usageOut?(sessionId: string): boolean;
   /** What it does now, kept on its record for the done card. */
   saidDoesNow(sliceId: string, text: string): void;
+  /** It was put back to Planned: its record no longer stands for a build (it reads as Planned until it is built again). */
+  putBack?(sliceId: string): void;
   tiered(runId: string, tier: Tier): void;
   /** What the slice's plan says of it. */
   planOf?(cwd: string, specPath: string): { title?: string; outcome?: string } | undefined;
@@ -442,6 +444,10 @@ export class Pipeline {
       this.retry(sliceId);
       return;
     }
+    if (optionId === 'planned') {
+      await this.putBack(sliceId);
+      return;
+    }
     const stopping = optionId === 'stop' ? this.stop_(sliceId) : undefined;
     if (stopping) {
       await this.deps.orchestrator.stopRun(stopping.runId);
@@ -450,11 +456,11 @@ export class Pipeline {
   }
 
   /** A question of the pipeline's that is still open for a slice is closed: it was answered some other way (Try again on its card). */
-  private closeQuestion(runId: string, sliceId: string): void {
+  private closeQuestion(runId: string, sliceId: string, optionId = 'again'): void {
     const { journal, store } = this.deps;
     const chat = store.getRun(runId)?.coordinatorSessionId;
     for (const item of chat ? journal.openQuestions(chat).filter((one) => (one.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === sliceId) : []) {
-      journal.upsertItem({ sessionId: item.sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { state: 'answered', answer: { optionId: 'again' }, automatic: true } });
+      journal.upsertItem({ sessionId: item.sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { state: 'answered', answer: { optionId }, automatic: true } });
     }
   }
 
@@ -610,6 +616,9 @@ export class Pipeline {
       this.add(at, 'held', { kind: 'stopped', text: 'Its builder was stopped; its work is kept.', will: 'Build it again to carry on from that work.', tried: [] });
       return false;
     }
+    if (why === 'declined') {
+      return this.declined(at, reason, ended);
+    }
     // Its copy could not be made ready: that is the project's recipe, not this slice (rule 4)
     if (!at.copy && (!newCore.passing(at.project) || newCore.baselineOf(at.project)?.running)) {
       return this.holdForBaseline(at, 'Its copy of the project could not be made ready to build in.');
@@ -632,6 +641,88 @@ export class Pipeline {
     // Out of allowance, or failed once already: on what the agent runs on next, when it has something
     const route = session && (why === 'out_of_usage' || restarts > 1) ? this.deps.fallbackFor?.(session) : undefined;
     return this.startBuilder(at, reason, { route, fresh: !!route || why === 'out_of_usage' });
+  }
+
+  /**
+   * Its builder did not build it, on purpose, and said why (it reported `failed`). Relay does not start it again: the
+   * slice is held for the owner, with the builder's own first sentence as the question, and two named answers: put
+   * it back to Planned, or build it again. Asked once; the owner's "Build it again" gives the build to the builder
+   * once more, told that the owner has read what it said and wants it built (it does not ask them a second time).
+   */
+  private declined(at: At, reason: BuildReason, ended: LogEvent<'agent_ended'>): Promise<boolean> | boolean {
+    if (at.events.some((event) => event.kind === 'retried' && event.seq > ended.seq)) {
+      return this.startBuilder(at, reason);
+    }
+    const said = first(this.declinedSaid(ended.data.taskId));
+    const { builder, title } = at.begun.data;
+    this.add(at, 'note', { text: `did not build it, on purpose${said ? `: ${said}` : ''}`, by: builder });
+    return this.askOwner(at, `${builder} did not build "${title}", on purpose${said ? `: ${said.replace(/[.!]$/, '')}` : ''}. Put it back to Planned, or build it again?`, [], { declined: true });
+  }
+
+  /** What a builder said when it reported that it did not build its slice: its report's summary. */
+  private declinedSaid(taskId: string): string {
+    return String((this.deps.store.getTask(taskId)?.result as { summary?: unknown } | null)?.summary ?? '').trim();
+  }
+
+  /**
+   * Puts a slice back to Planned (the owner's "Put it back to Planned", or an agent's `slice_mark not_done` on a slice
+   * not yet merged): its job is stopped and its copy removed, and it waits, unbuilt, for a new build, which starts
+   * from its plan as it is then. Its list is kept, so its page still shows what happened. A plain reason when it
+   * cannot be, else null.
+   */
+  async putBack(sliceId: string, by = 'You'): Promise<string | null> {
+    const events = this.log.of(sliceId);
+    const state = stateOf(events);
+    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun').at(-1);
+    if (!begun || state === 'planned') {
+      return 'it is not being built: it is Planned already';
+    }
+    if (state === 'merged' || state === 'released') {
+      return 'it is merged, so it cannot go back to Planned. Revert it from its page, or add a slice for what should change';
+    }
+    if (approvedOf(events) && this.deps.store.landedAt(begun.data.runId) !== null) {
+      return 'it is being merged now';
+    }
+    const runId = begun.data.runId;
+    this.closeQuestion(runId, sliceId, 'planned');
+    this.log.add(sliceId, 'state', { to: 'planned', why: by }, runId);
+    this.deps.log.info('pipeline.put_back', { sliceId, runId, by });
+    await this.deps.orchestrator.stopRun(runId);
+    const copy = this.deps.store.getRun(runId)?.worktreeId;
+    if (copy) {
+      await this.deps.worktrees?.remove(copy, { discard: true }).catch(() => undefined);
+    }
+    this.deps.putBack?.(sliceId);
+    this.deps.sync();
+    return null;
+  }
+
+  /** Whether a slice's plan may be changed now (`slice_save` with a plan): Planned, held for the owner, stopped, or while Lead is asked to re-plan it. */
+  planMayChange(sliceId: string): boolean {
+    const events = this.log.of(sliceId);
+    const state = stateOf(events);
+    if (state === 'planned') {
+      return true;
+    }
+    if (state === 'merged' || state === 'released') {
+      return false;
+    }
+    const held = heldOf(events);
+    const replan = goOf(events).filter((event): event is LogEvent<'replan'> => event.kind === 'replan').at(-1);
+    return held?.kind === 'owner' || held?.kind === 'stopped' || replan?.data.step === 'asked';
+  }
+
+  /** The id of the backup of the owner's data taken just before a slice's merge (Revert offers it back), when one was. */
+  backupOf(sliceId: string): { id: string; at: number } | undefined {
+    return this.log.of(sliceId).filter((event): event is LogEvent<'backup'> => event.kind === 'backup').at(-1)?.data;
+  }
+
+  /** The backup of the owner's data taken before a job's merge: written to its slice's list as it is taken. */
+  backedUp(runId: string, backup: { id: string; at: number }): void {
+    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
+    if (record && this.ownsRun(runId)) {
+      this.log.add(record.id, 'backup', backup, runId);
+    }
   }
 
   /** Gives the build, or a fix, to the builder. A step begun before a crash is found again by its name, never given twice. */
@@ -675,13 +766,25 @@ export class Pipeline {
     const lanes = begun.data.lanes.length ? `You may change files only under: ${begun.data.lanes.join(', ')}.` : '';
     const doesNow = 'If you call report_done, give doesNow: one plain sentence for the owner on what the project does now ("Each note has a Delete button, and Undo brings it back for 8 seconds"). Say what it does, not what you did.';
     const lastTest = events.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
+    // (it did not build it before, on purpose, and the owner has read why and said to build it: it is not asked again)
+    const declined = events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build' && event.data.why === 'declined').at(-1);
+    const overruled = declined && events.some((event) => event.kind === 'retried' && event.data.by === 'owner' && event.seq > declined.seq) && !events.some((event) => event.kind === 'agent_started' && event.data.role === 'build' && event.seq > declined.seq) ? `Last time you did not build this, on purpose, and said: "${first(this.declinedSaid(declined.data.taskId))}" The owner has read that and asked for it to be built. Do not ask them about it again: build it.` : '';
     switch (reason) {
       case 'build':
-        return [begun.data.spec, where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
+        return [overruled, begun.data.spec, where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
       case 'nochange':
         return ['You changed nothing: when your reply ended, this folder was exactly as it was when you started. The slice is built by changing files here. Build what its plan asks for now. If you think nothing needs to change, say exactly why in one short paragraph, and change nothing.', where, lanes, tests].filter(Boolean).join('\n\n');
-      case 'replanned':
-        return ['The plan of this slice was rewritten by Lead. Read the new plan and build what it now asks for, changing what is already in this folder; do not start again from nothing.', where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
+      case 'replanned': {
+        // (the new plan itself, as Lead saved it: its page is written from the store after every change)
+        const page = ((file) => {
+          try {
+            return fs.readFileSync(file, 'utf8');
+          } catch {
+            return '';
+          }
+        })(recordPath(project, begun.data.specPath));
+        return ['The plan of this slice was rewritten by Lead. Build what it now asks for, changing what is already in this folder; do not start again from nothing.', page ? `The new plan:\n\n${page.trim()}` : '', where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
+      }
       case 'tests':
         return [`The project's tests failed on what you left (\`${lastTest?.data.command ?? test ?? 'the tests'}\`, exit code ${lastTest?.data.exit ?? 'none'}). Fix it. Relay runs them again when your reply ends.`, 'The end of the output:', '```', (lastTest?.data.tail ?? '').slice(-4000), '```', tests].join('\n\n');
       case 'review':
@@ -723,6 +826,11 @@ export class Pipeline {
       return end(true);
     }
     if (task.state === 'failed' || task.state === 'ready') {
+      // A builder that reported `failed` itself did not build it on purpose (it declined a paid run, say): its turn
+      // ended as it meant it to. That is not an agent that crashed, and it is never started again by itself
+      if (role === 'build' && task.state === 'failed' && dispatch.outcome === 'failed') {
+        return end(false, 'declined');
+      }
       const why = String((task.result as { reason?: unknown } | null)?.reason ?? dispatch.lastError ?? (task.state === 'ready' ? 'stopped' : 'failed'));
       return end(false, why === 'host_restart' ? 'interrupted' : why);
     }
@@ -1356,7 +1464,7 @@ export class Pipeline {
   }
 
   /** Relay has nothing left to try: the one plain question, in the slice's chat, where Needs you shows it. Asked once. */
-  private askOwner(at: At, text: string, tried: string[], go: { again?: 'replan'; label?: string } = {}): boolean {
+  private askOwner(at: At, text: string, tried: string[], go: { again?: 'replan'; label?: string; /** Its builder did not build it, on purpose: "Put it back to Planned" or "Build it again". */ declined?: true } = {}): boolean {
     const { sessions, journal } = this.deps;
     const chat = at.run.coordinatorSessionId;
     const open = journal.openQuestions(chat).find((item) => (item.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === at.sliceId);
@@ -1364,15 +1472,20 @@ export class Pipeline {
       ? ok(open)
       : sessions.askUser(chat, {
           title: [text, tried.length ? `What Relay tried first:\n${tried.map((line) => `- ${line}`).join('\n')}` : ''].filter(Boolean).join('\n\n'),
-          options: [
-            // (the button names what the go-ahead does: from where it is, or from a new plan)
-            { id: 'again', label: go.label ?? 'Try again' },
-            { id: 'stop', label: 'Stop this slice' },
-          ],
+          options: go.declined
+            ? [
+                { id: 'planned', label: 'Put it back to Planned' },
+                { id: 'again', label: 'Build it again' },
+              ]
+            : [
+                // (the button names what the go-ahead does: from where it is, or from a new plan)
+                { id: 'again', label: go.label ?? 'Try again' },
+                { id: 'stop', label: 'Stop this slice' },
+              ],
           context: { coreHold: { sliceId: at.sliceId } },
         });
     this.at('owner_asked', at.sliceId);
-    this.add(at, 'held', { kind: 'owner', text, will: 'It waits for your answer.', tried, ...(go.again ? { again: go.again } : {}), ...(asked.ok ? { questionId: asked.value.itemId } : {}) });
+    this.add(at, 'held', { kind: 'owner', text, will: 'It waits for your answer.', tried, ...(go.again ? { again: go.again } : {}), ...(go.declined ? { declined: true as const } : {}), ...(asked.ok ? { questionId: asked.value.itemId } : {}) });
     // (the answer may be days away: what its tests left running in its copy's own containers does not wait with it.
     // tiktok, 2026-11-30: a held slice's test database stayed up after Relay was quit)
     if (at.copy?.path) {

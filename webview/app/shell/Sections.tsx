@@ -254,7 +254,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
   }, [bridge]);
   const readPrefs = () => void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
   // (the new core is turned on or off only once the owner has agreed to what it does, in a dialog: the switch shows what was really set)
-  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => (key === 'newCore' ? void bridge.host('host.app.set', { [key]: on }).then(readPrefs) : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on })));
+  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => (key === 'newCore' ? void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs())) : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on })));
   const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
   const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
@@ -649,11 +649,11 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
               ) : (
                 done === entries.length ? (
                   <>
-                    Every slice is done. It is merged into <code>{into}</code> by itself, once it is brought up to date with it and the tests pass on the whole of it.
+                    Every slice is merged into <code>{into}</code>.
                   </>
                 ) : (
                   <>
-                    When all {entries.length} are done and the tests pass, it is merged into <code>{into}</code> by itself.
+                    Each slice is merged into <code>{into}</code> by itself as soon as its tests pass and its check is passed.
                   </>
                 )
               )}
@@ -664,7 +664,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
       {ready.length ? (
         <section className="k-box">
           <h3>{ready.length === 1 ? 'One slice can be built now' : `${ready.length} slices can be built now`}</h3>
-          <p className="rl-muted">Its plan is agreed and nothing it waits for is still to come. Each is built on its own branch, tested, reviewed and merged into this milestone by itself.</p>
+          <p className="rl-muted">Nothing it waits for is still to come. Each is built in a copy of its own, tested, checked and merged into <code>{into}</code> by itself.</p>
           <p className="rl-muted">
             Ready: {ready.map((entry) => `${entry.n} ${entry.slice.title}`).join(', ')}. Build {ready.length === 1 ? 'it' : 'them'} from the bar above.
           </p>

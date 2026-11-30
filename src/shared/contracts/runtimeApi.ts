@@ -331,6 +331,8 @@ export const runtimeRequests = {
   'failure.settle': { params: z.object({ project: z.string().min(1), key: z.string().optional(), specPath: z.string().optional(), action: z.enum(['switch', 'allow']) }), result: z.object({ problem: z.string().nullable() }) },
   /** The owner stops a slice's build: its agents are stopped, and it is recorded as stopped with its work kept. */
   'slice.stop': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** A slice of the pipeline's is put back to Planned (its builder did not build it, on purpose): its job is stopped and its copy removed. `by`: who says so. */
+  'slice.putBack': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1), by: z.string().optional() }), result: z.object({ problem: z.string().nullable() }) },
   /** Tries again to merge a milestone that could not be merged. */
   'milestone.retry': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ retried: z.boolean() }) },
   /** "Commit first": commits everything uncommitted in the project's checkout with the user's message, then merges what was waiting on it. */

@@ -23,8 +23,9 @@ import { subscriptionsHost } from '../../plan/subscriptions';
 import { teamHost } from '../../plan/team';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
 import { installBuiltins } from '../../config/Builtins';
+import { correctAgentFiles } from '../../config/agentWords';
 import { runtimeDeps } from '../../plan/runtimeDeps';
-import { useRecordsRoot } from '../../runtime/records';
+import { recordsRoot, useRecordsRoot } from '../../runtime/records';
 import { useWorkspace } from '../../utils/Workspace';
 import { moveRecordsOutOfProject, recordsImported, RecordsCommitter } from './records';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
@@ -357,7 +358,19 @@ async function main(): Promise<void> {
   // moves into the store identically (`switchExisting`; nothing is done while `SWITCH_EXISTING` is false)
   void plan
     .switchOver({ closing: () => runtime.sessions.closing })
-    .then((outcome) => (outcome === 'off' || outcome === 'decided' ? undefined : projectLog.info('app.core_switch', { outcome })))
+    .then((outcome) => {
+      if (outcome !== 'off' && outcome !== 'decided') {
+        projectLog.info('app.core_switch', { outcome });
+      }
+      // On the new core the project's own agent files are put in today's words where a Relay before it wrote them
+      // from its built-in team (`correctAgentFiles`: "Build and review through review_loop_start" and the like)
+      if (runtime.newCore.on(entry.root)) {
+        const corrected = correctAgentFiles(path.join(recordsRoot(entry.root), 'agents'));
+        if (corrected.length) {
+          projectLog.info('app.agent_words_corrected', { files: corrected });
+        }
+      }
+    })
     .catch((error: unknown) => projectLog.warn('app.core_switch_failed', { message: error instanceof Error ? error.message : String(error) }));
   // Work an older version left in a plain chat's job copy becomes a slice in Side Requests (B.5): once each, at start
   void plan.bringInJobCopies().catch((error: unknown) => projectLog.warn('app.job_copies_failed', { message: error instanceof Error ? error.message : String(error) }));

@@ -38,6 +38,11 @@ export interface ToolContext {
   buildsSlice?(session: Session): boolean;
   /** The session's agent is set to read only: it may look at the roadmap and the project through Relay, not change them. */
   readOnly?(session: Session): boolean;
+  /**
+   * The session works on a project of the new core (docs/plans/relay-core.md): its slices are built, checked and
+   * merged by Relay's pipeline, so the old ways of building and deciding by hand (`OLD_CORE_TOOLS`) are not offered.
+   */
+  newCore?(session: Session): boolean;
   /** What Relay's screens can do with the roadmap, the product and the project (see relayActions.ts). Absent without a host. */
   relay?(): RelayActions | undefined;
   /** Told what a call of the caller's that went through touched (`TOUCHES`): kept with its turn, for the links under its reply. */
@@ -234,7 +239,7 @@ export const TOOLS: readonly Tool[] = [
       id: z.string().min(1).optional().describe('The milestone to change. Leave out to add a new one: Relay names it.'),
       title: z.string().min(2).max(120).optional().describe('Its title. Needed for a new one.'),
       purpose: z.string().min(5).max(600).optional().describe('One or two plain sentences on what it is for.'),
-      status: z.enum(['active', 'scoped', 'horizon', 'shipped']).optional().describe('active: being worked on. scoped: next in line. horizon: later. shipped: finished and out. A new one is scoped.'),
+      status: z.enum(['active', 'scoped', 'horizon', 'shipped']).optional().describe('active: being worked on. scoped: next in line. horizon: later. A new one is scoped. shipped is Relay\'s to set, when its release is out: a milestone is never marked finished by hand.'),
       after: z.string().min(1).optional().describe('Move it to just after this milestone (its id), or "first".'),
     }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveMilestone(who, args)),
@@ -249,7 +254,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'slice_save',
     audience: 'chat',
-    description: 'Add a slice to a milestone, or change one: its title, its plan, what it needs first, the files it changes, its place in the list. It is saved at once and shows on the user\'s Roadmap. A plan changed after the user agreed it is theirs to agree again. Use this, not an edit of the files by hand.',
+    description: 'Add a slice to a milestone, or change one: its title, its plan, what it needs first, the files it changes, its place in the list. It is saved at once and shows on the user\'s Roadmap. Nobody agrees a plan: one with its checks written is ready to build. Its plan can be changed while it is Planned, while it waits on the user, or while Relay has asked you to re-plan it; its next build is built from the plan as it is then.',
     input: z.object({
       milestone: id(`${MILESTONE} A change asked for in a chat that belongs to no planned milestone goes in "side-requests" (Side Requests), made the first time it is needed.`),
       slice: z.string().min(1).optional().describe('The slice to change, by its plan file. Leave out to add a new one: Relay names its file.'),
@@ -271,28 +276,28 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'slice_build',
     audience: 'chat',
-    description: 'Start building a slice, as the Build button does: Relay builds, tests, reviews and merges it in a chat of its own. Refused, with the reason, when it cannot start yet (its plan is the user\'s to agree, it waits for another slice, too many builds are under way).',
+    description: 'Start building a slice, as the Build button does: Relay builds, tests, checks and merges it by itself. Refused, with the reason, when it cannot start yet (it waits for another slice, the project cannot be built yet, too many builds are under way).',
     input: z.object({ slice: id(SLICE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.build(who, args)),
   }),
   tool({
     name: 'try_again',
     audience: 'chat',
-    description: 'Try a failed slice or a failed milestone again, as the button on its failure does: approved work is merged again, anything else is built again. Use it once you have fixed what stopped it. Give one of slice or milestone.',
+    description: 'Try a slice or a milestone that is held for the user again, as the button on it does: it carries on from where it is, and nothing that is already done is done twice. Use it once what stopped it is settled. Give one of slice or milestone.',
     input: z.object({ slice: z.string().min(1).optional().describe(SLICE), milestone: z.string().min(1).optional().describe(MILESTONE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.tryAgain(who, args)),
   }),
   tool({
     name: 'slice_mark',
     audience: 'chat',
-    description: 'Say by hand that a slice is done, or not done, when Relay has it wrong. done: for one shown as failed (or never built) although its work is in the project. not_done: for one shown as done although it does not work; trying it again then builds it again. Your name and reason are kept in its history. Never use it to skip a failure you have not looked into.',
+    description: 'not_done: put a slice that is being built (or held) back to Planned, when it should not be built as it is planned now (its builder found it needs the user first, say): its build is stopped, its copy removed, and it waits to be built from its plan. A slice is done only when Relay merges it, so done is refused where Relay builds slices itself. Your name and reason are kept in its history.',
     input: z.object({ slice: id(SLICE), as: z.enum(['done', 'not_done']), reason: z.string().min(10).max(400).describe('Why, in a plain sentence the user can check: what you looked at and what it showed.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.mark(who, args)),
   }),
   tool({
     name: 'product_run',
     audience: 'chat',
-    description: 'The running product, as the Run button has it: see what is running (status), start it from the user\'s branch, a milestone or a slice that waits for review, stop it, or read its log. One runs at a time. Tell the user when you start or stop it.',
+    description: 'The running product, as the Run button has it: see what is running (status), start it (from the project as it is merged, or one of the targets status lists), stop it, or read its log. One runs at a time. Tell the user when you start or stop it.',
     input: z.object({ do: z.enum(['status', 'start', 'stop', 'log']), target: z.string().min(1).optional().describe('For start: one of the targets that status lists. Left out: the user\'s own branch.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.product(who, args)),
   }),
@@ -313,7 +318,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'tests_run',
     audience: 'chat',
-    description: 'Have Relay run the project\'s tests: on a slice\'s work as it is now (slice), on a milestone\'s combined work so far (milestone), or, with neither, on the project as it is in the user\'s own folder. Returns at once; the result arrives as a message.',
+    description: 'Have Relay run the project\'s tests: on a slice\'s work in its copy as it is now (slice), or, with no slice, on the project as it is merged. Returns at once; the result arrives as a message.',
     input: z.object({ slice: z.string().min(1).optional().describe(SLICE), milestone: z.string().min(1).optional().describe(MILESTONE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.check(who, args)),
   }),
@@ -348,7 +353,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'write_report',
     audience: 'any',
-    description: 'Save a report (markdown) in the project\'s .relay/reports folder, where the user and later runs can find it. Returns its path.',
+    description: 'Save a report (markdown) in Relay\'s own records for this project (not in the project), where the user and later runs can find it. Returns its path.',
     input: z.object({ title: z.string().min(1), content: z.string().min(1) }),
     run: (context, caller, args) => context.procedures.writeReport(caller, args),
   }),
@@ -408,11 +413,11 @@ export const TOOLS: readonly Tool[] = [
       rulings: z
         .array(z.object({ finding: z.number().int().describe('The number of one of your own earlier points.'), state: z.enum(['fixed', 'dropped', 'open']).describe('"fixed", "dropped" (the builder\'s dispute is right) or "open" (it still has to change).'), why: z.string().max(1000).optional() }))
         .optional()
-        .describe('For a review task that looks again at your own earlier points: how each now stands, with why when you drop or keep one.'),
+        .describe('Only when your task asks for it: how each of your own earlier points now stands, with why when you drop or keep one.'),
       covers: z
         .array(z.object({ item: z.number().int().describe('The check\'s number.'), test: z.string().min(1).describe('The test that proves it: its file, and its name when the file holds others.'), reused: z.boolean().describe('True when the test already existed (as it was, or extended); false when you wrote it new.') }))
         .optional()
-        .describe('For a build task only: the test that proves each of the plan\'s checks marked "proof: tests".'),
+        .describe('Only when your task asks for it: the test that proves each of the plan\'s checks marked "proof: tests". A slice Relay builds itself is proven by the tests Relay runs and its check; it needs none.'),
       answers: z
         .array(z.object({ finding: z.number().int().describe('The point\'s number, as you were given it.'), answer: z.enum(['fixed', 'disputed']), why: z.string().max(1000).optional().describe('For a disputed point: why it should not change.') }))
         .optional()
@@ -551,6 +556,13 @@ export const TOUCHES: Readonly<Record<string, (args: Record<string, unknown>) =>
   propose_note: (args) => (pick(args.pack) ? [{ kind: 'topic', name: pick(args.pack) as string }] : []),
 };
 
+/**
+ * The old workflow's own tools: a review loop started by hand, a spec signed off before it is built, and a decision
+ * gate on a task. On a project of the new core the pipeline builds, checks and merges every slice, and a question
+ * for the owner is `ask_user`: these are not offered there (a builder's gate would block its step with nobody to answer it).
+ */
+export const OLD_CORE_TOOLS = new Set(['review_loop_start', 'spec_signoff_start', 'gate_create', 'gate_resolve']);
+
 /** The tools a session may see: a worker gets the worker tools, and the coordinator tools only while the depth limit allows. */
 export function toolsFor(context: ToolContext, caller: string): Tool[] {
   const session = context.session(caller);
@@ -558,7 +570,8 @@ export function toolsFor(context: ToolContext, caller: string): Tool[] {
     return [];
   }
   const worker = session.dispatchId !== null;
-  return TOOLS.filter((candidate) => candidate.audience === 'any' || (candidate.audience === 'worker' ? worker : candidate.audience === 'chat' ? !worker : context.mayCoordinate(session)));
+  const newCore = context.newCore?.(session) === true;
+  return TOOLS.filter((candidate) => !(newCore && OLD_CORE_TOOLS.has(candidate.name)) && (candidate.audience === 'any' || (candidate.audience === 'worker' ? worker : candidate.audience === 'chat' ? !worker : context.mayCoordinate(session))));
 }
 
 export function describeTools(context: ToolContext, caller: string): { name: string; description: string; inputSchema: unknown }[] {

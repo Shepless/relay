@@ -633,9 +633,9 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     const closed = renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} opened={new Set()} onToggle={noop} />);
     assert.match(closed, /<button type="button" class="k-ph-toggle" aria-expanded="false" aria-label="Open Foundation"[^>]*><span class="codicon codicon-chevron-right k-chev"/);
     assert.match(closed, /aria-label="1 of 8 slices done"/);
-    assert.doesNotMatch(closed, /rm-slice |When all 8 are done/);
+    assert.doesNotMatch(closed, /rm-slice |Each slice is merged into/);
     const opened = renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} opened={new Set(['v1'])} onToggle={noop} />);
-    assert.match(opened, /aria-expanded="true".*codicon-chevron-down.*rm-slice rm-done.*When all 8 are done/);
+    assert.match(opened, /aria-expanded="true".*codicon-chevron-down.*rm-slice rm-done.*Each slice is merged into <code>main<\/code> by itself/);
   });
 
   test('a milestone\'s page: what it is, how far, the one step asked of the owner, and its slices', () => {
@@ -643,7 +643,7 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     const open = page(milestone({ summary: ['The scrapbook and the queue.'] }));
     assert.match(open, /<h1 class="k-page-title">Foundation<\/h1>.*>Delete<\/button>.*<span class="k-chip k-chip-lg k-chip-accent k-chip-work">Being built<\/span>.*<code class="k-code">milestone\/v1<\/code>.*<p class="k-lede">The scrapbook and the queue\.<\/p>/);
     assert.match(open, /Slices done<\/div><div class="rl-bar"><span>1 \/ 8<\/span>/);
-    assert.match(open, /When all 8 are done and the tests pass, it is merged into <code>main<\/code> by itself\./);
+    assert.match(open, /Each slice is merged into <code>main<\/code> by itself as soon as its tests pass and its check is passed\./);
     assert.equal((open.match(/class="rl-item rl-item-slice/g) ?? []).length, 8, 'each of its slices, to open');
     // What can be built now is said at the top, with its button
     assert.match(open, /<footer class="editor-actions">.*<button type="button" class="k-btn k-btn-primary"[^>]*>Build slice 04<\/button><\/footer>.*<h3>One slice can be built now<\/h3>.*Ready: 04 Prompts\. Build it from the bar above\./);

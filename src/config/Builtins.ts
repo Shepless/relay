@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import { RETIRED_AGENTS } from '../team/AgentDefinitions';
+import { withShippedAccess } from './agentWords';
 import { rulesTemplate } from '../team/HouseRules';
 import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
@@ -227,8 +228,15 @@ function sync(from: string, to: string, suffix: string, what: string, manifest: 
       }
       // Only the front matter edited (runner, model, fallbacks): keep it, bring the body up to date.
       // An edited body is the user's: never overwritten
-      const curSplit = nextSplit ? splitAgentDoc(currentText) : undefined;
+      let curSplit = nextSplit ? splitAgentDoc(currentText) : undefined;
       if (!nextSplit || !curSplit || !nextBodyHash) { continue; }
+      // (the access level the shipped one sets, when the edited front matter sets none: `withShippedAccess`)
+      const access = withShippedAccess(curSplit.frontMatterBlock, nextSplit.frontMatterBlock);
+      if (access) {
+        fs.writeFileSync(target, access + curSplit.body);
+        curSplit = { frontMatterBlock: access, body: curSplit.body };
+        log(`built-ins: gave ${key} the access level it ships with (its front matter kept)`);
+      }
       const curBodyHash = bodyHash(curSplit.body);
       if (curBodyHash === nextBodyHash) { manifest[`${key}#body`] = nextBodyHash; continue; }
       if (curBodyHash !== manifest[`${key}#body`] && !(LEGACY_BUILTIN_BODY_HASHES[key] ?? []).includes(curBodyHash)) { continue; }

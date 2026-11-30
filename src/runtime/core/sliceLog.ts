@@ -65,7 +65,7 @@ export interface LogData {
   /** A step of the merge. */
   merge: { step: 'started' | 'merged' | 'nothing' | 'blocked' | 'clash' | 'tests_failed' | /** Put up as a pull request instead (decision 6). */ 'put_up' | /** Its pull request was closed without being merged. */ 'pr_closed'; commit?: string; into?: string; files?: string[]; text?: string; /** The pull request's number and link, for `put_up`. */ number?: number | null; url?: string | null };
   /** Something holds it where it is. */
-  held: { kind: HeldKind; text: string; will: string; tried: string[]; questionId?: string; /** What the owner's go-ahead does when it is not "from where it is": `replan`, built again from a new plan of Lead's. */ again?: 'replan'; /** For `usage`: the chat a usage limit stopped. */ sessionId?: string };
+  held: { kind: HeldKind; text: string; will: string; tried: string[]; questionId?: string; /** What the owner's go-ahead does when it is not "from where it is": `replan`, built again from a new plan of Lead's. */ again?: 'replan'; /** For `usage`: the chat a usage limit stopped. */ sessionId?: string; /** Its builder did not build it, on purpose: the owner's choice is to put it back to Planned or to build it again. */ declined?: true };
   /** What held it no longer does. */
   released: { why: string };
   /** It is tried again from where it is: by the owner's word, or by Relay. Its tries start from nothing. */
@@ -76,6 +76,8 @@ export interface LogData {
   does_now: { text: string; from: 'builder' | 'asked' | 'plan' };
   /** Something said about it from outside the pipeline. */
   note: { text: string; by?: string };
+  /** The owner's data was backed up just before its merge moved the project forward: the backup Revert offers to put back. */
+  backup: { id: string; at: number };
 }
 export type LogKind = keyof LogData;
 export type LogEvent<K extends LogKind = LogKind> = { [P in K]: { sliceId: string; seq: number; at: number; kind: P; data: LogData[P] } }[K];
@@ -99,6 +101,8 @@ export interface Held {
   tried: string[];
   /** What the owner's go-ahead does when it is not "from where it is": built again from a new plan of Lead's. */
   again?: 'replan';
+  /** Its builder did not build it, on purpose (see `LogData.held`). */
+  declined?: true;
   since: number;
   questionId?: string;
   sessionId?: string;
@@ -466,6 +470,10 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
         approved = false;
         break;
       case 'state':
+        if (event.data.to === 'planned') {
+          // (`why` names who put it back: you, or an agent such as Lead)
+          add(at, stepNow(), 'note', [!event.data.why || event.data.why === 'You' ? YOU : { name: event.data.why, sessionId: null }], [words('put it back to Planned; its copy was removed')]);
+        }
         state = event.data.to;
         approved = false;
         break;
@@ -487,6 +495,10 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
         break;
       }
       case 'agent_ended':
+        // (a builder that did not build it on purpose says so in a note of its own, with its words)
+        if (event.data.why === 'declined') {
+          break;
+        }
         if (!event.data.ok && event.data.why !== 'no_verdict') {
           add(at, event.data.role === 'review' ? checkStep() : stepNow(), 'note', [RELAY], [name(event.data.agent), words(` did not finish (${plainWhy(event.data.why)}); Relay carries on`)]);
         } else if (!event.data.ok) {
@@ -575,6 +587,9 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
       case 'copy':
         add(at, 'Build', 'note', [RELAY], [words(copyLine(event.data))]);
         break;
+      case 'backup':
+        add(at, 'Merged', 'note', [RELAY], [words('backed up your data before the merge')]);
+        break;
       case 'does_now':
       case 'round':
         break;
@@ -621,12 +636,12 @@ export class SliceLog {
     });
   }
 
-  /** The slices that have a list and are not merged: the ones the pipeline still has to move. */
+  /** The slices that have a list and are between Building and Merged: the ones the pipeline still has to move (one put back to Planned waits for a new build). */
   unfinished(): string[] {
     return this.core
       .all<{ sliceId: string }>('SELECT DISTINCT slice_id AS sliceId FROM slice_log')
       .map((row) => row.sliceId)
-      .filter((sliceId) => !['merged', 'released'].includes(stateOf(this.of(sliceId))));
+      .filter((sliceId) => !['planned', 'merged', 'released'].includes(stateOf(this.of(sliceId))));
   }
 
   /** Whether a slice has a list at all: it is then the pipeline's, whatever its project's switch says now. */

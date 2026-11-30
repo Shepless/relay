@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, slicePlanFormat, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, slicePlanFormat, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
 import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import { planFiles } from '../roadmap/PlanFiles';
 import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
@@ -15,7 +15,6 @@ import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayA
 import { hadLastWord } from '../roadmap/Finished';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
-import { agreeSpec } from '../roadmap/SpecAgree';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
 import { SWITCHING_HOLDS, waitsForSwitch, waitsToBuild } from '../shared/core';
 import { MAIN_TARGET, type ProductService, type ProductView } from '../shared/contracts/product';
@@ -258,15 +257,16 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       saveFinished();
       changed();
     }
-    // A slice whose work is built, checked and in the project is ticked in its milestone's list, so
-    // the file says what the tab says (the setting can leave the ticks to the user)
+    // A slice that is merged (its record says done: the one rule) is ticked in its milestone's list, so the plan's
+    // pages say what the screens say; on the new core too, where nothing writes a job report (the setting can leave
+    // the ticks to the user). One the owner unticked is not ticked again until a newer build of it is merged
     if (settings.tickWhenDone()) {
       const { roadmap } = load(root);
       let ticked = false;
       for (const milestone of roadmap.milestones) {
         for (const slice of milestone.slices) {
-          const run = latest.get(slice.specPath);
-          if (!milestone.roadmapPath || !shouldTickSlice(slice, !!run && holdsWork(run.id)) || (slice.specPath in unticked && unticked[slice.specPath] !== undefined && unticked[slice.specPath] === (slice.receipt?.run ?? ''))) {
+          const record = runtime.sliceRecords.get(root, slice.specPath);
+          if (!milestone.roadmapPath || slice.checked || record?.state !== 'done' || (slice.specPath in unticked && unticked[slice.specPath] !== undefined && unticked[slice.specPath] === (record.runId ?? ''))) {
             continue;
           }
           ticked = tickSliceChecklistItem(recordPath(root, milestone.roadmapPath), slice.specFile, true, planFiles(root)).changed || ticked;
@@ -311,7 +311,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     const root = rootOf();
     const agent = lead();
     if (!root || !agent) {
-      return !root ? 'Open a project folder first.' : 'There is no agent to give this to. Add one in the Team tab.';
+      return !root ? 'Open a project folder first.' : 'There is no agent to give this to. Add one on the Agents page.';
     }
     const opened = here ? await runtime.request('project.chat', { cwd: root, agentName: agent }) : await runtime.request('session.open', { agentName: agent, cwd: root });
     if (!opened.ok) {
@@ -341,7 +341,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     const root = rootOf();
     const agent = lead();
     if (!root || !agent) {
-      return !root ? 'Open a project folder first.' : 'There is no agent to build it. Add one in the Team tab.';
+      return !root ? 'Open a project folder first.' : 'There is no agent to build it. Add one on the Agents page.';
     }
     const answer = await runtime.request('slice.start', { specPath, cwd: root, agentName: agent });
     if (!answer.ok) {
@@ -381,8 +381,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
-          // (a slice the engine has a record of is finished when its record says done, whatever its files say)
-          const isFinished = (slice: (typeof milestone.slices)[number]) => (records.has(slice.specPath) ? records.get(slice.specPath)?.state === 'done' : slice.checked || slice.status === 'verified' || slice.status === 'shipped');
+          // (finished is merged: the one rule a dependency is read by too, `isIn` below and `shipped` in deriveSliceStatus.
+          // A slice the engine has a record of is finished when its record says done; one with none, when it was ticked)
+          const isFinished = (slice: (typeof milestone.slices)[number]) => (records.has(slice.specPath) ? records.get(slice.specPath)?.state === 'done' : slice.checked);
           const building = milestone.slices.some((slice) => slice.status === 'building');
           const inOrder = [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1));
           // (one with a record has been started: failed, it is tried again with Retry, not built afresh in a slot of its own)
@@ -618,13 +619,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (clashing) {
         return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, waits: true };
       }
-      // (the plan is taken as written: what was built from is kept on it, as it always was, and gates nothing)
-      if (slice.status === 'draft' || slice.status === 'drifted') {
-        const problem = agreeSpec(root, specPath);
-        if (problem) {
-          return { problem };
-        }
-      }
+      // (the plan is taken as written: nothing is stamped on it, and nothing is agreed first)
       return { problem: await start(specPath, slice.title) };
     },
     /**
@@ -930,6 +925,10 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (!root) {
         return { problem: 'Open a project folder first.' };
       }
+      // (on the new core a milestone is finished when its release is out, which Relay records: never by hand)
+      if (input.status === 'shipped' && runtime.newCore.on(root)) {
+        return { problem: 'a milestone is shipped when its release is out, and Relay marks it so. Leave its status out, or say active, scoped or horizon' };
+      }
       const saved = saveMilestoneFiles(root, input);
       if ('problem' in saved) {
         return { problem: saved.problem };
@@ -955,7 +954,15 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         }
         input = { ...input, milestone: SIDE_REQUESTS.id };
       }
-      const saved = saveSliceFiles(root, load(root).roadmap, input, (specPath) => runtime.sliceRecords.get(root, specPath)?.state);
+      // (whether a slice's plan may change: for a slice of the pipeline's, the pipeline says, from its event list. It is
+      // Planned, held, stopped, or Lead is asked to re-plan it: then the new plan is what it is built from next)
+      const saved = saveSliceFiles(root, load(root).roadmap, input, (specPath) => {
+        const record = runtime.sliceRecords.get(root, specPath);
+        if (record && runtime.pipeline.owns(record.id)) {
+          return runtime.pipeline.planMayChange(record.id) ? undefined : record.state === 'done' ? 'done' : 'building';
+        }
+        return record?.state;
+      });
       if ('problem' in saved) {
         return { problem: saved.problem };
       }
@@ -989,21 +996,36 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
      * A slice marked done or not done by hand, for an agent's tool, with who says so and why. One that was never
      * built has no record: its tick in its milestone's list is what says it is done.
      */
-    mark(specPath: string, as: 'done' | 'not_done', reason: string, by: string): string | null {
+    async mark(specPath: string, as: 'done' | 'not_done', reason: string, by: string): Promise<{ problem: string | null; did?: 'put_back' }> {
       const root = rootOf();
       const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
       if (!root || !found) {
-        return `${specPath} is not a slice of this project's roadmap.`;
+        return { problem: `${specPath} is not a slice of this project's roadmap.` };
+      }
+      // On the new core a slice is done only when Relay merges it, and its state is its event list's: a mark by hand
+      // would say what did not happen. "Not done" of one being built is a real move, back to Planned; nothing else is
+      if (runtime.newCore.on(root)) {
+        const record = runtime.sliceRecords.get(root, found.slice.specPath);
+        if (as === 'done') {
+          return { problem: 'a slice is done when Relay merges it, and only then. To have it built, use slice_build or try_again' };
+        }
+        if (record?.runId && runtime.pipeline.owns(record.id)) {
+          const problem = await this.putBack(found.slice.specPath, by);
+          return problem ? { problem } : { problem: null, did: 'put_back' };
+        }
+        if (!record?.runId && !found.slice.checked) {
+          return { problem: 'it is not being built: it is Planned already' };
+        }
       }
       if (!runtime.sliceRecords.get(root, found.slice.specPath)?.runId) {
         if (found.slice.checked === (as === 'done')) {
-          return `it is already ${as === 'done' ? 'done' : 'not done'}`;
+          return { problem: `it is already ${as === 'done' ? 'done' : 'not done'}` };
         }
-        return this.tick(found.slice.specPath, as === 'done');
+        return { problem: this.tick(found.slice.specPath, as === 'done') };
       }
       const problem = runtime.sliceRecords.mark(root, found.slice.specPath, { as: as === 'done' ? 'done' : 'failed', reason, by });
       changed();
-      return problem;
+      return { problem };
     },
     /** Retry of a failed slice: its approved work is merged again; anything else is built again. */
     async retry(specPath: string, before?: () => void): Promise<string | null> {
@@ -1037,7 +1059,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (!record) {
         return null;
       }
-      if (record.state === 'done') {
+      // (a slice of the pipeline's is changed only by its own builder, in its copy, from what the pipeline gives it: notes
+      // on it become a new slice that follows it, never a second writer in that copy)
+      if (record.state === 'done' || runtime.pipeline.owns(record.id)) {
         return { label: 'Send as a change request', to: 'Lead, as a new slice', how: 'slice' };
       }
       const chat = record.runId ? runtime.orchestration.getRun(record.runId)?.coordinatorSessionId : undefined;
@@ -1054,8 +1078,12 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (go.how === 'slice') {
         const problem = await ask(
           [
-            `The slice "${title}" (${specPath}) is in the project${record.mergeCommit ? ` (merged as ${record.mergeCommit})` : ''}. I read its change and want these things different:\n\n${text}`,
-            `Write one new slice for them, in the same milestone as that one and in the same form as its plan, saying in it that it follows "${title}". Use slice_save, then build it at once with slice_build. Tell me in a sentence what the new slice is called.`,
+            record.state === 'done'
+              ? `The slice "${title}" (${specPath}) is in the project${record.mergeCommit ? ` (merged as ${record.mergeCommit})` : ''}. I read its change and want these things different:\n\n${text}`
+              : `The slice "${title}" (${specPath}) is being built. I read its change so far and want these things different:\n\n${text}`,
+            record.state === 'done'
+              ? `Write one new slice for them, in the same milestone as that one and in the same form as its plan, saying in it that it follows "${title}". Use slice_save, then build it at once with slice_build. Tell me in a sentence what the new slice is called.`
+              : `Write one new slice for them, in the same milestone as that one and in the same form as its plan, saying in it that it follows "${title}" and needing it first (depends). Use slice_save, then slice_build: it starts by itself once "${title}" is merged. Tell me in a sentence what the new slice is called.`,
           ].join('\n\n'),
           `Changes to: ${title}`,
         );
@@ -1086,13 +1114,18 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       const worktreeId = milestone ? milestone.worktreeId : slice?.runId ? runtime.orchestration.getRun(slice.runId)?.worktreeId : undefined;
       const folder = worktreeId ? runtime.worktrees?.get(worktreeId) : undefined;
       const at = runtime.now();
+      // (a slice of the pipeline's: Lead only looks. Its builder changes the code when it is tried again; Lead may
+      // rewrite its plan, which the next build is built from)
+      const pipeline = !!slice && runtime.pipeline.owns(slice.id);
       const problem = await ask(
         [
           `${milestone ? `The milestone "${title}" could not be merged` : `The slice "${title}" (${target.specPath}) could not be finished`}: ${reason ?? 'no reason was recorded'}.`,
-          folder ? `Its work is in ${folder.path}, on the branch ${folder.branch}. Work there, not in the project's own folder.` : 'Its own folder is no longer there.',
+          folder ? (pipeline ? `Its work is in ${folder.path}, on the branch ${folder.branch}. Read it there; do not change any file.` : `Its work is in ${folder.path}, on the branch ${folder.branch}. Work there, not in the project's own folder.`) : 'Its own folder is no longer there.',
           failure.tried.length ? `What was already tried:\n${failure.tried.map((tried) => `- ${tried.agent}: ${tried.said}`).join('\n')}` : '',
           failure.output ? `The end of the output of what failed:\n\n\`\`\`\n${failure.output}\n\`\`\`` : '',
-          'Find the cause and fix it. It may be the code, or the folder itself: packages that are missing or half installed, a shared folder that was replaced by a copy, a file the tests need that is not there. Commit any code you change. Do not start the work again, and do not build anything new.',
+          pipeline
+            ? 'Find the cause. It may be the code, the plan, or the project\'s set-up. Change no file: when it is tried again its builder gets what failed. If its plan asks for something that cannot be built as written, rewrite the plan with slice_save; the next build is built from it.'
+            : 'Find the cause and fix it. It may be the code, or the folder itself: packages that are missing or half installed, a shared folder that was replaced by a copy, a file the tests need that is not there. Commit any code you change. Do not start the work again, and do not build anything new.',
           'Then tell me, in plain words: one sentence on what the cause was, and what you did. If only I can settle it, say exactly what I have to do. When you have finished, Relay tries again by itself.',
         ]
           .filter(Boolean)
@@ -1476,8 +1509,12 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (!root || !found?.milestone.roadmapPath) {
         return 'That slice is not in a milestone\'s list.';
       }
-      // (unticked by the user: not ticked again by itself until a newer job of it is built and checked)
-      unticked = { ...unticked, [found.slice.specPath]: checked ? undefined : (found.slice.receipt?.run ?? '') };
+      // (on the new core a tick says a slice is merged, and only Relay's merge writes it: one is never ticked by hand)
+      if (checked && runtime.newCore.on(root)) {
+        return 'A slice is done when Relay merges it. Build it instead.';
+      }
+      // (unticked by the user: not ticked again by itself until a newer build of it is merged)
+      unticked = { ...unticked, [found.slice.specPath]: checked ? undefined : (runtime.sliceRecords.get(root, found.slice.specPath)?.runId ?? '') };
       env.state.set(UNTICKED, unticked);
       const result = tickSliceChecklistItem(recordPath(root, found.milestone.roadmapPath), found.slice.specFile, checked, planFiles(root));
       changed();
@@ -1708,6 +1745,17 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         }
       }
       changed();
+    },
+    /** Puts a slice back to Planned (its builder did not build it, on purpose): it waits, unbuilt, and leaves the queue. */
+    async putBack(specPath: string, by = 'You'): Promise<string | null> {
+      const root = rootOf();
+      if (!root) {
+        return 'Open a project folder first.';
+      }
+      const answer = await runtime.request('slice.putBack', { project: root, specPath, by });
+      setQueue(queue.filter((queued) => queued !== specPath));
+      changed();
+      return answer.ok ? answer.value.problem : (answer.error.issues[0] ?? 'It could not be put back to Planned.');
     },
     /** The owner stops a slice's build: its work is kept, and building it again carries on from there. */
     async stopSlice(specPath: string, ask = false): Promise<string | null> {

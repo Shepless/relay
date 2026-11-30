@@ -427,14 +427,6 @@ export function readSliceSpec(wsRoot: string, specPath: string): SliceSpec | str
 }
 
 /**
- * Whether a slice should be ticked in its milestone's list by itself: not ticked yet, built and
- * checked (whether or not its work has reached main), and its work no longer waiting in a job's copy.
- */
-export function shouldTickSlice(slice: Pick<SliceState, 'checked' | 'status' | 'receipt' | 'spec'>, workWaiting: boolean): boolean {
-  return !slice.checked && (slice.status === 'verified' || slice.status === 'shipped') && receiptVerified(slice.receipt, slice.spec) && !workWaiting;
-}
-
-/**
  * A receipt that proves a slice works: the check passed and the critics approved (or nothing
  * needed review); and, when it holds acceptance results judged against the spec's current
  * body, every item met. Results judged against an older body are ignored. Acceptance results
@@ -475,13 +467,10 @@ export function deriveSliceStatus(entry: SliceEntry, specPath: string, spec: Sli
   const active = opts.activeSpecs;
   const slug = nodePath.posix.basename(specPath, '.md');
   if (active && (active.has(specPath) || active.has(entry.specFile) || active.has(slug))) { return { status: 'building', receipt }; }
+  // The one rule of whether a slice is merged: its record says done; with no record standing for a build, it was
+  // ticked. A job's report, approval or agreed plan never makes it so (the audit's finding 11)
   if (opts.merged?.has(specPath)) { return { status: 'shipped', receipt }; }
-  const committed = !!receipt?.headSha && receipt.headSha !== receipt.baseSha;
-  const verified = receiptVerified(receipt, spec);
-  const recordSaysNot = !!opts.unfinished?.has(specPath);
-  if (!recordSaysNot && (entry.checked || (verified && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!)))) { return { status: 'shipped', receipt }; }
-  if (verified) { return { status: 'verified', receipt }; }
-  if (spec?.agreedHash) { return { status: spec.agreedHash === spec.bodyHash ? 'agreed' : 'drifted', receipt }; }
+  if (!opts.unfinished?.has(specPath) && entry.checked) { return { status: 'shipped', receipt }; }
   return { status: 'draft', receipt };
 }
 
