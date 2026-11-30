@@ -15,6 +15,7 @@ import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, 
 import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, keptHelping, readHelping, replyText, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts, type Helping } from './model';
 import { ExchangeView, Lightbox, noticeSaid, routeSaid, sameExchange, unsaid } from './Exchange';
 import { mergeTranscript } from './transcript';
+import { HelpersPillView, helpersPill, markOpened, pillRows, pillSaid } from './HelpersPill';
 import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { EarlierChats, FileModal } from '../shell/Sections';
@@ -1166,5 +1167,56 @@ suite('The foot of a reply: the links Relay adds, and Copy reply (question-cards
     assert.ok(bare.indexOf('k-you') < bare.indexOf('You are welcome.'));
     const note = exchangesOf(buildTranscript([], [item('notice', null, { noticeKind: 'fresh_start', agent: 'Lead', by: 'owner' })]), null, stepTitle);
     assert.doesNotMatch(renderToStaticMarkup(<ExchangeView exchange={note[0]} actions={actions} agent="Lead" />), /Copy reply/);
+  });
+});
+
+suite('The helpers pill in the chat head (the owner, 2026-11-30)', () => {
+  const helper = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: `pill-${agent.toLowerCase()}`, agent, headline: `${agent} looks at the login form and its error states`, state: 'working', activity: 'Editing src/login.ts', since: 0, reasons: [], result: null, dispatchId: `d-${agent}`, startedAt: 0, endedAt: null, verdict: null, children: [], ...more });
+  const chat = { sessionId: 'lead-chat' };
+  const draw = (helpers: WorkNode[], opened: ReadonlySet<string>, startOpen = false) => renderToStaticMarkup(<HelpersPillView pill={helpersPill(chat, helpers, opened)} helpers={helpers} onOpen={() => undefined} startOpen={startOpen} />);
+
+  test('shown with two at work: the blue dot and "2 helpers", and no live text', () => {
+    const helpers = [helper('Builder'), helper('Reviewer', { state: 'starting' })];
+    assert.deepEqual(helpersPill(chat, helpers, new Set()), { count: 2, working: true, done: false, shown: true });
+    const html = draw(helpers, new Set());
+    assert.match(html, /<button type="button" class="k-hpill k-hpill-work" aria-haspopup="menu" aria-expanded="false"><span class="k-map-dot k-map-dot-work" aria-hidden="true"><\/span>2 helpers<\/button>/);
+    // (what they are doing now is never in it)
+    assert.doesNotMatch(html, /Editing src\/login\.ts/);
+  });
+
+  test('all finished and some not opened: "· done", the dot quiet', () => {
+    const helpers = [helper('Builder', { state: 'done' }), helper('Reviewer', { state: 'failed' })];
+    const pill = helpersPill(chat, helpers, new Set(['pill-builder']));
+    assert.deepEqual(pill, { count: 2, working: false, done: true, shown: true });
+    assert.equal(pillSaid(pill!), '2 helpers · done');
+    assert.match(draw(helpers, new Set()), /<button type="button" class="k-hpill" aria-haspopup="menu" aria-expanded="false"><span class="k-map-dot" aria-hidden="true"><\/span>2 helpers · done<\/button>/);
+  });
+
+  test('hidden once all are opened, and when there are none', () => {
+    const helpers = [helper('Builder', { state: 'done' }), helper('Reviewer', { state: 'idle' })];
+    assert.deepEqual(helpersPill(chat, helpers, new Set(['pill-builder', 'pill-reviewer'])), { count: 2, working: false, done: false, shown: false });
+    assert.equal(draw(helpers, new Set(['pill-builder', 'pill-reviewer'])), '');
+    assert.equal(helpersPill(chat, [], new Set()), null);
+    assert.equal(draw([], new Set()), '');
+    // (the chat itself is never its own helper)
+    assert.equal(helpersPill(chat, [helper('Lead', { sessionId: 'lead-chat' })], new Set()), null);
+    // One at work keeps it up, opened or not
+    assert.equal(helpersPill(chat, [helper('Builder')], new Set(['pill-builder']))?.shown, true);
+  });
+
+  test("opened, its list is the card's rows: agent, title and state word; a row asks to open that helper's chat and marks it opened", () => {
+    const helpers = [helper('Builder'), helper('Reviewer', { state: 'done' })];
+    const html = draw(helpers, new Set(), true);
+    assert.match(html, /aria-expanded="true"/);
+    assert.match(html, /<span class="k-menu-list k-hpill-list" role="menu"><a href="#" role="menuitem" class="k-helper k-helper-working" title="Open Builder chat"><i aria-hidden="true"><\/i><b>Builder<\/b><span>Builder looks at the login form and its error states<\/span><em>Working<\/em><\/a><a href="#" role="menuitem" class="k-helper k-helper-done" title="Open Reviewer chat"><i aria-hidden="true"><\/i><b>Reviewer<\/b><span>Reviewer looks at the login form and its error states<\/span><em>Done<\/em><\/a><\/span>/);
+    // Closed, the list is there but hidden
+    assert.match(draw(helpers, new Set()), /<span class="k-menu-list k-hpill-list" role="menu" hidden="">/);
+    const asked: string[] = [];
+    const rows = pillRows(helpers, (id) => asked.push(id));
+    rows[1].onOpen();
+    assert.deepEqual(asked, ['pill-reviewer']);
+    // (opened, a finished helper no longer keeps the pill up)
+    markOpened('pill-reviewer');
+    assert.equal(helpersPill(chat, [helpers[1]], new Set(['pill-reviewer']))?.shown, false);
   });
 });

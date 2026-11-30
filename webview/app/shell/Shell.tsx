@@ -34,6 +34,7 @@ import { RoadmapMap } from './Roadmap';
 import { Board, type BoardOutcome } from './Board';
 import { homeActions } from './Home';
 import { ProjectPage } from './Project';
+import { HelpersPillFor } from '../chat/HelpersPill';
 import { AddingPage } from './Adding';
 import { addingShown } from '../../../src/shared/adding';
 import type { AddingAction } from '../../../src/shared/contracts/adding';
@@ -930,6 +931,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           <p className="rl-muted rl-mid">{projectChat?.problem ?? 'Loading…'}</p>
         )
       }
+      pill={projectChat?.sessionId ? <HelpersPillFor bridge={bridge} sessionId={projectChat.sessionId} onOpen={showChat} /> : null}
       narrow={narrow}
       onEarlier={() => (setPlace(go.unpick), setEarlier(true))}
       onSlice={(specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' }))}

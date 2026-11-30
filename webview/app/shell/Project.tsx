@@ -29,6 +29,8 @@ export interface ProjectPageProps {
   lead: string;
   /** The conversation itself: the project's own chat, with its message box at its foot. */
   conversation: ReactNode;
+  /** The helpers pill for the conversation (chat/HelpersPill.tsx), in its head before "Earlier chats"; it draws nothing while it is not shown. */
+  pill?: ReactNode;
   /** The time now; left out, the shared clock's (`useClock`). */
   now?: number;
   onEarlier(): void;
@@ -93,6 +95,7 @@ export function ProjectPage(props: ProjectPageProps) {
             </span>
             <b>{lead}</b>
             <span className="k-grow" />
+            {props.pill}
             <Button variant="quiet" size="sm" onClick={props.onEarlier}>
               Earlier chats
             </Button>

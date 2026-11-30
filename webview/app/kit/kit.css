@@ -2148,6 +2148,37 @@ button.k-file:hover {
   padding: var(--k-s-2) var(--k-s-5);
   font-size: var(--k-t-md);
 }
+/* The helpers pill in the conversation's head: a dot and "2 helpers"; its list is the card's helper rows in a pop */
+.k-hpill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  padding: 2px var(--k-s-2);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-pill);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-hpill:hover {
+  background: var(--k-hover);
+  color: var(--k-fg);
+}
+.k-hpill-work {
+  color: var(--k-fg);
+}
+.k-hpill-list {
+  width: 360px;
+  max-width: 80vw;
+  padding: 0;
+  overflow: hidden;
+}
+.k-hpill-list > .k-helper:first-child {
+  border-top: 0;
+}
 .k-conv > .rl-chat {
   border-top: 1px solid var(--k-line);
 }
