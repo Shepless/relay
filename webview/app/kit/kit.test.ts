@@ -35,7 +35,31 @@ function measure(css: string): { kinds: string[]; radius: Record<string, number>
   return { kinds, radius: count('border-radius'), text: count('font-size') };
 }
 
+/** Where a stylesheet leaves a block open or closes one it never opened (comments already taken out), or null. */
+function unbalanced(css: string): string | null {
+  const open: number[] = [];
+  let line = 1;
+  for (const char of css) {
+    if (char === '\n') {
+      line += 1;
+    } else if (char === '{') {
+      open.push(line);
+    } else if (char === '}' && !open.pop()) {
+      return `a "}" with no block to close, at about line ${line}`;
+    }
+  }
+  return open.length ? `a block left open at about line ${open[0]} (and ${open.length - 1} more)` : null;
+}
+
 suite('The kit: one look for every piece', () => {
+  // (a block left open makes the browser read every rule after it as nested inside it: 2.1.2's chat card lost its
+  // border, and the add-a-project styles applied only inside a chat card)
+  test('every block in the app\'s stylesheets is closed', () => {
+    for (const file of [path.join('kit', 'kit.css'), 'app.css', 'theme.css']) {
+      assert.equal(unbalanced(read(file)), null, `${file}: ${unbalanced(read(file))}`);
+    }
+  });
+
   test('the kit\'s own styles take every corner, text size and colour from its tokens', () => {
     const css = read(path.join('kit', 'kit.css'));
     const rules = css.slice(css.indexOf('}', css.indexOf(':root')) + 1);

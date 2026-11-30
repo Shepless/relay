@@ -5013,6 +5013,10 @@ button.k-tl-who:hover {
   gap: var(--k-s-2);
   min-width: 0;
   padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+}
 
 /* ===== Adding a project (docs/design/mockups/add-project.html) ===== */
 .add-centre {
@@ -5223,6 +5227,7 @@ button.k-tl-who:hover {
 }
 .k-ccard-word.k-ccard-bad {
   color: var(--k-bad);
+}
 .add-edit .k-field:first-child {
   grid-column: 1 / 3;
 }
