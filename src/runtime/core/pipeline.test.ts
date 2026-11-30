@@ -354,6 +354,42 @@ suite('The new core: the slice pipeline', function () {
     assert.deepEqual(questions(), []);
   });
 
+  test('an agent silent in the middle of its reply is not left there: Relay ends that go, says so in the list, and gives the step again', async () => {
+    // (tiktok, 2026-11-30: a real reviewer waited 45 minutes on a test run of its own that never ended; Relay's health
+    // look noted "an agent has been in the middle of a reply without doing anything", and the slice sat in Checking)
+    const count = marker('critic-silent');
+    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 4000, tickMs: 200 };
+    world.agents.Critic.onDispatch = steps({ say: 'Waiting for my test run to finish.', nth: { file: count, is: [1] } }, { hang: true, nth: { file: count, is: [1] } }, verdictOf('approve', undefined, { nth: { file: count, is: [2, 3] } }));
+    await startOn();
+    await build();
+    await merged();
+    const asks = events().filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review');
+    assert.deepEqual(asks.map((event) => event.data.why ?? 'verdict'), ['silent', 'verdict']);
+    const said = events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text);
+    assert.equal(said.filter((text) => /^Critic was in the middle of a reply and had done nothing for 1 minutes: Relay ended that go, and gives the step again$/.test(text)).length, 1, said.join(' | '));
+    assert.deepEqual(kinds().filter((kind) => /^verdict/.test(kind)), ['verdict:approve']);
+    assert.deepEqual(questions(), [], 'nothing is asked of the owner');
+  });
+
+  test('an agent that waits on the owner in the middle of its reply is not silent: its go is not ended, however long the owner takes', async () => {
+    world.permissions = 'ask';
+    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 1500, tickMs: 200 };
+    world.agents.Coder.onDispatch = steps({ permission: { id: 'p1', title: 'Run the migration', kind: 'execute' }, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    await build();
+    await waitFor('its builder to ask', () => questions().length === 1);
+    // (well past the silence Relay allows an agent that is merely stuck)
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    assert.equal(events().some((event) => event.kind === 'agent_ended'), false, kinds().join(' '));
+    assert.equal(events().some((event) => event.kind === 'note' && /had done nothing/.test(event.data.text)), false);
+    const asked = questions()[0];
+    const answered = await runtime.request('session.answer', { sessionId: asked.sessionId, questionId: asked.itemId, answer: { optionId: 'allow' } });
+    assert.equal(answered.ok, true, JSON.stringify(answered));
+    await waitFor('its build to end', () => events().some((event) => event.kind === 'agent_ended' && event.data.role === 'build'));
+    assert.deepEqual(events().filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build').map((event) => event.data.ok), [true], kinds().join(' '));
+    assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length, 1, 'the build was given once');
+  });
+
   test('a reviewer that never gives a verdict is no objection for a small check: said plainly in its proof, and it is merged', async () => {
     world.agents.Critic.onDispatch = steps({ say: 'I think it is fine.' });
     await startOn();
@@ -541,6 +577,10 @@ suite('The new core: the slice pipeline', function () {
     assert.deepEqual(runs.map((event) => `${event.data.exit}${event.data.merged ? ' merged' : ''}`), ['0', '1 merged', '0 merged']);
     assert.equal(runs[1].data.tail, '1 failing: once merged\n');
     assert.equal(triesOf(events()).testsFailed, 0, 'a failure on the merged result is the merge\'s to settle, not one of the three tries');
+    // Who looked, and what it found, is a line of the list between the two runs (the real run, 2026-11-30: the list went from "failed" to "passed" with nothing between)
+    const kinds = events().filter((event) => event.kind === 'note' || (event.kind === 'test' && event.data.merged));
+    assert.deepEqual(kinds.map((event) => event.kind), ['test', 'note', 'test']);
+    assert.match((kinds[1] as LogEvent<'note'>).data.text, /^the tests failed on the merged result: Coder looked, in its own copy\. \S/);
     assert.deepEqual(questions(), []);
   });
 

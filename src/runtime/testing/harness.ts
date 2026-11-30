@@ -38,7 +38,7 @@ export class TestWorld {
   /** How long after a reply usage is read: at once here, unless a test is about the wait. */
   usageQuietMs = 0;
   /** The new core's pipeline, quick here: an idle agent is given up on, and something blocked tried again, in a moment. */
-  pipelineTiming: { tickMs?: number; staleMs?: number; retryMs?: number; answerMs?: number } = { staleMs: 250, retryMs: 300, answerMs: 600 };
+  pipelineTiming: { tickMs?: number; staleMs?: number; retryMs?: number; answerMs?: number; silentMs?: number } = { staleMs: 250, retryMs: 300, answerMs: 600 };
   /** Tests see what a restart leaves behind unless they set this (the product's default is to carry on). */
   continueAfterRestart = false;
   /** Whether an approved slice is merged by the engine itself. The product's default is yes; here a test says so, since most tests of merging drive it step by step. */

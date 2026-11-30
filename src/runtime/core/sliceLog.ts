@@ -524,7 +524,7 @@ export function copyLine(copy: LogData['copy']): string {
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 /** Why an agent did not finish, in plain words. */
 function plainWhy(why: string | undefined): string {
-  return why === 'out_of_usage' ? 'it ran out of usage' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'stopped' ? 'it was stopped' : why === 'gone' ? 'its AI tool went away' : 'its reply failed';
+  return why === 'out_of_usage' ? 'it ran out of usage' : why === 'silent' ? 'it had stopped doing anything in the middle of its reply' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'stopped' ? 'it was stopped' : why === 'gone' ? 'its AI tool went away' : 'its reply failed';
 }
 
 // ---- The table ------------------------------------------------------------------------------------

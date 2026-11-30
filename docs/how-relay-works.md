@@ -405,6 +405,8 @@ When it does not go through (`Runtime.landCore`):
 - **Every run of the tests on the merged result is in the slice's list** (a `test` event marked `merged`;
   `Pipeline.mergeTested`), under Merging in its Activity ("Relay ran `npm test` on the merged result · 61
   passed"). It is not one of the builder's three tries.
+- **Who looked when they failed there is in the list too**: a note between the run that failed and the run that
+  passed, with the builder's name and the first line of what it found (`Pipeline.mergeNoted`).
 - **A merge copy that cannot be made ready** (an install that fails) is the recipe's fault, not the slice's: the
   slice's work is kept, and the baseline is run again.
 
@@ -422,7 +424,9 @@ brings together what was spread over three files, which are still where the owne
 `content`). It is worked out in this order (`NewCore.runBaseline`):
 
 1. **From the project's own files**, with no agent (`recipeFromManifests` in `core/recipe.ts`): the test command
-   as before (`resolveProjectCheck`); for each part with a `package.json`, its lockfile's own install (`npm ci`,
+   as before (`resolveProjectCheck`), else `make test` when the Makefile at its top has a `test` target
+   (`makeTest`: a project whose tests are behind its Makefile is not taken for one with no tests; `check-command:
+   none` in the rules still says there are none); for each part with a `package.json`, its lockfile's own install (`npm ci`,
    `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `bun install --frozen-lockfile`; `npm
    install` with no lockfile), after the setup command the records already keep; every other installed-packages
    folder git ignores (a Python `.venv`) lent by a link, and every env file git ignores given as a copy
@@ -576,6 +580,13 @@ nothing in memory that matters, so a step cut short is simply done again:
   new chat on what it runs on next (`nextRouteFor`), in the same copy;
 - an agent sitting idle on its step (its reply was cut off by a usage limit and nothing picked it up) is given up
   on after a few seconds (`Orchestrator.giveUp`), and the step is given again;
+- **an agent silent in the middle of its reply is not left there.** When nothing has been written in its chat for
+  30 minutes while its reply is under way (it waits on a command of its own that hangs, or its AI tool stopped
+  answering), Relay ends that go, closes its AI tool, says so in the slice's list and gives the step again like any
+  other go that did not finish (`Pipeline.watch`, `timing.pipeline.silentMs`; timed by this run of Relay from when
+  it last saw the chat change). A reviewer is then asked for just its verdict. An agent that waits on the owner in
+  the middle of its reply (a permission, a question of its own) is never taken for a silent one, and its silence is
+  counted again from the answer;
 - **an agent that ended its reply to wait for an answer is not idle** (`Orchestrator.waitingOn`). One that asked
   the owner (`ask_user`) waits as long as that takes. One that asked Lead (`ask`) is answered by Lead's chat, which
   the question wakes; when that chat is at rest and two minutes have passed with no answer, Relay answers in its

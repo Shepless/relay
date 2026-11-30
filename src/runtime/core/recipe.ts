@@ -88,6 +88,17 @@ function nodeInstall(project: string, part: string): string | undefined {
   return needs ? inPart('npm install', `npm --prefix ${part} install`) : undefined;
 }
 
+/**
+ * The test command of a project whose tests are behind its Makefile: `make test`, when the Makefile at its top has a
+ * `test` target. Asked only when nothing else names one (the rules' `check-command:`, a manifest): such a project
+ * was taken for one with no tests, and its slices were merged with none run (tiktok, 2026-11-29: its tests are
+ * `make test`, in containers).
+ */
+export function makeTest(project: string): string | undefined {
+  const makefile = ['Makefile', 'makefile', 'GNUmakefile'].map((name) => read(path.join(project, name))).find(Boolean) ?? '';
+  return /^test[ \t]*:(?!=)/m.test(makefile) ? 'make test' : undefined;
+}
+
 /** The files a recipe is worked out from, by name: the manifests and lockfiles of each part. */
 export const MANIFESTS = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'pyproject.toml', 'requirements.txt', 'pytest.ini', 'Makefile', 'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum'];
 /** And the records that say how the project is run and tested. */
@@ -123,7 +134,8 @@ const PORT_LINE = /^(?:export\s+)?((?:[A-Za-z_][A-Za-z0-9_]*)?PORT[A-Za-z0-9_]*)
 /**
  * The recipe a project's own files give, with no agent:
  *
- * - the test command: `check-command:` in its rules, else what its manifests imply (`resolveProjectCheck`);
+ * - the test command: `check-command:` in its rules, else what its manifests imply (`resolveProjectCheck`), else
+ *   `make test` when its Makefile has that target (`makeTest`);
  * - what is installed in a copy: the records' setup command, and for each part with a `package.json`, its
  *   lockfile's own install (`npm ci`, `pnpm install --frozen-lockfile`, …);
  * - what a copy is linked and given: the records' `worktrees.json`, and every other installed-packages folder
@@ -167,7 +179,9 @@ export async function recipeFromManifests(git: GitRunner, project: string): Prom
       }
     }
   }
-  return { install, test: resolveProjectCheck(project).command ?? null, link, copy, ports, data: run.success ? inside(run.data.content ?? []) : [], source: 'manifests' };
+  const check = resolveProjectCheck(project);
+  // (the rules saying `check-command: none` is the owner's own word that there is nothing to run)
+  return { install, test: check.command ?? (check.source === 'none' ? makeTest(project) : undefined) ?? null, link, copy, ports, data: run.success ? inside(run.data.content ?? []) : [], source: 'manifests' };
 }
 
 /** A port nothing listens on, on this computer. */

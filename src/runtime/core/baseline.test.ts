@@ -161,6 +161,25 @@ suite('The new core: the baseline', function () {
     assert.equal(recipe.test, 'npm test');
   });
 
+  test('a project whose tests are behind its Makefile is tested with `make test`, never taken for one with no tests; the rules still have the last word', async () => {
+    // (tiktok, 2026-11-29: packages in a part, no test script at its top, `make test` running both suites in containers)
+    write('frontend/package.json', JSON.stringify({ name: 'frontend', dependencies: { vue: '3.5.32' }, scripts: { test: 'vitest' } }));
+    write('frontend/package-lock.json', '{}');
+    write('Makefile', 'TEST_COMPOSE = docker compose -f docker-compose.test.yml\n\n.PHONY: test test-backend\n\ntest-backend:\n\t$(TEST_COMPOSE) run --rm backend-tests\n\ntest: test-backend\n');
+    const recipe = await recipeFromManifests(new NodeGitRunner(), repo);
+    assert.equal(recipe.test, 'make test');
+    assert.deepEqual(recipe.install, ['npm --prefix frontend ci']);
+    // A Makefile with no `test` target names no tests (a variable or another target that only starts with the word is not one)
+    write('Makefile', 'tests := a b\ntest-backend:\n\ttrue\ntest:=x\n');
+    assert.equal((await recipeFromManifests(new NodeGitRunner(), repo)).test, null);
+    // The owner's own word in the rules wins, either way
+    write('Makefile', 'test:\n\ttrue\n');
+    write('rules.md', 'check-command: none\n', records);
+    assert.equal((await recipeFromManifests(new NodeGitRunner(), repo)).test, null);
+    write('rules.md', 'check-command: make test-backend\n', records);
+    assert.equal((await recipeFromManifests(new NodeGitRunner(), repo)).test, 'make test-backend');
+  });
+
   test('turning the new core on runs the baseline: a fresh copy of main, installed, tested once, and saved as the project\'s one record', async () => {
     nodeProject();
     const baseline = await startOn();

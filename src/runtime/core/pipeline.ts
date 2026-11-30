@@ -62,7 +62,7 @@ export interface PipelineDeps {
   /** What an agent runs on next when it is out of allowance (the existing routing). */
   fallbackFor?(session: Session): SessionRoute | undefined;
   /** How often every unfinished slice is looked at again as a safety net, how long an agent may sit idle on its step, how long before something blocked is tried again. */
-  timing?: { tickMs?: number; staleMs?: number; retryMs?: number; /** How long an agent's question to Lead may go unanswered, with Lead's chat at rest, before Relay answers in its place. */ answerMs?: number };
+  timing?: { tickMs?: number; staleMs?: number; retryMs?: number; /** How long an agent's question to Lead may go unanswered, with Lead's chat at rest, before Relay answers in its place. */ answerMs?: number; /** How long an agent may be in the middle of a reply with nothing written in its chat before Relay stops the reply and gives the step again. */ silentMs?: number };
 }
 
 /** A crash, as a test injects one: thrown at a named point of a step, as if Relay had died there. */
@@ -105,6 +105,8 @@ export class Pipeline {
   private readonly triedAt = new Map<string, number>();
   /** Since when an agent's question to Lead has been waiting with Lead's chat at rest (this run of Relay only). */
   private readonly askedSince = new Map<string, number>();
+  /** For an agent in the middle of a reply: what was newest in its chat when it was last looked at, and since when that has not changed (this run of Relay only). */
+  private readonly quietSince = new Map<string, { mark: string; since: number }>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private stopListening: (() => void)[] = [];
   private stopped = true;
@@ -609,6 +611,7 @@ export class Pipeline {
     const dispatch = task ? store.listDispatches(task.id).at(-1) : undefined;
     const end = (ok: boolean, why?: string) => {
       this.idleSince.delete(taskId);
+      this.quietSince.delete(taskId);
       this.add(at, 'agent_ended', { role, step, taskId, agent, ok, ...(why ? { why } : {}), ...(dispatch?.sessionId ? { sessionId: dispatch.sessionId } : {}), ...(round !== undefined ? { round } : {}), ...(key !== undefined ? { key } : {}) });
       return true;
     };
@@ -632,6 +635,36 @@ export class Pipeline {
       const turns = journal.listTurns(dispatch.sessionId);
       const mine = turns.filter((turn) => (turn.startedAt ?? turn.createdAt) >= dispatch.createdAt);
       const busy = turns.some((turn) => turn.state === 'queued' || turn.state === 'running');
+      // An agent in the middle of a reply that has written nothing in its chat for a long time is not left there: it
+      // waits on a command of its own that hangs, or its AI tool stopped answering (tiktok, 2026-11-30: a reviewer
+      // waited 45 minutes on a test run in containers that never ended, and its slice sat in Checking). Relay ends
+      // that go itself, and the step is given again like any other go that did not finish
+      const replying = turns.find((turn) => turn.state === 'running');
+      if (replying) {
+        const silentMs = this.deps.timing?.silentMs ?? SILENT_MS;
+        // (timed by this run of Relay from when it last saw the chat change: what is newest in the chat, and when it was first seen so)
+        const mark = `${replying.id}:${journal.lastWrittenAt(dispatch.sessionId) ?? ''}`;
+        const seen = this.quietSince.get(taskId);
+        const last = seen?.mark === mark ? seen.since : Date.now();
+        this.quietSince.set(taskId, { mark, since: last });
+        // (never one that waits on the owner in the middle of its reply: a permission it asked for, a question of its own. That wait is the owner's to end)
+        const asking = () => journal.getSession(dispatch.sessionId as string)?.state === 'needs_user' || journal.listItems(dispatch.sessionId as string).some((item) => item.kind === 'question' && item.payload.state === 'open');
+        if (Date.now() - last > silentMs && asking()) {
+          // (and the silence is counted again from its answer, not from before it asked)
+          this.quietSince.set(taskId, { mark, since: Date.now() });
+        } else if (Date.now() - last > silentMs) {
+          this.quietSince.delete(taskId);
+          this.add(at, 'note', { text: `${agent} was in the middle of a reply and had done nothing for ${Math.max(1, Math.round(silentMs / 60_000))} minutes: Relay ended that go, and gives the step again` });
+          this.deps.log.info('pipeline.silent', { sliceId: at.sliceId, taskId, role, agent });
+          orchestrator.giveUp(dispatch.id, 'silent');
+          // (its AI tool is closed with whatever it was waiting on; the next go starts in a chat of its own)
+          await sessions.close(dispatch.sessionId).catch(() => undefined);
+          return true;
+        }
+        // (looked at again by the pipeline's own tick: a look asked for here, a minute off, would hold back every nearer one)
+      } else {
+        this.quietSince.delete(taskId);
+      }
       // An agent that ended its reply to wait for an answer is not idle: it is still at its step. One that waits on the
       // owner waits as long as that takes (its question is with them). One that asked Lead is answered by Lead's chat,
       // which the question woke; when that chat's reply has ended and it gave no answer, Relay answers in its place,
@@ -1200,4 +1233,6 @@ const first = (text: string): string => {
   return line.length > 240 ? `${line.slice(0, 239).trimEnd()}…` : line;
 };
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const plain = (why: string) => (why === 'out_of_usage' ? 'it ran out of usage' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'gone' ? 'its AI tool went away' : 'its reply failed');
+/** How long an agent may be in the middle of a reply with nothing written in its chat (longer than any one command of an agent's may run, and than the tests Relay runs itself). */
+const SILENT_MS = 30 * 60_000;
+const plain = (why: string) => (why === 'out_of_usage' ? 'it ran out of usage' : why === 'silent' ? 'it had stopped doing anything in the middle of its reply' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'gone' ? 'its AI tool went away' : 'its reply failed');

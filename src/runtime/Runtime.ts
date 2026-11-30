@@ -2450,6 +2450,8 @@ export class Runtime {
         return { state: 'tests_failed', files: [], text: result.output.slice(-2000), tried };
       }
       tried.push({ agent: builder, said });
+      // (said in the slice's own list: between the tests that failed there and the tests that passed, who looked and what it found)
+      this.pipeline.mergeNoted(runId, `the tests failed on the merged result: ${builder} looked, in its own copy. ${said.split('\n')[0].slice(0, 300)}`);
       await worktrees.commit(worktree.id, message());
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
     }

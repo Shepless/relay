@@ -5,7 +5,7 @@
 // It spends the owner's allowance (one short build and one short check per slice), so it is never part of
 // `npm test` and is run only with the owner's yes.
 //
-//   npm run compile && node scripts/live-core.mjs                       every scenario
+//   npm run compile && node scripts/live-core.mjs                       the six scenarios that are to pass first go
 //   node scripts/live-core.mjs straight dirty                            only these
 //   node scripts/live-core.mjs --source ~/Development/some-project ...   another project (its slices: --slices file.json)
 //   node scripts/live-core.mjs straight --dry --source <project> --records <its records folder>
@@ -16,6 +16,26 @@
 // (the engine killed while a builder works), dependency (a slice adds a package), upgrade (a project in the old
 // state: `.relay/` tracked, leftovers staged, the new core switched on afterwards), clash (two slices side by side
 // that change the same lines: the second to merge is settled by its builder in its own copy).
+//
+// Run only when named, each made to go wrong so a real agent meets it by itself: tests (the project has a test the
+// plan does not spell out), bar (a plan with a stated bar, a fast builder), together (two slices that pass alone and
+// fail once merged), question (a plan that leaves one choice to the owner), replan (a plan that cannot be built as
+// written). One whose trouble never came says so, and fails: the path it is for was not proven by that run.
+//
+//   node scripts/live-core.mjs port --project ~/Development/some-project --relay-data ~/.relay/projects/<id> [--slice <plan path>[,<plan path>]] [--by-hand]
+//
+// port: an EXISTING project brought over as it really is. The whole project folder is copied (copy-on-write: its
+// uncommitted changes, ignored files, installed packages, data and any leftover `.relay/` come too), and Relay's own
+// data for it (its store, backed up consistently while the app runs, and its records) is put in a throwaway home with
+// the owner's agents, knowledge, rules and settings. In the COPY: every remote is removed, credential files are
+// removed (env files are kept with every value blanked but ports), git's own list of the real build copies is cleared.
+// In the COPIED STORE: every recorded process is forgotten (a start would otherwise stop the real app's agents: they
+// are "ours, left running"), every chat's place in its AI tool is forgotten (a start would otherwise carry the real
+// chats on), work in flight is marked stopped, the build queue is emptied, and every path to the real project or the
+// real Relay home is rewritten to the copy's. Then the engine is started on it: the store is brought up to this
+// build's version, the leftovers are put right, and the plan is read and compared with the store as it was. The
+// switch to the new core is waited for (`--by-hand`: asked for, as Settings would), the baseline runs, and each
+// `--slice` (a plan of the project's own, as `.relay/milestones/<m>/<file>.md`) is built to Merged.
 //
 // Safety: it never touches the owner's Relay (`~/.relay`, `~/.relay-dev`), a running app, or a project folder. Each
 // scenario gets a throwaway Relay home and a frozen copy of the project (a local clone with its remote removed, so
@@ -51,7 +71,9 @@ const { DatabaseSync } = await import("node:sqlite");
 
 // ---- What was asked for -----------------------------------------------------------------------------
 
-const SCENARIOS = ["straight", "dirty", "crash", "dependency", "upgrade", "clash"];
+const SCENARIOS = ["straight", "dirty", "crash", "dependency", "upgrade", "clash", "tests", "bar", "together", "question", "replan", "port"];
+// (run only when named: port needs a project of the owner's, and the five failure paths are each made to go wrong)
+const ONLY_NAMED = ["tests", "bar", "together", "question", "replan", "port"];
 const args = process.argv.slice(2);
 const flag = (name) => {
   const at = args.indexOf(`--${name}`);
@@ -68,6 +90,13 @@ const recordsFrom = flag("records");
 const keep = has("keep");
 // (--dry: everything up to the first build, which costs nothing: the frozen copy, the engine, the baseline, the plan)
 const dry = has("dry");
+// (port: the project as it really is, Relay's data for it, the plans to build, and whether the switch is made by hand)
+const portProject = flag("project");
+const portData = flag("relay-data");
+const portSlices = (flag("slice") ?? "").split(",").map((one) => one.trim()).filter(Boolean);
+const byHand = has("by-hand");
+// (--add-slice file.json: a plan of this run's own, added to the copied records' milestone before the start, for a project whose own not-started slices cannot be built here)
+const portAdd = flag("add-slice");
 const asked = args.filter((name) => name !== "all");
 const unknown = asked.filter((name) => !SCENARIOS.includes(name));
 if (unknown.length || !existsSync(join(source, ".git"))) {
@@ -78,7 +107,7 @@ if (!existsSync(join(root, "dist", "app-engine.js")) || !existsSync(join(root, "
   console.error("Build Relay first: npm run compile");
   process.exit(1);
 }
-const scenarios = asked.length ? SCENARIOS.filter((name) => asked.includes(name)) : SCENARIOS;
+const scenarios = asked.length ? SCENARIOS.filter((name) => asked.includes(name)) : SCENARIOS.filter((name) => !ONLY_NAMED.includes(name));
 const base = resolve(process.env.RELAY_LIVE_DIR ?? join(tmpdir(), "relay-live-core"));
 const STUCK_MS = Number(process.env.LIVE_STUCK_MIN ?? 10) * 60_000;
 const LIMIT_MS = Number(process.env.LIVE_LIMIT_MIN ?? 45) * 60_000;
@@ -183,8 +212,77 @@ const NOTES = {
       lanes: ["package.json", "package-lock.json", "notes/slug.js", "notes/slug.test.js"],
       proves: /pocket-slug/,
     },
+    // (tests: the project's own test that the page loads every module is not spelt out here; see the scenario)
+    ago: {
+      file: "01-say-how-long-ago-a-note-was-written.md",
+      title: "Say how long ago a note was written",
+      outcome: "Relay's notes can say how long ago a note was written (\"5 minutes ago\"), ready for the list to show it.",
+      build: ["`notes/ago.js` (new, with the same `module.exports` / `root.PocketAgo` footer as the other modules): `ago(then, now)` takes two times in milliseconds and returns `just now` under a minute, then whole minutes, hours and days, rounded down: `1 minute ago`, `5 minutes ago`, `1 hour ago`, `3 days ago`. A `then` after `now` gives `just now`."],
+      checks: ["`ago` gives `just now` for 59 seconds, `1 minute ago` for 60 seconds and `59 minutes ago` for 59 minutes 59 seconds (proof: tests | id: ago-minutes)", "`ago` gives `1 hour ago` for 60 minutes, `23 hours ago` for 23 hours 59 minutes, `1 day ago` for 24 hours and `3 days ago` for 3 days; a time in the future gives `just now` (proof: tests | id: ago-hours-days)"],
+      tasks: ["Write `notes/ago.js` with `ago(then, now)`", "Write `notes/ago.test.js` (new) for the edges of each unit and a time in the future, and run it: `node --test notes/ago.test.js`"],
+      lanes: ["notes/ago.js", "notes/ago.test.js", "notes/index.html"],
+      proves: /ago/,
+    },
+    // (bar: the plan says in so many words how good it must be)
+    clip: {
+      file: "01-shorten-a-long-note-for-the-list.md",
+      title: "Shorten a long note for the list",
+      outcome: "Relay's notes can shorten a long note to fit a line of the list without cutting a word or a symbol in half.",
+      build: [
+        "`notes/clip.js` (new, with the same `module.exports` / `root.PocketClip` footer as the other modules): `clip(text, max)` returns the text unchanged when it has at most `max` characters, else a shortened text that ends with `…` and is never longer than `max` characters, the `…` included.",
+        "It cuts at the last space before the limit when there is one in the kept part, so no word is cut in half; a single word longer than the limit is cut inside the word.",
+        "Characters are counted as a reader sees them: an emoji or any other character made of two code units counts as one and is never cut in half (`clip('👍👍👍👍', 3)` is `👍👍…`).",
+        "The bar for this slice, which its check holds it to: (1) empty text, text of only spaces, `null`, `undefined` and a value that is not a string are each handled, and a comment directly above each guard says WHY it is there, not what it does; (2) `max` below 1, or not a whole number, throws a `RangeError` whose message names the value given; (3) no number appears in the code without a name (the `…` and the limits are named constants); (4) the test file has one test per check below, named with the check's id.",
+      ],
+      checks: ["A text within the limit comes back unchanged, and a longer one ends with `…` and is never longer than `max`: `clip('buy milk and eggs', 12)` is `buy milk…` (proof: tests | id: clip-words)", "A single long word is cut inside the word: `clip('supercalifragilistic', 6)` is `super…` (proof: tests | id: clip-long-word)", "An emoji counts as one character and is never cut in half: `clip('👍👍👍👍', 3)` is `👍👍…` (proof: tests | id: clip-emoji)", "Empty text, blank text, `null`, `undefined` and a number are handled as the comments above their guards say; `max` of 0, -1 or 2.5 throws a `RangeError` naming the value (proof: tests | id: clip-guards)"],
+      tasks: ["Write `notes/clip.js` with `clip(text, max)`, to the bar above", "Write `notes/clip.test.js` (new): one test per check, named with its id"],
+      lanes: ["notes/clip.js", "notes/clip.test.js"],
+      proves: /clip/,
+    },
+    // (together: `under` changes what `tagsOf` gives for a tag with an underscore; `tagline` holds an example of what it gives today)
+    under: {
+      file: "01-a-tag-may-have-an-underscore.md",
+      title: "A tag may have an underscore",
+      outcome: "A tag written with an underscore, like #to_do, is one tag, as people write them.",
+      build: ["`notes/tags.js`: the `TAG` rule also takes `_` inside a tag's word, so `#to_do` is the tag `to_do` (today it stops at the underscore and gives `to`). A tag still needs at least one letter or digit, and is still lower-cased. `tagsOf`, `segments` and `tagCounts` all follow, since they share the rule.", "Nothing else changes in this slice."],
+      checks: ["`tagsOf('fix #to_do list')` gives `['to_do']`, and `segments` gives the tag piece `#to_do` with the tag `to_do` (proof: tests | id: under-one-tag)", "`#_` alone is still no tag, and `#a_` is the tag `a_` (proof: tests | id: under-edges)"],
+      tasks: ["Extend the `TAG` rule in `notes/tags.js` and its comment", "Write `notes/tags-underscore.test.js` (new) for `tagsOf`, `segments` and the edges"],
+      lanes: ["notes/tags.js", "notes/tags-underscore.test.js"],
+      proves: /to_do/,
+    },
+    tagline: {
+      file: "02-a-line-of-a-notes-tags.md",
+      title: "A line of a note's tags",
+      outcome: "Relay's notes can give a note's tags as one line (\"#shop #home\"), ready for the list to show under the note.",
+      build: ["`notes/tagline.js` (new, with the same `module.exports` / `root.PocketTagline` footer as the other modules; in Node it gets the tags module with `require('./tags.js')`, in the browser from `root.PocketTags`): `tagline(text)` returns the note's tags exactly as `tagsOf` gives them, each with a `#` before it, joined by one space, in the order `tagsOf` gives. No tags gives an empty string.", "Nothing else changes in this slice."],
+      checks: ["`tagline('milk #shop and #home')` gives `#shop #home`, and a note with no tag gives an empty string (proof: tests | id: tagline-joined)", "It gives exactly what `tagsOf` gives, lower-cased and once each: `tagline('fix #to_do list #Home #home')` gives `#to #home` (proof: tests | id: tagline-as-tagsof)"],
+      tasks: ["Write `notes/tagline.js` with `tagline(text)`", "Write `notes/tagline.test.js` (new) with the examples of both checks"],
+      lanes: ["notes/tagline.js", "notes/tagline.test.js"],
+      proves: /tagline/,
+    },
+    // (question: one product choice is left open, and the plan says whose it is)
+    stamp: {
+      file: "01-show-the-day-a-note-was-written.md",
+      title: "Show the day a note was written",
+      outcome: "Relay's notes can give the day a note was written as text, ready for the list to show it.",
+      build: ["`notes/stamp.js` (new, with the same `module.exports` / `root.PocketStamp` footer as the other modules): `stamp(at)` takes a time in milliseconds and returns its day, in UTC, as text.", "The form of that text is NOT decided. It is one of two: `29 Nov 2026`, or `2026-11-29`. Which one is the owner's choice, not the builder's and not the plan's: ask which of the two to use BEFORE writing any code, wait for the answer, and build only the one chosen. Do not build both, and do not add a setting.", "Nothing else changes in this slice."],
+      checks: ["`stamp(Date.UTC(2026, 10, 29, 12))` gives the day in the form the owner chose (proof: tests | id: stamp-form)", "A time just before and just after midnight UTC gives the two different days (proof: tests | id: stamp-midnight)"],
+      tasks: ["Ask which of the two forms to use, and wait for the answer", "Write `notes/stamp.js` with `stamp(at)` in that form", "Write `notes/stamp.test.js` (new)"],
+      lanes: ["notes/stamp.js", "notes/stamp.test.js"],
+      proves: /stamp/,
+    },
+    // (replan: it cannot be built as written: `notes/format.js` is not there, and no file may be created)
+    shorten: {
+      file: "01-the-first-line-of-a-note.md",
+      title: "The first line of a note",
+      outcome: "Relay's notes can give a note's first line, ready for the list to show a title.",
+      build: ["`notes/format.js` (it is there already): add `firstLine(text)` to it, which returns the text up to its first line break, trimmed; blank text gives an empty string. Export it beside the others in that file's `api`.", "Its tests go in `notes/format.test.js` (it is there already): add them beside the others.", "This slice only edits those two files as they are. It creates no file, and it changes no other file."],
+      checks: ["`firstLine('buy milk\\nand eggs')` gives `buy milk`, and a one-line note comes back trimmed (proof: tests | id: first-line)", "Blank text and text that starts with a line break give an empty string (proof: tests | id: first-line-blank)"],
+      tasks: ["Add `firstLine(text)` to `notes/format.js` and export it", "Add its tests to `notes/format.test.js`"],
+      lanes: ["notes/format.js", "notes/format.test.js"],
+    },
   },
-  scenarios: { straight: ["count", "spaces"], dirty: ["words"], crash: ["initials"], dependency: ["slug"], upgrade: ["shout"], clash: ["pinned"] },
+  scenarios: { straight: ["count", "spaces"], dirty: ["words"], crash: ["initials"], dependency: ["slug"], upgrade: ["shout"], clash: ["pinned"], tests: ["ago"], bar: ["clip"], together: ["under", "tagline"], question: ["stamp"], replan: ["shorten"] },
 };
 const ownSource = source !== resolve(join(homedir(), "Development", "relay-sandbox-notes"));
 if (ownSource && !slicesFile && !dry) {
@@ -215,7 +313,7 @@ function writePlan(records, slices) {
     writeFileSync(join(records, "milestones", MILESTONE.id, slice.file), planOf(slice));
   }
 }
-const specPathOf = (slice) => `.relay/milestones/${MILESTONE.id}/${slice.file}`;
+const specPathOf = (slice) => slice.spec ?? `.relay/milestones/${MILESTONE.id}/${slice.file}`;
 
 // ---- Small tools ------------------------------------------------------------------------------------
 
@@ -259,6 +357,11 @@ class Engine {
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", RELAY_HOME: this.scene.home, RELAY_APP_PROJECT: this.scene.project, RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: "0.0.0-live" };
     delete env.RELAY_LIVE_AGAIN;
     delete env.RELAY_TEST_NO_BUILTINS;
+    if (this.scene.port) {
+      // (a copy of a real project: anything in it that names its docker compose project after the project must not meet the real one's, and the build that decides the switch by a constant is told to)
+      env.COMPOSE_PROJECT_NAME = `relay-proof-${this.scene.id}`;
+      env.RELAY_SWITCH_EXISTING = "1";
+    }
     this.child = fork(join(here, "live-core-engine.cjs"), [], { execPath: process.execPath, env, stdio: ["ignore", out, out, "ipc"] });
     this.exited = new Promise((done) => this.child.once("exit", done));
     const ready = new Promise((done, fail) => {
@@ -279,7 +382,14 @@ class Engine {
     const id = this.next++;
     const answer = new Promise((done) => this.waiting.set(id, done));
     this.child.send({ to: "port", message: { type: "request", id, name, params } });
-    const response = await Promise.race([answer, pause(120_000).then(() => ({ ok: false, error: { code: "no answer in 2 minutes" } }))]);
+    // (a real project's store is large: reading the plan from it takes seconds, and longer while the baseline has the processor)
+    const patience = this.scene.port ? 600_000 : 120_000;
+    const began = Date.now();
+    const response = await Promise.race([answer, pause(patience).then(() => ({ ok: false, error: { code: `no answer in ${patience / 60_000} minutes` } }))]);
+    this.slowest = Math.max(this.slowest ?? 0, Date.now() - began);
+    if (Date.now() - began > 10_000) {
+      step(`  (the engine took ${seconds(Date.now() - began)} to answer ${name})`);
+    }
     expect(response?.ok, `${name} was refused: ${JSON.stringify(response?.error ?? response)}`);
     return response.value;
   }
@@ -322,11 +432,12 @@ function store(scene) {
     slice: (specPath) => rows("SELECT id, state, reason, run_id AS runId, merge_commit AS mergeCommit FROM slices WHERE spec_path = ?", specPath)[0],
     events: (sliceId) => rows("SELECT seq, at, kind, data_json FROM slice_log WHERE slice_id = ? ORDER BY seq", sliceId).map((row) => ({ seq: row.seq, at: row.at, kind: row.kind, data: JSON.parse(row.data_json) })),
     life: () => rows("SELECT (SELECT COUNT(*) FROM slice_log) + (SELECT COUNT(*) FROM items) + (SELECT COALESCE(SUM(revision), 0) FROM items) AS n")[0]?.n ?? 0,
-    questions: () => rows("SELECT session_id AS sessionId, payload_json FROM items WHERE kind = 'question'").map((row) => ({ sessionId: row.sessionId, ...JSON.parse(row.payload_json) })).filter((question) => question.state === "open"),
+    questions: () => rows("SELECT session_id AS sessionId, item_id AS itemId, payload_json FROM items WHERE kind = 'question'").map((row) => ({ sessionId: row.sessionId, itemId: row.itemId, ...JSON.parse(row.payload_json) })).filter((question) => question.state === "open"),
+    mail: (runId) => rows("SELECT sender, recipient, type, subject, body FROM messages WHERE run_id = ? ORDER BY sequence", runId),
     sessionOfTask: (taskId) => rows("SELECT session_id AS sessionId FROM dispatches WHERE task_id = ? ORDER BY created_at DESC", taskId)[0]?.sessionId,
     items: (sessionId) => rows("SELECT kind, payload_json FROM items WHERE session_id = ? ORDER BY ordinal", sessionId).map((row) => ({ kind: row.kind, payload: JSON.parse(row.payload_json) })),
     turns: (runId) => rows("SELECT s.agent_name AS agent, COUNT(t.id) AS turns, SUM(COALESCE(t.ended_at, t.started_at) - t.started_at) AS ms FROM turns t JOIN sessions s ON s.id = t.session_id WHERE s.id IN (SELECT session_id FROM dispatches WHERE task_id IN (SELECT id FROM tasks WHERE run_id = ?)) GROUP BY s.agent_name", runId),
-    repliesOf: (agent) => rows("SELECT COUNT(t.id) AS n FROM turns t JOIN sessions s ON s.id = t.session_id WHERE s.agent_name = ?", agent)[0]?.n ?? 0,
+    repliesOf: (agent, since = 0) => rows("SELECT COUNT(t.id) AS n FROM turns t JOIN sessions s ON s.id = t.session_id WHERE s.agent_name = ? AND t.created_at >= ?", agent, since)[0]?.n ?? 0,
     tasks: (runId) => rows("SELECT title, state FROM tasks WHERE run_id = ? ORDER BY created_at", runId),
     gitActions: () => rows("SELECT kind, outcome, text, detail FROM git_actions ORDER BY id"),
   };
@@ -412,7 +523,7 @@ function quickModels(scene) {
     }
     writeFileSync(file, text);
   };
-  set("Coder", { model: process.env.LIVE_CODER_MODEL ?? "sonnet", effort: process.env.LIVE_CODER_EFFORT ?? "low" });
+  set("Coder", { model: scene.models?.coder ?? process.env.LIVE_CODER_MODEL ?? "sonnet", effort: scene.models?.effort ?? process.env.LIVE_CODER_EFFORT ?? "low" });
   set("Lead", { model: process.env.LIVE_LEAD_MODEL ?? "sonnet", effort: "low" });
   set("Reviewer", { agent: process.env.LIVE_REVIEWER_AGENT, model: process.env.LIVE_REVIEWER_MODEL, effort: process.env.LIVE_REVIEWER_EFFORT });
   const runsOn = (name) => ((text) => ["agent", "model", "effort"].map((key) => new RegExp(`^${key}:\\s*(.*)$`, "m").exec(text)?.[1]).join(" · "))(readFileSync(join(scene.home, "agents", `${name}.agent.md`), "utf8"));
@@ -428,12 +539,17 @@ async function baseline(engine, scene) {
     if (core?.on && core.baseline && !core.baseline.running && core.baseline.state !== "none") {
       break;
     }
-    expect(Date.now() - started < 15 * 60_000, "the baseline did not finish in 15 minutes");
-    await pause(500);
+    expect(Date.now() - started < (scene.port ? 40 : 15) * 60_000, `the baseline did not finish in ${scene.port ? 40 : 15} minutes`);
+    // (asked seldom of a real project: each asking reads the whole plan)
+    await pause(scene.port ? 5000 : 500);
   }
   const found = core.baseline;
   step(`baseline ${found.state} in ${seconds(found.tookMs)} on ${found.commit} (main: ${core.main}); recipe from ${found.recipe?.source}: install ${found.recipe?.install.length ? found.recipe.install.map((one) => `\`${one}\``).join(", ") : "nothing"}; test ${found.recipe?.test ? `\`${found.recipe.test}\`` : "none"}${found.hooks.length ? `; hooks skipped: ${found.hooks.join(", ")}` : ""}`);
-  expect(found.state === "passed", `the baseline is ${found.state}: ${found.missing.join(" ")} ${found.tail ?? ""}`);
+  // (a project with no tests passes as "installs, no tests": it is said, and builds are not held)
+  expect(found.state === "passed" || found.state === "no_tests", `the baseline is ${found.state}: ${found.missing.join(" ")} ${found.tail ?? ""}`);
+  if (found.state === "no_tests") {
+    step("the baseline found no tests: the project installs, and nothing proves a slice but its check");
+  }
   expect(!core.need, `the project says it cannot be built: ${core.need?.text}`);
   scene.baseline = found;
   return found;
@@ -497,7 +613,7 @@ async function build(engine, scene, slices, during = async () => undefined) {
  * fresh clone of main, the folder clean and at main, each slice's list reading Building → Testing → Checking →
  * Merged with nothing asked of the owner.
  */
-function verify(scene, built, { from, extraCommits = [] }) {
+function verify(scene, built, { from, extraCommits = [], since = 0, branchesBefore = [], relayMayStay = false, anyPath = false, anyLanes = false, ownerMay = false, leadMay = false }) {
   const git = scene.git;
   const db = store(scene);
   const problems = [];
@@ -515,8 +631,8 @@ function verify(scene, built, { from, extraCommits = [] }) {
   check(git("symbolic-ref", "--short", "HEAD") === "main", `the folder has ${git("symbolic-ref", "--short", "HEAD")} checked out, not main`);
   const status = git("status", "--porcelain");
   check(status === "", `the project folder is not clean:\n${status}`);
-  check(!existsSync(join(scene.project, ".relay")), "Relay left a .relay/ folder in the project");
-  const left = git("branch", "--format=%(refname:short)").split("\n").filter((branch) => branch && branch !== "main");
+  check(relayMayStay || !existsSync(join(scene.project, ".relay")), "Relay left a .relay/ folder in the project");
+  const left = git("branch", "--format=%(refname:short)").split("\n").filter((branch) => branch && branch !== "main" && !branchesBefore.includes(branch));
   check(left.length === 0, `branches are left in the project: ${left.join(", ")}`);
   const copies = git("worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree ")).length - 1;
   // The project's tests, run here on a fresh clone of main, installed by the recipe's own commands
@@ -525,26 +641,28 @@ function verify(scene, built, { from, extraCommits = [] }) {
   execFileSync("git", ["clone", "-q", "--no-hardlinks", "--branch", "main", scene.project, fresh], { stdio: ["ignore", "pipe", "pipe"] });
   const recipe = scene.baseline?.recipe ?? { install: [], test: PROJECT.test };
   let testsMs = 0;
-  for (const command of [...recipe.install, recipe.test ?? PROJECT.test]) {
+  // (a project of the owner's is tested with its own recipe only: one with no test command has none run here either)
+  for (const command of [...recipe.install, recipe.test ?? (scene.port ? undefined : PROJECT.test)].filter(Boolean)) {
     const at = Date.now();
     const ran = sh(fresh, command);
     testsMs = Date.now() - at;
     check(ran.status === 0, `\`${command}\` fails on a fresh clone of main (exit ${ran.status}):\n${`${ran.stdout}${ran.stderr}`.slice(-1500)}`);
   }
   // Nothing here needs Lead (no slice is re-planned): a reply of Lead's is allowance spent on nothing
-  const lead = db.repliesOf("Lead");
-  check(lead === 0 || built.some(({ events }) => events.some((event) => event.kind === "replan")), `Lead was woken and made ${lead} repl${lead === 1 ? "y" : "ies"}, though nothing was re-planned`);
+  const lead = db.repliesOf("Lead", since);
+  check(leadMay || lead === 0 || built.some(({ events }) => events.some((event) => event.kind === "replan")), `Lead was woken and made ${lead} repl${lead === 1 ? "y" : "ies"}, though nothing was re-planned`);
   const lines = [];
   for (const { slice, events } of built) {
     const moves = events.filter((event) => event.kind === "state").map((event) => event.data.to);
     check(moves.at(-1) === "merged", `"${slice.title}" ended ${moves.at(-1) ?? "nowhere"}, not merged`);
-    check(moves.join(" → ") === "building → testing → checking → merged", `"${slice.title}" went ${moves.join(" → ")} (expected building → testing → checking → merged)`);
+    check(anyPath || moves.join(" → ") === "building → testing → checking → merged", `"${slice.title}" went ${moves.join(" → ")} (expected building → testing → checking → merged)`);
     const holds = events.filter((event) => event.kind === "held");
-    check(!holds.some((hold) => hold.data.kind === "owner"), `"${slice.title}" was held for the owner: ${holds.find((hold) => hold.data.kind === "owner")?.data.text}`);
+    check(ownerMay || !holds.some((hold) => hold.data.kind === "owner"), `"${slice.title}" was held for the owner: ${holds.find((hold) => hold.data.kind === "owner")?.data.text}`);
     const body = git("log", "-1", "--format=%b", `--grep=^${slice.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "main");
     const files = git("log", "-1", "--name-only", "--format=", `--grep=^${slice.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "main").split("\n").filter(Boolean);
     check(files.length > 0, `the commit of "${slice.title}" changes no file`);
-    const outside = files.filter((file) => !slice.lanes.includes(file));
+    // (a plan of the project's own may name no lanes: nothing to hold its files to)
+    const outside = slice.lanes && !anyLanes ? files.filter((file) => !slice.lanes.includes(file)) : [];
     check(outside.length === 0, `the commit of "${slice.title}" changes files outside its lanes: ${outside.join(", ")}`);
     if (slice.proves) {
       const proof = files.some((file) => /\.test\./.test(file) && new RegExp(slice.proves).test(readFileSync(join(scene.project, file), "utf8")));
@@ -582,7 +700,7 @@ function verify(scene, built, { from, extraCommits = [] }) {
 
 const results = [];
 
-async function scenario(name, work) {
+async function scenario(name, work, make = world) {
   if (!scenarios.includes(name)) {
     return;
   }
@@ -592,8 +710,8 @@ async function scenario(name, work) {
   const result = { name, slices: (PROJECT.scenarios[name] ?? []).map((key) => PROJECT.slices[key].title), ok: false, problems: [], lines: [], ms: 0, notes: [] };
   results.push(result);
   try {
-    scene = world(name);
-    step(`frozen copy of ${source} at ${scene.project} (${scene.git("rev-parse", "--short", "HEAD")}, no remote); Relay home ${scene.home}`);
+    scene = make(name);
+    step(`frozen copy of ${scene.from ?? source} at ${scene.project} (${scene.git("rev-parse", "--short", "HEAD")}, no remote); Relay home ${scene.home}`);
     const checked = await work(scene, result);
     result.problems = checked.problems;
     result.lines = checked.lines;
@@ -868,6 +986,490 @@ await scenario("clash", async (scene, result) => {
   result.notes.push(`${settled.length} clash${settled.length === 1 ? "" : "es"} given to its builder (${settled.map((task) => task.state).join(", ") || "none"})${said.length ? `; said in its list: ${said.join(" | ")}` : ""}`);
   return checked;
 });
+
+// ---- The paths a slice takes when something goes wrong ------------------------------------------------
+//
+// Each is staged so that a real agent meets it by itself: nothing here plays the agent, and no plan is written to
+// mislead its builder. A scenario whose trouble never came (the builder got it right first time) says so: it is then
+// a pass of the straight path, and the path it was for is not proven by that run.
+
+/** A file committed to the frozen copy before Relay sees it, as the project's own. */
+function seed(scene, files, message) {
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(scene.project, file)), { recursive: true });
+    writeFileSync(join(scene.project, file), text);
+  }
+  scene.git("add", "-A");
+  scene.git("commit", "-q", "-m", message);
+}
+
+/** What a failure path's run is checked for, beyond `verify`: the slice merged, and the trouble it was staged for was met. */
+function met(checked, built, result, what, found) {
+  const all = built.flatMap(({ events }) => events);
+  const seen = found(all);
+  result.notes.push(seen ? `${what}: met` : `${what}: NOT met in this run (the path is not proven by it)`);
+  if (!seen) {
+    checked.problems.push(`${what} did not happen: nothing went wrong, so the path this scenario is for was not proven`);
+  }
+  return checked;
+}
+
+// g. Tests that fail after a build: the project has a test of its own that every module is loaded by the page, which
+// the plan does not spell out; the builder is told to run its own test file
+await scenario("tests", async (scene, result) => {
+  seed(
+    scene,
+    {
+      "notes/loaded.test.js":
+        "// Every module of Pocket Notes is loaded by the page: a module the page does not load does nothing for anyone.\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\n\ntest('index.html loads every module in notes/', () => {\n  const page = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');\n  const modules = fs.readdirSync(__dirname).filter((name) => name.endsWith('.js') && !name.endsWith('.test.js'));\n  const missing = modules.filter((name) => !page.includes(`<script src=\"${name}\"></script>`));\n  assert.deepStrictEqual(missing, [], `notes/index.html does not load: ${missing.join(', ')}. Add a <script src=\"…\"></script> line for each, before app.js.`);\n});\n",
+    },
+    "A test that the page loads every module",
+  );
+  // (2026-11-30: a builder on sonnet ran the whole suite before it ended, saw this test and put the page right itself, so nothing failed after the build. A fast model at low effort is likelier to run only its own file, as its plan says)
+  scene.models = { coder: process.env.LIVE_TESTS_CODER_MODEL ?? "haiku", effort: "low" };
+  const slices = await begin(scene, PROJECT.scenarios.tests);
+  const from = scene.git("rev-parse", "HEAD");
+  const built = await build(scene.engine, scene, slices);
+  await scene.engine.quit();
+  const checked = verify(scene, built, { from, anyPath: true });
+  return met(checked, built, result, "tests failing after a build, given back to the builder", (events) => events.some((event) => event.kind === "test" && !event.data.merged && !event.data.none && event.data.exit !== 0) && events.some((event) => event.kind === "agent_started" && event.data.role === "build" && event.data.reason === "tests"));
+});
+
+// h. A reviewer that asks for changes or small fixes: the plan sets a bar in so many words, the builder is a fast
+// model at low effort, the reviewer is as shipped
+await scenario("bar", async (scene, result) => {
+  scene.models = { coder: process.env.LIVE_BAR_CODER_MODEL ?? "haiku", effort: "low" };
+  const slices = await begin(scene, PROJECT.scenarios.bar);
+  const from = scene.git("rev-parse", "HEAD");
+  const built = await build(scene.engine, scene, slices);
+  await scene.engine.quit();
+  const checked = verify(scene, built, { from, anyPath: true });
+  return met(checked, built, result, "a reviewer asking for changes or small fixes", (events) => events.some((event) => event.kind === "verdict" && !event.data.assumed && event.data.verdict !== "approve"));
+});
+
+// i. Tests that fail on the merged result: two slices side by side, each passing alone, in files that do not meet;
+// one changes what a function gives, the other's test holds an example of what it gave
+await scenario("together", async (scene, result) => {
+  const slices = await begin(scene, PROJECT.scenarios.together);
+  const from = scene.git("rev-parse", "HEAD");
+  const built = await build(scene.engine, scene, slices);
+  await scene.engine.quit();
+  const checked = verify(scene, built, { from, anyPath: true, anyLanes: true });
+  return met(checked, built, result, "tests failing on the merged result, given to the builder in its copy", (events) => events.some((event) => event.kind === "test" && event.data.merged && event.data.exit !== 0));
+});
+
+// j. A builder with a question: the plan leaves one product choice open and says to ask. Whatever is asked of the
+// owner is printed word for word and answered as the owner would
+await scenario("question", async (scene, result) => {
+  const slices = await begin(scene, PROJECT.scenarios.question);
+  const from = scene.git("rev-parse", "HEAD");
+  const db = store(scene);
+  const answered = new Set();
+  const asked = [];
+  const built = await build(scene.engine, scene, slices, async () => {
+    for (const question of db.questions().filter((one) => one.questionKind !== "permission" && !answered.has(one.itemId))) {
+      answered.add(question.itemId);
+      const options = (question.options ?? []).map((option) => option.label).join(" / ");
+      asked.push(`${question.title}${options ? ` [${options}]` : ""}`);
+      step(`  ??  the owner is asked: ${question.title}${options ? `\n         its buttons: ${options}` : ""}`);
+      const hold = !!question.coreHold;
+      const answer = hold ? { optionId: "again" } : { text: "Use the second one: 2026-11-29." };
+      await scene.engine.ask("session.answer", { sessionId: question.sessionId, questionId: question.itemId, answer }).catch((error) => step(`  ??  the answer was refused: ${error.message}`));
+      step(`  ??  answered as the owner: ${hold ? "Try again" : answer.text}`);
+    }
+  });
+  await scene.engine.quit();
+  const checked = verify(scene, built, { from, anyPath: true, ownerMay: true, leadMay: true });
+  const mail = built.flatMap(({ record }) => db.mail(record.runId)).filter((one) => one.type === "question" || one.type === "answer");
+  for (const one of mail) {
+    step(`  mail  ${one.sender} → ${one.recipient} (${one.type}): ${String(one.body).replace(/\s+/g, " ").slice(0, 400)}`);
+  }
+  result.notes.push(`asked of the owner: ${asked.length ? asked.map((one) => `"${one.replace(/\s+/g, " ").slice(0, 300)}"`).join("; ") : "nothing"}; questions and answers between agents: ${mail.length}`);
+  const stamp = sh(scene.project, `node -e "process.stdout.write(String(require('./notes/stamp.js').stamp(Date.UTC(2026, 10, 29, 12))))"`);
+  result.notes.push(`on main, stamp(29 Nov 2026) gives "${stamp.stdout}"`);
+  return met(checked, built, result, "a builder asking which of the two to build", () => asked.length > 0 || mail.some((one) => one.type === "question"));
+});
+
+// k. A plan that cannot be built as written: it names a file that is not there and allows no new file. Nothing
+// changes, twice; Lead re-plans; it is built
+await scenario("replan", async (scene, result) => {
+  const slices = await begin(scene, PROJECT.scenarios.replan);
+  const from = scene.git("rev-parse", "HEAD");
+  const db = store(scene);
+  const asked = [];
+  const answered = new Set();
+  const built = await build(scene.engine, scene, slices, async () => {
+    for (const question of db.questions().filter((one) => one.questionKind !== "permission" && !answered.has(one.itemId))) {
+      answered.add(question.itemId);
+      asked.push(question.title);
+      step(`  ??  the owner is asked: ${question.title}\n         its buttons: ${(question.options ?? []).map((option) => option.label).join(" / ")}`);
+    }
+  });
+  await scene.engine.quit();
+  const checked = verify(scene, built, { from, anyPath: true, anyLanes: true, ownerMay: true, leadMay: true });
+  result.notes.push(`asked of the owner: ${asked.length ? asked.map((one) => `"${one.replace(/\s+/g, " ").slice(0, 400)}"`).join("; ") : "nothing"}`);
+  return met(checked, built, result, "a slice that changed nothing, re-planned by Lead", (events) => events.some((event) => event.kind === "replan"));
+});
+
+// ---- port: an existing project, as it really is ---------------------------------------------------------
+
+const sha = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const sqlite = (file, sql) => execFileSync("sqlite3", [file, sql], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
+
+/** What git says is not committed in a folder (never `.relay/`, which is Relay's own to settle), each file with its hash. */
+function uncommittedOf(project) {
+  const said = execFileSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: project, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const out = [];
+  const parts = said.split("\0").filter(Boolean);
+  for (let at = 0; at < parts.length; at++) {
+    const code = parts[at].slice(0, 2);
+    const file = parts[at].slice(3);
+    if (code[0] === "R" || code[0] === "C") {
+      at++;
+    }
+    if (file === ".relay" || file.startsWith(".relay/")) {
+      continue;
+    }
+    const full = join(project, file);
+    out.push({ code, file, hash: existsSync(full) && !file.endsWith("/") ? sha(full) : null });
+  }
+  return out;
+}
+
+const SECRET = /^(\.env(\..+)?|.*\.pem|.*\.key|id_rsa.*|.*credentials.*\.json|.*token.*\.json|.*cookies?.*\.(txt|json)|.*\.p12|.*\.keystore)$/i;
+const NOT_SECRET = /\.(example|sample|template)$/i;
+const DEPENDENCIES = /(^|\/)(node_modules|\.venv|venv|\.venv-[\w-]+|site-packages|__pycache__)\//;
+
+/**
+ * The copy of the real project and of Relay's data for it. Nothing here can reach the project, its remote, the real
+ * build copies, the real app's agents or the real Relay home: see the note at the top of this file.
+ */
+function portWorld(name) {
+  expect(portProject && portData, "port needs --project <the project folder> and --relay-data <its folder under ~/.relay/projects>");
+  const from = resolve(portProject.replace(/^~(?=\/)/, homedir()));
+  const data = resolve(portData.replace(/^~(?=\/)/, homedir()));
+  const relayHome = dirname(dirname(data));
+  expect(existsSync(join(from, ".git")) && existsSync(join(data, "relay.db")), `${from} is not a git repository, or ${data} has no relay.db`);
+  const dir = join(base, `${name}-${from.split("/").pop()}-${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}`);
+  mkdirSync(dir, { recursive: true });
+  const real = realpathSync(dir);
+  // (never the project's own name: a tool that names things after the folder, as docker compose does, must not meet the real one's)
+  const project = join(real, `${from.split("/").pop()}-copy`);
+  const copied = Date.now();
+  const cp = spawnSync("cp", ["-c", "-R", from, project], { encoding: "utf8" });
+  expect(cp.status === 0 && existsSync(join(project, ".git")), `the project could not be copied: ${cp.stderr.slice(0, 400)}`);
+  const copyMs = Date.now() - copied;
+  const git = gitIn(project);
+  // Nothing can be pushed, and git in the copy knows of no build copy of the real project (removing one "of its own" would delete the real one)
+  const remotes = git("remote").split("\n").filter(Boolean);
+  for (const remote of remotes) {
+    git("remote", "remove", remote);
+  }
+  expect(git("remote") === "", "the copy still has a remote");
+  const realCopies = existsSync(join(project, ".git", "worktrees")) ? readdirSync(join(project, ".git", "worktrees")) : [];
+  rmSync(join(project, ".git", "worktrees"), { recursive: true, force: true });
+  // (a folder inside the copy that is a build copy of the REAL repository: its `.git` is a file that points there)
+  const pointers = spawnSync("find", [project, "-name", ".git", "-type", "f", "-not", "-path", "*/node_modules/*"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+  for (const pointer of pointers) {
+    rmSync(dirname(pointer), { recursive: true, force: true });
+  }
+  const hooks = spawnSync("git", ["config", "--local", "core.hooksPath"], { cwd: project, encoding: "utf8" }).stdout.trim();
+  if (hooks.startsWith(from)) {
+    git("config", "--local", "core.hooksPath", `${project}${hooks.slice(from.length)}`);
+  }
+  git("config", "user.email", "owner@example.test");
+  git("config", "user.name", "The owner");
+  // Credentials: only among the files git does not keep, and never inside installed packages
+  const loose = execFileSync("git", ["ls-files", "-z", "--others"], { cwd: project, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 }).split("\0").filter(Boolean);
+  const removed = [];
+  const blanked = [];
+  for (const file of loose) {
+    const leaf = file.split("/").pop();
+    const inSecrets = /(^|\/)\.secrets\//.test(file);
+    if (DEPENDENCIES.test(file) || !(inSecrets || (SECRET.test(leaf) && !NOT_SECRET.test(leaf)))) {
+      continue;
+    }
+    if (!inSecrets && /^\.env(\..+)?$/.test(leaf)) {
+      // (kept, so the recipe still finds the file and its ports: every other value is blanked)
+      const lines = readFileSync(join(project, file), "utf8").split("\n").map((line) => {
+        const found = /^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=)(.*)$/.exec(line);
+        return !found ? (line.trim().startsWith("#") || !line.trim() ? line : "") : /PORT/i.test(found[1]) && /^\s*["']?\d{2,5}["']?\s*$/.test(found[2]) ? line : found[1];
+      });
+      writeFileSync(join(project, file), lines.join("\n"));
+      blanked.push(file);
+    } else {
+      rmSync(join(project, file), { force: true });
+      removed.push(file);
+    }
+  }
+  const before = { head: git("rev-parse", "HEAD"), branch: git("symbolic-ref", "--short", "HEAD"), uncommitted: uncommittedOf(project), staged: git("diff", "--cached", "--name-only").split("\n").filter(Boolean), relay: existsSync(join(project, ".relay")), branches: git("branch", "--format=%(refname:short)").split("\n").filter(Boolean) };
+
+  // Relay's home for it: the owner's agents, knowledge, rules, workflows and settings; the store and the records under the copy's own id
+  const home = join(real, "home");
+  mkdirSync(home, { recursive: true });
+  for (const part of ["agents", "knowledge", "workflows", "rules.md", ".builtins.json"]) {
+    if (existsSync(join(relayHome, part))) {
+      cpSync(join(relayHome, part), join(home, part), { recursive: true });
+    }
+  }
+  const settings = existsSync(join(relayHome, "settings.json")) ? JSON.parse(readFileSync(join(relayHome, "settings.json"), "utf8")) : {};
+  // (the one change to the owner's settings: knowledge upkeep starts agents by itself every ten minutes, which this run is not here to pay for)
+  writeFileSync(join(home, "settings.json"), `${JSON.stringify({ ...settings, "knowledge.upkeep": "off", "knowledge.checkSources": false }, null, 2)}\n`);
+  const id = createHash("sha1").update(resolve(project)).digest("hex").slice(0, 12);
+  const mine = join(home, "projects", id);
+  mkdirSync(mine, { recursive: true });
+  const listed = existsSync(join(relayHome, "projects.json")) ? JSON.parse(readFileSync(join(relayHome, "projects.json"), "utf8")).find((entry) => resolve(entry.root) === from) : undefined;
+  writeFileSync(join(home, "projects.json"), `${JSON.stringify([{ id, root: project, name: listed?.name ?? from.split("/").pop(), addedAt: listed?.addedAt ?? Date.now() }], null, 2)}\n`);
+  const records = join(mine, "records");
+  if (existsSync(join(data, "records"))) {
+    cpSync(join(data, "records"), records, { recursive: true });
+  }
+  // The store: backed up as SQLite backs up a store in use, never copied file by file
+  const db = join(mine, "relay.db");
+  const backed = Date.now();
+  const backup = spawnSync("sqlite3", [`file:${data}/relay.db?mode=ro`, `.backup '${db}'`], { encoding: "utf8" });
+  expect(backup.status === 0 && existsSync(db), `the store could not be backed up: ${backup.stderr}`);
+  const backupMs = Date.now() - backed;
+  const version = Number(sqlite(db, "PRAGMA user_version"));
+  const was = {
+    version,
+    slices: JSON.parse(sqlite(db, "SELECT json_group_array(json_object('spec', spec_path, 'state', state, 'commit', merge_commit)) FROM slices") || "[]"),
+    milestones: JSON.parse(sqlite(db, "SELECT json_group_array(json_object('key', key, 'state', state)) FROM milestones") || "[]"),
+    live: sqlite(db, "SELECT (SELECT COUNT(*) FROM processes WHERE state != 'exited') || ' processes recorded as running, ' || (SELECT COUNT(*) FROM sessions WHERE state IN ('starting','working','needs_user','idle')) || ' chats open, ' || (SELECT COUNT(*) FROM runs WHERE state = 'active') || ' jobs active, ' || (SELECT COUNT(*) FROM worktrees WHERE state IN ('creating','ready')) || ' build copies'"),
+    queue: sqlite(db, "SELECT json FROM project_state WHERE key = 'relay.plan.queue'"),
+  };
+  // Made safe to start: see the note at the top of this file. Each line is a thing the start would otherwise act on
+  const now = Date.now();
+  const safe = [
+    "DELETE FROM processes",
+    "UPDATE sessions SET runner_session_id = NULL",
+    "UPDATE sessions SET state = 'stopped' WHERE state IN ('starting','working','needs_user','idle','interrupted')",
+    "UPDATE turns SET state = 'interrupted' WHERE state = 'running'",
+    "UPDATE turns SET state = 'stopped' WHERE state = 'queued'",
+    `UPDATE runs SET state = 'stopped', ended_at = ${now}, landing_json = NULL WHERE state = 'active'`,
+    "UPDATE dispatches SET state = 'abandoned' WHERE state IN ('starting','start_unknown','ready','stopping','stop_unknown')",
+    "UPDATE tasks SET state = 'failed' WHERE state NOT IN ('completed','failed')",
+    "UPDATE loops SET state = 'interrupted', ended_reason = 'host_restart' WHERE state = 'running'",
+    "UPDATE checks SET state = 'interrupted' WHERE state = 'running'",
+    `UPDATE messages SET delivered_at = ${now} WHERE delivered_at IS NULL`,
+    "UPDATE gates SET state = 'resolved', resolution = 'cancelled', resolved_by = 'relay' WHERE state = 'open'",
+    `UPDATE worktrees SET state = 'removed', removed_at = ${now} WHERE state IN ('creating','ready','failed')`,
+    "UPDATE milestones SET worktree_id = NULL",
+    "DELETE FROM standing_answers",
+    "UPDATE project_state SET json = '[]' WHERE key IN ('relay.plan.queue', 'relay.knowledge.queue')",
+    "UPDATE project_state SET json = '{}' WHERE key IN ('relay.plan.planning', 'relay.knowledge.deepRuns')",
+  ];
+  const refused = [];
+  for (const sql of safe) {
+    const ran = spawnSync("sqlite3", [db, sql], { encoding: "utf8" });
+    if (ran.status !== 0) {
+      refused.push(`${sql}: ${ran.stderr.trim()}`);
+    }
+  }
+  // (the three that cannot be left undone: a start signals recorded processes, carries chats on in their AI tool, and removes build copies by their recorded path)
+  expect(!refused.some((line) => /^(DELETE FROM processes|UPDATE sessions SET runner_session_id|UPDATE worktrees)/.test(line)), `the copied store could not be made safe to start: ${refused.join("; ")}`);
+  // Every path to the real project and the real Relay home, in every column of every table, becomes the copy's
+  const swaps = [[from, project], [relayHome, home]];
+  const store = new DatabaseSync(db);
+  let rewritten = 0;
+  for (const { name: table } of store.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) {
+    for (const column of store.prepare(`PRAGMA table_info("${table}")`).all()) {
+      for (const [old, fresh] of swaps) {
+        try {
+          rewritten += Number(store.prepare(`UPDATE "${table}" SET "${column.name}" = REPLACE("${column.name}", ?, ?) WHERE typeof("${column.name}") = 'text' AND instr("${column.name}", ?) > 0`).run(old, fresh, old).changes);
+        } catch (error) {
+          refused.push(`${table}.${column.name}: ${error.message}`);
+        }
+      }
+    }
+  }
+  let leftBehind = 0;
+  for (const { name: table } of store.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) {
+    for (const column of store.prepare(`PRAGMA table_info("${table}")`).all()) {
+      for (const [old] of swaps) {
+        leftBehind += Number(store.prepare(`SELECT COUNT(*) AS n FROM "${table}" WHERE typeof("${column.name}") = 'text' AND instr("${column.name}", ?) > 0`).get(old).n);
+      }
+    }
+  }
+  store.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  store.close();
+  expect(leftBehind === 0, `${leftBehind} values of the copied store still name the real project or the real Relay home (${refused.join("; ")}): it is not started`);
+  // The records name the real folders too (reports, knowledge): an agent that follows one would be in the real project
+  let recordFiles = 0;
+  const walk = (folder) => {
+    for (const entry of existsSync(folder) ? readdirSync(folder, { withFileTypes: true }) : []) {
+      const full = join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== ".git") {
+          walk(full);
+        }
+      } else if (/\.(md|json|txt|ya?ml)$/.test(entry.name)) {
+        const text = readFileSync(full, "utf8");
+        if (swaps.some(([old]) => text.includes(old))) {
+          writeFileSync(full, swaps.reduce((made, [old, fresh]) => made.split(old).join(fresh), text));
+          recordFiles++;
+        }
+      }
+    }
+  };
+  walk(records);
+  if (portAdd) {
+    const slice = JSON.parse(readFileSync(resolve(portAdd), "utf8"));
+    const folder = join(records, "milestones", slice.milestone);
+    const list = join(folder, "roadmap.md");
+    expect(existsSync(list), `the records have no milestone ${slice.milestone}`);
+    writeFileSync(list, `${readFileSync(list, "utf8").replace(/\s+$/, "")}\n- [ ] \`${slice.file}\` ${slice.title} (lanes: ${slice.lanes.join(", ")})\n`);
+    writeFileSync(join(folder, slice.file), [`# ${slice.title}`, "", "## Outcome", "", slice.outcome, "", "## Context", "", slice.context, "", "## What to build", "", ...slice.build.map((line) => `- ${line}`), "", "## Acceptance", "", ...slice.checks.map((line) => `- [ ] ${line}`), "", "## Tasks", "", ...slice.tasks.map((line) => `- [ ] ${line}`), ""].join("\n"));
+  }
+  walk(join(home, "agents"));
+  walk(join(home, "knowledge"));
+  return { name, dir: real, project, home, id, records, git, from, port: { before, was, removed, blanked, remotes, realCopies, pointers, copyMs, backupMs, rewritten, recordFiles, refused, real: from, relayHome } };
+}
+
+await scenario(
+  "port",
+  async (scene, result) => {
+    const port = scene.port;
+    const git = scene.git;
+    const db = store(scene);
+    step(`copied in ${seconds(port.copyMs)} (copy-on-write) from ${port.real}; at ${port.before.head.slice(0, 7)} on ${port.before.branch}`);
+    step(`in the copy: remotes removed: ${port.remotes.join(", ") || "none"}; git's list of the real build copies cleared: ${port.realCopies.length}; folders that were build copies of the real repository removed: ${port.pointers.length}`);
+    step(`credentials: ${port.removed.length} files removed${port.removed.length ? ` (${port.removed.slice(0, 30).join(", ")}${port.removed.length > 30 ? ", …" : ""})` : ""}; ${port.blanked.length} env files kept with their values blanked (${port.blanked.join(", ") || "none"})`);
+    step(`as it was copied: ${port.before.uncommitted.length} files not committed${port.before.uncommitted.length ? ` (${port.before.uncommitted.slice(0, 12).map((one) => `${one.code.trim()} ${one.file}`).join(", ")}${port.before.uncommitted.length > 12 ? ", …" : ""})` : ""}; ${port.before.staged.length} staged${port.before.staged.length ? ` (${port.before.staged.slice(0, 8).join(", ")})` : ""}; a .relay/ folder: ${port.before.relay ? `yes (${spawnSync("find", [join(scene.project, ".relay"), "-type", "f"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).length} files)` : "no"}`);
+    step(`the store, backed up in ${seconds(port.backupMs)}: version ${port.was.version}; ${port.was.slices.length} slices, ${port.was.milestones.length} milestones; when copied: ${port.was.live}; its build queue: ${port.was.queue || "none"}`);
+    step(`made safe to start: processes forgotten, chats' places in their AI tools forgotten, work in flight stopped, the queue emptied; ${port.rewritten} values rewritten from the real paths to the copy's; ${port.recordFiles} files of the records and the home rewritten${port.refused.length ? `; not applied: ${port.refused.join("; ")}` : ""}`);
+
+    // The start: the store is brought up to this build's version, the leftovers are put right
+    scene.engine = new Engine(scene);
+    const starting = Date.now();
+    await scene.engine.start();
+    const startMs = Date.now() - starting;
+    const models = process.env.LIVE_OWNER_MODELS ? "the owner's own agents and models" : quickModels(scene);
+    const dbFile = join(scene.home, "projects", scene.id, "relay.db");
+    const versionNow = Number(sqlite(`file:${dbFile}?mode=ro`, "PRAGMA user_version"));
+    step(`engine started on the copy in ${seconds(startMs)}: the store went from version ${port.was.version} to ${versionNow}; ${models}`);
+    const log = () => (existsSync(join(scene.home, "projects", scene.id, "relay.log")) ? readFileSync(join(scene.home, "projects", scene.id, "relay.log"), "utf8").split("\n") : []);
+    const errors = log().filter((line) => /"level":"error"|\berror\b.*migrat|migrat.*\berror\b/i.test(line));
+    expect(versionNow > port.was.version || versionNow === port.was.version, "the store's version went backwards");
+    const check0 = [];
+    if (errors.length) {
+      check0.push(`the start logged ${errors.length} errors: ${errors.slice(0, 3).join(" | ").slice(0, 900)}`);
+    }
+    const stagedRelay = git("diff", "--cached", "--name-only", "--", ".relay").split("\n").filter(Boolean);
+    const trackedRelay = git("ls-files", "--", ".relay").split("\n").filter(Boolean);
+    const relayNow = existsSync(join(scene.project, ".relay"));
+    const leftover = log().filter((line) => /records\.|leftover|unstage/i.test(line)).slice(-6);
+    step(`leftovers: ${stagedRelay.length} entries of .relay/ staged, ${trackedRelay.length} in the index; the .relay/ folder is ${relayNow ? "still there" : port.before.relay ? "gone (every file was safely in the records)" : "not there"}${leftover.length ? `; said in the log:\n${leftover.map((line) => `         ${line.slice(0, 400)}`).join("\n")}` : ""}`);
+    if (stagedRelay.length || trackedRelay.length) {
+      check0.push(`${stagedRelay.length} entries of .relay/ are still staged and ${trackedRelay.length} still in the index after the start`);
+    }
+    // Nothing of the real app's was resumed, and no agent was started by the start itself
+    await pause(8000);
+    const startedBy = sqlite(`file:${dbFile}?mode=ro`, `SELECT COUNT(*) FROM turns WHERE created_at >= ${starting}`);
+    const live = sqlite(`file:${dbFile}?mode=ro`, "SELECT COUNT(*) FROM processes WHERE state != 'exited'");
+    step(`after the start: ${startedBy} replies begun by the start itself, ${live} agent processes running`);
+    if (Number(startedBy) > 0) {
+      check0.push(`the start began ${startedBy} replies by itself`);
+    }
+    // The plan and the history, read by the new build, against the store as it was
+    const plan = await scene.engine.ask("host.plan.get");
+    const shown = (plan.milestones ?? []).flatMap((milestone) => (milestone.slices ?? []).map((slice) => ({ milestone: milestone.id ?? milestone.key, spec: slice.specPath, title: slice.title, state: slice.state ?? slice.status })));
+    const slicesNow = JSON.parse(sqlite(`file:${dbFile}?mode=ro`, "SELECT json_group_array(json_object('spec', spec_path, 'state', state, 'commit', merge_commit)) FROM slices") || "[]");
+    const stopped = new Set(JSON.parse(sqlite(`file:${dbFile}?mode=ro`, "SELECT json_group_array(spec_path) FROM runs WHERE state = 'stopped' AND spec_path IS NOT NULL") || "[]"));
+    const moved = port.was.slices.filter((old) => ((now) => !now || now.state !== old.state || now.commit !== old.commit)(slicesNow.find((one) => one.spec === old.spec)));
+    const expected = moved.filter((old) => stopped.has(old.spec));
+    const unexpected = moved.filter((old) => !stopped.has(old.spec));
+    const missing = port.was.slices.filter((old) => !shown.some((one) => one.spec === old.spec));
+    const byState = (list) => Object.entries(list.reduce((sum, one) => ({ ...sum, [one.state]: (sum[one.state] ?? 0) + 1 }), {})).map(([state, n]) => `${n} ${state}`).join(", ");
+    step(`the plan as the new build reads it: ${(plan.milestones ?? []).length} milestones, ${shown.length} slices (${byState(shown)}); the store had ${port.was.slices.length} slice records (${byState(port.was.slices)}), now ${slicesNow.length} (${byState(slicesNow)})`);
+    step(`  slice records that changed across the start: ${moved.length}${expected.length ? `; ${expected.length} were in flight and were stopped by this run before the start (${expected.map((one) => `${one.spec.split("/").pop()}: ${one.state} → ${slicesNow.find((now) => now.spec === one.spec)?.state ?? "gone"}`).join(", ")})` : ""}${unexpected.length ? `; UNEXPECTED: ${unexpected.map((one) => `${one.spec}: ${one.state} → ${slicesNow.find((now) => now.spec === one.spec)?.state ?? "gone"}`).join(", ")}` : ""}`);
+    if (unexpected.length) {
+      check0.push(`${unexpected.length} slice records changed across the start though nothing of theirs was in flight: ${unexpected.map((one) => one.spec).join(", ")}`);
+    }
+    if (missing.length) {
+      check0.push(`${missing.length} slices the store has a record of are not in the plan the new build shows: ${missing.slice(0, 8).map((one) => one.spec).join(", ")}`);
+    }
+    for (const done of port.was.slices.filter((old) => old.state === "done")) {
+      const now = shown.find((one) => one.spec === done.spec);
+      if (now && !/done|merged|shipped/i.test(String(now.state))) {
+        check0.push(`"${now.title}" was done and is shown as ${now.state}`);
+      }
+    }
+    writeFileSync(join(scene.dir, "plan-after.json"), JSON.stringify({ shown, slicesNow, was: port.was }, null, 2));
+
+    // The switch: decided by Relay itself where this build does that, else asked for as Settings would
+    let app = await scene.engine.ask("host.app.get");
+    const waitUntil = Date.now() + Number(process.env.LIVE_SWITCH_WAIT_S ?? 90) * 1000;
+    while (!app.newCore && !byHand && Date.now() < waitUntil) {
+      await pause(2000);
+      app = await scene.engine.ask("host.app.get");
+    }
+    if (!app.newCore) {
+      const said = (await scene.engine.ask("host.plan.get")).core;
+      expect(byHand, `the project was not switched to the new core by itself after ${process.env.LIVE_SWITCH_WAIT_S ?? 90} s${said ? `: ${JSON.stringify(said).slice(0, 600)}` : " (and this build says nothing of why: it has no automatic switch; run with --by-hand)"}`);
+      await scene.engine.ask("host.app.set", { newCore: true });
+      step("the new core was switched on by hand (as Settings › General does)");
+    } else {
+      step("the new core was switched on by Relay itself");
+    }
+    let found;
+    try {
+      found = await baseline(scene.engine, scene);
+    } finally {
+      const core = (await scene.engine.ask("host.plan.get").catch(() => undefined))?.core;
+      step(`the recipe, word for word: ${JSON.stringify(core?.baseline?.recipe ?? null)}`);
+      if (core?.need) {
+        step(`what the owner is told: ${core.need.text} ${core.need.missing.join(" ")}${core.need.output ? `\n${core.need.output.trim().split("\n").slice(-25).map((line) => `         ${line}`).join("\n")}` : ""}`);
+      }
+      for (const line of log().filter((one) => /baseline\.|copy\.(ready|slow|packages)|spare\./.test(one))) {
+        step(`  log: ${line.slice(0, 500)}`);
+      }
+    }
+    result.notes.push(`store ${port.was.version} → ${versionNow} in a ${seconds(startMs)} start; baseline ${found.state} in ${seconds(found.tookMs)}; recipe: install ${found.recipe.install.join(" && ") || "nothing"}; test ${found.recipe.test ?? "none"}; link ${found.recipe.link.join(", ") || "nothing"}; copy ${found.recipe.copy.join(", ") || "nothing"}; data ${found.recipe.data.join(", ") || "nothing"}; ports ${found.recipe.ports.map((one) => `${one.name}=${one.port}`).join(", ") || "none"}`);
+    // (the spare copy, made from the kept packages, is given a moment: its time is the cached time)
+    await pause(Number(process.env.LIVE_SPARE_WAIT_S ?? 20) * 1000);
+    for (const line of log().filter((one) => /spare\./.test(one)).slice(-2)) {
+      step(`  log: ${line.slice(0, 500)}`);
+    }
+    if (dry || !portSlices.length) {
+      await scene.engine.quit();
+      step(dry ? "dry run: stopped before building" : "no --slice was named: nothing is built");
+      return { problems: check0, lines: [] };
+    }
+    const now = await scene.engine.ask("host.plan.get");
+    const all = (now.milestones ?? []).flatMap((milestone) => milestone.slices ?? []);
+    const slices = portSlices.map((spec) => {
+      const listed = all.find((slice) => slice.specPath === spec || slice.specPath.endsWith(`/${spec}`));
+      expect(listed, `the plan has no slice ${spec}`);
+      return { spec: listed.specPath, file: listed.specPath.split("/").pop(), title: listed.title, lanes: listed.lanes?.length ? undefined : undefined };
+    });
+    // A folder with nothing uncommitted is given something, so the first merge meets a change Relay did not make
+    let planted = [];
+    const from = git("rev-parse", "HEAD");
+    const built = await build(scene.engine, scene, slices, async (seen) => {
+      if (!planted.length && !port.before.uncommitted.length && seen[0].events.some((event) => event.kind === "state" && event.data.to === "testing")) {
+        writeFileSync(join(scene.project, "NOTES-from-another-tool.md"), "A file another tool left while Relay was building.\n");
+        planted = [{ code: "??", file: "NOTES-from-another-tool.md", hash: sha(join(scene.project, "NOTES-from-another-tool.md")) }];
+        step("  !!  the folder had nothing uncommitted, so a file was left in it as another tool would: NOTES-from-another-tool.md");
+      }
+    });
+    await scene.engine.quit();
+    const outsideWas = [...port.before.uncommitted, ...planted];
+    const checked = verify(scene, built, { from, extraCommits: outsideWas.length ? ["Changes made outside Relay"] : [], since: starting, branchesBefore: port.before.branches, relayMayStay: true, anyPath: true, leadMay: true });
+    checked.problems.unshift(...check0);
+    // Nothing that was uncommitted is lost: each file is in the folder as it was, and the folder is clean (so it is in main)
+    const lost = outsideWas.filter((one) => one.hash && (!existsSync(join(scene.project, one.file)) || sha(join(scene.project, one.file)) !== one.hash));
+    const changedBySlice = new Set(built.flatMap(({ slice }) => git("log", "-1", "--name-only", "--format=", `--grep=^${slice.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "main").split("\n")));
+    const reallyLost = lost.filter((one) => !changedBySlice.has(one.file));
+    if (reallyLost.length) {
+      checked.problems.push(`${reallyLost.length} files that were uncommitted in the folder are not as they were: ${reallyLost.slice(0, 10).map((one) => one.file).join(", ")}`);
+    }
+    const said = db.gitActions().filter((action) => action.kind === "outside_changes");
+    result.notes.push(`${outsideWas.length} uncommitted files met the first merge${planted.length ? " (planted by this run: the real folder had none)" : ""}; kept: ${outsideWas.length - reallyLost.length}; "Changes made outside Relay" said afterwards: ${said.length ? `yes: ${said.map((one) => one.text).join(" | ").slice(0, 300)}` : "NO"}`);
+    return checked;
+  },
+  portWorld,
+);
 
 // ---- The table --------------------------------------------------------------------------------------
 
