@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { Button } from '../kit';
@@ -149,6 +149,10 @@ export function Part({ title, count, needs, link, children }: { title: string; c
   );
 }
 
+/** What an answered card is kept hidden by: its card, and the question in it (its id, or for a deck every one of its ids). */
+export const sentKeyOf = (action: HomeAction & { project?: ProjectTag }): string =>
+  `${action.project?.id ?? ''}:${action.key}#${action.ask?.id ?? action.deck?.questions.map((one) => one.id).join(',') ?? action.ask?.at ?? ''}`;
+
 /** A question as its card and drawer show it: filed under its slice ("M1 · 02") or under "Chat", by the one rule (`asksOfSlices`). */
 export const questionOf = (action: HomeAction & { project?: ProjectTag }): QuestionOf | undefined =>
   action.kind === 'question' && (action.ask || action.deck) ? { key: action.key, where: action.where, title: action.title, from: action.key.startsWith('slice:') ? 'slice' : 'chat', ...(action.ask ? { ask: action.ask } : {}), ...(action.deck ? { deck: action.deck } : {}), ...(action.project ? { project: action.project } : {}), ...(action.open ? { open: action.open } : {}) } : undefined;
@@ -162,8 +166,16 @@ export function ActionCards({ actions, projects, now }: { actions: (HomeAction &
   const [asking, setAsking] = useState<string | null>(null);
   const [sent, setSent] = useState<string[]>([]);
   const keyOf = (action: { key: string; project?: ProjectTag }) => `${action.project?.id ?? ''}:${action.key}`;
-  // (answered: gone at once, not when the engine next says so; a key the list no longer has is forgotten)
-  const shown = actions.filter((action) => !sent.includes(keyOf(action)));
+  // (answered: gone at once, not when the engine next says so. Kept by the question itself, not the card's key, which
+  // comes back when the same slice or chat asks again; forgotten as soon as the list no longer has it)
+  const answered = actions.map(sentKeyOf);
+  const kept = sent.filter((key) => answered.includes(key));
+  useEffect(() => {
+    if (kept.length !== sent.length) {
+      setSent(kept);
+    }
+  });
+  const shown = actions.filter((action) => !kept.includes(sentKeyOf(action)));
   const open = shown.find((action) => keyOf(action) === asking);
   const openQuestion = open && questionOf(open);
   if (!shown.length) {
@@ -178,7 +190,7 @@ export function ActionCards({ actions, projects, now }: { actions: (HomeAction &
           now={now}
           onClose={() => setAsking(null)}
           onSent={() => {
-            setSent((was) => [...was.filter((key) => actions.some((action) => keyOf(action) === key)), keyOf(open)]);
+            setSent((was) => [...was.filter((key) => answered.includes(key)), sentKeyOf(open)]);
             setAsking(null);
           }}
         />

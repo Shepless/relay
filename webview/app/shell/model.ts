@@ -43,6 +43,8 @@ export type Group = 'needs' | 'active' | 'next' | 'done' | 'later';
 
 /** One question as a card answers it: who asks, the question whole, its answers, and (an agent's own question) the owner's own words. */
 export interface QuestionAsk {
+  /** The question's own id, when it has one: what the screen keeps an answered card hidden by. */
+  id?: string;
   who: string;
   text: string;
   options: { id: string; label: string; description?: string }[];
