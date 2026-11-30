@@ -393,7 +393,8 @@ suite('The new core: the slice pipeline', function () {
     await waitFor('the held slice\'s containers to be taken down', () => tests.calls.some((call) => call.command === composeDownCommand(composeNameOf(copy), copy)));
     assert.match(String(questions()[0].payload.title), /^"01-parser" is built, but the project's tests still fail on it after 3 tries by Coder, and they pass on the project without it\./);
     const failure = runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).failure;
-    assert.equal(failure?.output, 'fails\n');
+    // (what failed, as the builder is given it: here the run's whole output is one line)
+    assert.equal(failure?.output, 'The output:\n\nfails');
     assert.equal(failure?.tried.length, 2);
     // (the Board's Try again: the same as answering the question)
     assert.deepEqual((await runtime.request('slice.retry', { project: repo, specPath: SPEC })) as unknown, { ok: true, value: { did: 'merge' } });

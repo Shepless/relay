@@ -53,7 +53,7 @@ export interface LogData {
   /** The copy measured against where it started, or against where this fix began. */
   diff: { reason: BuildReason; files: number; added: number; removed: number; paths: string[] };
   /** A run of the project's tests by Relay, on its builder's copy or (`merged`) on the merged result. `exit` 0 passed. `cannotStart`: the command never ran the tests. `none`: the project has no tests. */
-  test: { command: string; exit: number | null; stamp: string; cannotStart?: boolean; none?: boolean; passed?: number | null; failed?: number | null; tail?: string; /** Run on the merged result, in the merge copy (the merge's step c): not a try of its builder's. */ merged?: boolean };
+  test: { command: string; exit: number | null; stamp: string; cannotStart?: boolean; none?: boolean; passed?: number | null; failed?: number | null; /** What failed (`failureReport`): the failing tests with their blocks, then the start and end of the output. */ tail?: string; /** The failing tests by name, from the same reading as `failed`. */ failures?: string[]; /** The file that holds the whole output. */ output?: string; /** Run on the merged result, in the merge copy (the merge's step c): not a try of its builder's. */ merged?: boolean };
   /** The size of its check and who is asked, decided for a round. */
   check: { round: number; tier: string; why: string; seats: Seat[] };
   /** One reviewer's verdict for a round. `assumed`: it gave none, and a small check takes that as no objection. */
@@ -522,7 +522,8 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
         } else if (cannotStart) {
           add(at, step, 'failed', [RELAY], [words('could not run '), { code: command }, words(`${where}: that is the project's set-up, not this slice`)], tail ? { text: `\`\`\`\n${tail.slice(-1500)}\n\`\`\`` } : null);
         } else {
-          add(at, step, exit === 0 ? 'passed' : 'failed', [RELAY], [words('ran '), { code: command }, words(`${where}${exit === 0 ? (typeof passed === 'number' ? ` · ${passed} passed` : ' · passed') : typeof failed === 'number' ? ` · ${failed} failed` : ` · failed (exit code ${exit ?? 'none'})`}`)], exit !== 0 && tail ? { text: `\`\`\`\n${tail.slice(-1500)}\n\`\`\`` } : null);
+          // (what failed comes first in it: the failing tests by name, then the start and end of the output)
+          add(at, step, exit === 0 ? 'passed' : 'failed', [RELAY], [words('ran '), { code: command }, words(`${where}${exit === 0 ? (typeof passed === 'number' ? ` · ${passed} passed` : ' · passed') : typeof failed === 'number' ? ` · ${failed} failed` : ` · failed (exit code ${exit ?? 'none'})`}`)], exit !== 0 && tail ? { text: `\`\`\`\n${tail.slice(0, 2000)}\n\`\`\`` } : null);
         }
         break;
       }

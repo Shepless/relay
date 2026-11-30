@@ -431,7 +431,9 @@ export class Pipeline {
     // asked for one first, whichever button said it: the question's, or the slice's own on the Board)
     if (held.again === 'replan' && !approved) {
       const chat = this.deps.store.getRun(begun.data.runId)?.coordinatorSessionId;
-      this.log.add(sliceId, 'replan', { step: 'asked', why: 'its check was still not satisfied, and you asked for a new plan', turns: chat ? this.deps.journal.listTurns(chat).length : 0 }, begun.data.runId);
+      const failing = goOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
+      const why = failing && failing.data.exit !== 0 && !failing.data.none ? 'its tests still fail and its builder could not find why, and you asked Lead to look at it' : 'its check was still not satisfied, and you asked for a new plan';
+      this.log.add(sliceId, 'replan', { step: 'asked', why, turns: chat ? this.deps.journal.listTurns(chat).length : 0 }, begun.data.runId);
     }
     this.closeQuestion(begun.data.runId, sliceId);
     this.deps.sync();
@@ -564,7 +566,7 @@ export class Pipeline {
       return this.builderDidNotFinish(at, why, last);
     }
     // Its builder's turn ended and the copy is as it started: asked again once, then Lead re-plans once, then one question
-    if (last.data.files === 0) {
+    if (last.data.files === 0 && last.data.reason !== 'tests') {
       const tries = triesOf(events);
       const next = afterNoChange(tries);
       if (next === 'again') {
@@ -575,6 +577,27 @@ export class Pipeline {
         return this.askReplan(at, why);
       }
       return this.askOwner(at, `Relay asked ${at.begun.data.builder} to build "${at.begun.data.title}" ${tries.noChange} times${tries.replans ? ', and had Lead re-plan it in between' : ''}, and nothing in the project was changed. It may already do what its plan asks, or its plan may ask for something that cannot be built as written. Try it again, or stop it?`, [`Asked ${at.begun.data.builder} to build it, ${tries.noChange} times: nothing was changed.`, ...(tries.replans ? ['Had Lead re-plan it once.'] : [])]);
+    }
+    // Asked to fix failing tests, it changed nothing: the files are as they failed, so the tests are not run again on
+    // them (tiktok, 2026-11-30: 25 minutes a run, for the same failure). It is told once more, with the whole failure
+    // and plainly what to do; changing nothing again, the owner is asked, with what fails
+    const failedRun = planOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
+    // (unless the project itself was proven again since that run, its baseline held and released: then the same files may pass)
+    const reproven = events.some((event) => event.kind === 'released' && event.seq > (failedRun?.seq ?? 0));
+    if (last.data.reason === 'tests' && last.data.files === 0 && !reproven) {
+      const lastTest = failedRun;
+      const unchanged = planOf(events).filter((event) => event.kind === 'diff' && event.data.reason === 'tests' && event.data.files === 0 && event.seq > (lastTest?.seq ?? 0)).length;
+      if (unchanged < 2) {
+        return this.startBuilder(at, 'tests');
+      }
+      const names = lastTest?.data.failures ?? [];
+      const what = names.length ? (names.length === 1 ? `the test "${names[0]}"` : `${names.length} tests (${names.slice(0, 3).map((name) => `"${name}"`).join(', ')}${names.length > 3 ? ' and more' : ''})`) : 'the project\'s tests';
+      return this.askOwner(
+        at,
+        `"${at.begun.data.title}" is built, but ${what} still fail${names.length === 1 ? 's' : ''} on it, and ${at.begun.data.builder} could not find why: it was given the failure twice and changed nothing. Let Lead look at it, or stop this slice?`,
+        [`Gave ${at.begun.data.builder} what failed, twice, with the whole output; it changed nothing either time.`, 'Did not run the tests again on the same files.'],
+        { again: 'replan', label: 'Let Lead look at it' },
+      );
     }
     // (changed, and the move to Testing was cut short: made now)
     this.add(at, 'state', { to: 'testing' });
@@ -602,8 +625,9 @@ export class Pipeline {
       this.add(at, 'copy', { ms: ready.ms, steps: ready.steps, ...(ready.spare ? { spare: true } : {}) });
     }
     this.add(at, 'diff', { reason, files: files.length, added: files.reduce((sum, file) => sum + file.added, 0), removed: files.reduce((sum, file) => sum + file.removed, 0), paths: files.slice(0, 60).map((file) => file.path) });
-    // (a fix that changed nothing still goes on: the tests say whether it stands, and its reviewers look again)
-    if (files.length || !whole) {
+    // (a fix that changed nothing still goes on: the tests say whether it stands, and its reviewers look again. Not one
+    // for failing tests: the same files fail the same way, so the tests are not run again on them: see `building`)
+    if (files.length || (!whole && reason !== 'tests')) {
       this.add(at, 'state', { to: 'testing' });
     }
     return true;
@@ -785,8 +809,14 @@ export class Pipeline {
         })(recordPath(project, begun.data.specPath));
         return ['The plan of this slice was rewritten by Lead. Build what it now asks for, changing what is already in this folder; do not start again from nothing.', page ? `The new plan:\n\n${page.trim()}` : '', where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
       }
-      case 'tests':
-        return [`The project's tests failed on what you left (\`${lastTest?.data.command ?? test ?? 'the tests'}\`, exit code ${lastTest?.data.exit ?? 'none'}). Fix it. Relay runs them again when your reply ends.`, 'The end of the output:', '```', (lastTest?.data.tail ?? '').slice(-4000), '```', tests].join('\n\n');
+      case 'tests': {
+        // (what failed, found in the whole output: the failing tests by name first, then the start and end, and the file)
+        const after = events.filter((event) => event.kind === 'diff' && event.data.reason === 'tests' && event.data.files === 0 && event.seq > (lastTest?.seq ?? 0)).length;
+        const again = after
+          ? 'You changed nothing, so the tests were not run again: the same files fail the same way. Read what failed below, and the whole output in its file. Find the failing test, find why it fails, and change the code (or the test, when the test is what is wrong). If you cannot find it, say exactly what you looked at and what you found.'
+          : `The project's tests failed on what you left (\`${lastTest?.data.command ?? test ?? 'the tests'}\`, exit code ${lastTest?.data.exit ?? 'none'}). Fix it. Relay runs them again when your reply ends.`;
+        return [again, '```', (lastTest?.data.tail ?? '').slice(-8000), '```', tests].join('\n\n');
+      }
       case 'review':
       case 'small': {
         const round = events.filter((event): event is LogEvent<'round'> => event.kind === 'round').at(-1)?.data.round ?? 1;
@@ -952,6 +982,8 @@ export class Pipeline {
         text: [
           `The slice "${at.begun.data.title}" (${at.begun.data.specPath}) cannot be finished as it is planned: ${asked.data.why}.`,
           points.length ? `What its reviewers still ask for:\n${points.map((point) => `- ${point.agent}: ${point.text}`).join('\n')}` : '',
+          // (its tests failing: what failed, found in the whole output, for Lead to look at)
+          ((failing) => (failing && failing.data.exit !== 0 && !failing.data.none && failing.data.tail ? `What fails:\n\n${failing.data.tail.slice(-6000)}` : ''))(planOf(at.events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1)),
           'Re-plan the slice so it can be finished: read its plan, decide what it should ask for, and rewrite the plan with slice_save as a new revision (its checks and tasks as they should now be). Do not build anything, and do not edit the code.',
           'Then say, in plain words, what you changed in the plan and why. When your reply ends, Relay builds the slice again from the new plan.',
         ]
@@ -1018,7 +1050,8 @@ export class Pipeline {
           return ran.kind === 'refused' ? this.askOwner(at, `Relay is not allowed to run this project's tests (\`${command}\`), so "${at.begun.data.title}" cannot be proven. Allow the tests in Settings, then try it again; or stop it.`, ['Tried to run the tests: not allowed.']) : this.holdToRetry(at, 'Relay could not take stock of the files in its copy to test them.');
         } else {
           const check = ran.check;
-          const test = this.add(at, 'test', { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp || stamp, ...(check.state === 'not_started' ? { cannotStart: true } : {}), passed: check.passCount, failed: check.failCount, ...(check.state === 'passed' ? {} : { tail: ran.tail.slice(-4000) }) });
+          // (what failed is found in the whole output, not its end: the failing tests by name, where each failed, and the file of all of it)
+          const test = this.add(at, 'test', { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp || stamp, ...(check.state === 'not_started' ? { cannotStart: true } : {}), passed: check.passCount, failed: check.failCount, ...(check.state === 'passed' ? {} : { tail: ran.report, ...(ran.failures.length ? { failures: ran.failures.slice(0, 50) } : {}), ...(ran.output ? { output: ran.output } : {}) }) });
           if (check.state === 'not_started') {
             // The command never ran the tests: the recipe's fault, not the slice's (rule 4). Never looked for again from here
             void newCore.runBaseline(project).catch(() => undefined);

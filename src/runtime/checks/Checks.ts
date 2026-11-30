@@ -6,11 +6,34 @@ import type { SessionManager } from '../sessions/SessionManager';
 import { Consents } from '../store/Consents';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { RuntimeLog } from '../store/StoreCore';
-import { parseTestCounts, resolveProjectCheck } from './projectCheck';
+import * as fs from 'node:fs';
+import { failureReport, testFailures } from './failures';
+import { resolveProjectCheck } from './projectCheck';
+
+/** How many test runs' whole outputs are kept for a project: the newest. */
+const OUTPUTS_KEPT = 40;
+const readText = (file: string): string | undefined => {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+};
+/** Removes all but the newest `keep` outputs in a folder. */
+function pruneOutputs(dir: string, keep: number): void {
+  try {
+    const files = fs.readdirSync(dir).filter((name) => name.endsWith('.log')).map((name) => ({ name, at: fs.statSync(path.join(dir, name)).mtimeMs })).sort((a, b) => b.at - a.at);
+    for (const old of files.slice(keep)) {
+      fs.rmSync(path.join(dir, old.name), { force: true });
+    }
+  } catch {
+    // (nothing kept there yet)
+  }
+}
 
 export type CheckOutcome =
   /** The check ran; `tail` is the end of its output, for whoever must fix a failure. */
-  | { kind: 'ran'; check: Check; tail: string }
+  | { kind: 'ran'; check: Check; tail: string; /** What failed, found in the whole output (`failureReport`); the end of it when nothing was saved. */ report: string; /** The failing tests by name, from the same reading as the counts. */ failures: string[]; /** The file that holds the whole output, when it was kept. */ output?: string }
   /**
    * The project has no check command. `unrunnable` says why, when it had one that could not start on this
    * computer and nothing else that runs its tests was found: it is then treated as a project with no tests.
@@ -48,6 +71,8 @@ export class Checks {
    * Both say nothing for a project the new core is off for.
    */
   recipe?: { test(project: string): string | undefined; env(cwd: string, project: string): Promise<Record<string, string>> };
+  /** Where a project's test runs keep their whole output (beside its store, not in its records' history). */
+  outputDir?: (project: string) => string;
 
   constructor(
     private readonly deps: {
@@ -113,11 +138,22 @@ export class Checks {
     const check = store.startCheck({ runId: input.runId, command, treeStamp: stamp });
     log.info('check.started', { runId: input.runId, checkId: check.id, source: resolved.source });
     // (`RELAY_PROJECT` is the project's own folder: a command run in a job's copy reaches the tools the project keeps there, git-ignored, through it)
-    const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs, env: { RELAY_PROJECT: project, ...((await this.recipe?.env(input.cwd, project).catch(() => undefined)) ?? {}) } });
-    const counts = parseTestCounts(result.tail);
+    // (the whole output is kept in a file of the project's: what failed is found in all of it, not in its end)
+    const dir = this.outputDir?.(project);
+    const saveTo = dir ? path.join(dir, `${check.id}.log`) : undefined;
+    const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs, env: { RELAY_PROJECT: project, ...((await this.recipe?.env(input.cwd, project).catch(() => undefined)) ?? {}) }, ...(saveTo ? { saveTo } : {}) });
+    const full = ((text) => (text === undefined ? result.tail : text))(saveTo ? readText(saveTo) : undefined);
+    // (the counts and the names of what failed come from one reading of the whole output: `testFailures`)
+    const found = testFailures(full);
+    const counts = { ...(found.passed !== undefined ? { passCount: found.passed } : {}), ...(found.failed !== undefined ? { failCount: found.failed } : {}) };
+    const kept = saveTo && readText(saveTo) !== undefined ? saveTo : undefined;
+    const report = failureReport(full, kept);
+    if (dir) {
+      pruneOutputs(dir, OUTPUTS_KEPT);
+    }
     const notStarted = couldNotStart(result.code, result.tail);
     const state = result.code === 0 ? 'passed' : notStarted ? 'not_started' : result.code === null ? 'errored' : 'failed';
-    const finished = store.finishCheck(check.id, state, { exitCode: result.code ?? undefined, ...counts, tail: state === 'passed' ? undefined : result.tail });
+    const finished = store.finishCheck(check.id, state, { exitCode: result.code ?? undefined, ...counts, tail: state === 'passed' ? undefined : report });
     log.info('check.finished', { runId: input.runId, checkId: check.id, state, exitCode: result.code, timedOut: result.timedOut, notStarted });
     if (notStarted && input.retried) {
       // (what was found could not start either: the project's settings go back as they were, and it is not looked for again)
@@ -134,7 +170,7 @@ export class Checks {
       }
       return { kind: 'none', unrunnable: this.unfound.get(`${project}\0${command}`) ?? `\`${command}\` could not start on this computer` };
     }
-    return { kind: 'ran', check: finished.ok ? finished.value : (store.getCheck(check.id) as Check), tail: result.tail };
+    return { kind: 'ran', check: finished.ok ? finished.value : (store.getCheck(check.id) as Check), tail: result.tail, report, failures: found.names, ...(kept ? { output: kept } : {}) };
   }
 
   /** The project's real test command, found once however many checks are waiting for it. */

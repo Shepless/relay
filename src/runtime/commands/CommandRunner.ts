@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { composeDown } from '../core/compose';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import type { ProcessSpawner } from '../processes/ProcessSpawner';
@@ -12,7 +14,7 @@ export interface CommandResult {
 
 /** Runs a project's own command (a setup step, the project check). Replaced in tests that script the result. */
 export interface CommandRunner {
-  run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number; /** Added to the environment it runs in. */ env?: Record<string, string> }): Promise<CommandResult>;
+  run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number; /** Added to the environment it runs in. */ env?: Record<string, string>; /** A file the whole output is written to as it comes (both streams), for whoever must find what failed. */ saveTo?: string }): Promise<CommandResult>;
 }
 
 /**
@@ -26,7 +28,7 @@ export class ShellCommandRunner implements CommandRunner {
     private readonly shell: 'login' | 'none' = 'login',
   ) {}
 
-  async run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number; env?: Record<string, string> }): Promise<CommandResult> {
+  async run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number; env?: Record<string, string>; saveTo?: string }): Promise<CommandResult> {
     const keep = input.tailChars ?? 8000;
     let child;
     try {
@@ -37,8 +39,25 @@ export class ShellCommandRunner implements CommandRunner {
     this.registry.track(child, input.sessionId ?? null);
     child.stdin.end();
     let tail = '';
+    // (the whole of it, to a file, when asked: the end alone may not hold what failed)
+    let whole: number | undefined;
+    if (input.saveTo) {
+      try {
+        fs.mkdirSync(path.dirname(input.saveTo), { recursive: true });
+        whole = fs.openSync(input.saveTo, 'w');
+      } catch {
+        whole = undefined;
+      }
+    }
     const gather = (chunk: Buffer) => {
       tail = (tail + chunk.toString('utf8')).slice(-keep);
+      if (whole !== undefined) {
+        try {
+          fs.writeSync(whole, chunk);
+        } catch {
+          // (a full disk: the end is still kept)
+        }
+      }
     };
     child.stdout.on('data', gather);
     child.stderr.on('data', gather);
@@ -53,6 +72,9 @@ export class ShellCommandRunner implements CommandRunner {
     }, input.timeoutMs ?? 30 * 60_000);
     const { code } = await child.exited;
     clearTimeout(timer);
+    if (whole !== undefined) {
+      fs.closeSync(whole);
+    }
     // (ended by Relay in a copy of a project: the containers it started under the copy's own Compose name go with it,
     // or the next run in that copy waits on what this one left running)
     if (timedOut && input.env?.COMPOSE_PROJECT_NAME) {

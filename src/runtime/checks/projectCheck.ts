@@ -1,3 +1,4 @@
+import { testFailures } from './failures';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { recordsRoot } from '../records';
@@ -157,12 +158,7 @@ export function resolveProjectCheck(cwd: string | undefined, explicitCommand?: s
  * knows (mocha, jest, vitest, pytest, cargo, node:test). Undefined counts mean "not stated".
  */
 export function parseTestCounts(output: string): { passCount?: number; failCount?: number } {
-  const last = (pattern: RegExp): number | undefined => {
-    const found = [...output.matchAll(pattern)].at(-1);
-    return found ? Number(found[1]) : undefined;
-  };
-  // "12 passing" / "3 failing" (mocha); "Tests: 1 failed, 5 passed" (jest, vitest); "5 passed, 1 failed" (pytest, cargo); "# pass 5" (node:test, TAP)
-  const passCount = last(/(\d+)\s+passing\b/g) ?? last(/(\d+)\s+passed\b/g) ?? last(/^#\s*pass\s+(\d+)/gm);
-  const failCount = last(/(\d+)\s+failing\b/g) ?? last(/(\d+)\s+failed\b/g) ?? last(/^#\s*fail\s+(\d+)/gm);
-  return { ...(passCount === undefined ? {} : { passCount }), ...(failCount === undefined ? {} : { failCount: failCount }), ...(passCount !== undefined && failCount === undefined ? { failCount: 0 } : {}) };
+  // (the one reading of a test run's output: `testFailures`, which also names what failed)
+  const found = testFailures(output);
+  return { ...(found.passed !== undefined ? { passCount: found.passed } : {}), ...(found.failed !== undefined ? { failCount: found.failed } : {}) };
 }

@@ -66,6 +66,7 @@ import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
 import { createHash } from 'node:crypto';
+import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { Worktrees } from './worktrees/Worktrees';
@@ -707,6 +708,8 @@ export class Runtime {
     // run, and what a copy needs linked to run it. Relay keeps both in the project's `.relay/` (committed by itself)
     // (on the new core the test command is the recipe's, and a command run in a copy is given the copy's own ports)
     this.checks.recipe = { test: (project) => this.newCore.testCommand(project), env: (cwd, project) => this.newCore.envFor(cwd, project) };
+    // (each run's whole output, beside the project's store; where nothing says, in the system's temporary folder)
+    this.checks.outputDir = (project) => (deps.backupsOf ? nodePath.join(nodePath.dirname(deps.backupsOf(project)), 'test-output') : nodePath.join(os.tmpdir(), 'relay-test-output', createHash('sha1').update(project).digest('hex').slice(0, 12)));
     this.checks.findCheck = async ({ project, command, output }) => {
       const said = await this.askAside(deps, project, findCheckAsk(command, output, this.worktrees?.settingsOf(project).link ?? []));
       const found = said === undefined ? undefined : checkFoundIn(said);
