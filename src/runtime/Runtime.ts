@@ -37,7 +37,8 @@ import { riskOf, type RiskRules, type Tier } from './review/risk';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
-import { buildDashboard, loopStory } from './board/dashboard';
+import { buildDashboard, helperJobEnded, loopStory, settledChat } from './board/dashboard';
+import { DISMISS } from '../shared/needs';
 import { fitMessage, subjectOf, typeOf } from './core/commitMessage';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
@@ -3553,7 +3554,61 @@ export class Runtime {
   endSliceQuestions(specPath: string, why: string): number {
     const own = this.sliceQuestions.allOpenOf(specPath);
     const again = own.flatMap((asked) => this.sliceQuestions.twins(asked.sessionId, asked.item)).filter((twin) => !twin.item.payload.linkedTo);
-    return this.sessions.withdraw([...own, ...again], why);
+    const withdrawn = this.sessions.withdraw([...own, ...again], why);
+    // (and its helpers that stopped with a problem or were cut off: their job ended, so they are left as they are)
+    for (const sessionId of this.sliceQuestions.sessionsOf(specPath)) {
+      const session = this.journal.getSession(sessionId);
+      if (session && (session.parentSessionId || session.dispatchId)) {
+        this.settleChat(sessionId, DISMISS.helperEnded);
+      }
+    }
+    return withdrawn;
+  }
+
+  /**
+   * A chat that stopped with a problem or was cut off is left as it is: no longer asked about in "Needs you"
+   * (`settledChat`), with one quiet line in it saying why. Anything that moves it on after this (a resume, a new
+   * failure) makes it count again. False when it is not such a chat, or already left so.
+   */
+  settleChat(sessionId: string, line: string): boolean {
+    const session = this.journal.getSession(sessionId);
+    if (!session || (session.state !== 'failed' && session.state !== 'interrupted') || settledChat(session)) {
+      return false;
+    }
+    this.journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), settledAt: Math.max(this.core.clock.now(), session.updatedAt) } }, true);
+    this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'settled', text: line } });
+    this.core.log.info('session.settled', { sessionId });
+    return true;
+  }
+
+  /** Why a slice has ended (stopped, merged, put back to Planned, deleted), from its record; undefined while it goes on. */
+  private sliceEndedWhy(specPath: string): string | undefined {
+    const records = this.core.all<{ state: string; runId: string | null }>('SELECT state, run_id AS runId FROM slices WHERE spec_path = ?', specPath);
+    const record = records[0];
+    if (!record) {
+      // (deleted: unless a job of it is still at work)
+      return this.orchestration.listRuns().some((run) => run.state === 'active' && run.specPath?.replace(/\\/g, '/') === specPath) ? undefined : 'the slice was deleted';
+    }
+    if (records.length !== 1) {
+      return undefined;
+    }
+    return !record.runId ? 'the slice was put back to Planned' : record.state === 'stopped' ? 'the slice was stopped' : record.state === 'done' ? 'the slice was merged' : undefined;
+  }
+
+  /**
+   * A helper (a chat with a parent or a dispatch) that stopped with a problem or was cut off, whose job has ended,
+   * is left as it is (`helperJobEnded`, or its slice ended). Looked at as such a chat or its job changes, and for
+   * every chat at start.
+   */
+  private settleIfJobEnded(sessionId: string): void {
+    const session = this.journal.getSession(sessionId);
+    if (!session || (!session.parentSessionId && !session.dispatchId) || (session.state !== 'failed' && session.state !== 'interrupted') || settledChat(session)) {
+      return;
+    }
+    const specPath = this.sliceQuestions.sliceOfSession(sessionId);
+    if (helperJobEnded(session, (id) => this.journal.getSession(id), this.orchestration) || (specPath && this.sliceEndedWhy(specPath))) {
+      this.settleChat(sessionId, DISMISS.helperEnded);
+    }
   }
 
   /**
@@ -3568,21 +3623,16 @@ export class Runtime {
         continue;
       }
       seen.add(specPath);
-      const records = this.core.all<{ state: string; runId: string | null }>('SELECT state, run_id AS runId FROM slices WHERE spec_path = ?', specPath);
-      const record = records[0];
-      if (!record) {
-        // (a slice deleted with its card open: nothing is left to answer it for, unless a job of it is still at work)
-        if (!this.orchestration.listRuns().some((run) => run.state === 'active' && run.specPath?.replace(/\\/g, '/') === specPath)) {
-          this.endSliceQuestions(specPath, 'the slice was deleted');
-        }
-        continue;
-      }
-      if (records.length !== 1) {
-        continue;
-      }
-      const why = !record.runId ? 'the slice was put back to Planned' : record.state === 'stopped' ? 'the slice was stopped' : record.state === 'done' ? 'the slice was merged' : undefined;
+      // (a slice deleted with its card open: nothing is left to answer it for, unless a job of it is still at work)
+      const why = this.sliceEndedWhy(specPath);
       if (why) {
-        this.withdrawSliceQuestions(specPath, why);
+        this.endSliceQuestions(specPath, why);
+      }
+    }
+    // (and helpers that stopped with a problem or were cut off, whose job ended while Relay was closed or before this rule)
+    for (const session of this.journal.listSessions()) {
+      if ((session.parentSessionId || session.dispatchId) && (session.state === 'failed' || session.state === 'interrupted')) {
+        this.settleIfJobEnded(session.id);
       }
     }
   }
@@ -3668,6 +3718,18 @@ export class Runtime {
     this.withdrawOrphanCards();
     // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
     this.pipeline.start();
+    // A helper that fails or is cut off after its job ended, or whose job ends after it failed, is left as it is at once
+    this.core.onChange((event) => {
+      if (event.table === 'sessions' && event.sessionId) {
+        this.settleIfJobEnded(event.sessionId);
+      } else if (event.table === 'runs' && event.op === 'update' && this.orchestration.getRun(event.id)?.state !== 'active') {
+        for (const dispatch of this.orchestration.listRunDispatches(event.id)) {
+          if (dispatch.sessionId) {
+            this.settleIfJobEnded(dispatch.sessionId);
+          }
+        }
+      }
+    });
     // Relay's own files written by a job are added the moment that job comes to rest
     this.core.onChange((event) => {
       if (event.table === 'sessions' || event.table === 'turns' || event.table === 'dispatches' || event.table === 'runs' || event.table === 'slices' || event.table === 'milestones') {
