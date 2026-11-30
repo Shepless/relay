@@ -65,6 +65,42 @@ function httpAnswers(url: string): Promise<boolean> {
 /** How many backups of a project's data are kept. */
 const BACKUPS_KEPT = 10;
 
+/** The start of the reason a guessed start that failed is given, on the Run page: the guess is said to be one. */
+export const GUESS_FAILED = 'Relay guessed how it starts, and that did not work:';
+
+/**
+ * Why a run recipe as typed cannot be saved, in a sentence, and which field it is about; null when it can: a start and
+ * a stop, each one line; an address, when there is one, on http or https. THE check for what is typed (adding a
+ * project's "Change", `runRecipeProblem`; and `saveRecipe`, the Run page's How it runs and Lead's `run_recipe_save`).
+ */
+export function recipeProblem(input: { start?: string; stop?: string; url?: string }): { problem: string; field: 'start' | 'stop' | 'url' } | null {
+  const start = input.start?.trim() ?? '';
+  const stop = input.stop?.trim() ?? '';
+  const url = input.url?.trim() ?? '';
+  if (!start) {
+    return { problem: 'Say how it is started.', field: 'start' };
+  }
+  if (!stop) {
+    return { problem: 'Say how it is stopped.', field: 'stop' };
+  }
+  for (const field of ['start', 'stop'] as const) {
+    const command = field === 'start' ? start : stop;
+    if (/[\r\n]/.test(command)) {
+      return { problem: 'A start or a stop is one line: join commands with &&.', field };
+    }
+    if (command.length > 500) {
+      return { problem: 'A start or a stop is at most 500 characters.', field };
+    }
+  }
+  if (url && !/^https?:\/\/[^\s/:]+(:\d{2,5})?(\/\S*)?$/.test(url)) {
+    return { problem: 'The address must be a web address, like http://localhost:3000.', field: 'url' };
+  }
+  return null;
+}
+
+/** `recipeProblem`'s sentence alone. */
+export const runRecipeProblem = (input: { start?: string; stop?: string; url?: string }): string | null => recipeProblem(input)?.problem ?? null;
+
 /**
  * Runs the product for the owner to test, from the recipe kept with the project. One thing runs at a
  * time per project: the project as it is (main), or a milestone's work so far, from the milestone's
@@ -109,7 +145,7 @@ export class ProductRuns {
    * Saves how the project's product runs, after checking it: THE one way a recipe is changed, by the owner on Run ›
    * How it runs, and by Lead (`run_recipe_save`). Each command is checked without running it: one that runs Docker
    * Compose with `docker compose config -q`, under the command's own `-f` and `-p`; any other must name only files that
-   * are in the project. The address must be a web address. The recipe it replaces is kept (`run.previous.json`), so it
+   * are in the project. What is typed is checked first (`recipeProblem`: a start and a stop of one line each, a web address). The recipe it replaces is kept (`run.previous.json`), so it
    * can be put back (`putBackRecipe`). Refused: why, in one line, and which field it is about.
    */
   async saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' }> {
@@ -119,8 +155,9 @@ export class ProductRuns {
       return { problem: field === 'start' || field === 'stop' ? `It needs a ${field} command.` : 'That is not a recipe Relay can use.', ...(field === 'start' || field === 'stop' ? { field } : {}) };
     }
     const recipe = parsed.data;
-    if (recipe.url && !/^https?:\/\/[^\s/]+/.test(recipe.url)) {
-      return { problem: 'The address must be a web address, like http://localhost:3000.', field: 'url' };
+    const typed = recipeProblem(recipe);
+    if (typed) {
+      return typed;
     }
     const asked = new Set<string>();
     for (const field of ['start', 'stop', 'backup', 'restore'] as const) {
@@ -200,6 +237,34 @@ export class ProductRuns {
       }
     }
     return null;
+  }
+
+  /**
+   * Marks the recipe as one Relay guessed (adding a project, add-project.html), or no longer: its first Run proves it,
+   * and one that fails says so on the Run page and has Lead correct it. Kept beside it in `run.json` as `guessed`.
+   */
+  markGuessed(project: string, on: boolean): void {
+    const file = path.join(recordsRoot(project), 'run.json');
+    try {
+      const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      if (on) {
+        kept.guessed = true;
+      } else {
+        delete kept.guessed;
+      }
+      fs.writeFileSync(file, `${JSON.stringify(kept, null, 2)}\n`);
+    } catch {
+      // (no recipe: nothing to mark)
+    }
+  }
+
+  /** Whether the recipe is one Relay guessed and no Run has proved yet. */
+  guessed(project: string): boolean {
+    try {
+      return (JSON.parse(fs.readFileSync(path.join(recordsRoot(project), 'run.json'), 'utf8')) as { guessed?: unknown }).guessed === true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -374,6 +439,7 @@ export class ProductRuns {
       // A trial run (a milestone's, a slice's): on a copy of the owner's content, never the real thing
       const copied = folder !== project && this.copyContent(project, folder, recipe.content ?? []);
       Object.assign(base, { copied });
+      const guessed = this.guessed(project);
       log.info('product.starting', { target: target === MAIN_TARGET ? MAIN_TARGET : target.startsWith('slice:') ? 'slice' : 'milestone', steps: parts.length });
 
       // The steps as the output says them: a marker before each part (one part needs none), and Docker Compose's own
@@ -485,6 +551,10 @@ export class ProductRuns {
             }
           }
           if (answered) {
+            // (a start Relay guessed is proved by its first Run that answers: a guess no longer)
+            if (guessed) {
+              this.markGuessed(project, false);
+            }
             start.tookMs = now() - start.beganAt;
             this.save(project, { ...base, state: 'running', reason: null, log: tail }, { start });
             core.run('UPDATE product_runs SET good_ms = ? WHERE project = ?', start.tookMs, project);
@@ -517,10 +587,13 @@ export class ProductRuns {
         const waiting = kind === 'service' ? (services ?? []).filter((service) => service.state === 'waiting').map((service) => service.name) : [];
         const lines = bad ? (await this.lastLinesOf(folder, compose, bad.name)) || lastLinesOfText(tail) : lastLinesOfText(tail);
         const what = failureWhat({ kind, step: start.steps[where], service: bad, waiting, host, lastLine: lastLine(tail), waitS: recipe.waitS ?? ANSWER_S });
-        start.failure = { kind, what, at: now(), step: where >= 0 ? where : null, service: bad?.name ?? null, waiting, lines, found: null, looking: !!this.deps.ask, holder: null };
-        this.save(project, { ...base, state: 'failed', reason: what.replace(/\.$/, ''), log: tail }, { start });
-        log.info('product.started', { ok: false, kind, code: result.code, timedOut: result.timedOut });
-        this.diagnose(project, recipe, start);
+        start.failure = { kind, what, at: now(), step: where >= 0 ? where : null, service: bad?.name ?? null, waiting, lines, found: null, looking: !!this.deps.ask && !guessed, holder: null };
+        // (one Relay guessed says so, and Lead is asked to correct it, adding.ts, instead of reading it for the owner)
+        this.save(project, { ...base, state: 'failed', reason: guessed ? `${GUESS_FAILED} ${what.replace(/\.$/, '')}. Lead is asked to correct it` : what.replace(/\.$/, ''), log: tail }, { start });
+        log.info('product.started', { ok: false, kind, code: result.code, timedOut: result.timedOut, guessed });
+        if (!guessed) {
+          this.diagnose(project, recipe, start);
+        }
         return this.view(project);
       } finally {
         clearInterval(servicesTimer);

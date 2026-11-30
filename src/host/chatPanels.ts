@@ -136,6 +136,9 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const host: HostHandlers = {
     // (knowledge, team, AI tools, health, git, setup, sent messages: answered by the same code the app uses)
     ...screens.handlers,
+    // (adding a project is the app's: VS Code opens a folder that is there already)
+    'host.adding.get': async () => null,
+    'host.adding.act': async () => ({ problem: 'Projects are added in the Relay app.', said: null }),
     // (the plan and the product run: answered by the same code the app uses, src/plan/planRequests.ts)
     ...(planRequests(plan, {
       runtime,

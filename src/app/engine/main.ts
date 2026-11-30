@@ -31,6 +31,7 @@ import { importVsCodeSettings, readExtensionState, SettingsFiles } from './setti
 import { readSettings } from '../../shared/settings';
 import { logTo } from './log';
 import { watchReadings } from './readings';
+import { addingHost, addingRequests } from '../../plan/adding';
 
 /**
  * Relay's engine as its own process (docs/plans/relay-app.md, A.1 and A.2): started by the app's main process as
@@ -323,7 +324,9 @@ async function main(): Promise<void> {
   await runtime.start();
   // The new core (docs/plans/relay-core.md): on for a project added to Relay from now on, off for one Relay already
   // had, until the owner says otherwise in Settings › General. Said once; never changed here after
-  await runtime.newCore.decideDefault(entry.root, store.fresh);
+  // (a folder the owner has just picked through the window: its baseline waits for their "Add", src/plan/adding.ts)
+  const adding = store.fresh && process.env.RELAY_APP_ADDING === '1';
+  await runtime.newCore.decideDefault(entry.root, store.fresh, adding);
   projectLog.info('app.engine_started', { project: entry.root, newCore: runtime.newCore.on(entry.root) });
 
   // Store changes go to every window, gathered for 30 ms (as the extension's host does)
@@ -369,6 +372,11 @@ async function main(): Promise<void> {
     .catch((error: unknown) => projectLog.warn('app.core_switch_failed', { message: error instanceof Error ? error.message : String(error) }));
   // Work an older version left in a plain chat's job copy becomes a slice in Side Requests (B.5): once each, at start
   void plan.bringInJobCopies().catch((error: unknown) => projectLog.warn('app.job_copies_failed', { message: error instanceof Error ? error.message : String(error) }));
+  // Adding this project (docs/design/mockups/add-project.html): Relay looks at a folder just picked, and the owner
+  // checks what it found before it is proved buildable. Carried on after a restart, wherever it was
+  const added = addingHost({ env, runtime, plan, tell: () => tell('adding'), removeProject: (said) => out.toMain({ type: 'removeProject', deleteData: true, said }), log: projectLog });
+  added.watch();
+  void (adding ? added.begin() : added.resume()).catch((error: unknown) => projectLog.warn('app.adding_failed', { message: error instanceof Error ? error.message : String(error) }));
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
   const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
   const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
@@ -401,12 +409,13 @@ async function main(): Promise<void> {
     runners: () => Object.keys(relayAgentsSetting()),
     coreSet: (on) => void (on && plan.movePlan()),
   });
-  const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
+  const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell, adding: added });
   // What is left to set up is a note from Relay in the project's chat, kept up to date while Relay runs
   screens.watchNotes();
   screenHandlers = {
     ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }, (on) => void (on && plan.movePlan()), () => plan.get()),
     ...screens.handlers,
+    ...addingRequests(added),
     ...planRequests(plan, {
       runtime,
       root: () => entry.root,

@@ -34,6 +34,9 @@ import { RoadmapMap } from './Roadmap';
 import { Board, type BoardOutcome } from './Board';
 import { homeActions } from './Home';
 import { ProjectPage } from './Project';
+import { AddingPage } from './Adding';
+import { addingShown } from '../../../src/shared/adding';
+import type { AddingAction } from '../../../src/shared/contracts/adding';
 import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
 import { AllHome } from './AllHome';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
@@ -389,6 +392,11 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const subs = useView<HostResult<'host.subs.get'>>(bridge, 'subs');
   const knowledge = useView<HostResult<'host.knowledge.get'>>(bridge, 'knowledge');
   const plan = usePlan(bridge);
+  // Adding this project (docs/design/mockups/add-project.html): shown in place of the Project page while Relay looks,
+  // waits on the owner, proves it (until they leave that page) or shows what failed (`addingShown`)
+  const adding = useView<HostResult<'host.adding.get'>>(bridge, every ? 'none' : 'adding');
+  const [leftAdding, setLeftAdding] = useState(false);
+  const addingAct = useCallback((action: AddingAction, input?: { start?: string; stop?: string; url?: string }) => bridge.host('host.adding.act', { action, ...input }).then((answer) => (feedback.tell(answer), answer)), [bridge]);
   const setup = useSetup(bridge);
   /** The project this window shows, by its folder's name (for the app's sidebar). */
   const projectName = setup.setup?.root ? setup.setup.root.split(/[\\/]/).filter(Boolean).pop() : undefined;
@@ -585,6 +593,12 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const base = ((picked) => (picked && there(picked) && place.section !== 'product' ? picked : first))(place.picked[place.section]);
   const view = [...place.over].reverse().find(there) ?? base;
   const isOver = place.over.some(there);
+  const showAdding = !every && place.section === 'slices' && !isOver && addingShown(adding, leftAdding);
+  useEffect(() => {
+    if (adding?.stage === 'proving' && place.section !== 'slices') {
+      setLeftAdding(true);
+    }
+  }, [place.section, adding?.stage]);
 
   const slice = view?.kind === 'slice' ? entryOf(view.specPath) : undefined;
   const chatRow = view?.kind === 'chat' ? chats.find((row) => row.id === view.id) : undefined;
@@ -888,7 +902,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // what is opened from that (a chat, a file) takes the middle, with Back to them
   const canvased = CANVASED.includes(place.section) && !isOver;
   const panelOf = canvased && (base?.kind === 'slice' || base?.kind === 'milestone') ? base : undefined;
-  const canvas = !canvased ? null : every && place.section === 'slices' ? (
+  const canvas = !canvased ? null : showAdding && adding ? (
+    <AddingPage view={adding} baseline={plan.plan?.core?.baseline} act={addingAct} />
+  ) : every && place.section === 'slices' ? (
     <AllHome rows={projects?.projects ?? []} feedback={feedback} onOpen={(id, at) => switchTo(id, at)} onAdd={() => projectsApi()?.add()} />
   ) : !plan.plan ? (
     <p className="rl-muted rl-mid">Loading…</p>
@@ -955,7 +971,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // "Earlier chats" is a panel over the Project page only; a slice or a milestone opened there takes its place
   const earlierOpen = earlier && canvased && place.section === 'slices' && !every && !panelOf;
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map, the Roadmap and the Board)
-  const fills = canvased || view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
+  const fills = (canvased && !showAdding) || view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
+  // (the adding screen is a page of rows, as the Run page's start is)
+  const centreClass = `rl-centre${fills ? ' rl-centre-fill' : ''}${showAdding ? ' add-centre' : ''}`;
   const said = feedback.said ?? plan.said ?? setup.said;
   // (each place that can say something; the toast shows the first it has not already let go)
   const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
@@ -1074,7 +1092,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
         </nav>
         {showCentre ? (
-          <main className={`rl-centre${fills ? ' rl-centre-fill' : ''}`}>
+          <main className={centreClass}>
             {centre}
             {sideColumn && !fills ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
             {toast}
@@ -1123,7 +1141,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           {list}
         </section>
       ) : null}
-      <main className={`rl-centre${fills ? ' rl-centre-fill' : ''}`}>
+      <main className={centreClass}>
         {centre}
         {sideColumn && !beside && !fills ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
         {toast}

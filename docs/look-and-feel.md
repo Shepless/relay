@@ -176,6 +176,36 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
 - **How it runs** is edited in place: Edit, then fields for Start, Stop and Address (Backup and Restore when it has
   them), Save and Cancel. A refusal is one red line under its field.
 
+### Adding a project
+
+The owner, 2026-11-30, `docs/design/mockups/add-project.html`. "Add a project…" in the project menu, then macOS's
+folder picker; a folder new to Relay opens on the adding screen in place of the Project page (a folder already in
+Relay is shown, and said to be; one removed with its data kept comes back with "Add it again").
+
+- **Looking** (step 2): "Adding tiktok" with a clock, "looking · reads only", and Cancel. One row a part of the look
+  (how it runs, how it's tested, its git state, CI, its docs and plans, the AI tools on this Mac): done with its time
+  and one line of what it found, the one under way with the file it reads, the rest ahead. Nothing is asked.
+- **Here's what I found** (step 3): one list, one word each, **Found**, **Guessed** or **Needs you**, in a plain
+  sentence; why, under a guess, in the waiting colour. A control only where one is needed: "Looks right" and
+  "Change" on how it runs (Change opens Start, Stop and Address in the row, checked as the Run page's recipe edit
+  is), "Bring it in" / "Leave it out" on its plan. The bar holds Cancel and "Add tiktok"; the counts are beside the
+  name ("6 found, 1 guessed, nothing needs you"). A guess does not stop it being added: its first Run proves it.
+- **Proving it** (step 4): "Checking tiktok can be built" with its clock. The four steps of the baseline as rows
+  (a fresh copy of main, what it is given, Install with its command, its tests with their command), each with its own
+  time and its latest line; "Also under way": its knowledge, N of M topics, and the plan brought in. The owner can
+  leave: the check carries on, and the Project page's top line says how far along it is.
+- **Done** (step 5): the Project page, with Relay's note "What Relay did" in the conversation: a tick for each thing
+  done (added, can be built and how long, the plan brought in), a spinner for its knowledge until every topic is
+  built, and one button, the next step: "Start the first slice" when the first milestone has slices, else "Plan with
+  Lead".
+- **Its tests fail** (step 6): "Can't be built yet". The failure box: Failed at which step, what is missing, **What
+  Lead found** (it read the output first), the output folded, and three buttons: "Let Lead fix it as a first slice",
+  "Add it anyway, without tests", "Open the output". Then the steps, the one that failed in red.
+- The step rows are the Run page's own: one component in the kit for both pages (`StepRows`, `StepRow`, `StepSub`,
+  `StepClock` in `webview/app/kit/Steps.tsx`; the Run page's `StartStep` puts its services inside its step). The
+  page's clock and step times count up each second while something is under way: the only page that reads the time
+  that often.
+
 ### Removing a project
 
 The owner, 2026-11-30, `docs/design/mockups/question-cards.html`, B. Two quiet ways in: each project's "…" in the

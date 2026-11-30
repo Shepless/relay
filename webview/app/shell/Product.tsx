@@ -3,7 +3,7 @@ import { MAIN_TARGET, type ProductService, type ProductStart, type ProductStep, 
 import { clockOf, failureWhere, portFound, serviceQuiet, slowOf, slowRest, startIntro, stepTime, tookOf } from '../../../src/shared/runStart';
 import type { Bridge } from '../bridge';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Button, Code, Facts, Field, Label, Setting, Settings, Switch, TextInput } from '../kit';
+import { About, BarActions, Button, Code, Facts, Field, Label, Setting, Settings, StepClock, StepRow, StepRows, StepSub, Switch, TextInput } from '../kit';
 import type { Running } from '../next/RunControl';
 import { useNow } from '../ui';
 import { useView } from '../views';
@@ -107,11 +107,7 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   const after = (): ReactNode => {
     if (state === 'starting' && start) {
       return (
-        <span className="k-line">
-          <span className="k-spin" aria-hidden="true" />
-          <span className="run-clock">{clockOf(now - start.beganAt)}</span>
-          {start.lastGoodMs ? <span className="rl-muted">last start took {tookOf(start.lastGoodMs)}</span> : null}
-        </span>
+        <StepClock time={clockOf(now - start.beganAt)} more={start.lastGoodMs ? `last start took ${tookOf(start.lastGoodMs)}` : undefined} />
       );
     }
     if (failure && start) {
@@ -222,11 +218,11 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
       ) : null}
       {on && run?.start?.note && !run.outside ? <p className="rl-muted">{run.start.note}</p> : null}
       {start && (state === 'starting' || failure) ? (
-        <ol className="run-steps" aria-label="The start, step by step">
+        <StepRows label="The start, step by step">
           {start.steps.map((step, index) => (
-            <StepRow key={index} step={step} now={now} services={services} starting={state === 'starting'} onPick={pick} />
+            <StartStep key={index} step={step} now={now} services={services} starting={state === 'starting'} onPick={pick} />
           ))}
-        </ol>
+        </StepRows>
       ) : services.length ? (
         <>
           <Label>Services</Label>
@@ -240,39 +236,21 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   );
 }
 
-/** One step of a start: its mark, its name (and its short command), its time; under it, its latest line, or the services it starts. */
-function StepRow({ step, now, services, starting, onPick }: { step: ProductStep; now: number; services: ProductService[]; starting: boolean; onPick(name: string): void }) {
-  const kind = step.state === 'failed' ? 'bad' : step.state === 'skipped' ? 'ahead' : step.state;
-  const mark = kind === 'done' ? <span className="run-ico run-ico-done"><span className="codicon codicon-check" aria-hidden="true" /></span> : kind === 'bad' ? <span className="run-ico run-ico-bad"><span className="codicon codicon-close" aria-hidden="true" /></span> : kind === 'now' ? <span className="run-ico"><span className="k-spin" aria-hidden="true" /></span> : <span className="run-ico run-ico-ahead" />;
+/** One step of a start (the kit's `StepRow`): its mark, its name (and its short command), its time; under it, its latest line, or the services it starts. */
+function StartStep({ step, now, services, starting, onPick }: { step: ProductStep; now: number; services: ProductService[]; starting: boolean; onPick(name: string): void }) {
+  const state = step.state === 'failed' ? 'bad' : step.state === 'skipped' ? 'ahead' : step.state;
   const host = step.address ? step.name.replace(/^Wait for (.+) to answer$/, '$1') : '';
+  const shows = step.state !== 'ahead' && step.state !== 'skipped';
+  const listed = step.services && services.length > 0 && shows;
   return (
-    <li className={`run-step run-step-${kind}`}>
-      {mark}
-      <span className="run-step-name">
-        {step.name}
-        {step.shown ? <Code>{step.shown}</Code> : null}
-      </span>
-      <span className="run-step-time">{stepTime(step, now)}</span>
-      {step.services && services.length && step.state !== 'ahead' && step.state !== 'skipped' ? (
+    <StepRow state={state} name={step.name} shown={step.shown} time={stepTime(step, now)}>
+      {listed ? (
         <div className="run-svcs">
           <ServiceRows services={services} starting={starting} onPick={onPick} />
         </div>
-      ) : step.line && step.state !== 'ahead' && step.state !== 'skipped' ? (
-        <div className="run-step-sub">
-          <span className="run-line" title={step.line}>
-            {step.line}
-          </span>
-        </div>
       ) : null}
-      {step.state === 'now' ? (
-        <div className="run-step-sub">
-          <span className="run-wait">
-            <span className="k-spin" aria-hidden="true" />
-            {step.address ? `${host} does not answer yet` : 'waiting for it to finish'}
-          </span>
-        </div>
-      ) : null}
-    </li>
+      <StepSub line={!listed && shows ? step.line : null} wait={step.state === 'now' ? (step.address ? `${host} does not answer yet` : 'waiting for it to finish') : null} />
+    </StepRow>
   );
 }
 

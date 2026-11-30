@@ -14,6 +14,7 @@ import { createPlan } from './PlanService';
 import { screenRequests } from './screenRequests';
 import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
+import { addingRequests } from './adding';
 import { planRequests } from './planRequests';
 import { windowRequests } from '../app/engine/windowRequests';
 import { slowPress, slowRequest } from './health';
@@ -183,6 +184,7 @@ suite('The screens’ parts, wherever Relay runs', () => {
       ...Object.keys(screens.handlers),
       ...Object.keys(planRequests(plan, { runtime, root: () => env.root(), changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() })),
       ...Object.keys(windowRequests(env, runtime, windowOut().out, tmp)),
+      ...Object.keys(addingRequests({ get: () => null, act: async () => ({ problem: null }) })),
     ]);
     assert.deepStrictEqual(Object.keys(hostRequests).filter((name) => !answered.has(name)).sort(), []);
   });

@@ -12,6 +12,7 @@ export { Changes, notesText, noteKey } from './Changes';
 export { SlideOver } from './SlideOver';
 export { ChatCard, openDetail, type CardRow, type DetailRoutes, type DetailTarget } from './Detail';
 export { RelayNote, coded } from './Note';
+export { said, StepMark, StepRows, StepRow, StepSub, StepClock, FoundList, FoundRow, Segmented, DidNote } from './Steps';
 export { MemoryMeter, memoryPercent } from './Memory';
 import { Button, IconButton } from './Button';
 import { CHECK_WORD, type CheckSize } from '../../../src/shared/contracts/slices';

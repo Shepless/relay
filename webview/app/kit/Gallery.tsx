@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { ChangedFile } from '../../../src/shared/contracts/git';
-import { MemoryMeter, RelayNote, Changes, noteKey, About, CheckBadge, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { DidNote, FoundList, FoundRow, Segmented, StepRow, StepRows, StepSub, MemoryMeter, RelayNote, Changes, noteKey, About, CheckBadge, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -532,6 +532,40 @@ export function Gallery({ data }: { data: GalleryData }) {
             <RelayNote when="18:05" text="Relay found no command that runs this project's tests." state="not_now" actions={[]} />
             <RelayNote when="18:09" text="Relay does not know how to test this project's builds." state="gone" did="Relay tests each build with `npm test` (from this project's rules)." actions={[]} />
           </Stack>
+        </Case>
+      </Piece>
+
+      <Piece name="StepRows" what="Steps under way, a row each (adding a project; the Run page's start): a mark, the name with the command it runs, its own time, and under it what it did or the latest line it printed.">
+        <Case says="Done, under way, still ahead, failed">
+          <StepRows label="The check, step by step">
+            <StepRow state="done" name="Make a fresh copy of main" time="1 s">
+              <StepSub text="at 49ec3f0 · outside the project folder, which is not touched" />
+            </StepRow>
+            <StepRow state="now" name="Install" shown="npm --prefix frontend ci" time="0:09">
+              <StepSub line="added 312 packages in 10s" wait="installing what it needs" />
+            </StepRow>
+            <StepRow state="ahead" name="Run its tests" shown="make test" time="" />
+            <StepRow state="bad" name="Run its tests" shown="make test" time="1:07">
+              <StepSub line="1 failed, 1566 passed, 1 skipped" />
+            </StepRow>
+          </StepRows>
+        </Case>
+      </Piece>
+
+      <Piece name="FoundRow" what="What Relay found in a project being added: one word each (Found, Guessed, Needs you), a plain sentence, why it is a guess, and a control only where one is needed.">
+        <Case says="Found, Guessed with its buttons, a choice of two, Needs you">
+          <FoundList>
+            <FoundRow state="found" title="How it’s tested" text={['`make test` runs its tests in containers (`docker-compose.test.yml`).']} />
+            <FoundRow state="guessed" title="How it runs" text={['From its Makefile: `make dev` starts its 7 services. It answers at **localhost:5175**.']} why="Guessed: the start is two of its targets put together." actions={<><Button size="sm">Looks right</Button><Button variant="quiet" size="sm">Change</Button></>} />
+            <FoundRow state="found" title="Its plan" text={['Bring in `IMPLEMENTATION_PLAN.md` as the roadmap? It has **9 phases**.']} actions={<Segmented label="Its plan" value="in" options={[{ value: 'in', label: 'Bring it in' }, { value: 'out', label: 'Leave it out' }]} onChange={noop} />} />
+            <FoundRow state="needs" title="Main branch" text={['It is not in git. Relay builds each slice in a copy made with git.']} />
+          </FoundList>
+        </Case>
+      </Piece>
+
+      <Piece name="DidNote" what="What Relay did, said in the project's conversation once a project is added: a tick for each thing done, a spinner for what is still under way, and the one next step.">
+        <Case says="Just added">
+          <DidNote head="What Relay did" when="just now" lines={[{ text: 'Added tiktok. Nothing was written in its folder.', working: false }, { text: 'Knowledge is being built in the background: 2 of 7 topics.', working: true }]} action={{ id: 'planLead', label: 'Plan with Lead' }} hint="Lead plans M1 Safety fixes into slices you can build." onAct={noop} />
         </Case>
       </Piece>
 

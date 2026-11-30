@@ -34,7 +34,7 @@ export function checkingSaid(core: CoreView | undefined | null, now: number): st
     return undefined;
   }
   const minutes = Math.floor(Math.max(0, now - doing.since) / 60_000);
-  const step = doing.step === 'install' ? 'installing what it needs' : doing.step === 'test' ? 'running its tests' : 'making a fresh copy of it';
+  const step = doing.step === 'install' ? 'installing what it needs' : doing.step === 'test' ? 'running its tests' : doing.step === 'give' ? 'giving it what it needs' : 'making a fresh copy of it';
   return `Checking the project can be built: ${step}${minutes >= 1 ? `, ${minutes} min so far` : ''}`;
 }
 

@@ -12,7 +12,7 @@ export interface CommandResult {
 
 /** Runs a project's own command (a setup step, the project check). Replaced in tests that script the result. */
 export interface CommandRunner {
-  run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number; /** Added to the environment it runs in. */ env?: Record<string, string>; /** Told what it prints, as it prints it (both streams). */ onOutput?(chunk: string): void }): Promise<CommandResult>;
+  run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number; /** Added to the environment it runs in. */ env?: Record<string, string>; /** Told what it prints, as it prints it (both streams): a step that says its latest line. */ onOutput?(chunk: string): void }): Promise<CommandResult>;
 }
 
 /**

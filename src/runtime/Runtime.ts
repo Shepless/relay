@@ -367,6 +367,9 @@ export class Runtime {
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
   private readonly handlers: Handlers;
 
+  /** `askLead`, with the engine's dependencies. */
+  private readonly leadAsks: (folder: string, text: string) => Promise<string | undefined>;
+
   constructor(deps: RuntimeDeps) {
     // (the roadmap as agents are told it: the host's, written from the plan its screens show; without a host, what the engine was given)
     const roadmapOf = (project: string | undefined): string | undefined => (project ? (this.roadmapText?.(project) ?? deps.roadmapStatus?.(project)) : undefined);
@@ -375,6 +378,7 @@ export class Runtime {
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
     this.quietStart = deps.quiet === true;
+    this.leadAsks = (folder, text) => this.askAside(deps, folder, text);
     this.toolNameFor = (kind) => deps.toolNameFor?.(kind);
     this.riskRulesOf = (project) => deps.riskRules?.(project) ?? {};
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
@@ -2694,6 +2698,11 @@ export class Runtime {
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
     }
     return { state: 'blocked', files: [], text: 'It could not be merged after several goes. It is tried again.' };
+  }
+
+  /** Asks Lead something in a chat of Relay's own that only looks, opened for that and closed (`askAside`): adding a project asks it what its files do not settle, and what a failing check found. */
+  askLead(folder: string, text: string): Promise<string | undefined> {
+    return this.leadAsks(folder, text);
   }
 
   /**
