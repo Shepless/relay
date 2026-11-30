@@ -1,11 +1,12 @@
 import { milestoneProgress, milestoneStanding as standingForAll } from '../shared/needs';
+import { planProgress, planStatusText } from '../shared/planStatus';
 import { gitText } from '../runtime/git/Git';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, slicePlanFormat, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
 import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import { planFiles } from '../roadmap/PlanFiles';
 import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
@@ -161,6 +162,18 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   };
   /** The run recipe's commands the user has allowed Relay to run (asked again when they change). */
   const RUN_ALLOWED = 'relay.run.allowed';
+  /** The recipe's commands are run only once the owner has allowed them, asked once and again when they change: for a start, and for stopping a product Relay did not start. */
+  const allowRun = async (recipe: { start: string; stop: string }): Promise<boolean> => {
+    const asked = `${recipe.start}\n${recipe.stop}`;
+    if (env.state.get<string>(RUN_ALLOWED) === asked) {
+      return true;
+    }
+    const allowed = await env.confirm({ message: 'Run this project with these commands?', detail: `To start it:\n${recipe.start}\n\nTo stop it:\n${recipe.stop}\n\nRelay runs them for you from now on. You are asked again if they change.`, action: 'Allow' });
+    if (allowed) {
+      env.state.set(RUN_ALLOWED, asked);
+    }
+    return allowed;
+  };
   const NEWS = 'relay.plan.finished';
   const FRESH_MS = 10 * 60_000;
   const NEWS_MS = 24 * 60 * 60_000;
@@ -409,13 +422,16 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
             record: ((found) => (found ? { branch: found.branch, baseBranch: found.baseBranch, state: found.state, reason: found.reason, mergeCommit: found.mergeCommit, mergedAt: found.mergedAt, failure: runtime.milestones.failureOf(found) } : null))(runtime.milestones.get(root, milestone.id)),
             slices: milestone.slices.map((slice) => {
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
+              // (a slice it needs is in when it is merged: its record says done, or, never started, it was ticked off. The one
+              // reading every screen and both of the agents' tools make of a slice, `slicePhase`: never "approved", never a receipt)
+              const isIn = (other: (typeof milestone.slices)[number] | undefined) => !!other && (records.has(other.specPath) ? records.get(other.specPath)?.state === 'done' : other.checked);
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
               const report = slice.receipt;
               const record = records.get(slice.specPath) ?? null;
               // Where each of its checks stands, as last ruled on the plan as it is now; and the tasks its builder has ticked
               const ruled = new Map((record ? runtime.sliceRecords.checks(root, slice.specPath) : []).filter((check) => check.spec === slice.spec?.bodyHash).map((check) => [check.checkId, check]));
               const ticked = new Set(record ? runtime.sliceRecords.tasksDone(root, slice.specPath) : []);
-              const waitsFor = slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency);
+              const waitsFor = slice.depends.filter((dependency) => !isIn(titleOf(dependency))).map((dependency) => titleOf(dependency)?.title ?? dependency);
               // Its one status line: from its record once it has been started; before that, what it is waiting on
               const line = record
                 ? sliceLine(record)
@@ -443,7 +459,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
                 unlocks: steps.get(slice.specPath)?.unlocks ?? [],
                 status: running ? 'building' : slice.status,
                 checked: slice.checked,
-                blockedOn: slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency),
+                blockedOn: slice.depends.filter((dependency) => !isIn(titleOf(dependency))).map((dependency) => titleOf(dependency)?.title ?? dependency),
                 acceptance: { total: slice.spec?.acceptance.length ?? 0 },
                 outcome: slice.spec?.outcome ?? null,
                 checks: (slice.spec?.acceptance ?? []).map((item) => {
@@ -528,8 +544,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
         hasProject: true,
         planning: planningNow(''),
-        total: roadmap.totalSlices,
-        done: roadmap.shippedOrVerifiedCount,
+        // (how far the whole plan is: its milestones' own count, where done means merged)
+        ...planProgress({ milestones }),
         parallel: inGit,
         limit,
         check: runtime.testCommandOf(root) ?? null,
@@ -697,14 +713,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (!root || !view?.ok || !view.value.recipe) {
         return view?.ok ? (view.value.problem ?? 'Relay does not know how to run this project yet.') : 'Open a project folder first.';
       }
-      const { start, stop } = view.value.recipe;
-      const asked = `${start}\n${stop}`;
-      if (env.state.get<string>(RUN_ALLOWED) !== asked) {
-        const allowed = await env.confirm({ message: 'Run this project with these commands?', detail: `To start it:\n${start}\n\nTo stop it:\n${stop}\n\nRelay runs them for you from now on. You are asked again if they change.`, action: 'Allow' });
-        if (!allowed) {
-          return null;
-        }
-        env.state.set(RUN_ALLOWED, asked);
+      if (!(await allowRun(view.value.recipe))) {
+        return null;
       }
       const started = await runtime.request('product.start', { project: root, target });
       changed();
@@ -712,9 +722,18 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     },
     async runStop(): Promise<string | null> {
       const root = rootOf();
+      const before = root ? await runtime.request('product.get', { project: root }) : undefined;
+      // (one Relay did not start is stopped with the project's stop command: allowed first, as its start is)
+      if (before?.ok && before.value.run?.outside && before.value.recipe && !(await allowRun(before.value.recipe))) {
+        return null;
+      }
       const stopped = root ? await runtime.request('product.stop', { project: root }) : undefined;
       changed();
-      return stopped?.ok ? null : 'It could not be stopped.';
+      if (!stopped?.ok) {
+        return 'It could not be stopped.';
+      }
+      // (what was found, never a bare "try again": its stop command ran, and it is still up)
+      return stopped.value.run?.outside ? `It is still running. Relay ran its stop command (${stopped.value.recipe?.stop ?? 'none'}), and that did not stop what was started outside Relay. Stop it where you started it.` : null;
     },
     /** Opens the running product in the browser. */
     async runOpen(): Promise<void> {
@@ -1374,7 +1393,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       }
       return ask(
         [
-          `I want to go over the milestone "${milestone.title}" (${id}). Read .relay/milestones/${id}/roadmap.md and the plans of its slices beside it, and use roadmap_status for where each stands.`,
+          root && store.moved(root)
+            ? `I want to go over the milestone "${milestone.title}" (${id}). Read it with roadmap_item (milestone "${id}"), and each of its slices' plans with roadmap_item too: where each stands is what those and roadmap_status say, and nothing else.`
+            : `I want to go over the milestone "${milestone.title}" (${id}). Read .relay/milestones/${id}/roadmap.md and the plans of its slices beside it. Where each slice stands is what roadmap_status and roadmap_item say, never what those files say.`,
           `Then ask me, in one short question, what I want to look at or change. If I ask about it, answer from its plans and the code. If I ask for a change (a slice added, split, reordered or reworded), ${root && store.moved(root) ? 'make it with slice_save and milestone_save (and slice_remove), never by editing those files: they are written by Relay from its store, and a change made in them is not read. Keep the form of the slices already there' : 'make it in those files, in the same form as the slices already there'}, and leave slices that are built or being built as they are unless I say otherwise.`,
           'Do not build anything, and do not start a build. If anything changed, tell me in a few lines what is different. New and changed slices appear on my Roadmap by themselves; I build them there.',
         ].join('\n\n'),
@@ -1523,6 +1544,17 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       return switchExisting({ runtime, root, move: () => store.move(root), back: () => void store.back(root), lead, log: log ?? { info: () => undefined, warn: () => undefined }, changed, ...options }).finally(() => drainLater());
     },
     /** Whether this project's plan is in Relay's store. */
+    /**
+     * The roadmap as agents are told it (`roadmap_status`, and a fresh start's project state): written from the plan
+     * the screens are drawn from, so it says of every slice what the Board and `roadmap_item` say.
+     */
+    statusText(): string {
+      const root = rootOf();
+      if (!root) {
+        return 'This project has no roadmap.';
+      }
+      return `${planStatusText(this.get(), store.moved(root))}\n\n${slicePlanFormat(root)}`;
+    },
     planInStore(): boolean {
       const root = rootOf();
       return !!root && store.moved(root);

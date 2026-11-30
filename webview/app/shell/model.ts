@@ -308,6 +308,37 @@ export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group
   }
 }
 
+/**
+ * What "Start all" at the top of the Board's To do column starts (the owner, 2026-11-30): every planned slice among
+ * those given (the column as it is shown: one milestone's, when the Board shows one) that a drag to In progress would
+ * build (`boardMove`): its plan is written, and it is not already queued. Never one the owner stopped: that one is
+ * theirs to start again. In the order they can be built: a slice after those it needs, else in the plan's order.
+ * Empty when nothing is planned, or all of it is queued already: then there is no button.
+ */
+export function startAllOf(entries: SliceEntry[]): SliceEntry[] {
+  const planned = entries.filter((entry) => entry.phase === 'plan' && boardColumnOf(entry) === 'todo' && 'do' in boardMove(entry, 'progress'));
+  const byPath = new Map(planned.map((entry) => [entry.slice.specPath, entry]));
+  const ordered: SliceEntry[] = [];
+  const placed = new Set<string>();
+  const place = (entry: SliceEntry, seen: ReadonlySet<string>) => {
+    const { specPath } = entry.slice;
+    // (a loop in what needs what is not followed for ever)
+    if (placed.has(specPath) || seen.has(specPath)) {
+      return;
+    }
+    for (const need of entry.slice.needs) {
+      const before = byPath.get(need);
+      if (before) {
+        place(before, new Set([...seen, specPath]));
+      }
+    }
+    placed.add(specPath);
+    ordered.push(entry);
+  };
+  planned.forEach((entry) => place(entry, new Set()));
+  return ordered;
+}
+
 /** What the owner has to do about a slice, by kind, each with its own colour wherever it is shown. Null: nothing. */
 export type ActionKind = NeedKind;
 /**
@@ -510,7 +541,8 @@ export function lastedOf(since: number, now: number): string {
 /**
  * A slice at work, as Home's Working row says it (Part E; stage 5 decision 8): its stage in the word the app says it
  * in ("Check"), what is being done in it ("Coder: fixing 2 findings"), and how long it has been going ("4 min"). Read
- * from the engine's one rule (`sliceProgress`, on its record as `progress`); the Board's card says the same doing.
+ * from the engine's one rule (`sliceProgress`, on its record as `progress`). The Board's card does not say it: a card
+ * keeps its height (the owner, 2026-11-30).
  */
 export function progressOf(entry: SliceEntry, now: number): { line: string; doing: string | null; lasted: string | null } {
   const progress = entry.slice.record?.progress;
@@ -526,11 +558,30 @@ export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {
 
 /**
  * Whether the product runs, in a word and a colour: the one way it is said, on the Project page's pill and as the
- * name of Run's page. (Which state it is in is the engine's one record: `useRunning`.)
+ * name of Run's page. (Which state it is in is the engine's one rule, `ProductRuns.standing`, read through
+ * `useRunning`.) One that is up though Relay did not start it is running too, with `note` to say so.
  */
-export function runSaid(product: { state: string; url: string | null } | undefined): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; url?: string } {
+export function runSaid(product: { state: string; url: string | null; outside?: boolean } | undefined): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; url?: string; note?: string } {
   if (product?.state === 'running') {
-    return { tone: 'done', word: 'Running', ...(product.url ? { url: product.url.replace(/^https?:\/\//, '').replace(/\/$/, '') } : {}) };
+    return { tone: 'done', word: 'Running', ...(product.url ? { url: product.url.replace(/^https?:\/\//, '').replace(/\/$/, '') } : {}), ...(product.outside ? { note: 'started outside Relay' } : {}) };
   }
   return product?.state === 'starting' ? { tone: 'work', word: 'Starting' } : product?.state === 'stopping' ? { tone: 'work', word: 'Stopping' } : product?.state === 'failed' ? { tone: 'bad', word: 'Could not start' } : { tone: 'quiet', word: 'Not running' };
+}
+
+/**
+ * How one service of the product stands, in a word and a colour: the one way it is said, on Run's page and on the
+ * service's own. A service that ended by itself with exit code 0 did its job and finished (a one-shot: a migration, an
+ * `-init`): "Finished", quietly, never a red "Stopped". One that ended any other way went wrong (`failed`).
+ */
+export function serviceSaid(service: { state: 'running' | 'stopped' | 'exited' | 'starting' | 'unknown'; exitCode: number | null }): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; failed: boolean } {
+  switch (service.state) {
+    case 'running':
+      return { tone: 'done', word: 'Running', failed: false };
+    case 'starting':
+      return { tone: 'work', word: 'Starting', failed: false };
+    case 'exited':
+      return service.exitCode === 0 ? { tone: 'quiet', word: 'Finished', failed: false } : { tone: 'bad', word: `Stopped${service.exitCode !== null ? ` · exit code ${service.exitCode}` : ''}`, failed: true };
+    default:
+      return { tone: 'quiet', word: 'Stopped', failed: false };
+  }
 }

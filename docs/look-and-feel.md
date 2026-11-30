@@ -65,7 +65,7 @@ for itself:
 
 | Page | In the bar | Under More |
 | --- | --- | --- |
-| Knowledge topic | Quick check, **Read and edit it** | Research it |
+| Knowledge topic | Check it now, **Edit this topic** | Research in depth |
 | Agent | Chat with it (a chat with that agent alone, kept under Earlier chats), **Edit this agent** (the team map is in the Agents list's bar, beside New agent) | |
 | Editing an agent | Edit the file, **Save** | Reset to default, Delete this agent |
 | Editing a knowledge topic | Quick check, **Save** | Research in depth, Delete this topic |
@@ -135,6 +135,34 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
 - "Milestone", beside the zoom, goes to one ("M5 · title"); a finished one unfolds.
 - Fit shows the whole plan and leaves what is folded folded.
 - What the owner unfolded is remembered for the project while the window is open.
+- **An arrow goes around the boxes, never over one** (the owner, 2026-11-30): out of a slice at its right edge,
+  through the gaps between columns and rows, in at the left edge of the slice that needs it. Arrows that share a gap
+  run a little apart. Where they go is one rule, `mapRoutes`.
+
+### The Board
+
+- Four columns, To do, In progress, Failed and Done, that share the whole width of the page.
+- **A card has a fixed shape:** its milestone's tag, its number, its title and how it stands (a failed one, why, in
+  two lines at most). What its agent is doing this minute is never on the card: it is on the slice's own page.
+- **"Start all"**, a small button at the top of To do, builds every planned slice the column shows, in the order
+  they can be built; one that needs another first waits its turn. It is there only while it would start something.
+  Nothing is confirmed: Stop exists.
+
+### Run
+
+- **Its state is the page's name**, said once, with its address beside it. One that is up though Relay did not start
+  it reads "Running · started outside Relay", with Open in browser, Restart and Stop, never Start.
+- Then Services, Your data and How it runs, a short part each. What was added lately is not listed here.
+- **A service that did its job and ended (exit code 0) is "Finished"**, quietly. Red is for one that went wrong.
+
+### A knowledge topic
+
+- **Its files are a narrow list at the left**, one row each: the file's label (its first heading, else a name from
+  its file name) and about how many tokens it is. The list scrolls by itself; the open file is at its right, under
+  its path and Open. Never a row of tabs. A topic of one file has no list.
+- **A link in a file works:** another file of the topic is shown in its place, a file of the project opens in
+  Relay's viewer to read, a web address opens in the browser. A link to a file that is not there is its words with a
+  small "missing" mark.
 
 ### A chat
 
@@ -197,6 +225,8 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `k-proj`, `k-conv`, `k-side` | The Project page: its slim top line, the conversation, the narrow column beside it. Classes only. |
 | `k-acard-q`, `k-own`, `k-deck-*`, `k-rev`, `k-answers` | A question on its card (who asks, the question to four lines); the box for the owner's own words with Send; a deck's head, its Back and Next, the answers to look over, and the answers once sent. Classes only; the rows are the chat's own `k-ask-opt`. |
 | `k-fresh` | The line across a thread where its agent was started fresh. Class only. |
+| `k-files`, `k-flist`, `k-fitem`, `k-fpage` | The files of one thing as a narrow list beside the one that is open (a knowledge topic). Classes only. |
+| `k-missing` | The small mark after a link's words when its file is not there. Class only. |
 | `Code`, `Delta`, `FileRow` | A commit or branch name; lines added and removed; one changed file. |
 | `k-hrow-says`, `k-hrow-new` | The Project page's Done row (stage 5): its line is the slice's one sentence of what it does now, up to two lines; a small dot in Relay's accent before the time while the owner has not opened it. Classes only. |
 | `k-card`, `k-pop`, `k-compose` | Surfaces for a thing with parts of its own: a bordered card with no padding, what opens over the page from a button, and where a message is written. Classes only. |
@@ -282,7 +312,7 @@ Grey is "still to come". Relay's indigo marks what is selected, and the one prim
   suggestion of Relay's own: that is a note in the conversation. A "Needs you" page shows the thing to decide, never
   chat history.
 - **The running state has four words:** "Running", "Starting", "Could not start", "Not running": the same on the
-  Project page's pill and on Run.
+  Project page's pill and on Run. Running is said of a product that is up, whoever started it.
 
 ## Keeping it this way
 

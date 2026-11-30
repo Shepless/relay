@@ -22,7 +22,7 @@ export interface ProjectPageProps {
   /** Plain chats with an agent at work (never the project's own: that is the conversation). */
   chats: Work[];
   /** The product: running and where, or not. */
-  product?: { state: string; url: string | null };
+  product?: { state: string; url: string | null; /** Up, though Relay did not start it. */ outside?: boolean };
   /** The new core as the plan tells it: while Relay moves the project to it, the line at the top says so (`movingSaid`). */
   core?: CoreView;
   /** The agent in charge, whose conversation this is. */
@@ -65,7 +65,7 @@ export function ProjectPage(props: ProjectPageProps) {
       <header className="k-proj-head">
         <ProjectMark project={project} />
         <h1>{project.name}</h1>
-        <button type="button" className="k-hprod" onClick={props.onRun} title="Open Run">
+        <button type="button" className="k-hprod" onClick={props.onRun} title={run.note ? `Open Run · ${run.note}` : 'Open Run'}>
           <span className={`k-map-dot k-map-dot-${run.tone}`} aria-hidden="true" />
           {run.word}
           {run.url ? <span className="k-hprod-url">{run.url}</span> : null}

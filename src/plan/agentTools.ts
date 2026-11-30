@@ -4,6 +4,8 @@ import type { PlanMilestone, PlanSlice } from '../shared/contracts/plan';
 import { MAIN_TARGET } from '../shared/contracts/product';
 import type { HealthReport } from '../shared/contracts/health';
 import type { KnowledgeMap } from '../shared/contracts/knowledge';
+import { sliceStands } from '../shared/planStatus';
+import * as nodePath from 'node:path';
 import type { createPlan } from './PlanService';
 
 /** The knowledge topics, as the Knowledge screen has them (the extension's knowledge part; the app's in stage 1 step 4). */
@@ -37,6 +39,9 @@ export function agentTools(
   /** Opens a file in Relay's viewer for a chat; says why not when the file is nowhere. */
   showFile: (file: string, sessionId: string) => Promise<string | null>,
 ): RelayActions {
+  // The roadmap as agents read it whole (`roadmap_status`, a fresh start's project state): the plan service's own
+  // text, from the plan the screens are drawn from. One place decides where a slice stands, for a screen and a tool alike
+  runtime.roadmapText = (project) => ((root) => (root && nodePath.resolve(root) === nodePath.resolve(project) ? plan.statusText() : undefined))(rootOf());
   const norm = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
   const find = (slice: string): { milestone: PlanMilestone; slice: PlanSlice } | undefined => {
     const want = norm(slice);
@@ -62,7 +67,7 @@ export function agentTools(
     const spec = plan.spec(slice.specPath);
     return [
       `Slice: ${slice.title} (${slice.specPath}), in ${milestone.id}: ${milestone.title}`,
-      `Stands: ${slice.line ?? slice.status}`,
+      `Stands: ${sliceStands(slice)}`,
       ...(slice.blockedOn.length ? [`Waits for: ${slice.blockedOn.join(', ')}`] : []),
       ...(record?.state === 'failed'
         ? [
@@ -96,7 +101,7 @@ export function agentTools(
       copy?.state === 'ready' ? `Its work: in ${copy.path}, on the branch ${copy.branch} (its slices are merged there, then it is merged into ${record?.baseBranch ?? 'the user\'s branch'}).` : 'Its work: it has no folder of its own now.',
       ...section('What was already tried', (record?.failure?.tried ?? []).map((tried) => `- ${tried.agent}: ${tried.said}`)),
       ...(record?.failure?.output ? ['', 'The end of the output of what failed:', '```', record.failure.output, '```'] : []),
-      ...section('Its slices, in order', milestone.slices.map((slice) => `- ${slice.specPath}: ${slice.title}. ${slice.line ?? slice.status}`)),
+      ...section('Its slices, in order', milestone.slices.map((slice) => `- ${slice.specPath}: ${slice.title}. ${sliceStands(slice)}`)),
       ...(milestone.slices.length ? [] : ['', 'It has no slices yet. Add them with slice_save.']),
     ].join('\n');
   };
@@ -239,7 +244,7 @@ export function agentTools(
         return said(
           [
             view.recipe ? `Started with: ${view.recipe.start}` : `Relay does not know how to run this project yet${view.problem ? `: ${view.problem}` : '.'}`,
-            view.run ? `Now: ${titleOf(view.run.target)} is ${view.run.state}${view.run.url ? ` at ${view.run.url}` : ''}${view.run.reason ? ` (${view.run.reason})` : ''}.` : 'Now: nothing is running.',
+            view.run ? `Now: ${titleOf(view.run.target)} is ${view.run.state}${view.run.outside ? ' (started outside Relay)' : ''}${view.run.url ? ` at ${view.run.url}` : ''}${view.run.reason ? ` (${view.run.reason})` : ''}.` : 'Now: nothing is running.',
             ...section('What can be started (give the part before the colon as target)', view.targets.map((target) => `- ${target.key}: ${target.title}`)),
           ].join('\n'),
         );

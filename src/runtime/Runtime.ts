@@ -154,7 +154,7 @@ export interface RuntimeDeps {
   toolNameFor?(runnerKind: string): string | undefined;
   /** Reads Codex's own record of its limits. Replaced in tests. */
   readCodexUsage?(): Promise<UsageLimit[] | undefined>;
-  /** The roadmap's status as text, for the roadmap_status tool. */
+  /** The roadmap's status as text, where no host gives it from its plan (`Runtime.roadmapText`): an engine run by itself, in a test. */
   roadmapStatus?(folder: string): string;
   /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
@@ -314,6 +314,12 @@ export class Runtime {
   readonly tools: ToolContext;
   /** What Relay's screens can do, offered to agents as tools: set by the host once its own parts exist. */
   relayActions: RelayActions | undefined;
+  /**
+   * The roadmap as agents are told it, for a project: set by the host from the plan its screens are drawn from
+   * (`planStatusText` in src/shared/planStatus.ts), so the `roadmap_status` tool and a fresh start's project state
+   * can never say other than the Board does. Undefined for a folder that is not the host's project.
+   */
+  roadmapText: ((project: string) => string | undefined) | undefined;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
   private readonly riskRulesOf: (project: string) => RiskRules;
@@ -354,6 +360,8 @@ export class Runtime {
   private readonly handlers: Handlers;
 
   constructor(deps: RuntimeDeps) {
+    // (the roadmap as agents are told it: the host's, written from the plan its screens show; without a host, what the engine was given)
+    const roadmapOf = (project: string | undefined): string | undefined => (project ? (this.roadmapText?.(project) ?? deps.roadmapStatus?.(project)) : undefined);
     this.gitRunner = deps.git ?? new NodeGitRunner();
     this.openProjects = () => deps.projects?.() ?? [];
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
@@ -429,7 +437,7 @@ export class Runtime {
       },
       asideFor: (session) => this.projectChats.untold(session.id),
       // (for an agent started fresh in a chat: the roadmap and where each slice stands, as its own tool would read it)
-      stateFor: (session) => (session.cwd ? deps.roadmapStatus?.(session.cwd) : undefined),
+      stateFor: (session) => roadmapOf((session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? undefined),
       mcpServersFor: (session) => [
         ...(deps.mcpServersFor?.(session) ?? []),
         ...(deps.mcpServer && this.toolServer.listening
@@ -1035,7 +1043,7 @@ export class Runtime {
         },
         roadmapStatus: (caller) => {
           const session = this.journal.getSession(caller);
-          return session ? ok({ roadmap: deps.roadmapStatus?.(projectOf(session)) ?? 'This project has no roadmap.' }) : refuse('not_found', 'unknown session');
+          return session ? ok({ roadmap: roadmapOf(projectOf(session)) ?? 'This project has no roadmap.' }) : refuse('not_found', 'unknown session');
         },
         writeReport: (caller, input) => {
           const session = this.journal.getSession(caller);
@@ -1580,7 +1588,8 @@ export class Runtime {
         }
         return { problem };
       },
-      'product.get': (params) => this.product.view(params.project),
+      // (looked at as it is asked: one started outside Relay is running too, `ProductRuns.standing`)
+      'product.get': (params) => this.product.seen(params.project),
       'product.start': (params) => this.product.start(params.project, params.target),
       'product.stop': (params) => this.product.stop(params.project),
       'product.log': (params) => ({ log: this.product.logOf(params.project) }),

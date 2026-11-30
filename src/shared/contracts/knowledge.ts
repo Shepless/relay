@@ -59,13 +59,20 @@ export const topicEditSchema = z.object({
     reviewers: z.array(z.string()),
   }),
   /** Its files: each with where it is on disk, so it can be opened in place. */
-  files: z.array(z.object({ rel: z.string(), heading: z.string(), tokens: z.number(), path: z.string().optional() })),
+  files: z.array(z.object({ rel: z.string(), heading: z.string(), /** What it is called in the topic's list of files: its first heading, else a name from its file name (`fileLabels`). Never its first line. */ label: z.string().optional(), tokens: z.number(), path: z.string().optional() })),
   owners: z.array(z.string()),
   /** Every agent, for the "who must review" choices. */
   agents: z.array(z.string()),
   upkeep: upkeepStateSchema,
 });
 export type TopicEdit = z.infer<typeof topicEditSchema>;
+
+/**
+ * Where one link in a topic's file goes (`resolveTopicLinks`): the web; another file of the topic (`rel`); a file of
+ * the project to open in Relay's viewer (`path`); a file that is not there; or nothing to open.
+ */
+export const topicLinkSchema = z.object({ href: z.string(), to: z.enum(['web', 'topic', 'file', 'missing', 'none']), rel: z.string().optional(), path: z.string().optional() });
+export type TopicLink = z.infer<typeof topicLinkSchema>;
 
 export const knowledgeMapSchema = z.object({
   topics: z.array(knowledgeTopicSchema),

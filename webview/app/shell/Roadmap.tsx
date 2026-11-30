@@ -1,18 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
+import { BaseEdge, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { milestoneProgress } from '../../../src/shared/needs';
 import { CheckBadge, Select } from '../kit';
 import { milestoneStanding } from '../../../src/shared/needs';
 import { ACTION_WORD, actionOf, boardColumnOf, milestoneDone, milestoneNow, standingOf, tagOf, type SliceEntry } from './model';
-
-/** A slice's box, and the room between boxes and around a milestone's slices. */
-const W = 210;
-const H = 90;
-const GAP_X = 56;
-const GAP_Y = 14;
-const PAD = 20;
-const HEAD = 46;
+// (a slice's box and the room around it: the canvas's one set of sizes, which the arrows are routed by)
+import { GAP_X, GAP_Y, H, HEAD, PAD, W, mapRoutes, pathOf, type Point } from './mapRoutes';
 /** A milestone on one line (folded, or not planned yet) is this wide, and an open one at least this wide. */
 const LINE_W = 782;
 /** The room between two milestones, and what an open one has more of, above and below. */
@@ -96,7 +90,16 @@ function SliceBox({ data }: NodeProps<Node<SliceData>>) {
   );
 }
 
+/**
+ * An arrow between two slices: the line `mapRoutes` gave it, around the boxes and never over one. (Where the canvas
+ * itself would draw it, straight between the two, is not used.)
+ */
+function RoutedEdge({ data, markerEnd, style }: EdgeProps<Edge<{ points: Point[] }>>) {
+  return <BaseEdge path={pathOf(data?.points ?? [])} markerEnd={markerEnd} style={style} />;
+}
+
 const TYPES = { milestone: MilestoneBox, slice: SliceBox };
+const EDGES = { routed: RoutedEdge };
 
 const NONE: ReadonlySet<string> = new Set();
 
@@ -189,7 +192,8 @@ export interface RoadmapMapProps {
 /**
  * The Roadmap (the owner, 2026-11-27): the whole plan on one canvas, to move around by dragging and to zoom with a
  * pinch, ⌘ and the wheel, or − / + / Fit. Each milestone is a box, its slices inside it and arrows to what each
- * unlocks; the open slice's arrows are lit. A milestone's name zooms to it.
+ * unlocks, which go around the boxes and never over one (`mapRoutes`); the open slice's arrows are lit. A milestone's
+ * name zooms to it.
  *
  * Readable on a real plan (the owner, 2026-11-29; docs/design/mockups/first-use-fixes.html, screens C): it opens at
  * 100% on the milestone under way, never fitted to everything. A finished milestone is one line, with an arrow to
@@ -238,24 +242,16 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
     const style = getComputedStyle(document.documentElement);
     const lit = style.getPropertyValue('--accent').trim() || '#8f8fff';
     const plain = style.getPropertyValue('--r-faint').trim() || '#707070';
-    const out: Edge[] = [];
-    for (const milestone of milestones) {
-      for (const slice of milestone.slices) {
-        for (const need of slice.needs) {
-          // (an arrow is drawn between two slices that are both on the canvas: none into or out of a folded milestone)
-          if (!layout.at.has(need) || !layout.at.has(slice.specPath)) {
-            continue;
-          }
-          const before = byPath.get(need);
-          const after = byPath.get(slice.specPath);
-          // (still to come: the slice it needs is not in yet, and this one is not done)
-          const waiting = !!before && !!after && boardColumnOf(before) !== 'done' && boardColumnOf(after) !== 'done';
-          const how = picked === need ? 'k-map-edge-out' : picked === slice.specPath ? 'k-map-edge-in' : waiting ? 'k-map-edge-wait' : '';
-          out.push({ id: `${need}->${slice.specPath}`, source: need, target: slice.specPath, type: 'default', className: `k-map-edge ${how}`, zIndex: how === 'k-map-edge-out' ? 3 : 2, markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: how ? lit : plain }, focusable: false, selectable: false });
-        }
-      }
-    }
-    return out;
+    // (an arrow is drawn between two slices that are both on the canvas: none into or out of a folded milestone. Each
+    // goes around the boxes, through the gaps between them: `mapRoutes`, the one place that says where)
+    return mapRoutes(milestones, layout).map((route): Edge => {
+      const before = byPath.get(route.from);
+      const after = byPath.get(route.to);
+      // (still to come: the slice it needs is not in yet, and this one is not done)
+      const waiting = !!before && !!after && boardColumnOf(before) !== 'done' && boardColumnOf(after) !== 'done';
+      const how = picked === route.from ? 'k-map-edge-out' : picked === route.to ? 'k-map-edge-in' : waiting ? 'k-map-edge-wait' : '';
+      return { id: route.id, source: route.from, target: route.to, type: 'routed', data: { points: route.points }, className: `k-map-edge ${how}`, zIndex: how === 'k-map-edge-out' ? 3 : 2, markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: how ? lit : plain }, focusable: false, selectable: false };
+    });
   }, [milestones, layout, byPath, picked]);
 
   const fit = (band?: { x: number; y: number; w: number; h: number }) => {
@@ -361,6 +357,7 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
           nodes={nodes}
           edges={edges}
           nodeTypes={TYPES}
+          edgeTypes={EDGES}
           // (it opens at 100% on the milestone under way, `onInit`; Fit can show a long plan whole)
           onInit={onInit}
           minZoom={0.1}

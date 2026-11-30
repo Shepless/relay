@@ -328,6 +328,7 @@ export function screenRequests(parts: ScreenParts) {
     'host.knowledge.get': async () => knowledge.get(),
     'host.knowledge.read': async ({ name }: { name: string }) => knowledge.read(name),
     'host.knowledge.save': async ({ name, settings: chosen }: { name: string; settings: TopicEdit['settings'] }) => knowledge.save(name, chosen),
+    'host.knowledge.links': async ({ name, rel, hrefs }: { name: string; rel: string; hrefs: string[] }) => ({ links: knowledge.links(name, rel, hrefs) }),
     'host.knowledge.openFile': async ({ name, rel }: { name: string; rel: string }) => (await knowledge.openFile(name, rel), {}),
     'host.knowledge.addFile': async ({ name }: { name: string }) => ({ problem: await knowledge.addFile(name) }),
     'host.knowledge.remove': async ({ name }: { name: string }) => ({ removed: await knowledge.remove(name) }),

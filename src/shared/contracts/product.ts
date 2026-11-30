@@ -43,6 +43,11 @@ export const productRunSchema = z.object({
   /** It runs on a copy of the owner's content (a milestone's trial run, when the recipe says where the content is). */
   copied: z.boolean(),
   startedAt: z.number(),
+  /**
+   * It is up though Relay did not start it (`ProductRuns.standing`): its services run, or something answers at its
+   * address. Said as "Running · started outside Relay"; when it started is not known (`startedAt` is 0).
+   */
+  outside: z.boolean().optional(),
 });
 export type ProductRun = z.infer<typeof productRunSchema>;
 

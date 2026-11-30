@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { useClock } from '../ui';
 import { MAIN_TARGET, type ProductService } from '../../../src/shared/contracts/product';
 import type { Bridge } from '../bridge';
 import { ActionBar, PageTitle } from '../inside';
 import { About, BarActions, Button, Code, Facts, Label, Setting, Settings, Switch } from '../kit';
 import type { Running } from '../next/RunControl';
 import { useView } from '../views';
-import { runSaid, type SliceEntry } from './model';
-import { DoneRows } from './Home';
+import { runSaid, serviceSaid } from './model';
 import { StatusDot } from './Slices';
 
 /**
  * Run (named Product until 2026-11-29; docs/plans/relay-app.md, B.3a and B.3b; the approved design's Product screens): each project's running
  * product has its own place: one page (the owner, 2026-11-29), its state said once with Open in browser, Restart and
- * Start or Stop; what is new in it; its services; your data; how it runs. A service's live log, the backups with
- * Restore, and how it runs in full each open in place, with a way back.
+ * Start or Stop; its services; your data; how it runs. A service's live log, the backups with Restore, and how it runs
+ * in full each open in place, with a way back.
+ *
+ * Whether it runs is the engine's one rule (`ProductRuns.standing`): one started outside Relay is running too
+ * ("Running · started outside Relay"), with Open, Restart and Stop, never Start. What was added lately is not listed
+ * here (the owner, 2026-11-30): that is the Project page's Done.
  */
 export type ProductPick = { page: 'overview' } | { page: 'how' } | { page: 'backups' } | { page: 'service'; name: string };
 
@@ -24,8 +26,6 @@ export interface ProductActions {
   backupNow(): Promise<void>;
   restore(id: string): Promise<void>;
   restartService(name: string): Promise<void>;
-  /** Opens a slice's own page. */
-  openSlice(specPath: string): void;
 }
 
 /** The address without its scheme: "127.0.0.1:3000". */
@@ -39,12 +39,9 @@ const dayOf = (at: number) => {
   return `${same(date, today) ? 'Today' : same(date, yesterday) ? 'Yesterday' : date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} ${timeOf(at)}`;
 };
 const sizeOf = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${Math.round(bytes / 1e6)} MB` : bytes >= 1e3 ? `${Math.round(bytes / 1e3)} KB` : `${bytes} bytes`);
-const toneOf = (state: ProductService['state']) => (state === 'running' ? 'done' : state === 'exited' ? 'bad' : state === 'starting' ? 'work' : 'quiet');
-const serviceSays = (service: ProductService) => (service.state === 'running' ? 'Running' : service.state === 'exited' ? `Stopped${service.exitCode !== null ? ` · exit code ${service.exitCode}` : ''}` : service.state === 'starting' ? 'Starting' : 'Stopped');
 
 /** Run: its one page, and the pages it opens in place (a service, the backups, how it runs). */
-export function ProductPage({ bridge, project, running, services, picked, onPick, act, entries, now: given }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions; entries: SliceEntry[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
-  const now = useClock(given);
+export function ProductPage({ bridge, project, running, services, picked, onPick, act }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions }) {
   const view = running.view;
   if (!view) {
     return <p className="rl-muted rl-mid">Loading…</p>;
@@ -93,18 +90,15 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
       </>
     );
   }
-  // Overview: the one page (the owner, 2026-11-29): its state once, with its buttons; then what is new in it, its
-  // services, your data and how it runs, a short part each, whose details open in place
+  // Overview: the one page (the owner, 2026-11-29): its state once, with its buttons; then its services, your data
+  // and how it runs, a short part each, whose details open in place
   const state = running.now.state;
   const on = state === 'running';
   const run = view.run;
   // (the same word as the pill on the Project page: the one way the running state is said, `runSaid`)
-  const { word } = runSaid({ state, url: null });
-  // (a run's time is when it last started or stopped: running, what came in since it started; stopped, since it ran)
-  const since = run?.startedAt;
-  const fresh = entries
-    .filter((entry) => entry.phase === 'done' && (entry.slice.record?.mergedAt ?? entry.at ?? 0) > (since ?? now - 7 * 86_400_000))
-    .sort((a, b) => (b.slice.record?.mergedAt ?? b.at ?? 0) - (a.slice.record?.mergedAt ?? a.at ?? 0));
+  const { word, note } = runSaid({ state, url: null, outside: on && run?.outside });
+  // (the services that went wrong: one that finished its job is not one of them, `serviceSaid`)
+  const failed = services.filter((service) => serviceSaid(service).failed);
   const backups = view.backups ?? [];
   const knows = !!view.recipe.content?.length || !!view.recipe.backup;
   return (
@@ -115,7 +109,7 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
           on ? (
             <span className="k-line">
               {run?.url ? <Code>{hostOf(run.url)}</Code> : null}
-              {run?.startedAt ? <span className="rl-muted">since {timeOf(run.startedAt)}</span> : null}
+              {note ? <span className="rl-muted">{note}</span> : run?.startedAt ? <span className="rl-muted">since {timeOf(run.startedAt)}</span> : null}
             </span>
           ) : undefined
         }
@@ -149,20 +143,14 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
           </div>
         </section>
       ) : null}
-      {services.some((service) => service.state === 'exited') && on ? (
+      {failed.length && on ? (
         <section className="k-box k-box-bad">
-          <h3>{services.filter((service) => service.state === 'exited').map((service) => service.name).join(', ')} stopped</h3>
+          <h3>{failed.map((service) => service.name).join(', ')} stopped</h3>
           <p className="rl-muted">The rest of the product is running. Its log says why it stopped.</p>
           <div className="k-line">
-            <BarActions actions={[{ label: 'See its log', run: () => onPick({ page: 'service', name: services.find((service) => service.state === 'exited')?.name as string }) }]} />
+            <BarActions actions={[{ label: 'See its log', run: () => onPick({ page: 'service', name: failed[0].name }) }]} />
           </div>
         </section>
-      ) : null}
-      {fresh.length ? (
-        <>
-          <Label>{on ? 'Added since it started' : since ? 'New since it last ran' : 'Added in the last 7 days'}</Label>
-          <DoneRows rows={fresh.map((entry) => ({ entry, open: () => act.openSlice(entry.slice.specPath) }))} now={now} />
-        </>
       ) : null}
       {services.length ? (
         <>
@@ -170,10 +158,10 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
           <div className="rl-tiles">
             {services.map((service) => (
               <button type="button" key={service.name} className="rl-tile" title="Its state and live log" onClick={() => onPick({ page: 'service', name: service.name })}>
-                <StatusDot tone={toneOf(service.state)} />
+                <StatusDot tone={serviceSaid(service).tone} />
                 <span className="rl-mono">{service.name}</span>
                 {service.port ? <span className="rl-mono">:{service.port}</span> : null}
-                <span className="rl-muted">{serviceSays(service)}</span>
+                <span className="rl-muted">{serviceSaid(service).word}</span>
               </button>
             ))}
           </div>
@@ -213,6 +201,7 @@ function ServicePage({ bridge, project, service, running, act }: { bridge: Bridg
     }
   }, [follow, log]);
   const run = running.view?.run;
+  const stands = serviceSaid(service);
   return (
     <>
       <PageTitle>{service.name}</PageTitle>
@@ -220,9 +209,9 @@ function ServicePage({ bridge, project, service, running, act }: { bridge: Bridg
         <BarActions actions={[{ label: 'Restart', run: () => act.restartService(service.name) }]} />
       </ActionBar>
       <About where={`${project} · ${service.name === 'app' ? 'the product, as one service' : 'a service of the product'}`} heading={service.name} />
-      {service.state === 'exited' ? (
+      {stands.failed ? (
         <section className="k-box k-box-bad">
-          <h3>Stopped{service.exitCode !== null ? ` · exit code ${service.exitCode}` : ''}</h3>
+          <h3>{stands.word}</h3>
           <p className="rl-muted">Its log below says why. Restart starts it again.</p>
         </section>
       ) : null}
@@ -231,8 +220,8 @@ function ServicePage({ bridge, project, service, running, act }: { bridge: Bridg
           [
             'State',
             <span key="state" className="k-line">
-              <StatusDot tone={toneOf(service.state)} />
-              {serviceSays(service)}
+              <StatusDot tone={stands.tone} />
+              {stands.word}
             </span>,
           ],
           ...(service.port ? ([['Port', <Code key="port">{String(service.port)}</Code>]] as [string, ReactElement][]) : []),

@@ -1,10 +1,10 @@
 import { Button, IconButton } from '../Button';
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
-import { About, BarActions, Panel, Tabs } from '../kit';
-import { Markdown } from '../Markdown';
-import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
+import { About, BarActions, Label, Panel } from '../kit';
+import { Markdown, linksIn } from '../Markdown';
+import type { TopicEdit, TopicLink } from '../../../src/shared/contracts/knowledge';
 import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Choice, Field, YesNo } from '../team/AgentEditor';
@@ -56,47 +56,122 @@ export function topicSentences(topic: TopicEdit, settings: Settings, used?: numb
   ].filter(Boolean);
 }
 
-/** A topic's file as it reads: its text, without its front matter, as a page. */
-function TopicText({ bridge, path }: { bridge: Bridge; path: string }) {
-  const [text, setText] = useState<string | null | undefined>();
+/** Where one of the file's links goes, as the page acts on it. */
+export interface TopicLinkActions {
+  /** Shows another file of the topic in this one's place. */
+  show(rel: string): void;
+  /** Opens a file of the project in Relay's viewer, to read. */
+  openPath(path: string): void;
+  /** Opens an address in the browser. */
+  openWeb(url: string): void;
+}
+
+/** What a click on a link does, and which links are only words, from where the host says each goes (`resolveTopicLinks`). */
+export function linkActions(links: readonly TopicLink[], act: TopicLinkActions): { plain: Map<string, 'missing' | 'text'>; follow(href: string): void } {
+  const byHref = new Map(links.map((link) => [link.href, link]));
+  return {
+    plain: new Map(links.filter((link) => link.to === 'missing' || link.to === 'none').map((link) => [link.href, link.to === 'missing' ? ('missing' as const) : ('text' as const)])),
+    // (a link not looked up yet does nothing: the page never goes anywhere by itself)
+    follow: (href) => {
+      const link = byHref.get(href);
+      if (link?.to === 'topic' && link.rel) {
+        act.show(link.rel);
+      } else if (link?.to === 'file' && link.path) {
+        act.openPath(link.path);
+      } else if (link?.to === 'web') {
+        act.openWeb(href);
+      }
+    },
+  };
+}
+
+/** A topic's file as it reads: its text, without its front matter, as a page. Its links work (see `linkActions`). */
+export function TopicText({ text, links, act }: { text: string; links: readonly TopicLink[]; act: TopicLinkActions }) {
+  const acts = useRef(act);
+  acts.current = act;
+  // (the same map and the same function until the links are looked up again: the text is not drawn again for nothing)
+  const { plain, follow } = useMemo(() => linkActions(links, { show: (rel) => acts.current.show(rel), openPath: (path) => acts.current.openPath(path), openWeb: (url) => acts.current.openWeb(url) }), [links]);
+  return (
+    <div className="topic-text">
+      <Markdown text={text} onLink={follow} plainLinks={plain} />
+    </div>
+  );
+}
+
+/** One of a topic's files, read from the host with where its links go. */
+function TopicFile({ bridge, topic, rel, path, act }: { bridge: Bridge; topic: string; rel: string; path: string; act: TopicLinkActions }) {
+  const [read, setRead] = useState<{ path: string; text: string | null; links: TopicLink[] } | undefined>();
   useEffect(() => {
     let current = true;
-    void bridge.host('host.viewer.read', { file: path }).then((answer) => current && setText(answer.ok ? answer.value.text : null));
+    void bridge.host('host.viewer.read', { file: path }).then(async (answer) => {
+      const text = answer.ok && answer.value.text !== null ? answer.value.text.replace(/^---\n[\s\S]*?\n---\n/, '') : null;
+      if (!current) {
+        return;
+      }
+      // (shown at once; its links work a moment later, when the host has said where each goes)
+      setRead({ path, text, links: [] });
+      const hrefs = text ? linksIn(text) : [];
+      const found = hrefs.length ? await bridge.host('host.knowledge.links', { name: topic, rel, hrefs: hrefs.slice(0, 500) }) : undefined;
+      if (current && found?.ok) {
+        setRead({ path, text, links: found.value.links });
+      }
+    });
     return () => {
       current = false;
     };
-  }, [bridge, path]);
-  if (text === undefined) {
+  }, [bridge, topic, rel, path]);
+  if (!read || read.path !== path) {
     return <p className="k-hint">Reading it…</p>;
   }
-  return text === null ? <p className="k-hint">This file could not be read here.</p> : <div className="topic-text"><Markdown text={text.replace(/^---\n[\s\S]*?\n---\n/, '')} /></div>;
+  return read.text === null ? <p className="k-hint">This file could not be read here.</p> : <TopicText text={read.text} links={read.links} act={act} />;
 }
 
 /**
- * A topic, read (the owner, 2026-11-29): what agents are told comes first, as it reads, a tab for each of its files;
- * what it covers and when it is given are a few sentences above it. Edit turns the page into the form.
+ * A topic, read (the owner, 2026-11-29): what agents are told comes first, as it reads; what it covers and when it is
+ * given are a few sentences above it. Edit turns the page into the form.
+ *
+ * Its files are a narrow list at the left, one row each, that scrolls by itself, with the one that is open at its
+ * right (the owner, 2026-11-30: never tabs, which wrapped over many rows). A file is called by its label, decided by
+ * the host in one place (`fileLabels`: its first heading, else a name from its file name), with about how many tokens
+ * it is at the end of its row. A topic of one file has no list.
  */
-export function TopicRead({ bridge, topic, settings, used, onOpenFile }: { bridge?: Bridge; topic: TopicEdit; settings: Settings; used?: number; onOpenFile(rel: string): void }) {
-  const [shown, setShown] = useState(0);
-  const file = topic.files[Math.min(shown, topic.files.length - 1)];
+export function TopicRead({ bridge, topic, settings, used, onOpenFile, onOpenPath }: { bridge?: Bridge; topic: TopicEdit; settings: Settings; used?: number; onOpenFile(rel: string): void; /** Opens a file of the project a link points at, in Relay's viewer. */ onOpenPath?(path: string): void }) {
+  const [shown, setShown] = useState<string | undefined>();
+  const file = topic.files.find((one) => one.rel === shown) ?? topic.files[0];
+  const many = topic.files.length > 1;
+  const act: TopicLinkActions = { show: setShown, openPath: (path) => onOpenPath?.(path), openWeb: (url) => void bridge?.host('host.openExternal', { url }) };
+  const page = file ? (
+    <div className="k-fpage">
+      <div className="k-line topic-file-line">
+        {/* (how large it is, said once: on its row when there is a list, else here) */}
+        <span className="k-hint">{many ? file.rel : `${file.rel} · about ${tokens(file.tokens)} tokens`}</span>
+        <Button size="sm" onClick={() => onOpenFile(file.rel)}>
+          Open
+        </Button>
+      </div>
+      {bridge && file.path ? <TopicFile bridge={bridge} topic={topic.name} rel={file.rel} path={file.path} act={act} /> : null}
+    </div>
+  ) : null;
   return (
     <>
       <p className="topic-says">{topicSentences(topic, settings, used).join(' · ')}.</p>
-      {topic.files.length > 1 ? <Tabs label="Its files" tabs={topic.files.map((one, index) => ({ id: String(index), label: one.heading || one.rel }))} value={String(Math.min(shown, topic.files.length - 1))} onChange={(id) => setShown(Number(id))} /> : null}
-      {file ? (
-        <>
-          <div className="k-line topic-file-line">
-            <span className="k-hint">
-              {file.rel} · about {tokens(file.tokens)} tokens
-            </span>
-            <Button size="sm" onClick={() => onOpenFile(file.rel)}>
-              Open
-            </Button>
-          </div>
-          {bridge && file.path ? <TopicText bridge={bridge} path={file.path} /> : null}
-        </>
+      {many && file ? (
+        <div className="k-files">
+          <nav className="k-flist" aria-label="Its files">
+            <Label end="tokens">Its files</Label>
+            {topic.files.map((one) => (
+              <button type="button" key={one.rel} className="k-fitem" aria-current={one.rel === file.rel ? 'true' : undefined} title={one.rel} onClick={() => setShown(one.rel)}>
+                <span className="k-fitem-name">{one.label ?? one.rel}</span>
+                <span className="k-fitem-n" title={`about ${tokens(one.tokens)} tokens`}>
+                  {tokens(one.tokens)}
+                </span>
+              </button>
+            ))}
+          </nav>
+          {page}
+        </div>
       ) : (
-        <p className="k-hint">No files yet. Edit adds one.</p>
+        (page ?? <p className="k-hint">No files yet. Edit adds one.</p>)
       )}
     </>
   );
@@ -274,7 +349,7 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing, used 
           onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))}
         />
       ) : (
-        <TopicRead bridge={bridge} topic={topic} settings={settings} used={used} onOpenFile={openFile} />
+        <TopicRead bridge={bridge} topic={topic} settings={settings} used={used} onOpenFile={openFile} onOpenPath={(file) => (inside?.openFile ? inside.openFile(file) : void bridge.host('host.openFile', { path: file }))} />
       )}
       <ActionBar>
         <BarActions

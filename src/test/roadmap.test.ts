@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
-  deriveSliceStatus, findSlice, formatRoadmapStatus, rollUpMilestone, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
+  deriveSliceStatus, findSlice, rollUpMilestone, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
   outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem, withoutMilestone, withoutSliceLine,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
@@ -184,7 +184,7 @@ suite('Roadmap', () => {
     assert.deepStrictEqual([word('horizon', ['draft', 'agreed']), word('active', ['building', 'draft']), word('active', ['verified', 'draft'], 1), word('scoped', ['shipped', 'verified'], 2)], ['Ready to build', 'Being built', 'In progress', 'Done']);
     const root = tmp();
     write(root, '.relay/roadmap.md', '# Calc\n\n## sci: Scientific\n\n- Status: active\n');
-    assert.match(formatRoadmapStatus(loadWorkspaceRoadmap(root)), /## sci: Scientific \[Needs planning\]\n\n_No slices yet\. It needs planning/);
+    assert.deepStrictEqual(loadWorkspaceRoadmap(root).milestones.map((m) => [m.id, milestoneStanding(m).label]), [['sci', 'Needs planning']]);
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -397,13 +397,7 @@ suite('Roadmap', () => {
     rm = loadWorkspaceRoadmap(root, { receipts: [{ ...verified, headSha: 'aaaaaaa' }], isAncestorOfMain: () => true });
     assert.strictEqual(statuses()![0], 'verified');
 
-    const text = formatRoadmapStatus(rm, [verified]);
-    assert.match(text, /# Demo Roadmap/);
-    assert.match(text, /## v2: Live work \[In progress\]/);
-    assert.match(text, /Can start now: `03-cockpit.md`/);
-    assert.match(text, /Recent run receipts/);
-    assert.ok(!text.includes('Edited after sign-off'), 'spec bodies stay out of the status');
-    assert.match(formatRoadmapStatus(loadWorkspaceRoadmap(tmp())), /no roadmap yet/);
+    // (the roadmap as agents are told it is written from the plan the screens show: src/shared/planStatus.ts, tested in src/plan/planStatus.test.ts)
   });
 
   test('missing specs and unknown dependencies are errors, not throws; unlinked milestone roadmaps are found', () => {
@@ -644,9 +638,6 @@ suite('Roadmap', () => {
     assert.deepStrictEqual(bs.receipt!.acceptance, { met: 2, total: 2 });
     const plain = roadmapBoardModel(loadWorkspaceRoadmap(root, { receipts: [{ ...r, acceptance: undefined }] }));
     assert.ok(!('acceptance' in plain.milestones.find(m => m.id === 'v2')!.slices[0].receipt!), 'a receipt without results has no counts');
-    const text = formatRoadmapStatus(rm, [r]);
-    assert.match(text, /`\.relay\/milestones\/v2-live\/01-journal\.md` — Journal.*; acceptance 2\/2/);
-    assert.match(text, /- .* · acceptance 2\/2/);
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
   });

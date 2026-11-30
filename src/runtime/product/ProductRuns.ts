@@ -47,6 +47,8 @@ export class ProductRuns {
   private readonly busy = new Map<string, Promise<unknown>>();
   /** The projects whose product is being started or stopped right now, by this Relay. */
   private readonly working = new Set<string>();
+  /** The projects whose product was last seen up though Relay did not start it (`standing`). */
+  private readonly outside = new Set<string>();
 
   constructor(private readonly deps: ProductRunsDeps) {}
 
@@ -72,13 +74,68 @@ export class ProductRuns {
     return [{ key: MAIN_TARGET, title: 'main (what is merged)', kind: 'main' as const }];
   }
 
-  view(project: string): ProductView {
+  /** Relay's own record of its last start or stop of the product: what it did, not whether the product is up. */
+  private own(project: string): ProductRun | null {
     let row = this.row(project);
     // Left as starting or stopping by a Relay that was closed in the middle of it: nothing is doing that now, so it is not said to be
     if (row && (row.state === 'starting' || row.state === 'stopping') && !this.working.has(project)) {
       row = { ...row, state: row.state === 'starting' ? 'failed' : 'stopped', reason: row.state === 'starting' ? 'Relay was closed while it was starting' : null };
     }
-    return { ...this.recipe(project), targets: this.targets(project), run: row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt } : null, backups: this.backups(project) };
+    return row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt } : null;
+  }
+
+  /**
+   * The product as every screen and tool is shown it: Relay's own run of it; or, when Relay is not running it and it
+   * was last seen up all the same (`standing`), running, started outside Relay. Read without looking again: `seen`
+   * looks first.
+   */
+  view(project: string): ProductView {
+    const { recipe, problem } = this.recipe(project);
+    const own = this.own(project);
+    const busy = own?.state === 'running' || own?.state === 'starting' || own?.state === 'stopping';
+    const run: ProductRun | null = recipe && !busy && this.outside.has(project) ? { target: MAIN_TARGET, state: 'running', url: recipe.url ?? null, reason: null, copied: false, startedAt: 0, outside: true } : own;
+    return { recipe, problem, targets: this.targets(project), run, backups: this.backups(project) };
+  }
+
+  /** The product as it is shown, looked at now (`standing`): what the Run page, the Project page's pill and the agents' tool read. */
+  async seen(project: string): Promise<ProductView> {
+    await this.standing(project);
+    return this.view(project);
+  }
+
+  /**
+   * Whether the product is up, and whether it was started outside Relay: THE one rule, for the Run page (which then
+   * says "Running · started outside Relay" and offers Open, Restart and Stop, never Start) and for the backup taken
+   * before a merge (`isRunning`).
+   *
+   * - Relay's own run of it is running or starting: up, and Relay's.
+   * - Else it is up when something listens at its address, or (Docker Compose) one of its services runs.
+   * - It is said to be started outside Relay when it is up and Relay is not stopping it; after a start of Relay's own
+   *   that failed, only when its address answers (a failed start can leave some services up: that is not the product
+   *   running).
+   */
+  async standing(project: string): Promise<{ up: boolean; outside: boolean }> {
+    const { recipe } = this.recipe(project);
+    const state = this.own(project)?.state;
+    let found = { up: false, outside: false };
+    if (state === 'running' || state === 'starting') {
+      found = { up: true, outside: false };
+    } else if (recipe) {
+      const answers = !!(await this.portHolder(recipe.url));
+      const serving = !answers && COMPOSE.test(recipe.start) && (await this.composeServices(project))?.some((service) => service.state === 'running' || service.state === 'starting') === true;
+      found = { up: answers || serving, outside: state !== 'stopping' && (answers || (serving && state !== 'failed')) };
+    }
+    // (kept, so what is shown without looking again says the same; told when it changes, so the screens read it again)
+    if (found.outside !== this.outside.has(project)) {
+      if (found.outside) {
+        this.outside.add(project);
+      } else {
+        this.outside.delete(project);
+      }
+      this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
+      this.deps.log.info('product.outside', { up: found.outside });
+    }
+    return found;
   }
 
   /** The output of the last start or stop, to read when it failed. */
@@ -208,20 +265,9 @@ export class ProductRuns {
     return null;
   }
 
-  /**
-   * Whether the product is up: Relay's own run of it says so, or one of its services does (Docker Compose's own
-   * word), or something listens at its address (one started outside Relay).
-   */
+  /** Whether the product is up, whoever started it: the one rule's answer (`standing`). */
   async isRunning(project: string): Promise<boolean> {
-    const { recipe } = this.recipe(project);
-    const state = this.view(project).run?.state;
-    if (state === 'running' || state === 'starting') {
-      return true;
-    }
-    if (recipe && COMPOSE.test(recipe.start) && (await this.services(project)).some((service) => service.state === 'running' || service.state === 'starting')) {
-      return true;
-    }
-    return !!(await this.portHolder(recipe?.url));
+    return (await this.standing(project)).up;
   }
 
   /**
@@ -269,7 +315,7 @@ export class ProductRuns {
     if (before) {
       return `${before} Nothing was restored.`;
     }
-    const wasRunning = this.view(project).run?.state === 'running';
+    const wasRunning = (await this.seen(project)).run?.state === 'running';
     await this.stop(project);
     for (const entry of recipe.content ?? []) {
       const inside = relativeInside(project, entry);
@@ -310,11 +356,9 @@ export class ProductRuns {
   async services(project: string): Promise<ProductService[]> {
     const { recipe } = this.recipe(project);
     const run = this.view(project).run;
-    if (recipe && COMPOSE.test(recipe.start)) {
-      const listed = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: 'docker compose ps --all --format json', timeoutMs: 20_000, tailChars: 200_000 });
-      if (listed.code === 0) {
-        return composeServices(listed.tail);
-      }
+    const listed = recipe && COMPOSE.test(recipe.start) ? await this.composeServices(project) : undefined;
+    if (listed) {
+      return listed;
     }
     if (!recipe) {
       return [];
@@ -322,6 +366,12 @@ export class ProductRuns {
     const port = run?.url ? Number(/:(\d+)/.exec(run.url.replace(/^\w+:\/\//, ''))?.[1] ?? '') || null : null;
     const state = run?.state === 'running' ? 'running' : run?.state === 'starting' ? 'starting' : run?.state === 'failed' ? 'exited' : 'stopped';
     return [{ name: 'app', state, port, exitCode: null }];
+  }
+
+  /** Docker Compose's own list of the product's services; undefined when it cannot be read (Docker is not running). */
+  private async composeServices(project: string): Promise<ProductService[] | undefined> {
+    const listed = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: 'docker compose ps --all --format json', timeoutMs: 20_000, tailChars: 200_000 });
+    return listed.code === 0 ? composeServices(listed.tail) : undefined;
   }
 
   /** A service's log, newest last: Docker Compose's last 300 lines of it, or what the product's start printed. */
@@ -348,14 +398,27 @@ export class ProductRuns {
     return run.run?.state === 'failed' ? (run.run.reason ?? 'it did not start') : null;
   }
 
-  /** Stops what is running for the project. */
+  /**
+   * Stops what is running for the project: Relay's own run of it, or one started outside Relay, with the same stop
+   * command from the project's folder. Whether that stopped one Relay did not start is looked at again before the
+   * answer: still up, the answer says so (`run.outside`).
+   */
   stop(project: string): Promise<ProductView> {
     return this.inTurn(project, async () => {
       const { recipe } = this.recipe(project);
       if (recipe) {
-        await this.stopNow(project, recipe);
+        const state = this.row(project)?.state;
+        const own = state === 'running' || state === 'starting' || state === 'failed';
+        if (!own && (await this.standing(project)).outside) {
+          this.save(project, { target: MAIN_TARGET, folder: project, state: 'stopping', url: recipe.url ?? null, reason: null, log: null, copied: false });
+          const result = await this.deps.commands.run({ cwd: project, command: recipe.stop, timeoutMs: RUN_MS });
+          this.save(project, { target: MAIN_TARGET, folder: project, state: 'stopped', url: recipe.url ?? null, reason: null, log: result.tail, copied: false });
+          this.deps.log.info('product.stopped', { code: result.code, outside: true });
+        } else {
+          await this.stopNow(project, recipe);
+        }
       }
-      return this.view(project);
+      return this.seen(project);
     });
   }
 

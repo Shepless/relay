@@ -10,8 +10,7 @@ import { recordsRoot } from '../runtime/records';
 import { effortFor } from '../runtime/review/risk';
 import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
-import { CHECK_KIND_WORD, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec, slicePlanFormat } from '../roadmap/Roadmap';
-import { listRunReceipts } from '../roadmap/Receipts';
+import { CHECK_KIND_WORD, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import type { readSettings } from '../shared/settings';
@@ -243,14 +242,6 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         }
         const resolution = await resolveKnowledge({ root, areas, taskText, receipts: [] });
         return fitKnowledge(resolution, areasOf(getAgentConfigs()[session.agentName]?.definition), role);
-      },
-      roadmapStatus: (folder) => {
-        try {
-          const receipts = listRunReceipts(folder);
-          return `${formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts)}\n\n${slicePlanFormat(folder)}`;
-        } catch {
-          return 'This project has no roadmap.';
-        }
       },
       // Explicit path rules only: a pack that names reviewers (`require-review:`) requires them for
       // changes under the paths it covers (`include:`). Never a loose match on a pack's text.

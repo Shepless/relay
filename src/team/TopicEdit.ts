@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { areaSlug, refreshContents, type KnowledgeArea } from './Knowledge';
 import { yamlValue } from '../utils/FrontMatter';
+import { fileLabels } from '../shared/knowledgeLabels';
 
 /**
  * A knowledge topic's settings as the editor page shows them, read from and written back to the
@@ -26,6 +27,8 @@ export interface TopicFileRow {
   rel: string;
   path: string;
   heading: string;
+  /** What it is called in the topic's list of files: the one rule, `fileLabels`. */
+  label: string;
   tokens: number;
 }
 
@@ -39,7 +42,9 @@ export function topicSettings(area: KnowledgeArea): TopicSettings {
 
 /** The topic's own files (not its front page), as rows to open. */
 export function topicFileRows(area: KnowledgeArea): TopicFileRow[] {
-  return area.files.filter((file) => file.path.startsWith(area.dir + nodePath.sep)).map((file) => ({ rel: file.rel, path: file.path, heading: file.heading, tokens: file.tokens }));
+  const own = area.files.filter((file) => file.path.startsWith(area.dir + nodePath.sep));
+  const labels = fileLabels(own);
+  return own.map((file, index) => ({ rel: file.rel, path: file.path, heading: file.heading, label: labels[index], tokens: file.tokens }));
 }
 
 /**

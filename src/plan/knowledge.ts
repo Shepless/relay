@@ -2,7 +2,7 @@ import { settings } from '../host/settings';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Runtime } from '../runtime/Runtime';
-import type { KnowledgeMap, TopicEdit } from '../shared/contracts/knowledge';
+import type { KnowledgeMap, TopicEdit, TopicLink } from '../shared/contracts/knowledge';
 import { areaOwners, projectAreas, watchKnowledge } from '../team/AgentKnowledge';
 import { createArea, setEveryone } from '../team/Knowledge';
 import { checkArea, checkSources, verifiedDate, type HealthIssue } from '../team/KnowledgeHealth';
@@ -10,6 +10,7 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { planFor, type Flag } from '../team/KnowledgeUpkeep';
 import { addTopicFile, saveTopicSettings, topicFileRows, topicSettings } from '../team/TopicEdit';
+import { resolveTopicLinks } from '../team/TopicLinks';
 import { log } from '../utils/Logger';
 import { recordsRoot } from '../runtime/records';
 import { watchFolder, type HostEnv } from './hostEnv';
@@ -249,7 +250,7 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
           name: area.name,
           scope: area.scope,
           settings: topicSettings(area),
-          files: topicFileRows(area).map(({ rel, heading, tokens, path: file }) => ({ rel, heading, tokens, path: file })),
+          files: topicFileRows(area).map(({ rel, heading, label, tokens, path: file }) => ({ rel, heading, label, tokens, path: file })),
           owners: areaOwners().get(area.name) ?? [],
           agents: Object.values(getAgentConfigs()).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.name] : [])),
           upkeep: upkeepOf(name),
@@ -261,6 +262,11 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
       const problem = area ? saveTopicSettings(area, settings) : 'That topic is no longer there.';
       changed();
       return { problem: problem ?? null };
+    },
+    /** Where the links in one of a topic's files go (`resolveTopicLinks`, the one rule). */
+    links(name: string, rel: string, hrefs: string[]): TopicLink[] {
+      const area = projectAreas().find((candidate) => candidate.name === name);
+      return area ? resolveTopicLinks(area, rel, hrefs) : [];
     },
     async openFile(name: string, rel: string): Promise<void> {
       const area = projectAreas().find((candidate) => candidate.name === name);

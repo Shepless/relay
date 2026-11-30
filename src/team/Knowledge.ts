@@ -4,6 +4,7 @@ import * as nodePath from 'node:path';
 
 import { unquote, yamlValue } from '../utils/FrontMatter';
 import { relayDir } from '../utils/RelayHome';
+import { titleOf } from '../shared/knowledgeLabels';
 import { projectRelative, recordsRoot } from '../runtime/records';
 
 /**
@@ -25,8 +26,10 @@ export interface KnowledgeFile {
   path: string;
   /** Path shown to the agent and in the contents page (from the area, or the project for included folders). */
   rel: string;
-  /** Its first heading, else its first line. */
+  /** Its first heading, else its first line: what an agent is told of it in a contents page. */
   heading: string;
+  /** Its first markdown heading in plain words, or null when it has none: what its name on a screen starts from (`fileLabels`). */
+  title: string | null;
   tokens: number;
 }
 
@@ -115,7 +118,7 @@ export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: stri
   const file = (path: string, rel: string): KnowledgeFile => {
     let text = '';
     try { text = fs.readFileSync(path, 'utf8'); } catch { /* unreadable */ }
-    return { path, rel, heading: headingOf(text), tokens: estimate(text) };
+    return { path, rel, heading: headingOf(text), title: titleOf(text), tokens: estimate(text) };
   };
   const own = textFiles(dir).filter(p => nodePath.relative(dir, p) !== README).map(p => file(p, nodePath.relative(dir, p)));
   const extra = include.flatMap(inc => {

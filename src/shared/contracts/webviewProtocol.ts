@@ -8,7 +8,7 @@ import { questionSchema } from './dialogs';
 /** The Relay app's four dark themes (owner, 2026-11-26): Original first, as it is the default. Their colours are in webview/app/theme.css. */
 export const THEMES = ['original', 'graphite', 'midnight', 'carbon'] as const;
 export type Theme = (typeof THEMES)[number];
-import { knowledgeMapSchema, topicEditSchema } from './knowledge';
+import { knowledgeMapSchema, topicEditSchema, topicLinkSchema } from './knowledge';
 import { planSchema } from './plan';
 import { activityEntrySchema, fileHistoryRowSchema, sliceEventSchema, sliceKnowledgeSchema } from './slices';
 import { productServiceSchema, productViewSchema } from './product';
@@ -248,6 +248,8 @@ export const hostRequests = {
   /** A topic's settings and files, for its page. */
   'host.knowledge.read': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), topic: topicEditSchema.optional() }) },
   'host.knowledge.save': { params: z.object({ name: z.string().min(1), settings: topicEditSchema.shape.settings }), result: z.object({ problem: z.string().nullable() }) },
+  /** Where the links in one of a topic's files go: the web, another file of the topic, a file of the project, or nowhere (it is missing). */
+  'host.knowledge.links': { params: z.object({ name: z.string().min(1), rel: z.string().min(1), hrefs: z.array(z.string()).max(500) }), result: z.object({ links: z.array(topicLinkSchema) }) },
   /** Opens one of a topic's files in the editor, to be written like any other file. */
   'host.knowledge.openFile': { params: z.object({ name: z.string().min(1), rel: z.string().min(1) }), result: z.object({}) },
   /** Adds a file to a topic, after asking what it is about, and opens it. */

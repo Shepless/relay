@@ -469,7 +469,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     backupNow: () => bridge.host('host.run.backup', {}).then((answer) => toldOf(answer, 'Backed up.')),
     restore: (id) => bridge.host('host.run.restore', { id }).then((answer) => toldOf(answer)),
     restartService: (name) => bridge.host('host.run.restartService', { name }).then((answer) => toldOf(answer, `${name} restarted.`)),
-    openSlice: (specPath) => open({ kind: 'slice', specPath, tab: 'overview' }),
   };
   const sliceAct: SliceActions = {
     ...sliceActs(bridge, feedback),
@@ -656,7 +655,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       }
       if (place.section === 'product') {
         // (running the product has its own section; nothing picked yet, its overview)
-        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} />;
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} />;
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
@@ -672,7 +671,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
     switch (view.kind) {
       case 'product':
-        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} entries={entries} />;
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} />;
       case 'slice':
         return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} entries={entries} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
       case 'need': {
@@ -806,7 +805,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       actions={homeActions(entries, others, { ...sliceAct, drop: sliceAct.remove, open: (specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' })) })}
       entries={entries}
       chats={chatsAtWork(dashboard)}
-      product={running.view?.run ? { state: running.now.state, url: running.view.run.url } : { state: running.now.state, url: null }}
+      product={running.view?.run ? { state: running.now.state, url: running.view.run.url, outside: running.now.state === 'running' && running.view.run.outside } : { state: running.now.state, url: null }}
       core={plan.plan.core}
       lead={projectChat?.agent ?? 'Lead'}
       // (the one conversation with the agent in charge: the project's own chat, with no name and nothing to rename or delete)

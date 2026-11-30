@@ -1450,6 +1450,79 @@ suite('Review loop, checks and receipts', function () {
     assert.match(value((await runtime.request('product.log', { project: repo })) as Outcome<{ log: string }>).log, /Pulling images/);
   });
 
+  test('whether the product is up is one rule (the owner, 2026-11-30): one started outside Relay is running and says so, and is stopped with the project\'s stop command; one that command does not stop is still said to run; services left up by a failed start of Relay\'s own are not "running"', async () => {
+    // The project's commands, scripted by what is asked: what Docker Compose lists, and everything else passing
+    const calls: { cwd: string; command: string }[] = [];
+    let listed: Record<string, unknown>[] = [];
+    let starts = 0;
+    world.commands = {
+      run: async ({ cwd, command }: { cwd: string; command: string }) => {
+        calls.push({ cwd, command });
+        if (command.startsWith('docker compose ps')) {
+          return { code: 0, timedOut: false, tail: JSON.stringify(listed) };
+        }
+        if (command === 'docker compose down') {
+          listed = listed.map((row) => ({ ...row, State: 'exited', ExitCode: 0 }));
+        }
+        return { code: command === 'docker compose up -d' ? starts : 0, timedOut: false, tail: command === 'docker compose up -d' && starts ? 'Error: backend is unhealthy\n' : '' };
+      },
+    } as never;
+    runtime = await world.start();
+    const get = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
+    const changes: string[] = [];
+    runtime.onChange((event) => event.table === 'product_runs' && changes.push(event.op));
+
+    // 1. Docker Compose, started in a terminal before Relay was opened: Relay has no run of its own, and its services are up
+    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'docker compose up -d', stop: 'docker compose down', url: 'http://localhost:5175' }));
+    assert.equal((await get()).run, null, 'nothing is up: not running');
+    assert.equal(await runtime.product.isRunning(repo), false);
+    listed = [{ Service: 'backend', State: 'running', Publishers: [{ PublishedPort: 8001 }] }, { Service: 'db', State: 'running' }, { Service: 'db-init', State: 'exited', ExitCode: 0 }];
+    assert.deepEqual((await get()).run, { target: 'main', state: 'running', url: 'http://localhost:5175', reason: null, copied: false, startedAt: 0, outside: true });
+    assert.equal(await runtime.product.isRunning(repo), true, 'the backup before a merge asks the same rule');
+    assert.deepEqual(runtime.product.view(repo).run?.outside, true, 'and what is shown without looking again says the same');
+    assert.equal(changes.length, 1, 'told once, when it was first seen up: the screens read it again');
+    await get();
+    assert.equal(changes.length, 1, 'not told again while nothing changed');
+    assert.deepEqual(value((await runtime.request('product.services', { project: repo })) as Outcome<{ name: string; state: string; exitCode: number | null }[]>).map((service) => [service.name, service.state, service.exitCode]), [['backend', 'running', null], ['db', 'running', null], ['db-init', 'exited', 0]]);
+    // Stop: its own stop command, from the project's folder; it is looked at again, and is stopped
+    calls.length = 0;
+    const stopped = value((await runtime.request('product.stop', { project: repo })) as Outcome<ProductView>);
+    assert.deepEqual(calls.filter((call) => !call.command.startsWith('docker compose ps')), [{ cwd: repo, command: 'docker compose down' }]);
+    assert.deepEqual([stopped.run?.state, stopped.run?.outside, await runtime.product.isRunning(repo)], ['stopped', undefined, false]);
+
+    // 2. A start of Relay's own that failed and left a service up: that is not the product running, though there is
+    // live data (the backup rule still counts it as up). With its address answering, it is running
+    starts = 1;
+    listed = [{ Service: 'db', State: 'running' }, { Service: 'backend', State: 'exited', ExitCode: 1 }];
+    const failed = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
+    assert.deepEqual([failed.run?.state, failed.run?.reason], ['failed', 'Error: backend is unhealthy']);
+    assert.deepEqual([(await get()).run?.state, (await get()).run?.outside, await runtime.product.isRunning(repo)], ['failed', undefined, true]);
+    world.ports[5175] = { pid: '4242', command: 'node' };
+    assert.deepEqual([(await get()).run?.state, (await get()).run?.outside], ['running', true]);
+    delete world.ports[5175];
+    listed = [];
+
+    // 3. Not Docker: something answers at its address (npm start in a terminal). It is one service, "app", running.
+    // Its stop command runs and does not stop it: the answer says it is still up, started outside Relay
+    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', url: 'http://localhost:5199' }));
+    await runtime.request('product.stop', { project: repo });
+    assert.equal((await get()).run?.state, 'stopped');
+    world.ports[5199] = { pid: '77', command: 'node' };
+    assert.deepEqual([(await get()).run?.state, (await get()).run?.outside, (await get()).run?.url], ['running', true, 'http://localhost:5199']);
+    assert.deepEqual(value((await runtime.request('product.services', { project: repo })) as Outcome<unknown[]>), [{ name: 'app', state: 'running', port: 5199, exitCode: null }]);
+    calls.length = 0;
+    const still = value((await runtime.request('product.stop', { project: repo })) as Outcome<ProductView>);
+    assert.deepEqual(calls, [{ cwd: repo, command: 'npm stop' }]);
+    assert.deepEqual([still.run?.state, still.run?.outside], ['running', true]);
+    // Stopped where it was started: not running, and Start is Relay's again
+    delete world.ports[5199];
+    assert.deepEqual([(await get()).run?.state, (await get()).run?.outside], ['stopped', undefined]);
+    // Relay's own run is Relay's: never said to be started outside
+    const own = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
+    world.ports[5199] = { pid: '78', command: 'node' };
+    assert.deepEqual([own.run?.state, (await get()).run?.outside, (await get()).run?.startedAt === own.run?.startedAt], ['running', undefined, true]);
+  });
+
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }]);
     world.agents.Security = { onDispatch: [report({ verdict: 'approved' })] };

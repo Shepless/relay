@@ -212,7 +212,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'roadmap_status',
     audience: 'any',
-    description: 'The project roadmap: milestones, slices and their derived status, and recent run receipts.',
+    description: 'The whole roadmap as the user\'s Board shows it: each milestone with how it stands and how many of its slices are done (merged), each slice with its one status line, and which slices can be started now.',
     input: z.object({}),
     run: (context, caller) => context.procedures.roadmapStatus(caller),
   }),

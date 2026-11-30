@@ -7,15 +7,37 @@ import { fileLink } from './links';
  * Markdown drawn as React elements from marked's tokens. No HTML string is ever injected: raw HTML
  * in an agent's answer is shown as the text it is. Links are handed to `onLink`; nothing navigates.
  */
-export const Markdown = memo(function Markdown({ text, onLink, imagesFrom, fileLinks = false }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string; /** A link to a file in the project is shown as its name and lines ("siray.service.ts:347–350"), not its whole path (a chat). */ fileLinks?: boolean }) {
+export const Markdown = memo(function Markdown({ text, onLink, imagesFrom, fileLinks = false, plainLinks }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string; /** A link to a file in the project is shown as its name and lines ("siray.service.ts:347–350"), not its whole path (a chat). */ fileLinks?: boolean; /** Links that go nowhere, by their address: shown as their words, not as a link; one whose file is `missing` with a small mark saying so (a knowledge file). */ plainLinks?: ReadonlyMap<string, 'missing' | 'text'> }) {
   return (
     <ImagesFrom.Provider value={imagesFrom}>
       <FileLinks.Provider value={fileLinks}>
-        <div className="md">{blocks(tokensOf(text), onLink)}</div>
+        <PlainLinks.Provider value={plainLinks}>
+          <div className="md">{blocks(tokensOf(text), onLink)}</div>
+        </PlainLinks.Provider>
       </FileLinks.Provider>
     </ImagesFrom.Provider>
   );
 });
+
+/** Every address a text links to, each once, in the order they are met. */
+export function linksIn(text: string): string[] {
+  const found = new Set<string>();
+  const walk = (tokens: Token[] | undefined) => {
+    for (const token of tokens ?? []) {
+      if (token.type === 'link') {
+        found.add((token as Tokens.Link).href);
+      }
+      walk((token as { tokens?: Token[] }).tokens);
+      (token as Tokens.List).items?.forEach((item) => walk(item.tokens));
+      const table = token as Tokens.Table;
+      if (token.type === 'table') {
+        [table.header, ...table.rows].forEach((row) => row.forEach((cell) => walk(cell.tokens)));
+      }
+    }
+  };
+  walk(tokensOf(text));
+  return [...found];
+}
 
 /**
  * A text's tokens, read once: the same text drawn again (a chat redrawn while another reply streams, a reply
@@ -43,6 +65,7 @@ export function tokensOf(text: string): Token[] {
 }
 
 const FileLinks = createContext(false);
+const PlainLinks = createContext<ReadonlyMap<string, 'missing' | 'text'> | undefined>(undefined);
 
 /** A file that can be looked at, named with its folder ("design/dashboard-layout/mockup.html"). */
 const VIEWABLE = /(?<![\w/.-])((?:~?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+\.(?:html?|pdf|png|jpe?g|gif|webp|svg|mp4|webm|mov|md|markdown))(?![\w/-])/gi;
@@ -83,10 +106,22 @@ function Named({ text, onLink, code = false }: { text: string; onLink: LinkHandl
 /** A link: opened by Relay, never by the page. A file's link, where asked for, is its name and lines. */
 function MdLink({ href, onLink, children }: { href: string; onLink: LinkHandler; children: ReactNode }) {
   const short = useContext(FileLinks);
+  const plain = useContext(PlainLinks)?.get(href);
   const file = short ? fileLink(href) : undefined;
   const lines = /#L(\d+)(?:-L?(\d+))?$/.exec(href);
   // (only where the link's own words are a path or a file name: words chosen for it are kept)
   const named = file && /^[\w./~-]+$/.test(typeof children === 'string' ? children : '') || (file && Array.isArray(children) && children.length === 1 && typeof children[0] === 'string' && /^[\w./~-]+$/.test(children[0]));
+  // (a link that goes nowhere is its words; one whose file is not there says so, and is never a dead link)
+  if (plain) {
+    return plain === 'missing' ? (
+      <span className="md-nolink" title={`${href} is not there`}>
+        {children}
+        <span className="k-missing">missing</span>
+      </span>
+    ) : (
+      <span title={href}>{children}</span>
+    );
+  }
   return (
     <a
       href="#"

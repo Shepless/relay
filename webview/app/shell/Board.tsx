@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
-import { CheckBadge, ConfirmDialog, Select } from '../kit';
-import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, tagOf, type BoardColumn, type SliceEntry } from './model';
+import { Button, CheckBadge, ConfirmDialog, Select } from '../kit';
+import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, startAllOf, tagOf, type BoardColumn, type SliceEntry } from './model';
 
 /** How a move went: Relay is moving it (the card waits where it was dropped), queued it to start later, or refused. */
 export type BoardOutcome = 'moved' | 'queued' | 'refused';
@@ -21,6 +21,10 @@ export interface BoardActions {
  * Dragging a card is one of the owner's own actions (build, stop, try again), or it is refused and says why
  * (boardMove, the one rule). A card that needs the owner says which kind of action, in that kind's colour. A
  * milestone's tag on a card shows that milestone only.
+ *
+ * A card never changes height while its slice is worked on (the owner, 2026-11-30): its tag, number, title and how it
+ * stands. What its agent is doing this minute is on the slice's own page. "Start all", at the top of To do, builds
+ * every planned slice the column shows (startAllOf, the one rule), each through Build when ready.
  */
 export function Board({ milestones, entries, selected, act }: { milestones: PlanMilestone[]; entries: SliceEntry[]; selected?: string; act: BoardActions }) {
   const [only, setOnly] = useState<string>('all');
@@ -55,6 +59,14 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
   }, [entries, moving]);
   const shown = entries.filter((entry) => only === 'all' || entry.milestone.id === only);
   const lifted = dragging ? entries.find((entry) => entry.slice.specPath === dragging) : undefined;
+  // (what "Start all" starts: the planned slices this column shows, in the order they can be built)
+  const toStart = startAllOf(shown);
+  const startAll = async () => {
+    // (one after the other, in dependency order: each is the Build of its own card, and one that must wait is queued)
+    for (const entry of toStart) {
+      await act.build(entry.slice.specPath);
+    }
+  };
   const drop = (to: BoardColumn) => {
     const entry = lifted;
     setDragging(null);
@@ -122,6 +134,11 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
                 <b>{column.name}</b>
                 <span className="k-bcol-n">{cards.length}</span>
                 <span className="k-bcol-says">{column.says}</span>
+                {column.id === 'todo' && toStart.length ? (
+                  <Button size="sm" title={`Builds ${toStart.length === 1 ? 'the planned slice' : `the ${toStart.length} planned slices`} shown here, in the order they can be built. One that needs another first waits its turn.`} onClick={startAll}>
+                    Start all
+                  </Button>
+                ) : null}
               </header>
               <div className="k-bcol-cards">
                 {ordered.map((entry) => (
@@ -155,8 +172,6 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
 function Card({ entry, waiting, current, lifted, onOpen, onOnly, onLift, onDrop }: { entry: SliceEntry; /** Dropped here, waiting for Relay to move it: faded, and not dragged again. */ waiting: boolean; current: boolean; lifted: boolean; onOpen(): void; onOnly(): void; onLift(): void; onDrop(): void }) {
   const stands = standingOf(entry);
   const action = actionOf(entry);
-  // (what is being done in it this minute: the one rule Home's Working row reads too, sliceProgress; its stage is the chip)
-  const live = entry.slice.record?.progress?.doing ?? null;
   return (
     <div
       className={`k-bcard${action ? ` k-act k-act-${action}` : ''}${current ? ' k-bcard-current' : ''}${lifted ? ' k-bcard-lifted' : ''}${waiting ? ' k-bcard-waiting' : ''}`}
@@ -197,8 +212,8 @@ function Card({ entry, waiting, current, lifted, onOpen, onOnly, onLift, onDrop 
           <span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>
         </span>
       )}
-      {live ? <span className="k-bcard-live">{live}</span> : null}
-      {entry.phase === 'failed' && entry.slice.record?.reason ? <span className="k-bcard-live">{entry.slice.record.reason}</span> : null}
+      {/* (why it failed: said once, and it does not change. Never what an agent is doing this minute: that moved the card about) */}
+      {entry.phase === 'failed' && entry.slice.record?.reason ? <span className="k-bcard-why">{entry.slice.record.reason}</span> : null}
     </div>
   );
 }

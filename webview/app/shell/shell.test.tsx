@@ -16,6 +16,7 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { MilestoneBox, mapLayout, openedOn, readingAt } from './Roadmap';
+import { crosses, mapRoutes, pathOf } from './mapRoutes';
 import { ActionCards, DoneRows, WorkingRows, homeActions, withCode } from './Home';
 import { DONE_SHOWN, ProjectPage, runSaid } from './Project';
 import { switchKey } from './ProjectSwitch';
@@ -28,7 +29,7 @@ import { starting, withSlice } from '../actions';
 import { ProductPage, type ProductPick } from './Product';
 import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
 import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
-import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
+import { serviceSaid, startAllOf, cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -949,13 +950,13 @@ suite('Run (the approved design’s Product screens; named Run since 2026-11-29)
       log: noop,
       setup: noop,
     }) as never;
-  const act = { restart: async () => undefined, backupNow: async () => undefined, restore: async () => undefined, restartService: async () => undefined, openSlice: noop };
+  const act = { restart: async () => undefined, backupNow: async () => undefined, restore: async () => undefined, restartService: async () => undefined };
   const services = [
     { name: 'web', state: 'running' as const, port: 3000, exitCode: null },
     { name: 'db', state: 'running' as const, port: 5432, exitCode: null },
     { name: 'backup-trial', state: 'exited' as const, port: null, exitCode: 1 },
   ];
-  const page = (run: never, picked: ProductPick = { page: 'overview' }, list = services) => renderToStaticMarkup(<ProductPage bridge={bridge} project="argus" running={run} services={list} picked={picked} onPick={noop} act={act} entries={entries} now={NOW} />);
+  const page = (run: never, picked: ProductPick = { page: 'overview' }, list: { name: string; state: 'running' | 'exited'; port: number | null; exitCode: number | null }[] = services) => renderToStaticMarkup(<ProductPage bridge={bridge} project="argus" running={run} services={list} picked={picked} onPick={noop} act={act} />);
 
   test('one page (the owner, 2026-11-29): its state once, as its name with its address, and Open in browser, Restart and Stop; a stopped service said; its services one line each', () => {
     const html = page(running('running'));
@@ -968,20 +969,50 @@ suite('Run (the approved design’s Product screens; named Run since 2026-11-29)
     assert.match(html, /Your data.*No backups yet\..*>Backups<\/button>.*How it runs.*From your project folder, with its own start command, at 127\.0\.0\.1:3000\..*>Details<\/button>/);
   });
 
-  test('stopped: Start is the one main button; what came in since it last ran, in Home\'s Done look; a start that failed says why', () => {
+  test('stopped: Start is the one main button; a start that failed says why; what was added lately is not listed here (the owner, 2026-11-30)', () => {
     const stopped = page(running('stopped'));
     assert.match(stopped, /<h1 class="k-page-title">Not running<\/h1>.*Start it to try argus as it is now/);
     assert.match(stopped, /class="k-btn k-btn-primary"[^>]*>.*Start<\/button>/);
-    // (never run: what was added in the last 7 days)
-    assert.match(stopped, /Added in the last 7 days.*class="k-hrows".*Core backend/);
-    // (stopped after a run: what came in since then; nothing new, no part)
-    const ranLater = running('stopped', { run: { target: 'main', state: 'stopped', url: null, reason: null, copied: false, startedAt: NOW } });
-    assert.doesNotMatch(page(ranLater), /New since it last ran|Added in the last/);
     assert.match(page(running('failed')), /<h3>It did not start: port 3000 is in use<\/h3>.*See what it printed/);
+    // (running, stopped after a run, never run: no list of what was added, under any of its three names)
+    const ranLater = running('stopped', { run: { target: 'main', state: 'stopped', url: null, reason: null, copied: false, startedAt: NOW - 30 * 24 * 60 * MIN } });
+    for (const html of [stopped, page(ranLater), page(running('running')), page(running('failed'))]) {
+      assert.doesNotMatch(html, /Added in the last 7 days|New since it last ran|Added since it started|k-hrows|Core backend/);
+      // (straight to what the page is for)
+      assert.match(html, /Services.*Your data.*How it runs/);
+    }
+  });
+
+  test('started outside Relay (the owner, 2026-11-30): it is running, and says so once; Open, Restart and Stop, never Start; a one-shot service that ended with exit code 0 is Finished, not a red Stopped', () => {
+    // As tiktok was: started before Relay opened, every service up, the two -init jobs done
+    const tiktok = [
+      { name: 'backend', state: 'running' as const, port: 8001, exitCode: null },
+      { name: 'db', state: 'running' as const, port: null, exitCode: null },
+      { name: 'db-init', state: 'exited' as const, port: null, exitCode: 0 },
+      { name: 'frontend', state: 'running' as const, port: 5175, exitCode: null },
+      { name: 'frontend-init', state: 'exited' as const, port: null, exitCode: 0 },
+    ];
+    // (what the engine gives for it, `ProductRuns.view`: running, with no time it started)
+    const outside = { view: { recipe, problem: null, targets: [], backups: [], run: { target: 'main', state: 'running', url: recipe.url, reason: null, copied: false, startedAt: 0, outside: true } }, now: { target: 'main', state: 'running' }, start: noop, stop: noop, open: noop, log: noop, setup: noop } as never;
+    const html = page(outside, { page: 'overview' }, tiktok);
+    assert.match(html, /<h1 class="k-page-title">Running<\/h1><span class="k-line"><code[^>]*>127\.0\.0\.1:3000<\/code><span class="rl-muted">started outside Relay<\/span><\/span>/);
+    assert.match(html, /<footer class="editor-actions">.*>Open in browser<\/button>.*>Restart<\/button>.*Stop<\/button><\/footer>/);
+    assert.doesNotMatch(html, /Not running|Start it to try|>Start<|codicon-play|since \d/);
+    assert.equal((html.match(/started outside Relay/g) ?? []).length, 1, 'said once');
+    // Its services: three running, two finished; nothing red, and no box saying a service stopped
+    assert.deepEqual([...html.matchAll(/<span class="rl-dot rl-dot-(\w+)"[^>]*><\/span><span class="rl-mono">([\w-]+)<\/span>(?:<span class="rl-mono">:\d+<\/span>)?<span class="rl-muted">([^<]+)<\/span>/g)].map((m) => `${m[2]} ${m[1]} ${m[3]}`), ['backend done Running', 'db done Running', 'db-init quiet Finished', 'frontend done Running', 'frontend-init quiet Finished']);
+    assert.doesNotMatch(html, /k-box-bad|exit code|stopped<\/h3>/);
+    // The one rule for a service's word (serviceSaid): finished, or what went wrong; its own page says the same
+    assert.deepEqual([serviceSaid(tiktok[2]), serviceSaid({ state: 'exited', exitCode: 137 }), serviceSaid({ state: 'exited', exitCode: null }), serviceSaid({ state: 'stopped', exitCode: null })], [{ tone: 'quiet', word: 'Finished', failed: false }, { tone: 'bad', word: 'Stopped · exit code 137', failed: true }, { tone: 'bad', word: 'Stopped', failed: true }, { tone: 'quiet', word: 'Stopped', failed: false }]);
+    const init = page(outside, { page: 'service', name: 'db-init' }, tiktok);
+    assert.match(init, /State.*Finished/);
+    assert.doesNotMatch(init, /k-box-bad|Its log below says why/);
+    // The word and the pill: running, with a note that it was not Relay's start
+    assert.deepEqual(runSaid({ state: 'running', url: 'http://localhost:5175/', outside: true }), { tone: 'done', word: 'Running', url: 'localhost:5175', note: 'started outside Relay' });
   });
 
   test('A project with no recipe asks Lead to set it up; Backups lists each with Restore; a service shows its log', () => {
-    const none = renderToStaticMarkup(<ProductPage bridge={bridge} project="argus" running={{ view: { recipe: null, problem: null, targets: [], run: null }, now: { target: null, state: 'stopped' }, setup: noop } as never} services={[]} picked={{ page: 'overview' }} onPick={noop} act={act} entries={entries} now={NOW} />);
+    const none = renderToStaticMarkup(<ProductPage bridge={bridge} project="argus" running={{ view: { recipe: null, problem: null, targets: [], run: null }, now: { target: null, state: 'stopped' }, setup: noop } as never} services={[]} picked={{ page: 'overview' }} onPick={noop} act={act} />);
     assert.match(none, />Ask Lead to set it up<\/button>.*Relay doesn’t know how to run argus yet/);
     const backups = page(running('running', { backups: [{ id: 'b1', at: NOW - 60 * MIN, why: 'before "Fix the export" reaches the product', bytes: 48_000_000 }] }), { page: 'backups' });
     assert.match(backups, />Back up now<\/button>.*What is backed up.*data\/app\.db.*before &quot;Fix the export&quot; reaches the product · 48 MB.*>Restore<\/button>/);
@@ -1036,6 +1067,38 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     assert.equal(boardColumnOf({ ...entry('03'), phase: 'build' }), 'progress');
   });
 
+  test('"Start all", at the top of To do (the owner, 2026-11-30): every planned slice the column shows, in the order they can be built, each through Build; hidden with nothing planned, or all of it queued', async () => {
+    // What it starts is one rule (startAllOf): planned, with a plan, not queued; never done, failed, at work or stopped
+    assert.deepEqual(startAllOf(entries).map((one) => one.n), ['04', '05', '06', '08']);
+    // In the order they can be built: a slice after those it needs, whatever the plan's order
+    const needing = (n: string, needs: string[]) => ({ ...entry(n), slice: { ...entry(n).slice, needs: needs.map((other) => entry(other).slice.specPath) } });
+    const tangled = entries.map((one) => (one.n === '04' ? needing('04', ['08']) : one.n === '08' ? needing('08', ['06']) : one));
+    assert.deepEqual(startAllOf(tangled).map((one) => one.n), ['06', '08', '04', '05']);
+    // (a loop in what needs what is not followed for ever)
+    assert.equal(startAllOf(entries.map((one) => (one.n === '04' ? needing('04', ['05']) : one.n === '05' ? needing('05', ['04']) : one))).length, 4);
+    const queued = (list: typeof entries, which: string[]) => list.map((one) => (which.includes(one.n) ? { ...one, slice: { ...one.slice, queued: true } } : one));
+    assert.deepEqual(startAllOf(queued(entries, ['04', '06'])).map((one) => one.n), ['05', '08']);
+    assert.deepEqual(startAllOf(queued(entries, ['04', '05', '06', '08'])), []);
+    assert.deepEqual(startAllOf([{ ...entry('07'), phase: 'stopped' }, { ...entry('04'), slice: { ...entry('04').slice, hasSpec: false } }]), [], 'never one the owner stopped, nor one with no plan');
+    // The button: the kit's small one, in To do's header only, and only while it has something to start
+    const draw = (list: typeof entries) => renderToStaticMarkup(<Board milestones={[milestone()]} entries={list} act={{} as never} />);
+    const head = (html: string, name: string) => html.slice(html.indexOf(`<header class="k-bcol-head"><b>${name}</b>`), html.indexOf('</header>', html.indexOf(`<header class="k-bcol-head"><b>${name}</b>`)));
+    assert.match(head(draw(entries), 'To do'), /<button type="button" class="k-btn k-btn-sm" title="Builds the 4 planned slices shown here, in the order they can be built\. One that needs another first waits its turn\.">Start all<\/button>$/);
+    assert.equal((draw(entries).match(/Start all/g) ?? []).length, 1);
+    for (const name of ['In progress', 'Failed', 'Done']) {
+      assert.doesNotMatch(head(draw(entries), name), /<button/);
+    }
+    assert.doesNotMatch(draw(queued(entries, ['04', '05', '06', '08'])), /Start all/, 'everything planned is queued already');
+    assert.doesNotMatch(draw(entries.filter((one) => one.phase !== 'plan')), /Start all/, 'nothing is planned');
+  });
+
+  test('the Board\'s columns share the page\'s whole width: as many equal columns as there are, never a fixed count with an empty track', () => {
+    const css = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', '..', 'webview', 'app', 'kit', 'kit.css'), 'utf8');
+    const board = /\n\.k-board \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    assert.match(board, /grid-auto-flow: column;\s*grid-auto-columns: minmax\(180px, 1fr\);/);
+    assert.doesNotMatch(board, /grid-template-columns|repeat\(/);
+  });
+
   test('what the owner has to do about a slice, by kind, each in its own colour: a question or a failure, and nothing else', () => {
     assert.deepEqual(
       entries.map((one) => [one.n, actionOf(one)]),
@@ -1088,6 +1151,78 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     assert.ok(bands.every((band) => band.w >= 782));
     // Folding changes no slice's place inside its own milestone
     assert.deepEqual(folded.at.get('e'), at.get('e'));
+  });
+
+  test('the arrows go around the boxes, never over one (the owner, 2026-11-30): out at the right edge, through the gaps between columns and rows, in at the left edge; arrows that share a gap are apart', () => {
+    const one = (file: string, needs: string[] = []) => ({ ...slices[3], specPath: file, specFile: file, title: file, needs });
+    // A real-shaped milestone: twelve slices in five columns, with arrows to the next column and long ones that skip columns
+    const real = milestone({
+      id: 'A',
+      slices: [
+        one('01'), one('02', ['01', '04']), one('03', ['02']), one('04'), one('05', ['02']), one('06', ['03', '05', '01', '08']),
+        one('07', ['06', '12', '11', '01', '10']), one('08'), one('09', ['08']), one('10', ['01']), one('11'), one('12', ['03', '05', '04']),
+      ],
+    });
+    // (and under it: a milestone that needs a slice of the first, and one with a loop in what needs what)
+    const other = milestone({ id: 'B', slices: [one('b1', ['07', '01']), one('b2', ['b1'])] });
+    const loop = milestone({ id: 'C', slices: [one('c1', ['c3']), one('c2', ['c1']), one('c3', ['c2']), one('c4', ['c4x']), one('c5', ['c2', 'c1'])] });
+    const check = (milestones: PlanMilestone[], folded: string[] = []) => {
+      const places = mapLayout(milestones, new Set(folded));
+      const routes = mapRoutes(milestones, places);
+      const bandOf = (id: string) => places.bands.find((band) => milestones.find((m) => m.id === band.id)?.slices.some((slice) => slice.specPath === id)) as (typeof places.bands)[number];
+      const boxes = [...places.at.entries()].map(([id, at]) => ({ id, x: bandOf(id).x + at.x, y: bandOf(id).y + at.y, w: 210, h: 90 }));
+      const box = (id: string) => boxes.find((candidate) => candidate.id === id) as (typeof boxes)[number];
+      const runs = routes.flatMap((route) => route.points.slice(1).map((point, index) => ({ route, a: route.points[index], b: point })));
+      for (const route of routes) {
+        const [from, to, first, last] = [box(route.from), box(route.to), route.points[0], route.points.at(-1) as { x: number; y: number }];
+        // Out at the right edge, in at the left, each within its box's height; out to the right and in from the left
+        assert.deepEqual([first.x, last.x], [from.x + from.w, to.x], route.id);
+        assert.ok(first.y > from.y + 10 && first.y < from.y + from.h - 10 && last.y > to.y + 10 && last.y < to.y + to.h - 10, `${route.id}: its ends are on its boxes' sides`);
+        assert.ok(route.points[1].x > first.x && (route.points.at(-2) as { x: number }).x < last.x && last.x - (route.points.at(-2) as { x: number }).x >= 16, `${route.id}: room for its head`);
+      }
+      for (const { route, a, b } of runs) {
+        assert.ok(a.x === b.x || a.y === b.y, `${route.id}: every run is straight across or straight down`);
+        assert.ok(a.x !== b.x || a.y !== b.y, `${route.id}: no run of no length`);
+        // THE rule: no run is over, or within 2px of, any box but the arrow's own two; and it only touches those at its ends
+        for (const other of boxes) {
+          const own = other.id === route.from || other.id === route.to;
+          assert.equal(crosses(a, b, other, own ? -0.5 : 2), false, `${route.id} passes over ${other.id}: ${JSON.stringify([a, b])} over ${JSON.stringify(other)}`);
+        }
+      }
+      // Two arrows never lie on top of one another along a gap: each has a place of its own in it
+      for (const [index, one] of runs.entries()) {
+        for (const two of runs.slice(index + 1)) {
+          if (one.route === two.route) {
+            continue;
+          }
+          const along = one.a.x === one.b.x && two.a.x === two.b.x && one.a.x === two.a.x ? 'y' : one.a.y === one.b.y && two.a.y === two.b.y && one.a.y === two.a.y ? 'x' : null;
+          if (along) {
+            const overlap = Math.min(Math.max(one.a[along], one.b[along]), Math.max(two.a[along], two.b[along])) - Math.max(Math.min(one.a[along], one.b[along]), Math.min(two.a[along], two.b[along]));
+            assert.ok(overlap <= 0, `${one.route.id} and ${two.route.id} lie on one another`);
+          }
+        }
+      }
+      return { places, routes, box, bandOf };
+    };
+    const { routes, places, box } = check([real]);
+    assert.equal(routes.length, 18, 'an arrow for each slice a slice needs');
+    // (inside its milestone an arrow stays under the heading, and inside the milestone's box)
+    const band = places.bands[0];
+    assert.ok(routes.every((route) => route.points.every((point) => point.y > band.y + 46 + 2 && point.y < band.y + band.h - 2 && point.x > band.x && point.x < band.x + band.w)));
+    // To the next column, in one row: straight across, or down the one gap between the two columns and across
+    const next = routes.find((route) => route.id === '02->03') as (typeof routes)[number];
+    assert.ok(next.points.length <= 4 && next.points.every((point) => point.x >= box('02').x + 210 && point.x <= box('03').x));
+    // A long one (01 → 07, four columns on) is not a line across: it turns through the gaps, and passes no box (above)
+    const long = routes.find((route) => route.id === '01->07') as (typeof routes)[number];
+    assert.ok(long.points.length >= 4, JSON.stringify(long.points));
+    // Other shapes of plan: another milestone's slice needed (the arrow leaves one milestone and enters the other, over
+    // no slice), a loop in what needs what, a slice needed that is not on the plan, and a folded milestone (no arrows)
+    assert.equal(check([real, other, loop]).routes.length, 18 + 3 + 5);
+    assert.deepEqual(check([real, other, loop], ['A']).routes.map((route) => route.id).filter((id) => /0\d|1\d/.test(id)), [], 'none into or out of a milestone on one line');
+    assert.equal(check([milestone({ id: 'A', slices: [one('a'), one('b', ['a']), one('c', ['a', 'b']), one('d')] })]).routes.length, 3);
+    // The line the canvas draws is those corners, rounded inside each corner
+    assert.equal(pathOf([{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 40 }, { x: 60, y: 40 }]), 'M 0 0 L 14 0 Q 20 0 20 6 L 20 34 Q 20 40 26 40 L 60 40');
+    assert.equal(pathOf([{ x: 0, y: 5 }, { x: 60, y: 5 }]), 'M 0 5 L 60 5');
   });
 
   test('a milestone\'s heading on the canvas is two controls: an arrow that folds a finished one to a line, and its name; a line says Done and how many, or Not planned yet', () => {
@@ -1390,12 +1525,16 @@ suite('Full visibility (stage 3, the signed-off mock-up)', () => {
     assert.match(renderToStaticMarkup(<FileHistory rows={[]} entries={entries} />), /No agent has changed it in a slice/);
   });
 
-  test('the live line: Home\'s Working row says what its agent is doing, with one time on the row; the Board\'s card says it too', () => {
+  test('the live line: Home\'s Working row says what its agent is doing, with one time on the row; the Board\'s card does not say it, and keeps its height (the owner, 2026-11-30)', () => {
     const html = renderToStaticMarkup(<WorkingRows rows={[{ entry: live('07', 'Coder: Edit notes/app.js'), open: noop }]} now={NOW} empty="" />);
     assert.match(html, /<span class="k-hrow-s">Building · Coder: Edit notes\/app\.js<\/span>/);
     assert.equal((html.match(/\d+ min|ago|just now/g) ?? []).length, 1, 'one time on the row');
     const board = renderToStaticMarkup(<Board milestones={[milestone()]} entries={[live('07', 'Coder: Edit notes/app.js')]} act={{} as never} />);
-    assert.match(board, /<span class="k-bcard-live">Coder: Edit notes\/app\.js<\/span>/);
+    assert.doesNotMatch(board, /Coder: Edit notes|k-bcard-live/);
+    // (a card at work is its tag, its number, its title and how it stands: the same markup whatever its agent is doing)
+    const card = (html: string) => html.slice(html.indexOf('<div class="k-bcard'), html.indexOf('</div>', html.indexOf('<div class="k-bcard')));
+    assert.equal(card(board), card(renderToStaticMarkup(<Board milestones={[milestone()]} entries={[live('07', 'Coder: grep -rn "skirt_mm" src')]} act={{} as never} />)));
+    assert.match(card(board), /<span class="k-bcard-meta"><button type="button" class="k-bcard-tag"[^>]*>[^<]+<\/button><span class="k-bcard-num">07<\/span>.*<\/span><span class="k-bcard-title">Timeline<\/span><span class="k-bcard-meta"><span class="k-chip k-chip-work">Building<\/span><\/span>$/);
   });
 });
 

@@ -56,7 +56,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
       tables: ['worktrees'],
       everyMs: 1000,
     },
-    product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'] },
+    // (whether it is up changes with no word to Relay, started or stopped outside it: looked at again every few seconds while shown)
+    product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'], everyMs: 1000, refreshMs: 10_000 },
     // (the product's services change by themselves, a container stopping: looked at again every few seconds while shown)
     productServices: { build: host('host.run.services'), tables: ['product_runs'], everyMs: 1000, refreshMs: 5000 },
     // (a service's log, followed while shown)

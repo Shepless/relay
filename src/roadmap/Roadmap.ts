@@ -5,7 +5,7 @@ import * as nodePath from 'node:path';
 import { parseFrontMatter } from '../utils/FrontMatter';
 import { fingerprint } from '../utils/Logger';
 import { parseList } from '../team/AgentDefinitions';
-import { receiptLine, type RunReceipt } from './Receipts';
+import type { RunReceipt } from './Receipts';
 import { projectRelative, recordPath, recordsRoot } from '../runtime/records';
 import { withoutHeader, type PlanData, type PlanList, type PlanSpec } from '../shared/planData';
 import { storedPlanOf, type PlanFiles } from './PlanFiles';
@@ -735,13 +735,13 @@ export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string
 export const SLICE_PLAN_FORMAT = [
   '## How to write a slice\'s plan',
   '',
-  'A slice\'s plan (its spec file) says what to build and where, and has these three sections, which the user reads before agreeing it:',
+  'A slice\'s plan (its spec file) says what to build and where, and has these three sections, which the user reads:',
   '',
   '- `## Outcome`: one sentence, in the user\'s words, on what they will be able to do or see when it is done. Not how it is built.',
   '- `## Acceptance`: the checks that say what done means, written before any code, one per line: `- [ ] A sentence that can be checked (proof: tests | id: short-name)`. "proof" is `tests` (a test covers it), `in the product` (it is seen in the running product) or `by hand`; "id" is a short name that stays the same when the sentence is reworded.',
   '- `## Tasks`: the work in order, three to seven `- [ ] ...` lines; its builder ticks them as it goes.',
   '',
-  'What you write under .relay/ appears on the user\'s Roadmap by itself. Do not ask them whether to go ahead with a plan: they agree each slice there. A choice they must make about a slice belongs in that slice\'s plan.',
+  'What you write under .relay/ appears on the user\'s Roadmap by itself. Do not ask them whether to go ahead with a plan: one with its checks written is ready to build. A choice they must make about a slice belongs in that slice\'s plan.',
 ].join('\n');
 
 /** The same, for a project whose plan is in Relay's store: its pages are written by Relay, and the plan is changed only through the tools. */
@@ -829,42 +829,3 @@ export async function gitHead(root: string): Promise<string | undefined> {
   return sha && /^[0-9a-f]{40}$/i.test(sha) ? sha : undefined;
 }
 
-const ICON: Record<SliceStatus, string> = { draft: '○', agreed: '◐', drifted: '△', building: '▶', verified: '✓', shipped: '●' };
-
-/**
- * The roadmap as a short Markdown summary (the `roadmap_status` tool): milestones with
- * progress, each slice's status and dependencies, what can start now, and recent receipts.
- * Structure only: titles and paths from the roadmap files, never spec bodies.
- */
-export function formatRoadmapStatus(roadmap: WorkspaceRoadmap, receipts: readonly RunReceipt[] = [], maxReceipts = 5): string {
-  if (!roadmap.project && !roadmap.milestones.length) {
-    return 'This project has no roadmap yet (`.relay/roadmap.md` and `.relay/milestones/<id>/roadmap.md`).';
-  }
-  const out: string[] = [`# ${roadmap.project?.title || 'Roadmap'}`, ''];
-  out.push(`${roadmap.shippedOrVerifiedCount}/${roadmap.totalSlices} slices verified or shipped (${roadmap.progressPct}%).`, '');
-  for (const m of roadmap.milestones) {
-    out.push(`## ${m.id}: ${m.title} [${milestoneStanding(m).label}]`);
-    if (!m.roadmap) {
-      out.push('', m.status === 'scoped' || m.status === 'horizon' ? '_No slices yet. It can be planned from the Plan tab when the user wants to start it._' : '_No slices yet. It needs planning: the user can do that from the Plan tab._', '');
-      continue;
-    }
-    const delta = m.roadmap.expandedDelta ? ` (planned ${m.roadmap.plannedSlices}, ${m.roadmap.expandedDelta > 0 ? '+' : ''}${m.roadmap.expandedDelta})` : '';
-    out.push('', `${m.shippedOrVerifiedCount}/${m.totalSlices} done, ${m.progressPct}%${delta}. Roadmap: \`${m.roadmapPath}\``, '');
-    for (const s of m.slices) {
-      const deps = s.depends.length ? `; depends: ${s.depends.join(', ')}` : '';
-      const lanes = s.lanes.length ? `; lanes: ${s.lanes.join(', ')}` : '';
-      const ready = !DONE.has(s.status) && s.status !== 'building' ? (s.unblocked ? '; ready' : '; blocked') : '';
-      const acc = s.receipt?.acceptance ? `; acceptance ${s.receipt.acceptance.met}/${s.receipt.acceptance.total}` : '';
-      out.push(`- ${ICON[s.status]} ${s.status} \`${s.specPath}\` — ${s.title}${deps}${lanes}${acc}${ready}`);
-    }
-    if (m.unblockedSlices.length) { out.push('', `Can start now: ${m.unblockedSlices.map(f => `\`${f}\``).join(', ')}`); }
-    out.push('');
-  }
-  if (receipts.length) {
-    out.push('## Recent run receipts', '', ...receipts.slice(0, maxReceipts).map(r => `- ${receiptLine(r)}`), '');
-  }
-  if (roadmap.errors.length) {
-    out.push('## Problems in the roadmap files', '', ...roadmap.errors.slice(0, 10).map(e => `- ${e}`), '');
-  }
-  return out.join('\n').trimEnd();
-}

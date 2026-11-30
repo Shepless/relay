@@ -6,7 +6,8 @@ import { TurnView, type ItemActions } from '../chat/Items';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
-import { TopicForm, TopicRead } from './TopicEditor';
+import { TopicForm, TopicRead, TopicText, linkActions } from './TopicEditor';
+import { linksIn } from '../Markdown';
 import { VersionBlock, tightest } from './Subscriptions';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Inspector, JobGraph } from '../board/JobGraph';
@@ -65,6 +66,54 @@ suite('Cockpit and agent cards', () => {
     assert.match(read, /<p class="topic-says">Given for work on src\/pay · Coder has it as their own · checked again every 90 days · Security and Gone must review changes to what it covers · used 11 times\.<\/p>/);
     assert.match(read, /overview\.md · about 1\.5k tokens.*>Open<\/button>/);
     assert.match(renderToStaticMarkup(<TopicRead topic={{ ...topic, owners: [], files: [] }} settings={{ ...topic.settings, covers: [], reviewEvery: '', reviewers: [] }} onOpenFile={none} />), /Given when a task or an agent names it · checked again when something it points to changes\.<\/p><p class="k-hint">No files yet\. Edit adds one\.<\/p>/);
+  });
+
+  test('a topic of many files (the owner, 2026-11-30): a list at the left, a row a file by its label, never tabs and never a file\'s first line; its size once, on its row; the open file at its right', () => {
+    const upkeep = { state: 'none' as const, kind: null, why: '', since: null, sessionId: null };
+    // As tiktok's "Project" topic: role files that all open with the same sentence, and are named by the host's one rule (`fileLabels`)
+    const roles = ['architect', 'backend', 'frontend', 'security', 'qa', 'devops', 'designer', 'data', 'mobile', 'docs', 'release'];
+    const opening = 'Read [AGENTS.md](../../AGENTS.md), [specification](../../docs/SPECIFICATION.md),';
+    const files = [{ rel: 'current-state.md', heading: 'Where the project is', label: 'Current state', tokens: 1200 }, ...roles.map((role, index) => ({ rel: `role-${role}.md`, heading: opening, label: `Role: ${role}`, tokens: 254 + index }))];
+    const topic: TopicEdit = { name: 'project', scope: 'project', settings: { title: 'Project', description: '', covers: [], everyone: true, reviewEvery: '', minEffort: '', reviewers: [] }, files, owners: [], agents: [], upkeep };
+    const html = renderToStaticMarkup(<TopicRead topic={topic} settings={topic.settings} onOpenFile={() => undefined} />);
+    assert.doesNotMatch(html, /role="tab"|k-tabs|k-tab\b|Read \[AGENTS|\]\(|AGENTS\.md/, 'no tabs, and no file\'s first line or markdown anywhere');
+    const rows = [...html.matchAll(/<button type="button" class="k-fitem"( aria-current="true")? title="([^"]+)"><span class="k-fitem-name">([^<]+)<\/span><span class="k-fitem-n" title="about ([^"]+) tokens">([^<]+)<\/span><\/button>/g)].map((m) => [m[3], m[2], m[5], !!m[1]]);
+    assert.deepEqual(rows.slice(0, 4), [['Current state', 'current-state.md', '1.2k', true], ['Role: architect', 'role-architect.md', '254', false], ['Role: backend', 'role-backend.md', '255', false], ['Role: frontend', 'role-frontend.md', '256', false]]);
+    assert.equal(rows.length, 12);
+    assert.equal(new Set(rows.map((row) => row[0])).size, 12, 'no two rows read the same');
+    // One list, then the open file: its path and Open, with its size not said a second time
+    assert.match(html, /<div class="k-files"><nav class="k-flist" aria-label="Its files"><div class="k-label"><span>Its files<\/span><span>tokens<\/span><\/div><button.*<\/nav><div class="k-fpage"><div class="k-line topic-file-line"><span class="k-hint">current-state\.md<\/span><button[^>]*>Open<\/button><\/div><\/div><\/div>$/);
+    assert.equal((html.match(/about 1\.2k tokens/g) ?? []).length, 1);
+    // A file with no label from the host (an older one) is its path, not its first line
+    assert.match(renderToStaticMarkup(<TopicRead topic={{ ...topic, files: files.map(({ label: _label, ...file }) => file) }} settings={topic.settings} onOpenFile={() => undefined} />), /<span class="k-fitem-name">role-qa\.md<\/span>/);
+  });
+
+  test('the links in a knowledge file work: another file of the topic is shown in place, a file of the project opens in the viewer, the web in the browser; one that is not there is its words with "missing"; the page itself never goes anywhere', () => {
+    const links = [
+      { href: '../../AGENTS.md', to: 'file' as const, path: '/p/AGENTS.md' },
+      { href: 'domain/guide.md', to: 'topic' as const, rel: 'domain/guide.md' },
+      { href: 'https://example.com/x', to: 'web' as const },
+      { href: '../../docs/IMPLEMENTATION_PLAN.md', to: 'missing' as const },
+      { href: '#how', to: 'none' as const },
+    ];
+    const done: string[] = [];
+    const act = { show: (rel: string) => void done.push(`show ${rel}`), openPath: (file: string) => void done.push(`open ${file}`), openWeb: (url: string) => void done.push(`web ${url}`) };
+    const { plain, follow } = linkActions(links, act);
+    for (const href of ['../../AGENTS.md', 'domain/guide.md', 'https://example.com/x', '../../docs/IMPLEMENTATION_PLAN.md', '#how', 'not/looked/up.md']) {
+      follow(href);
+    }
+    assert.deepEqual(done, ['open /p/AGENTS.md', 'show domain/guide.md', 'web https://example.com/x'], 'a missing one, a place in the page and one not looked up do nothing');
+    assert.deepEqual([...plain], [['../../docs/IMPLEMENTATION_PLAN.md', 'missing'], ['#how', 'text']]);
+    const text = 'Read [AGENTS.md](../../AGENTS.md), the [implementation plan](../../docs/IMPLEMENTATION_PLAN.md), the [domain guide](domain/guide.md), [how](#how) and <https://example.com/x>.\n\n- in a list: [again](../../AGENTS.md)\n';
+    assert.deepEqual(linksIn(text), ['../../AGENTS.md', '../../docs/IMPLEMENTATION_PLAN.md', 'domain/guide.md', '#how', 'https://example.com/x']);
+    const html = renderToStaticMarkup(<TopicText text={text} links={links} act={act} />);
+    // A link that goes somewhere is Relay's to open: its address is never the page's to follow
+    assert.equal((html.match(/<a href="#" title="[^"]+">/g) ?? []).length, 4);
+    assert.doesNotMatch(html, /href="(?!#")/, 'no address the window itself could go to');
+    assert.match(html, /<a href="#" title="\.\.\/\.\.\/AGENTS\.md">AGENTS\.md<\/a>/);
+    // Not there: its words, and a small mark; not a link
+    assert.match(html, /<span class="md-nolink" title="\.\.\/\.\.\/docs\/IMPLEMENTATION_PLAN\.md is not there">implementation plan<span class="k-missing">missing<\/span><\/span>/);
+    assert.match(html, /<span title="#how">how<\/span>/);
   });
 
   test('a chat is listed by its title: the name the user gave it, else what was first asked', () => {
