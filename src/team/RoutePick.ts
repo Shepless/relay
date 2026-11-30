@@ -80,18 +80,22 @@ export function pickRoute(question: RouteQuestion): RoutePick | undefined {
 }
 
 /**
- * Where a chat could carry on after a usage limit cut its reply off: the agent's first option after
- * the one it was on that has room, with whether that is the same AI tool (the only kind of move a
- * chat can make and keep its memory). Nothing when no option is left.
+ * Where a chat carries on after a usage limit cut its reply off: the agent's fallback list, in its order (its own
+ * option first, then each fallback as the owner listed them), the first after the one it was on that has room. The
+ * owner's order is the order: an option on another AI tool listed before one on the same tool comes first
+ * (`sameTool` says which kind of move it is; both are made in the same chat, `SessionManager.afterUsageLimit`).
+ * `tried`: options already cut off for this message, passed over too. With every option at its limit, the first
+ * of them is still given, with `room: false`. Nothing when no option is left.
  */
-export function nextRoute(question: RouteQuestion, current: Route): (RoutePick & { sameTool: boolean }) | undefined {
+export function nextRoute(question: RouteQuestion, current: Route, tried: Route[] = []): (RoutePick & { sameTool: boolean; room: boolean; from: Route }) | undefined {
   const { agent } = question;
-  const routes = routeOrder(agent, question.runners).filter((route) => question.runners.includes(route.runner) && routeKey(route) !== routeKey(current));
+  const out = new Set([current, ...tried].map(routeKey));
+  const routes = routeOrder(agent, question.runners).filter((route) => question.runners.includes(route.runner) && !out.has(routeKey(route)));
   const room = routes.find((route) => {
     const runnerWords = new Set([...MODEL_WORDS, ...question.modelsOf(route.runner).flatMap(words)]);
     return !blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWords, new Set(words(route.model ?? ''))), question.switchAtPercent, question.now);
   });
   // (with every other option at its limit too, the first of them is still better than the one that just ran out)
   const next = room ?? routes[0];
-  return next && { runner: next.runner, model: next.model, effort: next.runner === agent.agent ? agent.effort : undefined, sameTool: next.runner === current.runner, why: `${label(current)} ran out of usage, so ${agent.name} carries on on ${label(next)}.`, tag: `${current.model ?? current.runner} ran out of usage` };
+  return next && { runner: next.runner, model: next.model, effort: next.runner === agent.agent ? agent.effort : undefined, sameTool: next.runner === current.runner, room: !!room, from: current, why: `${label(current)} ran out of usage, so ${agent.name} carries on on ${label(next)}.`, tag: `${current.model ?? current.runner} ran out of usage` };
 }

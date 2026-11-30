@@ -13,7 +13,8 @@ import { useRecall } from './recall';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
 import { Icon, RelayMark, TitleEdit, elapsed, useNow } from '../ui';
-import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptionView } from './Composer';
+import { AttachButton, AttachedFiles, Composer, toolChoices, useAttachments, type RunnerOptionView } from './Composer';
+import type { Team } from '../../../src/shared/contracts/team';
 import { Mark as NextMark, statusOfLoop, type Status } from '../next/status';
 import type { TurnBlock } from './model';
 import { TurnView, type WorkerView } from './Items';
@@ -69,6 +70,13 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const [icons, setIcons] = useState<Map<string, string>>(new Map());
   useEffect(() => {
     void bridge.request('agents.list', {}).then((answer) => answer.ok && setIcons(new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])))));
+  }, [bridge]);
+  // (the team, for the AI tools a chat can be moved to in its picker; read again when the team or Subscriptions change)
+  const [team, setTeam] = useState<Team | undefined>();
+  useEffect(() => {
+    const read = () => void bridge.host('host.team.get', {}).then((answer) => answer.ok && setTeam(answer.value));
+    read();
+    return bridge.on(['team', 'subs'], read);
   }, [bridge]);
   const scroller = useRef<HTMLDivElement>(null);
   /** The chat that was last put at its end on being opened. */
@@ -301,6 +309,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   };
   acts.current = actions;
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
+  // (the AI tools this chat can move to: the one it is on, its agent's fallbacks, and the rest set up)
+  const tools = toolChoices(team, session.agentName, (session.runner?.route as { runner?: string } | undefined)?.runner);
   // The tool's own mode is Relay's to pick, from what the agent may do: it is not offered here
   const shownOptions = options.filter((option) => option.category !== 'permission_mode');
 
@@ -480,6 +490,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}
         onResume={() => void bridge.request('session.resume', { sessionId }).then(say)}
         onOption={(optionId, value) => void bridge.request('session.setOption', { sessionId, optionId, value }).then(say)}
+        tools={tools}
+        onTool={(runner, model) => void bridge.request('session.move', { sessionId, runner, ...(model ? { model } : {}) }).then(say)}
         memory={memoryPercent(session.runner?.context as { used?: unknown; size?: unknown } | undefined)}
         // (the engine asks the agent for a hand-over note, then starts a new one for this same chat; said here if it could not)
         onFresh={() => void bridge.request('session.fresh', { sessionId }).then((answer) => (answer.ok ? undefined : say(answer)))}

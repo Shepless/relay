@@ -178,7 +178,9 @@ export interface Exchange {
   answer: Item[];
   /** Questions still waiting; an answered one belongs to its answer. */
   questions: Item[];
-  failure?: { cause: string; next?: string; raw: string };
+  failure?: { cause: string; raw: string };
+  /** A usage limit cut the reply off: Relay's one line for it (what it did, or, with nothing left, what the owner can do). */
+  limit?: { text: string; moved: boolean };
   results: Item[];
   /** Anything else worth a line (a notice Relay has wording for, signing in). */
   notes: Item[];
@@ -295,15 +297,14 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
         target.loops.push(item);
       } else if (kind === 'slice_result') {
         target.results.push(item);
-      } else if (kind === 'turn_failed' || kind === 'usage_limit') {
+      } else if (kind === 'usage_limit') {
+        // (said once: the AI tool's own error for it is kept unseen by the engine, `SessionManager.afterUsageLimit`)
+        target.limit = { text: typeof item.payload.text === 'string' ? item.payload.text : '', moved: item.payload.moved === true };
+      } else if (kind === 'turn_failed') {
         const text = typeof item.payload.text === 'string' ? item.payload.text : '';
         const failure = target.failure ?? { cause: '', raw: '' };
-        if (kind === 'turn_failed') {
-          // (the AI tool's own words for why, without "Internal error:" and its advice about its own settings page)
-          failure.cause = text.replace(/^Internal error:\s*/i, '').split(/\.\s/)[0].replace(/\.$/, '');
-        } else {
-          failure.next = /next option is (.+?), on another AI tool/.exec(text)?.[1];
-        }
+        // (the AI tool's own words for why, without "Internal error:" and its advice about its own settings page)
+        failure.cause = text.replace(/^Internal error:\s*/i, '').split(/\.\s/)[0].replace(/\.$/, '');
         failure.raw = [failure.raw, text].filter(Boolean).join('\n\n');
         target.failure = failure;
       } else if (kind === 'route') {
@@ -350,8 +351,16 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
     out.push(exchange);
   }
   for (const exchange of out) {
-    // A failed reply's text is its error again: said once, in its line
-    if (exchange.failure) {
+    // A reply a usage limit cut off is Relay's one line for it: not also the AI tool's error, nor its short words for it as the reply
+    if (exchange.limit) {
+      const raw = exchange.failure?.raw ?? '';
+      exchange.answer = exchange.answer.filter((item) => {
+        const said = typeof item.payload.text === 'string' ? item.payload.text.trim() : '';
+        return !(said && (raw.includes(said.slice(0, 60)) || (said.length < 300 && /limit|usage|quota/i.test(said))));
+      });
+      exchange.failure = undefined;
+    } else if (exchange.failure) {
+      // A failed reply's text is its error again: said once, in its line
       const raw = exchange.failure.raw;
       exchange.answer = exchange.answer.filter((item) => typeof item.payload.text !== 'string' || !raw.includes(item.payload.text.trim().slice(0, 60)));
       if (!exchange.failure.cause) {

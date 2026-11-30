@@ -138,6 +138,15 @@ export class JournalStore {
     });
   }
 
+  /** The AI tool a chat runs on, when it is moved to another (`SessionManager.prime`): the chat stays, its runner is new. */
+  setRunnerKind(id: string, runnerKind: string): void {
+    this.core.transaction(() => {
+      if (this.core.run('UPDATE sessions SET runner_kind = ?, runner_session_id = NULL, updated_at = ? WHERE id = ?', runnerKind, this.core.clock.now(), id).changes) {
+        this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id });
+      }
+    });
+  }
+
   /** Moves the snapshot that pending changes are measured against (a session start, or a keep). */
   setBaseTree(id: string, tree: string): void {
     this.core.transaction(() => {

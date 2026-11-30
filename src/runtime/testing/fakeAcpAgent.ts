@@ -14,6 +14,7 @@
  *   {"helper": true}                       starts a helper process and says `helper: <pid>`
  *   {"exit": code}                         the process exits
  *   {"stop": "max_tokens"}                 ends the turn with that stop reason
+ *   {"fail": "text"}                       fails the turn with that error (as a tool says it is out of usage)
  *   {"echoPrompt": true}                   says back the whole prompt text it received
  *   {"folders": true}                      says the folders outside its working folder it was given
  *   {"unknown": true}                      sends an update of a kind Relay does not know
@@ -24,8 +25,9 @@
  *   {"write": {"path", "text"}}            writes a file (relative to the session folder, or absolute)
  *   {"remove": "path"}                     deletes a file
  *
- * Any step may carry `only` / `unless` (a pattern the prompt must, or must not, match) and `nth` ({file, is: [..]}:
- * the step runs only on those of the prompts that carry such steps, counted in the file).
+ * Any step may carry `only` / `unless` (a pattern the prompt must, or must not, match), `nth` ({file, is: [..]}:
+ * the step runs only on those of the prompts that carry such steps, counted in the file), and `model` / `notModel`
+ * (the model it is on must, or must not, be that one).
  *
  * In any string of a step, $run, $task, $dispatch, $gate and $message stand for the ids named in
  * the prompt (as Relay's mail and worker preambles name them), and $prompt for the prompt's text.
@@ -218,7 +220,8 @@ class FakeAgent implements Agent {
     };
     if (at >= 0) {
       // (the script is the rest of the text block it starts in: later blocks, such as attached files, are not part of it)
-      const block = params.prompt.find((part) => part.type === 'text' && part.text.includes('{"steps"')) as { text: string };
+      // (the last block that holds one: an earlier one may quote an earlier message, as a hand-over note does)
+      const block = [...params.prompt].reverse().find((part) => part.type === 'text' && part.text.includes('{"steps"')) as { text: string };
       steps = (JSON.parse(block.text.slice(block.text.indexOf('{"steps"'))) as { steps: Step[] }).steps;
     } else if (/(^|\n)\[dispatch\]/.test(text) && preset('on-dispatch')) {
       steps = preset('on-dispatch') as Step[];
@@ -246,6 +249,8 @@ class FakeAgent implements Agent {
       fs.writeFileSync(file, String(n));
     }
     steps = steps.filter((step) => (step.nth ? (step.nth.is as number[]).includes(counts.get(step.nth.file) ?? 0) : true));
+    // And for the model it is on only (`model`), or any other (`notModel`): a model that has run out of usage, say
+    steps = steps.filter((step) => (typeof step.model === 'string' ? step.model === this.model : true) && (typeof step.notModel === 'string' ? step.notModel !== this.model : true));
     // Ids named in the prompt, and results saved by earlier steps
     const vars: Record<string, string> = { prompt: text };
     for (const name of ['run', 'task', 'dispatch', 'gate', 'message']) {
@@ -311,6 +316,8 @@ class FakeAgent implements Agent {
         await say(`helper: ${helper.pid}`);
       } else if (step.exit !== undefined) {
         process.exit(step.exit);
+      } else if (step.fail !== undefined) {
+        throw RequestError.internalError(undefined, String(step.fail));
       } else if (step.stop) {
         stopReason = step.stop;
       } else if (step.folders) {

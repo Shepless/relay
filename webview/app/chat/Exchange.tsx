@@ -88,7 +88,7 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
   const { opening, turn } = exchange;
   const running = turn?.state === 'running';
   const queued = turn?.state === 'queued';
-  const replied = running || exchange.shown.length > 0 || exchange.built.length > 0 || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
+  const replied = running || exchange.shown.length > 0 || exchange.built.length > 0 || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || !!exchange.limit || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
   const quiet = opening?.kind === 'report' || opening?.kind === 'kickoff' || opening?.kind === 'task';
   // Several questions of the agent's own, open at once, are one deck, answered together; a card that guards
   // something (a permission, a decision) is always by itself
@@ -110,7 +110,8 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
       <div className="k-fresh" role="separator">
         <span className="k-in k-in-relay">
           <i aria-hidden="true" />
-          <span>{who} started fresh here. It was given a summary of this conversation and of the project.</span>
+          {/* (Relay's own line when it says more: started from its notes, or carried on on another AI tool) */}
+          <span>{typeof exchange.fresh.payload.text === 'string' && exchange.fresh.payload.text ? exchange.fresh.payload.text : `${who} started fresh here. It was given a summary of this conversation and of the project.`}</span>
         </span>
       </div>
     ) : (
@@ -179,12 +180,17 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
               {exchange.notes.map((item) => (
                 <NoteLine key={item.itemId} item={item} actions={actions} />
               ))}
-              {exchange.failure ? (
+              {exchange.limit ? (
+                <div className={`k-ev ${exchange.limit.moved ? 'k-ev-quiet' : 'k-ev-bad'}`}>
+                  <i aria-hidden="true" />
+                  <span>{exchange.limit.text}</span>
+                </div>
+              ) : exchange.failure ? (
                 <details className="k-ev k-ev-bad">
                   <summary>
                     <i aria-hidden="true" />
                     <span>
-                      This reply failed: {exchange.failure.cause}.{exchange.failure.next ? ` ${agent}'s next option is ${exchange.failure.next}, which can't pick up this chat's memory.` : ''}
+                      This reply failed: {exchange.failure.cause}.
                     </span>
                   </summary>
                   {exchange.failure.raw ? <pre>{exchange.failure.raw}</pre> : null}
@@ -529,7 +535,7 @@ function Files({ exchange, actions, quiet }: { exchange: Exchange; actions: Exch
   const { edits } = exchange;
   if (!edits.length) {
     // (a report or Relay's own request ends without one: it is not the owner's own question)
-    return quiet || exchange.failure || exchange.turn?.state === 'stopped' ? null : <div className="k-foot">Nothing changed</div>;
+    return quiet || exchange.failure || exchange.limit || exchange.turn?.state === 'stopped' ? null : <div className="k-foot">Nothing changed</div>;
   }
   const added = edits.reduce((sum, file) => sum + (file.added ?? 0), 0);
   return (

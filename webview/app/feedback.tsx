@@ -13,6 +13,10 @@ type Answer = { ok: true; value?: unknown } | { ok: false; error?: { issues?: st
 export function problemOf(answer: Answer, fallback = 'That could not be done.'): string | undefined {
   if (!answer.ok) {
     const error = (answer as { error?: { issues?: string[]; code?: string } }).error;
+    // (one error, said once: the chat already says it in a line of its own)
+    if (error?.code === 'said_in_chat') {
+      return undefined;
+    }
     return error?.issues?.[0] || error?.code || fallback;
   }
   const value = (answer as { value?: unknown }).value;

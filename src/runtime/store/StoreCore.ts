@@ -19,7 +19,8 @@ export interface IdSource {
   next(): string;
 }
 
-export type RefusalReason = 'not_found' | 'illegal_transition' | 'conflict';
+/** `said_in_chat`: refused, and the chat already says why in a line of its own: the screen does not say it again. */
+export type RefusalReason = 'not_found' | 'illegal_transition' | 'conflict' | 'said_in_chat';
 export type Refusal = { ok: false; reason: RefusalReason; detail: string };
 export type Outcome<T> = { ok: true; value: T } | Refusal;
 
