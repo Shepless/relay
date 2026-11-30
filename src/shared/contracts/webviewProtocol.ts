@@ -342,6 +342,8 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
   /** Start, or stop, being sent a view kept current by the host (see src/runtime/views/ViewHub.ts). */
   z.object({ type: z.literal('watch'), view: z.string().min(1).max(200) }),
   z.object({ type: z.literal('unwatch'), view: z.string().min(1).max(200) }),
+  /** A place that shows the AI tools' models was opened (Subscriptions, the Agents page, a chat's picker): read when old. */
+  z.object({ type: z.literal('wantModels') }),
   /** A press whose effect took longer than it should to be drawn (A.6): the screen and how long, never what was pressed. */
   z.object({ type: z.literal('slow'), route: z.string().max(40), ms: z.number().nonnegative() }),
   /** The owner's answer to a question the app asked (see dialogs.ts): null when they cancelled. */

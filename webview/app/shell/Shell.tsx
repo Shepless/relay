@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Bridge, HostResult } from '../bridge';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
-import { useView } from '../views';
+import { useView, useWantModels } from '../views';
 import { Button, IconButton } from '../Button';
 import { RunView } from '../board/RunView';
 import { ChatView } from '../chat/ChatView';
@@ -60,6 +60,11 @@ export const HOME_ACROSS = 'Home';
 /** The sections with a list beside what is selected; the rest take the width. */
 // (Run is one page with no list: the owner, 2026-11-29)
 export const LISTED: Section[] = ['agents', 'usage', 'knowledge'];
+/**
+ * The sections that show the AI tools' models: opening one asks the engine to read them if its reading is old
+ * (`useWantModels`). Not the project page, which watches Subscriptions and the team all the time for its counts.
+ */
+export const SHOWS_MODELS: Section[] = ['agents', 'usage'];
 /** The sections drawn on the whole middle, what is opened on them sliding over their right (the owner, 2026-11-27). */
 export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
 /** The drawer's name, by what it shows (a thing's detail opened from a chat). */
@@ -393,6 +398,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // "Earlier chats", at the head of the conversation: the old chats, in the panel over the page's right
   const [earlier, setEarlier] = useState(false);
   const subs = useView<HostResult<'host.subs.get'>>(bridge, 'subs');
+  useWantModels(bridge, SHOWS_MODELS.includes(place.section));
   const knowledge = useView<HostResult<'host.knowledge.get'>>(bridge, 'knowledge');
   const plan = usePlan(bridge);
   // Adding this project (docs/design/mockups/add-project.html): shown in place of the Project page while Relay looks,

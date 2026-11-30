@@ -8,6 +8,7 @@ import { Feedback, useFeedback } from '../feedback';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
+import { useWantModels } from '../views';
 import { chatTitle } from '../../../src/shared/title';
 import { useRecall } from './recall';
 import type { JobView } from '../../../src/shared/contracts/jobView';
@@ -868,6 +869,8 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
   const [text, setText] = useState('');
   const [catalog, setCatalog] = useState<Record<string, { models: { id: string; label: string }[]; efforts: string[] }>>({});
   const [model, setModel] = useState('');
+  // (a plain chat's model and effort are picked here: the models are read if the last reading is old)
+  useWantModels(bridge, agents.find((candidate) => candidate.name === agent)?.plain === true);
   const [effort, setEffort] = useState('');
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | undefined>();

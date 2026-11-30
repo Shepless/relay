@@ -53,6 +53,11 @@ export interface Bridge {
   showing(sessionId: string): void;
   /** Notes in Relay's Health that a press on this screen was slow to show what it did (the screen and how long only). */
   slow(route: string, ms: number): void;
+  /**
+   * A place that shows the AI tools' models was opened: the engine reads them when its last reading is old
+   * (src/app/engine/readings.ts). Only Subscriptions, the Agents page and a chat's picker say it (`useWantModels`).
+   */
+  wantModels?(): void;
   /** Notes in Relay's log that something on this screen broke (no content: see failures.tsx). */
   failed(facts: { route: string; kind: string; where: string; fingerprint: string; fatal: boolean }): void;
 }
@@ -280,6 +285,9 @@ export function connect(line?: RelayAppApi): Bridge {
     },
     slow(route, ms) {
       post({ type: 'slow', route: route.slice(0, 40), ms: Math.round(ms) });
+    },
+    wantModels() {
+      post({ type: 'wantModels' });
     },
     failed(facts) {
       post({ type: 'failed', ...facts });

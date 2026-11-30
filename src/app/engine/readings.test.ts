@@ -3,9 +3,9 @@ import { STALE_MS, USAGE_EVERY_MS, watchReadings } from './readings';
 
 suite('Usage is read on its timer only while someone looks or something works; models only when a place that shows them is opened (performance, item 2; the owner\'s morning)', () => {
   const world = (start: { reader?: boolean; working?: number } = {}) => {
-    const at = { reader: start.reader ?? true, working: start.working ?? 0, now: 1_000_000 };
+    const at = { reader: start.reader ?? true, working: start.working ?? 0, now: 1_000_000, offeredAt: -Infinity };
     const read: string[] = [];
-    const watch = watchReadings({ reader: () => at.reader, working: () => at.working, readUsage: () => void read.push('usage'), readModels: () => void read.push('models'), now: () => at.now });
+    const watch = watchReadings({ reader: () => at.reader, working: () => at.working, readUsage: () => void read.push('usage'), readModels: () => void read.push('models'), modelsReadAt: () => at.offeredAt, now: () => at.now });
     return { at, read, watch };
   };
 
@@ -72,6 +72,23 @@ suite('Usage is read on its timer only while someone looks or something works; m
     assert.deepEqual(read, ['usage', 'usage']);
     watch.attend(true);
     assert.equal(read.length, 2);
+    watch.stop();
+  });
+
+  test('how old the models reading is is one fact for the app: one another project shared, or one kept from before a restart, is not read again for fifteen minutes', () => {
+    const { at, read, watch } = world({ reader: false });
+    at.offeredAt = at.now - 60_000;
+    watch.modelsWanted();
+    assert.deepEqual(read, [], 'read a minute ago in another project: not started again here');
+    at.now += STALE_MS - 60_000 - 1;
+    watch.modelsWanted();
+    assert.deepEqual(read, []);
+    at.now += 1;
+    watch.modelsWanted();
+    assert.deepEqual(read, ['models'], 'fifteen minutes on: read');
+    // (the reading under way, or one that failed, counts as read here: not started again at each opening)
+    watch.modelsWanted();
+    assert.deepEqual(read, ['models']);
     watch.stop();
   });
 });

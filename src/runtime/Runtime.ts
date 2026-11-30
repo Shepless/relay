@@ -3528,6 +3528,12 @@ export class Runtime {
     return [...newest].map(([name, value]) => ({ name, options: value.options }));
   }
 
+  /** When the newest reading of what the AI tools offer was made, here or in another project: -Infinity when none was. */
+  offeredAt(): number {
+    const own = this.journal.listInternalSessions().filter((session) => Array.isArray(session.runner?.options));
+    return Math.max(-Infinity, ...own.map((session) => session.updatedAt), ...[...this.offeredElsewhere.values()].map((value) => value.at));
+  }
+
   /** A reading another project made (see `SharedReading`): kept as this project's own, and not shared again. */
   takeReading(reading: SharedReading): void {
     if (reading.kind === 'usage') {

@@ -138,11 +138,14 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     mine.delete(watch.view);
     if (watch.type === 'watch' && views) {
       mine.set(watch.view, views.watch(watch.view, (sent) => port.postMessage(sent), { window: true }));
-      // (a place that shows the AI tools' models was opened: they are read now when the last reading is old)
-      if (watch.view === 'subs' || watch.view === 'team') {
-        wantModels();
-      }
     }
+    return;
+  }
+  // (a place that shows the AI tools' models was opened, Subscriptions, the Agents page or a chat's picker: they are
+  // read now when the last reading is old. Asked by name: the project page watches 'subs' and 'team' all the time)
+  if (watch?.type === 'wantModels') {
+    await started;
+    wantModels();
     return;
   }
   if (message?.type !== 'request' || typeof message.id !== 'number' || typeof message.name !== 'string') {
@@ -430,7 +433,7 @@ async function main(): Promise<void> {
   noteHealth = (finding) => health.note(finding);
   // Usage is read every five minutes and what each AI tool offers every fifteen, by the project that reads for all
   // (A.12), while the window shows or agents work (readings.ts); both are read at once when this project is made the one
-  const readings = watchReadings({ reader: () => reader, working: () => runtime.working(), readUsage: () => void runtime.readUsage(), readModels: () => void subs.readModels() });
+  const readings = watchReadings({ reader: () => reader, working: () => runtime.working(), readUsage: () => void runtime.readUsage(), readModels: () => void subs.readModels(), modelsReadAt: () => runtime.offeredAt() });
   env.onDispose(() => readings.stop());
   readNow = () => readings.madeReader();
   attend = (on) => readings.attend(on);

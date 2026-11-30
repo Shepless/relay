@@ -14,3 +14,16 @@ export function useView<T>(bridge: Bridge, view: string): T | undefined {
   }, [bridge, view]);
   return value;
 }
+
+/**
+ * Says to the engine that a place that shows the AI tools' models is open (`when`): Subscriptions, the Agents page, a
+ * chat's picker. It reads them then if its last reading is over fifteen minutes old (src/app/engine/readings.ts).
+ * Never from what the project page always shows: each reading starts every AI tool.
+ */
+export function useWantModels(bridge: Bridge, when = true): void {
+  useEffect(() => {
+    if (when) {
+      bridge.wantModels?.();
+    }
+  }, [bridge, when]);
+}

@@ -453,13 +453,19 @@ suite('Sessions on the fake runner', function () {
     const shared: SharedReading[] = [];
     runtime.shareReading = (reading) => void shared.push(reading);
     const models = () => runtime.offered().map((entry) => [entry.name, (entry.options as { category: string; values: { id: string }[] }[]).find((option) => option.category === 'model')?.values.map((choice) => choice.id)]);
+    assert.equal(runtime.offeredAt(), -Infinity, 'nothing read yet');
     assert.deepEqual(value(await runtime.request('runners.probe', { name: 'Coder', runnerKind: 'generic', cwd: world.dir }) as Outcome<{ read: boolean }>), { read: true });
+    const readHere = runtime.offeredAt();
+    assert.ok(Number.isFinite(readHere), 'when it was read here');
     assert.deepEqual(shared.map((reading) => [reading.kind, reading.kind === 'offered' ? reading.name : '']), [['offered', 'Coder']]);
     // A newer reading from another project is what this one shows; an older one does not replace its own
     runtime.takeReading({ kind: 'offered', name: 'Coder', options: [{ category: 'model', values: [{ id: 'read-elsewhere' }] }], at: Number.MAX_SAFE_INTEGER });
     assert.deepEqual(models(), [['Coder', ['read-elsewhere']]]);
+    // (how old the newest reading is: one fact for the app, whichever project read it, src/app/engine/readings.ts)
+    assert.equal(runtime.offeredAt(), Number.MAX_SAFE_INTEGER);
     runtime.takeReading({ kind: 'offered', name: 'Coder', options: [{ category: 'model', values: [{ id: 'old' }] }], at: -1 });
     assert.deepEqual(models(), [['Coder', ['fake-smart', 'fake-fast']]]);
+    assert.equal(runtime.offeredAt(), readHere, 'an older reading from elsewhere: this one\'s own is the newest');
     // Usage read here is shared; usage given from elsewhere is kept, and not sent back
     shared.length = 0;
     runtime.usage.note('claude', [{ label: 'Weekly limit', usedPercent: 50 }], { full: true });
