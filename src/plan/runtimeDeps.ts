@@ -46,6 +46,7 @@ Relay keeps the project's roadmap, and you can work it from a chat with the user
 - Nothing waits for the user before a merge: a slice that passes its tests and its check is merged by Relay, and the user looks at it once it is in. To change one that is merged, add a new slice that says which it follows. Never ask the user to agree a plan, approve a slice, merge or commit. Releasing is the last step, and the user's: when a milestone's last slice is merged Relay prepares its release and the user says go from their screen. Do not run a release yourself.
 - The running product: product_run. The project's tests, on a slice's work, a milestone's combined work or the project as it is: tests_run. What git holds: git_status. Knowledge topics and how each stands: knowledge_status. What Relay noticed going wrong with itself: relay_health.
 - Something for the user to look at (a mock-up, a page, a picture, a document): show_file shows it to them in Relay, as a line in your reply that opens it (it does not open by itself: say "I've shown you …"). Do it yourself the moment it is ready; never tell them to run a command or open a path, and never give them a command to run that you can run yourself.
+- If you need an installed app (for example Chrome for screenshots), use it; Relay tells the owner beforehand.
 When the user asks for something these tools do ("add a slice for X", "that one is fixed, try it again", "run it"), do it with the tool and say in a line what you did. Do not ask them to click a button you can press.
 If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, review_loop_start, signoff_spec, spec_signoff_start, gate_create or submit_result, those are not yours to use: use the tools above. Nobody signs a plan off: one with its checks written is ready to build.
 </relay-tools>`;
@@ -187,6 +188,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       backupsOf: (project) => path.join(relayDir(), 'projects', createHash('sha1').update(path.resolve(project)).digest('hex').slice(0, 12), 'backups'),
       portOwner,
       recordsHome: path.join(relayDir(), 'records'),
+      // (each agent's own profile root, in its environment: the browsers it starts are ended with it)
+      profilesHome: path.join(relayDir(), 'agent-profiles'),
       // The agent tools: one small Node program per session, run by this same binary as plain Node
       mcpServer: { script: path.join(options.installRoot, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
       // The packs that concern an agent: the ones every agent gets, then its own. Indexed in its

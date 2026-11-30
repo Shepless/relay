@@ -39,6 +39,8 @@ export interface Bridge {
   layer(view: string, apply: (value: any) => unknown, shown?: (value: any) => boolean): { settle(kept: boolean): void };
   /** Called when the app asks this view to open a slice's page (a notification about it was clicked). */
   onShowSlice(listener: (specPath: string) => void): () => void;
+  /** Something the engine says as a toast (an agent about to start an installed app). */
+  onSay(listener: (text: string) => void): () => void;
   /** Called when the app asks the owner something in its own dialog (only the app does: VS Code uses its own). */
   onAsk(listener: (id: number, question: Question) => void): () => void;
   /** Called when a question is no longer asked (it was answered in another window): its dialog closes. */
@@ -77,6 +79,7 @@ export function connect(line?: RelayAppApi): Bridge {
   const showFileListeners = new Set<(path: string, sessionId?: string) => void>();
   const askListeners = new Set<(id: number, question: Question) => void>();
   const sliceListeners = new Set<(specPath: string) => void>();
+  const sayListeners = new Set<(text: string) => void>();
   const settledListeners = new Set<(id: number) => void>();
   /** Each view watched: the copy here, its version, and who shows it. */
   const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; shown?(value: unknown): boolean; done?: boolean }[] }>();
@@ -116,6 +119,10 @@ export function connect(line?: RelayAppApi): Bridge {
     } else if (message.value.type === 'showFile') {
       for (const listener of [...showFileListeners]) {
         listener(message.value.path, message.value.sessionId);
+      }
+    } else if (message.value.type === 'say') {
+      for (const listener of [...sayListeners]) {
+        listener(message.value.text);
       }
     } else if (message.value.type === 'showSlice') {
       for (const listener of [...sliceListeners]) {
@@ -208,6 +215,10 @@ export function connect(line?: RelayAppApi): Bridge {
     onShowSlice(listener) {
       sliceListeners.add(listener);
       return () => sliceListeners.delete(listener);
+    },
+    onSay(listener) {
+      sayListeners.add(listener);
+      return () => sayListeners.delete(listener);
     },
     watchView(view, listener) {
       let watched = watchedViews.get(view);

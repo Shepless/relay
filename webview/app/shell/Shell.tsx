@@ -485,7 +485,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     const offFile = bridge.onShowFile(showFile);
     // (a notification about a slice was clicked: its page, over the Project page)
     const offSlice = bridge.onShowSlice((specPath) => setPlace((current) => go.jump(current, 'slices', { kind: 'slice', specPath, tab: 'overview' })));
-    return () => (offChat(), offFile(), offSlice());
+    // (an agent about to start an installed app: the words of its card in the chat, `headsUpSaid`)
+    const offSay = bridge.onSay((text) => feedback.done(text));
+    return () => (offChat(), offFile(), offSlice(), offSay());
   }, [bridge]);
   // "Set up this project" was asked for: its steps are under Settings
   useEffect(() => {

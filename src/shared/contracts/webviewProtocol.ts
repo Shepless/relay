@@ -379,6 +379,8 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
     value: z.unknown().optional(),
     patch: z.array(z.object({ path: z.array(z.union([z.string(), z.number()])), value: z.unknown().optional(), remove: z.literal(true).optional() })).optional(),
   }),
+  /** Something to say as a toast in the window (an agent about to start an installed app, `headsUpSaid`). */
+  z.object({ type: z.literal('say'), text: z.string().min(1) }),
   /** Open a slice's page (a notification about it was clicked). */
   z.object({ type: z.literal('showSlice'), specPath: z.string().min(1) }),
   /** A question was answered (in another window) or is no longer asked: its dialog closes. */

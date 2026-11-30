@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import type { ProcessRecord } from '../../shared/contracts/orchestration';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { Clock, RuntimeLog } from '../store/StoreCore';
+import * as fs from 'node:fs';
+import { profileRootOf, type FoundBrowser } from '../browser/agentBrowser';
 import type { ChildHandle, ProcessInspector } from './ProcessSpawner';
 
 export interface ReconcileReport {
@@ -31,6 +33,11 @@ export class ProcessRegistry {
     private readonly clock: Clock,
     private readonly log: RuntimeLog,
     private readonly timing: { termGraceMs: number; killGraceMs: number; pollMs: number; /** How long a group is watched after its leader exits (30 minutes). */ groupWatchMs?: number } = { termGraceMs: 3000, killGraceMs: 2000, pollMs: 50, groupWatchMs: 30 * 60_000 },
+    /**
+     * Where agents' profile roots are (`<relay home>/agent-profiles`), which tell which agent started a browser; and who
+     * is told of a browser that was still running after its agent ended, as it is ended.
+     */
+    private readonly profiles?: { home: string; leftRunning?(found: FoundBrowser[]): void },
   ) {}
 
   /** Records a process by pid for a session. Use `track` for a child the runtime spawned itself. */
@@ -81,7 +88,35 @@ export class ProcessRegistry {
   async closeSession(sessionId: string): Promise<{ closed: number; unknown: number }> {
     const records = this.store.listProcesses({ sessionId }).filter((record) => record.state !== 'exited');
     const results = await Promise.all(records.map((record) => this.close(record)));
+    // (and every browser it started, wherever it went: one whose script ended is no longer under the agent)
+    await this.endBrowsers((owner) => owner === sessionId, sessionId);
     return { closed: results.filter(Boolean).length, unknown: results.filter((closed) => !closed).length };
+  }
+
+  /**
+   * Ends the browsers agents started (by the profile root each was given, `profileEnv`) whose agent `whose` says, an
+   * installed Chrome as much as any other; each only while it is still the same process. Asked once the agent itself
+   * has ended, so each found was left running after it: said (`leftRunning`), so a recurrence is seen. The agent's
+   * profile root goes with it. A browser the owner opened themselves carries no profile root and is never found.
+   */
+  async endBrowsers(whose: (sessionId: string) => boolean, sessionId?: string): Promise<number> {
+    if (!this.profiles || !this.inspector.browsers) {
+      return 0;
+    }
+    const found = this.inspector.browsers(this.profiles.home).filter((browser) => whose(browser.sessionId));
+    if (found.length) {
+      this.log.warn('browser.left_running', { count: found.length, sessionIds: [...new Set(found.map((browser) => browser.sessionId))].join(',') });
+      this.profiles.leftRunning?.(found);
+      await this.endEach(found);
+    }
+    if (sessionId) {
+      try {
+        fs.rmSync(profileRootOf(this.profiles.home, sessionId), { recursive: true, force: true });
+      } catch {
+        // (a browser still writing there: removed with the next one)
+      }
+    }
+    return found.length;
   }
 
   /**
@@ -91,7 +126,17 @@ export class ProcessRegistry {
    * renames itself as it starts (`zsh -l -c …` → `npm exec …`), and judged by its command it was taken
    * for someone else's process and never ended, left running after every chat closed.
    */
-  async reconcile(): Promise<ReconcileReport> {
+  async reconcile(ownSession?: (sessionId: string) => boolean): Promise<ReconcileReport> {
+    const report = await this.reconcileRecords();
+    // Browsers agents of the last run left behind (four ran for eight days at 20% CPU each, 2026-11-30): its agents
+    // were all ended above, so theirs are too. Only this project's (another project's agents are its own Relay's)
+    if (ownSession) {
+      await this.endBrowsers(ownSession);
+    }
+    return report;
+  }
+
+  private async reconcileRecords(): Promise<ReconcileReport> {
     const report: ReconcileReport = { gone: 0, orphansKilled: 0, unknown: 0, reused: 0 };
     for (const record of this.store.listProcesses().filter((candidate) => candidate.state !== 'exited')) {
       const seen = this.inspector.inspect(record.pid);
@@ -139,26 +184,39 @@ export class ProcessRegistry {
 
   /** Ends what an agent left outside its group: each only while it is still the same process (pid and start time). */
   private async closeStrays(strays: { pid: number; startedAt: number }[], record: ProcessRecord): Promise<void> {
-    const ours = (stray: { pid: number; startedAt: number }) => this.inspector.inspect(stray.pid)?.startedAt === stray.startedAt;
-    for (const [signal, grace] of [
-      ['SIGTERM', this.timing.termGraceMs],
-      ['SIGKILL', this.timing.killGraceMs],
-    ] as const) {
-      const left = strays.filter(ours);
-      if (!left.length) {
-        return;
-      }
-      left.forEach((stray) => this.inspector.killOne?.(stray.pid, signal));
-      const deadline = Date.now() + grace;
-      while (Date.now() < deadline && strays.some(ours)) {
-        await sleep(this.timing.pollMs);
-      }
+    if (!(await this.endEach(strays))) {
+      return;
     }
-    if (strays.some(ours)) {
+    if (strays.some((stray) => this.inspector.inspect(stray.pid)?.startedAt === stray.startedAt)) {
       this.log.warn('process.stray_left', { pid: record.pid, sessionId: record.sessionId });
     } else if (strays.length) {
       this.log.info('process.strays_ended', { pid: record.pid, sessionId: record.sessionId, count: strays.length });
     }
+  }
+
+  /**
+   * Ends each process, one by one (not its group): a polite signal, then a hard one, each only while the pid is still
+   * the same process (its start time). False when none was left to signal.
+   */
+  private async endEach(processes: { pid: number; startedAt: number }[]): Promise<boolean> {
+    const ours = (one: { pid: number; startedAt: number }) => this.inspector.inspect(one.pid)?.startedAt === one.startedAt;
+    let signalled = false;
+    for (const [signal, grace] of [
+      ['SIGTERM', this.timing.termGraceMs],
+      ['SIGKILL', this.timing.killGraceMs],
+    ] as const) {
+      const left = processes.filter(ours);
+      if (!left.length) {
+        return signalled;
+      }
+      signalled = true;
+      left.forEach((one) => this.inspector.killOne?.(one.pid, signal));
+      const deadline = Date.now() + grace;
+      while (Date.now() < deadline && processes.some(ours)) {
+        await sleep(this.timing.pollMs);
+      }
+    }
+    return signalled;
   }
 
   private async closeGroup(record: ProcessRecord): Promise<boolean> {

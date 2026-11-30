@@ -4,6 +4,7 @@ import { TOUCHED_NOTICE, type Touch } from '../shared/touched';
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
+import { profileEnv, profileRootOf } from './browser/agentBrowser';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { sliceKnowledge } from './slices/sliceKnowledge';
 import type { RelayActions } from './orchestration/relayActions';
@@ -190,6 +191,11 @@ export interface RuntimeDeps {
   readFailedStarts?: boolean;
   /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
   recordsHome?: string;
+  /**
+   * Where each agent's own profile root is made (`<relay home>/agent-profiles`, `agentBrowser.ts`): given to it in its
+   * environment, so the browsers it starts are found by it, and ended with it.
+   */
+  profilesHome?: string;
   /** Runs a project's own commands (worktree setup, the project check). */
   commands?: CommandRunner;
   /** 'none' runs project commands with plain `sh` instead of the user's login shell (tests). */
@@ -259,6 +265,29 @@ export class Runtime {
    */
   now(): number {
     return this.core.clock.now();
+  }
+
+  /** Where agents' profile roots are made, when there is such a place (`RuntimeDeps.profilesHome`). */
+  private profilesHome: string | undefined;
+
+  /**
+   * THE environment every agent is started with, whatever its AI tool: its own command's, then its own profile root
+   * (`profileEnv`, a folder made for it, by which the browsers it starts are ended with it), then, in a copy of a
+   * project, the copy's own `docker compose` names.
+   */
+  agentEnv(session: { id: string; cwd?: string | null }, own: Record<string, string> | undefined): Record<string, string> {
+    if (this.profilesHome) {
+      try {
+        fs.mkdirSync(profileRootOf(this.profilesHome, session.id), { recursive: true });
+      } catch {
+        // (the variable alone still finds what it starts)
+      }
+    }
+    return {
+      ...(own ?? {}),
+      ...(this.profilesHome ? profileEnv(this.profilesHome, session.id) : {}),
+      ...(this.newCore.isCopy(session.cwd) ? this.newCore.agentEnv(session.cwd) : {}),
+    };
   }
 
   /**
@@ -445,9 +474,14 @@ export class Runtime {
       termGraceMs: deps.timing?.termGraceMs ?? 3000,
       killGraceMs: deps.timing?.killGraceMs ?? 2000,
       pollMs: deps.timing?.pollMs ?? 50,
-    });
+    }, deps.profilesHome ? {
+      home: deps.profilesHome,
+      // (said in Relay's health, so a recurrence is seen)
+      leftRunning: (found) => this.health.note({ kind: 'agent_browser', severity: 'warning', what: 'A browser an agent started was still running after the agent ended. Relay ended it.', count: found.length, ids: [...new Set(found.map((browser) => browser.sessionId))] }, this.now()),
+    } : undefined);
     this.changes = new Changes(deps.git ?? new NodeGitRunner(), log, deps.recordsHome);
     this.recordsHome = deps.recordsHome;
+    this.profilesHome = deps.profilesHome;
     this.usageQuietMs = deps.timing?.usageQuietMs ?? 30_000;
     this.runnerKinds = () => [...new Set((deps.agents?.() ?? []).map((agent) => agent.runnerKind))];
     this.sessions = new SessionManager({
@@ -476,6 +510,7 @@ export class Runtime {
       routeTo: deps.routeTo,
       // (the next chat for this agent should see the limit, so it starts on a fallback)
       onUsageLimit: (session) => void this.request('usage.refresh', { runnerKind: session.runnerKind }),
+      onHeadsUp: (input) => this.headsUpListeners.forEach((listener) => listener(input)),
       permissions: deps.permissions,
       continueAfterRestart: deps.continueAfterRestart !== false,
       // The session's own preamble, then a short index of the packs that concern it. Pack text is
@@ -519,8 +554,7 @@ export class Runtime {
         }
         return new AcpAdapter({
           sessionId: session.id,
-          // (started in a copy of a project: its `docker compose` commands are the copy's own, as Relay's are there)
-          launch: this.newCore.isCopy(session.cwd) ? { ...launch, env: { ...(launch.env ?? {}), ...this.newCore.agentEnv(session.cwd) } } : launch,
+          launch: { ...launch, env: this.agentEnv(session, launch.env) },
           nativeSubagents: launch.nativeSubagents,
           readOnly: (() => {
             // (a chat asked only to look is read only in its runner's own terms as well)
@@ -1854,6 +1888,13 @@ export class Runtime {
     return () => this.streamListeners.delete(listener);
   }
   private readonly streamListeners = new Set<(delta: StreamDelta) => void>();
+
+  /** A chat's agent is about to start an installed app (`SessionManager.headsUp`): what the window says as a toast. */
+  onHeadsUp(listener: (input: { sessionId: string; app: string; text: string }) => void): () => void {
+    this.headsUpListeners.add(listener);
+    return () => this.headsUpListeners.delete(listener);
+  }
+  private readonly headsUpListeners = new Set<(input: { sessionId: string; app: string; text: string }) => void>();
 
   /**
    * Run once after construction: closes what an earlier host left running and can prove is ours
@@ -3260,7 +3301,7 @@ export class Runtime {
         this.journal.setRunnerInfo(session.id, { runner: { ...(fresh.runner ?? {}), ...(named ? { autoTitle: named } : {}), namedBySummary: !!named } }, true);
       }
     }
-    const report = await this.processes.reconcile();
+    const report = await this.processes.reconcile((sessionId) => !!this.journal.getSession(sessionId));
     // A build, check and review that was under way is picked up from its saved progress (it starts
     // waiting on its tasks again before their chats are continued); one that cannot be is ended.
     const running = this.orchestration.lastRecovery.loops;

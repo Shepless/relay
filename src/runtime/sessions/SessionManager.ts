@@ -5,6 +5,8 @@ import { FRESH_KIND } from './history';
 import { idleToClose, type IdleChat } from './idle';
 import { dialectFor } from '../acp/dialects';
 import { decide, modeFor, relayTool, type Access } from './access';
+import { headsUpItemId, headsUpSaid, HEADS_UP_NOTICE, installedAppOf, type Step } from './appHeadsUp';
+import { commandOf } from '../acp/requests/PermissionRequests';
 import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
@@ -68,6 +70,8 @@ export interface SessionManagerDeps {
   routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
   /** Told when a reply was cut off by a usage limit, so the figures can be read again at once. */
   onUsageLimit?(session: Session): void;
+  /** Told when a chat's agent is about to start an installed app, as its card is put in the chat (the window's toast). */
+  onHeadsUp?(input: { sessionId: string; app: string; text: string }): void;
   /**
    * 'auto' (the default): agents get on with the work. A chat starts in its runner's automatic mode
    * unless its agent file names one, and a permission request that still arrives is allowed at once
@@ -2087,6 +2091,28 @@ export class SessionManager {
 
   // Questions
 
+  /**
+   * A heads-up before an agent starts an installed app (`installedAppOf`, worded by `headsUpSaid`): a card in its chat,
+   * put before the step, and the window's toast (`onHeadsUp`). Once per app per chat (the card's id is the app's);
+   * nothing waits for it and nothing is held back.
+   */
+  private headsUp(sessionId: string, turnId: string | null, step: Step): void {
+    const use = installedAppOf(step);
+    const itemId = use ? headsUpItemId(use.app) : undefined;
+    const { journal } = this.deps;
+    if (!use || !itemId || journal.getItem(sessionId, itemId)) {
+      return;
+    }
+    const text = headsUpSaid(journal.getSession(sessionId)?.agentName ?? 'An agent', use);
+    journal.upsertItem({ sessionId, turnId, itemId, kind: 'notice', payload: { noticeKind: HEADS_UP_NOTICE, app: use.app, text } });
+    this.deps.log.info('app.heads_up', { sessionId, app: use.app });
+    try {
+      this.deps.onHeadsUp?.({ sessionId, app: use.app, text });
+    } catch {
+      // (the window's line closed as it was told)
+    }
+  }
+
   private sinkFor(sessionId: string): SessionSink {
     const { journal } = this.deps;
     return {
@@ -2095,6 +2121,11 @@ export class SessionManager {
         const turnId = live?.turnId ?? null;
         // (what an agent writes in a reply the owner is not shown, its hand-over note, is kept unseen)
         const hidden = live?.quiet ? { hidden: true } : {};
+        // (a step about to start an installed app: the owner is told first, `headsUp`)
+        if (input.kind === 'tool_call') {
+          const step = input.payload as { title?: unknown; toolKind?: unknown; rawInput?: unknown };
+          this.headsUp(sessionId, turnId, { title: typeof step.title === 'string' ? step.title : undefined, toolKind: typeof step.toolKind === 'string' ? step.toolKind : undefined, command: commandOf(step.rawInput), input: step.rawInput });
+        }
         if (streamed && input.itemId) {
           journal.streamItem({ sessionId, turnId, itemId: input.itemId, kind: input.kind, payload: input.payload, ...hidden });
         } else {
@@ -2105,6 +2136,10 @@ export class SessionManager {
       delta: (input) => (this.live.get(sessionId)?.quiet ? undefined : this.deps.onDelta?.({ sessionId, ...input })),
       question: (payload: QuestionPayload) => {
         const asking = this.live.get(sessionId);
+        if (payload.questionKind === 'permission') {
+          const said = payload as { toolKind?: string; command?: string };
+          this.headsUp(sessionId, asking?.turnId ?? null, { title: payload.title, toolKind: said.toolKind, command: said.command });
+        }
         if (asking && payload.questionKind === 'permission') {
           // One rule for every tool: what the agent may do decides, and the decision is recorded on the card
           const asked = { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title, toolName: (payload as { toolName?: string }).toolName, command: (payload as { command?: string }).command };

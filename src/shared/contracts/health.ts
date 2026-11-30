@@ -15,6 +15,7 @@ export const HEALTH_KINDS = [
   'failed_landing',
   'failed_request',
   'agent_guard',
+  'agent_browser',
 ] as const;
 
 /**

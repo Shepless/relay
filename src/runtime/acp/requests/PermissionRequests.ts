@@ -3,6 +3,17 @@ import type { QuestionAnswer } from '../../../shared/contracts/items';
 import type { SessionSink } from '../../runners/RunnerAdapter';
 
 /**
+ * The command line a request is for, from the tool's input, as each AI tool names it: `command` (Claude Code, Codex,
+ * as words in a list for Codex), `CommandLine` (Antigravity), `cmd`. None for anything else.
+ */
+export function commandOf(rawInput: unknown): string | undefined {
+  const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {};
+  const said = input.command ?? input.CommandLine ?? input.commandLine ?? input.cmd;
+  const line = Array.isArray(said) && said.every((word) => typeof word === 'string') ? said.join(' ') : said;
+  return typeof line === 'string' && line.trim() ? line : undefined;
+}
+
+/**
  * A runner's permission requests, turned into questions for the user (brief, section 8.5). The
  * request stays open, without a dialog, until it is answered from the chat or the board, or until
  * the turn is stopped.
@@ -18,10 +29,7 @@ export class PermissionRequests {
     const questionId = `perm:${callId ?? 'none'}:${++this.counter}`;
     // (Claude Code says the tool's own name beside its title: "mcp__relay__roadmap_status")
     const toolName = (params.toolCall?._meta as { claudeCode?: { toolName?: unknown } } | null | undefined)?.claudeCode?.toolName;
-    // (the command line of a shell command, as the AI tool gives it: Claude Code's `command`, Antigravity's `CommandLine`)
-    const raw = (params.toolCall?.rawInput ?? {}) as { command?: unknown; CommandLine?: unknown; cmd?: unknown };
-    const said = [raw.command, raw.CommandLine, raw.cmd].find((value) => typeof value === 'string' || (Array.isArray(value) && value.every((part) => typeof part === 'string')));
-    const command = Array.isArray(said) ? said.join(' ') : (said as string | undefined);
+    const command = commandOf(params.toolCall?.rawInput);
     const options = (params.options ?? []).map((option) => ({ id: option.optionId, label: option.name, kind: option.kind }));
     return new Promise((resolve) => {
       this.waiting.set(questionId, { optionIds: new Set(options.map((option) => option.id)), resolve });
