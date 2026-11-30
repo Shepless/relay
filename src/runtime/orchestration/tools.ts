@@ -475,7 +475,8 @@ export const TOOLS: readonly Tool[] = [
       covers: z.array(z.string().min(1)).optional().describe('Paths of the project it is about, from its top folder ("src/payments").'),
       everyone: z.boolean().optional().describe('Every agent is given its essentials.'),
       review_every: z.string().regex(/^([1-9]\d{0,3}[dwm])?$/).optional().describe('How often it should be confirmed: "90d", "12w", "6m", or "".'),
-      min_effort: z.enum(['', 'low', 'medium', 'high']).optional(),
+      // (no empty string in an enum: Gemini refuses every tool of the request when one has it)
+      min_effort: z.enum(['none', 'low', 'medium', 'high']).optional().describe('The least effort an agent uses on it; "none" for no least.'),
       reviewers: z.array(z.string().min(1)).optional().describe('Agents that must review a change to what it covers.'),
     }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveTopic(who, args)),

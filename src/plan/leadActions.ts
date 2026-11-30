@@ -404,7 +404,7 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         covers: input.covers ?? now.covers,
         everyone: input.everyone ?? now.everyone,
         reviewEvery: input.review_every ?? now.reviewEvery,
-        minEffort: input.min_effort ?? now.minEffort,
+        minEffort: input.min_effort === undefined ? now.minEffort : input.min_effort === 'none' ? '' : input.min_effort,
         reviewers: input.reviewers ?? now.reviewers,
       };
       const fields = Object.keys(TOPIC_FIELDS).filter((key) => (input as Record<string, unknown>)[key] !== undefined).map((key) => TOPIC_FIELDS[key]);
