@@ -42,12 +42,12 @@ class Commands implements CommandRunner {
   }
 }
 
-const LEAD_TOOLS = ['run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go'];
+const LEAD_TOOLS = ['run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_read', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove'];
 const PLAN = (what: string) => `## Outcome\n\n${what} works.\n\n## Acceptance\n\n- [ ] ${what} gives the right answer (proof: tests | id: right-answer)\n\n## Tasks\n\n- [ ] Write it\n`;
 const steps = (...list: Record<string, unknown>[]) => list;
 
 suite('The agent in charge\'s own tools: who is given them, and how each one is worded and linked', () => {
-  test('only the agent in charge, in a chat of its own, is offered the seven; the tools note it alone is told names exactly those', () => {
+  test('only the agent in charge, in a chat of its own, is offered its own tools; the tools note it alone is told names exactly those', () => {
     assert.deepEqual(TOOLS.filter((one) => one.audience === 'lead').map((one) => one.name), LEAD_TOOLS);
     const offered = (session: Partial<Session>, leads: boolean) =>
       describeTools({ session: () => ({ id: 's', agentName: 'Lead', dispatchId: null, runner: {}, ...session }) as Session, mayCoordinate: () => true, leads: () => leads } as never, 's').map((one) => one.name);
@@ -105,7 +105,7 @@ suite('The agent in charge\'s own tools, at work', function () {
   let lead: Session;
   let plan: ReturnType<typeof createPlan>;
   const stops: (() => void)[] = [];
-  const written: { key: string; value: boolean }[] = [];
+  const written: { key: string; value: unknown }[] = [];
   const saved: AgentSave[] = [];
   let core: boolean[] = [];
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -351,7 +351,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.deepEqual(await call('slice_stop', { slice: S }), { text: 'Refused: It is not being built, so there is nothing to stop.', isError: true });
 
     // project_setting_set: a fixed list of settings, each checked; nothing else can be reached
-    assert.match((await call('project_setting_set', { setting: 'theme', value: 'dark' })).text, /^Refused: the arguments are not valid \(setting: invalid_value/);
+    assert.match((await call('project_setting_set', { setting: 'colour', value: 'dark' })).text, /^Refused: the arguments are not valid \(setting: invalid_value/);
     assert.deepEqual(await call('project_setting_set', { setting: 'release_by_itself', value: 'maybe' }), { text: 'Refused: release_by_itself is "on" or "off", not "maybe"', isError: true });
     assert.deepEqual(await call('project_setting_set', { setting: 'access', agent: 'Coder', value: 'root' }), { text: 'Refused: access is one of read-only, auto or asks, not "root"', isError: true });
     assert.deepEqual(await call('project_setting_set', { setting: 'model', agent: 'Nobody', value: 'opus' }), { text: 'Refused: There is no shared agent called Nobody to change for this project.', isError: true });

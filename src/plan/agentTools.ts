@@ -11,17 +11,20 @@ import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayCha
 import * as nodePath from 'node:path';
 import type { createPlan } from './PlanService';
 import { sliceInFlight } from './switchOver';
+import { fallbacksProblem, leadActions, type LeadParts } from './leadActions';
+import { DEFAULTS, SETTING_LABELS, SETTING_LIMITS, type SettingKey } from '../shared/settings';
+import { THEMES } from '../shared/contracts/webviewProtocol';
 
 /**
- * The project's settings as the agent in charge may change them (`project_setting_set`), written the way Settings
- * writes them. App-wide settings and secrets are not here: they cannot be reached from a chat.
+ * What the agent in charge may change (`project_setting_set` and the rest of its own tools), written the way the
+ * screens write it. Secrets and sign-ins are not here: they cannot be reached from a chat.
  */
-export interface LeadSettings {
-  /** Settings › Approvals: release by itself, pull requests in place of merging. */
-  write(key: 'release.byItself' | 'merge.pullRequests', value: boolean): Promise<void>;
+export interface LeadSettings extends Omit<LeadParts, 'team'> {
+  /** Any of Relay's settings, as Settings writes it: the project's own file for a project's key, Relay's for the rest. */
+  write(key: SettingKey | 'theme' | 'startAtLogin' | 'notify', value: unknown): Promise<void>;
   /** The Team page's "change for this project": an agent's own settings here, over the shared agent's. */
-  team?: {
-    read(name: string, scope: 'project_change'): { problem: string } | { problem: null; edit: AgentEdit };
+  team?: LeadParts['team'] & {
+    read(name: string, scope: 'project_change' | 'project' | 'shared'): { problem: string } | { problem: null; edit: AgentEdit };
     save(save: AgentSave): { problem: string | null };
   };
   /** The AI tools that are set up, by name (what a fallback may name). */
@@ -33,6 +36,8 @@ export interface LeadSettings {
 /** The owner's go a card Lead put up waits for (`backup_restore`, `release_go`), kept on the card. */
 type OwnerGo = { act: 'restore'; backup: string; at: string; project: string } | { act: 'release'; milestone: string; what: string };
 
+/** The names `project_setting_set` took before it took every setting by its own key. */
+const SETTING_ALIASES: Record<string, string> = { pull_requests: 'merge.pullRequests', release_by_itself: 'release.byItself', newCore: 'new_core', start_at_login: 'startAtLogin', notifications: 'notify' };
 const ON = /^(on|yes|true|1)$/i;
 const OFF = /^(off|no|false|0)$/i;
 /** The run recipe's fields as the line says them. */
@@ -42,11 +47,15 @@ const BUILD_FIELDS: Record<string, string> = { install: 'what it installs', test
 /** The knowledge topics, as the Knowledge screen has them (the extension's knowledge part; the app's in stage 1 step 4). */
 export interface AgentKnowledge {
   get(): KnowledgeMap;
-  refresh(name: string, depth: 'quick'): Promise<{ problem: string | null }>;
+  refresh(name: string, depth: 'quick' | 'deep'): Promise<{ problem: string | null }>;
+  /** Checks every topic's health again now (the Knowledge page's "Check now"). */
+  check?(): Promise<void>;
 }
 /** What Relay has noticed about itself (the extension's health part; the app's in stage 1 step 4). */
 export interface AgentHealth {
   get(): HealthReport;
+  /** Puts what was found away until something is found again (Settings' "Dismiss"). */
+  clear?(): void;
 }
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ');
@@ -86,7 +95,8 @@ export function agentTools(
   // paths as the Run page and the release card. What came of it is said in the chat, and told to Lead as a message
   runtime.sessions.onRuntimeAnswer((sessionId, question, answer) => {
     const go = question.payload.ownerGo as OwnerGo | undefined;
-    if (!go || !('optionId' in answer)) {
+    // (a card of the rest of Lead's tools is answered in leadActions.ts)
+    if (!go || !('optionId' in answer) || (go.act !== 'restore' && go.act !== 'release')) {
       return;
     }
     void (async () => {
@@ -187,6 +197,8 @@ export function agentTools(
   };
 
   return {
+    // (the rest of what the owner does in Relay: the Agents and Knowledge pages, the rules, the AI tools, other chats…)
+    ...leadActions(runtime, plan, rootOf, settings, tell, () => settings?.runners?.()),
     async item(_who, input) {
       const root = rootOf();
       if (!root) {
@@ -240,9 +252,25 @@ export function agentTools(
     },
     async build(who, input) {
       const root = rootOf();
+      if (!input.slice) {
+        const milestone = plan.get().milestones.find((candidate) => candidate.id === input.milestone);
+        if (!milestone) {
+          return refused(input.milestone ? `there is no milestone "${input.milestone}". Milestones: ${plan.get().milestones.map((candidate) => candidate.id).join(', ') || 'none'}` : 'say which slice, or which milestone to build every ready slice of');
+        }
+        const started = await plan.buildReady(milestone.id);
+        return started.problem ? refused(started.problem) : said(started.said ?? `Nothing of ${milestone.title} is ready to build.`);
+      }
       const found = find(input.slice);
       if (!root || !found) {
         return noSlice(input.slice);
+      }
+      if (input.when_ready) {
+        const queued = await plan.buildWhenReady(found.slice.specPath);
+        if (queued.problem) {
+          return refused(queued.problem);
+        }
+        runtime.sliceRecords.asked(root, found.slice.specPath, `${by(who)}, asked for it to be built once it can be`);
+        return said(queued.queued ? `${found.slice.title} is queued: it starts by itself once what it needs is done.` : `Building ${found.slice.title} has started, in a chat of its own.`);
       }
       // (built from its plan as written: nothing is agreed first)
       const chat = runtime.journal.getSession(who.sessionId);
@@ -333,6 +361,10 @@ export function agentTools(
         const log = await plan.runLogText();
         return said(log.trim() ? log.slice(-6000) : 'There is no log: nothing has been run.');
       }
+      if (input.do === 'restart') {
+        const problem = await plan.runRestart();
+        return problem ? refused(problem) : said('The product is stopped and started again. Tell the user; ask for status to see when it is up.');
+      }
       if (input.do === 'stop') {
         if (!running) {
           return refused('nothing is running');
@@ -420,13 +452,20 @@ export function agentTools(
         return refused('knowledge is not in the Relay app yet; it comes with its next step');
       }
       const topics = knowledge.get().topics;
+      if (input.check) {
+        if (!knowledge.check) {
+          return refused('the topics cannot be checked from here');
+        }
+        void knowledge.check().catch(() => undefined);
+        return said('Every topic\'s health is being checked again now (no model is used). Read knowledge_status in a moment.');
+      }
       if (input.refresh) {
         const topic = topics.find((candidate) => candidate.name === input.refresh || candidate.title === input.refresh);
         if (!topic) {
           return refused(`there is no topic "${input.refresh}". Topics: ${topics.map((candidate) => candidate.name).join(', ') || 'none'}`);
         }
-        const started = await knowledge.refresh(topic.name, 'quick');
-        return started.problem ? refused(started.problem) : said(`${topic.title} is being brought up to date. It shows on the Knowledge screen; you do not need to wait for it.`);
+        const started = await knowledge.refresh(topic.name, input.deep ? 'deep' : 'quick');
+        return started.problem ? refused(started.problem) : said(`${topic.title} is being ${input.deep ? 'researched properly' : 'brought up to date'}. It shows on the Knowledge screen; you do not need to wait for it.`);
       }
       return said(
         topics.length
@@ -443,9 +482,16 @@ export function agentTools(
       const problem = await showFile(input.path, who.sessionId);
       return problem ? refused(problem) : said('It is open in Relay in front of the user. Tell them in a line what they are looking at and what you want to know from them.');
     },
-    async health() {
+    async health(_who, input) {
       if (!health) {
         return refused('Relay’s health check is not in the Relay app yet; it comes with its next step');
+      }
+      if (input?.dismiss) {
+        if (!health.clear) {
+          return refused('what Relay noticed cannot be put away from here');
+        }
+        health.clear();
+        return said('What Relay noticed about itself is put away until something is noticed again.');
       }
       const report = health.get();
       const line = (finding: (typeof report.now)[number]) => `- ${day(finding.at)} [${finding.severity}] ${finding.what} (${finding.count} time${finding.count === 1 ? '' : 's'})`;
@@ -578,36 +624,92 @@ export function agentTools(
       if (!settings) {
         return refused('this project\'s settings cannot be changed from a chat here');
       }
-      const { setting, value } = input;
+      const value = input.value;
+      const setting = SETTING_ALIASES[input.setting] ?? input.setting;
       const said1 = (change: Extract<RelayChange, { kind: 'setting' }>) => said(tell(who.sessionId, change));
-      if (setting === 'pull_requests' || setting === 'release_by_itself' || setting === 'new_core') {
-        const on = ON.test(value.trim()) ? true : OFF.test(value.trim()) ? false : undefined;
+      const onOff = (): boolean | undefined => (ON.test(value.trim()) ? true : OFF.test(value.trim()) ? false : undefined);
+      if (setting === 'new_core') {
+        const on = onOff();
         if (on === undefined) {
-          return refused(`${setting} is "on" or "off", not "${value}"`);
+          return refused(`${input.setting} is "on" or "off", not "${value}"`);
         }
-        const label = { pull_requests: 'pull requests in place of merging', release_by_itself: 'releasing by itself', new_core: 'Relay\'s new core' }[setting];
-        if (setting === 'new_core') {
-          if (runtime.newCore.on(root) === on) {
-            return said(`${label} is already ${on ? 'on' : 'off'} for this project. Nothing changed.`);
-          }
-          if (sliceInFlight(runtime, root)) {
-            return refused(`a slice is between building and merged, so Relay's new core cannot be turned ${on ? 'on' : 'off'} now. Ask again once it is merged or stopped`);
-          }
-          await runtime.newCore.set(root, on);
-          settings.coreSet?.(on);
-          return said1({ kind: 'setting', label, value: on ? 'on' : 'off' });
+        const label = 'Relay\'s new core';
+        if (runtime.newCore.on(root) === on) {
+          return said(`${label} is already ${on ? 'on' : 'off'} for this project. Nothing changed.`);
         }
-        if (setting === 'pull_requests' && on) {
+        if (sliceInFlight(runtime, root)) {
+          return refused(`a slice is between building and merged, so Relay's new core cannot be turned ${on ? 'on' : 'off'} now. Ask again once it is merged or stopped`);
+        }
+        await runtime.newCore.set(root, on);
+        settings.coreSet?.(on);
+        return said1({ kind: 'setting', label, value: on ? 'on' : 'off' });
+      }
+      // (the app's own: Settings › General)
+      if (setting === 'theme') {
+        const theme = value.trim().toLowerCase();
+        if (!(THEMES as readonly string[]).includes(theme)) {
+          return refused(`the theme is one of ${THEMES.join(', ')}, not "${value}"`);
+        }
+        await settings.write('theme', theme);
+        return said1({ kind: 'setting', label: 'the theme', value: theme });
+      }
+      if (setting === 'startAtLogin' || setting === 'notify') {
+        const on = onOff();
+        if (on === undefined) {
+          return refused(`${input.setting} is "on" or "off", not "${value}"`);
+        }
+        await settings.write(setting, on);
+        return said1({ kind: 'setting', label: setting === 'notify' ? 'notifications' : 'starting Relay at log-in', value: on ? 'on' : 'off' });
+      }
+      // (every other setting, from the settings' own schema: its kind is its default's, its limits SETTING_LIMITS)
+      if (Object.hasOwn(DEFAULTS, setting)) {
+        const key = setting as SettingKey;
+        const limit = SETTING_LIMITS[key];
+        let next: boolean | number | string;
+        if (typeof DEFAULTS[key] === 'boolean') {
+          const on = onOff();
+          if (on === undefined) {
+            return refused(`${input.setting} is "on" or "off", not "${value}"`);
+          }
+          next = on;
+        } else if (typeof DEFAULTS[key] === 'number') {
+          const number = Number(value.trim());
+          const range = limit && 'min' in limit ? limit : undefined;
+          if (!value.trim() || !Number.isFinite(number) || (range && (number < range.min || number > range.max || (range.whole && !Number.isInteger(number))))) {
+            return refused(`${input.setting} is ${range ? `a${range.whole ? ' whole' : ''} number from ${range.min} to ${range.max}` : 'a number'}, not "${value}"`);
+          }
+          next = number;
+        } else {
+          const text = value.trim();
+          const words = limit && 'oneOf' in limit ? limit.oneOf : undefined;
+          if (words && !words.includes(text)) {
+            return refused(`${input.setting} is one of ${words.join(', ')}, not "${value}"`);
+          }
+          // (what knowledge upkeep runs on: an AI tool, and a model; "usual" for Relay's own choice)
+          if (!words && /^(usual|default|none)$/i.test(text)) {
+            next = '';
+          } else {
+            const problem = words ? null : fallbacksProblem([text], settings.runners?.());
+            if (problem) {
+              return refused(problem);
+            }
+            next = text;
+          }
+        }
+        if (key === 'merge.pullRequests' && next === true) {
           const cannot = await runtime.request('pullRequests.cannot', { project: root });
           const problem = cannot.ok ? cannot.value.problem : 'Relay could not check whether pull requests can be opened';
           if (problem) {
             return refused(problem);
           }
         }
-        await settings.write(setting === 'pull_requests' ? 'merge.pullRequests' : 'release.byItself', on);
-        return said1({ kind: 'setting', label, value: on ? 'on' : 'off' });
+        await settings.write(key, next);
+        return said1({ kind: 'setting', label: SETTING_LABELS[key], value: typeof next === 'boolean' ? (next ? 'on' : 'off') : next === '' ? 'Relay\'s usual choice' : String(next) });
       }
       // An agent's own settings for this project, over the shared agent's
+      if (setting !== 'access' && setting !== 'model' && setting !== 'fallbacks') {
+        return refused(`there is no setting "${input.setting}"`);
+      }
       const agent = input.agent?.trim();
       if (!agent) {
         return refused(`say which agent's ${setting} to set (agent)`);
@@ -627,10 +729,9 @@ export function agentTools(
         }
       } else {
         const entries = text.split(',').map((entry) => entry.trim()).filter(Boolean);
-        const runners = settings.runners?.();
-        const wrong = entries.find((entry) => !/^([\w .-]+\/)?[\w.:[\]-]{1,80}$/.test(entry) || (entry.includes('/') && runners && !runners.includes(entry.slice(0, entry.indexOf('/')).trim())));
-        if (!entries.length || wrong) {
-          return refused(`${wrong ? `"${wrong}" is not` : 'that is not'} an AI tool and a model this computer has set up, as "Antigravity/gemini-4-argon"${runners ? ` (set up: ${runners.join(', ')})` : ''}`);
+        const problem = fallbacksProblem(entries, settings.runners?.());
+        if (problem) {
+          return refused(problem);
         }
         text = entries.join(', ');
       }
@@ -642,7 +743,7 @@ export function agentTools(
       if (saved.problem) {
         return refused(saved.problem);
       }
-      return said1({ kind: 'setting', label: { access: 'access', model: 'model', fallbacks: 'fallbacks' }[setting], value: text, agent });
+      return said1({ kind: 'setting', label: setting, value: text, agent });
     },
     async askRestore(who, input) {
       const root = rootOf();

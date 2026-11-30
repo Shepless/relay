@@ -199,14 +199,14 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
         return `The subscription could not be added: ${error instanceof Error ? error.message : String(error)}`;
       }
     },
-    async remove(name: string): Promise<void> {
+    async remove(name: string, /** Asked already, on a card of Lead's the owner clicked: not asked again. */ asked = false): Promise<void> {
       const set = runners();
       if (!set[name]) {
         return;
       }
       const users = [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf && definition.agent === name).map((definition) => definition.name);
       const detail = users.length ? `${users.join(', ')} ${users.length === 1 ? 'runs' : 'run'} on it and will not start until ${users.length === 1 ? 'it is' : 'they are'} moved to another AI tool.` : 'No agent runs on it.';
-      if (await env.confirm({ message: `Remove the subscription "${name}"?`, detail, action: 'Remove' })) {
+      if (asked || (await env.confirm({ message: `Remove the subscription "${name}"?`, detail, action: 'Remove' }))) {
         delete set[name];
         await save(set);
       }

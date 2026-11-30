@@ -294,13 +294,13 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
       await env.openToEdit(made.path);
       return null;
     },
-    async remove(name: string): Promise<boolean> {
+    async remove(name: string, /** Asked already, on a card of Lead's the owner clicked: not asked again. */ asked = false): Promise<boolean> {
       const area = projectAreas().find((candidate) => candidate.name === name);
       if (!area) {
         return false;
       }
       const owners = areaOwners().get(name) ?? [];
-      const sure = await env.confirm({ message: `Delete the knowledge topic "${area.title}"?`, action: 'Delete', detail: `Its ${area.files.length} file${area.files.length === 1 ? '' : 's'} go to your computer's bin, so you can get them back.${owners.length ? ` ${owners.join(', ')} ${owners.length === 1 ? 'has' : 'have'} it as ${owners.length === 1 ? 'its' : 'their'} own and will simply no longer be given it.` : ''}` });
+      const sure = asked || await env.confirm({ message: `Delete the knowledge topic "${area.title}"?`, action: 'Delete', detail: `Its ${area.files.length} file${area.files.length === 1 ? '' : 's'} go to your computer's bin, so you can get them back.${owners.length ? ` ${owners.join(', ')} ${owners.length === 1 ? 'has' : 'have'} it as ${owners.length === 1 ? 'its' : 'their'} own and will simply no longer be given it.` : ''}` });
       if (!sure) {
         return false;
       }
