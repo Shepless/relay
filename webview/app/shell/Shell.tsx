@@ -756,7 +756,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       case 'product':
         return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} />;
       case 'slice':
-        return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} entries={entries} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
+        return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} coreProject={plan.plan?.core?.on} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} entries={entries} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} /> : null;
       case 'need': {
         const row = others.find((candidate) => candidate.key === view.key);
         return row ? <NeedPage bridge={bridge} row={row} /> : null;
@@ -835,7 +835,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const detailBody = ((): ReactNode => {
     switch (detail?.kind) {
       case 'slice':
-        return detailEntry ? <SlicePage bridge={bridge} entry={detailEntry} tab={detail.tab ?? 'overview'} onTab={(tab) => setDetail({ ...detail, tab })} act={sliceAct} history={detailHistory} entries={entries} onSlice={(specPath) => showDetail({ kind: 'slice', specPath, tab: 'overview' })} /> : <p className="rl-muted rl-mid">This slice is no longer in the plan.</p>;
+        return detailEntry ? <SlicePage bridge={bridge} entry={detailEntry} tab={detail.tab ?? 'overview'} coreProject={plan.plan?.core?.on} onTab={(tab) => setDetail({ ...detail, tab })} act={sliceAct} history={detailHistory} entries={entries} onSlice={(specPath) => showDetail({ kind: 'slice', specPath, tab: 'overview' })} /> : <p className="rl-muted rl-mid">This slice is no longer in the plan.</p>;
       case 'milestone': {
         const milestone = plan.plan?.milestones.find((candidate) => candidate.id === detail.id);
         return milestone ? <MilestonePage milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={planActions} more={roadmap} onSlice={(specPath) => showDetail({ kind: 'slice', specPath, tab: 'overview' })} /> : <p className="rl-muted rl-mid">This milestone is no longer in the plan.</p>;

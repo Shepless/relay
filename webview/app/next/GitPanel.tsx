@@ -147,7 +147,7 @@ export function JobGit({ bridge, runId, now }: { bridge: Pick<Bridge, 'host'>; r
 /**
  * Where a job's work is in git, each part a panel: its own copy, its work (its commits, then each file with its
  * name first and what changed in green and red), how it goes into the project, and what Relay did with git for it.
- * Whether its tests passed is not here: that is its Evidence.
+ * Whether its tests passed is not here: that is its Steps (and, for a slice of the old path, its Evidence).
  */
 export function JobGitSections({ job, now, show }: { job: GitJob; now: number; show?(file: string): void }) {
   const combines = job.preview.filter((file) => file.state === 'combines');

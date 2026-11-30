@@ -849,11 +849,14 @@ export const TOUCHES: Readonly<Record<string, (args: Record<string, unknown>) =>
 };
 
 /**
- * The old workflow's own tools: a review loop started by hand, a spec signed off before it is built, and a decision
- * gate on a task. On a project of the new core the pipeline builds, checks and merges every slice, and a question
- * for the owner is `ask_user`: these are not offered there (a builder's gate would block its step with nobody to answer it).
+ * The old workflow's own tools: a review loop started by hand, a spec signed off before it is built, a decision gate
+ * on a task, and evidence recorded by hand for one check. On a project of the new core the pipeline builds, checks and
+ * merges every slice, and a question for the owner is `ask_user`: these are not offered there (a builder's gate would
+ * block its step with nobody to answer it). A check there stands by its reviewers' verdict and Relay's own runs of the
+ * tests; nothing reads what a builder records for one, so it is not asked to spend turns on it (decided for the owner
+ * 2026-11-30, docs/plans/relay-core.md).
  */
-export const OLD_CORE_TOOLS = new Set(['review_loop_start', 'spec_signoff_start', 'gate_create', 'gate_resolve']);
+export const OLD_CORE_TOOLS = new Set(['review_loop_start', 'spec_signoff_start', 'gate_create', 'gate_resolve', 'evidence_record']);
 
 /** The tools a session may see: a worker gets the worker tools, and the coordinator tools only while the depth limit allows. */
 export function toolsFor(context: ToolContext, caller: string): Tool[] {

@@ -326,10 +326,12 @@ suite('The audit of v2.0.0, fixed: a slice of the new core, end to end', functio
 });
 
 suite('The audit of v2.0.0, fixed: the rules, the tools and the agents\' words', () => {
-  test('4. a project of the new core is not offered the old loop, sign-off or decision gates; one on the old core still is', () => {
-    const session = { id: 's', dispatchId: null } as never;
-    const context = (newCore: boolean) => ({ session: () => session, mayCoordinate: () => true, newCore: () => newCore }) as unknown as ToolContext;
-    const names = (newCore: boolean) => toolsFor(context(newCore), 's').map((tool) => tool.name);
+  test('4. a project of the new core is not offered the old loop, sign-off, decision gates or evidence by hand; one on the old core still is', () => {
+    // (a chat in charge, and a worker on a task: evidence_record is a worker's tool)
+    const context = (newCore: boolean, dispatchId: string | null) => ({ session: () => ({ id: 's', dispatchId }), mayCoordinate: () => true, newCore: () => newCore }) as unknown as ToolContext;
+    const names = (newCore: boolean) => [...new Set([null, 'd'].flatMap((dispatchId) => toolsFor(context(newCore, dispatchId), 's').map((tool) => tool.name)))];
+    assert.equal(OLD_CORE_TOOLS.has('evidence_record'), true, 'a builder on the new core is not asked to record evidence nothing reads');
+    assert.equal(names(true).includes('task_done'), true, 'it still ticks its plan\'s tasks');
     assert.deepEqual([...OLD_CORE_TOOLS].filter((name) => names(true).includes(name)), []);
     assert.deepEqual([...OLD_CORE_TOOLS].filter((name) => names(false).includes(name)), [...OLD_CORE_TOOLS]);
     assert.equal(names(true).includes('slice_build') && names(true).includes('ask_user'), true);
