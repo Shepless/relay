@@ -19,7 +19,33 @@ export type RelayChange =
   | { kind: 'restore_kept'; project: string }
   | { kind: 'release_asked'; what: string }
   | { kind: 'released'; what: string; problem: string | null }
-  | { kind: 'release_not_yet'; what: string };
+  | { kind: 'release_not_yet'; what: string }
+  /** An agent made, changed or renamed: where it is kept, and what changed. */
+  | { kind: 'agent_saved'; name: string; where: AgentWhere; added: boolean; fields: string[]; renamedFrom?: string }
+  /** A knowledge topic made or changed, a file of one written, two merged, one split. */
+  | { kind: 'topic_saved'; title: string; added: boolean; fields: string[] }
+  | { kind: 'topic_file'; topic: string; file: string; added: boolean }
+  | { kind: 'topic_merged'; from: string; into: string; files: number }
+  | { kind: 'topic_split'; from: string; into: string; files: number }
+  /** A slice not yet built moved to another milestone. */
+  | { kind: 'slice_moved'; title: string; to: string }
+  /** The house rules changed, with Lead's one-line note of what. */
+  | { kind: 'rules'; scope: 'project' | 'app'; note: string }
+  /** How the project is released, settled. */
+  | { kind: 'release_recipe'; how: string }
+  /** Something done to another chat (stopped, steered, started fresh, moved, renamed, marked done…). */
+  | { kind: 'chat'; title: string; did: string; to?: string }
+  /** Something done to an AI tool, or to the chats a usage limit stopped. */
+  | { kind: 'ai_tool'; did: string }
+  /** One of Relay's own set-up steps or notes for the project, done. */
+  | { kind: 'setup'; did: string }
+  /** A card put to the owner for what only their click does, and what came of their answer (`what`: "remove the agents A and B from tiktok"). */
+  | { kind: 'asked'; what: string }
+  | { kind: 'card_done'; did: string; problem: string | null }
+  | { kind: 'card_kept'; what: string };
+
+/** Where an agent is kept: this project only, every project, or this project's changes to a shared agent. */
+export type AgentWhere = 'project' | 'app' | 'project_change';
 
 const listed = (fields: string[]) => (fields.length > 2 ? `${fields.slice(0, -1).join(', ')} and ${fields.at(-1)}` : fields.join(' and '));
 const seconds = (ms: number | undefined) => (ms === undefined ? '' : ` in ${Math.max(1, Math.round(ms / 1000))} s`);
@@ -53,5 +79,38 @@ export function changeSaid(change: RelayChange): string {
       return change.problem ? `Releasing ${change.what} did not go through: ${change.problem}` : `${change.what} is released.`;
     case 'release_not_yet':
       return `${change.what} is not released yet, as you said.`;
+    case 'agent_saved': {
+      const where = change.where === 'project' ? 'for this project' : change.where === 'app' ? 'for every project' : 'for this project, over the shared one';
+      if (change.renamedFrom) {
+        return `Lead renamed the agent ${change.renamedFrom} to ${change.name}${change.fields.length ? ` and changed ${listed(change.fields)}` : ''}.`;
+      }
+      return change.added ? `Lead made the agent ${change.name}, ${where}.` : `Lead changed ${change.name}'s ${listed(change.fields)} ${where}.`;
+    }
+    case 'topic_saved':
+      return change.added ? `Lead made the knowledge topic "${change.title}".` : `Lead changed the knowledge topic "${change.title}": ${listed(change.fields)}.`;
+    case 'topic_file':
+      return `Lead ${change.added ? 'added' : 'rewrote'} "${change.file}" in the knowledge topic "${change.topic}".`;
+    case 'topic_merged':
+      return `Lead merged the knowledge topic "${change.from}" into "${change.into}" (${change.files} file${change.files === 1 ? '' : 's'} moved); "${change.from}" went to the bin.`;
+    case 'topic_split':
+      return `Lead moved ${change.files} file${change.files === 1 ? '' : 's'} of the knowledge topic "${change.from}" into a new topic, "${change.into}".`;
+    case 'slice_moved':
+      return `Lead moved "${change.title}" to ${change.to}.`;
+    case 'rules':
+      return `Lead changed the house rules ${change.scope === 'project' ? 'for this project' : 'for every project'}: ${change.note.replace(/[.\s]+$/, '')}.`;
+    case 'release_recipe':
+      return `Lead set how this project is released: ${change.how}.`;
+    case 'chat':
+      return `Lead ${change.did} the chat "${change.title}"${change.to ? ` to ${change.to}` : ''}.`;
+    case 'ai_tool':
+      return `Lead ${change.did}.`;
+    case 'setup':
+      return `Lead ${change.did}.`;
+    case 'asked':
+      return `Lead asked you whether to ${change.what}.`;
+    case 'card_done':
+      return change.problem ? `${change.did} did not finish: ${change.problem}` : `${change.did}, as you said.`;
+    case 'card_kept':
+      return `Nothing was done: you chose not to ${change.what}.`;
   }
 }

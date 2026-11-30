@@ -352,6 +352,8 @@ suite('Orchestration', function () {
     const asked: unknown[] = [];
     const refuse = async () => ({ problem: 'not in this test' });
     runtime.relayActions = {
+      // (the rest of Lead's own: refused here)
+      ...(Object.fromEntries(['agents', 'saveAgent', 'removeAgents', 'resetAgent', 'saveTopic', 'writeTopicFile', 'mergeTopics', 'splitTopic', 'removeTopics', 'rules', 'releaseRecipe', 'chats', 'aiTools', 'setup', 'gitTidy', 'settleFailure', 'removeProject', 'moveSlice'].map((name) => [name, refuse])) as unknown as NonNullable<typeof runtime.relayActions>),
       item: async (_who, input) => ({ problem: null, said: `Slice: ${input.slice}\nStands: Failed` }),
       mark: async (who, input) => (asked.push([who.agent, who.sessionId === lead.id, input]), { problem: null, said: 'Marked.' }),
       build: async () => ({ problem: 'its plan is the user\'s to agree first' }),

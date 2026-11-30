@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Runtime, type SharedReading } from '../../runtime/Runtime';
 import { agentTools } from '../../plan/agentTools';
+import { leadPartsOf } from '../../plan/leadActions';
 import { createPlan } from '../../plan/PlanService';
 import { planStore } from '../../plan/PlanStore';
 import { planRequests } from '../../plan/planRequests';
@@ -448,9 +449,10 @@ async function main(): Promise<void> {
     toWindows({ type: 'showFile', path: full, sessionId });
     return null;
   }, {
-    // (what the agent in charge may change, as Settings and the Team page write it: this project's own settings)
+    // (what the agent in charge may change, as Settings, the Agents and Knowledge pages, Subscriptions and the rest of
+    // the window write it: through the same hosts, and the window's own handlers for what has no host of its own)
+    ...leadPartsOf({ root: () => entry.root, team, knowledge, subs, host: async (name, params) => screenHandlers[name]?.(params) }),
     write: async (key, value) => settings.write(key, value),
-    team: { read: (name, scope) => team.read(name, scope), save: (save) => team.save(save) },
     runners: () => Object.keys(relayAgentsSetting()),
     coreSet: (on) => void (on && plan.movePlan()),
   });

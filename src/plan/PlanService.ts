@@ -925,7 +925,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
      * Deletes a slice the owner no longer wants: its line in its milestone's list and its plan file. Asked
      * once; refused while it is being built or merged. What was already merged stays in the project.
      */
-    async deleteSlice(specPath: string, by?: string): Promise<string | null> {
+    async deleteSlice(specPath: string, by?: string, /** Asked already (Lead moving a slice it wrote that was never built): not asked again. */ asked = false): Promise<string | null> {
       const root = rootOf();
       const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
       if (!root || !found) {
@@ -936,7 +936,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (state === 'building' || state === 'checking' || state === 'reviewing' || state === 'awaiting' || state === 'merging' || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath)) {
         return 'It is being worked on. Stop its chat first, then delete it.';
       }
-      const sure = await env.confirm({ message: `${by ? `${by} asks to delete` : 'Delete'} the slice "${found.slice.title}"${by ? '. Delete it?' : '?'}`, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}`, action: 'Delete' });
+      const sure = asked || await env.confirm({ message: `${by ? `${by} asks to delete` : 'Delete'} the slice "${found.slice.title}"${by ? '. Delete it?' : '?'}`, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}`, action: 'Delete' });
       if (!sure) {
         return null;
       }

@@ -22,7 +22,12 @@ export type Touch =
   /** The owner's data (the Run page's "Your data"): a restore put to them. */
   | { kind: 'data' }
   /** A setting of the project changed. */
-  | { kind: 'settings' };
+  | { kind: 'settings' }
+  /** One of the project's pages as a whole: an agent changed (Agents), a topic removed (Knowledge), git tidied (Git), an AI tool changed (Usage). */
+  | { kind: 'page'; page: PageLink };
+
+/** The pages a change can be linked to as a whole. */
+export type PageLink = 'agents' | 'knowledge' | 'git' | 'usage';
 
 /** One link under a reply: what it opens. The screen draws its name and how it stands now from the plan. */
 export type ReplyLink =
@@ -34,7 +39,8 @@ export type ReplyLink =
   | { to: 'topic'; name: string }
   | { to: 'run' }
   | { to: 'data' }
-  | { to: 'settings' };
+  | { to: 'settings' }
+  | { to: PageLink };
 
 /** How many links one row shows before "+N". */
 export const LINKS_SHOWN = 3;
@@ -86,6 +92,8 @@ export function linksOf(touched: readonly Touch[], exists: (link: ReplyLink) => 
       add({ to: 'data' });
     } else if (touch.kind === 'settings') {
       add({ to: 'settings' });
+    } else if (touch.kind === 'page') {
+      add({ to: touch.page });
     }
   }
   // (only read: the whole roadmap, or a milestone opened, is the Roadmap, when nothing single is linked)

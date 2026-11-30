@@ -32,7 +32,48 @@ export type SettingValue<K extends SettingKey> = Widen<(typeof DEFAULTS)[K]>;
 /** The settings that belong to one project (in the app: the project's own settings file, over the global one). */
 export const PROJECT_KEYS: readonly SettingKey[] = ['plan.buildAtOnce', 'plan.tickWhenDone', 'release.byItself', 'merge.pullRequests', 'review.effortFollowsSize', 'tests.fullRunBudget'];
 
+/** Each setting in plain words, as Lead's one line names it ("Lead set how many slices are built at once to 2."). Every setting has one. */
+export const SETTING_LABELS: Record<SettingKey, string> = {
+  'permissions': 'whether agents ask before acting (auto or ask)',
+  'fallbacks.switchAtPercent': 'the usage at which an agent moves to its fallback (percent)',
+  'chats.doneAfterDays': 'the days after which a quiet chat is marked done',
+  'plan.buildAtOnce': 'how many slices are built at once',
+  'review.effortFollowsSize': 'effort following the check\'s size',
+  'tests.fullRunBudget': 'the full test run\'s time budget (minutes)',
+  'plan.tickWhenDone': 'ticking a slice off when it is merged',
+  'release.byItself': 'releasing by itself',
+  'merge.pullRequests': 'pull requests in place of merging',
+  'health.watch': 'Relay watching itself for bugs',
+  'knowledge.checkSources': 'looking up newer releases of what knowledge cites',
+  'knowledge.deepWhenShareFlagged': 'the share of a topic out of date that calls for deep research',
+  'knowledge.deepPerDay': 'deep research runs a day',
+  'knowledge.deepBelowUsagePercent': 'the usage below which deep research may run (percent)',
+  'knowledge.quickRunsOn': 'what quick knowledge checks run on',
+  'knowledge.deepRunsOn': 'what deep knowledge research runs on',
+};
+
+/**
+ * What each setting may be set to, beyond its kind (its default's): a number's range, or the words a text may be.
+ * The one rule for reading a setting (`readSettings` keeps a value inside it) and for Lead's `project_setting_set`
+ * (a value outside it is refused).
+ */
+export const SETTING_LIMITS: Partial<Record<SettingKey, { min: number; max: number; whole?: boolean } | { oneOf: readonly string[] }>> = {
+  'permissions': { oneOf: ['auto', 'ask'] },
+  'fallbacks.switchAtPercent': { min: 1, max: 100 },
+  'chats.doneAfterDays': { min: 0, max: 3650 },
+  'plan.buildAtOnce': { min: 1, max: 8, whole: true },
+  'tests.fullRunBudget': { min: 1, max: 60, whole: true },
+  'knowledge.deepWhenShareFlagged': { min: 0.05, max: 1 },
+  'knowledge.deepPerDay': { min: 0, max: 100, whole: true },
+  'knowledge.deepBelowUsagePercent': { min: 1, max: 100 },
+};
+
 const clamp = (value: number, low: number, high: number, fallback: number) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback);
+/** A number setting as read: inside its range (`SETTING_LIMITS`), or its default. */
+const within = (key: SettingKey, value: unknown): number => {
+  const limit = SETTING_LIMITS[key] as { min: number; max: number };
+  return clamp(Number(value), limit.min, limit.max, DEFAULTS[key] as number);
+};
 const DAY = 24 * 60 * 60 * 1000;
 
 /**
@@ -44,10 +85,10 @@ export function readSettings(get: (key: SettingKey) => unknown) {
   return {
     setting,
     permissions: (): 'auto' | 'ask' => (setting('permissions') === 'ask' ? 'ask' : 'auto'),
-    switchAtPercent: () => clamp(Number(setting('fallbacks.switchAtPercent')), 1, 100, DEFAULTS['fallbacks.switchAtPercent']),
-    chatsDoneAfterMs: () => clamp(Number(setting('chats.doneAfterDays')), 0, 3650, DEFAULTS['chats.doneAfterDays']) * DAY,
+    switchAtPercent: () => within('fallbacks.switchAtPercent', setting('fallbacks.switchAtPercent')),
+    chatsDoneAfterMs: () => within('chats.doneAfterDays', setting('chats.doneAfterDays')) * DAY,
     /** How many slices may be built at once: 1 to 8. */
-    buildAtOnce: () => Math.round(clamp(Number(setting('plan.buildAtOnce')), 1, 8, DEFAULTS['plan.buildAtOnce'])),
+    buildAtOnce: () => Math.round(within('plan.buildAtOnce', setting('plan.buildAtOnce'))),
     tickWhenDone: () => setting('plan.tickWhenDone'),
     /** A milestone is released when its last slice is merged, without the owner's go, and said afterwards (off: their go is the final approval). */
     releaseByItself: () => setting('release.byItself') === true,
@@ -56,15 +97,15 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     /** A check's agents think as hard as its size asks (D.7): the quick evidence check fast and low, a Risky one high. */
     effortFollowsSize: () => setting('review.effortFollowsSize') !== false,
     /** The full test run's budget, in minutes: 1 to 60 (D.6). */
-    fullRunBudget: () => clamp(Number(setting('tests.fullRunBudget')), 1, 60, DEFAULTS['tests.fullRunBudget']),
+    fullRunBudget: () => within('tests.fullRunBudget', setting('tests.fullRunBudget')),
     healthWatch: () => setting('health.watch'),
     checkKnowledgeSources: () => setting('knowledge.checkSources'),
     // (knowledge is kept up to date by Relay itself, always: there is no asking first and no turning it off)
     upkeep: () => {
       return {
-        deepShare: clamp(Number(setting('knowledge.deepWhenShareFlagged')), 0.05, 1, DEFAULTS['knowledge.deepWhenShareFlagged']),
-        deepPerDay: clamp(Number(setting('knowledge.deepPerDay')), 0, 100, DEFAULTS['knowledge.deepPerDay']),
-        deepBelowUsage: clamp(Number(setting('knowledge.deepBelowUsagePercent')), 1, 100, DEFAULTS['knowledge.deepBelowUsagePercent']),
+        deepShare: within('knowledge.deepWhenShareFlagged', setting('knowledge.deepWhenShareFlagged')),
+        deepPerDay: within('knowledge.deepPerDay', setting('knowledge.deepPerDay')),
+        deepBelowUsage: within('knowledge.deepBelowUsagePercent', setting('knowledge.deepBelowUsagePercent')),
       };
     },
     quickRunsOn: () => setting('knowledge.quickRunsOn'),

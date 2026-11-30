@@ -650,6 +650,14 @@ export function replyLinkSaid(link: ReplyLink, milestones: PlanMilestone[], entr
       return { label: 'Your data' };
     case 'settings':
       return { label: 'Settings' };
+    case 'agents':
+      return { label: 'Agents' };
+    case 'knowledge':
+      return { label: 'Knowledge' };
+    case 'git':
+      return { label: 'Git' };
+    case 'usage':
+      return { label: 'Subscriptions' };
     case 'topic':
       return { label: link.name };
   }
