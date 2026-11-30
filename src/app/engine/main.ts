@@ -15,6 +15,7 @@ import { NodeGitRunner } from '../../runtime/git/Git';
 import { Questions } from './questions';
 import { watchNeeds } from './needsWatch';
 import { screenViews } from '../../plan/views';
+import { watchGit } from './gitWatch';
 import type { ViewHub } from '../../runtime/views/ViewHub';
 import { healthHost, slowPress, slowRequest } from '../../plan/health';
 import { knowledgeHost } from '../../plan/knowledge';
@@ -23,8 +24,9 @@ import { subscriptionsHost } from '../../plan/subscriptions';
 import { teamHost } from '../../plan/team';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
 import { installBuiltins } from '../../config/Builtins';
+import { correctAgentFiles } from '../../config/agentWords';
 import { runtimeDeps } from '../../plan/runtimeDeps';
-import { useRecordsRoot } from '../../runtime/records';
+import { recordsRoot, useRecordsRoot } from '../../runtime/records';
 import { relayAgentsSetting, useWorkspace } from '../../utils/Workspace';
 import { moveRecordsOutOfProject, recordsImported, RecordsCommitter } from './records';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
@@ -94,6 +96,10 @@ let reader = false;
 let readNow: () => void = () => undefined;
 /** Whether the window is showing or any project is at work, as the main process says (see readings.ts). */
 let attend: (on: boolean) => void = () => undefined;
+/** A place that shows the AI tools' models was opened (`readings.modelsWanted`). */
+let wantModels: () => void = () => undefined;
+/** Closes these idle chats: the main process asks, for the app's one warm-chat limit. */
+let closeWarm: (ids: string[]) => void = () => undefined;
 let takeReading: (reading: SharedReading) => void = () => undefined;
 /** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
 let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
@@ -124,6 +130,10 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     mine.delete(watch.view);
     if (watch.type === 'watch' && views) {
       mine.set(watch.view, views.watch(watch.view, (sent) => port.postMessage(sent)));
+      // (a place that shows the AI tools' models was opened: they are read now when the last reading is old)
+      if (watch.view === 'subs' || watch.view === 'team') {
+        wantModels();
+      }
     }
     return;
   }
@@ -203,6 +213,10 @@ parent?.on('message', (event) => {
     if (reader && !was) {
       readNow();
     }
+  } else if (message?.type === 'closeWarm') {
+    // (the app's one warm-chat limit: these of this engine's idle chats are closed)
+    const ids = (event.data as { ids?: unknown }).ids;
+    closeWarm(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
   } else if (message?.type === 'attended') {
     attend((event.data as { attended?: unknown }).attended === true);
   } else if (message?.type === 'reading') {
@@ -368,7 +382,19 @@ async function main(): Promise<void> {
   // moves into the store identically (`switchExisting`; nothing is done while `SWITCH_EXISTING` is false)
   void plan
     .switchOver({ closing: () => runtime.sessions.closing })
-    .then((outcome) => (outcome === 'off' || outcome === 'decided' ? undefined : projectLog.info('app.core_switch', { outcome })))
+    .then((outcome) => {
+      if (outcome !== 'off' && outcome !== 'decided') {
+        projectLog.info('app.core_switch', { outcome });
+      }
+      // On the new core the project's own agent files are put in today's words where a Relay before it wrote them
+      // from its built-in team (`correctAgentFiles`: "Build and review through review_loop_start" and the like)
+      if (runtime.newCore.on(entry.root)) {
+        const corrected = correctAgentFiles(path.join(recordsRoot(entry.root), 'agents'));
+        if (corrected.length) {
+          projectLog.info('app.agent_words_corrected', { files: corrected });
+        }
+      }
+    })
     .catch((error: unknown) => projectLog.warn('app.core_switch_failed', { message: error instanceof Error ? error.message : String(error) }));
   // Work an older version left in a plain chat's job copy becomes a slice in Side Requests (B.5): once each, at start
   void plan.bringInJobCopies().catch((error: unknown) => projectLog.warn('app.job_copies_failed', { message: error instanceof Error ? error.message : String(error) }));
@@ -388,12 +414,26 @@ async function main(): Promise<void> {
   env.onDispose(() => readings.stop());
   readNow = () => readings.madeReader();
   attend = (on) => readings.attend(on);
-  // Idle chats are closed to free their AI tools' memory, looked at every minute (runtime/sessions/idle.ts: which)
-  const trimming = setInterval(() => void runtime.trimIdle().catch(() => undefined), 60_000);
+  wantModels = () => readings.modelsWanted();
+  // Idle chats are closed to free their AI tools' memory, looked at every minute (runtime/sessions/idle.ts: which).
+  // How many stay warm is one limit for the whole app: this engine closes what it closes by itself, then tells the
+  // main process which idle chats it keeps open, and closes those it is told to (`warmToClose`, src/app/warmChats.ts)
+  const trimming = setInterval(
+    () =>
+      void runtime
+        .trimIdle({ keep: Number.MAX_SAFE_INTEGER })
+        .then(() => parent?.postMessage({ type: 'warm', chats: runtime.warmChats() }))
+        .catch(() => undefined),
+    60_000,
+  );
+  closeWarm = (ids) => void runtime.closeWarm(ids).catch(() => undefined);
   env.onDispose(() => clearInterval(trimming));
   // What usage readings left behind before they stopped leaving anything is cleared, once, a moment after the start
   const pruning = setTimeout(() => void runtime.pruneLeftovers().catch((error: unknown) => projectLog.warn('app.prune_failed', { message: error instanceof Error ? error.message : String(error) })), 20_000);
   env.onDispose(() => clearTimeout(pruning));
+  // (and the copies finished jobs left behind, that no record stands for: once, a while after the start)
+  const leftovers = setTimeout(() => void runtime.removeLeftoverCopies().catch((error: unknown) => projectLog.warn('app.leftovers_failed', { message: error instanceof Error ? error.message : String(error) })), 45_000);
+  env.onDispose(() => clearTimeout(leftovers));
   // Relay's own actions, as agents are given them: the same as the extension's
   runtime.relayActions = agentTools(runtime, plan, () => entry.root, knowledge, health, async (file, sessionId) => {
     const full = path.isAbsolute(file) ? file : path.resolve(entry.root, file);
@@ -440,6 +480,9 @@ async function main(): Promise<void> {
 
   // The screens' views, made once here for every window and kept current (A.6)
   views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
+  // (what git holds changes outside Relay too: its views are told when the project's HEAD or refs change, not polled)
+  const stopGit = watchGit(entry.root, () => views?.told('git'));
+  env.onDispose(stopGit);
   runtime.onChange((event) => views?.changed(event));
   // What needs the owner: its count for the menu bar, and a notification for each new question, decision, plan to
   // agree or thing agents couldn't settle (A.10), unless they are turned off
@@ -448,7 +491,7 @@ async function main(): Promise<void> {
     notify: (notice) => prefsNow().notify && parent?.postMessage({ type: 'notify', ...notice }),
   });
   // (how many agents are mid-step: quitting waits for them when asked to)
-  busyNow = () => runtime.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').length;
+  busyNow = () => runtime.journal.countWorking();
   // (and for the project switcher and Home across projects: how many are at work, told when it changes)
   let workingTold = -1;
   const tellWorking = () => {
@@ -458,11 +501,18 @@ async function main(): Promise<void> {
       parent?.postMessage({ type: 'working', count });
     }
   };
-  const working = setInterval(tellWorking, 3000);
+  // (told when a chat's state changes, not looked for every few seconds: the owner's morning, docs/plans/performance.md)
+  let workingSoon: ReturnType<typeof setTimeout> | undefined;
+  const stopWorking = runtime.onChange((event) => {
+    if (event.table === 'sessions') {
+      workingSoon ??= setTimeout(() => ((workingSoon = undefined), tellWorking()), 250);
+    }
+  });
   tellWorking();
 
   quit = async () => {
-    clearInterval(working);
+    stopWorking();
+    clearTimeout(workingSoon);
     questions.cancelAll();
     stopNeeds();
     views?.dispose();

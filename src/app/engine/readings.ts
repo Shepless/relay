@@ -1,15 +1,19 @@
 /** How often the AI tools' usage is read without being asked. */
 export const USAGE_EVERY_MS = 5 * 60_000;
-/** How often what each AI tool offers (its models) is read without being asked. */
-export const MODELS_EVERY_MS = 15 * 60_000;
-/** Coming back to the window, a reading older than this is made again at once. */
+/**
+ * Coming back to the window, a usage reading older than this is made again at once; opening a place that shows the
+ * models, a models reading older than this is made again.
+ */
 export const STALE_MS = 15 * 60_000;
 
 /**
  * When the AI tools' usage and models are read without being asked (docs/plans/performance.md, item 2). The one
- * rule: on the timers, by the project that reads for all (A.12), and only while someone is there to see it or
- * something is at work. A reading can mean starting an AI tool, so an idle Relay with its window hidden starts none.
- * When the owner comes back to the window, what is older than fifteen minutes is read at once.
+ * rule: usage on its timer, by the project that reads for all (A.12), and only while someone is there to see it or
+ * something is at work; when the owner comes back to the window, usage older than fifteen minutes is read at once.
+ * Models are never read on a timer: reading them starts each AI tool (two agents every fifteen minutes, all night,
+ * before the owner's morning, 2026-11-30). They are read when a place that shows them is opened (Subscriptions, the
+ * Agents page, a chat's picker: `modelsWanted`) and the last reading is over fifteen minutes old, and when a tool is
+ * added or moved to another version (`subscriptions.ts`).
  *
  * Not decided here: the reading after a reply and the one forced when a reply is cut off by a limit (`Runtime`), and
  * the owner's own "read again" (always done).
@@ -38,28 +42,29 @@ export function watchReadings(deps: {
     deps.readModels();
   };
   const usageTick = () => void (wanted() && usage());
-  const modelsTick = () => void (wanted() && models());
-  const timers = [setInterval(usageTick, USAGE_EVERY_MS), setInterval(modelsTick, MODELS_EVERY_MS)];
+  const timers = [setInterval(usageTick, USAGE_EVERY_MS)];
   let first: ReturnType<typeof setTimeout> | undefined;
   return {
     usageTick,
-    modelsTick,
+    /** A place that shows the models was opened: read again when the last reading is over fifteen minutes old. */
+    modelsWanted(): void {
+      // (asked for by the owner, in this project: read here, whichever project reads usage for all)
+      if (now() - modelsAt >= STALE_MS) {
+        models();
+      }
+    },
     /** The main process says whether the window is showing or any project is at work. */
     attend(on: boolean): void {
       const was = attended;
       attended = on;
       if (on && !was && deps.reader()) {
-        if (now() - modelsAt >= STALE_MS) {
-          models();
-        }
         if (now() - usageAt >= STALE_MS) {
           usage();
         }
       }
     },
-    /** This project was just made the one that reads for all: the models at once, the usage a moment later. */
+    /** This project was just made the one that reads for all: the usage a moment later (the models when asked for). */
     madeReader(): void {
-      models();
       clearTimeout(first);
       first = setTimeout(usage, 10_000);
     },

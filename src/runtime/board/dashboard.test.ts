@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import { FIRST_LINE_BACKFILL } from '../store/migrations';
 import type { WorkNode } from '../../shared/contracts/dashboard';
 import { JournalStore } from '../store/JournalStore';
 import { OrchestrationStore } from '../store/OrchestrationStore';
@@ -250,6 +251,8 @@ suite('Dashboard', () => {
         }
       }
     });
+    // (written here row by row, as a store had them before migration 64: what each chat was first asked is kept on it as that migration does)
+    core.run(FIRST_LINE_BACKFILL);
     // One chat asks something, deep in its history; one is in the middle of a reply, on a step
     journal.upsertItem({ sessionId: 'chat-3', itemId: 'q', kind: 'question', payload: { questionId: 'q', title: 'Which colour?', state: 'open', options: [{ id: 'red', label: 'Red' }] } });
     journal.upsertItem({ sessionId: 'chat-3', itemId: 'answered', kind: 'question', payload: { questionId: 'answered', title: 'Which size?', state: 'answered', options: [] } });

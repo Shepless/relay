@@ -22,6 +22,8 @@ export const subscriptionSchema = z.object({
   models: z.array(z.object({ id: z.string(), label: z.string() })),
   /** Where reading its models stands: read, being read now, could not be read (often: not signed in), or not tried yet. */
   modelsState: z.enum(['read', 'reading', 'failed', 'unknown']),
+  /** When its models were last read, in this run of Relay: they are read when a place that shows them is opened, not on a timer. */
+  modelsReadAt: z.number().nullable().optional(),
   /** Which version of the tool Relay starts, and whether a newer tested one is there to move to. */
   version: z.object({
     /** fixed: stays on one version until the user updates. newest: takes every release as it comes. own: the tool looks after its own version. */

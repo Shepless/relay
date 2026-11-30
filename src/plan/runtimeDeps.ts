@@ -12,6 +12,7 @@ import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
 import { CHECK_KIND_WORD, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
+import { directLaunch } from '../config/directLaunch';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import type { readSettings } from '../shared/settings';
 import { areaOwners, areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
@@ -35,18 +36,18 @@ Relay's own tools never wait for another agent. A call returns at once; you end 
 - Research, a diagnosis or a design question for another agent: run_create, then task_create, then worker_start. Its report arrives as a message. In a chat with the user, those helpers only look and answer; a change they find is needed becomes a slice.
 - A task you were given: finish it the way the task says. A slice Relay gave you to build ends when your reply does; a check Relay gave you ends with one call of the verdict tool. Any other task is reported exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
 - Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). It is added at once: nothing waits for anyone to accept it.
-- A question for the user: ask_user. A decision that blocks a task: gate_create.
+- A question for the user, or a decision only they can make: ask_user.
 - What was said earlier in your own chat, when you no longer hold it (you may be started fresh in a long chat, with a hand-over note): chat_history reads it back, by words or the latest messages before the fresh start. Look it up rather than ask the user to repeat themselves.
 - When you cannot continue until the user chooses (which design, which approach, go or no go), ask with ask_user and give the choices as its options, so they can answer with one click. Do not only ask in your reply. With several questions, call ask_user once for each before you end your turn: the user answers them together, and you get one message with every answer (one they skipped is said as skipped).
 Relay keeps the project's roadmap, and you can work it from a chat with the user as they do from their screens (an agent given a task by another agent can read these, not change them):
 - Read: roadmap_status for the whole roadmap; roadmap_item for one slice or milestone in full (its plan, where it stands and why, what failed, the folder its work is in). Read the item before you change or fix it.
-- Add or change a milestone or a slice: milestone_save, slice_save. Delete one: milestone_remove, slice_remove (the user confirms). Use these rather than editing the files under .relay/ by hand: they check what you give them and show on the user's Roadmap at once. Never commit .relay/ yourself: Relay keeps it committed. (When you are asked to plan a whole roadmap or a whole milestone, write it as that request says.)
-- Where an item stands is worked out by Relay from what happened to it; you move it by doing something, not by naming a status. slice_build starts a build. try_again after you have fixed what stopped a failed slice or milestone. slice_mark only when Relay has a slice wrong (shown failed though its work is in, or done though it does not work), with a reason the user can check.
+- Add or change a milestone or a slice: milestone_save, slice_save. Delete one: milestone_remove, slice_remove (the user confirms). The plan is kept by Relay: these are the only way to change it. They check what you give them and show on the user's Roadmap at once; its pages are written from what is saved, and a page changed by hand is written over. (When you are asked to plan a whole roadmap or a whole milestone, write it as that request says.)
+- Where an item stands is worked out by Relay from what happened to it; you move it by doing something, not by naming a status. slice_build starts a build. try_again after you have fixed what stopped a failed slice or milestone. A slice is done when Relay merges it, and only then. slice_mark with not_done puts a slice that is being built back to Planned (its copy is removed; it waits to be built from its plan), with a reason the user can check.
 - Nothing waits for the user before a merge: a slice that passes its tests and its check is merged by Relay, and the user looks at it once it is in. To change one that is merged, add a new slice that says which it follows. Never ask the user to agree a plan, approve a slice, merge or commit. Releasing is the last step, and the user's: when a milestone's last slice is merged Relay prepares its release and the user says go from their screen. Do not run a release yourself.
 - The running product: product_run. The project's tests, on a slice's work, a milestone's combined work or the project as it is: tests_run. What git holds: git_status. Knowledge topics and how each stands: knowledge_status. What Relay noticed going wrong with itself: relay_health.
 - Something for the user to look at (a mock-up, a page, a picture, a document): show_file shows it to them in Relay, as a line in your reply that opens it (it does not open by itself: say "I've shown you …"). Do it yourself the moment it is ready; never tell them to run a command or open a path, and never give them a command to run that you can run yourself.
 When the user asks for something these tools do ("add a slice for X", "that one is fixed, try it again", "run it"), do it with the tool and say in a line what you did. Do not ask them to click a button you can press.
-If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, consult, signoff_spec or submit_result, those are gone: use the tools above. Nobody signs a plan off: one with its checks written is ready to build.
+If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, review_loop_start, signoff_spec, spec_signoff_start, gate_create or submit_result, those are not yours to use: use the tools above. Nobody signs a plan off: one with its checks written is ready to build.
 End every turn with a short "Requested → Done" summary.
 </relay-tools>`;
 
@@ -170,7 +171,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
           })),
       launchFor: (session) => {
         const config = configOf(session);
-        return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
+        // (an exact npx package npx already has is started straight from its own program, with node: `directLaunch`)
+        return config && { ...directLaunch(config.command, config.args ?? []), env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
       chatsDoneAfterMs: settings.chatsDoneAfterMs(),
       worktreesHome: path.join(relayDir(), 'worktrees'),

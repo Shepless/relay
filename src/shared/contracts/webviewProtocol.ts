@@ -179,7 +179,7 @@ export const hostRequests = {
   /** The Relay app's own settings (Settings › General): start at log-in, and notifications for what needs the owner. Null inside VS Code. */
   // (`newCore`: whether Relay's new core is on for THIS project, docs/plans/relay-core.md; the rest are the app's own)
   'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean(), newCore: z.boolean().optional() }).nullable() },
-  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional(), newCore: z.boolean().optional() }), result: z.object({}) },
+  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional(), newCore: z.boolean().optional() }), result: z.object({ problem: z.string().nullable().optional() }) },
   /** What removing this project from Relay would do (the drawer, B2): its folder, what is merged and unfinished, Relay's data for it and how big it is. Null inside VS Code. */
   'host.project.removal': {
     params: z.object({}),
@@ -212,6 +212,7 @@ export const hostRequests = {
   'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Tries again to merge a milestone that could not be merged. */
   'host.plan.stop': { params: z.object({ specPath: z.string().min(1), ask: z.boolean().optional() }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.putBack': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.buildWhenReady': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), queued: z.boolean() }) },
   'host.plan.unqueue': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
   /** The owner opened a done slice: its dot on Home clears (stage 5). */

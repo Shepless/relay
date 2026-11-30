@@ -45,7 +45,7 @@ import { NewCore } from './core/NewCore';
 import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, pullForward, type UpToDate } from './core/update';
 import { Pipeline } from './core/pipeline';
-import { activityOfLog, heldOf, progressOf, proofOf as coreProofOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
+import { activityOfLog, approvedOf, heldOf, progressOf, proofOf as coreProofOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
 import { heldToBuild, outsideSaid, putRightSaid } from '../shared/core';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
@@ -66,6 +66,7 @@ import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
 import { createHash } from 'node:crypto';
+import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { Worktrees } from './worktrees/Worktrees';
@@ -266,16 +267,33 @@ export class Runtime {
       return null;
     }
     const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
-    // (the backup Relay took as it added this slice's job: named after the job, taken before its merge)
-    const title = run?.objective.split('\n')[0].slice(0, 120);
-    const backup = title ? (product.backups ?? []).find((one) => one.why === `before "${title}" reaches the product` && one.at <= (record.mergedAt ?? record.updatedAt)) : undefined;
+    // The backup Relay took as it added this slice's work. A slice of the pipeline's has its id on its event list,
+    // written as it was taken (`Pipeline.backedUp`); one built before has only its job's words to be found by
+    const owned = this.pipeline.owns(record.id);
+    const kept = owned ? this.pipeline.backupOf(record.id) : undefined;
+    const title = owned ? undefined : run?.objective.split('\n')[0].slice(0, 120);
+    const backup = kept ? (product.backups ?? []).find((one) => one.id === kept.id) : title ? (product.backups ?? []).find((one) => one.why === `before "${title}" reaches the product` && one.at <= (record.mergedAt ?? record.updatedAt)) : undefined;
     return {
       doesNow: record.doesNow ?? null,
-      proof: run ? proofOf(this.orchestration, run.id, checks) : '',
+      // (a slice of the pipeline's: the proof its event list gives, the one rule for it; never the old tables, where it has nothing)
+      proof: owned ? coreProofOf(this.pipeline.log.of(record.id)) : run ? proofOf(this.orchestration, run.id, checks) : '',
       where: product.run?.state === 'running' && product.run.target === MAIN_TARGET ? 'Live in your running product' : 'In your project',
       seen: this.sliceRecords.seenAt(record.id) !== null,
       restore: backup ? { id: backup.id, at: backup.at } : null,
     };
+  }
+
+  /**
+   * The slices of a project that the new core's pipeline is moving now, between Building and Merged (held ones too),
+   * by their titles: while there is one, the new core is not turned off (its merge and its folder rule are the pipeline's).
+   */
+  coreInFlight(project: string): string[] {
+    const records = new Map(this.sliceRecords.list(project).map((record) => [record.id, record]));
+    return this.pipeline.log
+      .unfinished()
+      .filter((sliceId) => records.has(sliceId))
+      .map((sliceId) => this.pipeline.log.of(sliceId).filter((event) => event.kind === 'begun').at(-1))
+      .map((begun) => (begun?.kind === 'begun' ? begun.data.title : 'A slice'));
   }
 
   /**
@@ -706,6 +724,8 @@ export class Runtime {
     // run, and what a copy needs linked to run it. Relay keeps both in the project's `.relay/` (committed by itself)
     // (on the new core the test command is the recipe's, and a command run in a copy is given the copy's own ports)
     this.checks.recipe = { test: (project) => this.newCore.testCommand(project), env: (cwd, project) => this.newCore.envFor(cwd, project) };
+    // (each run's whole output, beside the project's store; where nothing says, in the system's temporary folder)
+    this.checks.outputDir = (project) => (deps.backupsOf ? nodePath.join(nodePath.dirname(deps.backupsOf(project)), 'test-output') : nodePath.join(os.tmpdir(), 'relay-test-output', createHash('sha1').update(project).digest('hex').slice(0, 12)));
     this.checks.findCheck = async ({ project, command, output }) => {
       const said = await this.askAside(deps, project, findCheckAsk(command, output, this.worktrees?.settingsOf(project).link ?? []));
       const found = said === undefined ? undefined : checkFoundIn(said);
@@ -738,7 +758,7 @@ export class Runtime {
       return { command: found.command, undo };
     };
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
-    this.upkeep = new Upkeep({ journal: this.journal, sessions: this.sessions, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep, guarded: (sessionId) => this.guarded(sessionId), retryMs: deps.timing?.upkeepRetryMs });
+    this.upkeep = new Upkeep({ journal: this.journal, sessions: this.sessions, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep, guarded: (sessionId) => this.guarded(sessionId), sealed: (folder) => this.newCore.on(folder), retryMs: deps.timing?.upkeepRetryMs });
     this.reviewLoop = new ReviewLoop({
       settled: (sessionId) => this.sessions.settled(sessionId),
       acceptance: deps.acceptance,
@@ -808,8 +828,14 @@ export class Runtime {
       supersede: (project, specPath, keepRunId) => {
         // An earlier build of the slice, never merged: the merged one replaces it
         for (const run of this.orchestration.listRuns().filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
-          if (this.holdsWork(run.id) && !this.activity.busy(run.id)) {
-            void this.worktrees?.remove(run.worktreeId as string, { discard: true, superseded: true }).catch(() => undefined);
+          // (once: it is asked from every record's change and every sync, and a removal under way is not begun again)
+          const copy = run.worktreeId as string;
+          if (this.holdsWork(run.id) && !this.activity.busy(run.id) && !this.superseding.has(copy)) {
+            this.superseding.add(copy);
+            void this.worktrees
+              ?.remove(copy, { discard: true, superseded: true })
+              .catch(() => undefined)
+              .finally(() => this.superseding.delete(copy));
           }
         }
       },
@@ -835,7 +861,7 @@ export class Runtime {
           title: plan?.title ?? (record ? nodePath.posix.basename(record.specPath).replace(/\.md$/i, '') : 'A slice'),
           asked: plan?.outcome ?? null,
           doesNow: record?.doesNow ?? said ?? null,
-          proof: proofOf(this.orchestration, runId, { met: ruled.filter((check) => check.status === 'met').length, total: ruled.length }) || null,
+          proof: (record && this.pipeline.owns(record.id) ? coreProofOf(this.pipeline.log.of(record.id)) : proofOf(this.orchestration, runId, { met: ruled.filter((check) => check.status === 'met').length, total: ruled.length })) || null,
           files: [...this.fileChanges.reasons(runId)].map(([path, reason]) => ({ path, why: reason.why })),
         };
       },
@@ -900,6 +926,7 @@ export class Runtime {
           .map((action) => (action.kind === 'outside_changes' ? outsideSaid({ files: (action.detail ?? '').split('\n').filter(Boolean), commit: action.ref }) : action.kind === 'folder_put_right' ? putRightSaid(action) : `${action.text}.`)),
       usageOut: (sessionId) => this.limitStops().some((stop) => stop.sessions.includes(sessionId)),
       saidDoesNow: (sliceId, text) => this.sliceRecords.saidDoesNow(sliceId, text),
+      putBack: (sliceId) => this.sliceRecords.putBack(sliceId),
       tiered: (runId, tier) => void this.sliceRecords.tiered(runId, tier),
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
       riskRules: deps.riskRules,
@@ -931,6 +958,7 @@ export class Runtime {
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
       // (no baseline, no builds: the new core's rule 4)
       held: (cwd, specPath) => this.newCore.holds(cwd, specPath),
+      quietLead: (cwd) => this.newCore.on(cwd),
     });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
@@ -1125,9 +1153,15 @@ export class Runtime {
         const kept = Array.isArray(before?.payload.touched) ? (before.payload.touched as Touch[]) : [];
         this.journal.streamItem({ sessionId: caller, itemId, turnId: turn.id, kind: 'notice', payload: { noticeKind: TOUCHED_NOTICE, touched: [...kept, ...touches] } });
       },
+      newCore: (session) => this.newCore.on(projectOf(session)),
       buildsSlice: (session) => {
-        // (it, or a chat it works for, is in charge of a slice's job)
-        const jobs = this.orchestration.listRuns().filter((run) => run.specPath);
+        // (on the new core nothing is built by hand: the pipeline gives every build and every check itself)
+        if (this.newCore.on(projectOf(session))) {
+          return false;
+        }
+        // (it, or a chat it works for, is in charge of a slice's job that is under way: not one that ended, nor one
+        // a spec's sign-off made, which never builds)
+        const jobs = this.orchestration.listRuns().filter((run) => run.specPath && run.state === 'active');
         for (let current: Session | undefined = session; current; current = current.parentSessionId ? this.journal.getSession(current.parentSessionId) : undefined) {
           if (jobs.some((run) => run.coordinatorSessionId === current?.id)) {
             return true;
@@ -1617,6 +1651,15 @@ export class Runtime {
           await this.newCore.containersDown(worktree.path).catch(() => undefined);
         }
         return { problem: stopped.ok ? null : (stopped.detail ?? 'Its build could not be stopped.') };
+      },
+      // (its builder did not build it, on purpose: the owner's "Put it back to Planned", or an agent's slice_mark not_done)
+      'slice.putBack': async (params) => {
+        const record = this.sliceRecords.get(params.project, params.specPath);
+        if (!record || !this.pipeline.owns(record.id)) {
+          return { problem: record ? 'It was built before Relay\'s new pipeline, so it cannot be put back to Planned. Build it again, or delete it.' : 'It is not being built: it is Planned already.' };
+        }
+        const problem = await this.pipeline.putBack(record.id, params.by);
+        return { problem: problem && `${problem.charAt(0).toUpperCase()}${problem.slice(1)}.` };
       },
       'project.commitFirst': async (params) => {
         const problem = await this.milestones.commitFirst(params.project, params.message);
@@ -2114,6 +2157,8 @@ export class Runtime {
       tests: check ? { command: check.command, passed: check.state === 'passed', passCount: check.passCount } : null,
       reviews,
       tries: loop ? { n: loop.round, of: loop.maxRounds } : null,
+      // (a slice of the pipeline's: its proof and its builds are its event list's, and nothing of the old tables)
+      ...(this.pipeline.owns(record.id) ? ((events) => ({ pipeline: { proof: coreProofOf(events), builds: triesOf(events).builds } }))(this.pipeline.log.of(record.id)) : {}),
     };
     const receipt = nodePath.posix.join('.relay', 'reports', `slice-${name}.md`);
     // Its chat is told first, in one line; the receipt follows
@@ -2139,7 +2184,7 @@ export class Runtime {
   }
 
   /** A slice of the new core as its record and its view show it: every part read from its event list (core/sliceLog.ts). */
-  private coreOf(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null } | undefined {
+  private coreOf(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; approved: boolean } | undefined {
     // (asked for every slice at every look: only one with a list is the pipeline's)
     if (!this.pipeline?.owns(record.id)) {
       return undefined;
@@ -2151,7 +2196,7 @@ export class Runtime {
     }
     const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
     const held = heldOf(events);
-    return { ...shown, view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), times: timesOf(events, this.now()) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(this.newCore.view(record.project), this.now()) } : {}) };
+    return { ...shown, approved: approvedOf(events), view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), times: timesOf(events, this.now()) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(this.newCore.view(record.project), this.now()) } : {}) };
   }
 
   /**
@@ -2390,6 +2435,9 @@ export class Runtime {
     return made;
   }
 
+  /** The copies of earlier builds being removed now, superseded by a merged build of the same slice: each removed once. */
+  private readonly superseding = new Set<string>();
+
   /** How many times an agent is asked to fix failing tests on work about to be merged before the owner is. */
   private static readonly FIX_TRIES = 2;
 
@@ -2407,8 +2455,9 @@ export class Runtime {
       if (put?.state === 'merged') {
         return this.landFromRemote(run, worktree, title, put.mergeCommit);
       }
-      // The new core's merge, for a project it is on for: nothing below is asked of that project
-      if (this.newCore.on(worktree.repoRoot)) {
+      // The new core's merge, for a job its pipeline owns (whatever the project's switch says now) or a project it is
+      // on for: nothing below is asked of that project
+      if (this.pipeline.ownsRun(runId) || this.newCore.on(worktree.repoRoot)) {
         return this.landCore(run, worktree, title);
       }
       // (switched since the job began: its work belongs to the branch it was built from, not the one checked out now)
@@ -2499,7 +2548,7 @@ export class Runtime {
         let backed: Awaited<ReturnType<ProductRuns['backupBeforeMerge']>> = null;
         for (let tries = 0; tries < BACKUP_TRIES; tries++) {
           backed = await this.product.backupBeforeMerge(worktree.repoRoot, title, tries);
-          if (!backed || 'note' in backed) {
+          if (!backed || !('hold' in backed)) {
             break;
           }
         }
@@ -2649,7 +2698,10 @@ export class Runtime {
           if (tries) {
             this.projectState.set(key, undefined);
           }
-          if (backed) {
+          if (backed && 'id' in backed) {
+            // (its id on the slice's event list: what Revert offers to put back)
+            this.pipeline.backedUp(runId, backed);
+          } else if (backed) {
             this.pipeline.mergeNoted(runId, backed.note);
           }
           return null;
@@ -2939,24 +2991,77 @@ export class Runtime {
     const active = this.orchestration.listRuns().filter((run) => run.state === 'active');
     const inCharge = new Set(active.map((run) => run.coordinatorSessionId));
     const onTask = new Set<string>();
-    const inJob = new Set<string>();
     for (const run of active) {
       for (const dispatch of this.orchestration.listRunDispatches(run.id)) {
-        if (dispatch.sessionId) {
-          inJob.add(dispatch.sessionId);
-          if (!isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
-            onTask.add(dispatch.sessionId);
-          }
+        if (dispatch.sessionId && !isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
+          onTask.add(dispatch.sessionId);
         }
       }
     }
     return this.sessions.trimIdle({
       ...policy,
-      spare: (session) => inCharge.has(session.id) || onTask.has(session.id),
-      // (the project's own chat is not one of the five: it is closed only for sitting idle, and a message starts it again)
-      kept: (session) => this.projectChats.is(session.id),
-      finished: (session) => !!session.parentSessionId && !inJob.has(session.id),
+      ...this.trimRules(inCharge, onTask),
     });
+  }
+
+  /** What the trim spares, keeps out of the count and takes as finished: one place, for the trim and for `warmChats`. */
+  private trimRules(inCharge: ReadonlySet<string>, onTask: ReadonlySet<string>) {
+    return {
+      spare: (session: Session) => inCharge.has(session.id) || onTask.has(session.id),
+      // (the project's own chat is not one of the five: it is closed only for sitting idle, and a message starts it again)
+      kept: (session: Session) => this.projectChats.is(session.id),
+      // (a helper whose step has ended is finished: a reviewer that gave its verdict is not kept warm while the job
+      // goes on. Asked again, as a round 2 asks its reviewers, it is started again from its chat)
+      finished: (session: Session) => !!session.parentSessionId && !onTask.has(session.id),
+    };
+  }
+
+  /**
+   * The chats this engine keeps warm after its own trim, for the app's one limit (`warmToClose` in src/app/warmChats.ts):
+   * idle, open, not spared, not the project's own chat.
+   */
+  warmChats(): { id: string; lastActivity: number }[] {
+    const active = this.orchestration.listRuns().filter((run) => run.state === 'active');
+    const inCharge = new Set(active.map((run) => run.coordinatorSessionId));
+    const onTask = new Set(active.flatMap((run) => this.orchestration.listRunDispatches(run.id).filter((dispatch) => dispatch.sessionId && !isTerminal(DISPATCH_TRANSITIONS, dispatch.state)).map((dispatch) => dispatch.sessionId as string)));
+    return this.sessions
+      .idleChats(this.trimRules(inCharge, onTask))
+      .filter((chat) => !chat.kept && !chat.finished)
+      .map((chat) => ({ id: chat.id, lastActivity: chat.lastActivity }));
+  }
+
+  /** Closes chats the app's one warm-chat limit asked this engine to close, each only if it is still idle. */
+  closeWarm(ids: readonly string[]): Promise<string[]> {
+    return this.sessions.closeIdle(ids);
+  }
+
+  /**
+   * Removes the copies of the project that finished jobs left behind (the Health page's `leftover_copy`; about 380 MB of
+   * copies from versions before 2.0 on the owner's machine): a copy that is ready, whose job ended over an hour ago, and
+   * that no slice's record and no milestone stands for. A copy a record stands for (a slice stopped with its work kept,
+   * one held with its work to merge) is never touched. Once, a while after start. Returns the copies removed.
+   */
+  async removeLeftoverCopies(): Promise<string[]> {
+    if (!this.worktrees) {
+      return [];
+    }
+    const now = this.now();
+    const owned = new Set([...this.core.all<{ runId: string | null }>('SELECT run_id AS runId FROM slices').map((row) => row.runId), ...this.core.all<{ worktreeId: string | null }>('SELECT worktree_id AS worktreeId FROM milestones').map((row) => row.worktreeId)].filter((id): id is string => !!id));
+    const removed: string[] = [];
+    for (const copy of this.worktrees.list().filter((candidate) => candidate.state === 'ready')) {
+      const run = copy.runId ? this.orchestration.getRun(copy.runId) : undefined;
+      if (!run || run.state === 'active' || now - run.updatedAt < 60 * 60_000 || owned.has(run.id) || owned.has(copy.id) || this.activity.busy(run.id)) {
+        continue;
+      }
+      const gone = await this.worktrees.remove(copy.id, { discard: true, byItself: true }).catch(() => undefined);
+      if (gone?.ok) {
+        removed.push(copy.id);
+      }
+    }
+    if (removed.length) {
+      this.core.log.info('worktrees.leftovers_removed', { count: removed.length });
+    }
+    return removed;
   }
 
   /** Clears what usage readings left behind before they stopped leaving anything (see `pruneLeftovers`). Once, at start. */

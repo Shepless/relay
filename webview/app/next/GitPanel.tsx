@@ -198,6 +198,13 @@ export function JobGitSections({ job, now, show }: { job: GitJob; now: number; s
         {!job.commits.length && !job.files.length ? <Empty>Nothing has been changed in it yet.</Empty> : null}
       </Panel>
       <Panel title="Adding it to your project" open>
+        {job.core ? (
+          <div className="git-body">
+            <Hint>
+              One commit on {job.yourBranch ? <Code>{job.yourBranch}</Code> : 'your branch'}, made by Relay: merged in a copy of its own, tested there, then your project moves forward to it in one step. Anything changed in your project outside Relay is committed first, as “Changes made outside Relay”, and said afterwards.
+            </Hint>
+          </div>
+        ) : (
         <div className="git-body">
           <Hint>
             One merge commit on {job.yourBranch ? <Code>{job.yourBranch}</Code> : 'your branch'}. Checked against your uncommitted edits just now; nothing was touched.
@@ -241,6 +248,7 @@ export function JobGitSections({ job, now, show }: { job: GitJob; now: number; s
             <Hint>None of your uncommitted edits are in its files.</Hint>
           )}
         </div>
+        )}
       </Panel>
       {job.actions.length ? (
         <Panel title="What Relay did with git" open>

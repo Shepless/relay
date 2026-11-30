@@ -1,3 +1,4 @@
+import { workingFolder } from './workingFolder';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
@@ -35,6 +36,13 @@ export interface ProcessInspector {
   groupAlive(pid: number): boolean;
   /** Signals the process's whole group (the process itself where groups do not apply). False when nothing was there to signal. */
   kill(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean;
+  /**
+   * The processes started under this one that left its group (a headless browser an agent's tool started in a group
+   * of its own), each with its start time: ended with it, since a signal to the group does not reach them.
+   */
+  strays?(pid: number): { pid: number; startedAt: number }[];
+  /** Signals one process, not its group. */
+  killOne?(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean;
 }
 
 function shellEscape(arg: string): string {
@@ -73,7 +81,8 @@ export class NodeProcessSpawner implements ProcessSpawner {
       args = login ? ['-l', '-c', `exec ${line}`] : ['-c', `exec ${line}`];
     }
     const child = spawn(command, args, {
-      cwd: spec.cwd,
+      // (never the home folder, a guarded folder or none: the one rule, `workingFolder`)
+      cwd: workingFolder(spec.cwd),
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
       // Its own process group: closing it closes everything it started
@@ -115,6 +124,43 @@ export class NodeProcessInspector implements ProcessInspector {
     }
     try {
       process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  strays(pid: number): { pid: number; startedAt: number }[] {
+    if (process.platform === 'win32') {
+      return [];
+    }
+    const ps = spawnSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+    if (ps.status !== 0) {
+      return [];
+    }
+    const rows = ps.stdout
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter((row) => row.length === 3 && row.every(Number.isFinite));
+    const children = new Map<number, number[]>();
+    for (const [child, parent] of rows) {
+      children.set(parent, [...(children.get(parent) ?? []), child]);
+    }
+    const groupOf = new Map(rows.map(([child, , group]) => [child, group]));
+    const under: number[] = [];
+    const walk = (at: number, depth: number) => {
+      for (const child of depth < 30 ? (children.get(at) ?? []) : []) {
+        under.push(child);
+        walk(child, depth + 1);
+      }
+    };
+    walk(pid, 0);
+    return under.filter((child) => groupOf.get(child) !== pid).flatMap((child) => ((seen) => (seen ? [{ pid: child, startedAt: seen.startedAt }] : []))(this.inspect(child)));
+  }
+
+  killOne(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean {
+    try {
+      process.kill(pid, signal);
       return true;
     } catch {
       return false;

@@ -133,9 +133,8 @@ export function addingHost(parts: AddingParts) {
       if (!started.ok) {
         return;
       }
+      // (its chat is closed once it has ended, by the one rule for a knowledge check's chat: `Upkeep`, the owner's morning)
       await ended;
-      // (its chat is closed once it has ended: a first build is never left open)
-      await runtime.request('session.close', { sessionId: started.value.sessionId }).catch(() => undefined);
     });
   /** The first build of its knowledge, from its docs: each topic made in Relay's records, then built in a chat of its own, one after another. */
   const buildKnowledge = (): Promise<void> => {

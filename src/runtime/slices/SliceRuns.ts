@@ -4,6 +4,7 @@ import type { AgentInfo } from '../../shared/contracts/runtimeApi';
 import type { Orchestrator } from '../orchestration/Orchestrator';
 import type { SessionManager } from '../sessions/SessionManager';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
+import { recordPath } from '../records';
 import type { ReviewLoopInput } from '../review/ReviewLoop';
 import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
 
@@ -32,6 +33,12 @@ export class SliceRuns {
       planOf?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[] } | undefined;
       /** Why a slice of this project does not start, in plain words (the new core: no baseline, no builds); undefined when it may. */
       held?(cwd: string, specPath: string): string | undefined;
+      /**
+       * The project is on the new core: its pipeline gives every step itself, so the chat in charge of the build is
+       * written with its agent not started (`openClosed`). It starts only when something needs it: a re-plan, or a
+       * question its builder asks it.
+       */
+      quietLead?(cwd: string): boolean;
     },
   ) {}
 
@@ -49,14 +56,12 @@ export class SliceRuns {
       return undefined;
     }
     const lines = [`An earlier run of this slice (${earlier.id}) did not end approved: the run is ${earlier.state}${loop ? `, its review loop ended ${loop.state}${loop.endedReason ? ` (${loop.endedReason})` : ''} after ${loop.round} round${loop.round === 1 ? '' : 's'}` : ''}.`];
-    if (loop?.receiptPath) {
-      lines.push(`Its receipt: ${loop.receiptPath}`);
-    }
+
     if (check && check.state !== 'passed') {
       const counts = check.failCount !== null ? `, ${check.failCount} failed${check.passCount !== null ? ` and ${check.passCount} passed` : ''}` : '';
       lines.push(`Its last project check ${check.state === 'failed' ? 'failed' : `was ${check.state}`}: \`${check.command}\` (exit code ${check.exitCode ?? 'none'}${counts}).`);
     }
-    lines.push('Read the receipt before starting, and do not repeat what failed.');
+    lines.push('Do not repeat what failed.');
     return { run: earlier, lines };
   }
 
@@ -71,7 +76,7 @@ export class SliceRuns {
     }
     // Looked up before this run exists, so it is never its own "earlier run"
     const previous = this.previousFailure(input.specPath);
-    const opened = await this.deps.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd });
+    const opened = this.deps.quietLead?.(input.cwd) ? ok(this.deps.sessions.openClosed({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd })) : await this.deps.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd });
     if (!opened.ok) {
       return opened;
     }
@@ -91,7 +96,8 @@ export class SliceRuns {
     const plan = this.deps.planOf?.(input.cwd, input.specPath);
     const builder = this.deps.agents().some((candidate) => candidate.name === 'Coder') ? 'Coder' : agent.name;
     const task = [
-      `Build the roadmap slice specified in ${input.specPath}. Read the spec first. You work in a git worktree of the job's own, so nothing else is disturbed.`,
+      // (the plan's real place: its page under Relay's records, outside the copy the builder works in)
+      `Build the roadmap slice whose plan is at ${recordPath(input.cwd, input.specPath)}. Read the plan first. You work in a copy of the project of the job's own, so nothing else is disturbed.`,
       ...(kept ? ['', `The last build of this slice (${previous?.run.id}) was stopped part-way, by the owner or by Relay restarting. Its work so far is kept, and this build works in the same copy: carry on from what is there, do not start again.`] : previous ? ['', ...previous.lines] : []),
     ].join('\n');
     const started = this.deps.pipeline(opened.value.id, { runId, title: plan?.title || titleOf(input.specPath), spec: task, builder, reviewers: (plan?.reviewers ?? []).map((reviewer) => ({ agent: reviewer })), lanes: plan?.lanes.length ? plan.lanes : undefined, specPath: input.specPath, byRelay: true });

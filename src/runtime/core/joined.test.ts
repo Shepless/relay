@@ -195,7 +195,8 @@ suite('The new core joined to the rest: a slice of the pipeline, through the eng
     await waitFor('its record to say failed', () => record()?.state === 'failed');
     const shown = view();
     assert.equal(sliceWaits({ record: shown, checked: false }), 'failed');
-    assert.equal(shown.retry, 'merge');
+    // (held before its check was passed: it is shown stopped at the step it was in, not "Merging" (audit finding 14))
+    assert.equal(shown.retry, 'build');
     assert.equal(shown.failure?.owner, null);
     assert.equal(shown.failure?.tried.length, 2);
     // The card in "Needs you" is the question itself, asked in the slice's own chat, with the two things that can be done

@@ -74,7 +74,7 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
     const flags = flagsOf(entry.topic);
     const task = taskOf({ topic: area.name, title: area.title, kind: entry.kind, why: entry.why, items: flags.map((flag) => flag.text) }, area, root, []);
     if (!task) {
-      return 'There is no agent to do it. Add one in the Team tab.';
+      return 'There is no agent to do it. Add one on the Agents page.';
     }
     active.set(entry.topic, { kind: entry.kind, since: runtime.now() });
     queue = queue.filter((candidate) => candidate.topic !== entry.topic);

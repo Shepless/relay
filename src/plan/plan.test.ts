@@ -326,7 +326,7 @@ suite('The plan, wherever Relay runs', () => {
     assert.equal(made?.spec?.follows, original);
     assert.equal(made?.spec?.outcome, 'Show the sum in bold.');
     assert.deepStrictEqual(made?.spec?.acceptance.map((item) => [item.id, item.text]), [['asked', 'Show the sum in bold.'], ['suite-green', "The project's tests pass"]]);
-    assert.equal(made?.status, 'agreed', 'agreed by the asking');
+    assert.equal(made?.status, 'draft', 'built from its plan as written: nothing is agreed, and it is not merged');
     const shown = (await handlers['host.plan.get']()) as { milestones: { slices: { specPath: string; follows?: string | null }[] }[] };
     assert.equal(shown.milestones[0].slices.find((slice) => slice.specPath === sent.specPath)?.follows, original);
   });

@@ -158,4 +158,24 @@ suite('Process ownership', function () {
     assert.deepEqual(world.warnings('process.pid_reused'), []);
     runtime.close();
   });
+
+  test('what a runner started in a group of its own (a headless browser) is ended with it when its chat closes (the owner\'s morning)', async () => {
+    const runtime = world.open();
+    const session = runtime.journal.createSession({ agentName: 'Researcher', runnerKind: 'fake' });
+    // (the runner starts a child that leaves its group, as a browser tool's Chrome did, and tells its pid)
+    const script = "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000)";
+    const child = new NodeProcessSpawner().spawn({ command: process.execPath, args: ['-e', script], shell: 'none' });
+    assert.ok(runtime.processes.track(child, session.id));
+    const stray = await new Promise<number>((resolve) => child.stdout.once('data', (data: Buffer) => resolve(Number(String(data).trim()))));
+    const inspector = new NodeProcessInspector();
+    assert.equal(alive(stray), true);
+    assert.deepEqual(inspector.strays(child.pid).map((one) => one.pid), [stray], 'found under it, outside its group');
+    assert.deepEqual(await runtime.processes.closeSession(session.id), { closed: 1, unknown: 0 });
+    const left = alive(stray);
+    if (left) {
+      process.kill(stray, 'SIGKILL');
+    }
+    assert.equal(left, false, 'the stray went with it');
+    runtime.close();
+  });
 });

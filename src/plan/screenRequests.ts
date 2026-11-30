@@ -395,7 +395,7 @@ export function screenRequests(parts: ScreenParts) {
     },
     'host.git.job': async ({ runId }: { runId: string }) => {
       const job = await runtime.request('git.job', { runId });
-      return job.ok ? job.value : null;
+      return job.ok && job.value ? { ...job.value, core: runtime.newCore.on(root()) } : null;
     },
     'host.git.showOverlap': async ({ worktreeId, path: file }: { worktreeId: string; path: string }) => {
       const copies = await runtime.request('worktrees.list', {});

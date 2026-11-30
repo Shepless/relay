@@ -1,3 +1,4 @@
+import { workingFolder } from '../../processes/workingFolder';
 import { ClientSideConnection, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
 import { pathToFileURL } from 'node:url';
@@ -72,8 +73,10 @@ export class AcpAdapter implements RunnerAdapter {
     this.timeline = new Timeline(deps.sink, deps.dialect, deps.log, this.facts, (update) => this.optionsChanged(update));
   }
 
-  async open(request: OpenRequest): Promise<OpenResult> {
+  async open(asked: OpenRequest): Promise<OpenResult> {
     const { deps } = this;
+    // (the folder its session works in, as its process starts in it: never the home folder or a guarded one, `workingFolder`)
+    const request = { ...asked, cwd: workingFolder(asked.cwd) };
     const child = deps.spawner.spawn({ command: deps.launch.command, args: deps.launch.args, env: deps.launch.env, cwd: request.cwd, shell: deps.launch.shell ?? 'login' });
     // Recorded before anything is sent to it
     deps.registry.track(child, deps.sessionId);

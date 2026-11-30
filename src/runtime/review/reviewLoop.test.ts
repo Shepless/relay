@@ -1555,7 +1555,8 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([loop.kind, loop.config.builder, (loop.config.named as { agent: string }[]).map((reviewer) => reviewer.agent)], ['review_loop', 'Coder', ['Critic']]);
     const brief = (runId: string) => runtime.orchestration.listTasks(runId).find((task) => task.role === 'build')?.spec ?? '';
     await waitFor('its build', () => !!brief(first.runId));
-    assert.match(brief(first.runId), new RegExp(`^Build the roadmap slice specified in ${spec.replace(/\./g, '\\.')}\\.`));
+    // (the plan's real page, under the records: never a path that is not there in the builder's copy)
+    assert.match(brief(first.runId), new RegExp(`^Build the roadmap slice whose plan is at /\\S+/${spec.replace(/\./g, '\\.')}\\. Read the plan first\\.`));
     assert.equal(brief(first.runId).includes('earlier run'), false);
     await allowCheck(first.session);
     await ended(loop.id);
@@ -1568,7 +1569,8 @@ suite('Review loop, checks and receipts', function () {
     await waitFor('its build', () => !!brief(second.runId));
     const told = brief(second.runId);
     assert.ok(told.includes(`An earlier run of this slice (${first.runId}) did not end approved: the run is active, its review loop ended changes_needed (rounds) after 1 round.`), told);
-    assert.ok(told.includes(`Its receipt: ${loopOf(loop.id)?.receiptPath}`));
+    // (what failed is said in the brief itself: the builder is never sent to read a receipt)
+    assert.doesNotMatch(told, /receipt/i);
     assert.ok(told.includes('Its last project check failed: `./run-checks` (exit code 1, 2 failed and 7 passed).'));
     assert.equal(runtime.orchestration.getRun(second.runId)?.specPath, spec);
     await runtime.orchestrator.stopRun(second.runId);

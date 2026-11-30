@@ -104,6 +104,8 @@ export const gitJobSchema = z.object({
   tested: z.object({ command: z.string(), at: z.number(), passed: z.boolean(), stamp: z.string() }).nullable(),
   preview: z.array(z.object({ path: z.string(), state: z.enum(['combines', 'overlaps', 'same']) })),
   actions: z.array(gitActionSchema),
+  /** A project of the new core: its work goes in through Relay's merge in a copy of its own, never combined with edits in the folder. */
+  core: z.boolean().optional(),
 });
 export type GitJob = z.infer<typeof gitJobSchema>;
 

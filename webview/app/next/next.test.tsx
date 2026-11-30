@@ -116,7 +116,7 @@ suite('The roadmap: one slice, one status line', () => {
       ['plan', 'Arcs', 'Planned (quiet)', null],
       ['plan', 'Voices', 'Planned (quiet) · Waits for Prompts', null],
     ]);
-    assert.match(html, /When all 6 are done and the tests pass, this milestone is merged into <code>main<\/code> by itself\./);
+    assert.match(html, /Each slice is merged into <code>main<\/code> by itself as soon as its tests pass and its check is passed\./);
     const listed = entriesOf(plan(milestone()));
     assert.deepEqual([phaseOf(slices[0]), markOf(listed[2]), markOf(listed[4]), markOf(listed[5])], ['done', 'prob', 'idle', 'idle']);
     // A slice ticked off before slices had records is done

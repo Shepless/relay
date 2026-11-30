@@ -149,13 +149,16 @@ export function agentTools(
       ...(record?.state === 'failed'
         ? [
             `Why it failed: ${record.reason ?? 'no reason was recorded'}`,
-            ...(record.failure ? [`Trying again: ${record.failure.again}`, ...(record.failure.owner ? [`Only the user can settle it: ${{ switch: 'they switch back to the branch it needs', commit: 'they commit their own uncommitted changes first', allow: 'they allow the test command to run', rebuild: 'they have it built again', settle: 'two rounds of checking were not enough; they let Lead re-plan it, or stop it', closed: 'its pull request was closed without being merged; they have it built again, or drop the slice', replan: 'its check was still not satisfied after its rounds and a re-plan; they have it built again from a new plan, or stop it' }[record.failure.owner]}.`] : [])] : []),
+            ...(record.failure ? [`Trying again: ${record.failure.again}`, ...(record.failure.owner ? [`Only the user can settle it: ${{ switch: 'they switch back to the branch it needs', commit: 'they commit their own uncommitted changes first', allow: 'they allow the test command to run', rebuild: 'they have it built again', settle: 'two rounds of checking were not enough; they let Lead re-plan it, or stop it', closed: 'its pull request was closed without being merged; they have it built again, or drop the slice', replan: 'its check was still not satisfied after its rounds and a re-plan; they have it built again from a new plan, or stop it', declined: 'its builder did not build it, on purpose; they put it back to Planned, or have it built again' }[record.failure.owner]}.`] : [])] : []),
           ]
         : []),
-      copy ? `Its work: in ${copy.path}, on the branch ${copy.branch}. Work there, never in the project's own folder.` : record ? 'Its work: not in a folder of its own (it was merged, or the folder was removed).' : 'Its work: it has never been built.',
+      copy ? (record?.core ? `Its work: in ${copy.path}, on the branch ${copy.branch}. Read it there: its builder changes it, and Relay merges it.` : `Its work: in ${copy.path}, on the branch ${copy.branch}. Work there, never in the project's own folder.`) : record ? 'Its work: not in a folder of its own (it was merged, or the folder was removed).' : 'Its work: it has never been built.',
       ...section('What was already tried', (record?.failure?.tried ?? []).map((tried) => `- ${tried.agent}: ${tried.said}`)),
       ...(record?.failure?.output ? ['', 'The end of the output of what failed:', '```', record.failure.output, '```'] : []),
-      ...section('Checks', (slice.checks ?? []).map((check) => `- [${check.status === 'met' ? 'met' : check.status === 'not-met' ? 'not met' : 'not ruled yet'}] ${check.text} (${check.id})${check.why ? `: ${check.why}` : ''}`)),
+      // (a slice of the pipeline's is proven as a whole, from its event list: its checks are what it asks, never ruled one by one)
+      ...(record?.core
+        ? [...(record.core.proof ? ['', `Proof: ${record.core.proof}`] : []), ...section('Checks', (slice.checks ?? []).map((check) => `- ${check.text} (${check.id})`))]
+        : section('Checks', (slice.checks ?? []).map((check) => `- [${check.status === 'met' ? 'met' : check.status === 'not-met' ? 'not met' : 'not ruled yet'}] ${check.text} (${check.id})${check.why ? `: ${check.why}` : ''}`))),
       ...section('Tasks', (slice.tasks ?? []).map((task, index) => `${index + 1}. [${task.done ? 'x' : ' '}] ${task.text}`)),
       ...section('Evidence, newest last', (slice.evidence ?? []).slice(-8).map((entry) => `- ${day(entry.at)} ${entry.result}${entry.current ? '' : ' (on older code)'}, ${entry.kind === 'tests' ? 'tests' : entry.by || entry.kind}: ${entry.text}`)),
       ...section('What happened to it, newest last', history.slice(-15).map((event) => `- ${day(event.at)} ${event.kind === 'state' ? (event.state ?? '') : event.kind}${event.text ? `: ${event.text}` : ''}`)),
@@ -275,8 +278,8 @@ export function agentTools(
       if (!found) {
         return noSlice(input.slice);
       }
-      const problem = plan.mark(found.slice.specPath, input.as, input.reason, by(who));
-      return problem ? refused(problem) : said(`${found.slice.title} is marked ${input.as === 'done' ? 'done' : 'not done'}, with your reason in its history.${input.as === 'not_done' ? ' Use try_again to have it built again.' : ''}`);
+      const marked = await plan.mark(found.slice.specPath, input.as, input.reason, by(who));
+      return marked.problem ? refused(marked.problem) : marked.did === 'put_back' ? said(`${found.slice.title} is back to Planned: its build was stopped and its copy removed. It waits to be built from its plan; use slice_build when it should be.`) : said(`${found.slice.title} is marked ${input.as === 'done' ? 'done' : 'not done'}, with your reason in its history.${input.as === 'not_done' ? ' Use try_again to have it built again.' : ''}`);
     },
     async services(_who, input) {
       const services = await plan.runServices();

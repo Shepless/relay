@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
 import { addProject, forgetProjectData, listProjects, projectHome, projectId, rememberRemoved, removedProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
 import { Updater, type UpdateState } from './updater';
+import { keepOffKeychain } from './keychain';
+import { warmToClose, type WarmChat } from '../warmChats';
 
 /**
  * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
@@ -34,6 +36,8 @@ interface Engine {
   restarts: number[];
 }
 const engines = new Map<string, Engine>();
+/** What each engine last said it keeps warm (its idle open chats), for the app's one limit. */
+const warm = new Map<Engine, WarmChat[]>();
 /** What the window shows (a project's id, or 'all'), and the project it talks to: the one shown, or the last one. */
 let place: WindowPlace = { shown: 'all', project: null };
 const focused = (): Engine | undefined => engines.get(place.project ?? '');
@@ -145,6 +149,16 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     from.working = (message as { count: number }).count;
     tellProjects();
     tellAttended();
+  } else if (message?.type === 'warm' && Array.isArray((message as { chats?: unknown }).chats)) {
+    // The app's one warm-chat limit: of every engine's idle open chats, the most recently used stay open; each engine
+    // is told which of its own to close (`warmToClose`)
+    warm.set(from, ((message as { chats: unknown[] }).chats as { id?: unknown; lastActivity?: unknown }[]).filter((chat) => typeof chat.id === 'string' && typeof chat.lastActivity === 'number') as WarmChat[]);
+    const keys = new Map([...warm].map(([engine], n) => [String(n), engine]));
+    const close = warmToClose(new Map([...warm].map(([, chats], n) => [String(n), chats])));
+    for (const [key, ids] of close) {
+      keys.get(key)?.child.postMessage({ type: 'closeWarm', ids });
+      warm.set(keys.get(key) as Engine, (warm.get(keys.get(key) as Engine) ?? []).filter((chat) => !ids.includes(chat.id)));
+    }
   } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
     shareReading((message as { reading: { kind?: unknown } }).reading, from);
   } else if (message?.type === 'removeProject' && from.entry) {
@@ -323,6 +337,8 @@ function startEngine(entry: ProjectEntry | null, /** A folder the owner has just
   // If an engine dies (not on quitting), it is started again: its store recovers as on any start, and the window
   // loads again on a new line to it (A.10). Agents carry on as they do after a restart.
   child.on('exit', (code) => {
+    // (what it kept warm went with it)
+    warm.delete(one);
     if (engines.get(key) !== one || quitting) {
       return;
     }
@@ -887,6 +903,8 @@ app.setAboutPanelOptions({ applicationName: 'Relay', applicationVersion: version
 if (process.env.RELAY_APP_SHOT) {
   app.setPath('userData', path.join(app.getPath('temp'), `relay-shot-${process.pid}`));
 }
+// Relay never asks for the macOS keychain: Chromium is given a stand-in one (`keepOffKeychain`), before the app is ready
+keepOffKeychain(app);
 // One Relay at a time: opened again, the one running comes forward
 if (!app.requestSingleInstanceLock()) {
   app.exit(0);

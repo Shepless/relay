@@ -73,6 +73,12 @@ export interface UpkeepDeps {
   host: UpkeepHost | undefined;
   /** A knowledge task changed files that are not knowledge: noted in Health (see SessionManagerDeps.guarded). */
   guarded?(sessionId: string): void;
+  /**
+   * The folder is a project of the new core: what a chat's own steps change in it is put back after each reply by
+   * the folder's seal (core/seal.ts), and Relay's merges move it forward during any reply. There is no guard of
+   * upkeep's own there: it would take a merge's files for the agent's and offer to undo them.
+   */
+  sealed?(folder: string): boolean;
   /** How long after a check failed it is tried once more (ten minutes when not given). */
   retryMs?: number;
 }
@@ -240,6 +246,8 @@ export class Upkeep {
         }
         const result: UpkeepResult = turn?.state === 'ended' ? (this.deps.host?.resultOf(this.lastReply(session.id)) ?? 'updated') : 'failed';
         await this.finish(cwd, task, result);
+        // (its work is over: its AI tool is closed now, not left warm until the trim. Its chat and history stay)
+        await sessions.close(session.id).catch(() => undefined);
         return result;
       })().catch((): UpkeepResult => {
         this.deps.log.warn('upkeep.failed', { topic: task.topic });
@@ -264,7 +272,8 @@ export class Upkeep {
    * files are named in its chat and left alone: its edits can be undone there with one click.
    */
   private async guard(folder: string, task: UpkeepTask, before: string | undefined, sessionId: string, ownCopy: boolean): Promise<void> {
-    if (!before) {
+    // (on the new core the seal is the guard: it puts back only what this chat's own steps named, never a merge's files)
+    if (!before || this.deps.sealed?.(folder)) {
       return;
     }
     const after = await this.deps.changes.snapshot(folder, { sessionId });

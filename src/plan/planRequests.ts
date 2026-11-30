@@ -68,6 +68,7 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
     'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
     'host.plan.stop': async ({ specPath, ask }: { specPath: string; ask?: boolean }) => ({ problem: await plan.stopSlice(specPath, ask) }),
+    'host.plan.putBack': async ({ specPath }: { specPath: string }) => ({ problem: await plan.putBack(specPath) }),
     'host.plan.buildWhenReady': async ({ specPath }: { specPath: string }) => plan.buildWhenReady(specPath),
     'host.plan.unqueue': async ({ specPath }: { specPath: string }) => (plan.unqueue(specPath), {}),
     'host.plan.seen': async ({ specPath }: { specPath: string }) => (plan.seen(specPath), {}),

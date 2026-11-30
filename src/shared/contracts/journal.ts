@@ -51,6 +51,9 @@ export const sessionSchema = z.object({
   updatedAt: z.number(),
   /** When the user marked this chat as done; null while it is open. A message to it opens it again. */
   doneAt: z.number().nullable(),
+  /** What it was first asked, its first characters (`first_line`), and when: kept once, read by the lists of chats. */
+  firstLine: z.string().nullable().optional(),
+  firstAt: z.number().nullable().optional(),
   /**
    * Whether it holds anything the owner can see (`JournalStore.lastShown`), said by the list of chats. A chat with
    * nothing to show (one Relay opened for a job and has not written to yet) is in no list.

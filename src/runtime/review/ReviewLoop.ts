@@ -249,7 +249,7 @@ export class ReviewLoop {
       runId: run.id,
       state: 'running',
       // (so the agent in charge never tells the user tests will run when they will not)
-      tests: check ? `Relay will run \`${check}\` after each build.` : 'Relay knows no test command for this project, so it will NOT run tests. Do not tell the user it will. If you know the command, say so to the user; it can be set in the Plan tab, or passed as `check` next time.',
+      tests: check ? `Relay will run \`${check}\` after each build.` : 'Relay knows no test command for this project, so it will NOT run tests. Do not tell the user it will. If you know the command, say so to the user; it can be set in the project\'s Settings, or passed as `check` next time.',
       next: check ? 'The loop runs on its own: build, project check, the check sized to the change, and fixes. End your turn; you will get one message when it ends.' : 'The loop runs on its own: build, the check sized to the change, and fixes. End your turn; you will get one message when it ends.',
     });
   }

@@ -47,6 +47,8 @@ export interface SliceActions {
   unqueue?(specPath: string): void;
   /** Stops its build, after asking: its work is kept, and building it again carries on from there. */
   stop?(specPath: string): void;
+  /** Its builder did not build it, on purpose: it goes back to Planned, its copy removed. */
+  putBack?(specPath: string): void;
   /** The owner's notes on lines of its change, sent together; resolves once sent (true) or refused. */
   notes?(specPath: string, text: string): Promise<boolean>;
   /** The owner opened a done slice: its dot on Home clears. */
@@ -63,7 +65,7 @@ export interface SliceActions {
  * one thing only the owner can do when it is theirs to settle, otherwise "Fix it with Lead" and "Try again" with
  * what trying again runs.
  */
-export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, onReplan, onStop, onDrop, more }: { /** Takes the slice out of the roadmap, after asking once: offered where its pull request was closed. */ onDrop?(): void; reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Its check and its builder could not settle it: Lead re-plans it, or it is stopped (D.2). */ onReplan?(): void; onStop?(): void; /** Other buttons, after its own. */ more?: ReactNode }) {
+export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, onReplan, onStop, onDrop, onPutBack, more }: { /** Takes the slice out of the roadmap, after asking once: offered where its pull request was closed. */ onDrop?(): void; /** Its builder did not build it, on purpose: back to Planned. */ onPutBack?(): void; reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Its check and its builder could not settle it: Lead re-plans it, or it is stopped (D.2). */ onReplan?(): void; onStop?(): void; /** Other buttons, after its own. */ more?: ReactNode }) {
   const owner = failure?.owner ?? null;
   const yours = owner === 'commit' && onCommit;
   // (after two rounds of checking: the owner's choice between a new plan and stopping, never a reading of the code)
@@ -125,6 +127,13 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
           <Button variant="primary" title={failure?.again} onClick={onAgain}>
             Build it again from a new plan
           </Button>
+        ) : owner === 'declined' ? (
+          <>
+            {onPutBack ? <Button variant="primary" title="Stops its job and removes its copy: it waits, unbuilt, to be built from its plan" onClick={onPutBack}>Put it back to Planned</Button> : null}
+            <Button variant={onPutBack ? 'secondary' : 'primary'} title={failure?.again} onClick={onAgain}>
+              Build it again
+            </Button>
+          </>
         ) : owner === 'rebuild' || owner === 'closed' ? (
           <>
             <Button variant="primary" onClick={onAgain}>
@@ -137,14 +146,14 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
             Fix it with Lead
           </Button>
         ) : null}
-        {owner !== 'rebuild' && owner !== 'closed' && owner !== 'replan' && !settle ? (
+        {owner !== 'rebuild' && owner !== 'closed' && owner !== 'replan' && owner !== 'declined' && !settle ? (
           <Button variant={owner || onFix ? 'secondary' : 'primary'} title={failure?.again} onClick={onAgain}>
             Try again
           </Button>
         ) : null}
         {more}
       </div>
-      {failure?.again && owner !== 'rebuild' && owner !== 'closed' && owner !== 'replan' ? <p className="rl-muted">{failure.again}</p> : null}
+      {failure?.again && owner !== 'rebuild' && owner !== 'closed' && owner !== 'replan' && owner !== 'declined' ? <p className="rl-muted">{failure.again}</p> : null}
     </section>
   );
 }
@@ -440,6 +449,7 @@ function Waiting({ bridge, entry, act, reverted }: { bridge: Bridge; entry: Slic
           onReplan={() => act.replan?.(slice.specPath)}
           onStop={() => act.stop?.(slice.specPath)}
           onDrop={() => act.remove(slice.specPath)}
+          onPutBack={act.putBack ? () => act.putBack?.(slice.specPath) : undefined}
           more={chatButton}
         >
           {unmet.length ? (
@@ -822,7 +832,8 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
     <>
       <div className="k-label">
         <span>Checks</span>
-        <b className={built && met === cards.length ? 'rl-ok-text' : ''}>{built ? `${met} of ${cards.length} met` : 'not built yet'}</b>
+        {/* (a slice of the pipeline's is proven as a whole, by the tests Relay ran and its reviewers' verdicts: no check is ruled on one by one) */}
+        {slice.record?.core ? <b className={phase === 'done' ? 'rl-ok-text' : ''}>{slice.record.core.proof || 'not built yet'}</b> : <b className={built && met === cards.length ? 'rl-ok-text' : ''}>{built ? `${met} of ${cards.length} met` : 'not built yet'}</b>}
       </div>
       <div className="k-stack">
         {evidence.length ? (

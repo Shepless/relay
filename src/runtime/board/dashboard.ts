@@ -128,7 +128,30 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     return String((summary && reply ? (summary.ordinal > reply.ordinal ? summary : reply) : (summary ?? reply))?.payload.text ?? '');
   };
   const only = limits.only;
-  const sessions = only ? journal.listSessions().filter((session) => only.has(session.id)) : journal.listSessions();
+  // Of the chats marked done, only the most recent are read (they are all the list shows), and any that asks something
+  // again: the rest, with their helpers, are not read at all (wan-editor: 542 chats, read at every build)
+  const every = journal.listSessions();
+  const older = only
+    ? []
+    : every
+        .filter((session) => !session.parentSessionId && session.doneAt !== null)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(Math.max(0, limits.recent))
+        .map((session) => session.id);
+  const asking = journal.asking(older);
+  const skipped = new Set(older.filter((id) => !asking.has(id)));
+  const ofEvery = new Map(every.map((session) => [session.id, session]));
+  const rootOf = (session: Session): string => {
+    let current = session;
+    for (let depth = 0; current.parentSessionId && depth < 20; depth++) {
+      current = ofEvery.get(current.parentSessionId) ?? current;
+      if (!current.parentSessionId) {
+        break;
+      }
+    }
+    return current.id;
+  };
+  const sessions = only ? every.filter((session) => only.has(session.id)) : every.filter((session) => !skipped.has(rootOf(session)));
   const runs = only ? store.listRuns().filter((run) => only.has(run.coordinatorSessionId)) : store.listRuns();
   const byId = new Map(sessions.map((session) => [session.id, session]));
   // Who helps whom: every attempt of every job, under the chat in charge of that job
@@ -169,7 +192,8 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     const current = (category: string) => options.find((option) => option.category === category)?.current ?? undefined;
     const summary = journal.lastOfKind(session.id, 'summary');
     const reported = attempt && typeof attempt.task.result?.summary === 'string' && attempt.task.result.dispatchId === attempt.dispatch.id ? attempt.task.result.summary : undefined;
-    const firstAsked = journal.firstOfKind(session.id, 'user_message');
+    // (what it was first asked, as kept on the chat: never its first message itself, which may be a pasted picture)
+    const firstAsked = session.firstAt ? { text: session.firstLine ?? '', createdAt: session.firstAt } : undefined;
     // What this go ruled: its review as recorded, else what it reported (the same reading as the job's graph)
     const said = attempt && attempt.task.result?.dispatchId === attempt.dispatch.id ? attempt.task.result.verdict : undefined;
     const ruled = attempt ? (reviewsOf(attempt.task.runId).get(attempt.dispatch.id) ?? (said === 'approved' || said === 'changes_needed' ? said : undefined)) : undefined;
@@ -212,7 +236,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     return {
       sessionId: session.id,
       agent: session.agentName,
-      headline: attempt ? attempt.task.title : firstAsked ? firstLine(firstAsked.payload.text) : null,
+      headline: attempt ? attempt.task.title : firstAsked ? firstLine(firstAsked.text) : null,
       state,
       ...activityOf(session, turns, items),
       reasons: [

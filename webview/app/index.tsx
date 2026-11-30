@@ -5,7 +5,6 @@ import { connect } from './bridge';
 import { DialogHost } from './dialogs';
 import { pressTiming } from './kit/Button';
 import { RunView } from './board/RunView';
-import { SettingsView } from './board/SettingsView';
 import { ChatView } from './chat/ChatView';
 import { RelayRoot } from './shell/Shell';
 import { AgentEditor } from './team/AgentEditor';
@@ -65,8 +64,6 @@ if (container) {
         <AgentEditor bridge={bridge} agentName={agentName} scope={scope} />
       ) : route === 'run' && runId ? (
         <RunView bridge={bridge} runId={runId} />
-      ) : route === 'settings' ? (
-        <SettingsView bridge={bridge} />
       ) : (
         // A tab that is shown again goes back to the chat it had, not to "New chat"
         <ChatView bridge={bridge} sessionId={sessionId ?? bridge.remembered} />

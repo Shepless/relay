@@ -18,6 +18,8 @@ export interface SubscriptionFacts {
   /** Tools being asked right now, and tools that could not be asked. */
   asking?: Set<string>;
   failed?: Set<string>;
+  /** When each tool's models were last read (this run of Relay). */
+  readAt?: Map<string, number>;
   /** The versions the public list of tools names, by package. */
   listed?: Record<string, string>;
   /** A version being tried for a tool, and what the last update of a tool did. */
@@ -70,6 +72,7 @@ export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
       usageSupported: USAGE_KINDS.has(kind),
       models: offered(facts, kind, 'model', name),
       modelsState: facts.asking?.has(name) ? 'reading' : offered(facts, kind, 'model', name).length ? 'read' : facts.failed?.has(name) ? 'failed' : 'unknown',
+      modelsReadAt: facts.readAt?.get(name) ?? null,
       version: { ...versionOf(config, facts.listed ?? {}), trying: facts.trying?.get(name) ?? null, note: facts.notes?.get(name) ?? null },
       // (those that run on it, and, apart, those that only fall back to it when their own runs out: the owner, 2026-11-29)
       agents: facts.agents.filter((agent) => agent.agent === name).map((agent) => agent.name),
