@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { MAIN_TARGET, type ProductService, type ProductStart, type ProductStep, type RunRecipe } from '../../../src/shared/contracts/product';
+import { MAIN_TARGET, type ProductRefresh, type ProductService, type ProductStart, type ProductStep, type RunRecipe } from '../../../src/shared/contracts/product';
+import { parseRefresh, refreshDid, refreshText, whenOf } from '../../../src/shared/refresh';
 import { clockOf, failureWhere, portFound, serviceQuiet, slowOf, slowRest, startIntro, stepTime, tookOf } from '../../../src/shared/runStart';
 import type { Bridge } from '../bridge';
 import { ActionBar, PageTitle } from '../inside';
@@ -217,6 +218,8 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
         </section>
       ) : null}
       {on && run?.start?.note && !run.outside ? <p className="rl-muted">{run.start.note}</p> : null}
+      {/* (brought up to date by itself after a merge: its one quiet line, or the failure box) */}
+      {on && view.refresh ? view.refresh.failure ? <RefreshFailed refresh={view.refresh} act={act} /> : <p className="rl-muted run-refreshed">{view.refresh.line}</p> : null}
       {start && (state === 'starting' || failure) ? (
         <StepRows label="The start, step by step">
           {start.steps.map((step, index) => (
@@ -352,8 +355,64 @@ function StartFailed({ project, start, running, act }: { project: string; start:
   );
 }
 
-/** The fields of how it runs that can be changed here: Start, Stop and Address, and Backup and Restore when it has them. */
-type RecipeField = 'start' | 'stop' | 'url' | 'backup' | 'restore';
+/**
+ * A refresh after a merge that failed, in the same box as a start that failed (never a bare Retry): what failed, what
+ * Lead found when it read it, the last lines, and buttons that say what they do.
+ */
+function RefreshFailed({ refresh, act }: { refresh: ProductRefresh; act: ProductActions }) {
+  const failure = refresh.failure;
+  if (!failure) {
+    return null;
+  }
+  return (
+    <section className="k-box k-box-bad rl-failure">
+      <div className="k-line">
+        <span className="k-chip k-chip-accent k-chip-bad">Failed</span>
+        <span className="k-hint">the refresh after {refresh.after} merged</span>
+      </div>
+      <h3>{failure.what}</h3>
+      {refresh.did.length ? <p className="rl-muted">Done before it failed: {refresh.did.join(', ')}.</p> : null}
+      <div className="rl-tried">
+        <div className="k-label">
+          <span>What Lead found</span>
+        </div>
+        <div className="rl-tried-row">
+          <b>Lead</b>
+          {failure.looking ? (
+            <p className="k-line">
+              <span className="k-spin" aria-hidden="true" />
+              Reading what it printed…
+            </p>
+          ) : (
+            <p>{failure.found ?? 'No agent could read it. The last lines are below.'}</p>
+          )}
+        </div>
+      </div>
+      {failure.lines ? (
+        <details className="k-fold" open>
+          <summary>
+            <b>The output</b>
+            <span className="rl-muted">the last lines it printed</span>
+          </summary>
+          <pre className="rl-out">{failure.lines}</pre>
+        </details>
+      ) : null}
+      {failure.looking ? null : (
+        <div className="k-line">
+          <Button variant="primary" title="Lead finds what stops the refresh and puts it right, then brings the product up to date" onClick={() => act.fix?.()}>
+            Let Lead fix the refresh
+          </Button>
+          <Button title="Stops it with its stop command, then starts it again from your project: it runs the new code" onClick={() => act.restart()}>
+            Restart it instead
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The fields of how it runs that can be changed here: Start, Stop and Address, Backup and Restore when it has them, and After a merge. */
+type RecipeField = 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh';
 
 /**
  * How it runs, in full; Edit changes it in place (the owner, 2026-11-30: there was nowhere to change the start
@@ -362,12 +421,19 @@ type RecipeField = 'start' | 'stop' | 'url' | 'backup' | 'restore';
  */
 export function HowPage({ project, recipe, running, act, editing: startEditing, refusedAtFirst }: { project: string; recipe: RunRecipe; running: Running; act: ProductActions; /** Opened in its edit state, with a refusal already said (a test, a mock-up). */ editing?: boolean; refusedAtFirst?: { field?: string; problem: string } }) {
   const [editing, setEditing] = useState(!!startEditing);
-  const [draft, setDraft] = useState<Record<RecipeField, string>>({ start: recipe.start, stop: recipe.stop, url: recipe.url ?? '', backup: recipe.backup ?? '', restore: recipe.restore ?? '' });
+  const [draft, setDraft] = useState<Record<RecipeField, string>>({ start: recipe.start, stop: recipe.stop, url: recipe.url ?? '', backup: recipe.backup ?? '', restore: recipe.restore ?? '', refresh: refreshText(recipe.refresh) });
   const [refused, setRefused] = useState<{ field?: string; problem: string } | undefined>(refusedAtFirst);
   const [saved, setSaved] = useState(false);
   const fields: [RecipeField, string][] = [['start', 'Start'], ['stop', 'Stop'], ['url', 'Address'], ...(recipe.backup ? ([['backup', 'Backup']] as [RecipeField, string][]) : []), ...(recipe.restore ? ([['restore', 'Restore']] as [RecipeField, string][]) : [])];
   const save = async () => {
-    const next: RunRecipe = { ...recipe, start: draft.start.trim(), stop: draft.stop.trim(), url: draft.url.trim() || undefined, backup: draft.backup.trim() || undefined, restore: draft.restore.trim() || undefined };
+    // (After a merge, one rule a line; left empty where it had rules or said none: none needed)
+    const read = parseRefresh(draft.refresh);
+    if (read.problem) {
+      setRefused({ field: 'refresh', problem: read.problem });
+      return;
+    }
+    const refresh = read.rules ?? (recipe.refresh ? [] : undefined);
+    const next: RunRecipe = { ...recipe, start: draft.start.trim(), stop: draft.stop.trim(), url: draft.url.trim() || undefined, backup: draft.backup.trim() || undefined, restore: draft.restore.trim() || undefined, refresh };
     const answer = await act.saveRecipe?.(next);
     if (answer?.problem) {
       setRefused({ field: answer.field, problem: answer.problem });
@@ -394,6 +460,10 @@ export function HowPage({ project, recipe, running, act, editing: startEditing, 
               {refused && (refused.field === field || (!refused.field && field === 'start')) ? <span className="run-refused">{refused.problem}</span> : null}
             </Field>
           ))}
+          <Field name="After a merge" help="Done by itself to the running product after each merge that changes those files. One rule a line: the paths, then run a command, restart services, or restart all; after #, what it does in a few words.">
+            <textarea className="k-input" rows={3} aria-label="After a merge" value={draft.refresh} placeholder="backend/scripts/*.py: run scripts/dev/reload-daemons.sh # reloaded the daemons" onChange={(event) => setDraft({ ...draft, refresh: event.target.value })} />
+            {refused?.field === 'refresh' ? <span className="run-refused">{refused.problem}</span> : null}
+          </Field>
         </div>
       </>
     );
@@ -422,6 +492,23 @@ export function HowPage({ project, recipe, running, act, editing: startEditing, 
           ['Your data', recipe.content?.length ? recipe.content.join(', ') : recipe.backup ? 'a database, backed up with its own command' : 'not listed'],
           ...(recipe.backup ? ([['Backed up with', <Code key="backup">{recipe.backup}</Code>]] as [string, ReactElement][]) : []),
           ...(recipe.restore ? ([['Restored with', <Code key="restore">{recipe.restore}</Code>]] as [string, ReactElement][]) : []),
+          [
+            'After a merge',
+            !recipe.refresh ? (
+              'not set yet: Lead works it out the first time a merge changes files while it runs'
+            ) : !recipe.refresh.length ? (
+              'nothing: it reloads by itself'
+            ) : (
+              <span key="refresh" className="k-stack">
+                {recipe.refresh.map((rule, index) => (
+                  <span key={index} className="k-line">
+                    <Code>{whenOf(rule).join(', ')}</Code>
+                    <span>{refreshDid(rule)}</span>
+                  </span>
+                ))}
+              </span>
+            ),
+          ],
         ]}
       />
       <p className="rl-muted">Edit changes it here; Relay checks each command before it is saved. Or ask Lead: it tries the new commands before saving them.</p>

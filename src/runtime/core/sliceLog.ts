@@ -78,6 +78,8 @@ export interface LogData {
   note: { text: string; by?: string };
   /** The owner's data was backed up just before its merge moved the project forward: the backup Revert offers to put back. */
   backup: { id: string; at: number };
+  /** The running product was brought up to date after its merge (`ProductRefresh`): what was done and how long it took ("restarted physics · 12 s"), or what failed. */
+  refreshed: { ok: boolean; text: string; ms: number };
 }
 export type LogKind = keyof LogData;
 export type LogEvent<K extends LogKind = LogKind> = { [P in K]: { sliceId: string; seq: number; at: number; kind: P; data: LogData[P] } }[K];
@@ -627,6 +629,9 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
         break;
       case 'backup':
         add(at, 'Merged', 'note', [RELAY], [words('backed up your data before the merge')]);
+        break;
+      case 'refreshed':
+        add(at, 'Merged', event.data.ok ? 'note' : 'failed', [RELAY], [words(event.data.ok ? `product refreshed: ${event.data.text}` : `product not refreshed: ${lowerFirst(event.data.text)}`)]);
         break;
       case 'does_now':
       case 'round':

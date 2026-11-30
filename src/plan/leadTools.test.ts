@@ -214,6 +214,12 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.equal(runJson().url, 'http://localhost:5175');
     assert.equal(JSON.parse(fs.readFileSync(path.join(records, 'run.previous.json'), 'utf8')).start, 'docker compose -f docker-compose.yml -p scratch-dev up -d');
     assert.equal(lines().length, 2);
+    // What is done to the running product after a merge (refresh): taken, checked the same way, said in the one line
+    const noScript = await call('run_recipe_save', { refresh: [{ when: 'backend/scripts/*.py', run: 'scripts/dev/reload-daemons.sh --rebuild' }] });
+    assert.deepEqual(noScript, { text: 'Refused: nothing was saved: The rule of "After a merge": it names scripts/dev/reload-daemons.sh, which is not in the project.', isError: true });
+    assert.equal((await call('run_recipe_save', { refresh: [{ when: ['backend/**', 'physics/**'], restart: 'all', what: 'restarted the product' }] })).isError, false);
+    assert.deepEqual(runJson().refresh, [{ when: ['backend/**', 'physics/**'], restart: 'all', what: 'restarted the product' }]);
+    assert.equal(lines().at(-1), 'Lead changed how the product runs: what is done to it after a merge.');
     // Proved: the product is running with the old commands; the new start fails, so the old way is put back and started
     // (a start that goes through listens at the product's address, as a real one would; its stop lets go of it)
     commands.after = (command, code) => {

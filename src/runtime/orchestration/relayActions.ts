@@ -4,6 +4,8 @@
  * provides them (it knows the project and its files); without a host there are none, and the tools say so.
  */
 
+import type { RefreshRule } from '../../shared/contracts/product';
+
 /** How an action went: why it was refused, or what to tell the agent. */
 export interface Said {
   problem: string | null;
@@ -82,6 +84,7 @@ export interface RunRecipeInput {
   content?: string[];
   backup?: string;
   restore?: string;
+  refresh?: RefreshRule[];
   prove?: boolean;
 }
 

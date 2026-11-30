@@ -324,7 +324,7 @@ export const TOOLS: readonly Tool[] = [
     name: 'run_recipe_save',
     audience: 'lead',
     description:
-      'Change how the product runs (Relay\'s records, run.json; never in Settings and never in the project): its start and stop commands, its address, where its data is and how it is backed up and restored. Give only what changes. Relay checks it before saving (for Docker Compose, `docker compose config` with the command\'s own -f and -p; otherwise that the files it names exist) and keeps the previous one. With prove: true, Relay stops the product and starts it with the new commands; if that fails, it puts the previous way back and starts that.',
+      'Change how the product runs (Relay\'s records, run.json; never in Settings and never in the project): its start and stop commands, its address, where its data is and how it is backed up and restored, and what is done to the running product after a merge (refresh). Give only what changes. Relay checks it before saving (for Docker Compose, `docker compose config` with the command\'s own -f and -p; otherwise that the files it names exist) and keeps the previous one. With prove: true, Relay stops the product and starts it with the new commands; if that fails, it puts the previous way back and starts that.',
     input: z.object({
       start: z.string().min(1).optional().describe('Starts the product and returns once it is up (for Docker: `docker compose up -d`).'),
       stop: z.string().min(1).optional().describe('Stops what start started.'),
@@ -332,6 +332,17 @@ export const TOOLS: readonly Tool[] = [
       content: z.array(z.string().min(1)).optional().describe('Where the product keeps its data, as paths inside the project.'),
       backup: z.string().min(1).optional().describe('A command that writes a backup of a database into $RELAY_BACKUP_DIR.'),
       restore: z.string().min(1).optional().describe('The command that puts it back from there.'),
+      refresh: z
+        .array(
+          z.object({
+            when: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).describe('The changed paths it is for, as globs from the project folder ("backend/scripts/*.py", "physics/**"), or "*" for any change.'),
+            run: z.string().min(1).optional().describe('A command run in the project folder that reloads a part ("scripts/dev/reload-daemons.sh --rebuild").'),
+            restart: z.union([z.array(z.string().min(1)).min(1), z.literal('all')]).optional().describe('Docker Compose services to restart (["physics"]), or "all": the product stopped and started again.'),
+            what: z.string().min(1).optional().describe('What it does, in a few plain words for the user ("reloaded the Blender daemons").'),
+          }),
+        )
+        .optional()
+        .describe('What Relay does to the RUNNING product after a merge changes files, so it runs the new code: rules in order, each with "when" and one of "run" or "restart". Only for parts that load code once at start (daemons, workers, containers); [] when everything reloads by itself. Replaces the rules there were.'),
       prove: z.boolean().optional().describe('Stop the product and start it with the new commands, to prove them.'),
     }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveRunRecipe(who, args)),

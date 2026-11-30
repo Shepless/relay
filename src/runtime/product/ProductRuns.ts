@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
-import { type ProductBackup, type ProductService, MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductStart, type ProductStep, type ProductView, type RunRecipe, type RunTarget, type StartFailure } from '../../shared/contracts/product';
+import { type ProductBackup, type ProductRefresh, type ProductService, MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductStart, type ProductStep, type ProductView, type RefreshRule, type RunRecipe, type RunTarget, type StartFailure } from '../../shared/contracts/product';
 import { failureWhat, hostOf, leftoversNote, recipeBackNote, stepNames } from '../../shared/runStart';
 import { COMPOSE_VALUED, composeCommand, composeConfig, composeOptions, lastLines, markedCommand, plainLine, psRows, quoteWord, rowsOf, SERVICES_BEGIN, servicesOf, splitTop, STEP_MARK, stepsOf, withoutMarks } from './startSteps';
 import { relativeInside } from '../../shared/contracts/changes';
@@ -44,6 +44,8 @@ export interface ProductRunsDeps {
   ask?: (project: string, text: string) => Promise<string | undefined>;
   /** How often a start looks at its services (2 s) and at its address (1 s): shortened in tests. */
   timing?: { servicesMs?: number; answerMs?: number };
+  /** Where small things are kept between runs (the last refresh after a merge); kept in memory without it. */
+  state?: { get<T>(key: string): T | undefined; set(key: string, value: unknown): void };
 }
 
 /** Whether something answers at an address: any HTTP answer at all, within 2 s. */
@@ -124,6 +126,10 @@ export class ProductRuns {
   private readonly cancelled = new Set<string>();
   /** Lead's readings of failed starts under way: for tests and shutdown. */
   private readonly reading = new Set<Promise<unknown>>();
+  /** The projects whose data is being backed up or restored right now: nothing is refreshed meanwhile. */
+  private readonly guarding = new Map<string, number>();
+  /** The last refresh after a merge, without `deps.state`. */
+  private readonly refreshes = new Map<string, ProductRefresh>();
 
   constructor(private readonly deps: ProductRunsDeps) {}
 
@@ -148,7 +154,7 @@ export class ProductRuns {
    * are in the project. What is typed is checked first (`recipeProblem`: a start and a stop of one line each, a web address). The recipe it replaces is kept (`run.previous.json`), so it
    * can be put back (`putBackRecipe`). Refused: why, in one line, and which field it is about.
    */
-  async saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' }> {
+  async saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh' }> {
     const parsed = runRecipeSchema.safeParse(given);
     if (!parsed.success) {
       const field = parsed.error.issues[0]?.path[0];
@@ -169,6 +175,10 @@ export class ProductRuns {
       if (problem) {
         return { problem, field };
       }
+    }
+    const refresh = recipe.refresh ? await this.refreshProblem(project, recipe, recipe.refresh, asked) : null;
+    if (refresh) {
+      return { problem: refresh, field: 'refresh' };
     }
     const before = this.recipe(project).recipe;
     // (the names of the old start's steps belong to its parts: kept only while the start command is the same)
@@ -240,6 +250,100 @@ export class ProductRuns {
   }
 
   /**
+   * Why the rules of what is done after a merge (`refresh`) cannot be used; null when they can. Each rule says when, by
+   * at least one path, and does one thing: a command (checked as any command of a recipe is, `commandProblem`: the
+   * files it names are in the project), or a restart of services, each named by the product's Docker Compose config
+   * (read only, `config --format json`), or of the whole product.
+   */
+  private async refreshProblem(project: string, recipe: RunRecipe, rules: RefreshRule[], asked: Set<string>): Promise<string | null> {
+    let services: string[] | undefined;
+    for (const [index, rule] of rules.entries()) {
+      const which = rules.length > 1 ? `Rule ${index + 1} of "After a merge"` : 'The rule of "After a merge"';
+      const when = Array.isArray(rule.when) ? rule.when : [rule.when];
+      if (!when.some((glob) => glob.trim())) {
+        return `${which} does not say which changed files it is for.`;
+      }
+      if (!!rule.run === !!rule.restart) {
+        return `${which} must do one thing: run a command, or restart services, or restart all.`;
+      }
+      if (rule.run) {
+        if (/[\r\n]/.test(rule.run)) {
+          return `${which} runs one line: join commands with &&.`;
+        }
+        const problem = await this.commandProblem(project, rule.run, asked);
+        if (problem) {
+          return `${which}: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`;
+        }
+        continue;
+      }
+      if (rule.restart === 'all') {
+        continue;
+      }
+      const compose = composeCommand(recipe.start);
+      if (!compose) {
+        return `${which} restarts services, but the product is not run with Docker Compose: restart all instead.`;
+      }
+      if (!services) {
+        const read = await this.deps.commands.run({ cwd: project, command: `${compose} config --format json`, timeoutMs: 30_000, tailChars: 500_000 });
+        services = read.code === 0 ? (composeConfig(read.tail) ?? []).map((service) => service.name) : [];
+        if (read.code !== 0) {
+          return `Docker Compose cannot read the product's services: ${lastLine(read.tail) || `exit code ${read.code ?? 'none'}`}.`;
+        }
+      }
+      const unknown = (rule.restart ?? []).find((name) => !(services as string[]).includes(name));
+      if (unknown) {
+        return `${which} restarts ${unknown}, which is not a service of the product (it has ${(services.length ? services : ['none']).join(', ')}).`;
+      }
+    }
+    return null;
+  }
+
+  /** The last refresh of the running product after a merge, as it was kept (`ProductRefresh`). */
+  lastRefresh(project: string): ProductRefresh | undefined {
+    return this.deps.state ? this.deps.state.get<ProductRefresh>(`refreshed:${project}`) : this.refreshes.get(project);
+  }
+
+  /** Keeps how the refresh after a merge stands, for the Run page; told to the screens. */
+  keepRefresh(project: string, refresh: ProductRefresh): void {
+    if (this.deps.state) {
+      this.deps.state.set(`refreshed:${project}`, refresh);
+    } else {
+      this.refreshes.set(project, refresh);
+    }
+    this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
+  }
+
+  /** Whether Relay is busy with the product now: starting or stopping it, or backing up or restoring its data. */
+  busyNow(project: string): boolean {
+    return this.working.has(project) || (this.guarding.get(project) ?? 0) > 0;
+  }
+
+  /** Runs work on the project's data (a backup, a restore), said to be under way meanwhile (`busyNow`). */
+  private async guarded<T>(project: string, work: () => Promise<T>): Promise<T> {
+    this.guarding.set(project, (this.guarding.get(project) ?? 0) + 1);
+    try {
+      return await work();
+    } finally {
+      const left = (this.guarding.get(project) ?? 1) - 1;
+      if (left > 0) {
+        this.guarding.set(project, left);
+      } else {
+        this.guarding.delete(project);
+      }
+    }
+  }
+
+  /** Restarts some of the product's Docker Compose services, from the folder it runs from. What it printed, and its exit code. */
+  async restartServices(project: string, names: string[]): Promise<{ code: number | null; tail: string; timedOut: boolean }> {
+    const { recipe } = this.recipe(project);
+    const compose = recipe ? composeCommand(recipe.start) : undefined;
+    if (!compose || names.some((name) => !/^[\w.-]+$/.test(name))) {
+      return { code: 1, tail: 'The product is not run with Docker Compose, so its services cannot be restarted one by one.', timedOut: false };
+    }
+    return this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${compose} restart ${names.join(' ')}`, timeoutMs: RUN_MS, tailChars: 20_000 });
+  }
+
+  /**
    * Marks the recipe as one Relay guessed (adding a project, add-project.html), or no longer: its first Run proves it,
    * and one that fails says so on the Run page and has Lead correct it. Kept beside it in `run.json` as `guessed`.
    */
@@ -302,7 +406,10 @@ export class ProductRuns {
     const own = this.own(project);
     const busy = own?.state === 'running' || own?.state === 'starting' || own?.state === 'stopping';
     const run: ProductRun | null = recipe && !busy && this.outside.has(project) ? { target: MAIN_TARGET, state: 'running', url: recipe.url ?? null, reason: null, copied: false, startedAt: 0, outside: true } : own;
-    return { recipe, problem, targets: this.targets(project), run, backups: this.backups(project) };
+    // (the last refresh after a merge, while the run it was made on lasts: a start since makes it old news)
+    const refresh = this.lastRefresh(project);
+    const current = refresh && run?.state === 'running' && (refresh.at === null || refresh.at >= run.startedAt) ? refresh : undefined;
+    return { recipe, problem, targets: this.targets(project), run, backups: this.backups(project), ...(current ? { refresh: current } : {}) };
   }
 
   /** The product as it is shown, looked at now (`standing`): what the Run page, the Project page's pill and the agents' tool read. */
@@ -719,7 +826,11 @@ export class ProductRuns {
    * Backs up the project's data (B.3a): the files its recipe lists, and what its backup command writes, into a folder
    * of their own; the last 10 are kept. A problem in a line, or null (also when there is nothing to back up).
    */
-  async backup(project: string, why: string, /** Told the backup's id once it is made. */ made?: (id: string, at: number) => void): Promise<string | null> {
+  backup(project: string, why: string, /** Told the backup's id once it is made. */ made?: (id: string, at: number) => void): Promise<string | null> {
+    return this.guarded(project, () => this.backupNow(project, why, made));
+  }
+
+  private async backupNow(project: string, why: string, made?: (id: string, at: number) => void): Promise<string | null> {
     const { recipe } = this.recipe(project);
     const home = this.deps.backupsOf?.(project);
     if (!recipe || !home || !this.backsUp(project)) {
@@ -815,7 +926,11 @@ export class ProductRuns {
    * too), the product is stopped, the files put back and the restore command run, and the product started again when
    * it was running. A problem in a line, or null.
    */
-  async restore(project: string, id: string): Promise<string | null> {
+  restore(project: string, id: string): Promise<string | null> {
+    return this.guarded(project, () => this.restoreNow(project, id));
+  }
+
+  private async restoreNow(project: string, id: string): Promise<string | null> {
     const { recipe } = this.recipe(project);
     const home = this.deps.backupsOf?.(project);
     const dir = home && /^[\w-]+$/.test(id) ? path.join(home, id) : undefined;

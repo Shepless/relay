@@ -800,7 +800,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       await env.showText((read?.ok && read.value.log) || 'It printed nothing.', 'log');
     },
     /** Run › How it runs › Save: the recipe checked and saved by the engine's one rule (`ProductRuns.saveRecipe`). */
-    async runSaveRecipe(recipe: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' }> {
+    async runSaveRecipe(recipe: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh' }> {
       const root = rootOf();
       if (!root) {
         return { problem: 'Open a project folder first.' };
@@ -837,6 +837,24 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       const root = rootOf();
       const view = root ? await runtime.request('product.get', { project: root }) : undefined;
       const failure = view?.ok ? view.value.run?.start?.failure : undefined;
+      // (a refresh after a merge that failed, on a product that still runs: "Let Lead fix the refresh")
+      const refresh = view?.ok && view.value.run?.state === 'running' ? view.value.refresh : undefined;
+      if (refresh?.failure) {
+        return ask(
+          [
+            `After a merge, Relay refreshed the running product so that it runs the new code, and that failed. ${refresh.failure.what}`,
+            refresh.failure.found ? `What you found when you read it: ${refresh.failure.found}` : '',
+            refresh.failure.lines ? `The end of what it printed:\n\n${refresh.failure.lines.slice(-3000)}` : '',
+            `What Relay does after a merge is the "refresh" of how the product runs: ${JSON.stringify(view?.ok ? (view.value.recipe?.refresh ?? []) : [])}.`,
+            'Find out what stops it. If the rules are wrong, correct them with run_recipe_save (refresh). If the project itself must change (its scripts, its compose files), write that as a slice with slice_save in Side Requests and start it with slice_build; you never edit the project yourself. Then bring the product up to date: start it again with product_run (what runs is stopped first). Tell me in plain words what was wrong and what happens next.',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          'Fix the product\'s refresh',
+          undefined,
+          true,
+        );
+      }
       if (!view?.ok || view.value.run?.state !== 'failed' || !failure) {
         return 'The product has no failed start to fix.';
       }

@@ -125,6 +125,15 @@ suite('The new core: a slice read from its event list (pure rules)', () => {
     assert.equal(milestoneAllMerged(['merged', 'checking']), false);
     assert.equal(milestoneAllMerged([]), false);
   });
+
+  test('the running product refreshed after its merge is an event of its own, "product refreshed", under Merged; a merged slice stays merged', () => {
+    const events = list(begun, ['merge', { step: 'merged', commit: 'abc1234def' }], ['state', { to: 'merged' }], ['refreshed', { ok: true, text: 'reloaded the Blender daemons, restarted physics · 12 s', ms: 12_000 }], ['refreshed', { ok: false, text: '`scripts/dev/reload-daemons.sh --rebuild` ended with exit code 1.', ms: 3000 }]);
+    assert.equal(stateOf(events), 'merged');
+    assert.deepEqual(
+      activityOfLog(events).slice(-2).map((entry) => `${entry.step} | ${entry.kind} | ${entry.text}`),
+      ['Merged | note | product refreshed: reloaded the Blender daemons, restarted physics · 12 s', 'Merged | failed | product not refreshed: `scripts/dev/reload-daemons.sh --rebuild` ended with exit code 1.'],
+    );
+  });
 });
 
 const steps = (...list: Record<string, unknown>[]) => list;
@@ -329,6 +338,25 @@ suite('The new core: the slice pipeline', function () {
     assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text), ['NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE. Relay tried 3 times and each failed. Your data could not be backed up: pg_dump: error: out of disk. Back it up from the Run page before you use what this slice changed']);
     assert.deepEqual(questions(), []);
     assert.equal(record()?.state, 'done');
+  });
+
+  test('a merge lands while the product runs: its refresh rule runs once in the project folder, and the slice\'s list says "product refreshed" after it is merged', async () => {
+    // (wan-editor, 2026-11-30: the daemons kept the old code until someone restarted them by hand)
+    fs.mkdirSync(path.join(fs.realpathSync(world.dir), 'records'), { recursive: true });
+    fs.writeFileSync(path.join(fs.realpathSync(world.dir), 'records', 'run.json'), JSON.stringify({ start: 'make dev', stop: 'make stop', url: 'http://localhost:5199', refresh: [{ when: '*', run: 'make reload', what: 'reloaded the daemons' }] }));
+    world.ports[5199] = { pid: '4242', command: 'node server.js' };
+    world.refreshTiming = { settleMs: 30, answerMs: 5 };
+    await startOn();
+    await build();
+    await merged();
+    await waitFor('the refresh', () => events().some((event) => event.kind === 'refreshed'));
+    assert.deepEqual(tests.calls.filter((call) => call.command === 'make reload').map((call) => call.cwd), [repo]);
+    const refreshed = events().find((event): event is LogEvent<'refreshed'> => event.kind === 'refreshed');
+    assert.equal(refreshed?.data.ok, true);
+    assert.match(refreshed?.data.text ?? '', /^reloaded the daemons · \d+ s$/);
+    assert.deepEqual(kinds().slice(-2), ['→merged', 'refreshed']);
+    assert.match(runtime.product.view(repo).refresh?.line ?? '', /^Refreshed after 01 merged: reloaded the daemons · \d+ s$/);
+    assert.deepEqual(questions(), []);
   });
 
   test('the builder changes nothing: asked again once, then Lead re-plans once, and it is built from the new plan', async () => {

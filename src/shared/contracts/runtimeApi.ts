@@ -369,7 +369,7 @@ export const runtimeRequests = {
   /** Puts the owner's data back from a backup (the data as it is now is backed up first). */
   'product.restore': { params: z.object({ project: z.string().min(1), id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Saves how the product runs, checked first (`ProductRuns.saveRecipe`): the owner's Run › How it runs, and Lead's tool. */
-  'product.saveRecipe': { params: z.object({ project: z.string().min(1), recipe: runRecipeSchema }), result: z.object({ problem: z.string().nullable(), field: z.enum(['start', 'stop', 'url', 'backup', 'restore']).optional() }) },
+  'product.saveRecipe': { params: z.object({ project: z.string().min(1), recipe: runRecipeSchema }), result: z.object({ problem: z.string().nullable(), field: z.enum(['start', 'stop', 'url', 'backup', 'restore', 'refresh']).optional() }) },
   /** Starts it again with a newly saved recipe; the one before is put back when that start fails. */
   'product.startNew': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
   'product.restartService': { params: z.object({ project: z.string().min(1), name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },

@@ -142,7 +142,7 @@ export const hostRequests = {
   /** "Let Lead fix it, then start again" on a failed start: Lead is given what failed, in the project's chat. */
   'host.run.fix': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Run › How it runs › Save: checked, then saved (`ProductRuns.saveRecipe`); refused with why, and which field. */
-  'host.run.saveRecipe': { params: z.object({ recipe: runRecipeSchema }), result: z.object({ problem: z.string().nullable(), field: z.enum(['start', 'stop', 'url', 'backup', 'restore']).optional() }) },
+  'host.run.saveRecipe': { params: z.object({ recipe: runRecipeSchema }), result: z.object({ problem: z.string().nullable(), field: z.enum(['start', 'stop', 'url', 'backup', 'restore', 'refresh']).optional() }) },
   /** "Restart it with the new command": the one before is put back when it fails. */
   'host.run.restartNew': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Product › Services: each service of the running product, with its state and port. */
