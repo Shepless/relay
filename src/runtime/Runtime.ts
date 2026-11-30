@@ -177,6 +177,10 @@ export interface RuntimeDeps {
   backupsOf?: (project: string) => string;
   /** What program already listens on a port of this computer: a product is not started over it. */
   portOwner?: (port: number) => Promise<{ pid: string; command: string } | undefined>;
+  /** Whether the product's address answers (a start is running only once it does): a real request when left out. */
+  addressAnswers?: (url: string) => Promise<boolean>;
+  /** A failed start of the product is read by Lead before the owner is asked (on unless false: tests). */
+  readFailedStarts?: boolean;
   /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
   recordsHome?: string;
   /** Runs a project's own commands (worktree setup, the project check). */
@@ -624,7 +628,7 @@ export class Runtime {
         }
       },
     });
-    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf, portOwner: deps.portOwner });
+    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf, portOwner: deps.portOwner, answers: deps.addressAnswers, ask: deps.readFailedStarts === false ? undefined : (project, text) => this.askAside(deps, project, text) });
     // (a copy removed by any path, by hand, replaced by a newer build or tidied away, stops the product running from it first)
     if (this.worktrees) {
       this.worktrees.leaving = async (folder) => {
@@ -1617,6 +1621,8 @@ export class Runtime {
       'product.log': (params) => ({ log: this.product.logOf(params.project) }),
       'product.services': (params) => this.product.services(params.project),
       'product.serviceLog': async (params) => ({ log: await this.product.serviceLog(params.project, params.name) }),
+      'product.saveRecipe': (params) => this.product.saveRecipe(params.project, params.recipe),
+      'product.startNew': (params) => this.product.startNew(params.project),
       'product.restartService': async (params) => ({ problem: await this.product.restartService(params.project, params.name) }),
       'product.backup': async (params) => ({ problem: (await this.product.backup(params.project, 'Backed up when you asked')) ?? (this.product.backsUp(params.project) ? null : 'Relay does not know where this project keeps its data yet.') }),
       'product.restore': async (params) => ({ problem: await this.product.restore(params.project, params.id) }),
@@ -3040,6 +3046,8 @@ export class Runtime {
     this.milestones.start();
     // (the new core: a baseline that is due is run, now and every hour)
     this.newCore.start();
+    // (a run Relay last said was running is looked at again: it may have been stopped while Relay was closed)
+    void this.product.lookAgainAll().catch(() => undefined);
     // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
     const time = () => {
       if (this.quietStart) {

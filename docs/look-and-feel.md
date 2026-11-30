@@ -164,6 +164,17 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
   it reads "Running · started outside Relay", with Open in browser, Restart and Stop, never Start.
 - Then Services, Your data and How it runs, a short part each. What was added lately is not listed here.
 - **A service that did its job and ended (exit code 0) is "Finished"**, quietly. Red is for one that went wrong.
+- **While it starts** (`docs/design/mockups/run-starting.html`, signed off 2026-11-30): the title is "Starting" with a
+  clock and "last start took 46 s"; one sentence says what it is doing now; then the steps of the start in a box, each
+  with a tick, a spinner or an open ring, its time, and its latest line; the services sit under the step that starts
+  them, one row each: dot, name, port, word, latest line, every one of them listed (never folded into "5 of 7 up").
+  A healthy service just says "Running"; only an unhealthy one gets a word of its own. It says "Running" only once its
+  address answers. Past the usual time, one amber-edged line above the steps says what it still waits for.
+- **A start that failed** is the failure box first (what failed and where, what Lead found, the last lines, and
+  buttons that say what they do), then the steps with the one that failed in red and the rest "not reached". Stop
+  stays at the top while the start left services running. A port taken by another program names it, with its process.
+- **How it runs** is edited in place: Edit, then fields for Start, Stop and Address (Backup and Restore when it has
+  them), Save and Cancel. A refusal is one red line under its field.
 
 ### Removing a project
 

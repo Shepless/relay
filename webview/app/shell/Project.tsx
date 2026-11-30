@@ -22,7 +22,7 @@ export interface ProjectPageProps {
   /** Plain chats with an agent at work (never the project's own: that is the conversation). */
   chats: Work[];
   /** The product: running and where, or not. */
-  product?: { state: string; url: string | null; /** Up, though Relay did not start it. */ outside?: boolean };
+  product?: { state: string; url: string | null; /** Up, though Relay did not start it. */ outside?: boolean; /** Relay's own run, found stopped outside Relay: when it was last seen up. */ goneAt?: number };
   /** The new core as the plan tells it: while Relay moves the project to it, the line at the top says so (`movingSaid`). */
   core?: CoreView;
   /** The agent in charge, whose conversation this is. */

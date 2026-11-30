@@ -819,4 +819,18 @@ CREATE TABLE IF NOT EXISTS slice_log (
 CREATE INDEX items_kind ON items (session_id, kind, ordinal);
 `,
   },
+  {
+    // A start of the product, step by step (the Run page, docs/design/mockups/run-starting.html): when it began (no
+    // longer lost when its state changes), its steps and how it ended, how long the last good start took, and when
+    // Relay's own run was last seen up (said when it is found stopped outside Relay).
+    version: 63,
+    sql: '',
+    columns: [
+      { table: 'product_runs', name: 'began_at', type: 'INTEGER' },
+      { table: 'product_runs', name: 'good_ms', type: 'INTEGER' },
+      { table: 'product_runs', name: 'start_json', type: 'TEXT' },
+      { table: 'product_runs', name: 'seen_up_at', type: 'INTEGER' },
+      { table: 'product_runs', name: 'gone_at', type: 'INTEGER' },
+    ],
+  },
 ];

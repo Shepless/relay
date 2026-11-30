@@ -1,6 +1,9 @@
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as path from 'node:path';
-import { type ProductBackup, type ProductService, MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
+import { type ProductBackup, type ProductService, MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductStart, type ProductStep, type ProductView, type RunRecipe, type RunTarget, type StartFailure } from '../../shared/contracts/product';
+import { failureWhat, hostOf, leftoversNote, recipeBackNote, stepNames } from '../../shared/runStart';
+import { composeCommand, composeConfig, lastLines, markedCommand, plainLine, psRows, rowsOf, SERVICES_BEGIN, servicesOf, splitTop, STEP_MARK, stepsOf, withoutMarks } from './startSteps';
 import { relativeInside } from '../../shared/contracts/changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Milestones } from '../slices/Milestones';
@@ -16,7 +19,13 @@ interface Row extends ProductRun {
   project: string;
   folder: string;
   log: string | null;
+  /** How long the last good start took (kept across starts). */
+  goodMs: number | null;
+  seenUpAt: number | null;
 }
+
+/** How long its address may take to answer once its start command has ended, when its recipe does not say. */
+const ANSWER_S = 180;
 
 export interface ProductRunsDeps {
   core: StoreCore;
@@ -29,6 +38,28 @@ export interface ProductRunsDeps {
   backupsOf?: (project: string) => string;
   /** What program already listens on a port of this computer (src/runtime/product/portOwner.ts); not looked at without it. */
   portOwner?: (port: number) => Promise<{ pid: string; command: string } | undefined>;
+  /** Whether the product's address answers: any answer to a request for it. A real request when not given. */
+  answers?: (url: string) => Promise<boolean>;
+  /** Lead reads a start that failed, in a chat of Relay's own that only looks: its reply. No reading without it. */
+  ask?: (project: string, text: string) => Promise<string | undefined>;
+  /** How often a start looks at its services (2 s) and at its address (1 s): shortened in tests. */
+  timing?: { servicesMs?: number; answerMs?: number };
+}
+
+/** Whether something answers at an address: any HTTP answer at all, within 2 s. */
+function httpAnswers(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const request = http.get(url, { timeout: 2000 }, (response) => {
+        response.resume();
+        resolve(true);
+      });
+      request.on('timeout', () => (request.destroy(), resolve(false)));
+      request.on('error', () => resolve(false));
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 /** How many backups of a project's data are kept. */
@@ -49,6 +80,14 @@ export class ProductRuns {
   private readonly working = new Set<string>();
   /** The projects whose product was last seen up though Relay did not start it (`standing`). */
   private readonly outside = new Set<string>();
+  /** The services of a start under way, as last read (every 2 s): what `services` answers while it starts. */
+  private readonly live = new Map<string, ProductService[]>();
+  /** Each project's Docker Compose config (its services and what each waits on), read once for its start command. */
+  private readonly configs = new Map<string, { start: string; config: ReturnType<typeof composeConfig> }>();
+  /** Stop was asked while a start waits for its address: it stops waiting. */
+  private readonly cancelled = new Set<string>();
+  /** Lead's readings of failed starts under way: for tests and shutdown. */
+  private readonly reading = new Set<Promise<unknown>>();
 
   constructor(private readonly deps: ProductRunsDeps) {}
 
@@ -67,6 +106,104 @@ export class ProductRuns {
   }
 
   /**
+   * Saves how the project's product runs, after checking it: THE one way a recipe is changed, by the owner on Run ›
+   * How it runs, and by Lead (`run_recipe_save`). Each command is checked without running it: one that runs Docker
+   * Compose with `docker compose config -q`, under the command's own `-f` and `-p`; any other must name only files that
+   * are in the project. The address must be a web address. The recipe it replaces is kept (`run.previous.json`), so it
+   * can be put back (`putBackRecipe`). Refused: why, in one line, and which field it is about.
+   */
+  async saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' }> {
+    const parsed = runRecipeSchema.safeParse(given);
+    if (!parsed.success) {
+      const field = parsed.error.issues[0]?.path[0];
+      return { problem: field === 'start' || field === 'stop' ? `It needs a ${field} command.` : 'That is not a recipe Relay can use.', ...(field === 'start' || field === 'stop' ? { field } : {}) };
+    }
+    const recipe = parsed.data;
+    if (recipe.url && !/^https?:\/\/[^\s/]+/.test(recipe.url)) {
+      return { problem: 'The address must be a web address, like http://localhost:3000.', field: 'url' };
+    }
+    for (const field of ['start', 'stop', 'backup', 'restore'] as const) {
+      const command = recipe[field];
+      if (!command) {
+        continue;
+      }
+      const problem = await this.commandProblem(project, command);
+      if (problem) {
+        return { problem, field };
+      }
+    }
+    const before = this.recipe(project).recipe;
+    // (the names of the old start's steps belong to its parts: kept only while the start command is the same)
+    const saved: RunRecipe = before && before.start !== recipe.start && recipe.steps === before.steps ? { ...recipe, steps: undefined } : recipe;
+    const dir = recordsRoot(project);
+    fs.mkdirSync(dir, { recursive: true });
+    if (before) {
+      fs.writeFileSync(path.join(dir, 'run.previous.json'), `${JSON.stringify(before, null, 2)}\n`);
+    }
+    fs.writeFileSync(path.join(dir, 'run.json'), `${JSON.stringify(saved, null, 2)}\n`);
+    this.configs.delete(project);
+    this.deps.log.info('product.recipe_saved', { compose: COMPOSE.test(saved.start) });
+    this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
+    return { problem: null };
+  }
+
+  /** Puts back the recipe a save replaced. False when there is none to put back. */
+  putBackRecipe(project: string): boolean {
+    const dir = recordsRoot(project);
+    const previous = path.join(dir, 'run.previous.json');
+    if (!fs.existsSync(previous)) {
+      return false;
+    }
+    fs.copyFileSync(previous, path.join(dir, 'run.json'));
+    fs.rmSync(previous, { force: true });
+    this.configs.delete(project);
+    this.deps.log.info('product.recipe_put_back', {});
+    this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
+    return true;
+  }
+
+  /**
+   * "Restart it with the new command", after a save: started again from the project; when that start fails, the recipe
+   * it replaced is put back, and the failure box says so (`start.note`).
+   */
+  async startNew(project: string): Promise<ProductView> {
+    const view = await this.start(project, MAIN_TARGET);
+    if (view.run?.state === 'failed' && this.putBackRecipe(project)) {
+      const row = this.row(project);
+      if (row?.start) {
+        this.save(project, { target: row.target, folder: row.folder, state: row.state, url: row.url, reason: row.reason, log: row.log, copied: row.copied }, { start: { ...row.start, note: recipeBackNote } });
+      }
+      return this.view(project);
+    }
+    return view;
+  }
+
+  /** Why a command of a recipe cannot be used, checked without running it; null when it can. */
+  private async commandProblem(project: string, command: string): Promise<string | null> {
+    for (const part of splitTop(command)) {
+      const compose = COMPOSE.test(part) ? composeCommand(part) : undefined;
+      if (compose) {
+        const checked = await this.deps.commands.run({ cwd: project, command: `${compose} config -q`, timeoutMs: 30_000, tailChars: 4000 });
+        if (checked.code !== 0) {
+          return `Docker Compose cannot read it: ${lastLine(checked.tail) || `exit code ${checked.code ?? 'none'}`}.`;
+        }
+        continue;
+      }
+      // (the files it names, by a path of the project's: a script, a compose file)
+      for (const word of part.split(/\s+/)) {
+        const file = word.replace(/^["']|["']$/g, '');
+        if (!/^\.{0,2}\/|^[\w.-]+\/[\w./-]+$|^[\w.-]+\.(sh|py|js|mjs|ts|rb|yml|yaml)$/.test(file) || path.isAbsolute(file) || /^https?:/.test(file)) {
+          continue;
+        }
+        if (!fs.existsSync(path.resolve(project, file))) {
+          return `It names ${file}, which is not in the project.`;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
    * What can be run: the project itself, with the owner's real data (stage 2, B.3a: a milestone has no branch to run
    * from). A slice is looked at once it is merged: nothing waits for the owner in a copy of its own (decision 1).
    */
@@ -81,7 +218,14 @@ export class ProductRuns {
     if (row && (row.state === 'starting' || row.state === 'stopping') && !this.working.has(project)) {
       row = { ...row, state: row.state === 'starting' ? 'failed' : 'stopped', reason: row.state === 'starting' ? 'Relay was closed while it was starting' : null };
     }
-    return row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt } : null;
+    return row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt, ...(row.start ? { start: row.start } : {}), ...(row.goneAt ? { goneAt: row.goneAt } : {}) } : null;
+  }
+
+  /** Resolves when no failed start is being read by Lead. For tests and shutdown. */
+  async quiet(): Promise<void> {
+    while (this.reading.size) {
+      await Promise.all([...this.reading]);
+    }
   }
 
   /**
@@ -116,13 +260,31 @@ export class ProductRuns {
    */
   async standing(project: string): Promise<{ up: boolean; outside: boolean }> {
     const { recipe } = this.recipe(project);
+    const row = this.row(project);
     const state = this.own(project)?.state;
     let found = { up: false, outside: false };
-    if (state === 'running' || state === 'starting') {
+    // (the same look for Relay's own run and one started outside it: something answers at its address, or one of its services runs)
+    const look = async (): Promise<{ answers: boolean; serving: boolean }> => {
+      const answers = !!recipe && !!(await this.portHolder(recipe.url));
+      const serving = !!recipe && !answers && COMPOSE.test(recipe.start) && (await this.composeServices(project))?.some((service) => service.state === 'running' || service.state === 'starting') === true;
+      return { answers, serving };
+    };
+    if (state === 'starting' || (state === 'running' && this.working.has(project))) {
+      // (a start of this engine's own, under way: trusted; one left over from a quit is already failed, `own`)
       found = { up: true, outside: false };
+    } else if (state === 'running' && row) {
+      // Relay's own run, looked at again: its record survives a quit, and the product may have been stopped by hand,
+      // crashed, or the computer restarted since. Nothing of it up: it is stopped, with when it was last seen up
+      const seen = recipe ? await look() : { answers: false, serving: false };
+      if (seen.answers || seen.serving) {
+        found = { up: true, outside: false };
+        this.deps.core.run('UPDATE product_runs SET seen_up_at = ? WHERE project = ?', this.deps.core.clock.now(), project);
+      } else if (!this.working.has(project) && this.row(project)?.state === 'running') {
+        this.save(project, { target: row.target, folder: row.folder, state: 'stopped', url: row.url, reason: null, log: row.log, copied: row.copied }, { goneAt: row.seenUpAt ?? row.startedAt });
+        this.deps.log.info('product.gone', {});
+      }
     } else if (recipe) {
-      const answers = !!(await this.portHolder(recipe.url));
-      const serving = !answers && COMPOSE.test(recipe.start) && (await this.composeServices(project))?.some((service) => service.state === 'running' || service.state === 'starting') === true;
+      const { answers, serving } = await look();
       found = { up: answers || serving, outside: state !== 'stopping' && (answers || (serving && state !== 'failed')) };
     }
     // (kept, so what is shown without looking again says the same; told when it changes, so the screens read it again)
@@ -138,51 +300,309 @@ export class ProductRuns {
     return found;
   }
 
+  /** Every project whose run Relay last said was running, looked at again (`standing`): at the engine's start. */
+  async lookAgainAll(): Promise<void> {
+    for (const { project } of this.deps.core.all<{ project: string }>("SELECT project FROM product_runs WHERE state = 'running'")) {
+      await this.standing(project).catch(() => undefined);
+    }
+  }
+
   /** The output of the last start or stop, to read when it failed. */
   logOf(project: string): string {
     return this.row(project)?.log ?? '';
   }
 
-  /** Starts the product from a target. Whatever was running for the project is stopped first. */
+  /**
+   * Starts the product from a target, step by step (docs/design/mockups/run-starting.html). Whatever was running for
+   * the project is stopped first. Its port is looked at before anything runs: held by the project's own containers left
+   * from an earlier start, they are stopped and that is said; held by another program, nothing is started and the
+   * program is named. Its start command runs with its output read as it comes, each part between its top-level `&&` a
+   * step; with Docker Compose its services are read every 2 s. It is running only once its address answers. A start
+   * that fails is read by Lead, in the background, before the owner is asked anything.
+   */
   start(project: string, target: string): Promise<ProductView> {
+    this.cancelled.delete(project);
     return this.inTurn(project, async () => {
       const { recipe, problem } = this.recipe(project);
       if (!recipe) {
-        this.save(project, { target, folder: project, state: 'failed', url: null, reason: problem ?? 'Relay does not know how to run this project yet.', log: null, copied: false });
+        this.save(project, { target, folder: project, state: 'failed', url: null, reason: problem ?? 'Relay does not know how to run this project yet.', log: null, copied: false }, { start: null });
         return this.view(project);
       }
       const folder = this.folderOf(project, target);
       if (!folder) {
-        this.save(project, { target, folder: project, state: 'failed', url: recipe.url ?? null, reason: target.startsWith('slice:') ? 'That slice has no work to run: it is merged, or being built again.' : 'That milestone has no work to run: it is merged, or not started.', log: null, copied: false });
+        this.save(project, { target, folder: project, state: 'failed', url: recipe.url ?? null, reason: target.startsWith('slice:') ? 'That slice has no work to run: it is merged, or being built again.' : 'That milestone has no work to run: it is merged, or not started.', log: null, copied: false }, { start: null });
         return this.view(project);
       }
       await this.stopNow(project, recipe);
-      // Its address taken by another program (one started by hand and forgotten): its start would fail unseen, and
-      // the page shown would be that program's, so it is said instead
-      const holder = await this.portHolder(recipe.url);
+      const { core, log } = this.deps;
+      const now = () => core.clock.now();
+      const host = hostOf(recipe.url);
+      const parts = stepsOf(recipe);
+      const compose = composeCommand(recipe.start);
+      const start: ProductStart = { beganAt: now(), steps: rowsOf(parts), lastGoodMs: this.row(project)?.goodMs ?? null, tookMs: null, failure: null, note: null };
+      if (recipe.url) {
+        start.steps.push({ name: stepNames.answer(host), shown: null, state: 'ahead', startedAt: null, endedAt: null, line: null, services: false, address: true });
+      }
+      const base = { target, folder, url: recipe.url ?? null, copied: false };
+      // Its address taken before anything runs: by its own containers left from an earlier start (stopped, and said),
+      // or by another program (one started by hand and forgotten): its start would fail unseen, and the page shown
+      // would be that program's, so it is named and the owner decides
+      let holder = await this.portHolder(recipe.url);
+      if (holder && compose) {
+        const listed = await this.deps.commands.run({ cwd: folder, command: `${compose} ps --format json`, timeoutMs: 20_000, tailChars: 200_000 });
+        const port = holder.port;
+        const own = listed.code === 0 && psRows(listed.tail).some((row) => String(row.State ?? '').toLowerCase() === 'running' && (row.Publishers ?? []).some((one) => Number(one.PublishedPort) === port));
+        if (own) {
+          const step: ProductStep = { name: stepNames.leftovers, shown: null, state: 'now', startedAt: now(), endedAt: null, line: `they held port ${port}`, services: false };
+          start.steps.unshift(step);
+          this.save(project, { ...base, state: 'starting', reason: null, log: null }, { start });
+          const stopped = await this.deps.commands.run({ cwd: folder, command: recipe.stop, timeoutMs: RUN_MS });
+          Object.assign(step, { state: 'done', endedAt: now() });
+          holder = await this.portHolder(recipe.url);
+          start.note = holder ? null : leftoversNote(path.basename(project), port);
+          log.info('product.leftovers_stopped', { port, code: stopped.code, freed: !holder });
+        }
+      }
       if (holder) {
-        this.save(project, { target, folder, state: 'failed', url: recipe.url ?? null, reason: `port ${holder.port} is already in use by another program (${holder.command}, process ${holder.pid}). Stop that program, then start this again`, log: null, copied: false });
-        this.deps.log.info('product.port_taken', { port: holder.port });
+        const at = now();
+        start.steps = [{ name: stepNames.free(host), shown: null, state: 'failed', startedAt: null, endedAt: at, line: null, services: false }, ...start.steps.filter((step) => step.name !== stepNames.leftovers).map((step) => ({ ...step, state: 'skipped' as const }))];
+        const what = failureWhat({ kind: 'port', step: undefined, waiting: [], holder, host });
+        start.failure = { kind: 'port', what, at, step: 0, service: null, waiting: [], lines: '', found: null, looking: false, holder };
+        this.save(project, { ...base, state: 'failed', reason: what.replace(/\.$/, ''), log: null }, { start });
+        log.info('product.port_taken', { port: holder.port });
         return this.view(project);
       }
       // A trial run (a milestone's, a slice's): on a copy of the owner's content, never the real thing
       const copied = folder !== project && this.copyContent(project, folder, recipe.content ?? []);
-      this.save(project, { target, folder, state: 'starting', url: recipe.url ?? null, reason: null, log: null, copied });
-      this.deps.log.info('product.starting', { target: target === MAIN_TARGET ? MAIN_TARGET : target.startsWith('slice:') ? 'slice' : 'milestone' });
-      const result = await this.deps.commands.run({ cwd: folder, command: recipe.start, timeoutMs: RUN_MS });
-      const failed = result.code !== 0;
-      this.save(project, {
-        target,
-        folder,
-        state: failed ? 'failed' : 'running',
-        url: recipe.url ?? null,
-        reason: failed ? (result.timedOut ? 'it did not start within ten minutes' : lastLine(result.tail) || `its start command ended with exit code ${result.code ?? 'none'}`) : null,
-        log: result.tail,
-        copied,
-      });
-      this.deps.log.info('product.started', { ok: !failed, code: result.code, timedOut: result.timedOut });
-      return this.view(project);
+      Object.assign(base, { copied });
+      log.info('product.starting', { target: target === MAIN_TARGET ? MAIN_TARGET : target.startsWith('slice:') ? 'slice' : 'milestone', steps: parts.length });
+
+      // The steps as the output says them: a marker before each part (one part needs none), and Docker Compose's own
+      // lines for when its images are built and its services start
+      const rows = parts.flatMap((part, index) => part.rows.map((row) => ({ part: index, phase: row.phase })));
+      const offset = start.steps.length - rows.length - (recipe.url ? 1 : 0);
+      const stepAt = (index: number) => start.steps[offset + index];
+      let current = -1;
+      const begin = (index: number) => {
+        for (let earlier = 0; earlier < index; earlier++) {
+          const step = stepAt(earlier);
+          if (step.state === 'now' || step.state === 'ahead') {
+            Object.assign(step, { state: 'done', startedAt: step.startedAt ?? now(), endedAt: now() });
+          }
+        }
+        current = index;
+        Object.assign(stepAt(index), { state: 'now', startedAt: now() });
+      };
+      let saved = 0;
+      let soon: NodeJS.Timeout | undefined;
+      const flush = () => {
+        soon = undefined;
+        saved = now();
+        if (this.row(project)?.state === 'starting') {
+          this.save(project, { ...base, state: 'starting', reason: null, log: null }, { start });
+        }
+      };
+      const later = () => {
+        if (!soon) {
+          soon = setTimeout(flush, Math.max(0, 250 - (now() - saved)));
+        }
+      };
+      let pending = '';
+      const heard = (chunk: string) => {
+        const lines = (pending + chunk).split('\n');
+        pending = lines.pop() ?? '';
+        for (const raw of lines) {
+          const line = plainLine(raw);
+          const mark = line.startsWith(STEP_MARK) ? Number(line.slice(STEP_MARK.length).trim()) : NaN;
+          if (!Number.isNaN(mark)) {
+            const first = rows.findIndex((row) => row.part === mark);
+            if (first >= 0) {
+              begin(first);
+            }
+            continue;
+          }
+          if (!line.trim() || current < 0) {
+            continue;
+          }
+          if (rows[current]?.phase === 'build' && SERVICES_BEGIN.test(line)) {
+            begin(current + 1);
+          }
+          stepAt(current).line = line.trim().slice(0, 400);
+        }
+        later();
+      };
+      begin(0);
+      this.live.delete(project);
+      this.save(project, { ...base, state: 'starting', reason: null, log: null }, { start });
+      // (its services, read every 2 s while it starts: each one's state, health and latest line)
+      let reading = false;
+      const read = async () => {
+        if (!compose || reading) {
+          return;
+        }
+        reading = true;
+        try {
+          const services = await this.readServices(project, folder, recipe, true);
+          if (services && JSON.stringify(services) !== JSON.stringify(this.live.get(project))) {
+            this.live.set(project, services);
+            core.emit({ table: 'product_runs', op: 'update', id: project });
+          }
+        } finally {
+          reading = false;
+        }
+      };
+      const servicesTimer = setInterval(() => void read().catch(() => undefined), this.deps.timing?.servicesMs ?? 2000);
+      try {
+        const result = await this.deps.commands.run({ cwd: folder, command: parts.length > 1 ? markedCommand(parts) : recipe.start, timeoutMs: RUN_MS, onOutput: heard });
+        if (pending) {
+          heard('\n');
+        }
+        clearTimeout(soon);
+        const tail = withoutMarks(result.tail);
+        const failed = result.code !== 0;
+        if (!failed) {
+          for (let index = 0; index < rows.length; index++) {
+            const step = stepAt(index);
+            if (step.state !== 'done') {
+              Object.assign(step, { state: 'done', startedAt: step.startedAt ?? now(), endedAt: now() });
+            }
+          }
+          // Running only once its address answers: asked every second, for as long as its recipe allows
+          const answer = start.steps.find((step) => step.address);
+          let answered = !answer;
+          if (answer && recipe.url) {
+            Object.assign(answer, { state: 'now', startedAt: now() });
+            this.save(project, { ...base, state: 'starting', reason: null, log: tail }, { start });
+            const until = now() + (recipe.waitS ?? ANSWER_S) * 1000;
+            const answers = this.deps.answers ?? httpAnswers;
+            while (!answered && !this.cancelled.has(project) && now() < until && now() - start.beganAt < RUN_MS) {
+              answered = await answers(recipe.url).catch(() => false);
+              if (!answered) {
+                await new Promise((resolve) => setTimeout(resolve, this.deps.timing?.answerMs ?? 1000));
+              }
+            }
+            if (answered) {
+              Object.assign(answer, { state: 'done', endedAt: now() });
+            }
+          }
+          if (answered) {
+            start.tookMs = now() - start.beganAt;
+            this.save(project, { ...base, state: 'running', reason: null, log: tail }, { start });
+            core.run('UPDATE product_runs SET good_ms = ? WHERE project = ?', start.tookMs, project);
+            log.info('product.started', { ok: true, ms: start.tookMs });
+            return this.view(project);
+          }
+          if (this.cancelled.has(project)) {
+            // (Stop was pressed while it waited for its address: what it started is stopped next, by Stop)
+            this.save(project, { ...base, state: 'running', reason: null, log: tail }, { start });
+            return this.view(project);
+          }
+        }
+        // It failed: where, and what Docker Compose says of its services, before anything is said
+        clearInterval(servicesTimer);
+        const services = compose ? await this.readServices(project, folder, recipe, true) : undefined;
+        if (services) {
+          this.live.set(project, services);
+        }
+        const bad = services?.find((service) => service.health === 'unhealthy' || (service.state === 'exited' && service.exitCode !== 0));
+        const kind: StartFailure['kind'] = result.timedOut ? 'timeout' : !failed ? 'address' : bad ? 'service' : 'step';
+        const at = start.steps.findIndex((step) => step.state === 'now');
+        const where = at >= 0 ? at : start.steps.findIndex((step) => step.state === 'ahead');
+        start.steps.forEach((step, index) => {
+          if (index === where) {
+            Object.assign(step, { state: 'failed', startedAt: step.startedAt ?? now(), endedAt: now() });
+          } else if (step.state === 'now' || step.state === 'ahead') {
+            Object.assign(step, { state: 'skipped' });
+          }
+        });
+        const waiting = kind === 'service' ? (services ?? []).filter((service) => service.state === 'waiting').map((service) => service.name) : [];
+        const lines = bad ? (await this.lastLinesOf(folder, compose, bad.name)) || lastLinesOfText(tail) : lastLinesOfText(tail);
+        const what = failureWhat({ kind, step: start.steps[where], service: bad, waiting, host, lastLine: lastLine(tail), waitS: recipe.waitS ?? ANSWER_S });
+        start.failure = { kind, what, at: now(), step: where >= 0 ? where : null, service: bad?.name ?? null, waiting, lines, found: null, looking: !!this.deps.ask, holder: null };
+        this.save(project, { ...base, state: 'failed', reason: what.replace(/\.$/, ''), log: tail }, { start });
+        log.info('product.started', { ok: false, kind, code: result.code, timedOut: result.timedOut });
+        this.diagnose(project, recipe, start);
+        return this.view(project);
+      } finally {
+        clearInterval(servicesTimer);
+        clearTimeout(soon);
+        if (this.row(project)?.state !== 'failed') {
+          this.live.delete(project);
+        }
+      }
     });
+  }
+
+  /**
+   * A failed start is read by Lead before the owner is asked (the owner's rule: never a bare Retry): what it printed,
+   * and the failing service's last lines, with its normal tools to look, and nothing changed. Its few plain words are
+   * the failure box's "What Lead found". Done in the background: the start has already said it failed.
+   */
+  private diagnose(project: string, recipe: RunRecipe, start: ProductStart): void {
+    const ask = this.deps.ask;
+    const failure = start.failure;
+    if (!ask || !failure) {
+      return;
+    }
+    const step = failure.step !== null ? start.steps[failure.step] : undefined;
+    const text = [
+      `Starting this project's product failed. ${failure.what}`,
+      `Its start command: ${recipe.start}`,
+      step ? `It failed at the step "${step.name}".` : '',
+      failure.service ? `The last lines ${failure.service} printed:\n\n${failure.lines}` : `The end of what it printed:\n\n${failure.lines}`,
+      `The end of the start's whole output:\n\n${this.logOf(project).slice(-3000)}`,
+      'Do not change anything, and do not start or stop anything. Look at what you need (its compose files, its scripts, its logs). Then say, in one or two plain sentences a person who does not code can follow, what went wrong and what would put it right. Nothing else.',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const work = ask(project, text)
+      .catch(() => undefined)
+      .then((said) => {
+        const row = this.row(project);
+        if (!row?.start?.failure || row.start.beganAt !== start.beganAt) {
+          return;
+        }
+        const words = (said ?? '').replace(/\s+/g, ' ').trim().slice(0, 700);
+        const read = { ...row.start, failure: { ...row.start.failure, found: words || null, looking: false } };
+        this.save(project, { target: row.target, folder: row.folder, state: row.state, url: row.url, reason: row.reason, log: row.log, copied: row.copied }, { start: read });
+        this.deps.log.info('product.diagnosed', { found: !!words });
+      });
+    const tracked: Promise<unknown> = work.finally(() => this.reading.delete(tracked));
+    this.reading.add(tracked);
+  }
+
+  /** A service's last 20 lines, from Docker Compose. */
+  private async lastLinesOf(folder: string, compose: string | undefined, name: string): Promise<string> {
+    if (!compose || !/^[\w.-]+$/.test(name)) {
+      return '';
+    }
+    const read = await this.deps.commands.run({ cwd: folder, command: `${compose} logs --no-color --no-log-prefix --tail 20 ${name}`, timeoutMs: 20_000, tailChars: 20_000 });
+    return read.code === 0 ? read.tail.trimEnd() : '';
+  }
+
+  /**
+   * The product's services as Docker Compose has them, with health and each one's latest line (one `ps` and one
+   * `logs --tail 1` for them all); `starting`, with the services not started yet said as waiting, and on what.
+   */
+  private async readServices(project: string, folder: string, recipe: RunRecipe, starting: boolean): Promise<ProductService[] | undefined> {
+    const compose = composeCommand(recipe.start);
+    if (!compose) {
+      return undefined;
+    }
+    const [listed, logs] = await Promise.all([
+      this.deps.commands.run({ cwd: folder, command: `${compose} ps --all --format json`, timeoutMs: 20_000, tailChars: 200_000 }),
+      this.deps.commands.run({ cwd: folder, command: `${compose} logs --no-color --timestamps --tail 1`, timeoutMs: 20_000, tailChars: 200_000 }),
+    ]);
+    if (listed.code !== 0) {
+      return undefined;
+    }
+    let known = this.configs.get(project);
+    if (!known || known.start !== recipe.start) {
+      const read = await this.deps.commands.run({ cwd: folder, command: `${compose} config --format json`, timeoutMs: 20_000, tailChars: 500_000 });
+      known = { start: recipe.start, config: read.code === 0 ? composeConfig(read.tail) : undefined };
+      this.configs.set(project, known);
+    }
+    return servicesOf(psRows(listed.tail), lastLines(logs.code === 0 ? logs.tail : ''), known.config, starting);
   }
 
   /** What already listens on the port of a product's address on this computer, if anything does. */
@@ -356,7 +776,13 @@ export class ProductRuns {
   async services(project: string): Promise<ProductService[]> {
     const { recipe } = this.recipe(project);
     const run = this.view(project).run;
-    const listed = recipe && COMPOSE.test(recipe.start) ? await this.composeServices(project) : undefined;
+    // (while a start of Relay's own is under way: what it read last, every 2 s; after one failed, read again with
+    // the services it never started said as waiting)
+    const live = this.live.get(project);
+    if (live && run?.state === 'starting') {
+      return live;
+    }
+    const listed = recipe && COMPOSE.test(recipe.start) ? await this.readServices(project, this.row(project)?.folder ?? project, recipe, run?.state === 'starting' || run?.state === 'failed') : undefined;
     if (listed) {
       return listed;
     }
@@ -370,7 +796,9 @@ export class ProductRuns {
 
   /** Docker Compose's own list of the product's services; undefined when it cannot be read (Docker is not running). */
   private async composeServices(project: string): Promise<ProductService[] | undefined> {
-    const listed = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: 'docker compose ps --all --format json', timeoutMs: 20_000, tailChars: 200_000 });
+    const { recipe } = this.recipe(project);
+    const compose = (recipe && composeCommand(recipe.start)) ?? 'docker compose';
+    const listed = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${compose} ps --all --format json`, timeoutMs: 20_000, tailChars: 200_000 });
     return listed.code === 0 ? composeServices(listed.tail) : undefined;
   }
 
@@ -378,7 +806,7 @@ export class ProductRuns {
   async serviceLog(project: string, name: string): Promise<string> {
     const { recipe } = this.recipe(project);
     if (recipe && COMPOSE.test(recipe.start) && name !== 'app' && /^[\w.-]+$/.test(name)) {
-      const read = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `docker compose logs --no-color --no-log-prefix --tail 300 ${name}`, timeoutMs: 20_000, tailChars: 200_000 });
+      const read = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${composeCommand(recipe.start) ?? 'docker compose'} logs --no-color --no-log-prefix --tail 300 ${name}`, timeoutMs: 20_000, tailChars: 200_000 });
       return read.tail;
     }
     return this.logOf(project);
@@ -391,7 +819,7 @@ export class ProductRuns {
       return 'Relay does not know how to run this project yet.';
     }
     if (COMPOSE.test(recipe.start) && name !== 'app' && /^[\w.-]+$/.test(name)) {
-      const done = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `docker compose restart ${name}`, timeoutMs: RUN_MS });
+      const done = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${composeCommand(recipe.start) ?? 'docker compose'} restart ${name}`, timeoutMs: RUN_MS });
       return done.code === 0 ? null : lastLine(done.tail) || `it ended with exit code ${done.code ?? 'none'}`;
     }
     const run = await this.start(project, this.row(project)?.target ?? MAIN_TARGET);
@@ -404,7 +832,10 @@ export class ProductRuns {
    * answer: still up, the answer says so (`run.outside`).
    */
   stop(project: string): Promise<ProductView> {
+    // (a start that waits for its address stops waiting: Stop is not held behind it)
+    this.cancelled.add(project);
     return this.inTurn(project, async () => {
+      this.cancelled.delete(project);
       const { recipe } = this.recipe(project);
       if (recipe) {
         const state = this.row(project)?.state;
@@ -485,14 +916,33 @@ export class ProductRuns {
   }
 
   private row(project: string): Row | undefined {
-    const row = this.deps.core.get<Omit<Row, 'copied'> & { copied: number }>('SELECT project, target, folder, state, url, reason, log, copied, started_at AS startedAt FROM product_runs WHERE project = ?', project);
-    return row && { ...row, copied: !!row.copied };
+    const row = this.deps.core.get<Omit<Row, 'copied' | 'start' | 'goneAt'> & { copied: number; startJson: string | null; goneAt: number | null }>('SELECT project, target, folder, state, url, reason, log, copied, started_at AS startedAt, good_ms AS goodMs, start_json AS startJson, seen_up_at AS seenUpAt, gone_at AS goneAt FROM product_runs WHERE project = ?', project);
+    if (!row) {
+      return undefined;
+    }
+    const { startJson, goneAt, ...rest } = row;
+    let start: ProductStart | undefined;
+    try {
+      start = startJson ? (JSON.parse(startJson) as ProductStart) : undefined;
+    } catch {
+      start = undefined;
+    }
+    return { ...rest, copied: !!row.copied, ...(start ? { start } : {}), ...(goneAt ? { goneAt } : {}) };
   }
 
-  private save(project: string, run: Omit<Row, 'project' | 'startedAt'>): void {
+  /**
+   * Keeps the project's run. When it began running is kept from the moment it did (`started_at`, no longer overwritten
+   * by every change); its start, step by step, is kept until another start (`more.start`, null to clear it); `goneAt`
+   * only on the save that found it stopped outside Relay.
+   */
+  private save(project: string, run: Omit<Row, 'project' | 'startedAt' | 'goodMs' | 'seenUpAt' | 'start' | 'goneAt'>, more: { start?: ProductStart | null; goneAt?: number } = {}): void {
     const { core } = this.deps;
+    const before = this.row(project);
+    const now = core.clock.now();
+    const startedAt = run.state === 'running' ? (before?.state === 'running' && before.startedAt ? before.startedAt : now) : (before?.startedAt ?? now);
+    const start = more.start === undefined ? (before?.start ?? null) : more.start;
     core.run(
-      'INSERT INTO product_runs (project, target, folder, state, url, reason, log, copied, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET target = excluded.target, folder = excluded.folder, state = excluded.state, url = excluded.url, reason = excluded.reason, log = excluded.log, copied = excluded.copied, started_at = excluded.started_at',
+      'INSERT INTO product_runs (project, target, folder, state, url, reason, log, copied, started_at, began_at, start_json, seen_up_at, gone_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET target = excluded.target, folder = excluded.folder, state = excluded.state, url = excluded.url, reason = excluded.reason, log = excluded.log, copied = excluded.copied, started_at = excluded.started_at, began_at = excluded.began_at, start_json = excluded.start_json, seen_up_at = excluded.seen_up_at, gone_at = excluded.gone_at',
       project,
       run.target,
       run.folder,
@@ -501,7 +951,11 @@ export class ProductRuns {
       run.reason,
       run.log,
       run.copied ? 1 : 0,
-      core.clock.now(),
+      startedAt,
+      start?.beganAt ?? null,
+      start ? JSON.stringify(start) : null,
+      run.state === 'running' ? now : (before?.seenUpAt ?? null),
+      more.goneAt ?? null,
     );
     core.emit({ table: 'product_runs', op: 'update', id: project });
   }
@@ -532,6 +986,11 @@ function lastLine(tail: string): string {
     .filter(Boolean)
     .at(-1);
   return line ? line.slice(0, 200).replace(/\.$/, '') : '';
+}
+
+/** The last 20 lines of what a command printed. */
+function lastLinesOfText(tail: string): string {
+  return tail.trimEnd().split('\n').slice(-20).join('\n');
 }
 
 /** Whether `file` really is inside `folder` once links are followed: its nearest existing folder is resolved. */

@@ -8,7 +8,7 @@ import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
 import { activityEntrySchema, failureSchema, fileHistoryRowSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceKnowledgeSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
-import { productServiceSchema, productViewSchema } from './product';
+import { productServiceSchema, productViewSchema, runRecipeSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -351,6 +351,10 @@ export const runtimeRequests = {
   'product.backup': { params: z.object({ project: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Puts the owner's data back from a backup (the data as it is now is backed up first). */
   'product.restore': { params: z.object({ project: z.string().min(1), id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Saves how the product runs, checked first (`ProductRuns.saveRecipe`): the owner's Run › How it runs, and Lead's tool. */
+  'product.saveRecipe': { params: z.object({ project: z.string().min(1), recipe: runRecipeSchema }), result: z.object({ problem: z.string().nullable(), field: z.enum(['start', 'stop', 'url', 'backup', 'restore']).optional() }) },
+  /** Starts it again with a newly saved recipe; the one before is put back when that start fails. */
+  'product.startNew': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
   'product.restartService': { params: z.object({ project: z.string().min(1), name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
   'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },

@@ -1446,7 +1446,7 @@ suite('Review loop, checks and receipts', function () {
     commands.calls.length = 0;
     (commands as unknown as { results: { code: number; tail: string }[] }).results = [{ code: 1, tail: 'Pulling images\nError: port 5173 is already allocated.\n' }];
     const failed = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
-    assert.deepEqual([failed.run?.state, failed.run?.reason], ['failed', 'Error: port 5173 is already allocated']);
+    assert.deepEqual([failed.run?.state, failed.run?.reason], ['failed', 'Start its services failed: Error: port 5173 is already allocated']);
     assert.match(value((await runtime.request('product.log', { project: repo })) as Outcome<{ log: string }>).log, /Pulling images/);
   });
 
@@ -1495,7 +1495,8 @@ suite('Review loop, checks and receipts', function () {
     starts = 1;
     listed = [{ Service: 'db', State: 'running' }, { Service: 'backend', State: 'exited', ExitCode: 1 }];
     const failed = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
-    assert.deepEqual([failed.run?.state, failed.run?.reason], ['failed', 'Error: backend is unhealthy']);
+    // (what failed, said by the start's one rule: the service Docker Compose says stopped, `failureWhat`)
+    assert.deepEqual([failed.run?.state, failed.run?.reason], ['failed', 'backend stopped with exit code 1']);
     assert.deepEqual([(await get()).run?.state, (await get()).run?.outside, await runtime.product.isRunning(repo)], ['failed', undefined, true]);
     world.ports[5175] = { pid: '4242', command: 'node' };
     assert.deepEqual([(await get()).run?.state, (await get()).run?.outside], ['running', true]);

@@ -1,5 +1,6 @@
 import type { Runtime } from '../runtime/Runtime';
 import type { HostRequestName } from '../shared/contracts/webviewProtocol';
+import type { RunRecipe } from '../shared/contracts/product';
 import type { readSettings } from '../shared/settings';
 import { dryRunSaid } from '../runtime/release/recipe';
 import type { createPlan } from './PlanService';
@@ -43,6 +44,9 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.run.log': async () => (await plan.runLog(), {}),
     'host.run.logText': async () => ({ log: await plan.runLogText() }),
     'host.run.setup': async () => ({ problem: await plan.runSetup() }),
+    'host.run.fix': async () => ({ problem: await plan.runFix() }),
+    'host.run.saveRecipe': async ({ recipe }: { recipe: RunRecipe }) => plan.runSaveRecipe(recipe),
+    'host.run.restartNew': async () => ({ problem: await plan.runRestartNew() }),
     'host.run.services': async () => plan.runServices(),
     'host.run.serviceLog': async ({ name }: { name: string }) => ({ log: await plan.runServiceLog(name) }),
     'host.run.restart': async () => ({ problem: await plan.runRestart() }),

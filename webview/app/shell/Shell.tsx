@@ -494,6 +494,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     backupNow: () => bridge.host('host.run.backup', {}).then((answer) => toldOf(answer, 'Backed up.')),
     restore: (id) => bridge.host('host.run.restore', { id }).then((answer) => toldOf(answer)),
     restartService: (name) => bridge.host('host.run.restartService', { name }).then((answer) => toldOf(answer, `${name} restarted.`)),
+    fix: () => bridge.host('host.run.fix', {}).then((answer) => toldOf(answer, 'Lead is on it, in the project’s chat.')),
+    saveRecipe: (recipe) => bridge.host('host.run.saveRecipe', { recipe }).then((answer) => (answer.ok ? answer.value : { problem: answer.error.issues[0] ?? 'It could not be saved.' })),
+    restartNew: () => bridge.host('host.run.restartNew', {}).then((answer) => toldOf(answer)),
   };
   const sliceAct: SliceActions = {
     ...sliceActs(bridge, feedback),
@@ -852,7 +855,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       actions={homeActions(entries, others, { ...sliceAct, drop: sliceAct.remove, open: (specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' })) })}
       entries={entries}
       chats={chatsAtWork(dashboard)}
-      product={running.view?.run ? { state: running.now.state, url: running.view.run.url, outside: running.now.state === 'running' && running.view.run.outside } : { state: running.now.state, url: null }}
+      product={running.view?.run ? { state: running.now.state, url: running.view.run.url, outside: running.now.state === 'running' && running.view.run.outside, goneAt: running.now.state === 'stopped' ? running.view.run.goneAt : undefined } : { state: running.now.state, url: null }}
       core={plan.plan.core}
       lead={projectChat?.agent ?? 'Lead'}
       // (the one conversation with the agent in charge: the project's own chat, with no name and nothing to rename or delete)

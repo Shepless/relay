@@ -18,7 +18,7 @@ import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/project
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
 import { SWITCHING_HOLDS, waitsForSwitch, waitsToBuild } from '../shared/core';
-import { MAIN_TARGET, type ProductService, type ProductView } from '../shared/contracts/product';
+import { MAIN_TARGET, type ProductService, type ProductView, type RunRecipe } from '../shared/contracts/product';
 import type { readSettings } from '../shared/settings';
 import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
 
@@ -804,6 +804,71 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       const read = root ? await runtime.request('product.log', { project: root }) : undefined;
       await env.showText((read?.ok && read.value.log) || 'It printed nothing.', 'log');
     },
+    /** Run › How it runs › Save: the recipe checked and saved by the engine's one rule (`ProductRuns.saveRecipe`). */
+    async runSaveRecipe(recipe: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' }> {
+      const root = rootOf();
+      if (!root) {
+        return { problem: 'Open a project folder first.' };
+      }
+      const saved = await runtime.request('product.saveRecipe', { project: root, recipe });
+      changed();
+      return saved.ok ? saved.value : { problem: saved.error.issues[0] ?? 'It could not be saved.' };
+    },
+    /** "Restart it with the new command": stopped, then started with the saved recipe; the one before is put back when that fails. */
+    async runRestartNew(): Promise<string | null> {
+      const root = rootOf();
+      const view = root ? await runtime.request('product.get', { project: root }) : undefined;
+      if (!root || !view?.ok || !view.value.recipe) {
+        return 'Relay does not know how to run this project yet.';
+      }
+      const stopped = await this.runStop();
+      if (stopped) {
+        return stopped;
+      }
+      if (!(await allowRun(view.value.recipe))) {
+        return null;
+      }
+      const started = await runtime.request('product.startNew', { project: root });
+      changed();
+      return started.ok ? null : (started.error.issues[0] ?? 'It could not be started.');
+    },
+    /**
+     * "Let Lead fix it, then start again"on a start that failed (or, for its port, "Let Lead free the port, then
+     * start"): Lead is given what failed, what it found and the last lines, in the project's chat. A change to the
+     * project goes through a slice in Side Requests, never an edit of Lead's own; Lead starts the product again once it
+     * is in, with product_run.
+     */
+    async runFix(): Promise<string | null> {
+      const root = rootOf();
+      const view = root ? await runtime.request('product.get', { project: root }) : undefined;
+      const failure = view?.ok ? view.value.run?.start?.failure : undefined;
+      if (!view?.ok || view.value.run?.state !== 'failed' || !failure) {
+        return 'The product has no failed start to fix.';
+      }
+      const recipe = view.value.recipe;
+      const port = failure.kind === 'port' && failure.holder;
+      return ask(
+        (port
+          ? [
+              `Starting the product failed before anything ran: port ${port.port} is already in use by another program, ${port.command} (process ${port.pid}).`,
+              `Find out what that program is. Stop it only if it belongs to this project (one of its own servers or containers, started by hand and left running); otherwise do not touch it, and tell me plainly what it is, so I can decide.`,
+              'Once the port is free, start the product again with product_run.',
+            ]
+          : [
+              `Starting the product failed. ${failure.what}`,
+              recipe ? `Its start command: ${recipe.start}` : '',
+              failure.found ? `What you found when you read it: ${failure.found}` : '',
+              failure.lines ? `${failure.service ? `The last lines ${failure.service} printed` : 'The end of what it printed'}:\n\n${failure.lines.slice(-3000)}` : '',
+              'Find out what stops it. If the project itself must change (its compose files, its scripts, its code, how it runs), write that as a slice with slice_save in Side Requests and start it with slice_build; you never edit the project yourself. If nothing in the project needs to change (a stale image, a leftover container), say what it was and what you did. Then start the product again with product_run, once the fix is in. Tell me in plain words what was wrong and what happens next.',
+            ]
+        )
+          .filter(Boolean)
+          .join('\n\n'),
+        port ? 'Free the port and start the product' : 'Fix the product\'s start',
+        undefined,
+        true,
+      );
+    },
     /** Has Lead work out, once, how the project's product is run, and write it to .relay/run.json. Nothing is started. */
     runSetup: () =>
       ask(
@@ -813,6 +878,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
           '- "start": one command that starts the product and RETURNS once it is up (with Docker, `docker compose up -d`; never a command that stays in the foreground).',
           '- "stop": the command that stops what "start" started (with Docker, `docker compose down`).',
           '- "url": the address the running product is opened at, if it has one.',
+          '- "steps": a short plain name for each part of "start" between its `&&`, in order, as a person who does not code would say what it does ("Build its images and start its services", "Update the database"). Relay shows them as the steps of a start.',
           '- "content": paths inside the project where the product keeps its own content (a database file, an uploads folder). Relay backs these up before each new piece of work reaches the running product. Leave it out when the content is kept elsewhere (a Docker volume, a remote database) or you cannot tell.',
           '- "backup" and "restore": only when the data is kept in a database service rather than in files (Postgres in a Docker container, say). "backup" writes a backup of it into the folder named by the environment variable RELAY_BACKUP_DIR (for example `docker compose exec -T db pg_dump -Fc app > "$RELAY_BACKUP_DIR/db.dump"`); "restore" puts it back from that same folder. Try both on a throwaway copy if you can; leave them out when you cannot tell.',
           'Commit nothing. Then tell me, in a few lines: the two commands, the address, where the content is kept, and anything you were unsure of.',
