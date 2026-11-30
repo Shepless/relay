@@ -5,6 +5,7 @@ const path = require("path");
 
 /** @type {import('webpack').Configuration} */
 const extensionConfig = {
+  name: "extension",
   target: "node",
   mode: "none",
   entry: "./src/extension.ts",
@@ -41,6 +42,7 @@ const extensionConfig = {
  * @type {import('webpack').Configuration}
  */
 const appConfig = {
+  name: "app",
   target: "web",
   mode: extensionConfig.mode,
   entry: "./webview/app/index.tsx",
@@ -99,6 +101,7 @@ const appConfig = {
  */
 const mcpConfig = {
   ...extensionConfig,
+  name: "mcp",
   entry: "./src/mcp/server.ts",
   output: {
     path: path.resolve(__dirname, "dist", "mcp"),
@@ -112,9 +115,9 @@ const mcpConfig = {
  * @type {import('webpack').Configuration[]}
  */
 const appProcessConfigs = [
-  { ...extensionConfig, target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
-  { ...extensionConfig, target: "electron-preload", entry: "./src/app/main/preload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-preload.js", libraryTarget: "commonjs2" } },
-  { ...extensionConfig, target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, name: "app-main", target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, name: "app-preload", target: "electron-preload", entry: "./src/app/main/preload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-preload.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, name: "app-engine", target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
 ];
 
 module.exports = [extensionConfig, appConfig, mcpConfig, ...appProcessConfigs];
