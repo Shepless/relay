@@ -60,6 +60,17 @@ suite('The kit: one look for every piece', () => {
     }
   });
 
+  // (three pieces once shared .k-files, the changed-files card, the chat's folded "Changed N files" box and a knowledge
+  // topic's files, so each took the others' rules: a topic's lists lost their bullets and its text turned green mono,
+  // and the changed-files rows were laid out in two columns)
+  test('the changed-files card, the chat\'s folded changes and a topic\'s files each have a class of their own', () => {
+    const css = read(path.join('kit', 'kit.css'));
+    const selectors = (name: string) => [...css.matchAll(/([^{}]+)\{/g)].flatMap((match) => match[1].split(',').map((one) => one.trim())).filter((one) => new RegExp(`\\.${name}(?![\\w-])`).test(one));
+    assert.deepEqual(selectors('k-files'), ['.k-files'], 'only the changed-files card is .k-files');
+    assert.ok(selectors('k-edited').includes('.k-edited li span'), 'the chat\'s folded changes are .k-edited');
+    assert.ok(selectors('k-tfiles').includes('.k-tfiles'), 'a topic\'s files are .k-tfiles');
+  });
+
   test('the kit\'s own styles take every corner, text size and colour from its tokens', () => {
     const css = read(path.join('kit', 'kit.css'));
     const rules = css.slice(css.indexOf('}', css.indexOf(':root')) + 1);

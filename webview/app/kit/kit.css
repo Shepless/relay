@@ -3187,13 +3187,13 @@ details[open] > summary > .k-chev {
   transform: rotate(90deg);
 }
 .k-work,
-.k-files {
+.k-edited {
   border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
   background: var(--k-head);
 }
 .k-work > summary,
-.k-files > summary {
+.k-edited > summary {
   list-style: none;
   display: flex;
   align-items: center;
@@ -3204,7 +3204,7 @@ details[open] > summary > .k-chev {
   cursor: pointer;
 }
 .k-work > summary::-webkit-details-marker,
-.k-files > summary::-webkit-details-marker,
+.k-edited > summary::-webkit-details-marker,
 .k-ev > summary::-webkit-details-marker {
   display: none;
 }
@@ -3362,20 +3362,20 @@ details[open] > summary > .k-chev {
   font-size: var(--k-t-sm);
   color: var(--k-faint);
 }
-.k-files ul {
+.k-edited ul {
   list-style: none;
   margin: 0;
   padding: var(--k-s-1) 11px var(--k-s-2);
   border-top: 1px solid var(--k-line);
 }
-.k-files li {
+.k-edited li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--k-s-2);
   padding: 3px 0;
   font-size: var(--k-t-sm);
 }
-.k-files li a {
+.k-edited li a {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3386,10 +3386,10 @@ details[open] > summary > .k-chev {
   color: var(--k-fg);
   text-decoration: none;
 }
-.k-files li a:hover {
+.k-edited li a:hover {
   color: var(--accent);
 }
-.k-files li span {
+.k-edited li span {
   font-family: var(--k-mono);
   font-size: var(--k-t-xs);
   color: var(--k-done);
@@ -4043,7 +4043,7 @@ details.k-ev pre {
 
 /* The files of one thing (a knowledge topic): a narrow list at the left, a row a file, that scrolls by itself; the one
    that is open at its right. Never tabs: with twenty files they wrapped over many rows. */
-.k-files {
+.k-tfiles {
   display: grid;
   grid-template-columns: minmax(160px, 240px) minmax(0, 1fr);
   gap: var(--k-s-4);
@@ -4119,7 +4119,7 @@ details.k-ev pre {
   white-space: nowrap;
 }
 @media (max-width: 720px) {
-  .k-files {
+  .k-tfiles {
     grid-template-columns: minmax(0, 1fr);
   }
   .k-flist {
