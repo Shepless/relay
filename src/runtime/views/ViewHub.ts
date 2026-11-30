@@ -20,8 +20,12 @@ export interface ViewDef<T = unknown> {
   refreshMs?: number;
 }
 
-/** A view that takes longer than this to make is noted in the log, with how long (docs/plans/performance.md, item 7). */
-export const SLOW_BUILD_MS = 20;
+/**
+ * A view that takes longer than this to make is noted in the log, with how long (docs/plans/performance.md, item 7):
+ * past what a person notices. At 20 ms nearly every build of the plan and the dashboard was a line, and the log kept
+ * less than a day.
+ */
+export const SLOW_BUILD_MS = 250;
 /**
  * A view is not made again sooner after it was made than this many times what making it took: the engine does one
  * thing at a time, and a view that takes seconds, made again the moment it ends, leaves it answering nothing else
@@ -29,7 +33,7 @@ export const SLOW_BUILD_MS = 20;
  */
 export const REST = 3;
 /** One line per view at most this often, with how many slow builds there were since the last and the worst of them. */
-const SLOW_NOTE_MS = 10_000;
+const SLOW_NOTE_MS = 60_000;
 
 /** What a window is sent: the whole view when it starts watching, then only what changed, each with its version. */
 export type ViewMessage = { type: 'view'; view: string; version: number; value: unknown } | { type: 'view'; view: string; version: number; patch: PatchOp[] };
@@ -187,7 +191,7 @@ export class ViewHub {
     }, wait);
   }
 
-  /** Notes a build that was slow: the first at once, then a line every ten seconds while they keep being slow. */
+  /** Notes a build that was slow: the first at once, then a line a minute while they keep being slow. */
   private timed(name: string, view: Live, ms: number): void {
     if (ms <= SLOW_BUILD_MS) {
       return;

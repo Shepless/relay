@@ -1016,8 +1016,8 @@ contracts):
   finds is ids, counts and times only. `relay.health.watch` turns it off.
 - The log holds ids, counts, states and file paths. It never holds what the owner or an agent wrote. The app's
   engine keeps its log file open (`src/app/engine/log.ts`). The stream of a reply (`session/update`) is not logged
-  message by message; a view that takes over 20 ms to make is (`views.slow_build`, at most a line per view every
-  ten seconds, with how many were slow and the worst).
+  message by message; a view that takes over 250 ms to make is (`views.slow_build`, at most a line per view a
+  minute, with how many were slow and the worst).
 
 ## The host
 

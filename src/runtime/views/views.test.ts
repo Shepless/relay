@@ -23,7 +23,7 @@ suite('Screens that are always current: views made once in the engine', () => {
     hub.dispose();
   });
 
-  test('a view that takes over 20 ms to make is noted in the log with how long; a quick one is not, and a slow one not more than every ten seconds', async () => {
+  test('a view that takes over 250 ms to make is noted in the log with how long; a quick one is not, and a slow one not more than once a minute', async () => {
     let now = 1000;
     let takes = 5;
     const noted: { event: string; facts: unknown }[] = [];
@@ -32,25 +32,25 @@ suite('Screens that are always current: views made once in the engine', () => {
     await settle(5);
     assert.deepEqual(noted, [], '5 ms: not slow');
     const again = async () => {
-      // (a third of a second on: past the rest a slow view is given)
-      now += 300;
+      // (three seconds on: past the rest a slow view is given)
+      now += 3_000;
       hub.changed({ table: 'slices' });
       await settle(10);
     };
-    takes = 20;
+    takes = 250;
     await again();
-    assert.deepEqual(noted, [], '20 ms is the limit, not over it');
-    takes = 45;
+    assert.deepEqual(noted, [], '250 ms is the limit, not over it');
+    takes = 450;
     await again();
-    assert.deepEqual(noted, [{ event: 'views.slow_build', facts: { view: 'plan', ms: 45, builds: 1, worstMs: 45 } }]);
-    takes = 80;
+    assert.deepEqual(noted, [{ event: 'views.slow_build', facts: { view: 'plan', ms: 450, builds: 1, worstMs: 450 } }]);
+    takes = 800;
     await again();
-    takes = 30;
+    takes = 300;
     await again();
-    assert.equal(noted.length, 1, 'slow again within ten seconds: counted, not a line each');
-    now += 10_000;
+    assert.equal(noted.length, 1, 'slow again within the minute: counted, not a line each');
+    now += 60_000;
     await again();
-    assert.deepEqual(noted[1], { event: 'views.slow_build', facts: { view: 'plan', ms: 30, builds: 3, worstMs: 80 } });
+    assert.deepEqual(noted[1], { event: 'views.slow_build', facts: { view: 'plan', ms: 300, builds: 3, worstMs: 800 } });
     hub.dispose();
   });
 
