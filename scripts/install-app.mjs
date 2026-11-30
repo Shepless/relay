@@ -8,7 +8,7 @@
 // A Relay that is running is asked to make way: it waits for its agents to finish the step under way, then quits
 // (they carry on when it opens again). Then the app is replaced and opened. Built here and never downloaded, it
 // carries no download mark, so macOS opens it with no Apple account or notarising; it is signed ad hoc.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -20,6 +20,9 @@ const args = process.argv.slice(2);
 const BUILT = path.join(ROOT, 'release-build', 'mac-arm64', 'Relay.app');
 const INSTALLED = '/Applications/Relay.app';
 const HOME = process.env.RELAY_HOME ?? path.join(os.homedir(), '.relay');
+// (the one way the app is swapped in, and the one install lock, shared with the updater's "Update to x.y.z")
+const SWAP = path.join(ROOT, 'resources', 'app', 'swap-app.sh');
+const LOCK = path.join(HOME, 'updates', 'installing.lock');
 
 const step = (msg) => console.log(`\n▸ ${msg}`);
 const ok = (msg) => console.log(`  ✓ ${msg}`);
@@ -58,6 +61,19 @@ export async function installApp({ build = true, open = true } = {}) {
   }
   ok('it starts, opens a store and runs the agents\' tool server');
 
+  // One install at a time: the updater's own may be waiting for Relay to quit (it gives up the same way)
+  const taken = spawnSync('/bin/sh', [SWAP, 'lock', LOCK, String(process.pid)], { encoding: 'utf8' });
+  if (taken.status !== 0) {
+    fail((taken.stderr || 'Another install of Relay is under way, so this one gave up.').trim());
+  }
+  try {
+    await makeWayAndSwap(open);
+  } finally {
+    spawnSync('/bin/sh', [SWAP, 'unlock', LOCK, String(process.pid)]);
+  }
+}
+
+async function makeWayAndSwap(open) {
   if (running()) {
     step('Asking the running Relay to make way');
     // (it waits for agents to finish the step under way, then quits: see watchForUpdates in src/app/main/main.ts)
@@ -75,9 +91,12 @@ export async function installApp({ build = true, open = true } = {}) {
   }
 
   step('Installing');
-  fs.rmSync(INSTALLED, { recursive: true, force: true });
-  // (ditto keeps the app's links, permissions and signature as they are)
-  execFileSync('ditto', [BUILT, INSTALLED]);
+  // (whole: copied beside it, the old one renamed aside, the new one renamed in, the old one removed; never in place)
+  const swapped = spawnSync('/bin/sh', [SWAP, 'swap', BUILT, INSTALLED], { encoding: 'utf8' });
+  if (swapped.status !== 0) {
+    // (thrown, not exited: the lock is let go first)
+    throw new Error((swapped.stderr || 'Installing failed; the installed Relay was left as it was.').trim());
+  }
   ok(INSTALLED);
 
   if (open) {
