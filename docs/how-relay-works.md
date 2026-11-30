@@ -1245,3 +1245,16 @@ permissions on behalf of a development build.
 nothing new on the remote. It then runs the type check, lint and `npm test`; raises the version (patch unless
 `minor` or `major` is given); builds the `.vsix` package; commits, tags and pushes; publishes a GitHub release
 with the package attached; and installs it into VS Code unless `--no-install` is given.
+
+## No stale state
+
+From the stale-state audit of 2026-11-30 (`docs/plans/stale-audit-2026-11-30.md`).
+
+- **Every shown state has a clearer.** For every state that is shown or acted on, the "one rule for each fact" table names what clears it. It also names which of these were checked: merge, stop, put-back, delete, restart, change outside Relay, a newer reading, time passing, the owner acting elsewhere, another agent acting.
+- **One close path for cards.** Every owner-facing card about a slice or chat is closed by one end path (`Runtime.endSliceQuestions`). No filter by kind or origin.
+- **Restart rule.** At engine start, every in-between state is finished or turned into a final state with a reason. Nothing the store shows may depend on memory.
+- **Readings rule.** A full reading replaces that source's rows. A limit with no fresh reading is shown with its age, and is never "used up" beyond its reset.
+- **Stored derivations name their cause.** A stored summary records its cause (commit, inputs, start time) and is recomputed when the cause changes. Anything cheap to compute is derived on read.
+- **Settings rule.** Settings, access, model, route and instructions are read when used. The engine is never handed a copied value.
+- **Screen rule.** Screen-side state is keyed by the instance id and pruned when its source no longer lists it.
+- **Views rule.** A failed rebuild is never served as current, and a view that depends on time declares its next refresh.
