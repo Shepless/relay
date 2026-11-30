@@ -169,8 +169,32 @@ export const hostRequests = {
   // (`newCore`: whether Relay's new core is on for THIS project, docs/plans/relay-core.md; the rest are the app's own)
   'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean(), newCore: z.boolean().optional() }).nullable() },
   'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional(), newCore: z.boolean().optional() }), result: z.object({}) },
-  /** Takes the project shown out of the Relay app, after asking. Its folder is not touched; its records are kept. */
-  'host.project.remove': { params: z.object({}), result: z.object({ removed: z.boolean() }) },
+  /** What removing this project from Relay would do (the drawer, B2): its folder, what is merged and unfinished, Relay's data for it and how big it is. Null inside VS Code. */
+  'host.project.removal': {
+    params: z.object({}),
+    result: z
+      .object({
+        name: z.string(),
+        folder: z.string(),
+        branch: z.string(),
+        kept: z.string(),
+        milestones: z.number(),
+        slices: z.number(),
+        merged: z.number(),
+        chats: z.number(),
+        knowledge: z.number(),
+        backups: z.number(),
+        unfinished: z.array(z.object({ specPath: z.string(), where: z.string(), title: z.string(), kind: z.enum(['building', 'built', 'stopped']) })),
+        sizes: z.object({ store: z.number(), records: z.number(), backups: z.number(), logs: z.number(), copies: z.number(), data: z.number(), total: z.number() }),
+      })
+      .nullable(),
+  },
+  /**
+   * Takes this project out of the Relay app, as chosen in the drawer: its unfinished work kept for later, merged
+   * first, or discarded; Relay's data for it kept or deleted (`name`: the project's name, typed to delete it). Its
+   * folder is never touched. `said`: the line that says what was done; `problem`: why nothing was.
+   */
+  'host.project.remove': { params: z.object({ work: z.enum(['later', 'merge', 'discard']), data: z.enum(['keep', 'delete']), name: z.string().optional() }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
   /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */
   'host.plan.deleteSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },

@@ -10,6 +10,8 @@ import { hostRequests, THEMES, type HostRequestName, type Theme, type UpdateTopi
 import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
 import { windowRequests } from './windowRequests';
+import { restoreKept } from './removal';
+import { NodeGitRunner } from '../../runtime/git/Git';
 import { Questions } from './questions';
 import { watchNeeds } from './needsWatch';
 import { screenViews } from '../../plan/views';
@@ -312,6 +314,12 @@ async function main(): Promise<void> {
       projectLog.info('app.records_unstaged', { entries: unstaged });
     }
   }
+  // Work kept for later when the project was removed from Relay is put back first, each copy where it was, so its
+  // slice carries on from where it stood (src/app/engine/removal.ts)
+  const back = await restoreKept(new NodeGitRunner(), home, (repoRoot, copy) => runtime.worktrees?.core?.prepare(repoRoot, copy) ?? Promise.resolve(undefined)).catch((error: unknown) => ({ restored: [], problems: [error instanceof Error ? error.message : String(error)] }));
+  if (back.restored.length || back.problems.length) {
+    projectLog.info('app.kept_restored', back);
+  }
   await runtime.start();
   // The new core (docs/plans/relay-core.md): on for a project added to Relay from now on, off for one Relay already
   // had, until the owner says otherwise in Settings › General. Said once; never changed here after
@@ -383,7 +391,7 @@ async function main(): Promise<void> {
   // What is left to set up is a note from Relay in the project's chat, kept up to date while Relay runs
   screens.watchNotes();
   screenHandlers = {
-    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }, (on) => void (on && plan.movePlan())),
+    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }, (on) => void (on && plan.movePlan()), () => plan.get()),
     ...screens.handlers,
     ...planRequests(plan, {
       runtime,

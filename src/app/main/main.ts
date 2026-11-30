@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
-import { addProject, listProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
+import { addProject, forgetProjectData, listProjects, rememberRemoved, removedProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
 import { Updater, type UpdateState } from './updater';
 
 /**
@@ -148,8 +148,9 @@ function doForEngine(message: EngineMessage, from: Engine): void {
   } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
     shareReading((message as { reading: { kind?: unknown } }).reading, from);
   } else if (message?.type === 'removeProject' && from.entry) {
-    // (the owner agreed in the project's own dialog: it is taken out of Relay)
-    void takeOut(from);
+    // (the owner chose in the project's drawer, and its engine has done its part: it is taken out of Relay)
+    const removing = message as { deleteData?: unknown; said?: unknown };
+    void takeOut(from, removing.deleteData === true, typeof removing.said === 'string' ? removing.said : undefined);
   } else if (message?.type === 'notify') {
     notify(message as unknown as { title: string; body: string; open: { kind: string; sessionId?: string; specPath?: string } }, from);
   } else if (message?.type === 'busy' && typeof message.id === 'number') {
@@ -258,7 +259,7 @@ function shareReading(reading: { kind?: unknown; runnerKind?: unknown; name?: un
  * the folder is added again), then it leaves the list. Its folder and records are kept; no other project is touched.
  * The window moves to another project, or, with none left, asks for one.
  */
-async function takeOut(one: Engine): Promise<void> {
+async function takeOut(one: Engine, deleteData = false, said?: string): Promise<void> {
   const entry = one.entry;
   if (!entry || engines.get(entry.id) !== one) {
     return;
@@ -271,6 +272,15 @@ async function takeOut(one: Engine): Promise<void> {
     one.child.postMessage({ type: 'quit' });
   });
   removeProject(entry.id);
+  // (Relay's data for it goes only now, with its engine gone; kept, it is listed to be added again)
+  if (deleteData) {
+    forgetProjectData(entry.id);
+  } else {
+    rememberRemoved(entry);
+  }
+  if (said) {
+    told = { at: Date.now(), text: said };
+  }
   const left = listProjects().filter((candidate) => engines.has(candidate.id));
   if (!left.length) {
     place = { shown: 'all', project: null };
@@ -369,10 +379,15 @@ function showTitle(): void {
 }
 
 /** Every project with what its engine last said, for the switcher and Home across projects; in the list's order. */
+/** The line said after a project was removed: shown once, by the window that loads next (kept a short while). */
+let told: { at: number; text: string } | undefined;
+const TOLD_MS = 15_000;
 function projectsNow() {
   return {
     shown: place.shown,
     project: place.project,
+    removed: removedProjects().map((entry) => ({ id: entry.id, name: entry.name, root: entry.root })),
+    ...(told && Date.now() - told.at < TOLD_MS ? { said: told } : {}),
     projects: listProjects()
       .filter((entry) => engines.has(entry.id))
       .map((entry) => {
@@ -462,8 +477,13 @@ async function chooseProject(): Promise<void> {
   if (picked.canceled || !picked.filePaths[0]) {
     return;
   }
+  await addFolder(picked.filePaths[0]);
+}
+
+/** A folder added to Relay: its engine starts (finding any data kept for it), and the window shows it. */
+async function addFolder(folder: string): Promise<void> {
   needsProject = false;
-  const entry = addProject(picked.filePaths[0]);
+  const entry = addProject(folder);
   // (the engine that asked for a project has done its job)
   const asking = engines.get('');
   if (asking) {
@@ -900,6 +920,8 @@ app.whenReady().then(() => {
   }
   ipcMain.on('relay-switch', (_event, to: unknown, open: unknown) => typeof to === 'string' && switchTo(to, typeof open === 'string' ? open : undefined));
   ipcMain.on('relay-add-project', () => void chooseProject());
+  // "Add it again", for a project removed with its data kept: the same folder, so its data is found again
+  ipcMain.on('relay-add-again', (_event, root: unknown) => typeof root === 'string' && removedProjects().some((entry) => entry.root === root) && void addFolder(root));
   // (Home across every project: a line of its own to each project's engine)
   ipcMain.on('relay-project-port', (event, id: unknown) => {
     const one = typeof id === 'string' ? engines.get(id) : undefined;

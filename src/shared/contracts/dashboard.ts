@@ -127,6 +127,13 @@ export const needsYouSchema = z.object({
    * own words, and several of one agent's open at once are answered together, as one deck.
    */
   own: z.boolean().optional(),
+  /** When it was asked. */
+  at: z.number().optional(),
+  /**
+   * The slice its chat builds (by its plan's path), when the chat builds one: what it asks is that slice's, and is
+   * filed under it (`asksOfSlices`). Left out for a chat that builds none: what it asks is filed under "Chat".
+   */
+  specPath: z.string().optional(),
 });
 export type NeedsYou = z.infer<typeof needsYouSchema>;
 

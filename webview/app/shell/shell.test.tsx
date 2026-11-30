@@ -17,9 +17,11 @@ import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { MilestoneBox, mapLayout, openedOn, readingAt } from './Roadmap';
 import { crosses, mapRoutes, pathOf } from './mapRoutes';
-import { ActionCards, DoneRows, WorkingRows, homeActions, withCode } from './Home';
+import { ActionCards, DoneRows, WorkingRows, homeActions, questionOf, withCode } from './Home';
+import { QuestionDrawer } from './Questions';
 import { DONE_SHOWN, ProjectPage, runSaid } from './Project';
-import { switchKey } from './ProjectSwitch';
+import { ProjectSwitch, switchKey } from './ProjectSwitch';
+import { RemoveChoices } from './Remove';
 import { initialsOf } from '../projects';
 import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
@@ -29,7 +31,7 @@ import { starting, withSlice } from '../actions';
 import { ProductPage, type ProductPick } from './Product';
 import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
 import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, knowledgeByAgent } from './Slices';
-import { serviceSaid, startAllOf, cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf } from './model';
+import { serviceSaid, startAllOf, cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf, replyLinkSaid } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -754,46 +756,73 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);
   });
 
-  test('one question is answered on its card: who asks and the question itself, its answers one to a row and never cut, and the owner’s own words (screen A2b)', () => {
+  test('a question is a small card of one height in Needs you, with no answers on it; the whole of it opens in the side drawer, answered there (question-cards.html, A1 and A2)', () => {
     const calls: string[] = [];
     const act = { openChat: (id: string) => void calls.push(`open:${id}`), answer: (_need: unknown, optionId: string) => void calls.push(`answer:${optionId}`), say: (_need: unknown, text: string) => void calls.push(`say:${text}`), decide: (_need: unknown, option: string) => void calls.push(`decide:${option}`), carryOn: noop } as never;
-    const long = 'Now that you know why the side-hip crease carries past your red line, would you like to test a clean fix for it now or move to Step 4 (Auto-Clavicle) first?';
-    const one = { kind: 'answer' as const, text: `${long.slice(0, 139)}…`, question: long, own: true, agent: 'Lead', sessionId: 'chat-3', chatId: 'chat-3', runId: 'run-3', questionId: 'q1', gateId: null, options: [{ id: 'fix', label: 'Test a clean fix for this side-hip crease right now (before Step 4)' }, { id: 'park', label: 'Good to know — park hips for Phase 3 and move to Step 4 (Auto-Clavicle Shoulder Lift) next', description: 'Nothing changes in the rig today' }] };
+    const long = 'Slice "Move collector tests to PostgreSQL and split favourites modules" stopped: its builder did nearly all the work, then ended without a report while waiting for my answer. Nothing is lost; the work is in the slice\'s own folder.\n\nI rewrote its plan to match what the build found. What changed in the plan:\n- 8 more files in scope\n- New check 4: Alembic has exactly one head.\n\nTo continue, press "Agree the plan".';
+    const one = { kind: 'answer' as const, text: `${long.slice(0, 139)}…`, question: long, own: true, agent: 'Lead', sessionId: 'chat-3', chatId: 'chat-3', runId: 'run-3', questionId: 'q1', gateId: null, at: NOW - 11 * 60 * MIN, options: [{ id: 'again', label: 'I\'ve agreed the plan: try it again' }, { id: 'keep', label: 'Keep the original scope: tell me what would have to give', description: 'Nothing is built meanwhile' }] };
     const asked = slice('03-grid.md', 'Scrapbook grid', 'Build', { record: record('building', { runId: 'run-3' }) as never, chatId: 'chat-3' });
     const withAsked = plan(milestone({ slices: [asked] }));
-    const board = dashboard({ needsYou: [one] });
-    const { entries: drawn, rest } = withQuestions(entriesOf(withAsked), chatNeeds({ dashboard: board }, act));
+    const { entries: drawn, rest } = withQuestions(entriesOf(withAsked), chatNeeds({ dashboard: dashboard({ needsYou: [one] }) }, act));
     assert.deepEqual(rest, []);
-    const [card] = homeActions(drawn, rest, { retry: noop, open: noop });
-    assert.deepEqual([card.kind, card.where, card.title, card.why, card.buttons, card.ask?.who, card.ask?.text], ['question', 'v1 · 03', 'Scrapbook grid', '', [], 'Lead', long]);
-    const html = renderToStaticMarkup(<ActionCards actions={[card]} />);
+    const [card] = homeActions(drawn, rest, { retry: noop, open: () => void calls.push('open the slice') });
+    assert.deepEqual([card.kind, card.where, card.title, card.why, card.buttons, card.ask?.who, card.ask?.text, card.ask?.at], ['question', 'v1 · 03', 'Scrapbook grid', '', [], 'Lead', long, NOW - 11 * 60 * MIN]);
+    const html = renderToStaticMarkup(
+      <ActionCards actions={[card]} now={NOW} />,
+    );
     assert.equal(
       html,
-      '<div class="k-acards"><article class="k-acard k-act k-act-question" aria-label="Question: Scrapbook grid"><div class="k-acard-head"><span class="k-actpill k-act-question">Question</span><span class="k-acard-where">v1 · 03</span></div>' +
-        '<button type="button" class="k-acard-title">Scrapbook grid</button>' +
-        `<p class="k-acard-q" title="${long}"><span class="k-acard-who">Lead asks</span> ${long}</p>` +
-        '<div class="k-ask-opts"><button type="button" class="k-ask-opt"><kbd>1</kbd><span>Test a clean fix for this side-hip crease right now (before Step 4)</span></button>' +
-        '<button type="button" class="k-ask-opt"><kbd>2</kbd><span>Good to know — park hips for Phase 3 and move to Step 4 (Auto-Clavicle Shoulder Lift) next<small>Nothing changes in the rig today</small></span></button></div>' +
-        '<div class="k-own"><input class="k-input k-ask-own" type="text" placeholder="Something else…" aria-label="Your own answer" value=""/><button type="button" class="k-btn k-btn-sm" disabled="">Send</button></div></article></div>',
+      '<div class="k-acards"><button type="button" class="k-acard k-act k-act-question q-card" aria-expanded="false" aria-label="Question from Lead: Scrapbook grid. Open the whole question."><span class="k-acard-head"><span class="k-actpill k-act-question">Question</span><span class="k-acard-where">v1 · 03 · 11h ago</span></span>' +
+        '<b class="k-acard-title q-title">Scrapbook grid</b>' +
+        `<span class="k-acard-q"><span class="k-acard-who">Lead asks</span> ${long.replace(/"/g, '&quot;').replace(/'/g, '&#x27;')}</span></button></div>`,
     );
-    // (never the old card: "Lead asks" as its only words, and its answers as buttons side by side, cut short)
-    assert.doesNotMatch(html, /k-acard-do|k-acard-why/);
-    card.ask?.pick('park');
-    card.ask?.say?.('Show me the weight heatmap first');
-    assert.deepEqual(calls, ['answer:park', 'say:Show me the weight heatmap first']);
-    // A question of a chat that builds no slice is named by its chat; a decision on a job has its answers as rows too, and no box
+    // (no answers, no box, no buttons on the card: it opens the drawer)
+    assert.doesNotMatch(html, /k-ask-opt|k-own|k-acard-do|<input|<textarea/);
+    // The drawer: where it was asked, the whole question as written (paragraphs, a list), the answers full width, the owner's own words
+    const question = questionOf(card);
+    assert.deepEqual([question?.from, question?.where], ['slice', 'v1 · 03']);
+    const drawer = renderToStaticMarkup(
+      <QuestionDrawer question={question as never} now={NOW} onClose={noop} onSent={() => void calls.push('sent')} />,
+    );
+    assert.match(drawer, /<div class="q-from"><span class="k-actpill k-act-question">Question<\/span><span class="q-where">v1 · 03<\/span><b>Scrapbook grid<\/b><span>asked 11h ago<\/span><\/div>/);
+    assert.match(drawer, /<div class="k-ask-q q-full"><p>Slice &quot;Move collector tests.*folder\.<\/p><p>I rewrote its plan to match what the build found\. What changed in the plan:<\/p><ul><li>8 more files in scope<\/li><li>New check 4: Alembic has exactly one head\.<\/li><\/ul><p>To continue, press &quot;Agree the plan&quot;\.<\/p><\/div>/);
+    assert.match(drawer, /<div class="k-ask-opts"><button type="button" class="k-ask-opt"><kbd>1<\/kbd><span>I&#x27;ve agreed the plan: try it again<\/span><\/button><button type="button" class="k-ask-opt"><kbd>2<\/kbd><span>Keep the original scope: tell me what would have to give<small>Nothing is built meanwhile<\/small><\/span><\/button><\/div>/);
+    assert.match(drawer, /<label class="q-own-l" for="q-own">Or write your own answer<\/label><div class="k-own q-own"><textarea class="k-input k-ask-own" id="q-own" rows="2" placeholder="Something else…"><\/textarea><button type="button" class="k-btn k-btn-primary" disabled="">Send<\/button><\/div>/);
+    assert.match(drawer, /<p class="q-hint">Choosing an answer sends it to Lead straight away\.<\/p>/);
+    assert.doesNotMatch(drawer, /k-deck-nav/);
+    card.ask?.pick('again');
+    card.ask?.say?.('Show me the diff first');
+    question?.open?.();
+    assert.deepEqual(calls, ['answer:again', 'say:Show me the diff first', 'open the slice']);
+    // A question of a chat that builds no slice is filed under "Chat", opens the chat; a decision on a job has no box
     const free = dashboard({ needsYou: [{ ...one, sessionId: 'free', chatId: 'free', runId: null }, { ...one, kind: 'decision', own: undefined, agent: 'Critic', sessionId: 'crit', chatId: 'free', questionId: null, gateId: 'g1', question: undefined, text: 'Release now?', options: [{ id: 'yes', label: 'yes' }] }], yourTurn: [{ ...(work('free', 'Lead', 'idle') as object), title: 'Pose Editor Issues' } as never] });
     const cards = homeActions([], chatNeeds({ dashboard: free }, act), { retry: noop, open: noop });
-    assert.deepEqual(cards.map((one) => [one.where, one.title, one.ask?.who, one.ask?.text, !!one.ask?.say]), [['Chat', 'Pose Editor Issues', 'Lead', long, true], ['Chat', 'Pose Editor Issues', 'Critic', 'Release now?', false]]);
-    assert.doesNotMatch(renderToStaticMarkup(<ActionCards actions={[cards[1]]} />), /k-own/);
+    assert.deepEqual(cards.map((each) => [each.where, each.title, questionOf(each)?.from, each.ask?.who, !!each.ask?.say]), [['Chat', 'Pose Editor Issues', 'chat', 'Lead', true], ['Chat', 'Pose Editor Issues', 'chat', 'Critic', false]]);
+    assert.doesNotMatch(renderToStaticMarkup(<QuestionDrawer question={questionOf(cards[1]) as never} onClose={noop} onSent={noop} />), /textarea/);
+    questionOf(cards[0])?.open?.();
     cards[1].ask?.pick('yes');
-    assert.equal(calls.at(-1), 'decide:yes');
+    assert.deepEqual(calls.slice(-2), ['open:free', 'decide:yes']);
   });
 
-  test('several questions one agent asks at once are one thing in the list and one card: "3 questions from Lead." with Answer, which opens its chat (screen A2)', () => {
+  test('a question asked in a chat that builds a slice is that slice\'s, whatever job or chat it names: decided in one place, from what the chat belongs to', () => {
+    const act = { openChat: noop, answer: noop, say: noop, decide: noop, carryOn: noop } as never;
+    const asked = slice('03-grid.md', 'Scrapbook grid', 'Build', { record: record('building', { runId: 'run-3' }) as never, chatId: 'chat-3' });
+    // (a helper's question in the build chat: another job's id, another chat; the chat it belongs to builds this slice)
+    const need = { kind: 'answer' as const, text: 'Which file?', question: 'Which file?', own: true, agent: 'Coder', sessionId: 'helper', chatId: 'build-chat', runId: 'run-old', questionId: 'q9', gateId: null, options: [], specPath: '.relay/milestones/v1/03-grid.md' };
+    const board = dashboard({ needsYou: [need] });
+    assert.deepEqual(needsOf(plan(milestone({ slices: [asked] })), board).map((one) => one.key), ['slice:.relay/milestones/v1/03-grid.md']);
+    const { entries: drawn, rest } = withQuestions(entriesOf(plan(milestone({ slices: [asked] }))), chatNeeds({ dashboard: board }, act));
+    assert.deepEqual(rest, []);
+    assert.equal(questionOf(homeActions(drawn, rest, { retry: noop, open: noop })[0])?.from, 'slice');
+    // (the same question from a chat that builds nothing is the chat's)
+    const plain = dashboard({ needsYou: [{ ...need, specPath: undefined }] });
+    assert.deepEqual(needsOf(plan(milestone({ slices: [asked] })), plain).map((one) => one.key), ['need:helper:q9']);
+  });
+
+  test('several questions one agent asks at once are one thing in the list and one card, "3 questions"; the drawer is a deck, each answer kept, sent together with Send (question-cards.html, A2b)', () => {
     const calls: string[] = [];
-    const act = { openChat: (id: string) => void calls.push(`open:${id}`), answer: noop, say: noop, decide: noop, carryOn: noop } as never;
-    const q = (id: string, sessionId: string, more: Record<string, unknown> = {}) => ({ kind: 'answer' as const, text: `Question ${id}?`, question: `Question ${id}?`, own: true, agent: 'Lead', sessionId, chatId: sessionId, runId: sessionId === 'chat-3' ? 'run-3' : null, questionId: id, gateId: null, options: [{ id: 'a', label: 'A' }], ...more });
+    const act = { openChat: (id: string) => void calls.push(`open:${id}`), answer: noop, say: noop, decide: noop, carryOn: noop, answerAll: (sessionId: string, answers: unknown) => void calls.push(`all:${sessionId}:${JSON.stringify(answers)}`) } as never;
+    const q = (id: string, sessionId: string, more: Record<string, unknown> = {}) => ({ kind: 'answer' as const, text: `Question ${id}?`, question: `Question ${id}?`, own: true, agent: 'Lead', sessionId, chatId: sessionId, runId: sessionId === 'chat-3' ? 'run-3' : null, questionId: id, gateId: null, options: [{ id: 'a', label: 'A' }], at: NOW - 14 * 60 * MIN, ...more });
     const asked = slice('03-grid.md', 'Scrapbook grid', 'Build', { record: record('building', { runId: 'run-3' }) as never, chatId: 'chat-3' });
     const withAsked = plan(milestone({ slices: [asked] }));
     // (three from the slice's agent; two from a free chat; one alone from another; and a card that guards something, asked beside the three)
@@ -805,12 +834,20 @@ suite('The full layout: chats, agents and knowledge', () => {
     const { entries: drawn, rest } = withQuestions(entriesOf(withAsked), chatNeeds({ dashboard: board }, act));
     assert.deepEqual(listedKeys(drawn, rest).sort(), needs.map((need) => need.key).sort());
     const cards = homeActions(drawn, rest, { retry: noop, open: () => void calls.push('open the slice') });
-    assert.deepEqual(cards.map((card) => [card.title, card.why, card.buttons.map((button) => button.label), !!card.ask]), [['Scrapbook grid', '3 questions from Lead.', ['Answer'], false], ['Lead asks', '', [], true], ['Lead asks', '2 questions from Lead.', ['Answer'], false], ['Lead asks', '', [], true]]);
-    assert.match(renderToStaticMarkup(<ActionCards actions={[cards[0]]} />), /<span class="k-actpill k-act-question">Question<\/span><span class="k-acard-where">v1 · 03<\/span><\/div><button type="button" class="k-acard-title">Scrapbook grid<\/button><p class="k-acard-why">3 questions from Lead\.<\/p><div class="k-acard-do"><button type="button" class="k-btn k-btn-primary k-btn-sm">Answer<\/button><\/div><\/article>/);
-    // Answer, and the card's title, open the chat the questions were asked in: they are answered there, together
-    cards[0].buttons[0].run?.();
-    cards[0].open?.();
-    assert.deepEqual(calls, ['open:chat-3', 'open:chat-3']);
+    assert.deepEqual(cards.map((card) => [card.title, card.buttons.length, card.deck?.questions.length ?? 0, !!card.ask]), [['Scrapbook grid', 0, 3, false], ['Lead asks', 0, 0, true], ['Lead asks', 0, 2, false], ['Lead asks', 0, 0, true]]);
+    const html = renderToStaticMarkup(
+      <ActionCards actions={[cards[0]]} now={NOW} />,
+    );
+    assert.match(html, /<span class="k-actpill k-act-question">Question<\/span><span class="q-n">3 questions<\/span><span class="k-acard-where">v1 · 03 · 14h ago<\/span><\/span><b class="k-acard-title q-title">Scrapbook grid<\/b><span class="k-acard-q"><span class="k-acard-who">Lead asks<\/span> Question q1\?<\/span><\/button>/);
+    // The deck: one question at a time, "1 of 3", Skip until an answer is picked or written; nothing is sent before Send
+    const deck = renderToStaticMarkup(<QuestionDrawer question={questionOf(cards[0]) as never} onClose={noop} onSent={noop} />);
+    assert.match(deck, /<span class="k-deck-n">1 of 3<\/span>.*<div class="k-ask-q q-full"><p>Question q1\?<\/p><\/div>.*<div class="k-deck-nav"><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-sm">Skip<\/button><\/div>/);
+    assert.match(deck, /<p class="q-hint">Your answers are held and sent together at the end\.<\/p>/);
+    assert.deepEqual(calls, []);
+    // Send gives every answer at once, as the chat's own deck does
+    cards[0].deck?.send([{ questionId: 'q1', answer: { optionId: 'a' } }, { questionId: 'q2', answer: { skip: true } }, { questionId: 'q3', answer: { text: 'mine' } }]);
+    questionOf(cards[0])?.open?.();
+    assert.deepEqual(calls, ['all:chat-3:[{"questionId":"q1","answer":{"optionId":"a"}},{"questionId":"q2","answer":{"skip":true}},{"questionId":"q3","answer":{"text":"mine"}}]', 'open the slice']);
   });
 
   test('a plain chat is in the workflow: at work it is under Home\'s Active; work in a job\'s copy is never something to add (the \'add\' need is gone: work goes in only as a slice)', () => {
@@ -1782,5 +1819,69 @@ suite("Relay's window draws only what changed (docs/plans/performance.md, item 1
 
   test('a chat is drawn again only for what is its own, not each time the window around it is', () => {
     assert.equal((ChatView as unknown as { $$typeof: symbol }).$$typeof, Symbol.for('react.memo'));
+  });
+});
+
+suite('Removing a project from Relay (question-cards.html, B)', () => {
+  const view = {
+    name: 'tiktok',
+    folder: '/Users/someone/Development/tiktok',
+    branch: 'main',
+    kept: '~/.relay/projects/d494e1f757c4',
+    milestones: 14,
+    slices: 72,
+    merged: 19,
+    chats: 72,
+    knowledge: 55,
+    backups: 10,
+    unfinished: [
+      { specPath: '.relay/milestones/M1/19-presence.md', where: 'M1 · 19', title: 'Show recorded presence bursts and live packets separately on the Instagram account card', kind: 'building' as const },
+      { specPath: '.relay/milestones/M2/01-worker.md', where: 'M2 · 01', title: 'Worker tables, credential vault split schema, and database roles', kind: 'built' as const },
+    ],
+    sizes: { store: 69 * 1024 ** 2, records: 6.8 * 1024 ** 2, backups: 157 * 1024 ** 2, logs: 8.1 * 1024 ** 2, copies: 257 * 1024 ** 2, data: 241 * 1024 ** 2, total: 498 * 1024 ** 2 },
+  };
+
+  test('each project in the project menu has its own "…" with "Remove from Relay…", where its shortcut is; removed projects with their data kept are listed last, each with "Add it again"', () => {
+    const now = { shown: 'p1', project: 'p1', projects: [{ id: 'p1', name: 'tiktok', root: '/w/tiktok', up: true, needs: 0, working: 0, problem: null }, { id: 'p2', name: 'wan-editor', root: '/w/wan-editor', up: true, needs: 0, working: 1, problem: null }], removed: [{ id: 'p3', name: 'calculator', root: '/w/calculator' }] };
+    const html = renderToStaticMarkup(<ProjectSwitch now={now} onSwitch={noop} onAdd={noop} onRemove={noop} onAddAgain={noop} opened />);
+    assert.match(html, /<div class="rm-row"><button type="button" role="menuitemradio" aria-checked="true" class="k-pswitch-item">.*?tiktok.*?<kbd>⌘1<\/kbd><\/button><span class="k-menu"><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="More for tiktok" title="More for tiktok" aria-haspopup="menu" aria-expanded="false"><span class="codicon codicon-ellipsis" aria-hidden="true"><\/span><\/button><span class="k-menu-list" role="menu" hidden=""><button type="button" role="menuitem" class="k-menu-item">Remove from Relay…<\/button><\/span><\/span><\/div>/);
+    assert.match(html, /aria-label="More for wan-editor"/);
+    // (no "Remove from Relay…" at the foot of the menu: the owner turned that down)
+    assert.equal((html.match(/Remove from Relay…/g) ?? []).length, 2);
+    assert.match(html, /Add a project…<\/span><\/button><hr\/><div class="rm-menu-sep">Removed · data kept<\/div><div class="k-pswitch-item rm-gone" title="\/w\/calculator"><span class="k-pmark k-pmark-\d k-pmark-sm" aria-hidden="true">CA<\/span><span class="k-pswitch-name">calculator<\/span><button type="button" class="k-btn k-btn-sm">Add it again<\/button><\/div>/);
+  });
+
+  test('the drawer says before anything happens what will: never touched, stopped first with the three choices, removed either way, and Relay’s data kept unless the name is typed (B2)', () => {
+    const html = renderToStaticMarkup(<RemoveChoices view={view} onClose={noop} onGo={noop} />);
+    assert.match(html, /<div class="rm-part"><div class="k-label"><span>Never touched<\/span><\/div><div class="rm-safe"><svg[^>]*>.*?<\/svg><b class="rm-path">\/Users\/someone\/Development\/tiktok<\/b><span>Nothing in the folder’s files changes\. Everything already merged stays: 19 slices, on main\. Relay removes its own build branches from the project’s git\.<\/span><\/div><\/div>/);
+    assert.match(html, /<div class="rm-li"><span><span class="rm-n">M1 · 19<\/span>Show recorded presence bursts.*?<\/span><small>Being built\. It stops where it is\. It is not finished, so there is nothing of it to merge\.<\/small><\/div><div class="rm-li"><span><span class="rm-n">M2 · 01<\/span>Worker tables.*?<\/span><small>Built and tested, not merged yet\.<\/small><\/div>/);
+    assert.match(html, /<button type="button" role="radio" class="k-choice" aria-checked="true"><span class="k-choice-dot" aria-hidden="true"><\/span><b>Keep it for later<\/b><span>Relay saves the work of both slices with its data\. Add tiktok again and they carry on from where they stopped\.<\/span><\/button>/);
+    assert.match(html, /<b>Merge what is finished first<\/b><span>M2 · 01 is merged into the folder, then tiktok is removed\. M1 · 19 goes back to Planned\. If the merge fails, nothing is removed and Relay says why\.<\/span>/);
+    assert.match(html, /<b>Discard it<\/b>/);
+    assert.match(html, /<div class="rm-li"><span>Build copies<\/span><span class="rm-size">257 MB<\/span><small>The copies of the project that slices are built and merged in\. Relay makes them again when it needs them\.<\/small><\/div>/);
+    assert.match(html, /<div class="k-label"><span>Relay’s own data for tiktok<\/span><span><b>241 MB<\/b><\/span><\/div>/);
+    assert.match(html, /<small>14 milestones, 72 slices \(19 merged\), 72 chats<\/small>/);
+    assert.match(html, /<footer class="k-slide-foot"><span class="k-slide-foot-says">Kept in ~\/\.relay\/projects\/d494e1f757c4\. Nothing in the folder’s files changes\.<\/span><span class="k-grow"><\/span><button type="button" class="k-btn">Cancel<\/button><button type="button" class="k-btn k-btn-primary">Remove from Relay<\/button><\/footer>/);
+    assert.doesNotMatch(html, /rm-type/);
+    // Deleting: Keep for later goes (merge is what is chosen), the name must be typed, the button is the red outline one
+    const deleting = renderToStaticMarkup(<RemoveChoices view={view} onClose={noop} onGo={noop} initial={{ data: 'delete', work: 'merge' }} />);
+    assert.doesNotMatch(deleting, /Keep it for later/);
+    assert.match(deleting, /aria-checked="true"><span class="k-choice-dot" aria-hidden="true"><\/span><b>Merge what is finished first<\/b>/);
+    assert.match(deleting, /<div class="rm-type"><label for="rm-type">Type <b>tiktok<\/b> to delete Relay’s data for it<\/label><input class="k-input" id="rm-type" type="text" autoComplete="off" spellCheck="false" placeholder="tiktok" value=""\/><\/div>/);
+    assert.match(deleting, /Deletes 498 MB\. Nothing in the folder’s files changes\..*<button type="button" class="k-btn k-btn-danger" disabled="">Remove and delete Relay’s data<\/button>/);
+    assert.match(renderToStaticMarkup(<RemoveChoices view={view} onClose={noop} onGo={noop} initial={{ data: 'delete', work: 'merge', typed: 'tiktok' }} />), /<button type="button" class="k-btn k-btn-danger">Remove and delete Relay’s data<\/button>/);
+    // Nothing unfinished: said in a line, and no choices
+    assert.match(renderToStaticMarkup(<RemoveChoices view={{ ...view, unfinished: [] }} onClose={noop} onGo={noop} />), /<p class="rm-none">Nothing is being built, and no finished work is waiting to be merged\.<\/p>/);
+  });
+
+  test('a link under a reply reads now, from the one rule of each thing: a slice by its tag and number with its word; a milestone with how far it is; gone, none', () => {
+    const milestones = [milestone({ tag: 'M1' } as never)];
+    const all = entriesOf(plan(milestones[0]));
+    assert.deepEqual(replyLinkSaid({ to: 'slice', specPath: '.relay/milestones/v1/07-timeline.md' }, milestones, all), { label: 'M1 · 07', word: 'Building', tone: 'work' });
+    assert.deepEqual(replyLinkSaid({ to: 'slice', specPath: '07-timeline.md' }, milestones, all)?.label, 'M1 · 07');
+    assert.deepEqual(replyLinkSaid({ to: 'slice', specPath: '.relay/milestones/v1/99-gone.md' }, milestones, all), undefined);
+    assert.deepEqual(replyLinkSaid({ to: 'milestone', id: 'M1' }, milestones, all), { label: 'M1 Foundation', word: '1 of 8 in', tone: 'work' });
+    assert.deepEqual(replyLinkSaid({ to: 'milestone', id: 'nope' }, milestones, all), undefined);
+    assert.deepEqual(replyLinkSaid({ to: 'board' }, milestones, all), { label: 'Board' });
   });
 });

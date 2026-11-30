@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProjectsNow } from '../projects';
 import type { NeedKind } from '../../../src/shared/needs';
+import { Button, Menu } from '../kit';
 import { NeedDots, ProjectMark } from './Home';
 
 /**
  * The project switcher (the owner, 2026-11-27): at the top of the sidebar, the project the window shows, or All
  * projects. Opened, it lists All projects, then each project with who is at work and what needs the owner in it,
- * then Add a project. ⌘0 shows all projects, ⌘1 to ⌘9 a project, in the list's order.
+ * then Add a project. ⌘0 shows all projects, ⌘1 to ⌘9 a project, in the list's order. Each project's "…", where its
+ * shortcut is while the pointer or the keyboard is on it, has "Remove from Relay…" for that project (the owner,
+ * 2026-11-30); projects removed with their data kept are listed last, each with "Add it again".
  */
-export function ProjectSwitch({ now, onSwitch, onAdd }: { now: ProjectsNow; onSwitch(to: string): void; onAdd(): void }) {
-  const [open, setOpen] = useState(false);
+export function ProjectSwitch({ now, onSwitch, onAdd, onRemove, onAddAgain, opened }: { now: ProjectsNow; onSwitch(to: string): void; onAdd(): void; /** Opens the drawer that removes that project. */ onRemove?(id: string): void; /** Adds a removed project's folder again. */ onAddAgain?(root: string): void; /** Drawn open (a test, the gallery). */ opened?: boolean }) {
+  const [open, setOpen] = useState(!!opened);
   const box = useRef<HTMLDivElement>(null);
   // (the sidebar scrolls, so it cuts off anything that pokes out of it: the menu is placed on the window, under the button)
   const [at, setAt] = useState<{ top: number; left: number } | null>(null);
@@ -85,23 +88,41 @@ export function ProjectSwitch({ now, onSwitch, onAdd }: { now: ProjectsNow; onSw
             </>
           ) : null}
           {now.projects.map((row, index) => (
-            <button key={row.id} type="button" role="menuitemradio" aria-checked={now.shown === row.id} className="k-pswitch-item" onClick={() => go(row.id)}>
-              <ProjectMark project={row} size="sm" />
-              <span className="k-pswitch-name">
-                {row.name}
-                <small className={row.problem ? 'k-pswitch-bad' : undefined}>
-                  {row.problem ? 'Could not start' : !row.up || row.needs === null ? 'Starting…' : [row.working ? `${row.working} at work` : '', row.needs ? `${row.needs} need${row.needs === 1 ? 's' : ''} you` : 'nothing needs you'].filter(Boolean).join(' · ')}
-                </small>
-              </span>
-              <NeedDots kinds={row.kinds} counts />
-              {index < 9 ? <kbd>⌘{index + 1}</kbd> : null}
-            </button>
+            <div key={row.id} className="rm-row">
+              <button type="button" role="menuitemradio" aria-checked={now.shown === row.id} className="k-pswitch-item" onClick={() => go(row.id)}>
+                <ProjectMark project={row} size="sm" />
+                <span className="k-pswitch-name">
+                  {row.name}
+                  <small className={row.problem ? 'k-pswitch-bad' : undefined}>
+                    {row.problem ? 'Could not start' : !row.up || row.needs === null ? 'Starting…' : [row.working ? `${row.working} at work` : '', row.needs ? `${row.needs} need${row.needs === 1 ? 's' : ''} you` : 'nothing needs you'].filter(Boolean).join(' · ')}
+                  </small>
+                </span>
+                <NeedDots kinds={row.kinds} counts />
+                {index < 9 ? <kbd>⌘{index + 1}</kbd> : null}
+              </button>
+              {onRemove && row.up ? <Menu label={`More for ${row.name}`} items={[{ label: 'Remove from Relay…', run: () => (setOpen(false), onRemove(row.id)) }]} /> : null}
+            </div>
           ))}
           <hr />
           <button type="button" role="menuitem" className="k-pswitch-item k-pswitch-add" onClick={() => (setOpen(false), onAdd())}>
             <span className="codicon codicon-add" aria-hidden="true" />
             <span className="k-pswitch-name">Add a project…</span>
           </button>
+          {now.removed?.length && onAddAgain ? (
+            <>
+              <hr />
+              <div className="rm-menu-sep">Removed · data kept</div>
+              {now.removed.map((gone) => (
+                <div key={gone.id} className="k-pswitch-item rm-gone" title={gone.root}>
+                  <ProjectMark project={gone} size="sm" />
+                  <span className="k-pswitch-name">{gone.name}</span>
+                  <Button size="sm" onClick={() => (setOpen(false), onAddAgain(gone.root))}>
+                    Add it again
+                  </Button>
+                </div>
+              ))}
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>

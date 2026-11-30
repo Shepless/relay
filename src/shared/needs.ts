@@ -147,12 +147,15 @@ export interface Asked {
   runId?: string | null;
   /** A question or a decision (true), not a chat that was cut off or stopped. */
   asks?: boolean;
+  /** The slice the chat it was asked in builds (`NeedsYou.specPath`): it is that slice's, and no other's. */
+  specPath?: string;
 }
 
 /**
- * Which slice each thing asked belongs to: a question (not a chat that was cut off or failed) asked in a slice's
- * own job; or, when it names no job, in its chat, as long as no other slice that is still open shares that chat.
- * A slice takes one. What is left belongs to no slice.
+ * Which slice each thing asked belongs to, decided here only: a question (not a chat that was cut off or failed)
+ * asked in a chat that builds a slice is that slice's (`specPath`); else one asked in a slice's own job; or, when it
+ * names no job, in its chat, as long as no other slice that is still open shares that chat. A slice takes one. What
+ * is left belongs to no slice, and is filed under "Chat".
  */
 export function asksOfSlices(slices: Pick<PlanSlice, 'specPath' | 'record' | 'checked' | 'chatId' | 'sessionId'>[], asked: Asked[]): Map<string, string> {
   const taken = new Set<string>();
@@ -162,7 +165,7 @@ export function asksOfSlices(slices: Pick<PlanSlice, 'specPath' | 'record' | 'ch
   for (const slice of open) {
     const chat = chatOf(slice);
     const runId = slice.record?.runId;
-    const mine = asked.find((candidate) => candidate.asks !== false && !taken.has(candidate.key) && (candidate.runId ? candidate.runId === runId : !!chat && candidate.chatId === chat && open.filter((other) => chatOf(other) === chat).length === 1));
+    const mine = asked.find((candidate) => candidate.asks !== false && !taken.has(candidate.key) && (candidate.specPath ? candidate.specPath === slice.specPath : candidate.runId ? candidate.runId === runId : !!chat && candidate.chatId === chat && open.filter((other) => chatOf(other) === chat).length === 1));
     if (mine) {
       taken.add(mine.key);
       tied.set(slice.specPath, mine.key);
@@ -190,7 +193,7 @@ export const needsCount = (needs: Need[], dashboard: Dashboard | undefined): num
  * project's own chat is answered there (`projectAsks`), and what Relay itself suggests is a note in that chat.
  */
 export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined): Need[] {
-  const asks = asksOf(dashboard).map(({ key, ask, deck }) => ({ key, chatId: ask.chatId, runId: ask.runId, asks: ask.kind === 'answer' || ask.kind === 'decision', ask, deck }));
+  const asks = asksOf(dashboard).map(({ key, ask, deck }) => ({ key, chatId: ask.chatId, runId: ask.runId, specPath: ask.specPath, asks: ask.kind === 'answer' || ask.kind === 'decision', ask, deck }));
   const slices = (plan?.milestones ?? []).flatMap((milestone) => milestone.slices);
   const tied = asksOfSlices(slices, asks);
   const needs: Need[] = [];

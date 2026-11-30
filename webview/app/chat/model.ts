@@ -1,4 +1,5 @@
 import type { FileChange } from '../../../src/shared/contracts/changes';
+import { TOUCHED_NOTICE, type Touch } from '../../../src/shared/touched';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
@@ -103,6 +104,9 @@ export function chatStatus(session: Session, turns: Turn[], items: Item[]): Chat
   };
 }
 
+/** The foot of the owner's message while it waits to be sent: what it waits for, in the one place it is said. */
+export const queuedSaid = (agent: string): string => `Waiting to send · sends when ${agent} finishes`;
+
 /** How a turn's end is said, when it needs saying. */
 export function turnEndLabel(turn: Turn | undefined): string | undefined {
   switch (turn?.state) {
@@ -189,6 +193,8 @@ export interface Exchange {
   shown: string[];
   /** Slices it started building (Relay's slice_build), by their plans' paths: a card each in the reply (stage 2, B.3). */
   built: string[];
+  /** What its calls to Relay's own tools that went through touched: the links under the reply (`linksOf`). */
+  touched: Touch[];
   /**
    * A note from Relay in the project's chat (a suggestion with its buttons): it is this whole exchange, in its place
    * in the thread. No message of the owner's and no reply.
@@ -200,6 +206,16 @@ export interface Exchange {
    */
   fresh?: Item;
 }
+
+/**
+ * The whole of a reply as its agent wrote it, to copy: every part of its message in the turn, in order, as the
+ * markdown it was written in. Never its steps, its links or the line on what changed.
+ */
+export const replyText = (exchange: Pick<Exchange, 'answer'>): string =>
+  exchange.answer
+    .map((item) => (typeof item.payload.text === 'string' ? item.payload.text.trim() : ''))
+    .filter(Boolean)
+    .join('\n\n');
 
 /** What Relay's own tools did, when the agent gave no line of its own; read from the tool's input. */
 // (Relay's tools as the AI tools name them: "mcp__relay__inbox", "Run mcp_relay_knowledge_get"; never a path in .relay/)
@@ -308,6 +324,8 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
         target.failure = failure;
       } else if (kind === 'route') {
         target.route = typeof item.payload.text === 'string' ? item.payload.text : target.route;
+      } else if (kind === TOUCHED_NOTICE) {
+        target.touched.push(...(Array.isArray(item.payload.touched) ? (item.payload.touched as Touch[]) : []));
       } else if (!NOT_IN_CHAT.has(kind)) {
         target.notes.push(item);
       }
@@ -321,10 +339,10 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
     if (!block.turn && !block.opening) {
       for (const item of block.entries) {
         if (item.kind === 'notice' && (item.payload.noticeKind === 'fresh_start' || item.payload.noticeKind === 'fresh_failed')) {
-          out.push({ key: item.itemId, sig: `fresh|${item.itemId}:${item.revision}`, turn: undefined, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: [], shown: [], built: [], fresh: item });
+          out.push({ key: item.itemId, sig: `fresh|${item.itemId}:${item.revision}`, turn: undefined, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: [], shown: [], built: [], touched: [], fresh: item });
         } else if (noteOf(item)) {
           // (a note from Relay stands by itself, where it was left)
-          out.push({ key: item.itemId, sig: `note|${item.itemId}:${item.revision}`, turn: undefined, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: [], shown: [], built: [], note: item });
+          out.push({ key: item.itemId, sig: `note|${item.itemId}:${item.revision}`, turn: undefined, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: [], shown: [], built: [], touched: [], note: item });
         } else if (item.kind === 'notice' && item.payload.noticeKind === 'route') {
           route = typeof item.payload.text === 'string' ? item.payload.text : route;
         } else if (out.length) {
@@ -333,7 +351,7 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
       }
       continue;
     }
-    const exchange: Exchange = { key: block.part ? `${block.turn?.id}:${block.part}` : block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, sig: '', turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [], built: [] };
+    const exchange: Exchange = { key: block.part ? `${block.turn?.id}:${block.part}` : block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, sig: '', turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route, shown: [], built: [], touched: [] };
     exchange.sig = [block.turn ? `${block.turn.id}:${block.turn.state}:${block.turn.startedAt}:${block.turn.endedAt}` : '', route ?? '', block.editsSig ?? '', block.opening ? `${block.opening.itemId}:${block.opening.revision}` : ''].join('|');
     route = undefined;
     if (block.opening) {

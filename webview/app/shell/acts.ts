@@ -21,6 +21,7 @@ export function inboxActs(bridge: Bridge, feedback: Feedback, openChat: (session
     openChat,
     answer: (need, optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => told(answer)),
     say: (need, text) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { text } }).then((answer) => told(answer)),
+    answerAll: (sessionId, answers) => void bridge.request('session.answers', { sessionId, answers }).then((answer) => told(answer)),
     decide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => told(answer)),
     carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
     carryOnLimit: (runnerKind) => void bridge.request('usage.carryOn', { runnerKind }).then((answer) => told(answer, answer.ok && answer.value.carriedOn ? 'Carrying on.' : 'Nothing could be carried on yet: its usage is still out.')),

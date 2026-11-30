@@ -22,6 +22,10 @@ export interface ProjectsNow {
   shown: string;
   project: string | null;
   projects: ProjectRow[];
+  /** Projects removed with their data kept: "Add it again" brings each back as it was. */
+  removed?: { id: string; name: string; root: string }[];
+  /** What was done when a project was last removed, said once by the window that loads next. */
+  said?: { at: number; text: string };
 }
 
 interface ProjectsApi {
@@ -29,6 +33,8 @@ interface ProjectsApi {
   on(handler: (value: unknown) => void): () => void;
   switchTo(to: string, open?: string): void;
   add(): void;
+  /** Adds a removed project's folder again: its kept data is found by the folder. */
+  addAgain?(root: string): void;
   line(id: string): RelayAppApi;
 }
 

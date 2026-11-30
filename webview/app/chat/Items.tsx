@@ -1,4 +1,5 @@
 import { Button, IconButton } from '../Button';
+import { TOUCHED_NOTICE } from '../../../src/shared/touched';
 import { FileRow } from '../kit';
 import { stepTitle } from '../../../src/shared/steps';
 import { useState } from 'react';
@@ -771,6 +772,10 @@ export function LoopLines({ story, actions }: { story: LoopStory; actions: ItemA
 
 export function Notice({ item }: { item: Item }) {
   const kind = String(item.payload.noticeKind ?? '');
+  // (what Relay's own tools touched is the links under a reply, never a line of its own)
+  if (kind === TOUCHED_NOTICE) {
+    return null;
+  }
   if (kind === 'plan') {
     const entries = Array.isArray(item.payload.entries) ? (item.payload.entries as { content?: unknown; status?: unknown }[]) : [];
     return (

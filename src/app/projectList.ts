@@ -46,6 +46,8 @@ export function addProject(root: string, now = Date.now()): ProjectEntry {
   const entry: ProjectEntry = { id: projectId(resolved), root: resolved, name: path.basename(resolved), addedAt: now };
   fs.mkdirSync(path.dirname(listPath()), { recursive: true });
   fs.writeFileSync(listPath(), JSON.stringify([...list, entry], null, 2));
+  // (a folder removed with its data kept is the same project again: its data is found by its id, the folder's)
+  forgetRemoved(entry.id);
   return entry;
 }
 
@@ -61,6 +63,54 @@ export function removeProject(id: string): ProjectEntry | undefined {
   }
   fs.writeFileSync(listPath(), JSON.stringify(list.filter((entry) => entry.id !== id), null, 2));
   return gone;
+}
+
+/**
+ * Projects taken out of Relay with their data kept (the owner, 2026-11-30, docs/design/mockups/question-cards.html,
+ * B3): the project menu lists them under "Removed · data kept", each with "Add it again". Adding the same folder
+ * again finds the kept data by the folder (its id is the folder's), and takes it off this list.
+ */
+const removedPath = () => path.join(relayDir(), 'removed.json');
+
+export function removedProjects(): ProjectEntry[] {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(removedPath(), 'utf8')) as unknown;
+    const listed = new Set(listProjects().map((entry) => entry.id));
+    // (only while its data is still there, and while it is not in Relay's list again)
+    return Array.isArray(parsed) ? (parsed as ProjectEntry[]).filter((entry) => typeof entry?.root === 'string' && typeof entry?.id === 'string' && !listed.has(entry.id) && fs.existsSync(projectHome(entry.id))) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRemoved(list: ProjectEntry[]): void {
+  fs.mkdirSync(path.dirname(removedPath()), { recursive: true });
+  fs.writeFileSync(removedPath(), JSON.stringify(list, null, 2));
+}
+
+/** A project removed with its data kept: listed to be added again. */
+export function rememberRemoved(entry: ProjectEntry): void {
+  writeRemoved([...removedProjects().filter((one) => one.id !== entry.id), entry]);
+}
+
+/** Taken off the list of removed projects: it was added again, or its data was deleted. */
+export function forgetRemoved(id: string): void {
+  if (fs.existsSync(removedPath())) {
+    writeRemoved(removedProjects().filter((one) => one.id !== id));
+  }
+}
+
+/**
+ * Deletes Relay's data for a project, completely: `<home>/projects/<id>` (its store, log, records, backups and kept
+ * work) and its place on the list of removed projects. Only once its engine is gone. Its build copies were removed by
+ * its engine (src/app/engine/removal.ts); its folder is never touched.
+ */
+export function forgetProjectData(id: string): void {
+  if (!/^[0-9a-f]{12}$/.test(id)) {
+    return;
+  }
+  fs.rmSync(projectHome(id), { recursive: true, force: true });
+  forgetRemoved(id);
 }
 
 /**

@@ -1,5 +1,6 @@
 import { MAIN_TARGET, type ProductView } from '../shared/contracts/product';
 import { slimItem } from '../shared/slim';
+import { TOUCHED_NOTICE, type Touch } from '../shared/touched';
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
@@ -296,7 +297,8 @@ export class Runtime {
   readonly pullRequests: PullRequests;
   private readonly pullRequestMode: (project: string) => boolean;
   /** Relay's own folder for copies of projects (the new core's merge and update copies are made in it). */
-  private readonly copiesHome: string | undefined;
+  /** Where build copies are made (`<home>/worktrees`), when they are. */
+  readonly copiesHome: string | undefined;
   private releaseSoon: NodeJS.Timeout | undefined;
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
@@ -1089,6 +1091,18 @@ export class Runtime {
           }
         },
       },
+      // What a call that went through touched, kept with the caller's reply under way: one notice for each turn,
+      // added to as the calls go through (the links under the reply, `linksOf` in src/shared/touched.ts)
+      touched: (caller, touches) => {
+        const turn = this.journal.runningTurn(caller);
+        if (!turn) {
+          return;
+        }
+        const itemId = `${TOUCHED_NOTICE}:${turn.id}`;
+        const before = this.journal.getItem(caller, itemId);
+        const kept = Array.isArray(before?.payload.touched) ? (before.payload.touched as Touch[]) : [];
+        this.journal.streamItem({ sessionId: caller, itemId, turnId: turn.id, kind: 'notice', payload: { noticeKind: TOUCHED_NOTICE, touched: [...kept, ...touches] } });
+      },
       buildsSlice: (session) => {
         // (it, or a chat it works for, is in charge of a slice's job)
         const jobs = this.orchestration.listRuns().filter((run) => run.specPath);
@@ -1227,6 +1241,10 @@ export class Runtime {
       'session.stop': async (params) => {
         const stopped = await sessions.stop(params.sessionId);
         return stopped.ok ? { stopped: stopped.value !== undefined } : stopped;
+      },
+      'session.takeBack': (params) => {
+        const text = journal.dropQueued(params.sessionId, params.turnId);
+        return text === undefined ? refuse('conflict', 'It has been sent already.') : { text };
       },
       'session.continue': (params) => {
         const waiting = sessions.continueQueue(params.sessionId);
@@ -3194,6 +3212,15 @@ export class Runtime {
 
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
+    await this.freeze();
+    this.close();
+  }
+
+  /**
+   * Everything under way is left exactly as it stands, as on quitting (the next start carries it on), with the store
+   * still open: what quitting does, and what a project being removed from Relay does before its copies go.
+   */
+  async freeze(): Promise<void> {
     this.stopping = true;
     this.usageSoon.forEach((timer) => clearTimeout(timer));
     this.usageSoon.clear();
@@ -3217,7 +3244,6 @@ export class Runtime {
     await this.sessions.freezeAll();
     // (what the procedures were in the middle of gets a moment to notice and step back)
     await new Promise((resolve) => setTimeout(resolve, 20));
-    this.close();
   }
 
   get schemaVersion(): number {

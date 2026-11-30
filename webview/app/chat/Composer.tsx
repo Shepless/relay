@@ -56,6 +56,8 @@ export function Composer(props: {
   memory?: number;
   /** "Start fresh": the agent starts again with a summary of the conversation and the project. */
   onFresh?(): void;
+  /** Text put back in the box ("Edit" on a message still waiting to be sent), each time `at` changes. */
+  put?: { text: string; at: number };
 }) {
   const { status } = props;
   const [value, setValue] = useState(props.initialDraft);
@@ -71,6 +73,18 @@ export function Composer(props: {
   const searching = useRef(0);
   // Up and Down go back through what the owner said before, as a terminal does
   const recall = useRecall(props.bridge, value, (text) => (setValue(text), props.onDraft(text), setSuggest(undefined)));
+
+  // (a message taken back to be edited is in the box again, the caret at its end)
+  useEffect(() => {
+    if (!props.put) {
+      return;
+    }
+    setValue(props.put.text);
+    props.onDraft(props.put.text);
+    const area = input.current;
+    area?.focus();
+    area?.setSelectionRange(props.put.text.length, props.put.text.length);
+  }, [props.put?.at]);
 
   useEffect(() => {
     void props.bridge.request('agents.list', {}).then((answer) => answer.ok && setAgents(answer.value.map((agent) => agent.name)));

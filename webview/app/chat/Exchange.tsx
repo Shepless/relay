@@ -1,15 +1,16 @@
-import { Fragment, memo, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { noteOf } from '../../../src/shared/notes';
 import { ownQuestion } from '../../../src/shared/questions';
-import { Button } from '../kit';
+import { LINKS_SHOWN, linksOf, type ReplyLink } from '../../../src/shared/touched';
+import { Button, IconButton } from '../kit';
 import { Deck } from './Deck';
 import { RelayNote } from '../kit';
 import { Markdown } from '../Markdown';
 import { STATE, useNow } from '../ui';
 import { shortIds, type ItemActions } from './Items';
-import { folderOf, took, withoutSummary, workCounts, type Exchange, type Step, type StepKind } from './model';
+import { folderOf, queuedSaid, replyText, took, withoutSummary, workCounts, type Exchange, type Step, type StepKind } from './model';
 
 /**
  * One exchange of a chat, drawn as signed off (the owner, 2026-11-27, docs/design/mockups/chat.html): what was sent
@@ -23,6 +24,21 @@ export interface ExchangeActions extends ItemActions {
   /** A slice started from this chat, as its card (drawn by Relay's window, which knows the plan); none in a chat's own tab. */
   sliceCard?(specPath: string): ReactNode;
   openSliceOfRun?(runId: string): void;
+  /**
+   * A link under a reply as Relay's window draws it now: its name, how it stands this minute (the one rule of each
+   * thing), and what opening it does. Undefined when the thing is no longer there. None in a chat's own tab.
+   */
+  linkOf?(link: ReplyLink): LinkShown | undefined;
+  /** A message of the owner's still waiting to be sent, taken back: to edit it in the message box, or not to send it at all. */
+  takeBack?(turnId: string, edit: boolean): void;
+}
+
+/** One link under a reply, as it is drawn: its name, its live word and colour, and where it goes. */
+export interface LinkShown {
+  label: string;
+  word?: string;
+  tone?: 'done' | 'work' | 'needs' | 'bad' | 'quiet';
+  open(): void;
 }
 
 const ICONS: Record<StepKind, ReactNode> = {
@@ -81,6 +97,10 @@ export function sameExchange(before: ExchangeProps, next: ExchangeProps): boolea
   if ((b.helpers.length || b.loops.length) && (before.actions.nodes !== next.actions.nodes || before.actions.loops !== next.actions.loops)) {
     return false;
   }
+  // (a link's word is live: drawn again when what the window knows of the plan changed)
+  if (b.touched.length && before.actions.linkOf !== next.actions.linkOf) {
+    return false;
+  }
   return !b.built.length || before.actions.sliceCard === next.actions.sliceCard;
 }
 
@@ -96,6 +116,7 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
   const deck = own.length > 1 ? own : [];
   // A note from Relay is the whole exchange: what it suggests, and its buttons (or what became of it)
   const note = exchange.note ? noteOf(exchange.note) : undefined;
+  const answerBox = useRef<HTMLDivElement>(null);
   if (note) {
     return (
       <section className="k-ex">
@@ -126,7 +147,7 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
   }
   return (
     <section className="k-ex" data-turn={turn?.id}>
-      {opening ? <OpeningView opening={opening} queued={queued} actions={actions} agent={agent} loopTitles={loopTitles} /> : null}
+      {opening ? <OpeningView opening={opening} queued={queued} turnId={turn?.id} actions={actions} agent={agent} loopTitles={loopTitles} /> : null}
       {/* (a message still waiting for its chat's agent to start has no reply yet: why the agent did not start, or the sign-in it needs, is said under it) */}
       {queued
         ? exchange.notes
@@ -172,7 +193,7 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
                 </a>
               ))}
               {exchange.answer.length ? (
-                <div className="k-answer">
+                <div className="k-answer" ref={answerBox}>
                   <Markdown text={shortIds(withoutSummary(exchange.answer.map(text).join('\n\n')))} onLink={actions.openLink} fileLinks />
                 </div>
               ) : null}
@@ -208,7 +229,8 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
                   <Ask key={item.itemId} item={item} actions={actions} agent={agent} keys={exchange.questions.length === 1} />
                 ))}
               {deck.length ? <Deck key={deck[0].itemId} questions={deck} agent={agent} onSend={(answers) => actions.answers?.(answers)} /> : null}
-              <Files exchange={exchange} actions={actions} quiet={quiet} />
+              <Files exchange={exchange} actions={actions} />
+              <ReplyFoot exchange={exchange} actions={actions} quiet={quiet} answer={answerBox} />
             </>
           )}
         </div>
@@ -223,7 +245,7 @@ export function routeSaid(route: string): string {
   return moved ? `on ${moved[4]}: ${moved[1].split(' · ')[0]} is at its ${moved[3].replace(/ limit$/i, '').replace(/^\w/, (first) => first.toLowerCase())} limit` : route;
 }
 
-function OpeningView({ opening, queued, actions, agent, loopTitles }: { opening: NonNullable<Exchange['opening']>; queued: boolean; actions: ExchangeActions; agent: string; loopTitles: string[] }) {
+function OpeningView({ opening, queued, turnId, actions, agent, loopTitles }: { opening: NonNullable<Exchange['opening']>; queued: boolean; turnId?: string; actions: ExchangeActions; agent: string; loopTitles: string[] }) {
   const [shown, setShown] = useState<number | null>(null);
   // (a report or Relay's request is one line; the whole of it opens under it)
   const [whole, setWhole] = useState(false);
@@ -252,7 +274,7 @@ function OpeningView({ opening, queued, actions, agent, loopTitles }: { opening:
   const images = Array.isArray(opening.item.payload.images) ? (opening.item.payload.images as { mimeType: string; data: string }[]) : [];
   const files = Array.isArray(opening.item.payload.files) ? (opening.item.payload.files as { path: string; name: string }[]) : [];
   return (
-    <div className="k-you">
+    <div className={queued ? 'k-you k-you-queued' : 'k-you'}>
       {opening.answering ? (
         <span className="k-you-re" title={opening.answers && opening.answers.length > 1 ? `${agent}’s ${opening.answering}` : opening.answering}>
           ↩ Answering {agent}: {opening.answering}
@@ -289,7 +311,25 @@ function OpeningView({ opening, queued, actions, agent, loopTitles }: { opening:
         </div>
       ) : null}
       {shown !== null && images[shown] ? <Lightbox images={images} at={shown} onAt={setShown} /> : null}
-      <span className="k-you-t">{queued ? 'Waiting to send' : clock(opening.item.createdAt)}</span>
+      {queued ? (
+        // (waiting: not filled, a dashed edge, and what it waits for; Edit puts it back in the box, Cancel takes it back)
+        <span className="k-you-t k-you-wait">
+          <span className="codicon codicon-clock" aria-hidden="true" />
+          {queuedSaid(agent)}
+          {turnId && actions.takeBack ? (
+            <>
+              <Button variant="quiet" size="sm" onClick={() => actions.takeBack?.(turnId, true)}>
+                Edit
+              </Button>
+              <Button variant="quiet" size="sm" onClick={() => actions.takeBack?.(turnId, false)}>
+                Cancel
+              </Button>
+            </>
+          ) : null}
+        </span>
+      ) : (
+        <span className="k-you-t">{clock(opening.item.createdAt)}</span>
+      )}
     </div>
   );
 }
@@ -524,12 +564,76 @@ export function noticeSaid(item: Item): string {
   return known ? `${known}${reason ? `: ${reason}` : detail ? `: ${detail}` : ''}` : detail || kind;
 }
 
-/** What the reply changed, one line opened to its files; "Nothing changed" when it changed nothing. */
-function Files({ exchange, actions, quiet }: { exchange: Exchange; actions: ExchangeActions; quiet: boolean }) {
+/**
+ * The foot of a reply, one line that never wraps (the owner, 2026-11-30, docs/design/mockups/question-cards.html, C):
+ * the links Relay adds from what the reply's Relay calls touched (`linksOf`; at most three, then "+N"), "Nothing
+ * changed" when it changed nothing, and at its end "Copy reply", which copies the whole reply as it was written.
+ */
+function ReplyFoot({ exchange, actions, quiet, answer }: { exchange: Exchange; actions: ExchangeActions; quiet: boolean; answer: { current: HTMLDivElement | null } }) {
+  const links = actions.linkOf ? linksOf(exchange.touched, (link) => !!actions.linkOf?.(link)).flatMap((link) => ((shown) => (shown ? [shown] : []))(actions.linkOf?.(link))) : [];
+  // (a report or Relay's own request ends without one: it is not the owner's own question)
+  const nothing = !exchange.edits.length && !quiet && !exchange.failure && exchange.turn?.state !== 'stopped';
+  const words = replyText(exchange);
+  if (!links.length && !nothing && !words) {
+    return null;
+  }
+  const shown = links.slice(0, LINKS_SHOWN);
+  return (
+    <div className="c-foot">
+      {links.length ? (
+        <div className="c-links" aria-label="Where this is in Relay">
+          {shown.map((link) => (
+            <a key={link.label} href="#" className={`k-ev c-chip ${link.word ? `c-${link.tone ?? 'quiet'}` : 'c-go'}`} onClick={(event) => (event.preventDefault(), link.open())}>
+              {link.word ? <i aria-hidden="true" /> : null}
+              <span>{link.label}</span>
+              {link.word ? <span className="c-st">{link.word}</span> : <span className="c-arrow" aria-hidden="true">→</span>}
+            </a>
+          ))}
+          {links.length > shown.length ? <span className="k-ev c-chip c-more">+{links.length - shown.length}</span> : null}
+        </div>
+      ) : null}
+      {nothing ? <span className="k-foot">Nothing changed</span> : null}
+      <span className="k-grow" />
+      {words ? <CopyReply text={words} answer={answer} /> : null}
+    </div>
+  );
+}
+
+/** How long "Copied" shows after a reply was copied. */
+export const COPIED_MS = 2000;
+
+/** Copies a reply's whole text; where writing to the clipboard is refused, its text is selected instead, to copy by hand. */
+function CopyReply({ text, answer }: { text: string; answer: { current: HTMLDivElement | null } }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const select = () => {
+    const box = answer.current;
+    const selection = typeof window === 'undefined' ? null : window.getSelection();
+    if (box && selection) {
+      selection.selectAllChildren(box);
+    }
+  };
+  const copy = () => {
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    if (!clipboard?.writeText) {
+      return select();
+    }
+    void clipboard.writeText(text).then(() => setCopied(true), select);
+  };
+  return <IconButton icon={copied ? 'check' : 'copy'} label="Copy reply" title={copied ? 'Copied' : 'Copy reply'} size="sm" className="c-copy" onClick={copy} />;
+}
+
+/** What the reply changed, one line opened to its files. */
+function Files({ exchange, actions }: { exchange: Exchange; actions: ExchangeActions }) {
   const { edits } = exchange;
   if (!edits.length) {
-    // (a report or Relay's own request ends without one: it is not the owner's own question)
-    return quiet || exchange.failure || exchange.turn?.state === 'stopped' ? null : <div className="k-foot">Nothing changed</div>;
+    return null;
   }
   const added = edits.reduce((sum, file) => sum + (file.added ?? 0), 0);
   return (

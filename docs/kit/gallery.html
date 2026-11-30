@@ -12059,6 +12059,380 @@ button.k-tl-who:hover {
   overflow-y: auto;
   min-height: 0;
 }
+
+/* A question in Needs you, as a small card of one height (the owner, 2026-11-30, docs/design/mockups/question-cards.html,
+   A): who asks, its slice or chat, two lines of the question and how long ago. No answers on it: a click opens the
+   whole question in the side drawer. */
+.q-card {
+  height: 114px;
+  width: 100%;
+  box-sizing: border-box;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+.q-card:hover {
+  border-color: var(--k-ac);
+}
+.q-card:hover .q-title {
+  text-decoration: underline;
+}
+.q-card:focus-visible {
+  outline: 2px solid var(--k-accent-line);
+  outline-offset: 2px;
+}
+.q-card > .k-acard-head {
+  flex: none;
+}
+.q-n {
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  color: var(--k-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.q-card .k-acard-where {
+  white-space: nowrap;
+}
+.q-title {
+  flex: none;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.q-card > .k-acard-q {
+  -webkit-line-clamp: 2;
+  flex: none;
+}
+
+/* The whole question in the side drawer: nothing cut, its paragraphs and lists as written, its answers full width */
+.q-from {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.q-from b {
+  color: var(--k-fg);
+  font-weight: 600;
+  font-size: var(--k-t-md);
+}
+.q-from .q-where {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.q-ask {
+  max-width: 76ch;
+  gap: var(--k-s-3);
+  padding: var(--k-s-4);
+}
+.q-full {
+  font-weight: 400;
+  font-size: var(--k-t-read);
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.q-full p,
+.q-full ul,
+.q-full ol {
+  margin: 0;
+}
+.q-full > p:first-child {
+  font-weight: 600;
+}
+.q-full ul,
+.q-full ol {
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.q-ask .k-ask-opt {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: var(--k-t-read);
+  overflow-wrap: anywhere;
+}
+.q-own-l {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  margin-top: 2px;
+}
+.q-own {
+  align-items: flex-end;
+}
+.q-own textarea.k-input {
+  min-height: 58px;
+  padding: 8px 10px;
+  resize: vertical;
+  line-height: 1.45;
+  font-family: inherit;
+}
+.q-ask .k-rev-q {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.q-ask .k-rev-row {
+  width: 100%;
+}
+.q-hint {
+  font-size: var(--k-t-sm);
+  color: var(--k-faint);
+  max-width: 76ch;
+  margin: 0;
+}
+
+/* A drawer's foot: a line on what its button does, then its buttons, at the right */
+.k-slide-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding: var(--k-s-3) var(--k-s-5);
+  border-top: 1px solid var(--k-line);
+  background: var(--r-bg);
+}
+.k-slide-foot-says {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  min-width: 0;
+}
+
+/* Removing a project (the owner, 2026-11-30, docs/design/mockups/question-cards.html, B): what is never touched, what
+   is stopped first, what goes either way, and Relay's own data, kept or deleted */
+.rm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-5);
+  max-width: 76ch;
+}
+.rm-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+}
+.rm-path {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  color: var(--k-fg);
+  overflow-wrap: anywhere;
+}
+.rm-safe {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 2px var(--k-s-2);
+  align-items: start;
+  padding: var(--k-s-3) var(--k-s-4);
+  border: 1px solid color-mix(in srgb, var(--k-done) 40%, var(--k-line));
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--k-done) 6%, var(--k-raised));
+}
+.rm-safe svg {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--k-done);
+}
+.rm-safe span {
+  grid-column: 2;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.rm-list {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+}
+.rm-li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--k-s-3);
+  padding: var(--k-s-2) var(--k-s-4);
+  align-items: baseline;
+}
+.rm-li + .rm-li {
+  border-top: 1px solid var(--k-line);
+}
+.rm-li small {
+  grid-column: 1;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.rm-li .rm-size {
+  grid-row: 1;
+  grid-column: 2;
+  font-variant-numeric: tabular-nums;
+  color: var(--k-muted);
+  white-space: nowrap;
+}
+.rm-li .rm-n {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+  margin-right: var(--k-s-2);
+}
+.rm-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rm-type {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--k-s-3);
+  border: 1px solid color-mix(in srgb, var(--k-bad) 45%, var(--k-line));
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--k-bad) 6%, transparent);
+}
+.rm-type label {
+  font-size: var(--k-t-sm);
+  color: var(--k-fg);
+}
+.rm-type .k-input {
+  flex: none;
+  max-width: 260px;
+}
+.rm-none {
+  margin: 0;
+  padding: var(--k-s-3) var(--k-s-4);
+  border: 1px dashed var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  color: var(--k-muted);
+}
+/* In the project menu: each project's "…" at its right, where its shortcut is, shown on hover or focus; and the
+   projects removed with their data kept, each with "Add it again" */
+.rm-row {
+  position: relative;
+}
+.rm-row > .k-menu {
+  position: absolute;
+  right: var(--k-s-1);
+  top: 50%;
+  transform: translateY(-50%);
+  visibility: hidden;
+}
+.rm-row:hover > .k-menu,
+.rm-row:focus-within > .k-menu {
+  visibility: visible;
+}
+.rm-row:hover kbd,
+.rm-row:focus-within kbd {
+  visibility: hidden;
+}
+.rm-menu-sep {
+  padding: 6px var(--k-s-2) 2px;
+  font-size: var(--k-t-xs);
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--k-faint);
+}
+.rm-gone {
+  cursor: default;
+}
+.rm-gone:hover {
+  background: none;
+}
+.rm-gone .k-pmark {
+  opacity: 0.55;
+}
+
+/* The foot of a reply, one line that never wraps (C): the links Relay adds from what the reply's Relay calls
+   touched, "Nothing changed", and "Copy reply" at its end */
+.c-foot {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--k-s-2);
+  min-width: 0;
+  margin-top: var(--k-s-2);
+}
+.c-links {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.c-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  text-decoration: none;
+  color: var(--k-fg);
+  font-size: var(--k-t-sm);
+  cursor: pointer;
+}
+.c-chip > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.c-chip:hover {
+  border-color: var(--k-c);
+}
+.c-chip:focus-visible {
+  outline: 2px solid var(--k-accent-line);
+  outline-offset: 1px;
+}
+.c-work {
+  --k-c: var(--k-work);
+}
+.c-done {
+  --k-c: var(--k-done);
+}
+.c-needs {
+  --k-c: var(--k-needs);
+}
+.c-bad {
+  --k-c: var(--k-bad);
+}
+.c-quiet,
+.c-go,
+.c-more {
+  --k-c: var(--k-faint);
+}
+.c-st {
+  color: var(--k-muted);
+  flex: none;
+}
+.c-arrow {
+  color: var(--k-faint);
+  flex: none;
+}
+.c-more {
+  flex: none;
+  color: var(--k-muted);
+  cursor: default;
+}
+.c-foot > .k-foot {
+  flex: none;
+  white-space: nowrap;
+}
+.c-copy {
+  opacity: 0.45;
+}
+.c-copy:hover,
+.c-copy:focus-visible {
+  opacity: 1;
+}
 </style>
 <style>
 :root{--vscode-foreground:#3b3b3b;--vscode-descriptionForeground:#6a6a6a;--vscode-sideBar-background:#f8f8f8;--vscode-editor-background:#ffffff;--vscode-widget-border:#e5e5e5;--vscode-errorForeground:#c72e2e;--vscode-charts-blue:#1a85ff;--vscode-charts-yellow:#9a6700;--vscode-charts-green:#2e8540;--vscode-input-background:#ffffff;--vscode-input-foreground:#3b3b3b;--vscode-textLink-foreground:#005fb8;--vscode-button-foreground:#ffffff;--kg-page:#f3f3f5;--accent:#5b5bd6;--vscode-font-family:-apple-system,"Segoe UI",system-ui,sans-serif}

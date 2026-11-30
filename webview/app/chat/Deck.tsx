@@ -55,8 +55,8 @@ const idOf = (item: Item) => String(item.payload.questionId ?? item.itemId);
 /** An answer in words: the picked answer's own, or what the owner typed. */
 export const answerSaid = (item: Item, answer: DeckAnswer | undefined): string | undefined => (!answer ? undefined : 'text' in answer ? answer.text : (optionsOf(item).find((option) => option.id === answer.optionId)?.label ?? answer.optionId));
 
-/** Decks under way, by their first question: what was answered so far is kept while the owner looks elsewhere in Relay. */
-const KEPT = new Map<string, DeckState>();
+/** Decks under way, by their first question: what was answered so far is kept while the owner looks elsewhere in Relay (the chat's deck and the question drawer's are one). */
+export const KEPT = new Map<string, DeckState>();
 
 export function Deck({ questions, agent, onSend, initial }: { questions: Item[]; agent: string; onSend(answers: ReturnType<typeof deckSent>): void; /** Where it starts (a test, the gallery); left out, where the owner left it. */ initial?: DeckState }) {
   const ids = questions.map(idOf);

@@ -105,6 +105,10 @@ contextBridge.exposeInMainWorld('relayApp', {
     switchTo(to: string, open?: string) {
       ipcRenderer.send('relay-switch', to, open);
     },
+    // ("Add it again": a project removed with its data kept, by its folder)
+    addAgain(root: string) {
+      ipcRenderer.send('relay-add-again', root);
+    },
     add() {
       ipcRenderer.send('relay-add-project');
     },

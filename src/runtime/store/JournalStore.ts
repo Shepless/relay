@@ -347,6 +347,25 @@ export class JournalStore {
     return this.core.all<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'queued' ORDER BY ordinal`, sessionId);
   }
 
+  /**
+   * Takes back a message that is still waiting to be sent (its turn `queued`): the turn and what it holds go, and the
+   * message's text is given back. Undefined when it is no longer waiting (it was sent the moment before).
+   */
+  dropQueued(sessionId: string, turnId: string): string | undefined {
+    return this.core.transaction(() => {
+      const turn = this.getTurn(turnId);
+      if (!turn || turn.sessionId !== sessionId || turn.state !== 'queued') {
+        return undefined;
+      }
+      const message = this.listTurnItems(turnId).find((item) => item.kind === 'user_message');
+      this.core.run('DELETE FROM items WHERE turn_id = ?', turnId);
+      this.core.run('DELETE FROM turns WHERE id = ?', turnId);
+      this.core.emit({ table: 'turns', op: 'update', id: turnId, sessionId });
+      this.core.emit({ table: 'items', op: 'update', id: message?.itemId ?? turnId, sessionId, kind: 'user_message' });
+      return typeof message?.payload.text === 'string' ? message.payload.text : '';
+    });
+  }
+
   runningTurn(sessionId: string): Turn | undefined {
     return this.core.get<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'running'`, sessionId);
   }

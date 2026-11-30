@@ -37,9 +37,12 @@ import { ProjectPage } from './Project';
 import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
 import { AllHome } from './AllHome';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
-import { initialsOf, projectsApi, useProjects } from '../projects';
+import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
+import { RemoveDrawer } from './Remove';
 import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
-import { chatRows, deletedSaid, entriesOf, listedKeys, oldChats, worksOn, type SliceEntry } from './model';
+import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, worksOn, type SliceEntry } from './model';
+import type { ReplyLink } from '../../../src/shared/touched';
+import type { LinkShown } from '../chat/Exchange';
 
 export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
 /**
@@ -55,6 +58,19 @@ export const HOME_ACROSS = 'Home';
 export const LISTED: Section[] = ['agents', 'usage', 'knowledge'];
 /** The sections drawn on the whole middle, what is opened on them sliding over their right (the owner, 2026-11-27). */
 export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
+
+/** Whether a line the main process says once has not been said in this window yet (kept for the window's session). */
+function saidOnce(at: number): boolean {
+  try {
+    if (sessionStorage.getItem('relay.said') === String(at)) {
+      return false;
+    }
+    sessionStorage.setItem('relay.said', String(at));
+  } catch {
+    // (nowhere to remember it: said, perhaps again after a reload)
+  }
+  return true;
+}
 
 /** Below this, Relay is beside the code: one column, the sections as a row, an item opening over its list. */
 export const NARROW_PX = 860;
@@ -335,6 +351,15 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const update = useUpdate();
   const [place, setPlace] = useState<Place>(() => (every ? START : placeOf(opensAt)));
   const projects = useProjects();
+  // Removing a project (B): the drawer, for this project or one picked from the project menu's "…"
+  const [removing, setRemoving] = useState<string | null>(null);
+  // (what was done when a project was removed: said once, by the window that loads after; `saidOnce` keeps it to once)
+  const lastRemoved = projects?.said;
+  useEffect(() => {
+    if (lastRemoved && saidOnce(lastRemoved.at)) {
+      feedback.done(lastRemoved.text);
+    }
+  }, [lastRemoved?.at]);
   const switchTo = (to: string, at?: string) => projectsApi()?.switchTo(to, at);
   // Home's panels: which are closed, remembered while moving around and for the next time Relay is opened
   const panels = usePanels(HOME_CLOSED);
@@ -592,8 +617,30 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // "Chat with it", on an agent's page: a chat with that agent alone, opened in place (kept under Earlier chats once it holds something)
   const chatWith = (name: string) =>
     void bridge.request('agent.chat', { agentName: name, cwd: setup.setup?.root ?? '' }).then((answer) => (answer.ok ? open({ kind: 'chat', id: answer.value.id }) : feedback.tell(answer)));
+  // (a link under a reply: its name and how it stands now, from the same plan every screen reads; none when it is gone)
+  const milestonesNow = plan.plan?.milestones;
+  const linkOf = useCallback(
+    (link: ReplyLink): LinkShown | undefined => {
+      const said = replyLinkSaid(link, milestonesNow ?? [], entries);
+      if (!said) {
+        return undefined;
+      }
+      const milestoneId = link.to === 'milestone' || link.to === 'release' ? (milestoneByRef(milestonesNow ?? [], link.to === 'milestone' ? link.id : link.milestone)?.id ?? '') : '';
+      const open = (): void =>
+        link.to === 'slice'
+          ? setPlace((current) => go.jump(current, 'slices', { kind: 'slice', specPath: entries.find((entry) => replyLinkSaid(link, milestonesNow ?? [], [entry]))?.slice.specPath ?? link.specPath, tab: 'overview' }))
+          : link.to === 'milestone' || link.to === 'release'
+            ? setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id: milestoneId }))
+            : link.to === 'topic'
+              ? setPlace((current) => go.jump(current, 'knowledge', { kind: 'topic', name: link.name }))
+              : setPlace((current) => go.section(current, link.to === 'run' ? 'product' : link.to));
+      return { ...said, open };
+    },
+    [entries, milestonesNow],
+  );
   const inside = useMemo(
     () => ({
+      linkOf,
       started: (id: string) => setPlace((current) => go.swap(current, { kind: 'chat', id })),
       // (a note from Relay about agent files that cannot be read: Agents is where they are)
       openAgents: () => setPlace((current) => go.section(current, 'agents')),
@@ -608,7 +655,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       },
       sliceCard,
     }),
-    [sliceCard],
+    [sliceCard, linkOf],
   );
 
   const hasList = LISTED.includes(place.section);
@@ -658,7 +705,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} />;
       }
       if (place.section === 'settings') {
-        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
+        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} onRemove={projectId ? () => setRemoving(projectId) : undefined}
         />;
       }
       const nothing: Partial<Record<Section, string>> = {
@@ -934,6 +981,15 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           )}
         </SlideOver>
       ) : null}
+      {removing ? (
+        <RemoveDrawer
+          key={removing}
+          bridge={removing === projectId ? bridge : (bridgeTo(removing) ?? bridge)}
+          name={projects?.projects.find((row) => row.id === removing)?.name ?? projectName ?? 'this project'}
+          onClose={() => setRemoving(null)}
+          onDone={(text) => (setRemoving(null), feedback.done(text))}
+        />
+      ) : null}
       {panelOf ? (
         <SlideOver key={panelOf.kind === 'slice' ? panelOf.specPath : panelOf.id} label={panelOf.kind === 'slice' ? 'Slice' : 'Milestone'} onClose={() => setPlace(go.unpick)}>
           {(slots) => (
@@ -983,7 +1039,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       <nav className="rl-rail" aria-label="Relay sections">
         {/* (in the app, the sidebar begins with the project it shows, and switches to another or to every project) */}
         {projects?.projects.length ? (
-          <ProjectSwitch now={projects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} />
+          <ProjectSwitch now={projects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} onRemove={(id) => setRemoving(id)} onAddAgain={(root) => projectsApi()?.addAgain?.(root)} />
         ) : IN_APP && projectName ? (
           <div className="rl-project" title={setup.setup?.root ?? projectName}>
             <span className="rl-av" aria-hidden="true">

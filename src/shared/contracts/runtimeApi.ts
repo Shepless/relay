@@ -183,6 +183,11 @@ export const runtimeRequests = {
   /** Interrupts a working agent with a message: it stops where it is, reads the message next, and carries on with its task. */
   'session.interrupt': { params: z.object({ sessionId, text: z.string(), images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(), files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional() }), result: turnSchema },
   'session.stop': { params: sessionOnly, result: z.object({ stopped: z.boolean() }) },
+  /**
+   * Takes back a message of the owner's that is still waiting to be sent ("Edit", "Cancel" on it): it leaves the chat
+   * and its text is given back. Refused once it has been sent.
+   */
+  'session.takeBack': { params: z.object({ sessionId, turnId: z.string().min(1) }), result: z.object({ text: z.string() }) },
   /** Lets turns that a stop or a restart left queued run. */
   'session.continue': { params: sessionOnly, result: z.object({ waiting: z.number() }) },
   'session.answer': {

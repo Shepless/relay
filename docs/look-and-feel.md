@@ -103,6 +103,16 @@ One page for the project (the mock-up: `docs/design/mockups/first-use-fixes.html
   question Lead itself asks is in the conversation only; it adds one to the count on the rail's Project.
 - **Earlier chats** opens in the side panel: the old chats, one line each (a name and when), with no state, and
   "Delete chats older than a week" at its foot. A chat opened from it takes the middle, with Back.
+- **A question in Needs you is a small card of one height** (the owner, 2026-11-30, the mock-up
+  `docs/design/mockups/question-cards.html`, A): "Question", who asks, where ("M1 · 02", or "Chat" for a chat that
+  builds no slice) and how long ago, the slice's or chat's title, and two lines of the question. Several from one
+  agent at once are one card, "3 questions", with the first one's words. No answers, no box and no buttons on it:
+  anywhere on it opens the whole question in the side drawer. The same card is on Home across every project.
+- **The question drawer** holds the whole question (its paragraphs and lists as written, nothing cut), its answers
+  as full-width rows whose words wrap, and "Or write your own answer" with its own Send. One question is sent the
+  moment an answer is picked. Several are a deck, as the chat's: "2 of 3", Back, Skip or Next, "Your answers", one
+  Send at the end; what was picked is kept if the drawer is closed. Its bar has "Open the slice" or "Open the chat".
+  Answered, the card is gone. A question in a chat stays exactly as it is there.
 
 ### A slice's page
 
@@ -155,6 +165,27 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
 - Then Services, Your data and How it runs, a short part each. What was added lately is not listed here.
 - **A service that did its job and ended (exit code 0) is "Finished"**, quietly. Red is for one that went wrong.
 
+### Removing a project
+
+The owner, 2026-11-30, `docs/design/mockups/question-cards.html`, B. Two quiet ways in: each project's "…" in the
+project menu (it sits where the project's shortcut is, shown while the pointer or the keyboard is on that row; its one
+item is "Remove from Relay…" for that project), and the last row of Settings › General. Both open the same drawer.
+There is no "Remove" at the foot of the project menu: the owner turned that down.
+
+- **Never touched:** the folder, and that nothing in its files changes; what is already merged stays ("19 slices, on
+  main"); Relay removes its own build branches from the project's git.
+- **Stopped first:** each unfinished slice by its tag, with how it stands, then three choices: Keep it for later (the
+  default, and only while Relay's data is kept), Merge what is finished first (only when a slice passed its check and
+  is not merged; the rest go back to Planned; a merge that fails removes nothing and says why), Discard it (back to
+  Planned). Nothing unfinished is said in one dashed line.
+- **Removed either way:** the build copies, with their size.
+- **Relay's own data**, with its size, item by item; Keep (the default) or Delete too. Deleting asks for the
+  project's name to be typed, takes Keep it for later away, and turns the button into the red outline "Remove and
+  delete Relay's data".
+- **Its foot:** where the data is kept, or how much is deleted; Cancel; Remove from Relay.
+- **Afterwards:** the project leaves the rail, one line says what was done and where the kept data is, and the
+  project menu lists it under "Removed · data kept" with "Add it again", which brings everything back as it was.
+
 ### A knowledge topic
 
 - **Its files are a narrow list at the left**, one row each: the file's label (its first heading, else a name from
@@ -196,6 +227,24 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
 - **Where the agent was started fresh** is one quiet line of Relay's across the thread, a rule either side; what
   came before stays above it.
 - **A chat opens at its end**, on the newest message.
+- **The owner's message while it waits to be sent** (queued behind a reply, or until the agent starts) is not
+  filled: a 1px dashed edge in the kit's border colour, its words muted. Its foot, where the time goes, is a small
+  clock and "Waiting to send · sends when Lead finishes" (`queuedSaid`), then two quiet buttons: "Edit" puts its
+  words back in the message box and takes it out of the queue, "Cancel" only takes it out. Sent, it is the usual
+  bubble in place, with its time; nothing moves.
+- **Under a reply, one row that never wraps** (the owner, 2026-11-30, `question-cards.html`, C): the links Relay
+  adds, then "Nothing changed" when the reply changed nothing, then "Copy reply" at the right end. The agent never
+  writes a link: they are made from the Relay calls of that turn that went through (a refused one adds none). One
+  slice started, stopped or queued: that slice with how it stands now ("M1 · 19 · Building", then "Done") and Board;
+  several: Board; items opened to be read: those, at most three, then "+N"; only the whole roadmap read: Roadmap; a
+  milestone planned or changed: that milestone ("M1 Safety fixes · 18 of 19 in"); knowledge changed: its topic; the
+  product started or stopped: Run. A thing that no longer exists is not linked; with no Relay call there is no row.
+  A slice opens its drawer; a milestone, the Roadmap at it. Every agent's chat has them.
+- **"Copy reply"** is a small quiet copy sign, always there at low contrast, full on hover or focus, on every agent
+  reply (never on the owner's message or a notice). It copies the whole reply as it was written, every part of the
+  agent's message in the turn in order, as markdown; never its steps, its links or the line on what changed. Copied,
+  it is a tick, "Copied", for two seconds. Where the clipboard refuses, the reply's text is selected instead. The
+  files a reply changed stay their own box above this row.
 
 ## The pieces
 
@@ -223,7 +272,11 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `RelayNote` | A note from Relay in a conversation: who and when, what it says, its buttons and "Not now"; at rest, one line on what became of it. One that only says what Relay did by itself (a release) has no buttons and no line. |
 | `k-acard` with `k-act-release`, `k-act-limit` | The two newer kinds of card in "Needs you", made of the same pieces as a question's and a failure's: the pill, where, the title, one plain line, and its buttons. A release's notes (or a failed one's output) are folded under the line (`k-fold`). |
 | `k-proj`, `k-conv`, `k-side` | The Project page: its slim top line, the conversation, the narrow column beside it. Classes only. |
-| `k-acard-q`, `k-own`, `k-deck-*`, `k-rev`, `k-answers` | A question on its card (who asks, the question to four lines); the box for the owner's own words with Send; a deck's head, its Back and Next, the answers to look over, and the answers once sent. Classes only; the rows are the chat's own `k-ask-opt`. |
+| `k-acard-q`, `k-own`, `k-deck-*`, `k-rev`, `k-answers` | Who asks and the question's first lines; the box for the owner's own words with Send; a deck's head, its Back and Next, the answers to look over, and the answers once sent. Classes only; the rows are the chat's own `k-ask-opt`. |
+| `q-card`, `q-n`, `q-title`; `q-from`, `q-ask`, `q-full`, `q-own`, `q-hint` | A question in Needs you as a card of one height (`QuestionCard`), and the whole of it in the side drawer (`QuestionDrawer`, webview/app/shell/Questions.tsx). Classes only. |
+| `SlideOver` with `foot` | The side drawer, with a foot under what scrolls: a line on what its button does, then its buttons (`k-slide-foot`). |
+| `rm`, `rm-part`, `rm-safe`, `rm-list`, `rm-li`, `rm-choices`, `rm-type`, `rm-none`; `rm-row`, `rm-menu-sep`, `rm-gone` | Removing a project (`RemoveChoices`, webview/app/shell/Remove.tsx): what is never touched, what is stopped first, what goes either way, Relay's data kept or deleted (the name typed); and in the project menu, each project's "…" where its shortcut is, and the projects removed with their data kept, each with "Add it again". Classes only. |
+| `c-foot`, `c-links`, `c-chip`, `c-copy` | The one row under a reply: the links Relay adds (the chat's result line, made small; three, then "+N") and "Copy reply" at its end. Classes only. |
 | `k-fresh` | The line across a thread where its agent was started fresh. Class only. |
 | `k-files`, `k-flist`, `k-fitem`, `k-fpage` | The files of one thing as a narrow list beside the one that is open (a knowledge topic). Classes only. |
 | `k-missing` | The small mark after a link's words when its file is not there. Class only. |

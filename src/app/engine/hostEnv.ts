@@ -20,7 +20,7 @@ export type MainMessage =
   | { type: 'browser'; path: string }
   | { type: 'terminal'; command: string; cwd: string }
   // (the owner agreed to take this project out of Relay: the main process stops this engine and drops it from the list)
-  | { type: 'removeProject' };
+  | { type: 'removeProject'; /** Relay's data for it goes too, once this engine is gone. */ deleteData?: boolean; /** The line that says what was done. */ said?: string };
 
 /** What the engine can tell the windows and the main process (see main.ts). */
 export interface EngineOut {

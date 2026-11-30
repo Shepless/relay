@@ -12,7 +12,7 @@ import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
-import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, keptHelping, readHelping, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts, type Helping } from './model';
+import { buildTranscript, builtSlice, chatStatus, exchangesOf, folderOf, keptHelping, readHelping, replyText, shownFile, stepOf, took, withOpenQuestionsLast, withoutSummary, workCounts, type Helping } from './model';
 import { ExchangeView, Lightbox, noticeSaid, routeSaid, sameExchange, unsaid } from './Exchange';
 import { mergeTranscript } from './transcript';
 import { slimItem } from '../../../src/shared/slim';
@@ -609,7 +609,8 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     // (its own question: under its answers, a box for the owner's own words, with Send; "Or write your own answer below." is gone)
     assert.match(html, /<\/div><div class="k-own"><input class="k-input k-ask-own" type="text" placeholder="Something else…" aria-label="Your own answer" value=""\/><button type="button" class="k-btn k-btn-sm" disabled="">Send<\/button><\/div><\/div>/);
     assert.doesNotMatch(html, /Or write your own answer below/);
-    assert.equal(count(html, '<button'), 3, 'the only buttons are its answers, and Send for the owner’s own');
+    assert.equal(count(html, '<button'), 4, 'the only buttons are its answers, Send for the owner’s own, and Copy reply at the reply’s foot');
+    assert.equal(count(html, 'aria-label="Copy reply"'), 1);
     // A card that guards something (a decision on a job) takes only its own buttons: no box
     const guard = exchangesOf(buildTranscript([t2], [item('user_message', 't2', { text: 'go' }), ask('open', { gateId: 'g1' })]), null, stepTitle);
     assert.doesNotMatch(renderToStaticMarkup(<ExchangeView exchange={guard[0]} actions={actions} agent="Lead" />), /k-own|k-ask-own/);
@@ -1048,8 +1049,17 @@ suite("The owner's message shows at once (docs/plans/performance.md, item 8)", (
     const turns = [turn('t1', 1, 'user', 'queued')];
     const items = [item('user_message', 't1', { text: 'build the grid' })];
     const html = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, items), null, stepTitle)[0]} actions={actions} agent="Lead" />);
-    assert.match(html, /<div class="k-you">build the grid<span class="k-you-t">Waiting to send<\/span><\/div>/);
+    assert.match(html, /<div class="k-you k-you-queued">build the grid<span class="k-you-t k-you-wait"><span class="codicon codicon-clock" aria-hidden="true"><\/span>Waiting to send · sends when Lead finishes<\/span><\/div>/);
     assert.doesNotMatch(html, /k-reply|k-ev/);
+    // With somewhere to take it back to: Edit and Cancel on the same line; Edit gives its text back to the box, Cancel only takes it back
+    const taken: string[] = [];
+    const withBack = { ...(actions as object), takeBack: (turnId: string, edit: boolean) => void taken.push(`${turnId}:${edit}`) } as never;
+    const waiting = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, items), null, stepTitle)[0]} actions={withBack} agent="Lead" />);
+    assert.match(waiting, /<span class="k-you-t k-you-wait"><span class="codicon codicon-clock" aria-hidden="true"><\/span>Waiting to send · sends when Lead finishes<button type="button" class="k-btn k-btn-quiet k-btn-sm">Edit<\/button><button type="button" class="k-btn k-btn-quiet k-btn-sm">Cancel<\/button><\/span><\/div>/);
+    // Sent, it is the usual bubble in place, its time where the line was, and nothing to take back
+    const sent = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript([turn('t1', 1, 'user', 'running')], items), null, stepTitle)[0]} actions={withBack} agent="Lead" />);
+    assert.match(sent, /<div class="k-you">build the grid<span class="k-you-t">[^<]+<\/span><\/div>/);
+    assert.doesNotMatch(sent, /k-you-queued|Edit<|Cancel<|Waiting to send/);
     // (starting: the message goes by itself when the agent is live; nothing asks the owner to continue)
     assert.deepEqual([chatStatus(session('starting'), turns, items).held, chatStatus(session('starting'), turns, items).queued], [false, 1]);
     // (an agent that is live with a message held, after a stop: that one is the owner's to continue, as before)
@@ -1061,7 +1071,7 @@ suite("The owner's message shows at once (docs/plans/performance.md, item 8)", (
     const asked = item('user_message', 't1', { text: 'build the grid' });
     const failed = item('notice', 't1', { noticeKind: 'runner_start_failed', text: 'spawn claude-code-acp ENOENT.', unsent: true, tried: 2 });
     const html = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, [asked, failed]), null, stepTitle)[0]} actions={actions} agent="Lead" />);
-    assert.match(html, /Waiting to send<\/span><\/div><div class="k-ev k-ev-bad"><i aria-hidden="true"><\/i><span>Relay tried twice to start this chat&#x27;s AI tool and it did not start: spawn claude-code-acp ENOENT\. Your message is kept: it is sent when the chat&#x27;s agent is started again\.<\/span><\/div>/);
+    assert.match(html, /Waiting to send · sends when Lead finishes<\/span><\/div><div class="k-ev k-ev-bad"><i aria-hidden="true"><\/i><span>Relay tried twice to start this chat&#x27;s AI tool and it did not start: spawn claude-code-acp ENOENT\. Your message is kept: it is sent when the chat&#x27;s agent is started again\.<\/span><\/div>/);
     assert.doesNotMatch(html, /Retry|Try again/);
     assert.equal(noticeSaid(item('notice', 't1', { noticeKind: 'resume_busy', unsent: true, tried: 1 })), "Relay tried once to start this chat's AI tool and it did not start: its earlier conversation is still in use by its AI tool. Your message is kept: it is sent when the chat's agent is started again.");
     // (the same notice with no message waiting is said as it always was)
@@ -1069,9 +1079,63 @@ suite("The owner's message shows at once (docs/plans/performance.md, item 8)", (
     // Its AI tool needs a sign-in first: the ways to sign in, under the message
     const signIn = item('notice', 't1', { noticeKind: 'sign_in_needed', methods: [{ id: 'login', name: 'Log in with your account' }], unsent: true });
     const asks = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, [asked, signIn]), null, stepTitle)[0]} actions={actions} agent="Lead" />);
-    assert.match(asks, /Waiting to send<\/span><\/div><div class="k-ask" role="group" aria-label="Sign in needed">.*<span>Log in with your account<\/span>/);
+    assert.match(asks, /Waiting to send · sends when Lead finishes<\/span><\/div><div class="k-ask" role="group" aria-label="Sign in needed">.*<span>Log in with your account<\/span>/);
     // A notice that is not about this message's start is not drawn under a waiting message (as before)
     const other = renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, [asked, item('notice', 't1', { noticeKind: 'runner_exited' })]), null, stepTitle)[0]} actions={actions} agent="Lead" />);
     assert.doesNotMatch(other, /k-ev|k-ask/);
+  });
+});
+
+suite('The foot of a reply: the links Relay adds, and Copy reply (question-cards.html, C)', () => {
+  const t1 = turn('t1', 1, 'user', 'ended');
+  const actions = { cwd: null, openLink: () => undefined, openFile: () => undefined, openDiff: () => undefined, answer: () => undefined } as never;
+  const two = [
+    item('user_message', 't1', { text: 'go' }),
+    item('assistant_message', 't1', { text: 'Slice 19 is building now.\n\n```ts\nconst x = 1;\n```' }),
+    item('tool_call', 't1', { title: 'mcp__relay__slice_build', state: 'completed', rawInput: { slice: '.relay/milestones/M1/19-presence.md' } }),
+    item('assistant_message', 't1', { text: '## Next\n\n- Release Safety fixes' }),
+    item('notice', 't1', { noticeKind: 'touched', touched: [{ kind: 'slice', specPath: '.relay/milestones/M1/19-presence.md' }] }),
+  ];
+
+  test('the text Copy reply copies is every part of the agent\'s message in the turn, as written, in order: never its steps, links or the line on what changed', () => {
+    const [exchange] = exchangesOf(buildTranscript([t1], two), null, stepTitle);
+    assert.equal(replyText(exchange), 'Slice 19 is building now.\n\n```ts\nconst x = 1;\n```\n\n## Next\n\n- Release Safety fixes');
+    assert.deepEqual(exchange.touched, [{ kind: 'slice', specPath: '.relay/milestones/M1/19-presence.md' }]);
+  });
+
+  test('a slice started: its tag and its live word, then Board, on one row with Copy reply at its end; nothing for the notice itself', () => {
+    const [exchange] = exchangesOf(buildTranscript([t1], two), null, stepTitle);
+    let word = 'Building';
+    const linkOf = (link: { to: string }) => (link.to === 'slice' ? { label: 'M1 · 19', word, tone: 'work' as const, open: () => undefined } : { label: 'Board', open: () => undefined });
+    const html = () => renderToStaticMarkup(<ExchangeView exchange={exchange} actions={{ ...(actions as object), linkOf } as never} agent="Lead" />);
+    assert.match(
+      html(),
+      /<div class="c-foot"><div class="c-links" aria-label="Where this is in Relay"><a href="#" class="k-ev c-chip c-work"><i aria-hidden="true"><\/i><span>M1 · 19<\/span><span class="c-st">Building<\/span><\/a><a href="#" class="k-ev c-chip c-go"><span>Board<\/span><span class="c-arrow" aria-hidden="true">→<\/span><\/a><\/div><span class="k-foot">Nothing changed<\/span><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-quiet k-btn-icon k-btn-sm c-copy" aria-label="Copy reply" title="Copy reply"><span class="codicon codicon-copy" aria-hidden="true"><\/span><\/button><\/div>/,
+    );
+    // (the word is read again from the one rule: drawn again, "Building" is "Done")
+    word = 'Done';
+    assert.match(html(), /<span>M1 · 19<\/span><span class="c-st">Done<\/span>/);
+    // (a link to something that no longer exists is not shown)
+    const gone = renderToStaticMarkup(<ExchangeView exchange={exchange} actions={{ ...(actions as object), linkOf: (link: { to: string }) => (link.to === 'slice' ? undefined : { label: 'Board', open: () => undefined }) } as never} agent="Lead" />);
+    assert.doesNotMatch(gone, /M1 · 19/);
+    assert.equal((html().match(/Copy reply/g) ?? []).length, 2, 'one button (its label and its title)');
+  });
+
+  test('more than three links: three, then "+N", on the one row; a reply with no Relay call has no links; the owner\'s message and notices have no Copy reply', () => {
+    const items = [{ kind: 'item', milestone: 'M1' }, { kind: 'item', milestone: 'M2' }, { kind: 'item', milestone: 'M3' }, { kind: 'item', milestone: 'M4' }, { kind: 'item', milestone: 'M5' }];
+    const [many] = exchangesOf(buildTranscript([t1], [item('user_message', 't1', { text: 'where are we?' }), item('assistant_message', 't1', { text: 'Here.' }), item('notice', 't1', { noticeKind: 'touched', touched: items })]), null, stepTitle);
+    const linkOf = (link: { id: string }) => ({ label: link.id, word: 'Planned', tone: 'quiet' as const, open: () => undefined });
+    const html = renderToStaticMarkup(<ExchangeView exchange={many} actions={{ ...(actions as object), linkOf } as never} agent="Lead" />);
+    assert.equal((html.match(/class="k-ev c-chip c-quiet"/g) ?? []).length, 3);
+    assert.match(html, /<span class="k-ev c-chip c-more">\+2<\/span><\/div>/);
+    const [plain] = exchangesOf(buildTranscript([t1], [item('user_message', 't1', { text: 'thanks' }), item('assistant_message', 't1', { text: 'You are welcome.' })]), null, stepTitle);
+    const bare = renderToStaticMarkup(<ExchangeView exchange={plain} actions={{ ...(actions as object), linkOf } as never} agent="Lead" />);
+    assert.doesNotMatch(bare, /c-links/);
+    // (the button is on the agent's reply only: once, after the reply's text, never in the owner's message)
+    assert.equal((bare.match(/aria-label="Copy reply"/g) ?? []).length, 1);
+    assert.ok(bare.indexOf('aria-label="Copy reply"') > bare.indexOf('You are welcome.'));
+    assert.ok(bare.indexOf('k-you') < bare.indexOf('You are welcome.'));
+    const note = exchangesOf(buildTranscript([], [item('notice', null, { noticeKind: 'fresh_start', agent: 'Lead', by: 'owner' })]), null, stepTitle);
+    assert.doesNotMatch(renderToStaticMarkup(<ExchangeView exchange={note[0]} actions={actions} agent="Lead" />), /Copy reply/);
   });
 });

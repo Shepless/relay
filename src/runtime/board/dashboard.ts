@@ -155,6 +155,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
   /** When each thing was asked: what is asked after a chat was marked done is not dismissed with it. */
   const askedAt = new Map<NeedsYou, number>();
   const ask = (need: NeedsYou, at: number) => {
+    need.at = at;
     needsYou.push(need);
     askedAt.set(need, at);
   };
@@ -286,6 +287,13 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       for (const run of mineRuns) {
         for (const gate of store.listRunGates(run.id).filter((candidate) => candidate.state === 'open')) {
           ask({ chatId: session.id, kind: 'decision', text: firstLine(gate.question, 160), agent: session.agentName, sessionId: session.id, runId: run.id, questionId: null, gateId: gate.id, options: gate.options.map((option) => ({ id: option, label: option })) }, gate.createdAt);
+        }
+      }
+      // (a chat that builds a slice: what is asked in it, by it or by its helpers, is that slice's)
+      const builds = [...mineRuns].reverse().find((run) => !!run.specPath)?.specPath;
+      if (builds) {
+        for (const need of needsYou.slice(before)) {
+          need.specPath = builds.replace(/\\/g, '/');
         }
       }
       return {

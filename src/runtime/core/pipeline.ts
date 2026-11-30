@@ -384,6 +384,33 @@ export class Pipeline {
     return { runId: begun.data.runId };
   }
 
+  /**
+   * Merges a slice that passed its check, now, through its normal merge (the owner removes the project and asked for
+   * what is finished to be merged first). Null once it is merged; else why not, in a plain sentence. A slice that
+   * waits to try again, or for usage, is let go first; one held for the owner or stopped is not merged.
+   */
+  async mergeNow(sliceId: string): Promise<string | null> {
+    const events = this.log.of(sliceId);
+    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun').at(-1);
+    if (!begun || !approvedOf(events)) {
+      return 'it has not passed its check';
+    }
+    const state = stateOf(events);
+    if (state === 'merged' || state === 'released') {
+      return null;
+    }
+    const held = heldOf(events);
+    if (held && held.kind !== 'retrying' && held.kind !== 'usage') {
+      return held.text;
+    }
+    if (held) {
+      this.log.add(sliceId, 'released', { why: 'merged before the project is removed from Relay' }, begun.data.runId);
+    }
+    await this.advance(sliceId);
+    const after = this.log.of(sliceId);
+    return stateOf(after) === 'merged' || stateOf(after) === 'released' ? null : (heldOf(after)?.text ?? 'it could not be merged');
+  }
+
   /** The owner says to try a held slice again, from where it is. False when nothing holds it for them. */
   retry(sliceId: string, why = ''): boolean {
     const events = this.log.of(sliceId);

@@ -34,6 +34,8 @@ export interface ChatInside {
   openSliceOfRun?(runId: string): void;
   /** A slice started from a chat, as its card in the reply (stage 2, B.3). */
   sliceCard?(specPath: string): ReactNode;
+  /** A link under a reply, as it reads now (see `ExchangeActions.linkOf`). */
+  linkOf?: ExchangeActions['linkOf'];
   /** Agents, where a note from Relay about agent files leads. */
   openAgents?(): void;
 }
@@ -50,6 +52,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
   // (renaming is under More: the name being typed, while it is)
   const [renaming, setRenaming] = useState<string | undefined>();
+  // (a message waiting to be sent, taken back to be edited: its text, back in the message box)
+  const [putBack, setPutBack] = useState<{ text: string; at: number } | undefined>();
   const [pane, setPane] = useState<string | undefined>();
   const [narrow, setNarrow] = useState(false);
   // (the step last picked in the job strip: several runs of the tests all open the job, only that one shows as chosen)
@@ -209,6 +213,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const cwd = data?.session.cwd ?? null;
   const agentName = data?.session.agentName;
   const sliceCard = inside?.sliceCard;
+  const linkOf = inside?.linkOf;
   const exchangeActions = useMemo<ExchangeActions>(() => {
     const now = () => acts.current as ExchangeActions;
     return {
@@ -217,6 +222,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       workers,
       ...helping,
       sliceCard,
+      linkOf,
       openSlice: (specPath) => now().openSlice?.(specPath),
       openSliceOfRun: (runId) => now().openSliceOfRun?.(runId),
       openLink: (href) => now().openLink(href),
@@ -224,6 +230,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       openDiff: (path) => now().openDiff(path),
       answer: (questionId, answer) => now().answer(questionId, answer),
       answers: (answers) => now().answers?.(answers),
+      takeBack: (turnId, edit) => now().takeBack?.(turnId, edit),
       note: (id, action) => now().note?.(id, action),
       signIn: (methodId) => now().signIn?.(methodId),
       openChat: (id) => now().openChat?.(id),
@@ -232,7 +239,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       openJob: (runId) => now().openJob?.(runId),
       preview: (path) => now().preview?.(path),
     };
-  }, [cwd, agentName, workers, helping, sliceCard]);
+  }, [cwd, agentName, workers, helping, sliceCard, linkOf]);
 
   const say = (answer: Parameters<typeof feedback.tell>[0]) => feedback.tell(answer);
 
@@ -256,6 +263,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     openSlice: inside?.openSlice,
     openSliceOfRun: inside?.openSliceOfRun,
     sliceCard: inside?.sliceCard,
+    linkOf: inside?.linkOf,
     cwd: session.cwd,
     openLink: (href) => {
       if (isWebLink(href)) {
@@ -284,6 +292,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     },
     // (the deck's Send: every answer in one request, so the agent is told them together)
     answers: (answers) => void bridge.request('session.answers', { sessionId, answers }).then(say),
+    // (Edit or Cancel on a message still waiting to be sent: it leaves the chat; edited, its text is in the box again)
+    takeBack: (turnId, edit) => void bridge.request('session.takeBack', { sessionId, turnId }).then((answer) => (answer.ok ? (edit ? setPutBack({ text: answer.value.text, at: Date.now() }) : undefined) : say(answer))),
     // (a button of one of Relay's notes: done by the host, which then says on the note what was chosen; agent files are looked at under Agents)
     note: (id, action) => (action === 'team' ? inside?.openAgents?.() : void bridge.host('host.note.act', { id, action }).then(say)),
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
@@ -466,6 +476,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         waitingOn={waitingOn}
         options={shownOptions}
         initialDraft={data.draft}
+        put={putBack}
         onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
         onSend={(text, images, files) => {
           stick.current = true;

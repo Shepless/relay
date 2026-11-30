@@ -1040,6 +1040,40 @@ export class Worktrees {
   }
 
   /**
+   * A copy let go when its project is removed from Relay: what runs from it is stopped, its folder goes and git
+   * forgets it. Nothing is carried anywhere, so nothing in the project's folder changes. `kept`: its work was saved
+   * with Relay's data to come back (`keepCopy` in src/app/engine/removal.ts), so its record stays as it is and its
+   * branch and pin are left for the caller; otherwise it is removed with its branch.
+   */
+  async letGo(id: string, kept = false): Promise<void> {
+    const { git } = this.deps;
+    const worktree = this.get(id);
+    if (!worktree || worktree.state === 'removed') {
+      return;
+    }
+    await this.leaving?.(worktree.path).catch(() => undefined);
+    await this.queued(worktree.repoRoot, async () => {
+      await git.run(worktree.repoRoot, ['worktree', 'remove', '--force', worktree.path]);
+      await fs.promises.rm(worktree.path, { recursive: true, force: true });
+      await git.run(worktree.repoRoot, ['worktree', 'prune']);
+      if (!kept) {
+        await git.run(worktree.repoRoot, ['branch', '-D', worktree.branch]);
+      }
+    });
+    if (kept) {
+      return;
+    }
+    await this.deps.changes.unpin(worktree.repoRoot, `worktrees/${id}`);
+    this.deps.core.run('UPDATE worktrees SET removed_at = ? WHERE id = ?', this.deps.core.clock.now(), id);
+    if (worktree.state === 'ready' || worktree.state === 'failed') {
+      this.move(id, 'removed');
+    } else {
+      this.deps.core.run("UPDATE worktrees SET state = 'removed' WHERE id = ?", id);
+    }
+    this.note(worktree, 'copy', 'copy_removed', 'Removed the copy and its branch: the project was removed from Relay', { ref: worktree.branch });
+  }
+
+  /**
    * The user's changes to these files, each combined with the job's version of it (three ways, from
    * the commit both started at), when every one combines without overlapping. Undefined otherwise:
    * an overlap, a file that is new or gone on either side, or one that is not plain text.

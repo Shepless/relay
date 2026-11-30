@@ -4,6 +4,9 @@ import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contrac
 import { PHASE_WORD, SIDE_REQUESTS, type SliceEvent } from '../../../src/shared/contracts/slices';
 import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, milestoneStanding, slicePhase, sliceWaits, type Need, type NeedKind } from '../../../src/shared/needs';
 import { chatTitle } from '../../../src/shared/title';
+import type { ReplyLink } from '../../../src/shared/touched';
+import { numberOf, tagOf } from '../../../src/shared/sliceTag';
+import type { DeckAsk } from '../next/Needs';
 
 /**
  * The phases of a slice, and the only words for where it is (docs/look-and-feel.md). "Check" is the independent check
@@ -44,6 +47,8 @@ export interface QuestionAsk {
   options: { id: string; label: string; description?: string }[];
   pick(optionId: string): void;
   say?(text: string): void;
+  /** When it was asked. */
+  at?: number;
 }
 
 export interface SliceEntry {
@@ -56,16 +61,16 @@ export interface SliceEntry {
   /** When it last moved, when that is known. */
   at: number | null;
   /** Something an agent of its job asks the owner: the slice waits for that answer, whatever else its record says. */
-  question?: { key: string; title: string; meta?: string; actions: { label: string; run(): void }[]; open?(): void; chat?: { sessionId: string; questionId: string | null }; /** The question, to answer in place (see `InboxRow.ask`). */ ask?: QuestionAsk; /** Several questions at once: how many. Answered together, in the chat they were asked in. */ deck?: number };
+  question?: { key: string; title: string; meta?: string; actions: { label: string; run(): void }[]; open?(): void; chat?: { sessionId: string; questionId: string | null }; /** The question, to answer in place (see `InboxRow.ask`). */ ask?: QuestionAsk; /** Several questions at once: how many. Answered together, in the chat they were asked in. */ deck?: number; /** Those questions, each whole, to answer together (see `InboxRow.deckAsk`). */ deckAsk?: DeckAsk };
 }
 
 /**
  * Each slice with the question its own chat is asking the owner, when there is one: such a slice needs them
  * (to answer), and says that, not "Failed" or "Build". The questions left over belong to no slice.
  */
-export function withQuestions<Row extends NonNullable<SliceEntry['question']> & { chat?: { chatId?: string; runId?: string | null; asks?: boolean } }>(entries: SliceEntry[], rows: Row[]): { entries: SliceEntry[]; rest: Row[] } {
+export function withQuestions<Row extends NonNullable<SliceEntry['question']> & { chat?: { chatId?: string; runId?: string | null; asks?: boolean; specPath?: string } }>(entries: SliceEntry[], rows: Row[]): { entries: SliceEntry[]; rest: Row[] } {
   // (which slice a question belongs to is decided in one place: src/shared/needs.ts)
-  const tied = asksOfSlices(entries.map((entry) => entry.slice), rows.map((row) => ({ key: row.key, chatId: row.chat?.chatId, runId: row.chat?.runId, asks: row.chat?.asks })));
+  const tied = asksOfSlices(entries.map((entry) => entry.slice), rows.map((row) => ({ key: row.key, chatId: row.chat?.chatId, runId: row.chat?.runId, asks: row.chat?.asks, specPath: row.chat?.specPath })));
   const next = entries.map((entry) => {
     const row = rows.find((candidate) => candidate.key === tied.get(entry.slice.specPath));
     return row ? { ...entry, group: 'needs' as const, question: row } : entry;
@@ -76,12 +81,8 @@ export function withQuestions<Row extends NonNullable<SliceEntry['question']> & 
 /** What Home lists under "Needs you", by key, as it is drawn: checked against the one list (src/shared/needs.ts) so the two can never drift apart unseen. */
 export const listedKeys = (entries: SliceEntry[], others: { key: string }[]): string[] => [...entries.filter((entry) => entry.group === 'needs').map((entry) => `slice:${entry.slice.specPath}`), ...others.map((row) => row.key)];
 
-/** A slice's number: the digits its spec file starts with, or its place in its milestone. */
-export function numberOf(slice: Pick<PlanSlice, 'specFile' | 'specPath'>, index: number): string {
-  const name = (slice.specFile || slice.specPath).split('/').pop() ?? '';
-  const digits = /^(\d{1,3})\b/.exec(name)?.[1] ?? /^(\d{1,3})/.exec(name)?.[1];
-  return (digits ?? String(index + 1)).padStart(2, '0');
-}
+/** (a slice's number and a milestone's tag are the shared rule: src/shared/sliceTag.ts) */
+export { numberOf, tagOf };
 
 export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'>): Group {
   const phase = phaseOf(slice);
@@ -346,7 +347,6 @@ export type ActionKind = NeedKind;
  * which the engine gave once and keeps (`MilestoneTags`). No screen works one out. (A plan made before tags were
  * given has none: its id is shown, as it was.)
  */
-export const tagOf = (milestone: Pick<PlanMilestone, 'id' | 'tag'>): string => milestone.tag ?? (milestone.id === SIDE_REQUESTS.id ? SIDE_REQUESTS.tag : milestone.id);
 
 export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', failed: 'Failed', limit: 'Usage limit', release: 'Release' };
 
@@ -583,5 +583,56 @@ export function serviceSaid(service: { state: 'running' | 'stopped' | 'exited' |
       return service.exitCode === 0 ? { tone: 'quiet', word: 'Finished', failed: false } : { tone: 'bad', word: `Stopped${service.exitCode !== null ? ` · exit code ${service.exitCode}` : ''}`, failed: true };
     default:
       return { tone: 'quiet', word: 'Stopped', failed: false };
+  }
+}
+
+/** A milestone as a link names it: "M1 Safety fixes"; Side Requests by its title alone. */
+const milestoneName = (milestone: PlanMilestone): string => (milestone.id === SIDE_REQUESTS.id ? milestone.title : `${tagOf(milestone)} ${milestone.title}`);
+
+/** A milestone by its id or its short tag ("M1"), as an agent names it. */
+export const milestoneByRef = (milestones: PlanMilestone[], ref: string): PlanMilestone | undefined => milestones.find((milestone) => milestone.id === ref) ?? milestones.find((milestone) => tagOf(milestone).toLowerCase() === ref.toLowerCase());
+
+/**
+ * A link under a reply, as it reads now (C): a slice by its tag and number with its word from `standingOf`; a
+ * milestone by its tag and title with how far it is ("18 of 19 in", "Done"); a release with its milestone's word
+ * (`milestoneStanding`); the Board, the Roadmap, Run and a topic by their names. Undefined when the thing is not in
+ * the plan any more: such a link is not shown.
+ */
+export function replyLinkSaid(link: ReplyLink, milestones: PlanMilestone[], entries: SliceEntry[]): { label: string; word?: string; tone?: SliceStanding['tone'] } | undefined {
+  switch (link.to) {
+    case 'slice': {
+      const want = link.specPath.replace(/\\/g, '/').replace(/^\.\//, '');
+      const entry = entries.find((one) => one.slice.specPath === want) ?? entries.find((one) => one.slice.specFile === want || one.slice.specPath.endsWith(`/${want}`));
+      if (!entry) {
+        return undefined;
+      }
+      const standing = standingOf(entry);
+      return { label: `${tagOf(entry.milestone)} · ${entry.n}`, word: standing.word.split(' · ')[0], tone: standing.tone };
+    }
+    case 'milestone': {
+      const milestone = milestoneByRef(milestones, link.id);
+      if (!milestone) {
+        return undefined;
+      }
+      const own = entries.filter((entry) => entry.milestone.id === milestone.id);
+      const done = own.filter((entry) => entry.phase === 'done').length;
+      return !own.length ? { label: milestoneName(milestone), word: 'Not planned yet', tone: 'quiet' } : done === own.length ? { label: milestoneName(milestone), word: 'Done', tone: 'done' } : { label: milestoneName(milestone), word: `${done} of ${own.length} in`, tone: done || own.some((entry) => entry.group === 'active') ? 'work' : 'quiet' };
+    }
+    case 'release': {
+      const milestone = milestoneByRef(milestones, link.milestone);
+      if (!milestone?.release) {
+        return undefined;
+      }
+      const { word, tone } = milestoneStanding(milestone);
+      return { label: `Release · ${milestoneName(milestone)}`, word, tone };
+    }
+    case 'board':
+      return { label: 'Board' };
+    case 'roadmap':
+      return { label: 'Roadmap' };
+    case 'run':
+      return { label: 'Run' };
+    case 'topic':
+      return { label: link.name };
   }
 }

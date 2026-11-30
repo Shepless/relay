@@ -221,7 +221,7 @@ export function ReadyRow({ core, now, onDo }: { core: CoreView | undefined; now:
 }
 
 /** Settings: what is left to set up in this project and what Relay noticed about itself, and what the owner has allowed. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
-export function SettingsSection({ bridge, setup, health, core, now: given, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
+export function SettingsSection({ bridge, setup, health, core, now: given, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
   const now = useClock(given);
   const feedback = useFeedback();
   // How work leaves Relay, for this project: release by itself, pull requests in place of merging, and how it is released
@@ -361,9 +361,9 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
               </Setting>
             ) : null}
             {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={baseline} /> : null}
-            {appPrefs ? (
+            {appPrefs && onRemove ? (
               <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
-                <Button onClick={() => void bridge.host('host.project.remove', {})}>Remove…</Button>
+                <Button onClick={onRemove}>Remove…</Button>
               </Setting>
             ) : null}
           </Settings>

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Session } from '../../shared/contracts/journal';
+import type { Touch } from '../../shared/touched';
 import { validate } from '../../shared/validate';
 import type { Outcome } from '../store/StoreCore';
 import type { ReviewLoopInput } from '../review/ReviewLoop';
@@ -39,6 +40,8 @@ export interface ToolContext {
   readOnly?(session: Session): boolean;
   /** What Relay's screens can do with the roadmap, the product and the project (see relayActions.ts). Absent without a host. */
   relay?(): RelayActions | undefined;
+  /** Told what a call of the caller's that went through touched (`TOUCHES`): kept with its turn, for the links under its reply. */
+  touched?(caller: string, touches: Touch[]): void;
   /** The procedures the runtime runs itself: each returns at once and reports by mail. */
   procedures: {
     reviewLoop(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>>;
@@ -526,6 +529,28 @@ export const TOOLS: readonly Tool[] = [
   }),
 ];
 
+/**
+ * What each of Relay's own tools touches when a call to it goes through, the one table the links under a reply are
+ * made from (`linksOf` in src/shared/touched.ts). A tool that is not here touches nothing that has a page
+ * (`relay_health`, `git_status`, `tests_run`, `chat_history`, a helper's tools). A refused call touches nothing.
+ */
+const pick = (value: unknown): string | undefined => (typeof value === 'string' && value ? value.replace(/\\/g, '/').replace(/^\.\//, '') : undefined);
+export const TOUCHES: Readonly<Record<string, (args: Record<string, unknown>) => Touch[]>> = {
+  roadmap_status: () => [{ kind: 'roadmap' }],
+  roadmap_item: (args) => (pick(args.slice) ? [{ kind: 'item', specPath: pick(args.slice) as string }] : pick(args.milestone) ? [{ kind: 'item', milestone: pick(args.milestone) as string }] : []),
+  slice_build: (args) => (pick(args.slice) ? [{ kind: 'slice', specPath: pick(args.slice) as string }] : []),
+  try_again: (args) => (pick(args.slice) ? [{ kind: 'slice', specPath: pick(args.slice) as string }] : pick(args.milestone) ? [{ kind: 'milestone', id: pick(args.milestone) as string }] : []),
+  slice_mark: (args) => (pick(args.slice) ? [{ kind: 'item', specPath: pick(args.slice) as string }] : []),
+  // (a milestone planned or changed: a slice saved plans its milestone; a new milestone has no id yet, so the Roadmap)
+  milestone_save: (args) => (pick(args.id) ? [{ kind: 'milestone', id: pick(args.id) as string }] : [{ kind: 'roadmap' }]),
+  slice_save: (args) => (pick(args.milestone) ? [{ kind: 'milestone', id: pick(args.milestone) as string }] : []),
+  milestone_remove: () => [{ kind: 'roadmap' }],
+  product_run: (args) => (args.do === 'start' || args.do === 'stop' ? [{ kind: 'run' }] : []),
+  product_services: (args) => (args.do === 'restart' ? [{ kind: 'run' }] : []),
+  knowledge_status: (args) => (pick(args.refresh) ? [{ kind: 'topic', name: pick(args.refresh) as string }] : []),
+  propose_note: (args) => (pick(args.pack) ? [{ kind: 'topic', name: pick(args.pack) as string }] : []),
+};
+
 /** The tools a session may see: a worker gets the worker tools, and the coordinator tools only while the depth limit allows. */
 export function toolsFor(context: ToolContext, caller: string): Tool[] {
   const session = context.session(caller);
@@ -578,6 +603,11 @@ export async function callTool(context: ToolContext, caller: string, name: strin
     return { text: `Refused: you are set to read only, so you cannot use ${name} to change anything. Tell the user what you would do; they can do it, or ask an agent that may.`, isError: true };
   }
   const reply = await found.run(context, caller, checked.value);
+  // (what it touched, kept for the links under the reply: only for a call that went through)
+  const touches = reply.ok ? (TOUCHES[name]?.(checked.value as Record<string, unknown>) ?? []) : [];
+  if (touches.length) {
+    context.touched?.(caller, touches);
+  }
   if (!building && name === 'task_create' && reply.ok && typeof reply.value.taskId === 'string') {
     context.orchestrator.lookOnlyTask(reply.value.taskId);
   }

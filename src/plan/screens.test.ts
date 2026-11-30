@@ -187,19 +187,18 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.deepStrictEqual(Object.keys(hostRequests).filter((name) => !answered.has(name)).sort(), []);
   });
 
-  test('taking a project out of Relay is asked first, in the app\'s own dialog; only then is the main process told', async () => {
+  test('removing a project: the drawer is told what it would do; deleting Relay\'s data needs the project\'s name typed; done, the main process is told with the line that says what was done', async () => {
     const { env } = inTheApp();
-    const asked: { message: string; detail?: string }[] = [];
-    let answer = false;
     const window = windowOut();
-    const h = windowRequests({ ...env, confirm: async (question) => (asked.push(question), answer) }, runtime, window.out, tmp);
-    assert.deepStrictEqual(await h['host.project.remove'](), { removed: false });
-    assert.deepStrictEqual(window.sent.main, [], 'not agreed: nothing happens');
-    assert.match(asked[0].message, /^Remove .+ from Relay\?$/);
-    assert.match(asked[0].detail ?? '', /Nothing in its folder is touched, and its chats, roadmap and records are kept/);
-    answer = true;
-    assert.deepStrictEqual(await h['host.project.remove'](), { removed: true });
-    assert.deepStrictEqual(window.sent.main, [{ type: 'removeProject' }]);
+    const h = windowRequests(env, runtime, window.out, path.join(tmp, 'home'));
+    const view = await h['host.project.removal']();
+    assert.deepStrictEqual([view?.name, view?.folder, view?.branch, view?.unfinished], ['project', path.join(tmp, 'project'), 'main', []]);
+    assert.deepStrictEqual(await h['host.project.remove']({ work: 'later', data: 'delete', name: 'projekt' }), { problem: 'Type project to delete Relay’s data for it.', said: null });
+    assert.deepStrictEqual(window.sent.main, [], 'not typed: nothing happens');
+    const done = await h['host.project.remove']({ work: 'later', data: 'keep' });
+    assert.strictEqual(done.problem, null);
+    assert.match(done.said ?? '', /^project was removed from Relay\. Nothing in its folder’s files changed\. Relay kept its data \(\d+ KB\) in .+home and removed its build copies \(0 KB\)\. The project menu can add it again\.$/);
+    assert.deepStrictEqual(window.sent.main, [{ type: 'removeProject', deleteData: false, said: done.said }]);
   });
 
   test('turning Relay\'s new core on or off says what will happen in one plain sentence first, in the app\'s own dialog; cancelled, nothing changes', async () => {

@@ -7,7 +7,7 @@ import { IconButton } from './Button';
  * middle pane's bar does (the page puts them there itself, through `slots`); ✕, Escape, or a click outside it closes
  * it (a drag on the canvas is not a click; a dialog or a menu over it is part of it).
  */
-export function SlideOver({ label, onClose, children }: { label: string; onClose(): void; children(slots: { title: HTMLElement | null; actions: HTMLElement | null }): ReactNode }) {
+export function SlideOver({ label, onClose, foot, children }: { label: string; onClose(): void; /** Its foot, under what scrolls: a line on what its button does, then its buttons (removing a project). */ foot?: ReactNode; children(slots: { title: HTMLElement | null; actions: HTMLElement | null }): ReactNode }) {
   const [title, setTitle] = useState<HTMLElement | null>(null);
   const [actions, setActions] = useState<HTMLElement | null>(null);
   const [shown, setShown] = useState(false);
@@ -51,6 +51,7 @@ export function SlideOver({ label, onClose, children }: { label: string; onClose
         <IconButton icon="close" label="Close" onClick={onClose} />
       </header>
       <div className="k-slide-body">{children({ title, actions })}</div>
+      {foot ? <footer className="k-slide-foot">{foot}</footer> : null}
     </aside>
   );
 }

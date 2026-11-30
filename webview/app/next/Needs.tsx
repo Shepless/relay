@@ -20,15 +20,25 @@ export interface InboxRow {
    * What is asked, to be answered in place: who asks, the question whole, its answers (each with a line on what it
    * means, when the agent gave one), and, for an agent's own question, the owner's own words.
    */
-  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void; say?(text: string): void };
+  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void; say?(text: string): void; /** When it was asked. */ at?: number };
   /** Several questions of one agent's, open at once: how many. They are answered together, in its chat. */
   deck?: number;
+  /** Those questions, each whole, answered together with one Send (`session.answers`, as the chat's own deck sends them). */
+  deckAsk?: DeckAsk;
   /** More to read, folded under it: a release's notes. */
   fold?: { title: string; text: string };
   /** The chat it was asked in, by its name, where the row is not a slice's. */
   chatTitle?: string;
   /** A question: the chat it was asked in and its id there, so it can be shown whole (the list has a short form). */
-  chat?: { sessionId: string; questionId: string | null; /** The chat the question belongs to (the owner's own chat with the agent in charge). */ chatId?: string; /** The job it was asked in, when it was asked in one. */ runId?: string | null; /** A question or a decision to answer (not a chat that was cut off or failed). */ asks?: boolean };
+  chat?: { sessionId: string; questionId: string | null; /** The chat the question belongs to (the owner's own chat with the agent in charge). */ chatId?: string; /** The job it was asked in, when it was asked in one. */ runId?: string | null; /** A question or a decision to answer (not a chat that was cut off or failed). */ asks?: boolean; /** The slice the chat builds, when it builds one (`NeedsYou.specPath`). */ specPath?: string };
+}
+
+/** Several questions of one agent's, each whole, and how they are sent: together, each answered or skipped. */
+export interface DeckAsk {
+  who: string;
+  at?: number;
+  questions: { id: string; text: string; options: { id: string; label: string; description?: string }[] }[];
+  send(answers: { questionId: string; answer: { optionId: string } | { text: string } | { skip: true } }[]): void;
 }
 
 /** What those rows can do. Each is one request to the host or the engine. */
@@ -38,6 +48,8 @@ export interface InboxActions {
   /** An answer in the owner's own words, to an agent's own question. */
   say?(need: NeedsYou, text: string): void;
   decide(need: NeedsYou, option: string): void;
+  /** Answers to several of one agent's questions, sent together. */
+  answerAll?(sessionId: string, answers: Parameters<DeckAsk['send']>[0]): void;
   carryOn(need: NeedsYou): void;
   /** Carries on the chats a usage limit stopped, on one AI tool. */
   carryOnLimit?(runnerKind: string): void;
@@ -58,11 +70,14 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
   // (which things are asked, and which questions are one deck, is the one rule: asksOf. What the agent in charge asks
   // in the project's own chat is answered in that conversation: never a row)
   for (const { key, ask: need, deck } of asksOf(dashboard)) {
-    const chat = { sessionId: need.sessionId, questionId: deck ? null : need.questionId, chatId: need.chatId, runId: need.runId, asks: need.kind === 'answer' || need.kind === 'decision' };
+    const chat = { sessionId: need.sessionId, questionId: deck ? null : need.questionId, chatId: need.chatId, runId: need.runId, asks: need.kind === 'answer' || need.kind === 'decision', ...(need.specPath ? { specPath: need.specPath } : {}) };
     const chatTitle = titles.get(need.chatId);
     if (deck) {
       // Several questions at once: one row, answered together in the chat they were asked in
-      rows.push({ key, status: 'needs', title: `${need.agent} asks`, meta: `${deck.length} questions from ${need.agent}.`, deck: deck.length, actions: [{ label: 'Answer', run: () => act.openChat(need.sessionId) }], open: () => act.openChat(need.sessionId), chat, ...(chatTitle ? { chatTitle } : {}) });
+      const deckAsk: DeckAsk | undefined = act.answerAll
+        ? { who: need.agent, at: need.at, questions: deck.map((one) => ({ id: one.questionId ?? '', text: one.question ?? one.text, options: one.options })), send: (answers) => act.answerAll?.(need.sessionId, answers) }
+        : undefined;
+      rows.push({ key, status: 'needs', title: `${need.agent} asks`, meta: `${deck.length} questions from ${need.agent}.`, deck: deck.length, ...(deckAsk ? { deckAsk } : {}), actions: [{ label: 'Answer', run: () => act.openChat(need.sessionId) }], open: () => act.openChat(need.sessionId), chat, ...(chatTitle ? { chatTitle } : {}) });
       continue;
     }
     const pick = (optionId: string) => (need.kind === 'decision' ? act.decide(need, optionId) : act.answer(need, optionId));
@@ -73,7 +88,7 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
       title: `${need.agent} ${NEEDS_LEAD[need.kind]}`,
       meta: need.text,
       actions: need.kind === 'answer' || need.kind === 'decision' ? need.options.map((option) => ({ label: option.label, run: () => pick(option.id) })) : [{ label: 'Carry on', run: () => act.carryOn(need) }],
-      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { who: need.agent, text: need.question ?? need.text, options: need.options, pick, ...(need.own && need.kind === 'answer' && say ? { say: (text: string) => say(need, text) } : {}) } } : {}),
+      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { who: need.agent, text: need.question ?? need.text, options: need.options, pick, at: need.at, ...(need.own && need.kind === 'answer' && say ? { say: (text: string) => say(need, text) } : {}) } } : {}),
       ...(chatTitle ? { chatTitle } : {}),
       open: () => act.openChat(need.chatId),
       chat,

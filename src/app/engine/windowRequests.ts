@@ -12,6 +12,10 @@ import type { Runtime } from '../../runtime/Runtime';
 import type { HostRequestName, Theme } from '../../shared/contracts/webviewProtocol';
 import { chatTitle } from '../../shared/title';
 import { relayDir } from '../../utils/RelayHome';
+import { NodeGitRunner } from '../../runtime/git/Git';
+import type { Plan } from '../../shared/contracts/plan';
+import type { RemoveData, RemoveWork } from '../../shared/removal';
+import { removalOf, takeOut } from './removal';
 
 type Handler = (params: any) => Promise<unknown>;
 /** The app's own settings (Settings › General): start at log-in, and notifications. Both on unless turned off. */
@@ -29,7 +33,7 @@ export const CORE_OFF = { message: 'Turn off Relay’s new core for this project
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
  * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, value: boolean): void } = { get: () => ({ startAtLogin: true, notify: true }), set: () => undefined }, /** Told when the new core was turned on or off for this project: its plan is moved into Relay's store when it goes on. */ coreSet: (on: boolean) => void = () => undefined) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, value: boolean): void } = { get: () => ({ startAtLogin: true, notify: true }), set: () => undefined }, /** Told when the new core was turned on or off for this project: its plan is moved into Relay's store when it goes on. */ coreSet: (on: boolean) => void = () => undefined, /** The plan, as the screens are given it: what removing the project says of its slices. */ planOf: () => Plan | undefined = () => undefined) {
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
@@ -103,15 +107,24 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
       }
       return {};
     },
-    // Taking this project out of Relay (A.12): asked in the app's own dialog, then the main process stops this engine
-    'host.project.remove': async () => {
-      const busy = runtime.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').length;
-      const at = busy === 1 ? 'An agent is at work in it: it stops where it is, and carries on if you add the project again. ' : busy ? `${busy} agents are at work in it: they stop where they are, and carry on if you add the project again. ` : '';
-      const sure = await env.confirm({ message: `Remove ${path.basename(env.root() ?? '') || 'this project'} from Relay?`, detail: `${at}Nothing in its folder is touched, and its chats, roadmap and records are kept: adding the folder again brings them back.`, action: 'Remove' });
-      if (sure) {
-        out.toMain({ type: 'removeProject' });
+    // Taking this project out of Relay (the owner, 2026-11-30, docs/design/mockups/question-cards.html, B): what it
+    // would do, read for the drawer; then done as chosen there, and the main process stops this engine and takes it
+    // out of the list (deleting Relay's data for it, when that was chosen, once this engine is gone)
+    'host.project.removal': async () => (env.root() ? removalOf({ runtime, plan: planOf, root: env.root() as string, home, copiesHome: runtime.copiesHome }) : null),
+    'host.project.remove': async ({ work, data, name }: { work: RemoveWork; data: RemoveData; name?: string }) => {
+      const root = env.root();
+      if (!root) {
+        return { problem: 'There is no project here to remove.', said: null };
       }
-      return { removed: sure };
+      if (data === 'delete' && name?.trim() !== path.basename(root)) {
+        return { problem: `Type ${path.basename(root)} to delete Relay’s data for it.`, said: null };
+      }
+      const done = await takeOut({ runtime, plan: planOf, root, home, copiesHome: runtime.copiesHome, git: new NodeGitRunner() }, work, data);
+      if ('problem' in done) {
+        return { problem: done.problem, said: null };
+      }
+      out.toMain({ type: 'removeProject', deleteData: data === 'delete', said: done.said });
+      return { problem: null, said: done.said };
     },
     'host.openChat': async ({ sessionId }: { sessionId: string }) => (toWindows({ type: 'show', sessionId }), {}),
     'host.openFile': async ({ path: target, cwd }: { path: string; cwd?: string }) => (toWindows({ type: 'showFile', path: path.resolve(cwd ?? env.root() ?? '', target) }), {}),
