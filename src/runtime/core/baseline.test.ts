@@ -520,7 +520,9 @@ suite('The new core: the baseline', function () {
     assert.equal(backups(), 1);
     assert.deepEqual(said(), ['"Add the parser": no backup of your data was taken: the product was not running']);
     // It runs (something answers at its address) and the backup fails all the same: three goes, then merged, said loudly
+    // (a failure of the backup itself: one of a service that is down has no live data to protect, and merges at once)
     world.ports[5199] = { pid: '4242', command: 'node server.js' };
+    answer = (one) => (one.command === 'make backup' ? { code: 1, tail: 'pg_dump: error: out of disk' } : {});
     const two = await runtime.land(await build('Add the printer'));
     assert.equal(two.state, 'added', JSON.stringify(two));
     assert.equal(backups(), 4);

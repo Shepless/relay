@@ -5,7 +5,8 @@ import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ProductService, ProductView } from '../../shared/contracts/product';
-import { slowOf, slowRest } from '../../shared/runStart';
+import { failedWhen, hourOf, slowOf, slowRest, staleSaid } from '../../shared/runStart';
+import { ProductRefresh } from './ProductRefresh';
 import { ShellCommandRunner } from '../commands/CommandRunner';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import { NodeProcessSpawner } from '../processes/ProcessSpawner';
@@ -239,6 +240,47 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
     await runs.start(project, 'main');
     await runs.quiet();
     assert.deepEqual([runs.view(project).run?.start?.failure?.found, runs.view(project).run?.start?.failure?.looking], [null, false]);
+  });
+
+  test('a failed start is about the code it ran on: a merge touching what failed starts it again by itself, in place of the box, said in one line; a merge of docs alone leaves the box, saying it is from before; the box says when it failed', async () => {
+    // tiktok, 2026-11-30: "bind source path does not exist: …/.secrets/database_url_api" at 20:56; Side Requests 09 fixed it, merged at 21:24
+    const port = await freePort();
+    recipe({ start: 'docker compose up -d', stop: 'docker compose down', url: `http://127.0.0.1:${port}/` });
+    write('config.json', JSON.stringify({ services: { db: {}, backend: {} } }));
+    write('up.sh', `echo "Error response from daemon: invalid mount config for type bind: bind source path does not exist: ${project}/.secrets/database_url_api"`);
+    write('up.code', '1');
+    ps([{ Service: 'db', State: 'running' }, { Service: 'backend', State: 'created' }]);
+    const failed = await runs.start(project, 'main');
+    await runs.quiet();
+    const start = failed.run?.start;
+    assert.equal(failed.run?.state, 'failed');
+    assert.equal(failedWhen(start as never), `at step 1 of 2 · at ${hourOf(start?.failure?.at ?? 0)}`, 'the box says when it failed');
+    assert.match(asked[0], /never tell them to run a command, edit a file or add files by hand/);
+    const said: string[] = [];
+    const state = new Map<string, unknown>();
+    const refresh = new ProductRefresh({ product: runs, commands: new ShellCommandRunner(new NodeProcessSpawner(), { track: () => undefined } as unknown as ProcessRegistry, 'none'), log: { info: () => undefined, warn: () => undefined, error: () => undefined } as never, now: () => Date.now(), state: { get: <T>(key: string) => state.get(key) as T | undefined, set: (key, value) => void state.set(key, value) }, said: (_project, _id, text) => void said.push(text), answers: async () => true, timing: { settleMs: 10, answerMs: 5 } });
+    // A merge of docs alone: nothing in it touches this, so the box stays, and says so
+    refresh.merged(project, { runId: 'r8', label: '08', files: ['docs/notes.md'] });
+    await sleep(60);
+    await refresh.quiet();
+    const kept = runs.view(project).run?.start?.failure;
+    assert.equal(runs.view(project).run?.state, 'failed');
+    assert.equal(kept?.before?.after, '08');
+    assert.equal(staleSaid(kept?.before as { after: string; at: number }), `From before 08 merged at ${hourOf(kept?.before?.at ?? 0)}; nothing in that change touches this.`);
+    assert.deepEqual(said, []);
+    // The fix merges: its compose file changed, so it is started again by itself, and its new start takes the box's place
+    fs.rmSync(path.join(fake, 'up.sh'));
+    write('up.code', '0');
+    ps([{ Service: 'db', State: 'running' }, { Service: 'backend', State: 'running' }]);
+    await listen(port);
+    refresh.merged(project, { runId: 'r9', label: '09', files: ['docker-compose.yml', 'scripts/dev/secrets.sh'] });
+    await sleep(60);
+    await refresh.quiet();
+    await runs.quiet();
+    assert.equal(runs.view(project).run?.state, 'running');
+    assert.equal(runs.view(project).run?.start?.failure ?? null, null);
+    assert.deepEqual(said, ['Started again after 09 merged: running']);
+    refresh.stop();
   });
 
   test('its port held by its own containers left from an earlier start: they are stopped, it starts, and that is said', async () => {

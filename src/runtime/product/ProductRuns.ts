@@ -67,6 +67,9 @@ function httpAnswers(url: string): Promise<boolean> {
 /** How many backups of a project's data are kept. */
 const BACKUPS_KEPT = 10;
 
+/** Said to Lead whenever it reads a failure for the owner: the owner does not code, so nothing is theirs to do by hand. */
+export const NO_HAND_WORK = 'The user does not code: never tell them to run a command, edit a file or add files by hand, and never say "a developer can". Say what Relay or Lead will change instead (a slice that fixes it, a recipe Lead corrects).';
+
 /** The start of the reason a guessed start that failed is given, on the Run page: the guess is said to be one. */
 export const GUESS_FAILED = 'Relay guessed how it starts, and that did not work:';
 
@@ -731,6 +734,7 @@ export class ProductRuns {
       failure.service ? `The last lines ${failure.service} printed:\n\n${failure.lines}` : `The end of what it printed:\n\n${failure.lines}`,
       `The end of the start's whole output:\n\n${this.logOf(project).slice(-3000)}`,
       'Do not change anything, and do not start or stop anything. Look at what you need (its compose files, its scripts, its logs). Then say, in one or two plain sentences a person who does not code can follow, what went wrong and what would put it right. Nothing else.',
+      NO_HAND_WORK,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -748,6 +752,18 @@ export class ProductRuns {
       });
     const tracked: Promise<unknown> = work.finally(() => this.reading.delete(tracked));
     this.reading.add(tracked);
+  }
+
+  /**
+   * A merge landed after the failed start shown, and changed nothing it involved (`ProductRefresh`): the box stays, and
+   * says it is from before that merge.
+   */
+  markFailureBefore(project: string, before: { after: string; at: number }): void {
+    const row = this.row(project);
+    if (row?.state !== 'failed' || !row.start?.failure) {
+      return;
+    }
+    this.save(project, { target: row.target, folder: row.folder, state: row.state, url: row.url, reason: row.reason, log: row.log, copied: row.copied }, { start: { ...row.start, failure: { ...row.start.failure, before } } });
   }
 
   /** A service's last 20 lines, from Docker Compose. */

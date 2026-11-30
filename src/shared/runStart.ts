@@ -116,6 +116,20 @@ export function failureWhere(start: ProductStart): string {
   return failure.step !== null && failure.step < start.steps.length ? `at step ${failure.step + 1} of ${start.steps.length}` : 'while it started';
 }
 
+/** A time of day as the Run page says it: "20:56". */
+export const hourOf = (at: number): string => {
+  const date = new Date(at);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
+/** Where and when a start failed, as its failure box says it: "at step 2 of 4 · at 20:56". THE rule for the box's time. */
+export function failedWhen(start: ProductStart): string {
+  return start.failure ? `${failureWhere(start)} · at ${hourOf(start.failure.at)}` : failureWhere(start);
+}
+
+/** Under a failed start's box when a merge since changed nothing it involved: "From before 09 merged at 21:24; nothing in that change touches this." */
+export const staleSaid = (before: { after: string; at: number }): string => `From before ${before.after} merged at ${hourOf(before.at)}; nothing in that change touches this.`;
+
 /** What Relay found holding the port, in a sentence. */
 export const portFound = (holder: { port: number; pid: string; command: string }): string => `The program on port ${holder.port} is ${holder.command}, process ${holder.pid}.`;
 

@@ -102,6 +102,8 @@ export const startFailureSchema = z.object({
   looking: z.boolean(),
   /** The port, and the program that holds it (a `port` failure). */
   holder: z.object({ port: z.number(), pid: z.string(), command: z.string() }).nullable(),
+  /** A merge landed after it and changed nothing it involved (`ProductRefresh`): which, and when. The box stays, saying so (`staleSaid`). */
+  before: z.object({ after: z.string(), at: z.number() }).optional(),
 });
 export type StartFailure = z.infer<typeof startFailureSchema>;
 

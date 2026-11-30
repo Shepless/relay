@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { MAIN_TARGET, type ProductRefresh, type ProductService, type ProductStart, type ProductStep, type RunRecipe } from '../../../src/shared/contracts/product';
 import { parseRefresh, refreshDid, refreshText, whenOf } from '../../../src/shared/refresh';
-import { clockOf, failureWhere, portFound, serviceQuiet, slowOf, slowRest, startIntro, stepTime, tookOf } from '../../../src/shared/runStart';
+import { clockOf, failedWhen, portFound, staleSaid, serviceQuiet, slowOf, slowRest, startIntro, stepTime, tookOf } from '../../../src/shared/runStart';
 import type { Bridge } from '../bridge';
 import { ActionBar, PageTitle } from '../inside';
 import { About, BarActions, Button, Code, Facts, Field, Label, Setting, Settings, StepClock, StepRow, StepRows, StepSub, Switch, TextInput } from '../kit';
@@ -297,9 +297,10 @@ function StartFailed({ project, start, running, act }: { project: string; start:
     <section className="k-box k-box-bad rl-failure">
       <div className="k-line">
         <span className="k-chip k-chip-accent k-chip-bad">Failed</span>
-        <span className="k-hint">{failureWhere(start)}</span>
+        <span className="k-hint">{failedWhen(start)}</span>
       </div>
       <h3>{failure.what}</h3>
+      {failure.before ? <p className="rl-muted">{staleSaid(failure.before)}</p> : null}
       {port ? <p className="rl-muted">Relay looks at the port before it starts anything, so nothing of {project} was started.</p> : null}
       {start.note ? <p className="rl-muted">{start.note}</p> : null}
       <div className="rl-tried">

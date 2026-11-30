@@ -1,12 +1,12 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
-import type { ProductRefresh as Refresh, RefreshRule, RunRecipe } from '../../shared/contracts/product';
+import type { ProductStart, ProductRefresh as Refresh, RefreshRule, RunRecipe } from '../../shared/contracts/product';
 import { MAIN_TARGET } from '../../shared/contracts/product';
 import { andList, REFRESH_WAITS_LINE, refreshDid, refreshLine, refreshingLine, refusedAsBusy, reloadsByItself, rulesMatching } from '../../shared/refresh';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { RuntimeLog } from '../store/StoreCore';
-import type { ProductRuns } from './ProductRuns';
+import { NO_HAND_WORK, type ProductRuns } from './ProductRuns';
 
 /** How long a refresh command may take. */
 const REFRESH_MS = 10 * 60_000;
@@ -200,6 +200,13 @@ export class ProductRefresh {
     if (!merges.length || !recipe) {
       return;
     }
+    // A start that failed is about the code it ran on: a merge since is started again on, the same way, unless it
+    // changed nothing the failure involved (then the box stays, saying it is from before)
+    const last = product.view(project).run;
+    if (last?.state === 'failed' && last.target === MAIN_TARGET && last.start?.failure) {
+      await this.afterFailedStart(project, merges, recipe, last.start);
+      return;
+    }
     // Never a product that is not running: there is nothing to bring up to date, its next start runs the new code
     const up = (await product.standing(project)).up && product.view(project).run?.state === 'running';
     if (!up) {
@@ -296,6 +303,29 @@ export class ProductRefresh {
     return undefined;
   }
 
+  /**
+   * The product's last start failed, and merges landed since: started again by itself, through the same start path
+   * (its steps take the old box's place), and the outcome said in one line, "Started again after 09 merged: running"
+   * or "…: still fails at step 2" (the new failure read by Lead as any is). A merge that changed nothing the failure
+   * involved (`touchesFailure`) leaves the box, with a line saying it is from before that merge.
+   */
+  private async afterFailedStart(project: string, merges: Landed[], recipe: RunRecipe, start: ProductStart): Promise<void> {
+    const { product, log } = this.deps;
+    const after = andList(merges.map((merge) => merge.label).filter((label, index, all) => all.indexOf(label) === index));
+    const files = [...new Set(merges.flatMap((merge) => merge.files))];
+    if (!touchesFailure(files, recipe, start, product.logOf(project))) {
+      product.markFailureBefore(project, { after, at: this.deps.now() });
+      log.info('product.failed_start_kept', { files: files.length });
+      return;
+    }
+    const view = await product.start(project, MAIN_TARGET);
+    const now = view.run;
+    const step = now?.start?.failure?.step;
+    const line = `Started again after ${after} merged: ${now?.state === 'running' ? 'running' : `still fails${step !== null && step !== undefined ? ` at step ${step + 1}` : ''}`}`;
+    this.deps.said?.(project, `restarted:${merges.map((merge) => merge.runId).join(',')}`, line);
+    log.info('product.failed_start_restarted', { running: now?.state === 'running' });
+  }
+
   /** One rule run: undefined when it went well, else what failed and its last lines. */
   private async runRule(project: string, rule: RefreshRule): Promise<Failed | undefined> {
     const { product } = this.deps;
@@ -333,6 +363,7 @@ export class ProductRefresh {
       `What it was to do, in order: ${rules.map((rule) => (rule.run ? `run \`${rule.run}\`` : rule.restart === 'all' ? 'restart the whole product' : `restart ${rule.restart?.join(', ')}`)).join('; ')}.`,
       lines ? `The end of what it printed:\n\n${lines}` : '',
       'Do not change anything, and do not start, stop or restart anything. Look at what you need (its scripts, its compose files, its logs). Then say, in one or two plain sentences a person who does not code can follow, what went wrong and what would put it right. Nothing else.',
+      NO_HAND_WORK,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -363,4 +394,21 @@ function scriptsOf(project: string): Record<string, string> {
 /** The last 20 lines of what a command printed. */
 function lastLines(tail: string): string {
   return tail.trimEnd().split('\n').slice(-20).join('\n');
+}
+
+/**
+ * Whether a merge's files may have to do with a failed start: a file the start's commands, its failure or its output
+ * name (by path, or by a name of its own), or one of what runs the product (compose files, Dockerfiles, Makefile,
+ * package.json, env files, scripts). When the failure names no path at all, nothing can be ruled out: true.
+ */
+export function touchesFailure(files: readonly string[], recipe: RunRecipe, start: ProductStart, output = ''): boolean {
+  const failure = start.failure;
+  const said = [recipe.start, recipe.stop, failure?.what ?? '', failure?.lines ?? '', output].join('\n');
+  if (!/[\w.-]+\/[\w.-]+|[\w-]+\.[a-z]{1,5}\b/i.test([failure?.what ?? '', failure?.lines ?? ''].join('\n'))) {
+    return true;
+  }
+  return files.some((file) => {
+    const name = path.basename(file);
+    return said.includes(file) || (name.length > 3 && said.includes(name)) || /(^|\/)((docker-)?compose[^/]*\.ya?ml|Dockerfile[^/]*|Makefile|package\.json|\.env[^/]*)$|(^|\/)scripts\//.test(file);
+  });
 }
