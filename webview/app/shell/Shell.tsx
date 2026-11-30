@@ -636,7 +636,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             ? setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id: milestoneId }))
             : link.to === 'topic'
               ? setPlace((current) => go.jump(current, 'knowledge', { kind: 'topic', name: link.name }))
-              : setPlace((current) => go.section(current, link.to === 'run' ? 'product' : link.to));
+              : setPlace((current) => go.section(current, link.to === 'run' || link.to === 'data' ? 'product' : link.to));
       return { ...said, open };
     },
     [entries, milestonesNow],

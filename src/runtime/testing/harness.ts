@@ -32,6 +32,8 @@ export class TestWorld {
   fakeArgs: string[] = [];
   preamble: string | undefined;
   /** The agents of this world, each with what its fake runner does for a task and for other mail. */
+  /** The agent in charge (the team's default agent), when a test wants one: it is given the agent in charge's own tools. */
+  inCharge: string | undefined = undefined;
   agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[]; handoffs?: string[]; maxRounds?: number }> = { Lead: {}, Coder: {}, Critic: {} };
   packs: KnowledgePack[] = [];
   resumeBusyWaitMs: number | undefined;
@@ -112,7 +114,7 @@ export class TestWorld {
           shell: 'none',
         };
       },
-      agents: () => Object.entries(this.agents).map(([name, agent]) => ({ name, runnerKind: 'generic', handoffs: agent.handoffs, maxRounds: agent.maxRounds })),
+      agents: () => Object.entries(this.agents).map(([name, agent]) => ({ name, runnerKind: 'generic', handoffs: agent.handoffs, maxRounds: agent.maxRounds, ...(name === this.inCharge ? { isDefault: true } : {}) })),
       knowledgeFor: () => this.packs,
       knowledgeUpkeep: this.upkeepHost,
       acceptance: this.acceptance,

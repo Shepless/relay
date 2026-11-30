@@ -58,4 +58,38 @@ export interface RelayActions {
   health(who: Who): Promise<Said>;
   /** Opens a file in Relay in front of the owner: a mock-up, a page, a picture, a document. */
   show(who: Who, input: { path: string }): Promise<Said>;
+  // The agent in charge's own (`leads`): each acts, then says what it did in one line in the chat (`changeSaid`)
+  /** How the product runs (`run.json`), checked and saved; with `prove`, started with it, the previous one put back if that fails. */
+  saveRunRecipe(who: Who, input: RunRecipeInput): Promise<Said>;
+  /** How the project is built and tested (the new core's recipe), saved only once its baseline passes with it. */
+  saveBuildRecipe(who: Who, input: BuildRecipeInput): Promise<Said>;
+  /** The Board's Stop: a slice being built is stopped, one in the queue taken out of it. */
+  stopSlice(who: Who, input: { slice: string }): Promise<Said>;
+  /** A merged slice's Revert. */
+  revertSlice(who: Who, input: { slice: string }): Promise<Said>;
+  /** One of a fixed list of the project's settings. */
+  setSetting(who: Who, input: { setting: 'access' | 'model' | 'fallbacks' | 'pull_requests' | 'release_by_itself' | 'new_core'; agent?: string; value: string }): Promise<Said>;
+  /** A card to the owner: restore their data from a backup. Only their click does it. */
+  askRestore(who: Who, input: { backup: string }): Promise<Said>;
+  /** A card to the owner: the go for a milestone's prepared release. Only their click does it. */
+  askRelease(who: Who, input: { milestone: string }): Promise<Said>;
+}
+
+export interface RunRecipeInput {
+  start?: string;
+  stop?: string;
+  url?: string;
+  content?: string[];
+  backup?: string;
+  restore?: string;
+  prove?: boolean;
+}
+
+export interface BuildRecipeInput {
+  install?: string[];
+  test?: string;
+  link?: string[];
+  copy?: string[];
+  ports?: { name: string; port: number }[];
+  data?: string[];
 }

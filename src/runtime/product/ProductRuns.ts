@@ -3,7 +3,7 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { type ProductBackup, type ProductService, MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductStart, type ProductStep, type ProductView, type RunRecipe, type RunTarget, type StartFailure } from '../../shared/contracts/product';
 import { failureWhat, hostOf, leftoversNote, recipeBackNote, stepNames } from '../../shared/runStart';
-import { composeCommand, composeConfig, lastLines, markedCommand, plainLine, psRows, rowsOf, SERVICES_BEGIN, servicesOf, splitTop, STEP_MARK, stepsOf, withoutMarks } from './startSteps';
+import { COMPOSE_VALUED, composeCommand, composeConfig, composeOptions, lastLines, markedCommand, plainLine, psRows, quoteWord, rowsOf, SERVICES_BEGIN, servicesOf, splitTop, STEP_MARK, stepsOf, withoutMarks } from './startSteps';
 import { relativeInside } from '../../shared/contracts/changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Milestones } from '../slices/Milestones';
@@ -122,12 +122,13 @@ export class ProductRuns {
     if (recipe.url && !/^https?:\/\/[^\s/]+/.test(recipe.url)) {
       return { problem: 'The address must be a web address, like http://localhost:3000.', field: 'url' };
     }
+    const asked = new Set<string>();
     for (const field of ['start', 'stop', 'backup', 'restore'] as const) {
       const command = recipe[field];
       if (!command) {
         continue;
       }
-      const problem = await this.commandProblem(project, command);
+      const problem = await this.commandProblem(project, command, asked);
       if (problem) {
         return { problem, field };
       }
@@ -135,12 +136,10 @@ export class ProductRuns {
     const before = this.recipe(project).recipe;
     // (the names of the old start's steps belong to its parts: kept only while the start command is the same)
     const saved: RunRecipe = before && before.start !== recipe.start && recipe.steps === before.steps ? { ...recipe, steps: undefined } : recipe;
-    const dir = recordsRoot(project);
-    fs.mkdirSync(dir, { recursive: true });
     if (before) {
-      fs.writeFileSync(path.join(dir, 'run.previous.json'), `${JSON.stringify(before, null, 2)}\n`);
+      writeRecipe(path.join(recordsRoot(project), 'run.previous.json'), before);
     }
-    fs.writeFileSync(path.join(dir, 'run.json'), `${JSON.stringify(saved, null, 2)}\n`);
+    writeRecipe(path.join(recordsRoot(project), 'run.json'), saved);
     this.configs.delete(project);
     this.deps.log.info('product.recipe_saved', { compose: COMPOSE.test(saved.start) });
     this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
@@ -178,25 +177,25 @@ export class ProductRuns {
     return view;
   }
 
-  /** Why a command of a recipe cannot be used, checked without running it; null when it can. */
-  private async commandProblem(project: string, command: string): Promise<string | null> {
+  /**
+   * Why a command of a recipe cannot be used, checked without running it; null when it can. Each part of it (`a && b`):
+   * the files it names must be in the project (a Docker Compose call's `-f`, `--file` and `--env-file`; any other
+   * command's script or path, `namedFiles`); then a Docker Compose call must be accepted by `docker compose config -q`,
+   * under its own `-f` and `-p` (read only: it starts, stops and changes nothing), each asked once.
+   */
+  private async commandProblem(project: string, command: string, asked = new Set<string>()): Promise<string | null> {
     for (const part of splitTop(command)) {
-      const compose = COMPOSE.test(part) ? composeCommand(part) : undefined;
-      if (compose) {
-        const checked = await this.deps.commands.run({ cwd: project, command: `${compose} config -q`, timeoutMs: 30_000, tailChars: 4000 });
+      const compose = composeOf(part);
+      const missing = (compose ? compose.files : namedFiles(part)).find((file) => !fs.existsSync(path.resolve(project, file)));
+      if (missing) {
+        return `It names ${missing}, which is not in the project.`;
+      }
+      const check = compose ? `${composeCommand(part)} config -q` : undefined;
+      if (check && !asked.has(check)) {
+        asked.add(check);
+        const checked = await this.deps.commands.run({ cwd: project, command: check, timeoutMs: 30_000, tailChars: 4000 });
         if (checked.code !== 0) {
           return `Docker Compose cannot read it: ${lastLine(checked.tail) || `exit code ${checked.code ?? 'none'}`}.`;
-        }
-        continue;
-      }
-      // (the files it names, by a path of the project's: a script, a compose file)
-      for (const word of part.split(/\s+/)) {
-        const file = word.replace(/^["']|["']$/g, '');
-        if (!/^\.{0,2}\/|^[\w.-]+\/[\w./-]+$|^[\w.-]+\.(sh|py|js|mjs|ts|rb|yml|yaml)$/.test(file) || path.isAbsolute(file) || /^https?:/.test(file)) {
-          continue;
-        }
-        if (!fs.existsSync(path.resolve(project, file))) {
-          return `It names ${file}, which is not in the project.`;
         }
       }
     }
@@ -1033,6 +1032,50 @@ export function composeServices(text: string): ProductService[] {
     const port = publishers.map((one) => Number(one.PublishedPort)).find((number) => number > 0) ?? null;
     return { name: String(row.Service ?? row.Name ?? 'service'), state, port, exitCode: typeof row.ExitCode === 'number' && state === 'exited' ? row.ExitCode : null };
   });
+}
+
+/** A recipe written as Relay keeps it. */
+function writeRecipe(file: string, recipe: RunRecipe): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(recipe, null, 2)}\n`);
+}
+
+/** A command's words, as a shell splits them (quotes kept together), with `&&`, `||`, `;` and `|` as words of their own. */
+function words(command: string): string[] {
+  return [...command.matchAll(/'([^']*)'|"((?:\\.|[^"\\])*)"|(&&|\|\||[;|])|([^\s'";|&]+)/g)].map((found) => found[1] ?? found[2] ?? found[3] ?? found[4]);
+}
+
+/**
+ * The first Docker Compose call of a command: the options it gives Compose itself (`-f`, `--file`, `-p`,
+ * `--project-name`, `--env-file`, `--project-directory`, `--profile` …), as they are to be given to `config`, and the
+ * compose files among them. Undefined for a command that runs no Docker Compose. (Read by the one parser, `composeOptions`.)
+ */
+export function composeOf(command: string): { args: string[]; files: string[] } | undefined {
+  const options = composeOptions(command);
+  if (!options) {
+    return undefined;
+  }
+  const args: string[] = [];
+  const files: string[] = [];
+  for (let index = 0; index < options.length; index++) {
+    const word = options[index];
+    const [flag, inline] = word.startsWith('--') && word.includes('=') ? [word.slice(0, word.indexOf('=')), word.slice(word.indexOf('=') + 1)] : [word, undefined];
+    const value = inline ?? (COMPOSE_VALUED.has(flag) ? options[++index] : undefined);
+    if (value === undefined) {
+      args.push(quoteWord(word));
+      continue;
+    }
+    args.push(flag, quoteWord(value));
+    if (flag === '-f' || flag === '--file' || flag === '--env-file') {
+      files.push(value);
+    }
+  }
+  return { args, files };
+}
+
+/** The files a command that is not Docker Compose names: a script or a path (`./run.sh`, `scripts/dev.py`), never a flag, a URL or a setting. */
+export function namedFiles(command: string): string[] {
+  return words(command).filter((word) => !/^(&&|\|\||;|\|)$/.test(word) && !word.startsWith('-') && !/[$=*?:]/.test(word) && (/^\.{1,2}\//.test(word) || /\.(sh|bash|py|js|mjs|cjs|ts|rb|ya?ml|toml|ini|json)$/i.test(word)));
 }
 
 /** A folder's size in bytes, everything in it. */

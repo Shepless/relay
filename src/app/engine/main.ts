@@ -25,7 +25,7 @@ import { addProject, listProjects, lockProject, prepareStore, projectHome, type 
 import { installBuiltins } from '../../config/Builtins';
 import { runtimeDeps } from '../../plan/runtimeDeps';
 import { useRecordsRoot } from '../../runtime/records';
-import { useWorkspace } from '../../utils/Workspace';
+import { relayAgentsSetting, useWorkspace } from '../../utils/Workspace';
 import { moveRecordsOutOfProject, recordsImported, RecordsCommitter } from './records';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
 import { readSettings } from '../../shared/settings';
@@ -386,6 +386,12 @@ async function main(): Promise<void> {
     }
     toWindows({ type: 'showFile', path: full, sessionId });
     return null;
+  }, {
+    // (what the agent in charge may change, as Settings and the Team page write it: this project's own settings)
+    write: async (key, value) => settings.write(key, value),
+    team: { read: (name, scope) => team.read(name, scope), save: (save) => team.save(save) },
+    runners: () => Object.keys(relayAgentsSetting()),
+    coreSet: (on) => void (on && plan.movePlan()),
   });
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   // What is left to set up is a note from Relay in the project's chat, kept up to date while Relay runs

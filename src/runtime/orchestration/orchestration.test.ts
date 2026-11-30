@@ -368,6 +368,13 @@ suite('Orchestration', function () {
       knowledge: refuse,
       health: refuse,
       show: refuse,
+      saveRunRecipe: refuse,
+      saveBuildRecipe: refuse,
+      stopSlice: refuse,
+      revertSlice: refuse,
+      setSetting: refuse,
+      askRestore: refuse,
+      askRelease: refuse,
     };
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'roadmap_item', { slice: 'a.md' }), { text: 'Slice: a.md\nStands: Failed', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }), { text: 'Marked.', isError: false });

@@ -303,10 +303,15 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
     const port = await freePort();
     const before = { start: 'docker compose up -d', stop: 'docker compose down', url: `http://127.0.0.1:${port}/` };
     recipe(before);
+    // A compose file it names that is not there: refused before Docker Compose is asked
+    assert.deepEqual(await runs.saveRecipe(project, { ...before, start: 'docker compose -f missing.yml up -d' }), { problem: 'It names missing.yml, which is not in the project.', field: 'start' });
+    assert.doesNotMatch(calls(), /-f missing.yml config -q/);
     // Docker Compose cannot read it: refused, with its own words, on its field
-    write('config-bad.txt', 'open /x/missing.yml: no such file or directory\n');
-    assert.deepEqual(await runs.saveRecipe(project, { ...before, start: 'docker compose -f missing.yml up -d' }), { problem: 'Docker Compose cannot read it: open /x/missing.yml: no such file or directory.', field: 'start' });
-    assert.match(calls(), /-f missing.yml config -q/);
+    fs.writeFileSync(path.join(project, 'bad.yml'), 'services: [\n');
+    fs.writeFileSync(path.join(project, 'dc.yml'), 'services: {}\n');
+    write('config-bad.txt', 'yaml: line 2: did not find expected node content\n');
+    assert.deepEqual(await runs.saveRecipe(project, { ...before, start: 'docker compose -f bad.yml up -d' }), { problem: 'Docker Compose cannot read it: yaml: line 2: did not find expected node content.', field: 'start' });
+    assert.match(calls(), /-f bad.yml config -q/);
     fs.rmSync(path.join(fake, 'config-bad.txt'));
     assert.deepEqual(await runs.saveRecipe(project, { ...before, stop: './scripts/stop.sh' }), { problem: 'It names ./scripts/stop.sh, which is not in the project.', field: 'stop' });
     assert.deepEqual(await runs.saveRecipe(project, { ...before, url: 'localhost 5175' }), { problem: 'The address must be a web address, like http://localhost:3000.', field: 'url' });

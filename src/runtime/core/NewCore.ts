@@ -4,11 +4,13 @@ import type { Baseline, CoreView, Recipe } from '../../shared/contracts/core';
 import { recipeSchema } from '../../shared/contracts/core';
 import type { Changes } from '../changes/Changes';
 import { couldNotStart } from '../checks/Checks';
+import { resolveProjectCheck } from '../checks/projectCheck';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { GitRunner } from '../git/Git';
 import type { GitActivity } from '../git/GitActivity';
 import type { ProjectState } from '../store/ProjectState';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
+import type { SQLInputValue } from 'node:sqlite';
 import { removeTree } from './clone';
 import { composeDown, composeNameOf, hasCompose } from './compose';
 import { NO_HOOKS, pruneKept, unstageRelay } from './folder';
@@ -478,6 +480,43 @@ export class NewCore {
     return run;
   }
 
+  /**
+   * A recipe the agent in charge gives (`build_recipe_save`): the baseline is run at once with it alone (after one
+   * under way). Passed: it is the project's recipe from now on (`source: 'set'`, tried first by every later baseline,
+   * as it is). Not: the baseline's record is put back as it was before, and `problem` says what failed. A
+   * `check-command:` the owner set in the rules still names the test command (`ruled`), as it does for every recipe.
+   */
+  async saveRecipe(project: string, recipe: Omit<Recipe, 'source'>): Promise<{ problem: string | null; baseline: Baseline | undefined }> {
+    const key = real(project);
+    if (!this.on(key) || !this.deps.home) {
+      return { problem: 'Relay\'s new core is not on for this project, so it has no recipe for building and testing it to change.', baseline: undefined };
+    }
+    while (this.running.has(key)) {
+      await this.running.get(key)?.catch(() => undefined);
+    }
+    const before = this.deps.core.get<Record<string, unknown>>('SELECT * FROM baselines WHERE project = ?', key);
+    const run = this.baselineNow(key, ruled(key, { ...recipe, source: 'set' })).finally(() => {
+      this.running.delete(key);
+      this.changed(key);
+    });
+    this.running.set(key, run);
+    const done = await run;
+    if (done.state === 'passed' || done.state === 'no_tests') {
+      return { problem: null, baseline: done };
+    }
+    // (the record as it was: what builds go on being made with, and what the screens say of it)
+    this.deps.core.transaction(() => {
+      this.deps.core.run('DELETE FROM baselines WHERE project = ?', key);
+      if (before) {
+        const columns = Object.keys(before);
+        this.deps.core.run(`INSERT INTO baselines (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`, ...columns.map((column) => (column === 'running_since' ? null : before[column]) as SQLInputValue));
+      }
+      this.deps.core.emit({ table: 'baselines', op: 'update', id: key });
+    });
+    this.deps.log.info('baseline.recipe_put_back', { project: key });
+    return { problem: done.missing.join(' ') || 'It could not be installed and tested in a fresh copy.', baseline: done };
+  }
+
   private changed(project: string): void {
     this.deps.core.transaction(() => this.deps.core.emit({ table: 'baselines', op: 'update', id: project }));
   }
@@ -517,19 +556,20 @@ export class NewCore {
     this.deps.core.emit({ table: 'baselines', op: 'update', id: project });
   }
 
-  private async baselineNow(project: string): Promise<Baseline> {
+  private async baselineNow(project: string, only?: Recipe): Promise<Baseline> {
     // (said again each minute while it runs, so "2 min so far" is never a minute old)
     const tick = setInterval(() => this.deps.core.emit({ table: 'baselines', op: 'update', id: project }), 60_000);
     tick.unref?.();
     try {
-      return await this.baselineRun(project);
+      return await this.baselineRun(project, only);
     } finally {
       clearInterval(tick);
       this.doing.delete(project);
     }
   }
 
-  private async baselineRun(project: string): Promise<Baseline> {
+  /** With `only`: that recipe alone is tried, and no agent is asked (`saveRecipe`). */
+  private async baselineRun(project: string, only?: Recipe): Promise<Baseline> {
     const { core, git, log } = this.deps;
     const began = Date.now();
     core.transaction(() => {
@@ -553,11 +593,12 @@ export class NewCore {
     const copy = path.join(path.dirname(mergeCopyPath(this.deps.home, project)), 'baseline');
     try {
       const manifests = await recipeFromManifests(git, project);
-      // (a recipe an agent worked out before is tried first, with what a copy is given brought up to date: the project's own files did not pass then)
-      const kept = before?.recipe?.source === 'agent' ? { ...before.recipe, copy: manifests.copy, ports: manifests.ports, data: manifests.data } : undefined;
+      // (a recipe an agent worked out before is tried first, with what a copy is given brought up to date: the project's
+      // own files did not pass then; one the agent in charge set is tried first as it was set)
+      const kept = before?.recipe?.source === 'agent' ? { ...before.recipe, copy: manifests.copy, ports: manifests.ports, data: manifests.data } : before?.recipe?.source === 'set' ? ruled(project, before.recipe) : undefined;
       let failed: Tried & { ok: false } | undefined;
-      let last: Recipe = manifests;
-      for (const recipe of [...(kept ? [kept] : []), manifests]) {
+      let last: Recipe = only ?? manifests;
+      for (const recipe of only ? [only] : [...(kept ? [kept] : []), manifests]) {
         const tried = await this.tryRecipe(project, head, copy, recipe);
         if (tried.ok) {
           return this.passed(project, recipe, tried.state, inputs, head, began, hooks);
@@ -566,7 +607,7 @@ export class NewCore {
         last = recipe;
       }
       // An agent works it out in the copy (left as the failed try left it), and Relay runs what it reports
-      const reply = this.stopped ? undefined : await this.deps.ask?.(copy, recipeAsk(manifests, failed ? { command: failed.command, output: failed.output } : undefined)).catch(() => undefined);
+      const reply = this.stopped || only ? undefined : await this.deps.ask?.(copy, recipeAsk(manifests, failed ? { command: failed.command, output: failed.output } : undefined)).catch(() => undefined);
       const said = reply ? recipeFoundIn(reply, manifests) : undefined;
       // (a project whose own files name a test command is not made a project with no tests on an agent's word)
       const found = said && !(manifests.test && !said.test) ? said : undefined;
@@ -952,3 +993,9 @@ export interface Readiness {
 
 /** How one go at a recipe went. */
 type Tried = { ok: true; state: 'passed' | 'no_tests' } | { ok: false; command: string; output: string; missing: string };
+
+/** A recipe with the test command the owner named in the project's rules (`check-command:`, or `none`), when they named one: theirs wins. */
+function ruled(project: string, recipe: Recipe): Recipe {
+  const rules = resolveProjectCheck(project);
+  return rules.source === 'rules' ? { ...recipe, test: rules.command ?? null } : recipe;
+}

@@ -38,6 +38,11 @@ export interface ToolContext {
   buildsSlice?(session: Session): boolean;
   /** The session's agent is set to read only: it may look at the roadmap and the project through Relay, not change them. */
   readOnly?(session: Session): boolean;
+  /**
+   * The session is the agent in charge (the team's default agent, Lead) in a chat of its own: the only one given the
+   * tools that change how the project runs and is built, its settings, and what the owner must say go to. Without it: none.
+   */
+  leads?(session: Session): boolean;
   /** What Relay's screens can do with the roadmap, the product and the project (see relayActions.ts). Absent without a host. */
   relay?(): RelayActions | undefined;
   /** Told what a call of the caller's that went through touched (`TOUCHES`): kept with its turn, for the links under its reply. */
@@ -57,8 +62,8 @@ export interface ToolContext {
 }
 
 type Reply = Outcome<Record<string, unknown>> | Promise<Outcome<Record<string, unknown>>>;
-/** 'chat': an agent the user talks to (never one given a task by another agent). */
-type Audience = 'coordinator' | 'worker' | 'chat' | 'any';
+/** 'chat': an agent the user talks to (never one given a task by another agent). 'lead': the agent in charge, in such a chat (`leads`). */
+type Audience = 'coordinator' | 'worker' | 'chat' | 'lead' | 'any';
 
 interface Tool<S extends z.ZodObject = z.ZodObject> {
   name: string;
@@ -306,9 +311,80 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'product_backup',
     audience: 'chat',
-    description: 'The backups of the user\'s data, as Product › Your data has them: list them (and what is backed up), or take one now. One is taken by itself before any work goes into the project. Restoring is the user\'s alone, from that page.',
+    description: 'The backups of the user\'s data, as Product › Your data has them: list them (each with its id, and what is backed up), or take one now. One is taken by itself before any work goes into the project. Only the user\'s own click restores one.',
     input: z.object({ do: z.enum(['list', 'now']) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.backups(who, args)),
+  }),
+  tool({
+    name: 'run_recipe_save',
+    audience: 'lead',
+    description:
+      'Change how the product runs (Relay\'s records, run.json; never in Settings and never in the project): its start and stop commands, its address, where its data is and how it is backed up and restored. Give only what changes. Relay checks it before saving (for Docker Compose, `docker compose config` with the command\'s own -f and -p; otherwise that the files it names exist) and keeps the previous one. With prove: true, Relay stops the product and starts it with the new commands; if that fails, it puts the previous way back and starts that.',
+    input: z.object({
+      start: z.string().min(1).optional().describe('Starts the product and returns once it is up (for Docker: `docker compose up -d`).'),
+      stop: z.string().min(1).optional().describe('Stops what start started.'),
+      url: z.string().min(1).optional().describe('Where the running product is opened ("http://localhost:5175").'),
+      content: z.array(z.string().min(1)).optional().describe('Where the product keeps its data, as paths inside the project.'),
+      backup: z.string().min(1).optional().describe('A command that writes a backup of a database into $RELAY_BACKUP_DIR.'),
+      restore: z.string().min(1).optional().describe('The command that puts it back from there.'),
+      prove: z.boolean().optional().describe('Stop the product and start it with the new commands, to prove them.'),
+    }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveRunRecipe(who, args)),
+  }),
+  tool({
+    name: 'build_recipe_save',
+    audience: 'lead',
+    description:
+      'Change how the project is built and tested in Relay\'s copies of it (its recipe): the install commands, the test command ("none" when it has none), the git-ignored folders a copy is linked, the files it is given, the port settings it gets its own of, and its data files. Give only what changes. Relay runs the check that it can be built (the baseline) with it at once, and waits for it: if it passes the recipe is saved; if not, the previous one stays and you are told what failed. A `check-command:` the user set in the project\'s rules still names the test command.',
+    input: z.object({
+      install: z.array(z.string().min(1)).optional().describe('Commands run once in a fresh copy, in order, to install what it needs.'),
+      test: z.string().min(1).optional().describe('The one command that runs its tests, from the top of a copy; "none" when it has no tests.'),
+      link: z.array(z.string().min(1)).optional().describe('Git-ignored folders of the project a copy borrows by a link (installed packages, a .venv).'),
+      copy: z.array(z.string().min(1)).optional().describe('Git-ignored files a copy is given (a .env).'),
+      ports: z.array(z.object({ name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), port: z.number().int().min(1).max(65535) })).optional().describe('The settings that hold a port, each with the port it holds: a copy gets its own in their place.'),
+      data: z.array(z.string().min(1)).optional().describe('Data files a copy is given a copy of, as paths inside the project.'),
+    }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveBuildRecipe(who, args)),
+  }),
+  tool({
+    name: 'slice_stop',
+    audience: 'lead',
+    description: 'Stop a slice that is being built, or take one out of the queue, as the Board\'s Stop does. Its work so far is kept in its copy; building it again carries on from there.',
+    input: z.object({ slice: id(SLICE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.stopSlice(who, args)),
+  }),
+  tool({
+    name: 'slice_revert',
+    audience: 'lead',
+    description: 'Revert a merged slice, as its Revert button does: a new slice "Revert …" takes what it added back out, built, tested, checked and merged like any slice (the user\'s data is backed up before it goes in).',
+    input: z.object({ slice: id(SLICE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.revertSlice(who, args)),
+  }),
+  tool({
+    name: 'project_setting_set',
+    audience: 'lead',
+    description:
+      'Change one of this project\'s settings, as Settings does. access: what an agent may do here (read-only, auto or asks). model: the model an agent runs on here. fallbacks: what it moves to here when its usage runs out, in order ("Antigravity/gemini-4-argon, Claude Code/opus"). pull_requests: open a pull request for each slice instead of merging (on or off). release_by_itself: release a finished milestone without the user\'s go (on or off). new_core: Relay\'s new core for this project (on or off), refused while a slice is between building and merged. Nothing else can be set.',
+    input: z.object({
+      setting: z.enum(['access', 'model', 'fallbacks', 'pull_requests', 'release_by_itself', 'new_core']),
+      agent: z.string().min(1).optional().describe('For access, model and fallbacks: the agent, by name.'),
+      value: z.string().min(1).describe('"on" or "off"; read-only, auto or asks; a model; or the fallbacks, comma separated.'),
+    }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.setSetting(who, args)),
+  }),
+  tool({
+    name: 'backup_restore',
+    audience: 'lead',
+    description: 'Ask the user to restore their data from a backup (product_backup lists them, each with its id). It cannot be undone by you, so it is a card to the user: only their click on "Restore it" restores it, through Relay\'s own restore, which backs up the data as it is first. Returns at once: end your turn; the result arrives as a message.',
+    input: z.object({ backup: id('The backup, by its id as product_backup lists it.') }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.askRestore(who, args)),
+  }),
+  tool({
+    name: 'release_go',
+    audience: 'lead',
+    description: 'Ask the user for the go on a milestone\'s prepared release, as a card: only their click on "Release it" releases it, through Relay\'s own release. Refused when no release is prepared for it. Returns at once: end your turn; the result arrives as a message.',
+    input: z.object({ milestone: id(MILESTONE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.askRelease(who, args)),
   }),
   tool({
     name: 'tests_run',
@@ -547,6 +623,14 @@ export const TOUCHES: Readonly<Record<string, (args: Record<string, unknown>) =>
   milestone_remove: () => [{ kind: 'roadmap' }],
   product_run: (args) => (args.do === 'start' || args.do === 'stop' ? [{ kind: 'run' }] : []),
   product_services: (args) => (args.do === 'restart' ? [{ kind: 'run' }] : []),
+  run_recipe_save: () => [{ kind: 'run' }],
+  // (how it is built shows as the readiness line, said on the Run page)
+  build_recipe_save: () => [{ kind: 'run' }],
+  slice_stop: (args) => (pick(args.slice) ? [{ kind: 'slice', specPath: pick(args.slice) as string }] : []),
+  slice_revert: (args) => (pick(args.slice) ? [{ kind: 'slice', specPath: pick(args.slice) as string }] : []),
+  project_setting_set: () => [{ kind: 'settings' }],
+  release_go: (args) => (pick(args.milestone) ? [{ kind: 'release', milestone: pick(args.milestone) as string }] : []),
+  backup_restore: () => [{ kind: 'data' }],
   knowledge_status: (args) => (pick(args.refresh) ? [{ kind: 'topic', name: pick(args.refresh) as string }] : []),
   propose_note: (args) => (pick(args.pack) ? [{ kind: 'topic', name: pick(args.pack) as string }] : []),
 };
@@ -558,7 +642,7 @@ export function toolsFor(context: ToolContext, caller: string): Tool[] {
     return [];
   }
   const worker = session.dispatchId !== null;
-  return TOOLS.filter((candidate) => candidate.audience === 'any' || (candidate.audience === 'worker' ? worker : candidate.audience === 'chat' ? !worker : context.mayCoordinate(session)));
+  return TOOLS.filter((candidate) => candidate.audience === 'any' || (candidate.audience === 'worker' ? worker : candidate.audience === 'chat' ? !worker : candidate.audience === 'lead' ? !worker && context.leads?.(session) === true : context.mayCoordinate(session)));
 }
 
 export function describeTools(context: ToolContext, caller: string): { name: string; description: string; inputSchema: unknown }[] {
@@ -567,7 +651,7 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go']);
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
 const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'knowledge_status']);

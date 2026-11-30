@@ -51,7 +51,7 @@ export function splitTop(command: string): string[] {
 const wordsOf = (command: string): string[] => (command.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((word) => word.replace(/^["']|["']$/g, ''));
 
 /** Docker Compose's own options that take a value, before its subcommand. */
-const COMPOSE_VALUED = new Set(['-f', '--file', '-p', '--project-name', '--env-file', '--profile', '--project-directory', '--ansi', '--progress', '--parallel']);
+export const COMPOSE_VALUED = new Set(['-f', '--file', '-p', '--project-name', '--env-file', '--profile', '--project-directory', '--ansi', '--progress', '--parallel']);
 
 /** A command that runs Docker Compose: where its words start, and its subcommand. */
 function composeOf(command: string): { global: string[]; sub: string; rest: string[] } | undefined {
@@ -79,13 +79,17 @@ function composeOf(command: string): { global: string[]; sub: string; rest: stri
  * Compose.
  */
 export function composeCommand(start: string): string | undefined {
-  const part = splitTop(start).map(composeOf).find((found) => found);
-  if (!part) {
-    return undefined;
-  }
-  const quote = (word: string) => (/^[\w./:=@%+,-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`);
-  return ['docker compose', ...part.global.map(quote)].join(' ');
+  const options = composeOptions(start);
+  return options ? ['docker compose', ...options.map(quoteWord)].join(' ') : undefined;
 }
+
+/** The options a command's first Docker Compose call gives Compose itself, before its subcommand; undefined when it runs none. */
+export function composeOptions(command: string): string[] | undefined {
+  return splitTop(command).map(composeOf).find((found) => found)?.global;
+}
+
+/** A word as a shell reads it back: quoted when it needs to be. */
+export const quoteWord = (word: string): string => (/^[\w./:=@%+,-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`);
 
 /** The command inside a `docker compose run|exec <service> …`: what the step really does. */
 function innerOf(rest: string[]): string {
