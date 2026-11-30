@@ -19,8 +19,11 @@ export const recipeSchema = z.object({
   ports: z.array(z.object({ name: z.string(), port: z.number() })),
   /** Where the project keeps its data, as paths inside it: a copy gets a copy. */
   data: z.array(z.string()),
-  /** Where it came from: the project's own files, or an agent that worked it out (and Relay then ran it to confirm). */
-  source: z.enum(['manifests', 'agent']),
+  /**
+   * Where it came from: the project's own files; an agent that worked it out when they did not pass (and Relay then
+   * ran it to confirm); or `set`, saved by the agent in charge with `build_recipe_save`, kept only once it passed.
+   */
+  source: z.enum(['manifests', 'agent', 'set']),
 });
 export type Recipe = z.infer<typeof recipeSchema>;
 

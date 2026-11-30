@@ -632,6 +632,10 @@ export function replyLinkSaid(link: ReplyLink, milestones: PlanMilestone[], entr
       return { label: 'Roadmap' };
     case 'run':
       return { label: 'Run' };
+    case 'data':
+      return { label: 'Your data' };
+    case 'settings':
+      return { label: 'Settings' };
     case 'topic':
       return { label: link.name };
   }

@@ -1,12 +1,43 @@
 import type { Runtime } from '../runtime/Runtime';
 import type { RelayActions, Said, Who } from '../runtime/orchestration/relayActions';
+import type { Recipe } from '../shared/contracts/core';
 import type { PlanMilestone, PlanSlice } from '../shared/contracts/plan';
-import { MAIN_TARGET } from '../shared/contracts/product';
+import { MAIN_TARGET, type RunRecipe } from '../shared/contracts/product';
 import type { HealthReport } from '../shared/contracts/health';
 import type { KnowledgeMap } from '../shared/contracts/knowledge';
+import type { AgentEdit, AgentSave } from '../shared/contracts/team';
 import { sliceStands } from '../shared/planStatus';
+import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayChanged';
 import * as nodePath from 'node:path';
 import type { createPlan } from './PlanService';
+import { sliceInFlight } from './switchOver';
+
+/**
+ * The project's settings as the agent in charge may change them (`project_setting_set`), written the way Settings
+ * writes them. App-wide settings and secrets are not here: they cannot be reached from a chat.
+ */
+export interface LeadSettings {
+  /** Settings › Approvals: release by itself, pull requests in place of merging. */
+  write(key: 'release.byItself' | 'merge.pullRequests', value: boolean): Promise<void>;
+  /** The Team page's "change for this project": an agent's own settings here, over the shared agent's. */
+  team?: {
+    read(name: string, scope: 'project_change'): { problem: string } | { problem: null; edit: AgentEdit };
+    save(save: AgentSave): { problem: string | null };
+  };
+  /** The AI tools that are set up, by name (what a fallback may name). */
+  runners?(): string[];
+  /** Told when the new core was turned on or off here (its plan is moved into Relay's store when it goes on). */
+  coreSet?(on: boolean): void;
+}
+
+/** The owner's go a card Lead put up waits for (`backup_restore`, `release_go`), kept on the card. */
+type OwnerGo = { act: 'restore'; backup: string; at: string; project: string } | { act: 'release'; milestone: string; what: string };
+
+const ON = /^(on|yes|true|1)$/i;
+const OFF = /^(off|no|false|0)$/i;
+/** The run recipe's fields as the line says them. */
+const RUN_FIELDS: Record<string, string> = { start: 'its start command', stop: 'its stop command', url: 'its address', content: 'where its data is', backup: 'its backup command', restore: 'its restore command' };
+const BUILD_FIELDS: Record<string, string> = { install: 'what it installs', test: 'its test command', link: 'the folders a copy is linked', copy: 'the files a copy is given', ports: 'its ports', data: 'its data files' };
 
 /** The knowledge topics, as the Knowledge screen has them (the extension's knowledge part; the app's in stage 1 step 4). */
 export interface AgentKnowledge {
@@ -38,7 +69,53 @@ export function agentTools(
   health: AgentHealth | undefined,
   /** Opens a file in Relay's viewer for a chat; says why not when the file is nowhere. */
   showFile: (file: string, sessionId: string) => Promise<string | null>,
+  /** The settings the agent in charge may change; without them `project_setting_set` says it cannot here. */
+  settings?: LeadSettings,
 ): RelayActions {
+  /**
+   * What the agent in charge changed, said as ONE line in its chat (`changeSaid`, the one wording), kept with its reply
+   * under way, or as a note of the chat when none is (what came of a card the owner answered). Returns the line.
+   */
+  const tell = (sessionId: string, change: RelayChange): string => {
+    const text = changeSaid(change);
+    runtime.journal.upsertItem({ sessionId, turnId: runtime.journal.runningTurn(sessionId)?.id ?? null, kind: 'notice', payload: { noticeKind: CHANGED_NOTICE, text } });
+    return text;
+  };
+  const projectName = () => nodePath.basename(rootOf() ?? '') || 'the project';
+  // The owner's answer to a card Lead put up: only "Restore it" restores, only "Release it" releases, through the same
+  // paths as the Run page and the release card. What came of it is said in the chat, and told to Lead as a message
+  runtime.sessions.onRuntimeAnswer((sessionId, question, answer) => {
+    const go = question.payload.ownerGo as OwnerGo | undefined;
+    if (!go || !('optionId' in answer)) {
+      return;
+    }
+    void (async () => {
+      const root = rootOf();
+      if (go.act === 'restore') {
+        if (answer.optionId !== 'restore' || !root) {
+          tell(sessionId, { kind: 'restore_kept', project: go.project });
+          runtime.orchestrator.tellChat(sessionId, `The user chose "Keep the data as it is": nothing was restored.`);
+          return;
+        }
+        const done = await runtime.request('product.restore', { project: root, id: go.backup });
+        const problem = done.ok ? done.value.problem : 'it could not be restored';
+        tell(sessionId, { kind: 'restored', project: go.project, at: go.at, problem });
+        runtime.orchestrator.tellChat(sessionId, problem ? `The user said "Restore it", and restoring the data to the backup of ${go.at} did not finish: ${problem}` : `The user said "Restore it": the data is restored to the backup of ${go.at}. Relay backed up the data as it was just before, so this can be undone from the Run page.`);
+        return;
+      }
+      if (answer.optionId !== 'release') {
+        await plan.releaseNotYet(go.milestone);
+        tell(sessionId, { kind: 'release_not_yet', what: go.what });
+        runtime.orchestrator.tellChat(sessionId, `The user said "Not yet": ${go.what} is not released. It stays ready to release on its milestone's page.`);
+        return;
+      }
+      const problem = await plan.release(go.milestone);
+      const release = plan.get().milestones.find((milestone) => milestone.id === go.milestone)?.release;
+      const failed = problem ?? (release?.state === 'failed' ? (release.found ?? 'the release recipe failed') : null);
+      tell(sessionId, { kind: 'released', what: go.what, problem: failed });
+      runtime.orchestrator.tellChat(sessionId, failed ? `The user said "Release it", and releasing ${go.what} did not go through: ${failed}` : `The user said "Release it": ${go.what} is released. ${release?.runs ?? ''}`.trim());
+    })().catch(() => undefined);
+  });
   // The roadmap as agents read it whole (`roadmap_status`, a fresh start's project state): the plan service's own
   // text, from the plan the screens are drawn from. One place decides where a slice stands, for a screen and a tool alike
   runtime.roadmapText = (project) => ((root) => (root && nodePath.resolve(root) === nodePath.resolve(project) ? plan.statusText() : undefined))(rootOf());
@@ -230,9 +307,9 @@ export function agentTools(
       const where = view.recipe?.content?.length ? view.recipe.content.join(', ') : view.recipe?.backup ? 'its database, with its own backup command' : '';
       return said(
         [
-          where ? `What is backed up: ${where}. A backup is taken before any work goes into the project.` : 'Relay does not know where the product keeps its data yet, so nothing is backed up. Lead can add it to .relay/run.json ("content", or "backup" and "restore").',
-          backups.length ? `The last ${backups.length}, newest first (only the user can restore one, from Product › Your data):` : 'No backups yet.',
-          ...backups.map((backup) => `- ${new Date(backup.at).toISOString().slice(0, 16).replace('T', ' ')}: ${backup.why}`),
+          where ? `What is backed up: ${where}. A backup is taken before any work goes into the project.` : 'Relay does not know where the product keeps its data yet, so nothing is backed up. Lead can set it with run_recipe_save ("content", or "backup" and "restore").',
+          backups.length ? `The last ${backups.length}, newest first, each by its id (only the user's own click restores one):` : 'No backups yet.',
+          ...backups.map((backup) => `- ${backup.id} (${new Date(backup.at).toISOString().slice(0, 16).replace('T', ' ')}): ${backup.why}`),
         ].join('\n'),
       );
     },
@@ -261,7 +338,7 @@ export function agentTools(
         return problem ? refused(problem) : said(`${titleOf(running.target)} is stopped.`);
       }
       if (!view.recipe) {
-        return refused(view.problem ?? 'Relay does not know how to run this project yet. The user sets that up from the Run button.');
+        return refused(view.problem ?? 'Relay does not know how to run this project yet. It is set in Relay\'s records (run.json): Lead sets it with run_recipe_save, or the user on the Run page.');
       }
       const target = input.target ?? MAIN_TARGET;
       if (!view.targets.some((candidate) => candidate.key === target)) {
@@ -370,6 +447,244 @@ export function agentTools(
       const report = health.get();
       const line = (finding: (typeof report.now)[number]) => `- ${day(finding.at)} [${finding.severity}] ${finding.what} (${finding.count} time${finding.count === 1 ? '' : 's'})`;
       return said(report.now.length + report.earlier.length ? [...section('Wrong now', report.now.map(line)), ...section('Seen earlier in this window', report.earlier.slice(0, 20).map(line))].join('\n').trim() : 'Relay has noticed nothing wrong with itself.');
+    },
+
+    // ---- The agent in charge's own: Relay acts, then says it in one line ------------------------------------
+
+    async saveRunRecipe(who, input) {
+      const root = rootOf();
+      if (!root) {
+        return refused('no project folder is open');
+      }
+      const { prove, ...given } = input;
+      const changes = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
+      const before = runtime.product.recipe(root).recipe;
+      if (!Object.keys(changes).length) {
+        return refused('say what changes: start, stop, url, content, backup or restore');
+      }
+      if (!before && (!changes.start || !changes.stop)) {
+        return refused('Relay does not know how to run this project yet, so give both its start and its stop command');
+      }
+      const next = { ...(before ?? {}), ...changes } as RunRecipe;
+      const fields = Object.keys(changes).map((key) => RUN_FIELDS[key] ?? key);
+      if (!prove) {
+        const saved = await runtime.product.saveRecipe(root, next);
+        if (saved.problem) {
+          return refused(`nothing was saved: ${saved.problem}`);
+        }
+        return said(`${tell(who.sessionId, { kind: 'run_recipe', fields })} The previous way is kept, to be put back. It is used the next time the product is started (product_run); tell the user.`);
+      }
+      // Proved: stopped with the commands that started it, the new ones saved and started through the Run path. A
+      // start that fails puts the previous way back (`putBackRecipe`), and that is started again
+      const startedOrWhy = async (): Promise<string | null> => {
+        const problem = await plan.runStart(MAIN_TARGET);
+        const now = (await plan.runGet()).run;
+        return problem ?? (now && now.target === MAIN_TARGET && (now.state === 'running' || now.state === 'starting') ? null : now?.state === 'failed' ? (now.reason ?? 'it did not start') : 'the user did not allow its commands to run');
+      };
+      if (before) {
+        const stopped = await plan.runStop();
+        if (stopped) {
+          return refused(`the product could not be stopped first, so nothing was changed: ${stopped}`);
+        }
+      }
+      const saved = await runtime.product.saveRecipe(root, next);
+      if (saved.problem) {
+        const again = before ? await startedOrWhy() : null;
+        return refused(`nothing was saved: ${saved.problem}${before ? (again ? ` It was stopped to prove it, and starting it again the previous way failed: ${again}` : ' It is running the previous way again.') : ''}`);
+      }
+      const failed = await startedOrWhy();
+      if (!failed) {
+        return said(`${tell(who.sessionId, { kind: 'run_recipe', fields, proved: 'started' })} Tell the user it is running with the new commands.`);
+      }
+      // (what the failed start left up is stopped with its own stop command, before the previous way is put back)
+      await plan.runStop();
+      if (!runtime.product.putBackRecipe(root)) {
+        return refused(`it is saved, but the product did not start with it: ${failed}. There was no previous way to put back.`);
+      }
+      const again = await startedOrWhy();
+      tell(who.sessionId, { kind: 'run_recipe', fields, proved: 'put_back' });
+      return refused(`it did not start with the new commands: ${failed}. Relay put the previous way back${again ? `, and starting it that way failed too: ${again}` : ', and it is running that way again'}.`);
+    },
+    async saveBuildRecipe(who, input) {
+      const root = rootOf();
+      if (!root) {
+        return refused('no project folder is open');
+      }
+      if (!runtime.newCore.on(root)) {
+        return refused('Relay\'s new core is not on for this project, so it has no recipe for building and testing it. It can be turned on with project_setting_set (new_core)');
+      }
+      const changes = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+      if (!Object.keys(changes).length) {
+        return refused('say what changes: install, test, link, copy, ports or data');
+      }
+      const base: Omit<Recipe, 'source'> = runtime.newCore.baselineOf(root)?.recipe ?? { install: [], test: null, link: [], copy: [], ports: [], data: [] };
+      const test = input.test === undefined ? base.test : /^none$/i.test(input.test.trim()) ? null : input.test.trim();
+      const next: Omit<Recipe, 'source'> = { install: input.install ?? base.install, test, link: input.link ?? base.link, copy: input.copy ?? base.copy, ports: input.ports ?? base.ports, data: input.data ?? base.data };
+      const fields = Object.keys(changes).map((key) => BUILD_FIELDS[key] ?? key);
+      const done = await runtime.newCore.saveRecipe(root, next);
+      const kept = done.baseline?.recipe?.test;
+      // (the owner's own `check-command:` in the rules names the test command, whatever was given)
+      const theirs = input.test !== undefined && done.baseline?.recipe && kept !== next.test ? ` The project's rules name ${kept ? `\`${kept}\`` : 'no test command'} as its tests, and that is what Relay runs.` : '';
+      if (done.problem) {
+        if (done.baseline) {
+          tell(who.sessionId, { kind: 'build_recipe', fields, passed: false });
+        }
+        const tail = done.baseline?.tail?.trim() ? `\n\nThe end of its output:\n\`\`\`\n${done.baseline.tail.trim().slice(-1500)}\n\`\`\`` : '';
+        return refused(`${done.baseline ? 'it did not pass the check that the project can be built, so the previous recipe stays' : 'nothing was saved'}: ${done.problem}${theirs}${tail}`);
+      }
+      return said(`${tell(who.sessionId, { kind: 'build_recipe', fields, passed: true, tookMs: done.baseline?.tookMs ?? undefined })}${theirs}`);
+    },
+    async stopSlice(who, input) {
+      const root = rootOf();
+      const found = find(input.slice);
+      if (!root || !found) {
+        return noSlice(input.slice);
+      }
+      const { specPath, title } = found.slice;
+      const state = runtime.sliceRecords.get(root, specPath)?.state;
+      const building = state === 'building' || state === 'checking' || state === 'reviewing' || state === 'merging';
+      if (!building && found.slice.queued) {
+        plan.unqueue(specPath);
+        return said(`${tell(who.sessionId, { kind: 'slice_stopped', title, queued: true })} It is built when someone asks for it again (slice_build).`);
+      }
+      const problem = await plan.stopSlice(specPath);
+      if (problem) {
+        return refused(problem);
+      }
+      runtime.sliceRecords.asked(root, specPath, `${by(who)}, asked for it to be stopped`);
+      return said(`${tell(who.sessionId, { kind: 'slice_stopped', title, queued: false })} Building it again (slice_build or try_again) carries on from its work.`);
+    },
+    async revertSlice(who, input) {
+      const root = rootOf();
+      const found = find(input.slice);
+      if (!root || !found) {
+        return noSlice(input.slice);
+      }
+      const done = await plan.revertDone(found.slice.specPath, false);
+      if (done.problem || !done.specPath) {
+        return refused(done.problem ?? 'the revert could not be started');
+      }
+      runtime.sliceRecords.asked(root, done.specPath, `${by(who)}, asked for "${found.slice.title}" to be reverted`);
+      return said(`${tell(who.sessionId, { kind: 'slice_revert', title: found.slice.title })} Its slice is ${done.specPath}; you do not need to watch it.`);
+    },
+    async setSetting(who, input) {
+      const root = rootOf();
+      if (!root) {
+        return refused('no project folder is open');
+      }
+      if (!settings) {
+        return refused('this project\'s settings cannot be changed from a chat here');
+      }
+      const { setting, value } = input;
+      const said1 = (change: Extract<RelayChange, { kind: 'setting' }>) => said(tell(who.sessionId, change));
+      if (setting === 'pull_requests' || setting === 'release_by_itself' || setting === 'new_core') {
+        const on = ON.test(value.trim()) ? true : OFF.test(value.trim()) ? false : undefined;
+        if (on === undefined) {
+          return refused(`${setting} is "on" or "off", not "${value}"`);
+        }
+        const label = { pull_requests: 'pull requests in place of merging', release_by_itself: 'releasing by itself', new_core: 'Relay\'s new core' }[setting];
+        if (setting === 'new_core') {
+          if (runtime.newCore.on(root) === on) {
+            return said(`${label} is already ${on ? 'on' : 'off'} for this project. Nothing changed.`);
+          }
+          if (sliceInFlight(runtime, root)) {
+            return refused(`a slice is between building and merged, so Relay's new core cannot be turned ${on ? 'on' : 'off'} now. Ask again once it is merged or stopped`);
+          }
+          await runtime.newCore.set(root, on);
+          settings.coreSet?.(on);
+          return said1({ kind: 'setting', label, value: on ? 'on' : 'off' });
+        }
+        if (setting === 'pull_requests' && on) {
+          const cannot = await runtime.request('pullRequests.cannot', { project: root });
+          const problem = cannot.ok ? cannot.value.problem : 'Relay could not check whether pull requests can be opened';
+          if (problem) {
+            return refused(problem);
+          }
+        }
+        await settings.write(setting === 'pull_requests' ? 'merge.pullRequests' : 'release.byItself', on);
+        return said1({ kind: 'setting', label, value: on ? 'on' : 'off' });
+      }
+      // An agent's own settings for this project, over the shared agent's
+      const agent = input.agent?.trim();
+      if (!agent) {
+        return refused(`say which agent's ${setting} to set (agent)`);
+      }
+      if (!settings.team) {
+        return refused('agents cannot be changed from a chat here');
+      }
+      let text = value.trim();
+      if (setting === 'access') {
+        text = text.toLowerCase().replace(/\s+/g, '-');
+        if (!['read-only', 'auto', 'asks'].includes(text)) {
+          return refused(`access is one of read-only, auto or asks, not "${value}"`);
+        }
+      } else if (setting === 'model') {
+        if (!/^[\w.:[\]-]{1,80}$/.test(text)) {
+          return refused(`"${value}" is not a model's name`);
+        }
+      } else {
+        const entries = text.split(',').map((entry) => entry.trim()).filter(Boolean);
+        const runners = settings.runners?.();
+        const wrong = entries.find((entry) => !/^([\w .-]+\/)?[\w.:[\]-]{1,80}$/.test(entry) || (entry.includes('/') && runners && !runners.includes(entry.slice(0, entry.indexOf('/')).trim())));
+        if (!entries.length || wrong) {
+          return refused(`${wrong ? `"${wrong}" is not` : 'that is not'} an AI tool and a model this computer has set up, as "Antigravity/gemini-4-argon"${runners ? ` (set up: ${runners.join(', ')})` : ''}`);
+        }
+        text = entries.join(', ');
+      }
+      const read = settings.team.read(agent, 'project_change');
+      if (read.problem !== null) {
+        return refused(read.problem);
+      }
+      const saved = settings.team.save({ name: agent, scope: 'project_change', values: { ...read.edit.own, [setting]: text }, instructions: read.edit.instructions });
+      if (saved.problem) {
+        return refused(saved.problem);
+      }
+      return said1({ kind: 'setting', label: { access: 'access', model: 'model', fallbacks: 'fallbacks' }[setting], value: text, agent });
+    },
+    async askRestore(who, input) {
+      const root = rootOf();
+      if (!root) {
+        return refused('no project folder is open');
+      }
+      const view = await plan.runGet();
+      const backup = (view.backups ?? []).find((one) => one.id === input.backup.trim());
+      if (!view.recipe) {
+        return refused('Relay does not know how this project runs, so it cannot restore its data');
+      }
+      if (!backup) {
+        return refused(`there is no backup "${input.backup}". The backups: ${(view.backups ?? []).map((one) => one.id).join(', ') || 'none'}`);
+      }
+      const when = new Date(backup.at);
+      const sameDay = when.toDateString() === new Date().toDateString();
+      const clock = `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
+      const at = sameDay ? clock : `${when.getDate()} ${when.toLocaleString('en-GB', { month: 'short' })} ${clock}`;
+      const project = projectName();
+      const go: OwnerGo = { act: 'restore', backup: backup.id, at, project };
+      const asked = runtime.sessions.askUser(who.sessionId, { title: `Restore ${project}'s data to the backup of ${at}? Everything since then is replaced.`, options: [{ id: 'restore', label: 'Restore it' }, { id: 'keep', label: 'Keep the data as it is' }], context: { ownerGo: go } });
+      if (!asked.ok) {
+        return refused(asked.detail ?? 'the question could not be put to the user');
+      }
+      tell(who.sessionId, { kind: 'restore_asked', project, at });
+      return said('The user is asked, on a card in this chat. Only their click on "Restore it" restores it; Relay backs up the data as it is first. Nothing is restored yet. End your turn: what came of it arrives as a message.');
+    },
+    async askRelease(who, input) {
+      const milestones = plan.get().milestones;
+      const milestone = milestones.find((candidate) => candidate.id === input.milestone) ?? milestones.find((candidate) => candidate.tag === input.milestone);
+      if (!milestone) {
+        return refused(`there is no milestone "${input.milestone}". Milestones: ${milestones.map((candidate) => candidate.id).join(', ') || 'none'}`);
+      }
+      const release = milestone.release;
+      if (!release || (release.state !== 'ready' && release.state !== 'failed')) {
+        return refused(release?.state === 'released' ? `${milestone.title} is released already` : release?.state === 'releasing' ? `${milestone.title} is being released now` : `no release of ${milestone.title} is prepared: one is prepared when its last slice is merged`);
+      }
+      const what = `${release.version ?? milestone.title} of ${projectName()}`;
+      const go: OwnerGo = { act: 'release', milestone: milestone.id, what };
+      const asked = runtime.sessions.askUser(who.sessionId, { title: `Release ${what}?`, options: [{ id: 'release', label: 'Release it' }, { id: 'not_yet', label: 'Not yet' }], context: { ownerGo: go } });
+      if (!asked.ok) {
+        return refused(asked.detail ?? 'the question could not be put to the user');
+      }
+      tell(who.sessionId, { kind: 'release_asked', what });
+      return said('The user is asked for the go, on a card in this chat. Only their click on "Release it" releases it. Nothing is released yet. End your turn: what came of it arrives as a message.');
     },
   };
 }

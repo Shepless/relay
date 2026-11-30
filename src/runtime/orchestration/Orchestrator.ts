@@ -718,8 +718,8 @@ export class Orchestrator {
     if (answer === undefined) {
       return;
     }
-    if (question.payload.consent || question.payload.changeReview || question.payload.upkeep || question.payload.workflow) {
-      return; // a consent card, or "keep these changes?": whoever put it up acts on the answer; no agent is waiting on it
+    if (question.payload.consent || question.payload.changeReview || question.payload.upkeep || question.payload.workflow || question.payload.ownerGo) {
+      return; // a consent card, "keep these changes?", or the owner's go Lead asked for: whoever put it up acts on the answer, and tells the agent
     }
     if (typeof question.payload.gateId === 'string') {
       this.gateResolve('user', { gateId: question.payload.gateId, resolution: answer });
@@ -1115,6 +1115,11 @@ export class Orchestrator {
     for (const message of this.deps.store.inbox(sessionId).filter((candidate) => !candidate.deliveredAt)) {
       await this.deliver(message);
     }
+  }
+
+  /** Tells a chat something from Relay, starting its next turn (what came of a card it put to the owner). Returns at once. */
+  tellChat(sessionId: string, text: string): void {
+    this.later(this.wake(sessionId, text, 'Relay'));
   }
 
   /** Starts a turn in a session with a message that is not mail between agents (the user's answer to a card). */

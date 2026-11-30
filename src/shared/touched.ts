@@ -17,8 +17,12 @@ export type Touch =
   | { kind: 'release'; milestone: string }
   /** A knowledge topic changed. */
   | { kind: 'topic'; name: string }
-  /** The product started or stopped. */
-  | { kind: 'run' };
+  /** The product started or stopped, or how it runs or is built changed. */
+  | { kind: 'run' }
+  /** The owner's data (the Run page's "Your data"): a restore put to them. */
+  | { kind: 'data' }
+  /** A setting of the project changed. */
+  | { kind: 'settings' };
 
 /** One link under a reply: what it opens. The screen draws its name and how it stands now from the plan. */
 export type ReplyLink =
@@ -28,7 +32,9 @@ export type ReplyLink =
   | { to: 'roadmap' }
   | { to: 'release'; milestone: string }
   | { to: 'topic'; name: string }
-  | { to: 'run' };
+  | { to: 'run' }
+  | { to: 'data' }
+  | { to: 'settings' };
 
 /** How many links one row shows before "+N". */
 export const LINKS_SHOWN = 3;
@@ -38,7 +44,7 @@ const keyOf = (link: ReplyLink): string => `${link.to}:${'specPath' in link ? li
 /**
  * The links under one reply, in order, from what its Relay calls touched: one slice acted on is that slice and the
  * Board; several are the Board; a milestone planned or changed is that milestone; items opened are those items; a
- * release, a topic, the product's Run page; the Roadmap only when the whole roadmap was read and nothing single was.
+ * release, a topic, the product's Run page, its data, Settings; the Roadmap only when the whole roadmap was read and nothing single was.
  * Each once. `exists` leaves out what is no longer there. Nothing touched: no links.
  */
 export function linksOf(touched: readonly Touch[], exists: (link: ReplyLink) => boolean = () => true): ReplyLink[] {
@@ -70,6 +76,10 @@ export function linksOf(touched: readonly Touch[], exists: (link: ReplyLink) => 
       add({ to: 'topic', name: touch.name });
     } else if (touch.kind === 'run') {
       add({ to: 'run' });
+    } else if (touch.kind === 'data') {
+      add({ to: 'data' });
+    } else if (touch.kind === 'settings') {
+      add({ to: 'settings' });
     }
   }
   if (!out.length && touched.some((touch) => touch.kind === 'roadmap')) {

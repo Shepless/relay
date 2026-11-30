@@ -930,6 +930,9 @@ export class Runtime {
         const wanted = deps.settingsFor?.(session);
         return !session.runner?.mayChange && (this.newCore.looksOnly(session) || wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true));
       },
+      // (the agent in charge, the team's default agent, in a chat of its own: the one given what changes how the
+      // project runs and is built, its settings, and the owner's go; never a helper, nor an agent only asked to look)
+      leads: (session) => session.dispatchId === null && !session.runner?.lookOnly && (deps.agents?.() ?? []).some((agent) => agent.name === session.agentName && agent.isDefault === true),
       knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
       propose: (caller, input) => {
         const session = this.journal.getSession(caller);

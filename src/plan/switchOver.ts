@@ -42,6 +42,14 @@ const IN_FLIGHT = new Set(['building', 'checking', 'reviewing', 'awaiting', 'mer
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
 /**
+ * Whether a slice of the project is in flight: between Building and Merged, or its job still under way. The one rule
+ * for when the new core may not be switched (here, waited for; by Lead's `project_setting_set`, refused).
+ */
+export function sliceInFlight(runtime: Runtime, root: string): boolean {
+  return runtime.sliceRecords.list(root).some((record) => IN_FLIGHT.has(record.state)) || runtime.activeSpecs().some((entry) => runtime.journal.getSession(entry.sessionId)?.cwd === root);
+}
+
+/**
  * A project Relay already has is switched to the new core by itself (the owner, 2026-11-29; docs/plans/relay-core.md,
  * "How it is built"): at engine start, once, and only when it is proven safe to.
  *
@@ -82,7 +90,7 @@ export async function switchExisting(deps: SwitchDeps): Promise<SwitchOutcome> {
 async function decide(deps: SwitchDeps): Promise<SwitchOutcome> {
   const { runtime, root, log } = deps;
   const closing = () => deps.closing?.() === true;
-  const inFlight = () => runtime.sliceRecords.list(root).some((record) => IN_FLIGHT.has(record.state)) || runtime.activeSpecs().some((entry) => runtime.journal.getSession(entry.sessionId)?.cwd === root);
+  const inFlight = () => sliceInFlight(runtime, root);
   let baseline: Awaited<ReturnType<Runtime['newCore']['runBaseline']>> | undefined;
   for (;;) {
     // Slices in flight on the old path finish on the old path

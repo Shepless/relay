@@ -348,8 +348,10 @@ function Work({ exchange }: { exchange: Exchange }) {
   const { turn, steps } = exchange;
   const running = turn?.state === 'running';
   const now = useNow(running);
-  const [open, setOpen] = useState(running);
-  useEffect(() => setOpen((was) => was || running), [running]);
+  // (open while it works, folded once it ends, as the mock-up has it: what it thought is never left open above its
+  // answer, where it read as the reply itself. Opened by the owner, it stays open)
+  const [opened, setOpened] = useState(false);
+  const open = running || opened;
   const actual = steps.filter((step) => step.kind !== 'think');
   if (!actual.length && !running) {
     return null;
@@ -358,7 +360,7 @@ function Work({ exchange }: { exchange: Exchange }) {
   const spent = started === null ? '' : took((running ? now : (turn?.endedAt ?? now)) - started);
   const last = steps.length - 1;
   return (
-    <details className="k-work" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="k-work" open={open} onToggle={(event) => (running ? undefined : setOpened(event.currentTarget.open))}>
       <summary>
         {running ? <span className="k-wspin" aria-hidden="true" /> : <Chevron />}
         <span className={running ? 'k-wlive' : undefined}>{running ? `Working${spent ? ` · ${clockOf(spent)}` : ''}` : [`Worked${spent ? ` ${spent}` : ''}`, workCounts(steps)].filter(Boolean).join(' · ')}</span>
