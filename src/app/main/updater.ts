@@ -115,6 +115,31 @@ export interface UpdaterDeps {
    * owner's Linux home server, which cannot, and a Mac with Apple Silicon runs nothing unsigned. Tests give their own.
    */
   seal?(app: string): Promise<void>;
+  /** The script that swaps the app in, one install at a time (resources/app/swap-app.sh, as app:install uses it). */
+  swapScript?: string;
+}
+
+/** The install lock in Relay's home (`<home>/updates/installing.lock`): taken by swap-app.sh, for the updater and app:install alike. */
+export const LOCK_NAME = 'installing.lock';
+
+/** The live process holding the install lock, if one does: "<pid> <time>" in the file; a pid that is gone holds nothing. */
+export function lockHolder(lock: string): number | undefined {
+  let pid: number;
+  try {
+    pid = Number(fs.readFileSync(lock, 'utf8').trim().split(/\s+/)[0]);
+  } catch {
+    return undefined;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return undefined;
+  }
+  try {
+    process.kill(pid, 0);
+    return pid;
+  } catch (error) {
+    // (EPERM: alive, but another user's)
+    return (error as NodeJS.ErrnoException).code === 'EPERM' ? pid : undefined;
+  }
 }
 
 /** Signs an app ad hoc, for this Mac only: what `npm run app:build` does after building. */
@@ -224,22 +249,28 @@ export class Updater {
   }
 
   /**
-   * Installs the update that is ready: a small script, started now and left running on its own, waits for this
-   * Relay to have quit, puts the new app where this one is (the old one back if that fails) and opens it. `quit` is
-   * Relay's own quit that waits for agents to finish their step. False when nothing is ready.
+   * Installs the update that is ready: swap-app.sh, started now and left running on its own, takes the install lock,
+   * waits for this Relay to have quit, puts the new app where this one is, whole (the old one back if that fails) and
+   * opens it. `quit` is Relay's own quit that waits for agents to finish their step. False when nothing is ready, or
+   * another install (`npm run app:install`) is under way: then Relay stays open.
    */
   install(installed: string, pid: number, quit: () => void): boolean {
-    if (!this.ready) {
+    if (!this.ready || !this.deps.swapScript) {
       return false;
     }
-    const script = [
-      'while kill -0 "$PID" 2>/dev/null; do sleep 1; done',
-      'rm -rf "$OLD"',
-      'if mv "$APP" "$OLD" && ditto "$NEW" "$APP"; then rm -rf "$OLD" "$NEW"; else rm -rf "$APP"; mv "$OLD" "$APP"; fi',
-      'xattr -dr com.apple.quarantine "$APP" 2>/dev/null',
-      'open "$APP"',
-    ].join('\n');
-    const child = spawn('/bin/sh', ['-c', script], { detached: true, stdio: 'ignore', env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', PID: String(pid), APP: installed, OLD: `${installed}.old`, NEW: this.ready.app } });
+    const lock = path.join(this.deps.folder, LOCK_NAME);
+    const holder = lockHolder(lock);
+    if (holder !== undefined) {
+      this.deps.log('update.install_busy', { holder });
+      return false;
+    }
+    // (a copy out of the app: the script must not be read from the app it is replacing)
+    fs.mkdirSync(this.deps.folder, { recursive: true });
+    const script = path.join(this.deps.folder, 'swap-app.sh');
+    fs.copyFileSync(this.deps.swapScript, script);
+    const out = fs.openSync(path.join(this.deps.folder, 'update.log'), 'a');
+    const child = spawn('/bin/sh', [script, 'update', this.ready.app, installed, lock, String(pid)], { detached: true, stdio: ['ignore', out, out], env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } });
+    fs.closeSync(out);
     child.unref();
     this.deps.log('update.installing', { version: this.ready.version });
     quit();

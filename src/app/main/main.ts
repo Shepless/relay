@@ -1072,6 +1072,7 @@ function checkForUpdates(): void {
   updater = new Updater({
     version: app.getVersion(),
     folder: path.join(relayHome(), 'updates'),
+    swapScript: path.join(root, 'resources', 'app', 'swap-app.sh'),
     // (the owner's choice: the gh command's own sign-in reads the private repository's releases)
     // (with the owner's shell PATH: opened from the Dock, Relay's own PATH has no /opt/homebrew/bin, so gh was never
     // found, no check ever reached GitHub, and "Update to" never appeared)
