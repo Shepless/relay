@@ -484,11 +484,19 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(runtime.newCore.baselineOf(repo)?.state, 'failed');
     // ("Ask Lead to fix it": this slice is the one let build)
     runtime.newCore.exempt(repo, SPEC);
-    tests.results = [{ code: 1, tail: 'still broken\n' }, { code: 1, tail: 'still broken\n' }, { code: 0 }];
+    tests.results = [{ code: 1, tail: 'still broken\n' }, { code: 0 }];
     await build();
     await waitFor('its builder to be given the failure', () => kinds().includes('build:tests') || kinds().includes('held:baseline'));
     assert.equal(kinds().includes('held:baseline'), false, kinds().join(' '));
     assert.equal(kinds().includes('build:tests'), true, kinds().join(' '));
+    // Merged, its own passing tests are the passing baseline: the failed one is not waited on, nor run a second time
+    const baselineRuns = () => tests.calls.filter((call) => /\/baseline$/.test(call.cwd)).length;
+    const before = baselineRuns();
+    await merged();
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
+    assert.equal(runtime.newCore.baselineOf(repo)?.commit, git('rev-parse', '--short=7', 'main'));
+    assert.equal(baselineRuns(), before, 'adopted from the merge, not run again');
   });
 
   test('a reviewer gives no verdict: asked once more for just the verdict, then replaced once; an agent\'s wording never fails a slice', async () => {
