@@ -74,11 +74,11 @@ export function dayOf(at: number, now: number): string {
  * owner something), its name, and its model by the name its AI tool gives it; what it is for is on the row's hover.
  * One that asks the owner something first, then those at work, then the rest, each in the team's own order.
  */
-export function AgentList({ agents, catalog, dashboard, asking, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; /** What each AI tool offers, for its models' names. */ catalog: Team['catalog']; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
+export function AgentList({ agents, catalog, dashboard, asking, selected, onPick, onNew, onMap }: { /** Undefined until the team has been read. */ agents: TeamAgent[] | undefined; /** What each AI tool offers, for its models' names. */ catalog: Team['catalog']; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
   const live = liveStates(dashboard);
   const standing = (agent: TeamAgent): 'needs' | 'work' | null => (asking.has(agent.name) ? 'needs' : live.get(agent.name) === 'working' || live.get(agent.name) === 'starting' ? 'work' : null);
   const rank = { needs: 0, work: 1 } as const;
-  const ordered = agents.map((agent, index) => ({ agent, index, now: standing(agent) })).sort((a, b) => (a.now ? rank[a.now] : 2) - (b.now ? rank[b.now] : 2) || a.index - b.index);
+  const ordered = (agents ?? []).map((agent, index) => ({ agent, index, now: standing(agent) })).sort((a, b) => (a.now ? rank[a.now] : 2) - (b.now ? rank[b.now] : 2) || a.index - b.index);
   return (
     <>
       <PaneBar
@@ -98,7 +98,8 @@ export function AgentList({ agents, catalog, dashboard, asking, selected, onPick
             <span className="rl-ago">{agent.model ? modelName(catalog, agent.runsOn, agent.model) : agent.runsOn}</span>
           </button>
         ))}
-        {!agents.length ? <p className="k-empty">No agents yet. New agent makes one.</p> : null}
+        {/* (never "no agents" before the team has been read: the engine may be busy starting) */}
+        {!agents ? <p className="k-empty">Reading the team…</p> : !agents.length ? <p className="k-empty">No agents yet. New agent makes one.</p> : null}
       </div>
     </>
   );
@@ -144,7 +145,7 @@ export function topicStanding(topic: KnowledgeTopic): { word: string; tone: 'don
       : { word: `Up to date${topic.verified ? ` · ${checkedAgo(topic.verified)}` : ''}`, tone: 'done' };
 }
 
-export function TopicList({ topics, selected, onPick, onNew, suggestions }: { topics: KnowledgeTopic[]; selected: string | undefined; onPick(name: string): void; onNew(): void; suggestions: number }) {
+export function TopicList({ topics, selected, onPick, onNew, suggestions }: { /** Undefined until the knowledge has been read. */ topics: KnowledgeTopic[] | undefined; selected: string | undefined; onPick(name: string): void; onNew(): void; suggestions: number }) {
   return (
     <>
       <PaneBar title="Knowledge" action={<Button onClick={onNew}>New topic</Button>} />
@@ -157,7 +158,7 @@ export function TopicList({ topics, selected, onPick, onNew, suggestions }: { to
         </button>
       ) : null}
       {/* (one line each: how it stands as a dot, its name, and since when; the owner, 2026-11-29) */}
-      {topics.map((topic) => {
+      {(topics ?? []).map((topic) => {
         const stands = topicStanding(topic);
         return (
           <button type="button" key={topic.name} className="rl-item rl-item-one" aria-current={selected === topic.name ? 'true' : undefined} title={stands.why ?? stands.word} onClick={() => onPick(topic.name)}>
@@ -167,7 +168,7 @@ export function TopicList({ topics, selected, onPick, onNew, suggestions }: { to
           </button>
         );
       })}
-      {!topics.length ? <p className="k-empty">No knowledge yet. A topic is what agents are told about a part of the project.</p> : null}
+      {!topics ? <p className="k-empty">Reading the knowledge…</p> : !topics.length ? <p className="k-empty">No knowledge yet. A topic is what agents are told about a part of the project.</p> : null}
     </>
   );
 }

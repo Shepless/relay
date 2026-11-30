@@ -979,6 +979,15 @@ suite('The full layout: chats, agents and knowledge', () => {
     // (one line each: a dot for how it stands, its name, and since when, or what is out of date: the owner, 2026-11-29)
     assert.match(list, /<span class="rl-ico">2<\/span><b>Suggested by agents<\/b>.*aria-current="true" title="Up to date · \d+d ago"><span class="rl-dot rl-dot-done"[^>]*><\/span><b>Queue and jobs<\/b><span class="rl-ago">\d+d ago<\/span>.*<span class="rl-dot rl-dot-needs"[^>]*><\/span><b>Prompt blocks<\/b><span class="rl-ago rl-needs-text">Out of date<\/span>/);
     assert.doesNotMatch(renderToStaticMarkup(<TopicList topics={topics} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /Suggested by agents/);
+    // (before the team or the knowledge has been read, never "none": the engine may still be starting)
+    const reading = renderToStaticMarkup(<AgentList agents={undefined} catalog={catalog} dashboard={live} asking={new Set()} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />);
+    assert.match(reading, /<p class="k-empty">Reading the team…<\/p>/);
+    assert.doesNotMatch(reading, /No agents yet/);
+    assert.match(renderToStaticMarkup(<AgentList agents={[]} catalog={catalog} dashboard={live} asking={new Set()} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />), /No agents yet\. New agent makes one\./);
+    const unread = renderToStaticMarkup(<TopicList topics={undefined} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />);
+    assert.match(unread, /<p class="k-empty">Reading the knowledge…<\/p>/);
+    assert.doesNotMatch(unread, /No knowledge yet/);
+    assert.match(renderToStaticMarkup(<TopicList topics={[]} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /No knowledge yet\./);
     // Their context is beside them, on the right: what an agent is working on and hands work to; who a topic is given to
     // (an agent's own page is the same page read and edited: see the team's tests, AgentRead)
     // (beside them is only what the middle does not say: what an agent is doing now; how much a topic is used and where it is kept)

@@ -716,10 +716,10 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     ) : place.section === 'usage' ? (
       <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
-      <AgentList agents={agents} catalog={team?.catalog ?? {}} dashboard={dashboard} asking={agentsAsking(needs)} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
+      <AgentList agents={team?.agents} catalog={team?.catalog ?? {}} dashboard={dashboard} asking={agentsAsking(needs)} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
     ) : place.section === 'knowledge' ? (
       <TopicList
-        topics={topics}
+        topics={knowledge?.topics}
         selected={picked?.kind === 'topic' ? picked.name : picked?.kind === 'suggestions' ? '' : undefined}
         onPick={(name) => pick(name ? { kind: 'topic', name } : { kind: 'suggestions' })}
         onNew={() => void bridge.host('host.knowledge.create', {}).then((answer) => answer.ok && answer.value.name && setPlace((current) => go.open(go.pick(current, { kind: 'topic', name: answer.value.name as string }), { kind: 'topicEdit', name: answer.value.name as string })))}
