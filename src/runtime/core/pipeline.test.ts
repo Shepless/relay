@@ -477,6 +477,20 @@ suite('The new core: the slice pipeline', function () {
     await merged();
   });
 
+  test('the slice that fixes a failing baseline is never held for that baseline: its failing test goes back to its builder', async () => {
+    await startOn();
+    tests.results = [{ code: 1, tail: 'main is broken\n' }];
+    await runtime.newCore.runBaseline(repo);
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'failed');
+    // ("Ask Lead to fix it": this slice is the one let build)
+    runtime.newCore.exempt(repo, SPEC);
+    tests.results = [{ code: 1, tail: 'still broken\n' }, { code: 1, tail: 'still broken\n' }, { code: 0 }];
+    await build();
+    await waitFor('its builder to be given the failure', () => kinds().includes('build:tests') || kinds().includes('held:baseline'));
+    assert.equal(kinds().includes('held:baseline'), false, kinds().join(' '));
+    assert.equal(kinds().includes('build:tests'), true, kinds().join(' '));
+  });
+
   test('a reviewer gives no verdict: asked once more for just the verdict, then replaced once; an agent\'s wording never fails a slice', async () => {
     const count = marker('critic-count');
     world.agents.Critic.onDispatch = steps({ say: 'Looks fine to me, approved!', nth: { file: count, is: [1, 2] } }, verdictOf('approve', undefined, { nth: { file: count, is: [3] } }));

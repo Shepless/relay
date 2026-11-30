@@ -1110,7 +1110,8 @@ export class Pipeline {
 
   /** The tests failed on what the builder left. The baseline is asked first whether main fails too; then the builder, 3 tries in all; then one question. */
   private async testsFailed(at: At, test: LogEvent<'test'>): Promise<boolean> {
-    if (await this.recipeAtFault(at.project)) {
+    // (the slice made to fix a failing baseline is never held for that same baseline: its failure goes back to its builder)
+    if (!this.exempt(at) && await this.recipeAtFault(at.project)) {
       return this.stopped ? false : this.holdForBaseline(at, 'The project\'s tests fail on the project as it is, before this slice.');
     }
     if (this.stopped) {
@@ -1425,11 +1426,13 @@ export class Pipeline {
         if (result.state === 'clash') {
           return this.askOwner(at, `"${begun.data.title}" is built and checked, but it changes the same lines as other work that was merged first, and ${begun.data.builder} could not bring the two together. Try it again, or stop it?`, [`Asked ${begun.data.builder} to settle the overlap in its own copy.`]);
         }
-        if (!newCore.passing(project) || newCore.baselineOf(project)?.running) {
+        // (a slice made to fix the baseline is not held for it: its merge is tried again, or asked about)
+        const exempt = this.exempt(at);
+        if (!exempt && (!newCore.passing(project) || newCore.baselineOf(project)?.running)) {
           return this.holdForBaseline(at, first(result.text) || 'The project cannot be installed and tested in a fresh copy right now.');
         }
         if (result.state === 'tests_failed') {
-          if (await this.recipeAtFault(project)) {
+          if (!exempt && await this.recipeAtFault(project)) {
             return this.stopped ? false : this.holdForBaseline(at, 'The project\'s tests fail on the project as it is, before this slice.');
           }
           return this.askOwner(at, `"${begun.data.title}" is built and checked, but once it is combined with what was merged before it the project's tests fail, and ${begun.data.builder} could not fix that. Try it again, or stop it?`, (result.tried ?? []).map((tried) => `${tried.agent}: ${first(tried.said)}`));
@@ -1500,6 +1503,11 @@ export class Pipeline {
   }
 
   // ---- What holds it -------------------------------------------------------------------------------
+
+  /** Whether the slice is the one let build to fix a failing baseline (`NewCore.exempt`). */
+  private exempt(at: At): boolean {
+    return this.deps.newCore.isExempt(at.project, at.begun.data.specPath);
+  }
 
   /** The recipe's fault, not the slice's: it waits for the baseline, and carries on by itself when that passes. */
   private holdForBaseline(at: At, text: string): boolean {

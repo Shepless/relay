@@ -429,6 +429,11 @@ export class NewCore {
     return state === 'passed' || state === 'no_tests';
   }
 
+  /** Whether this slice is one let build while the baseline fails (`exempt`): its own failures are its own, never the baseline's. */
+  isExempt(project: string, specPath: string): boolean {
+    return (this.deps.state.get<string[]>(EXEMPT + real(project)) ?? []).includes(specPath.replace(/\\/g, '/'));
+  }
+
   /** Lets one slice build while the baseline fails: the slice that is to put it right. */
   exempt(project: string, specPath: string): void {
     const key = EXEMPT + real(project);
