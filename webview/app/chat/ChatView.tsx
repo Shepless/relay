@@ -22,6 +22,7 @@ import { buildTranscript, chatStatus, exchangesOf, readHelping, withOpenQuestion
 import { ExchangeView, type ExchangeActions } from './Exchange';
 import { liveCaughtUp, mergeTranscript, placeDelta, withLive, type Kept, type LiveText } from './transcript';
 import { stepTitle } from '../../../src/shared/steps';
+import { markOpened } from './HelpersPill';
 
 /** What a chat shown inside Relay's own window hands back to Relay: nothing it links to opens a tab of its own. */
 export interface ChatInside {
@@ -148,6 +149,9 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     return () => (off(), cancelAnimationFrame(frame));
   }, [bridge, sessionId]);
   const shownData = useMemo(() => (data ? withLive(data, live.current) : data), [data, liveAt]);
+  // A helper's chat being looked at is opened: once it is finished it no longer keeps its lead's helpers pill up
+  const helperOf = data?.session.parentSessionId;
+  useEffect(() => (helperOf && sessionId ? markOpened(sessionId) : undefined), [helperOf, sessionId]);
 
 
   const loadWorkers = useCallback(async () => {

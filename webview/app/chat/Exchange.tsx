@@ -455,16 +455,21 @@ function Helpers({ exchange, actions }: { exchange: Exchange; actions: ExchangeA
         const word = node ? (node.word ?? STATE[node.state].word) : '';
         const tone = node ? (node.tone ?? STATE[node.state].tone) : 'idle';
         const sessionId = node?.sessionId ?? (typeof item.payload.workerSessionId === 'string' ? item.payload.workerSessionId : undefined);
-        return (
-          <a key={item.itemId} href="#" className={`k-helper k-helper-${tone}`} title={`Open ${String(item.payload.agent ?? 'its')} chat`} onClick={(event) => (event.preventDefault(), sessionId ? actions.openChat?.(sessionId) : undefined)}>
-            <i aria-hidden="true" />
-            <b>{String(item.payload.agent ?? node?.agent ?? '')}</b>
-            <span>{unsaid(String(item.payload.title ?? node?.headline ?? ''), titles) || 'Build'}</span>
-            <em>{word}</em>
-          </a>
-        );
+        return <HelperRow key={item.itemId} agent={String(item.payload.agent ?? node?.agent ?? '')} title={unsaid(String(item.payload.title ?? node?.headline ?? ''), titles) || 'Build'} word={word} tone={tone} onOpen={sessionId ? () => actions.openChat?.(sessionId) : undefined} />;
       })}
     </div>
+  );
+}
+
+/** One helper as a row: its agent, its title (one line, cut with "…") and its state word. It opens its chat. The "Sent to N helpers" card and the chat head's helpers pill both draw it. */
+export function HelperRow({ agent, title, word, tone, onOpen, role }: { agent: string; title: string; word: string; tone: string; onOpen?(): void; role?: 'menuitem' }) {
+  return (
+    <a href="#" role={role} className={`k-helper k-helper-${tone}`} title={`Open ${agent || 'its'} chat`} onClick={(event) => (event.preventDefault(), onOpen?.())}>
+      <i aria-hidden="true" />
+      <b>{agent}</b>
+      <span>{title}</span>
+      <em>{word}</em>
+    </a>
   );
 }
 

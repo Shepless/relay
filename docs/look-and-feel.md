@@ -289,6 +289,12 @@ There is no "Remove" at the foot of the project menu: the owner turned that down
 - **Where the agent was started fresh** is one quiet line of Relay's across the thread, a rule either side; what
   came before stays above it.
 - **A chat opens at its end**, on the newest message.
+- **The helpers pill** (the owner, 2026-11-30): in the conversation's head, before "Earlier chats", a small pill
+  with a dot and "2 helpers": the helpers this chat's agent started in it. Shown while any is working (the dot the
+  working blue), or once all are finished and some not opened yet ("2 helpers · done", the dot quiet); hidden
+  otherwise. Never what they are doing now. It opens a small pop of the "Sent to N helpers" card's own rows (agent,
+  title cut with "…", state word); a row opens that helper's chat as the card's do. A helper's chat opened is
+  remembered in the window, over a reload. One rule decides it: `helpersPill` (webview/app/chat/HelpersPill.tsx).
 - **The owner's message while it waits to be sent** (queued behind a reply, or until the agent starts) is not
   filled: a 1px dashed edge in the kit's border colour, its words muted. Its foot, where the time goes, is a small
   clock and "Waiting to send · sends when Lead finishes" (`queuedSaid`), then two quiet buttons: "Edit" puts its
