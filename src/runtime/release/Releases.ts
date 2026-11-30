@@ -9,6 +9,9 @@ import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import { releaseNotes, noteGroup, type NoteSlice } from './notes';
 import { dryRun, findRecipe, nextVersion, remoteOf, placeOf, runsLine, tagStands, versionTags, type DryRun, type ReleaseRecipe, type SavedRecipe } from './recipe';
 
+/** Why a release cut off by Relay closing is failed. */
+export const CLOSED_WHILE_RELEASING = 'Relay was closed while it was releasing.';
+
 export type ReleaseState = 'ready' | 'releasing' | 'released' | 'failed';
 
 /** A milestone's release, as the store keeps it: one for each milestone, made when its last slice is merged. */
@@ -230,6 +233,20 @@ export class Releases {
   private unmerged(project: string, milestone: string): string[] {
     const slices = (this.deps.roadmap(project) ?? []).find((one) => one.key === milestone)?.slices ?? [];
     return slices.length ? slices.filter((specPath) => !this.deps.slice(project, specPath)) : ['(none planned)'];
+  }
+
+  /**
+   * At the engine's start: a release left `releasing` was cut off by Relay closing. Nothing is running it now, so it is
+   * failed, with that reason; trying it again first looks for what it already did (`release`).
+   */
+  recover(): number {
+    const { core } = this.deps;
+    const cut = core.all<{ id: string }>("SELECT id FROM releases WHERE state = 'releasing'");
+    for (const { id } of cut) {
+      core.run("UPDATE releases SET state = 'failed', found = ?, safe = NULL, updated_at = ? WHERE id = ?", CLOSED_WHILE_RELEASING, core.clock.now(), id);
+      core.emit({ table: 'milestones', op: 'update', id });
+    }
+    return cut.length;
   }
 
   /** "Not yet": it stays ready, and is quiet. Its milestone's page still offers Release. */

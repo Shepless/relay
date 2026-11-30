@@ -3408,6 +3408,10 @@ export class Runtime {
     await this.toolServer.start();
     // Usage limits that are no longer current are dropped: a store from before that rule kept a refusal for ever
     this.usage.prune();
+    // Nothing half-done survives a restart (docs/how-relay-works.md, "No stale state"): a release left releasing is
+    // failed, a refresh left under way is cut short, and a failure no one is reading any more is not "being read"
+    this.releases.recover();
+    this.product.recover(Object.keys(this.projectState.all()).filter((key) => key.startsWith('refreshed:')).map((key) => key.slice('refreshed:'.length)));
     // Chats from before chats had titles are named after what was first asked in them, once
     for (const session of this.journal.listSessions()) {
       if (typeof session.runner?.autoTitle !== 'string') {

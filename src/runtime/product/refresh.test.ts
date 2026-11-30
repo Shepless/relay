@@ -8,7 +8,7 @@ import type { CommandRunner } from '../commands/CommandRunner';
 import { recordsRoot } from '../records';
 import { StoreCore } from '../store/StoreCore';
 import { ProductRefresh, REFRESH_ASK } from './ProductRefresh';
-import { ProductRuns } from './ProductRuns';
+import { ProductRuns, REFRESH_CUT_SHORT } from './ProductRuns';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -303,5 +303,23 @@ suite('Run: the running product is brought up to date by itself after a merge (t
     assert.equal(parseRefresh('reload the daemons please').problem, 'Line 1 is not a rule: write "paths: run a command", "paths: restart a service" or "paths: restart all".');
     assert.equal(sliceLabel('.relay/milestones/m5/03-pose-daemons.md', 'Pose daemons'), '03');
     assert.equal(sliceLabel(undefined, 'Pose daemons'), '"Pose daemons"');
+  });
+  test('at the engine\'s start, a refresh left under way is cut short with why, and a failure no one reads any more is not shown as being read', () => {
+    runs.keepRefresh(project, { state: 'refreshing', after: '03', beganAt: 1, at: null, did: [], line: REFRESH_WAITS_LINE, failure: null });
+    const other = path.join(tmp, 'other');
+    runs.keepRefresh(other, { state: 'failed', after: '04', beganAt: 1, at: 2, did: [], line: 'failed', failure: { what: 'failed', lines: '', found: null, looking: true } });
+    runs.recover([project, other]);
+    const cut = runs.lastRefresh(project);
+    assert.deepStrictEqual([cut?.state, typeof cut?.at, cut?.line, cut?.failure?.looking], ['failed', 'number', REFRESH_CUT_SHORT, false]);
+    assert.strictEqual(runs.lastRefresh(other)?.failure?.looking, false);
+    assert.strictEqual(runs.lastRefresh(other)?.state, 'failed');
+  });
+
+  test('at the engine\'s start, a failed start whose output was being read is no longer "Reading what it printed…"', () => {
+    const start = { beganAt: 1, steps: [], lastGoodMs: null, tookMs: null, failure: { kind: 'exit', what: 'it failed', at: 2, step: null, service: null, waiting: [], lines: '', found: null, looking: true, holder: null }, note: null };
+    core.run("INSERT INTO product_runs (project, target, folder, state, url, reason, log, copied, started_at, began_at, start_json) VALUES (?, 'main', ?, 'failed', NULL, 'it failed', '', 0, 1, 1, ?)", project, project, JSON.stringify(start));
+    runs.recover([]);
+    const row = core.get<{ json: string }>('SELECT start_json AS json FROM product_runs WHERE project = ?', project);
+    assert.strictEqual((JSON.parse(row?.json ?? '{}') as { failure: { looking: boolean } }).failure.looking, false);
   });
 });

@@ -9,9 +9,10 @@ import { needKindOf, needsOf } from '../../shared/needs';
 import { NodeGitRunner } from '../git/Git';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
-import type { Outcome } from '../store/StoreCore';
+import { StoreCore, type Outcome } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 import { noteGroup, releaseNotes } from './notes';
+import { CLOSED_WHILE_RELEASING } from './Releases';
 import { dryRun, findRecipe, nextVersion, runsLine } from './recipe';
 
 async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
@@ -207,6 +208,25 @@ suite('Release is the last step, and pull-request mode', function () {
     assert.match(said ?? '', /^Not every slice of this milestone is merged yet \(02-fix\)\./);
     assert.equal(there('tag', '--list').trim(), '', 'nothing was released');
     assert.equal(release(), undefined, 'its ready release went');
+  });
+
+  test('a release left releasing when Relay closed is failed at the next start, with why, and can be tried again', async () => {
+    releaseScript('works');
+    runtime = await world.start();
+    value((await runtime.request('release.saveRecipe', { project: repo, recipe: { kind: 'command', command: './scripts/release.sh' }, from: 'it has a release script, scripts/release.sh' })) as Outcome<{ proved: unknown }>);
+    world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
+    const lead = await open();
+    await merged(lead, A, 'Add the sum');
+    await waitFor('its release to be prepared', () => release()?.state === 'ready');
+    await runtime.shutdown();
+    const raw = new StoreCore({ path: world.storePath });
+    raw.run("UPDATE releases SET state = 'releasing'");
+    raw.close();
+    runtime = await world.start();
+    assert.deepEqual([release()?.state, release()?.found], ['failed', CLOSED_WHILE_RELEASING]);
+    assert.deepEqual(needs().map((need) => need.key), ['release:first']);
+    assert.deepEqual(value((await runtime.request('release.go', { project: repo, milestone: 'first' })) as Outcome<{ problem: string | null }>), { problem: null });
+    assert.equal(release()?.state, 'released');
   });
 
   test('"Release by itself": the milestone is released when its last slice is merged, with no card, and Relay says so afterwards in the project\'s chat', async () => {
