@@ -5722,3 +5722,113 @@ body.vscode-high-contrast .gg-l1 {
   padding: 24px;
   max-width: 620px;
 }
+/* Run while it starts (docs/design/mockups/run-starting.html): a start as its steps, each service with its latest line.
+   (Copied word for word from feat/run-page, where these are the Run page's own: adding a project draws its steps with them, add-project.html. The merge keeps one copy.) */
+.run-intro {
+  margin: 0;
+  color: var(--k-muted);
+  max-width: 80ch;
+}
+.run-intro b {
+  color: var(--k-fg);
+  font-weight: 600;
+}
+.run-clock {
+  font-variant-numeric: tabular-nums;
+  color: var(--k-fg);
+  font-weight: 600;
+}
+.run-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+}
+.run-step {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: center;
+  padding: 9px 14px;
+}
+.run-step + .run-step {
+  border-top: 1px solid var(--k-line);
+}
+.run-step-name {
+  font-weight: 600;
+  min-width: 0;
+}
+.run-step-name .k-code {
+  font-weight: 400;
+  margin-left: 6px;
+}
+.run-step-ahead .run-step-name {
+  color: var(--k-faint);
+  font-weight: 500;
+}
+.run-step-time {
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.run-step-sub {
+  grid-column: 2 / 4;
+  min-width: 0;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.run-ico {
+  width: 14px;
+  height: 14px;
+  display: inline-grid;
+  place-items: center;
+}
+.run-ico .codicon {
+  font-size: var(--k-t-md);
+}
+.run-ico-done {
+  color: var(--k-done);
+}
+.run-ico-bad {
+  color: var(--k-bad);
+}
+.run-ico-ahead::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--k-faint);
+}
+.run-ico .k-spin {
+  width: 11px;
+  height: 11px;
+}
+.run-line {
+  display: block;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.run-line-none {
+  font-family: inherit;
+  font-style: italic;
+}
+.run-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  color: var(--k-fg);
+  font-size: var(--k-t-sm);
+}
+.run-wait .k-spin {
+  width: 10px;
+  height: 10px;
+}

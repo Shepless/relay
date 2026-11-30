@@ -99,6 +99,26 @@ export function makeTest(project: string): string | undefined {
   return /^test[ \t]*:(?!=)/m.test(makefile) ? 'make test' : undefined;
 }
 
+/**
+ * The test command a project's own files give: `check-command:` in its rules, else what its manifests imply
+ * (`resolveProjectCheck`), else `make test` when its Makefile has that target (`makeTest`). Null when there is none,
+ * or when the rules say `check-command: none` (the owner's own word that there is nothing to run). THE rule: the
+ * recipe and the look at a project being added (`core/look.ts`) both ask it.
+ */
+export function testFromFiles(project: string): { command: string | null; from: 'rules' | 'manifests' | 'makefile' | 'none' } {
+  const check = resolveProjectCheck(project);
+  if (check.command) {
+    return { command: check.command, from: check.source === 'rules' ? 'rules' : 'manifests' };
+  }
+  const make = check.source === 'none' ? makeTest(project) : undefined;
+  return make ? { command: make, from: 'makefile' } : { command: null, from: 'none' };
+}
+
+/** How each part of a project with a `package.json` is installed in a copy, from its lockfile, in the parts' order. */
+export function installsOf(project: string): { part: string; command: string }[] {
+  return parts(project).flatMap((part) => ((command) => (command ? [{ part, command }] : []))(nodeInstall(project, part)));
+}
+
 /** The files a recipe is worked out from, by name: the manifests and lockfiles of each part. */
 export const MANIFESTS = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'pyproject.toml', 'requirements.txt', 'pytest.ini', 'Makefile', 'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum'];
 /** And the records that say how the project is run and tested. */
@@ -153,13 +173,10 @@ export async function recipeFromManifests(git: GitRunner, project: string): Prom
   // link to them is shared by every copy (one build's install would change another's)
   const install: string[] = kept.setup ? [kept.setup] : [];
   const own = new Set<string>();
-  for (const part of parts(project)) {
-    const command = nodeInstall(project, part);
-    if (command) {
-      own.add(path.posix.join(part, 'node_modules'));
-      if (!install.includes(command)) {
-        install.push(command);
-      }
+  for (const { part, command } of installsOf(project)) {
+    own.add(path.posix.join(part, 'node_modules'));
+    if (!install.includes(command)) {
+      install.push(command);
     }
   }
   const link = inside([...kept.link, ...needed.link]).filter((entry) => !own.has(entry) && fs.existsSync(path.join(project, entry)));
@@ -179,9 +196,8 @@ export async function recipeFromManifests(git: GitRunner, project: string): Prom
       }
     }
   }
-  const check = resolveProjectCheck(project);
   // (the rules saying `check-command: none` is the owner's own word that there is nothing to run)
-  return { install, test: check.command ?? (check.source === 'none' ? makeTest(project) : undefined) ?? null, link, copy, ports, data: run.success ? inside(run.data.content ?? []) : [], source: 'manifests' };
+  return { install, test: testFromFiles(project).command, link, copy, ports, data: run.success ? inside(run.data.content ?? []) : [], source: 'manifests' };
 }
 
 /** A port nothing listens on, on this computer. */

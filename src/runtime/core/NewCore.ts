@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Baseline, CoreView, Recipe } from '../../shared/contracts/core';
-import { recipeSchema } from '../../shared/contracts/core';
+import type { Baseline, BaselineStep, BaselineStepRow, CoreView, Recipe } from '../../shared/contracts/core';
+import { BASELINE_STEPS, recipeSchema } from '../../shared/contracts/core';
 import type { Changes } from '../changes/Changes';
 import { couldNotStart } from '../checks/Checks';
 import type { CommandRunner } from '../commands/CommandRunner';
@@ -56,6 +56,10 @@ export const neverSwitched = (project: string): boolean => NEVER_SWITCH.some((na
 const FLAG = 'newCore:';
 /** Slices allowed to build while the baseline fails: the ones made to fix it. */
 const EXEMPT = 'newCore.exempt:';
+/** A project being added (src/plan/adding.ts): its baseline waits until the owner has said "Add" (add-project.html, step 3). */
+const ADDING = 'newCore.adding:';
+/** The steps of the last baseline this Relay ran, with their times and latest lines. */
+const STEPS = 'newCore.steps:';
 /** A baseline is run again at most this often when nothing it is worked out from has changed. */
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -151,6 +155,10 @@ export class NewCore {
     this.deps.log.info('core.flag', { project: key, on });
     if (on && this.deps.home) {
       await this.mainOf(key);
+      // (a project being added is checked once the owner has said "Add": `addingDone`)
+      if (this.adding(key)) {
+        return;
+      }
       // (a project switched over by itself was proved buildable a moment ago, with the flag still off: that check
       // stands, and only its spare copy is still to be made. Run again here it held every build for as long again)
       if (this.passing(key) && !this.due(key)) {
@@ -167,10 +175,25 @@ export class NewCore {
    * Said once for a project that has no answer yet: on for one added to Relay from now on (`fresh`: its store was
    * made at this start), off for one Relay already had. An answer given, either way, is never changed here.
    */
-  async decideDefault(project: string, fresh: boolean): Promise<void> {
+  async decideDefault(project: string, fresh: boolean, adding = false): Promise<void> {
     if (!this.flags.has(real(project))) {
+      // (one the owner is adding through the window: its baseline waits for their "Add")
+      if (fresh && adding) {
+        this.deps.state.set(ADDING + real(project), true);
+      }
       await this.set(project, fresh);
     }
+  }
+
+  /** Whether the project is being added, and its baseline waits for the owner's "Add" (`addingDone`). */
+  adding(project: string): boolean {
+    return this.deps.state.get<boolean>(ADDING + real(project)) === true;
+  }
+
+  /** The owner said "Add" (or took the project off the list): nothing waits any more, and its baseline is run when it is on. */
+  addingDone(project: string, run = true): Promise<Baseline> | undefined {
+    this.deps.state.set(ADDING + real(project), false);
+    return run && this.on(project) ? this.runBaseline(project) : undefined;
   }
 
   /**
@@ -336,7 +359,8 @@ export class NewCore {
     }
     const running = row.running_since !== null && this.running.has(real(project));
     const step = running ? this.doing.get(real(project)) : undefined;
-    return { state: row.state, running, ...(step && row.running_since !== null ? { doing: { step, since: row.running_since } } : {}), recipe, at: row.at, tookMs: row.took_ms, commit: row.commit_sha, tail: row.tail, missing: list(row.missing_json), hooks: list(row.hooks_json) };
+    const steps = this.stepRows.get(real(project)) ?? this.deps.state.get<BaselineStepRow[]>(STEPS + real(project));
+    return { state: row.state, running, ...(step && row.running_since !== null ? { doing: { step, since: row.running_since } } : {}), ...(steps ? { steps: steps.map((one) => ({ ...one })) } : {}), recipe, at: row.at, tookMs: row.took_ms, commit: row.commit_sha, tail: row.tail, missing: list(row.missing_json), hooks: list(row.hooks_json) };
   }
 
   /** The recipe copies of the project are made with: the last one a baseline ran, when the new core is on. */
@@ -386,6 +410,9 @@ export class NewCore {
     if (specPath && (this.deps.state.get<string[]>(EXEMPT + real(project)) ?? []).includes(specPath.replace(/\\/g, '/'))) {
       return undefined;
     }
+    if ((!baseline || baseline.state === 'none') && this.adding(project)) {
+      return 'Relay is still adding this project: it is checked once you have said "Add". Slices start once that has passed.';
+    }
     if (!baseline || baseline.state === 'none') {
       // (asked before it was ever run: it is started now)
       void this.runBaseline(project).catch(() => undefined);
@@ -408,7 +435,7 @@ export class NewCore {
 
   /** Whether the baseline should be run again: never run, what its recipe is worked out from changed, or a day has passed. */
   due(project: string): boolean {
-    if (!this.on(project) || this.running.has(real(project))) {
+    if (!this.on(project) || this.running.has(real(project)) || this.adding(project)) {
       return false;
     }
     const row = this.deps.core.get<{ state: string; inputs: string | null; at: number | null; cut: number | null }>('SELECT state, inputs, at, running_since AS cut FROM baselines WHERE project = ?', real(project));
@@ -509,12 +536,62 @@ export class NewCore {
   }
 
   /** What each baseline under way is doing now (this run of Relay only): said to the owner as how far along it is (`checkingSaid`). */
-  private readonly doing = new Map<string, 'copy' | 'install' | 'test'>();
+  private readonly doing = new Map<string, BaselineStep>();
+  /** The steps of each baseline under way, with their own times and latest lines (`provingSteps` says them). */
+  private readonly stepRows = new Map<string, BaselineStepRow[]>();
+  /** Who is told the output of a command run in a copy, by the copy: the baseline's, which says its latest line. */
+  private readonly outputOf = new Map<string, (text: string) => void>();
+  private readonly lineSaid = new Map<string, number>();
 
-  /** A baseline under way moves to its next step: everything that says how far along it is is told. */
-  private at(project: string, step: 'copy' | 'install' | 'test'): void {
+  /** A baseline under way moves to its next step: the one before is done, with its time, and everything that says how far along it is is told. */
+  private at(project: string, step: BaselineStep): void {
     this.doing.set(project, step);
+    const now = Date.now();
+    const rows = this.stepRows.get(project) ?? BASELINE_STEPS.map((one): BaselineStepRow => ({ step: one, state: 'ahead', since: null, ms: null, line: null }));
+    // (a second recipe tried starts the steps again from its fresh copy)
+    const fresh = step === 'copy' ? BASELINE_STEPS.map((one): BaselineStepRow => ({ step: one, state: 'ahead', since: null, ms: null, line: null })) : rows;
+    for (const row of fresh) {
+      if (row.state === 'now') {
+        row.state = 'done';
+        row.ms = now - (row.since ?? now);
+      }
+    }
+    const next = fresh.find((row) => row.step === step) as BaselineStepRow;
+    next.state = 'now';
+    next.since = now;
+    next.ms = null;
+    this.stepRows.set(project, fresh);
     this.deps.core.emit({ table: 'baselines', op: 'update', id: project });
+  }
+
+  /** The step under way ends: done, or bad (what failed), with its time. Kept with the project's state, so its steps are said after this Relay restarts. */
+  private stepEnded(project: string, how: 'done' | 'bad', line?: string | null): void {
+    const rows = this.stepRows.get(project);
+    const row = rows?.find((one) => one.state === 'now');
+    if (row) {
+      row.state = how;
+      row.ms = Date.now() - (row.since ?? Date.now());
+      if (line !== undefined) {
+        row.line = line;
+      }
+    }
+    if (rows) {
+      this.deps.state.set(STEPS + project, rows.map((one) => ({ ...one })));
+    }
+  }
+
+  /** The latest line of what the step under way printed: said at most twice a second. */
+  private stepLine(project: string, text: string): void {
+    const row = this.stepRows.get(project)?.find((one) => one.state === 'now');
+    const line = text.split(/\r?\n|\r/).map((one) => one.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim()).filter(Boolean).at(-1);
+    if (!row || !line) {
+      return;
+    }
+    row.line = line.slice(0, 240);
+    if (Date.now() - (this.lineSaid.get(project) ?? 0) > 500) {
+      this.lineSaid.set(project, Date.now());
+      this.deps.core.emit({ table: 'baselines', op: 'update', id: project });
+    }
   }
 
   private async baselineNow(project: string): Promise<Baseline> {
@@ -526,6 +603,7 @@ export class NewCore {
     } finally {
       clearInterval(tick);
       this.doing.delete(project);
+      this.stepRows.delete(project);
     }
   }
 
@@ -542,6 +620,7 @@ export class NewCore {
     const main = await this.mainOf(project);
     const head = main ? (await git.run(project, ['rev-parse', '-q', '--verify', `refs/heads/${main}^{commit}`])).stdout.trim() : '';
     const fail = (missing: string[], recipe: Recipe | null = null, tail: string | null = null, hooks: string[] = []): Baseline => {
+      this.stepEnded(project, 'bad');
       this.save(project, { state: 'failed', recipe, inputs, commit: head ? head.slice(0, 7) : null, tookMs: Date.now() - began, tail, missing, hooks });
       log.info('baseline.finished', { project, state: this.stopped ? 'cut_short' : 'failed' });
       return this.baselineOf(project) as Baseline;
@@ -588,7 +667,8 @@ export class NewCore {
   }
 
   private passed(project: string, recipe: Recipe, state: 'passed' | 'no_tests', inputs: string, head: string, began: number, hooks: string[]): Baseline {
-    this.save(project, { state, recipe, inputs, commit: head.slice(0, 7), tookMs: Date.now() - began, tail: null, missing: [], hooks });
+    this.stepEnded(project, 'done');
+    this.save(project,{ state, recipe, inputs, commit: head.slice(0, 7), tookMs: Date.now() - began, tail: null, missing: [], hooks });
     this.deps.log.info('baseline.finished', { project, state, source: recipe.source, install: recipe.install.length });
     // (proven buildable: a spare copy is made ready, so the first build takes it at once)
     this.spare(project);
@@ -613,8 +693,9 @@ export class NewCore {
     if (added.code !== 0) {
       throw new Error('the baseline copy could not be made');
     }
-    this.at(project, 'install');
-    const failed = await this.prepare(project, copy, recipe);
+    this.at(project, 'give');
+    this.outputOf.set(copy, (text) => this.stepLine(project, text));
+    const failed = await this.prepare(project, copy, recipe, undefined, (step) => this.at(project, step)).finally(() => this.outputOf.delete(copy));
     if (failed) {
       return failed;
     }
@@ -622,7 +703,7 @@ export class NewCore {
       return { ok: true, state: 'no_tests' };
     }
     this.at(project, 'test');
-    const tested = await this.deps.commands.run({ cwd: copy, command: recipe.test, env: await this.envFor(copy, project, recipe), timeoutMs: 30 * 60_000 });
+    const tested = await this.deps.commands.run({ cwd: copy, command: recipe.test, env: await this.envFor(copy, project, recipe), timeoutMs: 30 * 60_000, onOutput: (text) => this.stepLine(project, text) });
     if (tested.code === 0) {
       return { ok: true, state: 'passed' };
     }
@@ -640,7 +721,7 @@ export class NewCore {
    * kept is to be ready in under 2 seconds for a small project and 5 for a large one. Over 5 seconds, the slow step
    * is logged.
    */
-  async prepare(project: string, copy: string, trying?: Recipe, checkoutMs?: number): Promise<(Tried & { ok: false }) | undefined> {
+  async prepare(project: string, copy: string, trying?: Recipe, checkoutMs?: number, /** Told when its packages begin (the baseline's step rows). */ onStep?: (step: 'install') => void): Promise<(Tried & { ok: false }) | undefined> {
     const recipe = trying ?? this.baselineOf(project)?.recipe;
     if (!recipe) {
       return undefined;
@@ -654,7 +735,11 @@ export class NewCore {
     };
     const env = await timed('ports', () => this.envFor(copy, project, recipe));
     await timed('data', () => furnish(this.deps.git, real(project), copy, recipe, env));
+    onStep?.('install');
     const packages = await timed('packages', () => this.install(project, copy, recipe, env), (done) => ('how' in done ? done.how : undefined));
+    if ('how' in packages && packages.how && packages.how !== 'installed') {
+      this.outputOf.get(copy)?.(packages.how);
+    }
     const ms = steps.reduce((sum, step) => sum + step.ms, 0);
     const how: Readiness = { ms, steps, ...(this.taken.delete(copy) ? { spare: true } : {}) };
     this.readied.set(copy, how);
@@ -694,7 +779,7 @@ export class NewCore {
       return { how: cloned === 'clone' ? 'from cache' : cloned === 'links' ? 'from cache, as links' : 'from cache, copied' };
     }
     for (const command of recipe.install) {
-      const installed = await this.deps.commands.run({ cwd: copy, command, env, timeoutMs: 20 * 60_000 });
+      const installed = await this.deps.commands.run({ cwd: copy, command, env, timeoutMs: 20 * 60_000, ...(this.outputOf.has(copy) ? { onOutput: this.outputOf.get(copy) } : {}) });
       if (installed.code !== 0) {
         const why = couldNotStart(installed.code, installed.tail) ? 'could not start on this computer' : installed.timedOut ? 'did not finish in 20 minutes' : `ended with exit code ${installed.code ?? 'none'}`;
         return { failed: { ok: false, command, output: installed.tail, missing: `It could not be installed in a fresh copy: \`${command}\` ${why}.` } };

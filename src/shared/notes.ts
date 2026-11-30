@@ -21,6 +21,13 @@ export interface Note {
   state: 'open' | 'done' | 'not_now' | 'gone';
   /** The button the owner chose, by its words. */
   chose?: string;
+  /**
+   * A note of what Relay did, line by line (adding a project: "What Relay did", add-project.html, step 5): its head
+   * in place of "Relay", each line done or still under way, and a line said beside its one button.
+   */
+  head?: string;
+  lines?: { text: string; working: boolean }[];
+  hint?: string;
   /** What Relay did then, or how things stand now, in a sentence. */
   did?: string;
   at: number;
@@ -34,5 +41,17 @@ export function noteOf(item: Pick<Item, 'kind' | 'payload' | 'createdAt'>): Note
   }
   const state = payload.state === 'done' || payload.state === 'not_now' || payload.state === 'gone' ? payload.state : 'open';
   const actions = Array.isArray(payload.actions) ? (payload.actions as NoteAction[]).filter((action) => typeof action?.id === 'string' && typeof action?.label === 'string') : [];
-  return { id: payload.noteId, text: typeof payload.text === 'string' ? payload.text : '', actions, state, ...(typeof payload.chose === 'string' ? { chose: payload.chose } : {}), ...(typeof payload.did === 'string' ? { did: payload.did } : {}), at: item.createdAt };
+  const lines = Array.isArray(payload.lines) ? (payload.lines as { text?: unknown; working?: unknown }[]).filter((line) => typeof line?.text === 'string').map((line) => ({ text: line.text as string, working: line.working === true })) : undefined;
+  return {
+    id: payload.noteId,
+    text: typeof payload.text === 'string' ? payload.text : '',
+    actions,
+    state,
+    ...(typeof payload.chose === 'string' ? { chose: payload.chose } : {}),
+    ...(typeof payload.did === 'string' ? { did: payload.did } : {}),
+    ...(typeof payload.head === 'string' ? { head: payload.head } : {}),
+    ...(lines ? { lines } : {}),
+    ...(typeof payload.hint === 'string' ? { hint: payload.hint } : {}),
+    at: item.createdAt,
+  };
 }

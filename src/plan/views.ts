@@ -38,6 +38,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     // word to Relay: looked at again every 25 s while shown)
     setup: { build: host('host.setup.get'), topics: ['setup', 'team', 'plan'], refreshMs: 25_000 },
     health: { build: host('host.health.get'), topics: ['health'] },
+    // (adding this project: the look's rows as they finish, and the proving's steps as its baseline moves on)
+    adding: { build: host('host.adding.get'), tables: ['baselines'], topics: ['adding', 'plan'], everyMs: 300 },
     // (Settings' table: the standing answers)
     settingsTables: {
       build: async () => {

@@ -34,6 +34,36 @@ export interface ProductRunsDeps {
 /** How many backups of a project's data are kept. */
 const BACKUPS_KEPT = 10;
 
+/** The start of the reason a guessed start that failed is given, on the Run page: the guess is said to be one. */
+export const GUESS_FAILED = 'Relay guessed how it starts, and that did not work:';
+
+/**
+ * Why a run recipe the owner typed cannot be saved, in a sentence, or null when it can: a start and a stop, each one
+ * line; an address, when there is one, on http or https. THE check for what is typed (adding a project's "Change";
+ * the Run page's recipe edit, `saveRecipe`).
+ */
+export function runRecipeProblem(input: { start?: string; stop?: string; url?: string }): string | null {
+  const start = input.start?.trim() ?? '';
+  const stop = input.stop?.trim() ?? '';
+  const url = input.url?.trim() ?? '';
+  if (!start) {
+    return 'Say how it is started.';
+  }
+  if (!stop) {
+    return 'Say how it is stopped.';
+  }
+  if (/[\r\n]/.test(start) || /[\r\n]/.test(stop)) {
+    return 'A start or a stop is one line: join commands with &&.';
+  }
+  if (start.length > 500 || stop.length > 500) {
+    return 'A start or a stop is at most 500 characters.';
+  }
+  if (url && !/^https?:\/\/[^\s/:]+(:\d{2,5})?(\/\S*)?$/.test(url)) {
+    return 'The address is a web address, like http://localhost:5173.';
+  }
+  return null;
+}
+
 /**
  * Runs the product for the owner to test, from the recipe kept with the project. One thing runs at a
  * time per project: the project as it is (main), or a milestone's work so far, from the milestone's
@@ -63,6 +93,63 @@ export class ProductRuns {
       return parsed.success ? { recipe: parsed.data, problem: null } : { recipe: null, problem: '.relay/run.json does not say how to start and stop the product (it needs "start" and "stop").' };
     } catch {
       return { recipe: null, problem: '.relay/run.json cannot be read.' };
+    }
+  }
+
+  /**
+   * Saves how the product is started, stopped and opened, in Relay's records (`run.json`), never in the project
+   * folder: checked first (`runRecipeProblem`), the recipe before it kept in `run.previous.json`.
+   *
+   * (A minimal form of feat/run-page's `ProductRuns.saveRecipe(project, recipe)`, in its shape: async, `{ problem,
+   * field? }`. That one also checks a Compose command with `config -q`; at merge time it replaces this one.)
+   */
+  async saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' }> {
+    const parsed = runRecipeSchema.safeParse(given);
+    if (!parsed.success) {
+      const field = parsed.error.issues[0]?.path[0];
+      return { problem: field === 'start' || field === 'stop' ? `It needs a ${field} command.` : 'That is not a recipe Relay can use.', ...(field === 'start' || field === 'stop' ? { field } : {}) };
+    }
+    const problem = runRecipeProblem(parsed.data);
+    if (problem) {
+      return { problem, field: /started/.test(problem) ? 'start' : /stopped/.test(problem) ? 'stop' : /address/.test(problem) ? 'url' : 'start' };
+    }
+    const dir = recordsRoot(project);
+    const before = this.recipe(project).recipe;
+    fs.mkdirSync(dir, { recursive: true });
+    if (before) {
+      fs.writeFileSync(path.join(dir, 'run.previous.json'), `${JSON.stringify(before, null, 2)}\n`);
+    }
+    fs.writeFileSync(path.join(dir, 'run.json'), `${JSON.stringify(parsed.data, null, 2)}\n`);
+    this.deps.log.info('product.recipe_saved', {});
+    this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
+    return { problem: null };
+  }
+
+  /**
+   * Marks the recipe as one Relay guessed (adding a project, add-project.html), or no longer: its first Run proves it,
+   * and one that fails says so on the Run page and has Lead correct it. Kept beside it in `run.json` as `guessed`.
+   */
+  markGuessed(project: string, on: boolean): void {
+    const file = path.join(recordsRoot(project), 'run.json');
+    try {
+      const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      if (on) {
+        kept.guessed = true;
+      } else {
+        delete kept.guessed;
+      }
+      fs.writeFileSync(file, `${JSON.stringify(kept, null, 2)}\n`);
+    } catch {
+      // (no recipe: nothing to mark)
+    }
+  }
+
+  /** Whether the recipe is one Relay guessed and no Run has proved yet. */
+  guessed(project: string): boolean {
+    try {
+      return (JSON.parse(fs.readFileSync(path.join(recordsRoot(project), 'run.json'), 'utf8')) as { guessed?: unknown }).guessed === true;
+    } catch {
+      return false;
     }
   }
 
@@ -171,12 +258,18 @@ export class ProductRuns {
       this.deps.log.info('product.starting', { target: target === MAIN_TARGET ? MAIN_TARGET : target.startsWith('slice:') ? 'slice' : 'milestone' });
       const result = await this.deps.commands.run({ cwd: folder, command: recipe.start, timeoutMs: RUN_MS });
       const failed = result.code !== 0;
+      // (a start Relay guessed is proved by its first Run: one that works is a guess no longer; one that fails says so, and Lead is asked to correct it)
+      const guessed = this.guessed(project);
+      if (guessed && !failed) {
+        this.markGuessed(project, false);
+      }
+      const why = failed ? (result.timedOut ? 'it did not start within ten minutes' : lastLine(result.tail) || `its start command ended with exit code ${result.code ?? 'none'}`) : null;
       this.save(project, {
         target,
         folder,
         state: failed ? 'failed' : 'running',
         url: recipe.url ?? null,
-        reason: failed ? (result.timedOut ? 'it did not start within ten minutes' : lastLine(result.tail) || `its start command ended with exit code ${result.code ?? 'none'}`) : null,
+        reason: why && guessed ? `${GUESS_FAILED} ${why}. Lead is asked to correct it` : why,
         log: result.tail,
         copied,
       });

@@ -6,7 +6,7 @@ import { ownQuestion } from '../../../src/shared/questions';
 import { LINKS_SHOWN, linksOf, type ReplyLink } from '../../../src/shared/touched';
 import { Button, IconButton } from '../kit';
 import { Deck } from './Deck';
-import { RelayNote } from '../kit';
+import { DidNote, RelayNote } from '../kit';
 import { Markdown } from '../Markdown';
 import { STATE, useNow } from '../ui';
 import { shortIds, type ItemActions } from './Items';
@@ -120,7 +120,12 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
   if (note) {
     return (
       <section className="k-ex">
-        <RelayNote when={clock(note.at)} text={note.text} state={note.state} chose={note.chose} did={note.did} actions={note.actions} onAct={(action) => actions.note?.(note.id, action)} />
+        {note.lines ? (
+          // (what Relay did, line by line: a project just added, add-project.html, step 5)
+          <DidNote head={note.head ?? 'What Relay did'} when={clock(note.at)} lines={note.lines} action={note.state === 'open' ? note.actions[0] : undefined} hint={note.hint} chose={note.state === 'done' ? note.chose : undefined} onAct={(action) => actions.note?.(note.id, action)} />
+        ) : (
+          <RelayNote when={clock(note.at)} text={note.text} state={note.state} chose={note.chose} did={note.did} actions={note.actions} onAct={(action) => actions.note?.(note.id, action)} />
+        )}
       </section>
     );
   }

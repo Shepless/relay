@@ -4952,3 +4952,181 @@ button.k-tl-who:hover {
   font-size: var(--k-t-xs);
   line-height: inherit;
 }
+
+
+/* ===== Adding a project (docs/design/mockups/add-project.html) ===== */
+.add-centre {
+  gap: var(--k-s-4);
+}
+.add-path {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+/* What Relay found: one row per thing, its word, a plain sentence, and a control only where one is needed */
+.add-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+}
+.add-item {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto;
+  gap: 3px 14px;
+  align-items: start;
+  padding: 11px 14px;
+}
+.add-item + .add-item {
+  border-top: 1px solid var(--k-line);
+}
+.add-item > .k-chip {
+  justify-self: start;
+  margin-top: 1px;
+}
+.add-what {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.add-what > b {
+  font-weight: 600;
+}
+.add-what p {
+  margin: 0;
+  color: var(--k-muted);
+  max-width: 86ch;
+}
+.add-what p b {
+  color: var(--k-fg);
+  font-weight: 600;
+}
+.add-do {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.add-what .add-why {
+  color: var(--k-needs);
+}
+.add-edit {
+  grid-column: 2 / 4;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+}
+.add-edit .k-field:first-child {
+  grid-column: 1 / 3;
+}
+.add-edit .k-input {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  width: 100%;
+  box-sizing: border-box;
+}
+.add-edit-do {
+  grid-column: 1 / 4;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.add-seg {
+  display: inline-flex;
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-sm);
+  overflow: hidden;
+}
+.add-seg button {
+  font: inherit;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  background: none;
+  border: 0;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.add-seg button + button {
+  border-left: 1px solid var(--k-line-strong);
+}
+.add-seg button[aria-pressed='true'] {
+  background: var(--k-sel);
+  color: var(--k-fg);
+  font-weight: 600;
+}
+.add-also {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--k-line);
+}
+.add-also .k-line {
+  gap: 8px;
+}
+.add-also .k-spin {
+  width: 10px;
+  height: 10px;
+}
+/* The note on the Project page: what Relay did */
+.add-did {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--k-line);
+  border-left: 2px solid var(--k-accent-line, var(--k-line-strong));
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+}
+.add-did-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.add-did-head b {
+  color: var(--k-fg);
+}
+.add-did ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.add-did li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+.add-did li .run-ico {
+  margin-top: 2px;
+}
+.add-did li .k-spin {
+  width: 10px;
+  height: 10px;
+}
+.add-did-do {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.add-did-do .rl-muted {
+  font-size: var(--k-t-sm);
+}

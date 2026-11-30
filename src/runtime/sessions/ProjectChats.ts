@@ -82,12 +82,23 @@ export class ProjectChats {
    * that was ever left under this id (waiting, acted on, put off or closed) is not left again. It starts no reply
    * and is not a message to the agent. True when it was written now.
    */
-  post(project: string, note: { id: string; text: string; actions: NoteAction[] }, agentName?: string): boolean {
+  post(project: string, note: { id: string; text: string; actions: NoteAction[] } & Pick<Note, 'head' | 'lines' | 'hint'>, agentName?: string): boolean {
     const chat = this.ensure(project, agentName);
     if (!chat.ok || this.deps.journal.getItem(chat.value.id, itemIdOf(note.id))) {
       return false;
     }
-    return this.deps.journal.upsertItem({ sessionId: chat.value.id, itemId: itemIdOf(note.id), kind: 'notice', payload: { noticeKind: NOTE_KIND, noteId: note.id, text: note.text, actions: note.actions, state: 'open' } }).ok;
+    const { id, ...said } = note;
+    return this.deps.journal.upsertItem({ sessionId: chat.value.id, itemId: itemIdOf(id), kind: 'notice', payload: { noticeKind: NOTE_KIND, noteId: id, ...said, state: 'open' } }).ok;
+  }
+
+  /** The lines of a note of what Relay did, brought up to date as what is still under way moves on (its knowledge being built). */
+  revise(project: string, id: string, lines: NonNullable<Note['lines']>): boolean {
+    const chat = this.of(project);
+    const item = chat ? this.deps.journal.getItem(chat.id, itemIdOf(id)) : undefined;
+    if (!chat || !item || JSON.stringify(item.payload.lines) === JSON.stringify(lines)) {
+      return false;
+    }
+    return this.deps.journal.upsertItem({ sessionId: chat.id, itemId: item.itemId, kind: 'notice', mode: 'merge', payload: { lines } }).ok;
   }
 
   /**
@@ -149,5 +160,5 @@ function noteLine(note: Note): string {
         : note.state === 'not_now'
           ? 'the user chose "Not now"'
           : `closed by Relay: no longer needed${note.did ? ` (${note.did})` : ''}`;
-  return `- ${note.text} [${stands}]`;
+  return `- ${[note.text, ...(note.lines ?? []).map((line) => line.text)].filter(Boolean).join(' ')} [${stands}]`;
 }

@@ -14,6 +14,7 @@ import { activityEntrySchema, fileHistoryRowSchema, sliceEventSchema, sliceKnowl
 import { productServiceSchema, productViewSchema } from './product';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
+import { ADDING_ACTIONS, addingViewSchema } from './adding';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
 /**
@@ -74,6 +75,10 @@ export const hostRequests = {
   'host.project.chat': { params: z.object({}), result: z.object({ sessionId: z.string().nullable(), agent: z.string().nullable(), problem: z.string().nullable() }) },
   /** A button of one of Relay's notes in the project's chat was pressed: one of the note's own (by its id), or `not_now`. */
   'host.note.act': { params: z.object({ id: z.string().min(1), action: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Adding this project (docs/design/mockups/add-project.html): what Relay found and how far adding has got; null once it was added before this flow, or is done with. */
+  'host.adding.get': { params: z.object({}), result: addingViewSchema.nullable() },
+  /** The owner's part of adding it: what Relay found looks right or is changed (validated as the Run page's recipe is), the plan in or out, Add, Cancel, and the three buttons when its tests fail. */
+  'host.adding.act': { params: z.object({ action: z.enum(ADDING_ACTIONS), start: z.string().max(500).optional(), stop: z.string().max(500).optional(), url: z.string().max(500).optional() }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
   /** What Relay checks when it starts working in a project, and what is left to set up. */
   'host.setup.get': { params: z.object({}), result: projectSetupSchema },
   /** Does one thing from the setup card (always the user's click); a problem says why it did not happen. */
@@ -343,7 +348,7 @@ export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
  * agent files (team), the AI tools and their usage (subs), knowledge, the plan, the project's setup,
  * and what Relay noticed about itself (health).
  */
-export const UPDATE_TOPICS = ['team', 'subs', 'knowledge', 'plan', 'setup', 'health'] as const;
+export const UPDATE_TOPICS = ['team', 'subs', 'knowledge', 'plan', 'setup', 'health', 'adding'] as const;
 export type UpdateTopic = (typeof UPDATE_TOPICS)[number];
 
 export const hostToWebviewSchema = z.discriminatedUnion('type', [

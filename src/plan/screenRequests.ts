@@ -16,6 +16,7 @@ import { SIDE_REQUESTS } from '../shared/contracts/slices';
 import type { AgentSave, EditScope } from '../shared/contracts/team';
 import type { HostRequestName, UpdateTopic } from '../shared/contracts/webviewProtocol';
 import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
+import { ADDED_NOTE, type addingHost } from './adding';
 import type { healthHost } from './health';
 import type { HostEnv } from './hostEnv';
 import type { knowledgeHost } from './knowledge';
@@ -35,6 +36,8 @@ export interface ScreenParts {
   health: ReturnType<typeof healthHost>;
   /** Tells the screens that what they show under this topic changed. */
   tell(topic: UpdateTopic): void;
+  /** Adding this project: the note "What Relay did" and its one button are its (src/plan/adding.ts). */
+  adding?: Pick<ReturnType<typeof addingHost>, 'next'>;
 }
 
 /** The note that offers, once, to have a project's tests set up (D.8). */
@@ -290,6 +293,14 @@ export function screenRequests(parts: ScreenParts) {
       const chosen = note.actions.find((candidate) => candidate.id === action);
       if (!chosen) {
         return { problem: 'That note has no such button.' };
+      }
+      // (the note of what Relay did when the project was added: its one button is the next step, decided again now)
+      if (id === ADDED_NOTE && parts.adding) {
+        const problem = await parts.adding.next();
+        if (!problem) {
+          runtime.projectChats.settle(project, id, { state: 'done', chose: chosen.label });
+        }
+        return { problem };
       }
       // (how the project is released: saved with a dry run, which is what the note then says)
       if (id === RELEASE_NOTE) {

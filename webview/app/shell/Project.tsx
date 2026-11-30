@@ -3,7 +3,7 @@ import { useClock } from '../ui';
 import type { Work } from '../../../src/shared/contracts/dashboard';
 import type { CoreView } from '../../../src/shared/contracts/core';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
-import { movingSaid } from '../../../src/shared/core';
+import { movingSaid, readySaid } from '../../../src/shared/core';
 import { Button } from '../kit';
 import { ActionCards, DoneRows, MilestoneBar, Part, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
 import { doneThisWeek, inGroup, milestoneDone, milestoneLine, projectLine, runSaid, tagOf, type SliceEntry } from './model';
@@ -56,7 +56,9 @@ export function ProjectPage(props: ProjectPageProps) {
   const now = useClock(props.now);
   const [allDone, setAllDone] = useState(false);
   const working = inGroup(entries, 'active');
-  const moving = movingSaid(props.core, now);
+  // (moved to the new core by Relay, or a project just added whose first check is under way: the one readiness line, `readySaid`)
+  const ready = readySaid(props.core, now);
+  const moving = movingSaid(props.core, now) ?? (ready?.state === 'checking' ? ready.text : undefined);
   const line = projectLine(milestones, entries, { needs: actions.length, chats: chats.length, moving });
   const done = doneThisWeek(entries, now);
   const run = runSaid(props.product);

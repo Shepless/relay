@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
-import { addProject, forgetProjectData, listProjects, rememberRemoved, removedProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
+import { addProject, forgetProjectData, listProjects, projectHome, projectId, rememberRemoved, removedProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
 import { Updater, type UpdateState } from './updater';
 
 /**
@@ -297,7 +297,7 @@ async function takeOut(one: Engine, deleteData = false, said?: string): Promise<
 }
 
 /** Starts a project's engine (or, with none, the one that asks for a project), in place of any it had. */
-function startEngine(entry: ProjectEntry | null): Engine {
+function startEngine(entry: ProjectEntry | null, /** A folder the owner has just picked, new to Relay: its engine begins by adding it (src/plan/adding.ts). */ adding = false): Engine {
   const key = entry?.id ?? '';
   const env: Record<string, string | undefined> = { ...process.env, ...shellEnv, RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: version };
   // (a quiet start is the app's to ask for, whatever the owner's shell says: see RELAY_APP_SHOT below)
@@ -310,6 +310,11 @@ function startEngine(entry: ProjectEntry | null): Engine {
     env.RELAY_APP_PROJECT = entry.root;
   } else {
     delete env.RELAY_APP_PROJECT;
+  }
+  if (adding) {
+    env.RELAY_APP_ADDING = '1';
+  } else {
+    delete env.RELAY_APP_ADDING;
   }
   const child = utilityProcess.fork(path.join(__dirname, 'app-engine.js'), [], { serviceName: entry ? `Relay engine: ${entry.name}` : 'Relay engine', env: env as Record<string, string>, stdio: 'inherit' });
   const one: Engine = { entry, child, up: false, needs: null, kinds: {}, working: 0, problem: null, restarts: engines.get(key)?.restarts ?? [] };
@@ -483,6 +488,12 @@ async function chooseProject(): Promise<void> {
 /** A folder added to Relay: its engine starts (finding any data kept for it), and the window shows it. */
 async function addFolder(folder: string): Promise<void> {
   needsProject = false;
+  // (a folder already in Relay is shown, and said to be; one new to Relay, with no data kept for it, is added from the adding screen)
+  const known = listProjects().find((one) => one.root === path.resolve(folder));
+  const fresh = !known && !fs.existsSync(projectHome(projectId(folder)));
+  if (known) {
+    told = { at: Date.now(), text: `${known.name} is already in Relay.` };
+  }
   const entry = addProject(folder);
   // (the engine that asked for a project has done its job)
   const asking = engines.get('');
@@ -491,7 +502,7 @@ async function addFolder(folder: string): Promise<void> {
     await stopEngine(asking);
   }
   if (!engines.has(entry.id)) {
-    startEngine(entry);
+    startEngine(entry, fresh);
   }
   place = { shown: entry.id, project: entry.id };
   saveWindowPlace(place);
