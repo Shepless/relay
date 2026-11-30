@@ -128,7 +128,9 @@ suite('Installed apps and agents\' browsers', () => {
   });
 
   test('ending a chat ends the browsers started from its agent, and leaves alone one without its profile root; one left running is said in Relay\'s health', async function () {
-    if (process.platform === 'win32') {
+    // (macOS only: a process's environment is read with `ps -E`, which Linux's ps does not have; Relay runs on a Mac,
+    // and the release build's tests run on the Linux home server)
+    if (process.platform !== 'darwin') {
       this.skip();
     }
     this.timeout(20_000);
