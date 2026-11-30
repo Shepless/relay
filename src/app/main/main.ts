@@ -825,6 +825,8 @@ function quitWhenIdle(): void {
 
 /** The owner changed their mind while Relay waited to quit. */
 function stopWaitingToQuit(): void {
+  // (and an update waiting for the quit is called off: its swap script stopped, its lock let go)
+  updater?.disarm();
   quitWaiter.cancel();
   showNeeds(needsCount);
   makeTrayMenu();
@@ -1096,7 +1098,8 @@ function checkForUpdates(): void {
 ipcMain.on('relay-update-now', () => void quitWaiter.now());
 ipcMain.on('relay-install-update', () => {
   const bundle = path.resolve(app.getPath('exe'), '..', '..', '..');
-  updater?.install(bundle, process.pid, quitWhenIdle);
+  // (refused because another install is under way: said, never a button that does nothing)
+  updater?.install(bundle, process.pid, quitWhenIdle, (said) => void dialog.showMessageBox({ type: 'info', message: 'Relay cannot update right now', detail: said, buttons: ['OK'] }));
 });
 
 // (the Dock icon clicked, or Relay opened again while running: the window comes back)
