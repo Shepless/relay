@@ -640,7 +640,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const sliceCard = useCallback(
     (specPath: string) => {
       const entry = entries.find((candidate) => candidate.slice.specPath === specPath.replace(/\\/g, '/'));
-      return entry ? <SliceCard entry={entry} act={latest.current.sliceAct} onOpen={() => showDetail({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })} /> : null;
+      return entry ? <SliceCard entry={entry} act={latest.current.sliceAct} onOpen={() => showDetail({ kind: 'slice', specPath: entry.slice.specPath, tab: 'steps' })} /> : null;
     },
     [entries, running.view, running.now.state, running.now.target],
   );
@@ -881,8 +881,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const agentShown = view?.kind === 'agent' ? agents.find((candidate) => candidate.name === view.name) : undefined;
   const sideBody = chatSlice ? (
     <section>
-      <Button variant="link" title="What happened to it, step by step, and who did what" onClick={() => open({ kind: 'slice', specPath: chatSlice.slice.specPath, tab: 'activity' })}>
-        {chatSlice.slice.title}: its Activity
+      <Button variant="link" title="What happened to it, step by step, and who did what" onClick={() => open({ kind: 'slice', specPath: chatSlice.slice.specPath, tab: 'steps' })}>
+        {chatSlice.slice.title}: its steps
       </Button>
     </section>
   ) : agentShown ? (
@@ -1020,7 +1020,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           sessionId={fileOpen.sessionId}
           at={fileOpen.tab ?? 'file'}
           entries={entries}
-          onSlice={(specPath) => (setFileOpen(null), open({ kind: 'slice', specPath, tab: 'activity' }))}
+          onSlice={(specPath) => (setFileOpen(null), open({ kind: 'slice', specPath, tab: 'steps' }))}
           onClose={() => setFileOpen(null)}
           onFile={(path, from) => setFileOpen({ path, ...from, at: Date.now() })}
         />

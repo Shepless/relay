@@ -7,7 +7,7 @@ import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
-import { activityEntrySchema, failureSchema, fileHistoryRowSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceKnowledgeSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
+import { activityEntrySchema, failureSchema, fileHistoryRowSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceKnowledgeSchema, sliceRevisionSchema, sliceStepsSchema, sliceViewSchema } from './slices';
 import { productServiceSchema, productViewSchema, runRecipeSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
@@ -392,6 +392,11 @@ export const runtimeRequests = {
   'slice.activity': {
     params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), items: z.array(z.object({ n: z.number(), text: z.string(), proof: z.string().optional() })).optional() }).optional() }),
     result: z.array(activityEntrySchema),
+  },
+  /** A slice's timeline (`stepsOf`): its Activity grouped by its steps, each said in a line, the step it is in open. */
+  'slice.steps': {
+    params: z.object({ project: z.string().min(1), specPath: z.string().min(1), plan: z.object({ text: z.string(), checks: z.number(), items: z.array(z.object({ n: z.number(), text: z.string(), proof: z.string().optional() })).optional() }).optional() }),
+    result: sliceStepsSchema,
   },
   /** A file's history (`fileHistory`): every recorded change to it by an agent for a slice, newest first. */
   'file.history': { params: z.object({ project: z.string().min(1), path: z.string().min(1) }), result: z.array(fileHistoryRowSchema) },

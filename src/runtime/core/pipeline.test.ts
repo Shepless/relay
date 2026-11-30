@@ -112,7 +112,7 @@ suite('The new core: a slice read from its event list (pure rules)', () => {
     assert.deepEqual(reviewOf(events), { stage: 'approved', by: ['Critic'], findings: [] });
     assert.deepEqual(reviewOf(events.slice(0, 9)).stage, 'checking');
     assert.deepEqual(reviewOf(events.slice(0, 6)).stage, 'none');
-    assert.deepEqual(timesOf(events, 99_000), { startedAt: 1000, mergedAt: 14_000, building: 4000, testing: 2000, checking: 6000, held: 0 });
+    assert.deepEqual(timesOf(events, 99_000), { startedAt: 1000, mergedAt: 14_000, building: 4000, testing: 2000, checking: 6000, merging: 0, held: 0 });
     assert.equal(progressOf(events.slice(0, 6)), 'Relay is running the tests');
     assert.deepEqual(
       activityOfLog(events).map((entry) => `${entry.step} | ${entry.actors.map((actor) => actor.name).join(', ')} ${entry.text}`),
@@ -237,7 +237,7 @@ suite('The new core: the slice pipeline', function () {
     await startOn();
     await build();
     await merged();
-    assert.deepEqual(kinds(), ['begun', '→building', 'build:build', 'agent_ended', 'copy', 'diff:1', '→testing', 'test:0', '→checking', 'check', 'review:review', 'agent_ended', 'verdict:approve', 'round', 'approved', 'does_now:', 'agent_ended', 'does_now', 'merge:started', 'test:0 (merged)', 'merge:merged', '→merged']);
+    assert.deepEqual(kinds(), ['begun', '→building', 'build:build', 'agent_ended', 'copy', 'diff:1', '→testing', 'test:0', '→checking', 'check', 'review:review', 'agent_ended', 'verdict:approve', 'round', 'approved', 'does_now:', 'agent_ended', 'does_now', 'merge:started', 'merge:testing', 'test:0 (merged)', 'merge:merged', '→merged']);
     assert.equal(read('a.txt'), 'built\n');
     assert.equal(subjects().length, 2, subjects().join(' | '));
     assert.equal(git('status', '--porcelain'), '');
@@ -257,7 +257,7 @@ suite('The new core: the slice pipeline', function () {
     assert.deepEqual([record()?.state, lagging.state, lagging.live, lagging.progress, lagging.core?.review.stage, lagging.detail], ['reviewing', 'done', null, null, 'approved', `merged into ${slice?.mergedInto ?? 'your branch'} as ${slice?.mergeCommit}`]);
     runtime['core'].run("UPDATE slices SET state = 'done' WHERE id = ?", slice?.id ?? '');
     const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
-    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged', 'Merged']);
+    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged', 'Merged', 'Merged', 'Merged']);
     // The tests ran in the build copy, then on the merged result: never in the project folder
     assert.equal(tests.calls.some((call) => call.cwd === repo), false);
   });
@@ -622,7 +622,18 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(settle[0].state, 'completed');
     const chat = runtime.orchestration.listDispatches(settle[0].id)[0].sessionId as string;
     assert.equal(runtime.journal.listItems(chat).some((item) => item.kind === 'user_message' && /\[not_finished\]/.test(String(item.payload.text))), false, 'it was not told off for not reporting');
-    assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text.replace(/[0-9a-f]{7}/, 'COMMIT')), ['it changes a.txt, which work merged before it changed too: Coder settled the clash in its own copy', '1 file was changed outside Relay and committed as COMMIT: a.txt.']);
+    assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text.replace(/[0-9a-f]{7}/, 'COMMIT')), ['1 file was changed outside Relay and committed as COMMIT: a.txt.']);
+    // The clash is in its list as it is found, Coder's go at it from when it starts, then settled, then the tests on the
+    // merged result from when they begin (the "Now:" line says each while it is under way)
+    const merging = events().filter((event) => event.seq > (events().find((one) => one.kind === 'merge' && one.data.step === 'started')?.seq ?? Infinity));
+    assert.deepEqual(
+      merging.filter((event) => event.kind === 'merge' || event.kind === 'agent_started' || event.kind === 'agent_ended' || (event.kind === 'test' && event.data.merged)).map((event) => (event.kind === 'merge' ? `merge:${event.data.step}${event.data.files ? ` ${event.data.files.join(',')}` : ''}` : event.kind === 'test' ? `test:${event.data.exit}` : event.kind === 'agent_started' ? `agent_started:${event.data.role}:${event.data.reason}` : event.kind === 'agent_ended' ? `agent_ended:${event.data.role}:${event.data.ok}` : event.kind)),
+      ['merge:clash a.txt', 'agent_started:merge:clash', 'agent_ended:merge:true', 'merge:settled a.txt', 'merge:testing', 'test:0', 'merge:merged'],
+    );
+    const settler = merging.find((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started');
+    assert.equal(settler?.data.taskId, settle[0].id);
+    assert.match(settler?.data.step ?? '', /^clash#1$/);
+    assert.equal((merging.find((event) => event.kind === 'merge' && event.data.step === 'testing') as LogEvent<'merge'>).data.command, 'npm test');
     assert.deepEqual(questions(), []);
   });
 
@@ -713,6 +724,13 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(read('a.txt'), 'built\n');
     assert.equal(read('c.txt'), 'other\n');
     assert.equal(runtime.activeSpecs().length, 0);
+    // The one merged second found main had moved on since its copy started: the other slice, by its number and commit
+    const [first, second] = [SPEC, OTHER].sort((a, b) => (record(a)?.mergedAt ?? 0) - (record(b)?.mergedAt ?? 0));
+    const behind = events(second).find((event): event is LogEvent<'merge'> => event.kind === 'merge' && event.data.step === 'behind');
+    assert.equal(events(first).some((event) => event.kind === 'merge' && event.data.step === 'behind'), false, 'main had not moved for the first');
+    assert.deepEqual(behind?.data.slices?.map((slice) => [slice.tag, slice.commit]), [[first === SPEC ? '01' : '02', record(first)?.mergeCommit]]);
+    assert.equal(behind?.data.commits, 1);
+    assert.equal(behind?.data.base, runtime.worktrees?.get(runtime.orchestration.getRun(record(second)?.runId as string)?.worktreeId as string)?.baseCommit);
   });
 
   test('the owner stops a slice: it is held as stopped, its work kept; stopped is not a state', async () => {
@@ -740,24 +758,30 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(runs[1].seq > (events().find((event) => event.kind === 'merge' && event.data.step === 'started') as LogEvent).seq, true);
     assert.equal(triesOf(events()).testsFailed, 0);
     const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
-    assert.deepEqual(activity.value.filter((entry) => entry.step === 'Merged').map((entry) => entry.text.replace(/[0-9a-f]{7}/, 'COMMIT')), ['ran npm test on the merged result · passed', 'added it to the project as COMMIT']);
+    assert.deepEqual(activity.value.filter((entry) => entry.step === 'Merged').map((entry) => entry.text.replace(/[0-9a-f]{7}/, 'COMMIT')), ['said what it does now: The parser reads a file and prints its lines.', 'began the merge: approved by Critic in round 1', 'ran npm test on the merged result · passed', 'added it to the project as COMMIT']);
   });
 
   test('tests that fail on the merged result are said in the list as that, and do not use up the builder\'s three tries', async () => {
     world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
     // (the baseline, its copy, then the merged result fails once and passes once its builder has looked)
-    tests.results = [{ code: 0 }, { code: 0 }, { code: 1, tail: '1 failing: once merged\n' }, { code: 0 }];
+    tests.results = [{ code: 0 }, { code: 0 }, { code: 1, tail: '  1) parser\n       reads a merged file:\n     AssertionError: once merged\n\n  1 failing\n' }, { code: 0 }];
     await startOn();
     await build();
     await merged();
     const runs = events().filter((event): event is LogEvent<'test'> => event.kind === 'test');
     assert.deepEqual(runs.map((event) => `${event.data.exit}${event.data.merged ? ' merged' : ''}`), ['0', '1 merged', '0 merged']);
-    assert.equal(runs[1].data.tail, '1 failing: once merged\n');
+    // What failed on the merged result is read as the builder's runs are: the failing tests by name, then the output
+    assert.deepEqual(runs[1].data.failures, ['parser reads a merged file']);
+    assert.match(runs[1].data.tail ?? '', /^What failed \(1\):\n- parser reads a merged file/);
     assert.equal(triesOf(events()).testsFailed, 0, 'a failure on the merged result is the merge\'s to settle, not one of the three tries');
-    // Who looked, and what it found, is a line of the list between the two runs (the real run, 2026-11-30: the list went from "failed" to "passed" with nothing between)
-    const kinds = events().filter((event) => event.kind === 'note' || (event.kind === 'test' && event.data.merged));
-    assert.deepEqual(kinds.map((event) => event.kind), ['test', 'note', 'test']);
-    assert.match((kinds[1] as LogEvent<'note'>).data.text, /^the tests failed on the merged result: Coder looked, in its own copy\. \S/);
+    // Who looked, and what it found, is in the list between the two runs: its go at the failure, from when it starts (the
+    // real run, 2026-11-30: the list went from "failed" to "passed" with nothing between, and nothing while it was fixed)
+    const between = events().filter((event) => (event.kind === 'test' && event.data.merged) || (event.kind === 'agent_started' && event.data.role === 'merge') || (event.kind === 'agent_ended' && event.data.role === 'merge') || (event.kind === 'merge' && event.data.step === 'testing'));
+    assert.deepEqual(between.map((event) => (event.kind === 'merge' ? 'testing' : event.kind === 'test' ? `test:${event.data.exit}` : event.kind === 'agent_started' ? `started:${event.data.reason}` : 'ended')), ['testing', 'test:1', 'started:repair', 'ended', 'testing', 'test:0']);
+    const ended = between.find((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended');
+    assert.equal(ended?.data.ok, true);
+    assert.match(ended?.data.step ?? '', /^repair#1$/);
+    assert.equal(events().some((event) => event.kind === 'note' && /looked, in its own copy/.test(event.data.text)), false, 'said once: by its go at the failure, not again in a note');
     assert.deepEqual(questions(), []);
   });
 

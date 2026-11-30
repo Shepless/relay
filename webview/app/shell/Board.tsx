@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { Button, CheckBadge, ConfirmDialog, Select } from '../kit';
 import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, startAllOf, tagOf, type BoardColumn, type SliceEntry } from './model';
+import { nowLine } from '../../../src/shared/core';
+import { useClock } from '../ui';
 
 /** How a move went: Relay is moving it (the card waits where it was dropped), queued it to start later, or refused. */
 export type BoardOutcome = 'moved' | 'queued' | 'refused';
@@ -172,6 +174,9 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
 function Card({ entry, waiting, current, lifted, onOpen, onOnly, onLift, onDrop }: { entry: SliceEntry; /** Dropped here, waiting for Relay to move it: faded, and not dragged again. */ waiting: boolean; current: boolean; lifted: boolean; onOpen(): void; onOnly(): void; onLift(): void; onDrop(): void }) {
   const stands = standingOf(entry);
   const action = actionOf(entry);
+  // (where it is now is the card's hover only, never a line on it: a live line made the cards jump (the owner, 2026-11-30))
+  const said = entry.slice.record?.core?.now;
+  const now = useClock();
   return (
     <div
       className={`k-bcard${action ? ` k-act k-act-${action}` : ''}${current ? ' k-bcard-current' : ''}${lifted ? ' k-bcard-lifted' : ''}${waiting ? ' k-bcard-waiting' : ''}`}
@@ -180,6 +185,7 @@ function Card({ entry, waiting, current, lifted, onOpen, onOnly, onLift, onDrop 
       tabIndex={0}
       role="button"
       aria-label={`${entry.slice.title}: ${stands.word}`}
+      title={said && !said.done ? nowLine(said, now).title : undefined}
       onDragStart={(event) => {
         event.dataTransfer.effectAllowed = 'move';
         event.dataTransfer.setData('text/plain', entry.slice.specPath);

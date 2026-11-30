@@ -116,14 +116,33 @@ One page for the project (the mock-up: `docs/design/mockups/first-use-fixes.html
 
 ### A slice's page
 
-Under the bar: how it stands and where it belongs, its outcome in a sentence, the row of steps, then three tabs.
+Under the bar: how it stands and where it belongs, its outcome in a sentence, the row of steps, the "Now:" line, then
+its tabs (the mock-up: `docs/design/mockups/slice-timeline.html`, signed off 2026-11-30).
+
+- **The row of steps** is Plan → Build → Test → Check → Merging. The step it is in carries "·2" once it has gone
+  round more than once ("Merging ·2": its second round of merging; "Build ·3": its third try), on its hover what that
+  means. Each step is a button: it opens that step on the Steps tab. A slice of the old path says "Try 2 of 3" beside
+  the steps instead.
+- **The "Now:" line** (`NowLine`, under the row): one line of 20 px that never wraps. "Now:", the step and what is
+  happening in it, and how long that part has been going ("Now: Merging · main moved on (07 and 13 merged) · Coder is
+  settling a clash in test_worker_runtime.py · 2 min"). Too long, its words are cut with "…" before the time, never
+  the time. Files are named by the last part of their path; the whole line, with whole paths, is its hover. Something
+  gone wrong being put right ("the merged result failed its tests (backend) · Coder is fixing it") is the same line.
+  Once merged, the row and the line give way to one boxed line: "Merged · Plan to merged in 1 h 23 min · merging took
+  13 min: a clash and one failed test run".
 
 | Tab | What it shows |
 | --- | --- |
+| Steps | First. What happened to it, grouped by its steps: Plan · its checks; Build · how long · its tries; Test · how long · its runs, and how many failed; Check · how long · its rounds and who approved; Merging · how long · what made it long. Each step is one line; the step it is in is open, the others folded, and a click opens or folds one. Under a step, a head for each go at it ("TRY 2 · 16:37 · 11 min · sent back by Check, round 1"), then one line for each thing that happened, with its agents' initials, how long it took and when. A test run unfolds its output in place, the failing tests by name first; a verdict unfolds its plain sentence and findings; a build its files. What is under way turns and counts its time ("2 min so far"); what comes after it is said quietly ("then: added to main"). "Show every step" adds the files read and the commands run. It took the place of the Activity tab: the same events, shown once. |
 | Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written, in one panel. A plan is changed by talking to the agent in charge ("Review plan", in the bar), never by hand here. Its task and check boxes are signs, not controls; agents tick them. |
 | Evidence | Each check the plan lists, how it stands and what shows it. The owner's own review is asked above it when the slice waits for them. |
-| History | Its story one revision at a time, newest first, each revision a panel: a timeline, oldest step first (built, tested, reviewed, sent back and what each reviewer asked for, put up, the owner's review, merged). Nothing of git is here: that is its Git tab. |
+| Changes | What it changed, line by line. |
 | Git | Every part is a panel: where it merges, its own copy, its work (commits and files, with lines added and removed), how it goes into the project, and what Relay did with git. Whether its tests passed is not repeated here: that is its Evidence. |
+| Knowledge | Which topics each of its agents was given. |
+
+A slice's card in a chat (`ChatCard`) has the same "Now:" line under its strip, and opens the drawer on Steps. Home's
+Working row says the same words on its one line ("Merging · main moved on (07 and 13 merged) · …"), with how long the
+slice has been going at its end.
 
 ### A milestone's short tag
 
@@ -153,7 +172,9 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
 
 - Four columns, To do, In progress, Failed and Done, that share the whole width of the page.
 - **A card has a fixed shape:** its milestone's tag, its number, its title and how it stands (a failed one, why, in
-  two lines at most). What its agent is doing this minute is never on the card: it is on the slice's own page.
+  two lines at most). What its agent is doing this minute is never on the card: it is on the slice's own page. A
+  card has no "Now:" line: live lines made the cards jump about (the owner, 2026-11-30). The line is the card's hover,
+  and a click opens the drawer.
 - **"Start all"**, a small button at the top of To do, builds every planned slice the column shows, in the order
   they can be built; one that needs another first waits its turn. It is there only while it would start something.
   Nothing is confirmed: Stop exists.
@@ -341,7 +362,9 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `k-proj`, `k-conv`, `k-side` | The Project page: its slim top line, the conversation, the narrow column beside it. Classes only. |
 | `k-acard-q`, `k-own`, `k-deck-*`, `k-rev`, `k-answers` | Who asks and the question's first lines; the box for the owner's own words with Send; a deck's head, its Back and Next, the answers to look over, and the answers once sent. Classes only; the rows are the chat's own `k-ask-opt`. |
 | `q-card`, `q-n`, `q-title`; `q-from`, `q-ask`, `q-full`, `q-own`, `q-hint` | A question in Needs you as a card of one height (`QuestionCard`), and the whole of it in the side drawer (`QuestionDrawer`, webview/app/shell/Questions.tsx). Classes only. |
-| `ChatCard`, `openDetail` | A large thing linked from a chat, compact: one header line that opens its detail, its live steps, and the rest under one fold (`k-ccard-*`). `openDetail` is the one route to a thing's detail: the drawer, or the Viewer for a file. |
+| `ChatCard`, `openDetail` | A large thing linked from a chat, compact: one header line that opens its detail, its live steps, its "Now:" line when it has one (`now`), and the rest under one fold (`k-ccard-*`). `openDetail` is the one route to a thing's detail: the drawer, or the Viewer for a file. |
+| `NowLine` | Where a slice is now, in one line of 20 px that never wraps (`k-now`): "Now:", the step and what is happening (`k-now-t`, cut with "…"), and how long that part has gone (`k-now-time`, never cut); "Merged" and how long it took once in (`k-now-done`; `boxed` on its page, `k-now-total`). Its words are the engine's (`nowSaid`, `nowLine`). The count on a step of the strip is `k-stepn` ("·2"); a strip step that opens its group is `k-strip-btn`. |
+| `StepGroups`, `StepGroup`, `GoHead` | A slice's Steps tab: a box with a group for each step (`k-sg`), its head one line that folds and unfolds it (name, "·2" on the one it is in, the step in a few words, when), and a head for each go at it (`k-try`: "TRY 2", then when, how long, why). Inside, the Activity's own lines (`k-tl`), with how long each took (`k-tl-took`), what is under way (`k-tl-live`) and what comes next (`k-tl-ahead`). |
 | `SlideOver` with `foot` | The side drawer, with a foot under what scrolls: a line on what its button does, then its buttons (`k-slide-foot`). |
 | `rm`, `rm-part`, `rm-safe`, `rm-list`, `rm-li`, `rm-choices`, `rm-type`, `rm-none`; `rm-row`, `rm-menu-sep`, `rm-gone` | Removing a project (`RemoveChoices`, webview/app/shell/Remove.tsx): what is never touched, what is stopped first, what goes either way, Relay's data kept or deleted (the name typed); and in the project menu, each project's "…" where its shortcut is, and the projects removed with their data kept, each with "Add it again". Classes only. |
 | `c-foot`, `c-links`, `c-chip`, `c-copy` | The one row under a reply: the links Relay adds (the chat's result line, made small; three, then "+N") and "Copy reply" at its end. Classes only. |

@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import type { ActivityEntry, SliceEvent } from '../../../src/shared/contracts/slices';
+import type { ActivityEntry, SliceEvent, SliceNow, SliceStep } from '../../../src/shared/contracts/slices';
 import { agentsAsking, asksOf, chatsAsking, chatsAtWork, milestoneStanding, needKinds, needsOf } from '../../../src/shared/needs';
 import { feedOf, limitRow, startsAgain } from './acts';
 import { matchCommands } from '../next/CommandBar';
@@ -31,7 +31,7 @@ import { starting, withSlice } from '../actions';
 import { HowPage, ProductPage, type ProductPick } from './Product';
 import type { ProductService, ProductStep } from '../../../src/shared/contracts/product';
 import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
-import { Activity, Inline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, knowledgeByAgent } from './Slices';
+import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, knowledgeByAgent } from './Slices';
 import { serviceSaid, startAllOf, cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf, replyLinkSaid } from './model';
 
 const noop = () => undefined;
@@ -90,8 +90,8 @@ suite('The full layout: where a slice is', () => {
 
 suite('The full layout: a slice\'s steps and knowledge', () => {
   test('the slice page\'s tabs, the knowledge its agents were given, and when it reached each step', () => {
-    // The slice page's tabs: Activity is where History was (stage 3 decision 1)
-    assert.deepEqual(SLICE_TABS.map(([, label]) => label), ['Overview', 'Evidence', 'Changes', 'Activity', 'Git', 'Knowledge']);
+    // The slice page's tabs: Steps is where Activity was, and first (docs/design/mockups/slice-timeline.html)
+    assert.deepEqual(SLICE_TABS.map(([, label]) => label), ['Steps', 'Overview', 'Evidence', 'Changes', 'Git', 'Knowledge']);
     const given = (sessionId: string, agent: string, topic: string, runId = 'r2') => ({ sessionId, agent, role: 'build' as const, task: null, runId, current: runId === 'r2', topic, full: true, hash: 'h', at: 1, characters: 400, notResent: 0 });
     assert.deepEqual(knowledgeByAgent([given('s1', 'Coder', 'old', 'r1'), given('s2', 'Coder', 'queue'), given('s3', 'Reviewer', 'queue'), given('s2', 'Coder', 'media')]).map((group) => [group.agent, group.current, group.rows.map((row) => row.topic)]), [
       ['Coder', false, ['old']],
@@ -159,7 +159,7 @@ suite('Merge first, review after: no step of a slice is the owner\'s', () => {
     revisions: [{ n: 1, commit: 'a1b2c3d', at: NOW - 2 * MIN, met: 2, total: 2, current: true }],
   } as never);
   const made = entriesOf(plan(milestone({ slices: [waiting] })))[0];
-  const render = (tab: 'overview' | 'evidence' | 'activity' | 'git', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'merging', '', 2)]} now={NOW} />);
+  const render = (tab: 'overview' | 'evidence' | 'steps' | 'git', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'merging', '', 2)]} now={NOW} />);
 
   test('a slice that passed its tests and its check is being merged: it never waits for the owner, on any list, and nothing on its page asks them anything', () => {
     assert.deepEqual([made.phase, made.group, standingOf(made), markOf(made)], ['merging', 'active', { word: 'Merging', tone: 'work' }, 'work']);
@@ -173,7 +173,7 @@ suite('Merge first, review after: no step of a slice is the owner\'s', () => {
   });
 
   test('its steps are Plan, Build, Test, Check, Merged: the last says Merging while Relay adds it to the project', () => {
-    const steps = (html: string) => [...html.matchAll(/<li class="rl-step rl-step-(\w+)"[^>]*>(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)<\/li>/g)].map((m) => `${m[2]}:${m[1]}`);
+    const steps = (html: string) => [...html.matchAll(/<li class="rl-step rl-step-(\w+)"[^>]*>(?:<button type="button" class="k-strip-btn">)?(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)(?:<\/button>)?<\/li>/g)].map((m) => `${m[2]}:${m[1]}`);
     assert.deepEqual(steps(render('overview')), ['Plan:past', 'Build:past', 'Test:past', 'Check:past', 'Merging:now']);
     assert.deepEqual(PHASES, ['plan', 'build', 'test', 'review', 'done']);
     // Being built: the steps ahead are plain, and the last is named for where it ends
@@ -325,9 +325,9 @@ suite('The full layout: the Slices list and the slice page', () => {
     const html = page('02', 'overview', history);
     assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn" title="Opens Coder\&#x27;s chat">Open its work<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-work">Merging<\/span><span class="k-hint">Foundation · slice 02 <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>(?!<h1)/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
-    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Evidence:false', 'Changes:false', 'Activity:false', 'Git:false', 'Knowledge:false']);
+    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Steps:false', 'Overview:true', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
-    assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<\/li>.*?<\/ol><div class="k-tabs"/);
+    assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><button type="button" class="k-strip-btn"><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<\/button><\/li>.*?<\/ol><div class="k-tabs"/);
     assert.doesNotMatch(html, /Work complete|The slice<|When it is approved/);
     // (no box saying how it stands while it merges: the steps above the tabs say it)
     assert.doesNotMatch(html, /Merging into <code>/);
@@ -379,7 +379,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.doesNotMatch(back, /Next, by itself/);
     // Sent back by its review: the step that sent it back says so, which try this is stands beside the steps, and
     // who asked for what is listed under it, each reviewer's own words under its name
-    assert.match(back, /<li class="rl-step rl-step-back" title="[^"]*It sent the slice back to be fixed[^"]*">.*Check<span class="rl-step-note">sent it back<\/span><\/li>.*<li class="rl-step rl-step-try" title="It was sent back once\. It gets 3 tries before Relay stops and asks\.">Try 2 of 3<\/li>/);
+    assert.match(back, /<li class="rl-step rl-step-back" title="[^"]*It sent the slice back to be fixed[^"]*">.*Check<span class="rl-step-note">sent it back<\/span><\/button><\/li>.*<li class="rl-step rl-step-try" title="It was sent back once\. It gets 3 tries before Relay stops and asks\.">Try 2 of 3<\/li>/);
     assert.match(back, /<span>Sent back<\/span><b>once<\/b>.*<span class="k-chip k-chip-accent">Try 1<\/span><b>Reviewer and UIDesigner asked for changes<\/b>.*<span class="k-chip k-chip-accent">Being fixed<\/span>/);
     assert.match(back, /<summary><b>Reviewer<\/b><span class="rl-muted">what it asked for<\/span><\/summary>.*Rename <strong>it<\/strong> to parse\..*<summary><b>UIDesigner<\/b><span class="rl-muted">what it asked for was not kept<\/span><\/summary>/);
     // (a slice that was never sent back shows none of it)
@@ -397,11 +397,11 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   test('the steps under its title show the path with where it is; a failed slice shows where it stopped; Activity is read from its record', () => {
     // (on every tab: the same row, under the title)
-    const marks = (html: string) => [...html.matchAll(/<li class="rl-step rl-step-(\w+)"(?: aria-current="step")? title="([^"]*)">(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)<\/li>/g)].map((m) => `${m[3].replace('&amp;', '&')}:${m[1]}${/Reached ([^.]+)\./.test(m[2]) ? ` · ${(/Reached ([^.]+)\./.exec(m[2]) as RegExpExecArray)[1]}` : ''}${/It stopped here/.test(m[2]) ? ' · it stopped here' : ''}`);
+    const marks = (html: string) => [...html.matchAll(/<li class="rl-step rl-step-(\w+)"(?: aria-current="step")? title="([^"]*)">(?:<button type="button" class="k-strip-btn">)?(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)(?:<\/button>)?<\/li>/g)].map((m) => `${m[3].replace('&amp;', '&')}:${m[1]}${/Reached ([^.]+)\./.test(m[2]) ? ` · ${(/Reached ([^.]+)\./.exec(m[2]) as RegExpExecArray)[1]}` : ''}${/It stopped here/.test(m[2]) ? ' · it stopped here' : ''}`);
     assert.deepEqual(marks(page('02', 'overview', history)), ['Plan:past', 'Build:past · 40m ago', 'Test:past · 20m ago', 'Check:past · 15m ago', 'Merging:now · 4m ago']);
     assert.deepEqual(marks(page('03', 'evidence', [event(1, 'state', 'building', '', 30), event(2, 'state', 'checking', '', 20), event(3, 'state', 'failed', 'x', 12)])), ['Plan:past', 'Build:past · 30m ago', 'Test:bad · 20m ago · it stopped here', 'Check:ahead', 'Merged:ahead']);
     // (done: every step would be green, and its chip says Done, so there are no steps)
-    assert.deepEqual(marks(page('01', 'activity')), []);
+    assert.deepEqual(marks(page('01', 'steps')), []);
     assert.deepEqual(marks(page('04', 'overview')), ['Plan:now', 'Build:ahead', 'Test:ahead', 'Check:ahead', 'Merged:ahead']);
     // (a plan nobody agreed is in its Plan step like any other: no step waits on the owner)
     assert.deepEqual(marks(page('05', 'overview'))[0], 'Plan:now');
@@ -410,16 +410,16 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(page('01', 'evidence'), /it is from before Relay kept evidence\.<\/span><\/div>/);
     // (under its tabs: the slice's own word for how it stands is in its header, above them)
     assert.doesNotMatch(page('04', 'evidence').split('class="k-tabs"')[1], /Open its receipt|class="k-chip k-chip-(done|bad|needs|work|quiet|agreed)"/);
-    assert.match(page('01', 'activity'), /<p class="k-empty">Reading what happened…<\/p>$/);
-    // (git has its own tab: Activity says nothing of branches)
-    assert.doesNotMatch(page('01', 'activity'), /Where it merges/);
+    assert.match(page('01', 'steps'), /<p class="k-empty">Reading what happened…<\/p>$/);
+    // (git has its own tab: Steps says nothing of branches)
+    assert.doesNotMatch(page('01', 'steps'), /Where it merges/);
     assert.match(page('01', 'git'), /<div class="k-stack"><section class="k-panel" aria-label="Where it merges" data-open="true">/);
     assert.match(page('04', 'git'), /Merges into<\/dt><dd><code class="k-code">milestone\/v1<\/code>, then <code class="k-code">main<\/code><\/dd>.*?<dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
     assert.match(page('01', 'git'), /Into <code class="k-code">milestone\/v1<\/code> as <code class="k-code">3f2a91c<\/code>/);
   });
 
-  test('no "Agents and timeline" beside a slice (stage 3 decision 4): its Activity holds its timeline, its Overview its tasks', () => {
-    for (const tab of ['overview', 'activity'] as const) {
+  test('no "Agents and timeline" beside a slice (stage 3 decision 4): its Steps hold its timeline, its Overview its tasks', () => {
+    for (const tab of ['overview', 'steps'] as const) {
       assert.doesNotMatch(page('02', tab, history), /Agents and timeline|<span>Agents<\/span>|<span>Timeline<\/span>|class="rl-ag"|class="rl-tl"/);
     }
   });
@@ -496,7 +496,7 @@ suite('The plan: outcome, checks and tasks', () => {
     });
     const html = at(withEvidence, 'evidence');
     // The tabs count what there is
-    assert.match(html, /aria-selected="true">Evidence<\/button><button[^>]*>Changes<\/button><button[^>]*>Activity<\/button>/);
+    assert.match(html, /aria-selected="true">Evidence<\/button><button[^>]*>Changes<\/button><button[^>]*>Git<\/button>/);
     // First how many checks are met, and the tests on this code. The older, failed run is folded away
     assert.match(html, /<span>Checks<\/span><b class="">1 of 4 met<\/b>/);
     assert.match(html, /<div class="rl-ev-tests rl-ev-pass">.*?<b>The tests pass on this code<\/b><span class="rl-evl-who"><code>npm test<\/code>: 148 passed · run by Relay 4m ago<\/span><details class="k-fold rl-ev-older"><summary>1 from older code: kept, not counted<\/summary>.*?npm test: 140 passed, 2 failed/);
@@ -659,7 +659,7 @@ suite('The full layout: getting around', () => {
 
   test('what is in the middle can become something else in the same spot: a slice\'s other tab, a new chat that was started', () => {
     const at = go.pick(START, sliceView('a.md'));
-    assert.deepEqual(shown(go.swap(at, { kind: 'slice', specPath: 'a.md', tab: 'activity' })), { kind: 'slice', specPath: 'a.md', tab: 'activity' });
+    assert.deepEqual(shown(go.swap(at, { kind: 'slice', specPath: 'a.md', tab: 'steps' })), { kind: 'slice', specPath: 'a.md', tab: 'steps' });
     const fresh = go.open(at, { kind: 'chat', id: 'new' });
     const started = go.swap(fresh, { kind: 'chat', id: 's9' });
     assert.deepEqual([shown(started), started.over.length, shown(go.back(started))], [{ kind: 'chat', id: 's9' }, 1, sliceView('a.md')]);
@@ -2112,5 +2112,121 @@ suite('Removing a project from Relay (question-cards.html, B)', () => {
     assert.deepEqual(replyLinkSaid({ to: 'milestone', id: 'M1' }, milestones, all), { label: 'M1 Foundation', word: '1 of 8 in', tone: 'work' });
     assert.deepEqual(replyLinkSaid({ to: 'milestone', id: 'nope' }, milestones, all), undefined);
     assert.deepEqual(replyLinkSaid({ to: 'board' }, milestones, all), { label: 'Board' });
+  });
+});
+
+suite('A slice\'s "Now:" line and its steps (docs/design/mockups/slice-timeline.html)', () => {
+  // (what `nowSaid` says of tiktok's M2 09 at the mock-up's four moments: src/runtime/core/sliceNow.test.ts proves the words)
+  const CLASH = 'backend/tests/integration/test_worker_runtime.py';
+  const moment: Record<'a' | 'b' | 'c' | 'd', SliceNow> = {
+    a: { step: 'merge', word: 'Merging', text: 'main moved on (07 and 13 merged) · Coder is settling a clash in test_worker_runtime.py', whole: `main moved on (07 and 13 merged) · Coder is settling a clash in ${CLASH}`, since: NOW - 2 * MIN - 3000, bad: false, done: false, count: 1 },
+    b: { step: 'merge', word: 'Merging', text: 'testing the merged result', whole: 'testing the merged result (make test)', since: NOW - 59_000, bad: false, done: false, count: 1 },
+    c: { step: 'merge', word: 'Merging', text: 'the merged result failed its tests (backend) · Coder is fixing it', whole: 'the merged result failed its tests (backend) · Coder is fixing it', since: NOW - 3 * MIN - 51_000, bad: true, done: false, count: 2 },
+    d: { step: 'merge', word: 'Merged', text: 'Plan to merged in 1 h 23 min · merging took 13 min: a clash and one failed test run', whole: 'Plan to merged in 1 h 23 min · merging took 13 min: a clash and one failed test run', since: null, bad: false, done: true, count: 1 },
+  };
+  const core = (now: SliceNow) => ({ state: now.done ? 'merged' : 'checking', held: null, line: '', tries: { noChange: 0, testsFailed: 0, round: 2, replans: 0, builds: 3 }, proof: '', review: { stage: 'approved', by: ['Security'], findings: [] }, times: { startedAt: NOW - 72 * MIN, mergedAt: null, building: 0, testing: 0, checking: 0, merging: 0, held: 0 }, now });
+  const at = (key: 'a' | 'b' | 'c' | 'd'): SliceEntry => {
+    const shownRecord = key === 'd' ? record('done', { mergeCommit: 'a0d5568', mergedInto: 'main', mergedAt: NOW - 10 * MIN, core: core(moment[key]) }) : record('merging', { core: core(moment[key]), progress: { stage: 'merging', doing: null, since: NOW - 72 * MIN } });
+    return entriesOf(plan(milestone({ slices: slices.map((candidate) => (candidate.specFile === '02-queue.md' ? { ...candidate, record: shownRecord as never } : candidate)) }))).find((candidate) => candidate.n === '02') as SliceEntry;
+  };
+  const nowOf = (html: string) => /<div class="k-now[^"]*"[^>]*>.*?<\/div>/.exec(html)?.[0];
+
+  test('the card in a chat: one line under its strip, "Now:", the step and what is happening, and how long that part has gone; the whole of it on its hover', () => {
+    const card = (key: 'a' | 'b' | 'c' | 'd') => renderToStaticMarkup(<SliceCard entry={at(key)} act={sliceAct as SliceActions} now={NOW} onOpen={noop} />);
+    const a = card('a');
+    assert.match(a, /<\/ol><\/div><\/div><div class="k-now" title="[^"]+"><b>Now:<\/b>.*?<\/div><button type="button" class="k-ccard-fold"/, 'under the strip, above the fold');
+    assert.equal(nowOf(a), `<div class="k-now" title="Merging · main moved on (07 and 13 merged) · Coder is settling a clash in ${CLASH} · 2 min"><b>Now:</b><span class="k-now-t">Merging · main moved on (07 and 13 merged) · Coder is settling a clash in test_worker_runtime.py</span><span class="k-now-time">· 2 min</span></div>`);
+    assert.equal(nowOf(card('b')), '<div class="k-now" title="Merging · testing the merged result (make test) · 1 min"><b>Now:</b><span class="k-now-t">Merging · testing the merged result</span><span class="k-now-time">· 1 min</span></div>');
+    const c = card('c');
+    assert.equal(nowOf(c), '<div class="k-now k-now-bad" title="Merging · the merged result failed its tests (backend) · Coder is fixing it · 3 min"><b>Now:</b><span class="k-now-t">Merging · the merged result failed its tests (backend) · Coder is fixing it</span><span class="k-now-time">· 3 min</span></div>');
+    // The step it is in says it has gone round: its second round of merging
+    assert.match(c, /<li class="rl-step rl-step-now" aria-current="step" title="[^"]*Its second round of merging[^"]*"><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<span class="k-stepn">·2<\/span><\/li>/);
+    assert.doesNotMatch(card('a'), /k-stepn|Try \d of/);
+    assert.equal(nowOf(card('d')), '<div class="k-now k-now-done" title="Plan to merged in 1 h 23 min · merging took 13 min: a clash and one failed test run"><b>Merged</b><span class="k-now-t">Plan to merged in 1 h 23 min · merging took 13 min: a clash and one failed test run</span></div>');
+    // One line of a fixed height that never wraps; too long, its words are cut before the time, never the time
+    const css = fs.readFileSync(path.join(process.cwd(), 'webview', 'app', 'kit', 'kit.css'), 'utf8');
+    const rule = (name: string) => new RegExp(`\\n${name.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+    assert.match(rule('.k-now'), /height: 20px;[\s\S]*white-space: nowrap;[\s\S]*overflow: hidden;/);
+    assert.match(rule('.k-now-t'), /overflow: hidden;\s*text-overflow: ellipsis;/);
+    assert.match(rule('.k-now-time'), /flex: none;/);
+  });
+
+  test('the drawer: the strip, each step a button to its group, the "Now:" line under it, and Steps first among its tabs; once merged, one line says how long it took', () => {
+    const page = (key: 'a' | 'd') => renderToStaticMarkup(<SlicePage bridge={bridge} entry={at(key)} tab="steps" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />);
+    const a = page('a');
+    assert.match(a, /<ol class="rl-steps" aria-label="Where it is">(<li class="rl-step rl-step-past"[^>]*><button type="button" class="k-strip-btn">.*?<\/button><\/li>){4}<li class="rl-step rl-step-now" aria-current="step"[^>]*><button type="button" class="k-strip-btn"><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<\/button><\/li><\/ol><div class="k-now-pad"><div class="k-now" title="[^"]+"><b>Now:<\/b>/);
+    assert.deepEqual([...a.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Steps:true', 'Overview:false', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
+    assert.match(a, /<p class="k-empty">Reading what happened…<\/p>$/, 'its steps are read from the engine');
+    assert.doesNotMatch(a, />Activity</, 'Steps took the Activity tab\'s place');
+    const d = page('d');
+    assert.doesNotMatch(d, /rl-steps/);
+    assert.match(d, /<div class="k-now k-now-done k-now-total" title="[^"]+"><b>Merged<\/b><span class="k-now-t">Plan to merged in 1 h 23 min · merging took 13 min: a clash and one failed test run<\/span><\/div><div class="k-tabs"/);
+  });
+
+  // The timeline as `stepsOf` gives it for moment a (its words proven in src/runtime/core/sliceNow.test.ts)
+  const T0 = NOW - 72 * MIN;
+  const line = (when: number, kind: ActivityEntry['kind'], who: string, text: string, more: Partial<ActivityEntry> = {}): ActivityEntry => ({ at: when, step: 'x', try: 1, kind, actors: [{ name: who, sessionId: null }], parts: [{ words: text }], text, detail: null, links: {}, ...more });
+  const group = (step: SliceStep['step'], name: string, sum: string, goes: SliceStep['goes'], more: Partial<SliceStep> = {}): SliceStep => ({ step, name, count: 1, sum, at: goes[0]?.at ?? goes[0]?.entries[0]?.at ?? null, now: false, goes, ...more });
+  const steps = (current: boolean): SliceStep[] => [
+    group('plan', 'Plan', '5 checks', [{ head: null, at: null, took: null, why: null, entries: [line(T0, 'plan', 'Relay', 'built it from its plan as it stood: 5 checks, 14 files it may change, checked by Security')] }]),
+    group('build', 'Build', '44 min · 3 tries', [
+      { head: 'Try 1', at: T0, took: 19 * MIN, why: null, entries: [line(T0, 'handover', 'Relay', 'handed the build to Coder'), line(T0 + 19 * MIN, 'built', 'Coder', 'built it · 14 files', { took: 19 * MIN })] },
+      { head: 'Try 2', at: T0 + 27 * MIN, took: 11 * MIN, why: 'sent back by Check, round 1', entries: [line(T0 + 27 * MIN, 'sentback', 'Relay', 'sent it back to Coder with what the check found')] },
+    ]),
+    group('test', 'Test', '18 min · 3 runs, 1 failed', [{ head: null, at: null, took: null, why: null, entries: [line(T0 + 53 * MIN, 'failed', 'Relay', 'ran make test · 3 failed, 205 passed (exit code 2)', { took: 16 * MIN, parts: [{ words: 'ran ' }, { code: 'make test' }, { words: ' · 3 failed, 205 passed (exit code 2)' }], detail: { text: 'What failed:\n- `backend/tests/unit/test_hub.py::test_pause`\n\n```\nmake: *** [test] Error 1\n```' } })] }]),
+    group('check', 'Check', '8 min · round 2 approved by Security', [{ head: 'Round 1', at: T0 + 20 * MIN, took: 7 * MIN, why: 'Normal check: 14 files changed', entries: [line(T0 + 27 * MIN, 'asked', 'Security', 'asked for changes · 1 must, 2 small', { took: 7 * MIN, detail: { text: 'Pausing the hub can kill a background job slot.', findings: [{ severity: 'must', where: 'backend/app/collector/instagram_post_likers.py:334', text: 'a job slot is killed', state: 'open', answer: null, ruling: null }] } })] }]),
+    group(
+      'merge',
+      current ? 'Merging' : 'Merged',
+      current ? '2 min so far' : '13 min · a clash and one failed test run',
+      [
+        {
+          head: 'Round 1',
+          at: T0 + 70 * MIN,
+          took: null,
+          why: null,
+          entries: [line(T0 + 70 * MIN, 'clash', 'Relay', `found a clash: 09 and 07 both changed ${CLASH}`), ...(current ? [line(NOW - 2 * MIN - 3000, 'working', 'Coder', 'is settling the clash in its own copy', { live: true }), line(NOW, 'note', 'Relay', 'then: added to main', { ahead: true })] : [line(T0 + 73 * MIN, 'added', 'Relay', 'added it to the project')])],
+        },
+      ],
+      { now: current, count: current ? 2 : 1 },
+    ),
+  ];
+  const draw = (list: SliceStep[], open?: Partial<Record<SliceStep['step'], boolean>>) => renderToStaticMarkup(<Timeline steps={list} files={[]} act={sliceAct as SliceActions} now={NOW} open={open} />);
+  const heads = (html: string) => [...html.matchAll(/<button type="button" class="k-sg-head" aria-expanded="(true|false)">.*?<span class="k-sg-name">(.*?)<\/span>(?:<\/span>)?(?:<span class="k-sg-sum">· ([^<]*)<\/span>)?/g)].map((m) => `${m[2].replace(/<[^>]+>/g, '')} | ${m[3] ?? ''} | ${m[1] === 'true' ? 'open' : 'folded'}`);
+
+  test('the timeline: a group a step, each said in one line; the step it is in open (with its count), the others folded to their line', () => {
+    const html = draw(steps(true));
+    assert.deepEqual(heads(html), ['Plan | 5 checks | folded', 'Build | 44 min · 3 tries | folded', 'Test | 18 min · 3 runs, 1 failed | folded', 'Check | 8 min · round 2 approved by Security | folded', 'Merging ·2 | 2 min so far | open']);
+    assert.equal((html.match(/class="k-sg-body"/g) ?? []).length, 1, 'only the step it is in is open');
+    assert.match(html, /<section class="k-sg k-sg-now" role="listitem" id="k-sg-merge"><button type="button" class="k-sg-head" aria-expanded="true"><span class="k-spin rl-dot" aria-hidden="true"><\/span><span class="k-sg-name">Merging<span class="k-stepn"> ·2<\/span><\/span>/);
+    // Its go's head, what is under way (turning, its time so far), and what comes after it (quiet, nobody's, no time)
+    assert.match(html, /<div class="k-try">Round 1<span>[^<]+<\/span><\/div>/);
+    assert.match(html, /<div class="k-tl-ev k-tl-live"><div class="k-tl-line"><span class="k-tl-chips" role="img" aria-label="Under way" title="Under way"><span class="k-tl-chip k-tl-c1">C<span class="k-tl-badge k-tl-work"><span class="k-spin" aria-hidden="true"><\/span><\/span><\/span><\/span><span class="k-tl-text"><b class="k-tl-who">Coder<\/b> is settling the clash in its own copy<\/span><span class="k-tl-took">2 min so far<\/span>/);
+    assert.match(html, /<div class="k-tl-ev k-tl-ahead"><div class="k-tl-line"><span class="k-tl-chips" aria-hidden="true"><span class="k-tl-chip">R<\/span><\/span><span class="k-tl-text">then: added to main<\/span><span class="k-tl-when"><\/span><\/div><\/div>/);
+    // Merged: every step folded, the merge's line keeping what made it long
+    const done = draw(steps(false));
+    assert.deepEqual(heads(done).at(-1), 'Merged | 13 min · a clash and one failed test run | folded');
+    assert.doesNotMatch(done, /k-sg-body|k-stepn/);
+  });
+
+  test('a folded step opened: its goes under their heads; a test run unfolds its output in place, the failing tests first; a verdict its plain sentence and findings', () => {
+    const html = draw(steps(true), { build: true, test: true, check: true });
+    assert.match(html, /<div class="k-try">Try 2<span>[^<]+ · 11 min · sent back by Check, round 1<\/span><\/div>/);
+    assert.match(html, /<span class="k-tl-text"><b class="k-tl-who">Coder<\/b> built it · 14 files<\/span><span class="k-tl-took">19 min<\/span>/);
+    const run = /<details class="k-tl-ev"><summary class="k-tl-line">(?:(?!<\/details>).)*?ran <code>make test<\/code> · 3 failed, 205 passed \(exit code 2\).*?<\/details>/s.exec(html)?.[0] ?? '';
+    assert.match(run, /<span class="k-tl-took">16 min<\/span>/);
+    assert.match(run, /<div class="k-tl-more"><div class="k-tl-md">.*What failed:.*<code>backend\/tests\/unit\/test_hub\.py::test_pause<\/code>.*make: \*\*\* \[test\] Error 1/s);
+    assert.match(html, /<div class="k-try">Round 1<span>[^<]+ · 7 min · Normal check: 14 files changed<\/span><\/div>/);
+    const verdict = /<details class="k-tl-ev"><summary class="k-tl-line">(?:(?!<\/details>).)*?asked for changes · 1 must, 2 small.*?<\/details>/s.exec(html)?.[0] ?? '';
+    assert.match(verdict, /<div class="k-tl-more"><div class="k-tl-md">.*Pausing the hub can kill a background job slot\..*<\/div><div class="k-tl-said">.*<span class="k-chip k-chip-bad">Must<\/span><code>backend\/app\/collector\/instagram_post_likers\.py:334<\/code>/s);
+  });
+
+  test('Home\'s Working row says the same words on one line, with how long it has been going; the Board\'s card has no Now line, only its hover', () => {
+    const html = renderToStaticMarkup(<WorkingRows rows={[{ entry: at('a'), open: noop }]} now={NOW} empty="" />);
+    assert.match(html, new RegExp(`<span class="k-hrow-end">1 h 12 min</span><span class="k-hrow-s" title="Merging · main moved on \\(07 and 13 merged\\) · Coder is settling a clash in ${CLASH.replace(/[./]/g, '\\$&')}">Merging · main moved on \\(07 and 13 merged\\) · Coder is settling a clash in test_worker_runtime\\.py</span>`));
+    assert.doesNotMatch(html, /k-hrow-says/, 'one line, never two');
+    const board = renderToStaticMarkup(<Board milestones={[milestone()]} entries={[at('c')]} act={{} as never} />);
+    assert.doesNotMatch(board, /k-now|Now:|Coder is fixing it<\//);
+    assert.match(board, /<div class="k-bcard"[^>]* title="Merging · the merged result failed its tests \(backend\) · Coder is fixing it · [^"]+"/);
   });
 });

@@ -1,11 +1,13 @@
 import { useState, type ReactNode } from 'react';
+import type { SliceNow } from '../../../src/shared/contracts/slices';
+import { nowLine } from '../../../src/shared/core';
 
 /**
  * What can be opened to see its detail. A file is looked at in the Viewer; everything else in the one side drawer
  * (`SlideOver`), the one place its detail lives (the owner, 2026-11-30: never a modal or a popup for it).
  */
 export type DetailTarget =
-  | { kind: 'slice'; specPath: string; tab?: 'overview' | 'evidence' | 'changes' | 'activity' | 'git' | 'knowledge' }
+  | { kind: 'slice'; specPath: string; tab?: 'steps' | 'overview' | 'evidence' | 'changes' | 'git' | 'knowledge' }
   | { kind: 'milestone'; id: string }
   | { kind: 'job'; runId: string }
   | { kind: 'topic'; name: string }
@@ -45,6 +47,7 @@ export interface CardRow {
  * - one header line: its status word, where it belongs, and its title, cut with "…" (a click opens its detail in the
  *   drawer: everything else about it is there, so nothing here is said twice);
  * - its live strip of steps, on the same line when there is room, else on the next;
+ * - where it is now, in one line of a fixed height under them (`now`, a `NowLine`), when it has one;
  * - one quiet line for the rest (`fold.label`, "4 checks · not built yet ›"), unfolded in place: a line per row, and
  *   anything else it holds (`fold.more`).
  */
@@ -60,15 +63,35 @@ export interface ChatCardProps {
   where: ReactNode;
   title: string;
   strip?: ReactNode;
+  /** Where it is now, in one line under its strip (`NowLine`). */
+  now?: ReactNode;
   fold?: { label: string; rows: CardRow[]; more?: ReactNode; open?: boolean };
   onOpen(): void;
+}
+
+/**
+ * Where a slice is now, in one line of a fixed height that never wraps (docs/design/mockups/slice-timeline.html):
+ * "Now:", the step and what is happening in it, and how long that part has been going. Too long, the words are cut
+ * with "…" before the time, never the time. Once merged: "Merged" and how long it took. Its words are `nowSaid`'s
+ * (the engine's one rule) and `nowLine`'s; its hover is the whole of it, with whole paths. The slice's card in a chat,
+ * its drawer and its page show it; Home's Working row says the same words.
+ */
+export function NowLine({ now, at, boxed }: { now: SliceNow; at: number; /** On its own in a box: a merged slice's page, where its strip was. */ boxed?: boolean }) {
+  const line = nowLine(now, at);
+  return (
+    <div className={`k-now${now.done ? ' k-now-done' : now.bad ? ' k-now-bad' : ''}${boxed ? ' k-now-total' : ''}`} title={line.title}>
+      <b>{line.head}</b>
+      <span className="k-now-t">{line.text}</span>
+      {line.time ? <span className="k-now-time">{line.time}</span> : null}
+    </div>
+  );
 }
 
 /** A row shown whole, or back on one line. */
 export const rowToggled = (whole: ReadonlySet<string>, key: string): ReadonlySet<string> => (whole.has(key) ? new Set([...whole].filter((one) => one !== key)) : new Set([...whole, key]));
 
 /** `ChatCard` as drawn, from whether it is unfolded and which rows are shown whole. */
-export function ChatCardView({ label, chip, where, title, strip, fold, onOpen, open, whole, onFold, onRow }: ChatCardProps & { open: boolean; whole: ReadonlySet<string>; onFold(open: boolean): void; onRow(key: string): void }) {
+export function ChatCardView({ label, chip, where, title, strip, now, fold, onOpen, open, whole, onFold, onRow }: ChatCardProps & { open: boolean; whole: ReadonlySet<string>; onFold(open: boolean): void; onRow(key: string): void }) {
   return (
     <section className="k-ccard" aria-label={label}>
       <div className="k-ccard-top">
@@ -79,6 +102,7 @@ export function ChatCardView({ label, chip, where, title, strip, fold, onOpen, o
         </button>
         {strip ? <div className="k-ccard-strip">{strip}</div> : null}
       </div>
+      {now}
       {fold ? (
         <>
           <button type="button" className="k-ccard-fold" aria-expanded={open} onClick={() => onFold(!open)}>

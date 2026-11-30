@@ -1,4 +1,5 @@
 import type { CoreView, OutsideChange } from './contracts/core';
+import type { SliceNow } from './contracts/slices';
 
 /**
  * The new core as it is said to the owner (docs/plans/relay-core.md, rules 1 and 4): THE sentences, read by
@@ -14,6 +15,25 @@ export function tookSaid(ms: number): string {
   }
   const minutes = Math.round(seconds / 60);
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
+}
+
+/** How long something has been going, in a few characters ("4 min", "1 h 12 min"). Never an estimate of what is left. */
+export function lastedSaid(since: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - since) / 60_000);
+  return minutes < 60 ? `${Math.max(1, minutes)} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+}
+
+/**
+ * A slice's "Now:" line as it is shown (its words are `nowSaid`'s, in src/runtime/core/sliceLog.ts): "Now:", the step
+ * and what is happening in it, and how long that part has been going, which is never cut; once merged, "Merged" and
+ * how long it took. `title` is the whole of it, with whole paths: the hover, and all a Board card shows of it.
+ */
+export function nowLine(now: SliceNow, at: number): { head: string; text: string; time: string | null; title: string } {
+  if (now.done) {
+    return { head: now.word, text: now.text, time: null, title: now.text };
+  }
+  const time = now.since !== null ? lastedSaid(now.since, at) : null;
+  return { head: 'Now:', text: `${now.word} · ${now.text}`, time: time ? `· ${time}` : null, title: `${now.word} · ${now.whole}${time ? ` · ${time}` : ''}` };
 }
 
 /** How long ago, in a few characters ("just now", "14m ago", "3h ago", "2d ago"). */

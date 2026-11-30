@@ -273,7 +273,9 @@ export class Pipeline {
       return refuse('conflict', 'the job is not for a slice of a project');
     }
     const named = input.reviewers.map((reviewer) => reviewer.agent);
-    this.log.add(record.id, 'begun', { runId: run.id, title: input.title, builder: input.builder, spec: input.spec, specPath: input.specPath, lanes: input.lanes ?? [], reviewers: named }, run.id);
+    // (the commit of main its copy starts from, when its copy is there already: the merge says what was merged since)
+    const base = run.worktreeId ? this.deps.worktrees?.get(run.worktreeId)?.baseCommit : undefined;
+    this.log.add(record.id, 'begun', { runId: run.id, title: input.title, builder: input.builder, spec: input.spec, specPath: input.specPath, lanes: input.lanes ?? [], reviewers: named, ...(base ? { base } : {}) }, run.id);
     this.log.add(record.id, 'state', { to: 'building', why: 'build' }, run.id);
     this.deps.log.info('pipeline.begun', { sliceId: record.id, runId: run.id });
     this.deps.sync();
@@ -359,18 +361,31 @@ export class Pipeline {
    * as they end, so its Activity and its proof show what was run there and not only what was run on its builder's copy.
    */
   mergeTested(runId: string, ran: Omit<LogData['test'], 'merged'>): void {
+    this.mergeLogged(runId, 'test', { ...ran, merged: true });
+  }
+
+  /** Something Relay did for a job while merging it, said in its slice's list. */
+  mergeNoted(runId: string, text: string): void {
+    this.mergeLogged(runId, 'note', { text });
+  }
+
+  /**
+   * What happened during a job's merge, outside the pipeline's own steps (`Runtime.landCore`): main had moved on, a
+   * clash was found or settled, the tests began on the merged result, an agent was given the clash or the failure and
+   * how its go ended. Written to its slice's list as it happens, so its "Now:" line and its timeline say it while it
+   * is under way. The one way the merge writes to a slice's list; nothing for a job that is not the pipeline's.
+   */
+  mergeLogged<K extends 'merge' | 'test' | 'note' | 'agent_started' | 'agent_ended'>(runId: string, kind: K, data: LogData[K]): void {
     const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
     if (record && this.ownsRun(runId)) {
-      this.log.add(record.id, 'test', { ...ran, merged: true }, runId);
+      this.log.add(record.id, kind, data, runId);
     }
   }
 
-  /** Something Relay did for a job while merging it (a clash its builder settled), said in its slice's list. */
-  mergeNoted(runId: string, text: string): void {
+  /** The commit a job's slice was built from, as its list has it (`begun.base`). */
+  baseOf(runId: string): string | undefined {
     const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
-    if (record && this.ownsRun(runId)) {
-      this.log.add(record.id, 'note', { text }, runId);
-    }
+    return record ? this.log.of(record.id).filter((event): event is LogEvent<'begun'> => event.kind === 'begun' && event.data.runId === runId).at(-1)?.data.base : undefined;
   }
 
   /** The owner stops a slice: it is held as stopped, its work kept. Returns its job, for the caller to stop its agents; undefined when there is nothing to stop. */

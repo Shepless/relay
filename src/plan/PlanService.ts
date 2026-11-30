@@ -898,15 +898,15 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         ].join('\n\n'),
         'Work out how to run this project',
       ),
-    /** A slice's Activity, with its plan as it is written (the engine's activityOf; the plan is read here, where the plans are). */
-    async activity(specPath: string) {
+    /** A slice's timeline, with its plan as it is written (the engine's stepsOf; the plan is read here, where the plans are). */
+    async steps(specPath: string) {
       const root = rootOf();
       if (!root) {
         return [];
       }
       const spec = findSlice(load(root).roadmap, specPath)?.slice.spec;
       const text = this.spec(specPath);
-      const answer = await runtime.request('slice.activity', { project: root, specPath, ...(text !== null ? { plan: { text, checks: spec?.acceptance.length ?? 0, items: (spec?.acceptance ?? []).map((item, index) => ({ n: index + 1, text: item.text, ...(item.kind ? { proof: item.kind } : {}) })) } } : {}) });
+      const answer = await runtime.request('slice.steps', { project: root, specPath, ...(text !== null ? { plan: { text, checks: spec?.acceptance.length ?? 0, items: (spec?.acceptance ?? []).map((item, index) => ({ n: index + 1, text: item.text, ...(item.kind ? { proof: item.kind } : {}) })) } } : {}) });
       return answer.ok ? answer.value : [];
     },
     /** Which slices and agents changed a file of the project, when and why, newest first. */

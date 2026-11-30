@@ -245,7 +245,7 @@ suite('The new core joined to the rest: a slice of the pipeline, through the eng
     // 7. The Activity: the plan, then each step under the state it happened in, in the words and marks there are
     const entries = await activity();
     assert.deepEqual([...new Set(entries.map((entry) => entry.step))], ['Plan', 'Build', 'Test', 'Check: Small', 'Merged']);
-    assert.deepEqual([entries[0].kind, entries[0].text, entries[0].detail?.text], ['plan', 'took the plan as written · 2 checks', '## Outcome\n\nIt reads a file.\n']);
+    assert.deepEqual([entries[0].kind, entries[0].text, entries[0].detail?.text], ['plan', 'built it from its plan as it stood: 2 checks, checked by Critic', '## Outcome\n\nIt reads a file.\n']);
     const said = entries.map((entry) => `${entry.kind}: ${entry.actors.map((actor) => actor.name).join()} ${entry.text}`);
     assert.equal(said.includes('handover: Relay handed the build to Coder'), true, said.join('\n'));
     assert.equal(said.some((line) => /^note: Relay copy ready in \d+\.\d s/.test(line)), true, said.join('\n'));
@@ -351,7 +351,7 @@ suite('The new core joined to the rest: a slice of the pipeline, through the eng
     assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'built\n');
     assert.equal(git('status', '--porcelain'), '');
     assert.deepEqual(questions(), []);
-    const said = (await activity()).filter((entry) => entry.step === 'Merged').map((entry) => entry.text);
+    const said = (await activity()).filter((entry) => entry.step === 'Merged' && !/^(said what it does now|began the merge)/.test(entry.text)).map((entry) => entry.text);
     assert.equal(said[0], 'opened pull request #7 instead of merging: the project\'s own checks decide · https://github.com/owner/project/pull/7');
     assert.match(said[1], /^added it to the project as [0-9a-f]{7}$/);
   });

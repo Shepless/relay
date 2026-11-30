@@ -232,7 +232,7 @@ export function ActionCards({ actions, projects, now }: { actions: (HomeAction &
 }
 
 /** One row of Home's lists: a mark, what it is, a line under it, and when (or a button) at its end. */
-function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: ReactNode; line: ReactNode; end?: ReactNode; /** Its line is a sentence, which may take two lines. */ says?: boolean; onOpen?(): void }) {
+function Row({ tone, project, n, title, line, end, says, hover, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: ReactNode; line: ReactNode; end?: ReactNode; /** Its line is a sentence, which may take two lines. */ says?: boolean; /** Its line whole, on its hover. */ hover?: string; onOpen?(): void }) {
   return (
     <div className="k-hrow" role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={(event) => (onOpen && event.key === 'Enter' ? onOpen() : undefined)}>
       <span className={`k-map-dot k-map-dot-${tone}`} aria-hidden="true" />
@@ -242,7 +242,9 @@ function Row({ tone, project, n, title, line, end, says, onOpen }: { tone: strin
         {title}
       </span>
       <span className="k-hrow-end">{end}</span>
-      <span className={`k-hrow-s${says ? ' k-hrow-says' : ''}`}>{line}</span>
+      <span className={`k-hrow-s${says ? ' k-hrow-says' : ''}`} title={hover}>
+        {line}
+      </span>
     </div>
   );
 }
@@ -262,8 +264,9 @@ export function WorkingRows({ rows, now, empty }: { rows: { project?: ProjectTag
     <div className="k-hrows">
       {rows.map(({ project, entry, chat, open }) =>
         entry ? (
-          // (its stage, what is being done in it, and how long it has been going: the one rule, progressOf; no "usually takes")
-          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${tagOf(entry.milestone)} · ${entry.n}`} title={entry.slice.title} line={progressOf(entry, now).line} end={progressOf(entry, now).lasted} onOpen={open} />
+          // (its stage, what is being done in it, and how long it has been going: the one rule, progressOf; no "usually
+          // takes". A slice of the new core says where it is now in the words of its "Now:" line, `nowSaid`, on one line)
+          <Row key={`${project?.id ?? ''}:${entry.slice.specPath}`} tone="work" project={project} n={`${tagOf(entry.milestone)} · ${entry.n}`} title={entry.slice.title} line={progressOf(entry, now).line} end={progressOf(entry, now).lasted} hover={progressOf(entry, now).title} onOpen={open} />
         ) : chat ? (
           <Row key={`${project?.id ?? ''}:${chat.sessionId}`} tone="work" project={project} n="Chat" title={chat.title} line={workingLine(chat.root) ?? `${chat.root.agent}: working`} end={agoOf(chat.startedAt, now)} onOpen={open} />
         ) : null,
