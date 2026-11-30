@@ -227,4 +227,39 @@ suite('A card in a chat is compact, and its detail is in the drawer (the owner, 
     assert.ok(html.includes('<section class="k-ccard" aria-label="Collection on by default">'));
     assert.ok(!/role="dialog"|k-dialog|k-fmodal/.test(html), 'nothing in the reply is a dialog');
   });
+
+  test('the owner\'s reply in tiktok, lean (2026-11-30: "OVERKILL in terms of listing stuff"): the card, a short line, and a row with Board alone; the slice is said once, in its card, and its milestone is not linked', () => {
+    const slice = '.relay/milestones/side-requests/08-per-worker-truncate-db-reset.md';
+    const title = 'Per-worker TRUNCATE DB reset and shared test images for faster merges';
+    const said = "Started 08. It doesn't touch what 11 is changing, so both build at once, and it merges before 12 and 14 so they get the faster tests.";
+    const items = [
+      item('user_message', 'o1', { text: 'Start the faster tests slice' }),
+      item('tool_call', 'o1', { title: 'mcp__relay__roadmap_item', state: 'completed', rawInput: { milestone: 'side-requests' } }),
+      item('tool_call', 'o1', { title: 'mcp__relay__roadmap_item', state: 'completed', rawInput: { milestone: 'M2' } }),
+      item('tool_call', 'o1', { title: 'mcp__relay__slice_build', state: 'completed', rawInput: { slice } }),
+      item('assistant_message', 'o1', { text: said }),
+      item('notice', 'o1', { noticeKind: 'touched', touched: [{ kind: 'item', milestone: 'side-requests' }, { kind: 'item', milestone: 'M2' }, { kind: 'slice', specPath: slice }] }),
+    ];
+    const [exchange] = exchangesOf(buildTranscript([turn('o1', 1, 'ended')], items), null, step);
+    const shown: ChatCardProps = {
+      label: title,
+      chip: <span className="k-chip k-chip-work">Building</span>,
+      where: 'Side Requests · 08',
+      title,
+      strip: <ol className="rl-steps" />,
+      fold: { label: '4 checks · 0 of 4 checked', rows: [] },
+      onOpen: () => undefined,
+    };
+    // (what each link would say, as the shell says it: the slice, its milestone, the Board)
+    const linkOf = (link: { to: string }) => (link.to === 'slice' ? { label: 'Side · 08', word: 'Building', tone: 'work' as const, open: () => undefined } : link.to === 'milestone' ? { label: 'Side Requests', word: '7 of 8 in', tone: 'quiet' as const, open: () => undefined } : link.to === 'roadmap' ? { label: 'Roadmap', open: () => undefined } : { label: 'Board', open: () => undefined });
+    const html = renderToStaticMarkup(<ExchangeView exchange={exchange} actions={{ ...actions, linkOf, sliceCard: () => <ChatCardView {...shown} open={false} whole={new Set()} onFold={() => undefined} onRow={() => undefined} /> } as never} agent="Lead" />);
+    assert.ok(html.indexOf('k-ccard') < html.indexOf("Started 08.") && html.indexOf("Started 08.") < html.indexOf('c-foot'), 'the card, then the line, then the row');
+    assert.match(html, /<div class="c-foot"><div class="c-links" aria-label="Where this is in Relay"><a href="#" class="k-ev c-chip c-go"><span>Board<\/span><span class="c-arrow" aria-hidden="true">→<\/span><\/a><\/div><span class="k-foot">Nothing changed<\/span><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-quiet k-btn-icon k-btn-sm c-copy" aria-label="Copy reply" title="Copy reply">/);
+    // The slice once (its card: the title in its header, and the header's "Open …"), the milestone only where the card says where it belongs
+    assert.equal(html.split(`<b class="k-ccard-title">${title}</b>`).length - 1, 1);
+    assert.equal(html.split(title).length - 1, 3, 'the card\'s label, its "Open …" and its title: nowhere else');
+    assert.doesNotMatch(html, /Side · 08|7 of 8 in|Roadmap/);
+    assert.equal(html.split('Side Requests').length - 1, 1, 'only the card\'s "Side Requests · 08"');
+    assert.equal((html.match(/class="k-ev c-chip/g) ?? []).length, 1);
+  });
 });

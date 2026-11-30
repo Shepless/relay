@@ -586,11 +586,12 @@ export function noticeSaid(item: Item): string {
 
 /**
  * The foot of a reply, one line that never wraps (the owner, 2026-11-30, docs/design/mockups/question-cards.html, C):
- * the links Relay adds from what the reply's Relay calls touched (`linksOf`; at most three, then "+N"), "Nothing
+ * the links Relay adds from what the reply's Relay calls touched (`linksOf`; never a slice whose card is above; at most three, then "+N"), "Nothing
  * changed" when it changed nothing, and at its end "Copy reply", which copies the whole reply as it was written.
  */
 function ReplyFoot({ exchange, actions, quiet, answer }: { exchange: Exchange; actions: ExchangeActions; quiet: boolean; answer: { current: HTMLDivElement | null } }) {
-  const links = actions.linkOf ? linksOf(exchange.touched, (link) => !!actions.linkOf?.(link)).flatMap((link) => ((shown) => (shown ? [shown] : []))(actions.linkOf?.(link))) : [];
+  // (a slice whose card the reply shows is not linked again: the card opens it)
+  const links = actions.linkOf ? linksOf(exchange.touched, (link) => !!actions.linkOf?.(link), actions.sliceCard ? exchange.built : []).flatMap((link) => ((shown) => (shown ? [shown] : []))(actions.linkOf?.(link))) : [];
   // (a report or Relay's own request ends without one: it is not the owner's own question)
   const nothing = !exchange.edits.length && !quiet && !exchange.failure && !exchange.limit && exchange.turn?.state !== 'stopped';
   const words = replyText(exchange);

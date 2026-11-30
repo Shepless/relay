@@ -58,6 +58,13 @@ suite('The agent in charge\'s own tools: who is given them, and how each one is 
     assert.deepEqual([...new Set(named)].sort(), [...LEAD_TOOLS].sort());
   });
 
+  test('the agent in charge is told to reply short: one or two sentences when it acts, never the plan restated, no identifiers, no lists unless asked, no closing summary', () => {
+    for (const said of [/one or two sentences, what you did and why it matters now/, /Never restate a slice's plan, checks, files or code/, /No headings, no bullet lists, no bold run-ins/, /never more than five bullets/, /Never name file paths, SQL, function names/, /No closing summary/]) {
+      assert.match(LEAD_TOOLS_NOTE, said);
+    }
+    assert.doesNotMatch(LEAD_TOOLS_NOTE, /Requested/);
+  });
+
   test('what each one touches is linked under the reply: the Run page, the slice, Settings, the release, the data', () => {
     assert.deepEqual(linksOf(TOUCHES.run_recipe_save({})), [{ to: 'run' }]);
     assert.deepEqual(linksOf(TOUCHES.build_recipe_save({})), [{ to: 'run' }]);

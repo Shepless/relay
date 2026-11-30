@@ -8,9 +8,9 @@
 - Run the project's check (its `check-command`, tests, type-check, lint) when a change touches code, tests, scripts, build config or dependencies, and report the exact commands and their results.
 - Skip test suites when a change only touches `.relay/**`, documentation (`*.md`, `docs/**`) or `.gitignore`; say plainly in your report that checks were skipped and why.
 
-## Summaries
+## Replies
 
-- End every multi-step or changing turn, after all tool calls have completed, with a short **Requested → Done** summary: each item asked for against what actually changed (files, branch, commit or PR link), the exact checks run with pass/fail counts (or skipped, and why), and anything left open. Text written before a tool step is folded away by the chat.
+- Keep replies short: Relay's own screens already show the slices, their plans, checks and files. Say what you did or found and what it means; never restate what a card or a page in Relay shows.
 
 ## Working fast
 

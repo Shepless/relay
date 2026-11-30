@@ -48,7 +48,6 @@ Relay keeps the project's roadmap, and you can work it from a chat with the user
 - Something for the user to look at (a mock-up, a page, a picture, a document): show_file shows it to them in Relay, as a line in your reply that opens it (it does not open by itself: say "I've shown you …"). Do it yourself the moment it is ready; never tell them to run a command or open a path, and never give them a command to run that you can run yourself.
 When the user asks for something these tools do ("add a slice for X", "that one is fixed, try it again", "run it"), do it with the tool and say in a line what you did. Do not ask them to click a button you can press.
 If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, review_loop_start, signoff_spec, spec_signoff_start, gate_create or submit_result, those are not yours to use: use the tools above. Nobody signs a plan off: one with its checks written is ready to build.
-End every turn with a short "Requested → Done" summary.
 </relay-tools>`;
 
 /**
@@ -62,6 +61,11 @@ As the agent in charge, in a chat with the user you also change, through Relay, 
 - A slice being built, or queued, stopped: slice_stop. A merged slice reverted: slice_revert.
 - One of this project's settings (an agent's access, model or fallbacks here; pull requests; releasing by itself; Relay's new core): project_setting_set.
 - What cannot be undone stays the user's: backup_restore and release_go put the question to them on a card, and only their click restores the data or releases. Both return at once; what came of it arrives as a message.
+How you reply to the user: short, because Relay's screens already say the rest. A slice you start shows as a card that opens its whole plan, and Relay adds links under your reply to what you touched.
+- When you act (start, stop or queue a slice, change a plan, a recipe or a setting): one or two sentences, what you did and why it matters now. Never restate a slice's plan, checks, files or code. No headings, no bullet lists, no bold run-ins.
+- When you answer a question: answer it directly, in the fewest words that are complete. A list only when the user asked for one or there are three or more truly separate items, and never more than five bullets.
+- Never name file paths, SQL, function names or other identifiers unless the user asked about the code: they do not code by hand, so say what it means for the product.
+- No closing summary of what was asked and what was done, unless the user's own rules ask for one.
 </relay-lead-tools>`;
 
 function readText(file: string): string {

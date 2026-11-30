@@ -1147,9 +1147,9 @@ suite('The foot of a reply: the links Relay adds, and Copy reply (question-cards
   });
 
   test('more than three links: three, then "+N", on the one row; a reply with no Relay call has no links; the owner\'s message and notices have no Copy reply', () => {
-    const items = [{ kind: 'item', milestone: 'M1' }, { kind: 'item', milestone: 'M2' }, { kind: 'item', milestone: 'M3' }, { kind: 'item', milestone: 'M4' }, { kind: 'item', milestone: 'M5' }];
+    const items = ['01', '02', '03', '04', '05'].map((n) => ({ kind: 'item', specPath: `M1/${n}.md` }));
     const [many] = exchangesOf(buildTranscript([t1], [item('user_message', 't1', { text: 'where are we?' }), item('assistant_message', 't1', { text: 'Here.' }), item('notice', 't1', { noticeKind: 'touched', touched: items })]), null, stepTitle);
-    const linkOf = (link: { id: string }) => ({ label: link.id, word: 'Planned', tone: 'quiet' as const, open: () => undefined });
+    const linkOf = (link: { specPath: string }) => ({ label: link.specPath, word: 'Planned', tone: 'quiet' as const, open: () => undefined });
     const html = renderToStaticMarkup(<ExchangeView exchange={many} actions={{ ...(actions as object), linkOf } as never} agent="Lead" />);
     assert.equal((html.match(/class="k-ev c-chip c-quiet"/g) ?? []).length, 3);
     assert.match(html, /<span class="k-ev c-chip c-more">\+2<\/span><\/div>/);
