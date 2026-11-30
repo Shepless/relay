@@ -22,6 +22,22 @@ const ago = (at: number, now: number): string => {
   return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 60 * 24 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / (60 * 24))}d ago`;
 };
 
+/**
+ * A check that a project can be built that is under way, said as how far along it is: "Checking the project can be
+ * built: running its tests, 2 min so far". The one sentence for it: a first check holds every build for as long as
+ * the project's install and tests take (minutes, on a real one), and the owner is told what Relay is doing meanwhile.
+ * Undefined when no check is under way.
+ */
+export function checkingSaid(core: CoreView | undefined | null, now: number): string | undefined {
+  const doing = core?.on && core.baseline?.running ? core.baseline.doing : undefined;
+  if (!doing) {
+    return undefined;
+  }
+  const minutes = Math.floor(Math.max(0, now - doing.since) / 60_000);
+  const step = doing.step === 'install' ? 'installing what it needs' : doing.step === 'test' ? 'running its tests' : 'making a fresh copy of it';
+  return `Checking the project can be built: ${step}${minutes >= 1 ? `, ${minutes} min so far` : ''}`;
+}
+
 export interface ReadySaid {
   /** `checking`: a first check is under way. `ready`: it can be built. `not_ready`: it cannot, and why. */
   state: 'checking' | 'ready' | 'not_ready';
@@ -45,7 +61,8 @@ export function readySaid(core: CoreView | undefined | null, now: number): Ready
   const { baseline } = core;
   const working = !!baseline?.running || !!core.need?.working;
   if (!baseline || baseline.state === 'none') {
-    return { state: 'checking', text: 'Checking it can be built…', head: 'Checking it can be built…', rest: '', working: true };
+    const far = checkingSaid(core, now)?.split(': ')[1] ?? '';
+    return { state: 'checking', text: `Checking it can be built…${far ? ` ${far}` : ''}`, head: 'Checking it can be built…', rest: far ? `${far.charAt(0).toUpperCase()}${far.slice(1)}` : '', working: true };
   }
   if (baseline.state === 'failed') {
     const missing = baseline.missing.join(' ') || 'It could not be installed and tested in a fresh copy.';
@@ -67,11 +84,11 @@ export function notReadyNote(core: CoreView | undefined | null): string | undefi
 }
 
 /** Why a slice the owner asked to build has not started, as the end of its own line ("Plan · waiting until…"), when the reason is that the project cannot be built yet. */
-export function waitsToBuild(core: CoreView | undefined | null): string | undefined {
+export function waitsToBuild(core: CoreView | undefined | null, now = Date.now()): string | undefined {
   if (!core?.on || !core.need) {
     return undefined;
   }
-  return heldToBuild(core);
+  return heldToBuild(core, now);
 }
 
 /**
@@ -79,7 +96,12 @@ export function waitsToBuild(core: CoreView | undefined | null): string | undefi
  * tests could not be run in its copy, or fail on the project as it is): it waits for one of the two whatever the
  * project's need says this minute, since the baseline is being run again.
  */
-export function heldToBuild(core: CoreView | undefined | null): string {
+export function heldToBuild(core: CoreView | undefined | null, now = Date.now()): string {
+  // (while Relay is at it, what it is doing and for how long: a first check on a real project takes minutes)
+  const checking = checkingSaid(core, now);
+  if (checking) {
+    return `waiting: ${checking.charAt(0).toLowerCase()}${checking.slice(1)}`;
+  }
   return core?.baseline?.state === 'failed' ? 'waiting until the project can be built: see Relay’s note' : 'waiting until Relay has checked the project can be built';
 }
 
@@ -97,6 +119,16 @@ export function filesSaid(files: string[], shown = 5): string {
 export function outsideSaid(change: Pick<OutsideChange, 'files' | 'commit'>): string {
   const n = change.files.length;
   return `${n} file${n === 1 ? ' was' : 's were'} changed outside Relay and committed${change.commit ? ` as ${change.commit}` : ''}${n ? `: ${filesSaid(change.files)}` : ''}.`;
+}
+
+/**
+ * The project's leftover `.relay/` folder held files Relay's records did not have: what its note says, from its
+ * record of it (`relay_folder_kept`: the files, one to a line).
+ */
+export function keptSaid(action: { detail: string | null }): string {
+  const files = (action.detail ?? '').split('\n').filter(Boolean);
+  const n = files.length;
+  return `Relay removed its old .relay folder from the project. ${n} file${n === 1 ? '' : 's'} in it ${n === 1 ? 'was' : 'were'} not in Relay's records: ${n === 1 ? 'it is' : 'they are'} kept there, under "kept from the project": ${filesSaid(files)}.`;
 }
 
 /**

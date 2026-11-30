@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { NodeGitRunner } from '../git/Git';
-import { OUTSIDE_MESSAGE, unstageRelay } from './folder';
+import { OUTSIDE_SUBJECT, unstageRelay } from './folder';
 import { mergeSlice, type MergeInput, type MergeNote, type MergeResult } from './merge';
 
 /**
@@ -82,7 +82,7 @@ suite('The new core: the merge', function () {
     const { branch } = slice('one', { 'a.txt': 'one\ntwo\nthree\nfour\n' });
     write('b.txt', 'b, edited by another tool\n');
     merged(await merge(branch));
-    assert.deepEqual(subjects().slice(0, 3), [`Slice ${branch}`, OUTSIDE_MESSAGE, 'start']);
+    assert.deepEqual(subjects().slice(0, 3), [`Slice ${branch}`, OUTSIDE_SUBJECT, 'start']);
     assert.equal(git(project, 'log', '-1', '--format=%an <%ae>', 'HEAD^'), 'Relay <relay@relay.local>');
     assert.match(git(project, 'log', '-1', '--format=%b', 'HEAD^'), /- b\.txt/);
     assert.equal(read('b.txt'), 'b, edited by another tool\n');
@@ -119,7 +119,7 @@ suite('The new core: the merge', function () {
     write('b.txt', 'b, uncommitted on the other branch\n');
     merged(await merge(branch));
     assert.equal(git(project, 'symbolic-ref', '--short', 'HEAD'), 'main');
-    assert.deepEqual(subjects().slice(0, 3), [`Slice ${branch}`, OUTSIDE_MESSAGE, 'start']);
+    assert.deepEqual(subjects().slice(0, 3), [`Slice ${branch}`, OUTSIDE_SUBJECT, 'start']);
     assert.equal(read('b.txt'), 'b, uncommitted on the other branch\n');
     assert.equal(git(project, 'log', '-1', '--format=%s', 'somebody/else'), 'work on another branch');
     assert.equal(fs.existsSync(path.join(project, 'other.txt')), false, 'main never got the other branch\'s commit');
@@ -138,7 +138,7 @@ suite('The new core: the merge', function () {
     assert.equal(git(project, 'symbolic-ref', '--short', 'HEAD'), 'main');
     assert.equal(read('a.txt'), 'one\ntwo\nthree\n');
     assert.equal(git(project, 'show', 'somebody/else:a.txt'), 'changed again, uncommitted');
-    assert.equal(git(project, 'log', '-1', '--format=%s', 'somebody/else'), OUTSIDE_MESSAGE);
+    assert.equal(git(project, 'log', '-1', '--format=%s', 'somebody/else'), OUTSIDE_SUBJECT);
     assert.match(git(project, 'for-each-ref', '--format=%(refname)', 'refs/relay/kept'), /refs\/relay\/kept\//);
     clean();
   });
@@ -198,7 +198,7 @@ suite('The new core: the merge', function () {
     write('a.txt', 'one\ntwo, outside Relay\nthree\n');
     const result = await merge(branch);
     assert.deepEqual(result, { state: 'clash', files: ['a.txt'] });
-    assert.deepEqual(subjects().slice(0, 2), [OUTSIDE_MESSAGE, 'start'], 'the outside change is committed; the slice is not in');
+    assert.deepEqual(subjects().slice(0, 2), [OUTSIDE_SUBJECT, 'start'], 'the outside change is committed; the slice is not in');
     assert.equal(read('a.txt'), 'one\ntwo, outside Relay\nthree\n');
     assert.equal(fs.existsSync(path.join(project, '.git', 'MERGE_HEAD')), false);
     clean();
@@ -209,7 +209,7 @@ suite('The new core: the merge', function () {
     git(copy, 'commit', '-q', '--no-edit');
     merged(await merge(branch));
     assert.equal(read('a.txt'), 'one\ntwo, by the slice and outside Relay\nthree\n');
-    assert.deepEqual(subjects().slice(0, 3), [`Slice ${branch}`, OUTSIDE_MESSAGE, 'start']);
+    assert.deepEqual(subjects().slice(0, 3), [`Slice ${branch}`, OUTSIDE_SUBJECT, 'start']);
     assert.equal(git(project, 'log', '-1', '--format=%P').split(' ').length, 1, 'still one plain commit for the slice');
     clean();
   });
@@ -282,7 +282,7 @@ suite('The new core: the merge', function () {
       );
       const again = merged(await merge(branch));
       assert.equal(again.again, step === 'marked' || step === 'moved', 'found already done only when the folder had been told to move');
-      assert.deepEqual(subjects(), [`Slice ${branch}`, OUTSIDE_MESSAGE, 'start']);
+      assert.deepEqual(subjects(), [`Slice ${branch}`, OUTSIDE_SUBJECT, 'start']);
       assert.equal(git(project, 'rev-parse', 'HEAD'), again.commit);
       assert.equal(read('a.txt'), 'one\ntwo\nthree\nfour\n');
       assert.equal(read('c.txt'), 'c\n');
@@ -292,7 +292,7 @@ suite('The new core: the merge', function () {
       // (and a third go changes nothing)
       const third = merged(await merge(branch));
       assert.equal(third.commit, again.commit);
-      assert.deepEqual(subjects(), [`Slice ${branch}`, OUTSIDE_MESSAGE, 'start']);
+      assert.deepEqual(subjects(), [`Slice ${branch}`, OUTSIDE_SUBJECT, 'start']);
     });
   }
 
@@ -315,7 +315,7 @@ suite('The new core: the merge', function () {
     const again = merged(await merge(branch));
     assert.equal(again.again, true);
     assert.equal(again.commit, move.to);
-    assert.deepEqual(subjects(), [OUTSIDE_MESSAGE, `Slice ${branch}`, 'start']);
+    assert.deepEqual(subjects(), [OUTSIDE_SUBJECT, `Slice ${branch}`, 'start']);
     assert.equal(read('a.txt'), 'one\ntwo\nthree\nfour\n');
     assert.equal(read('b.txt'), 'b, by another tool while Relay was down\n');
     assert.deepEqual(git(project, 'show', '--name-only', '--format=', 'HEAD').split('\n'), ['b.txt']);
@@ -351,7 +351,7 @@ suite('The new core: the merge', function () {
     git(project, '-c', 'core.hooksPath=/dev/null', 'checkout', '-q', '-b', 'elsewhere');
     merged(await merge('slice/one', { test: async () => ({ ok: true }) }));
     assert.equal(fs.existsSync(ran), false, fs.existsSync(ran) ? `hooks ran: ${fs.readFileSync(ran, 'utf8')}` : '');
-    assert.deepEqual(subjects().slice(0, 2), ['Slice slice/one', OUTSIDE_MESSAGE]);
+    assert.deepEqual(subjects().slice(0, 2), ['Slice slice/one', OUTSIDE_SUBJECT]);
     clean();
   });
 
@@ -420,7 +420,7 @@ suite('The new core: the merge', function () {
       }),
     );
     assert.equal(runs, 2);
-    assert.deepEqual(subjects().slice(0, 2), [`Slice ${branch}`, OUTSIDE_MESSAGE]);
+    assert.deepEqual(subjects().slice(0, 2), [`Slice ${branch}`, OUTSIDE_SUBJECT]);
     assert.equal(read('b.txt'), 'b, written while the tests ran\n');
     clean();
   });

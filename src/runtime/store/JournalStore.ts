@@ -253,7 +253,7 @@ export class JournalStore {
           now,
           now,
         );
-        this.core.emit({ table: 'items', op: 'insert', id: itemId, sessionId: input.sessionId });
+        this.core.emit({ table: 'items', op: 'insert', id: itemId, sessionId: input.sessionId, kind: input.kind });
         return ok(this.getItem(input.sessionId, itemId) as Item);
       }
       if (existing.kind !== input.kind) {
@@ -269,7 +269,7 @@ export class JournalStore {
         input.sessionId,
         itemId,
       );
-      this.core.emit({ table: 'items', op: 'update', id: itemId, sessionId: input.sessionId });
+      this.core.emit({ table: 'items', op: 'update', id: itemId, sessionId: input.sessionId, kind: input.kind });
       return ok(this.getItem(input.sessionId, itemId) as Item);
     });
   }
@@ -292,7 +292,7 @@ export class JournalStore {
       this.upsertItem(input);
       return;
     }
-    this.core.emit({ table: 'items', op: 'update', id: input.itemId, sessionId: input.sessionId });
+    this.core.emit({ table: 'items', op: 'update', id: input.itemId, sessionId: input.sessionId, kind: input.kind });
   }
 
   getItem(sessionId: string, itemId: string): Item | undefined {
@@ -353,6 +353,33 @@ export class JournalStore {
 
   listTurnItems(turnId: string): Item[] {
     return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE turn_id = ? ORDER BY ordinal`, turnId).map(toItem);
+  }
+
+  // What the lists of chats and slices need of a chat, each found by an index (`items_kind`, `items_turn`) and never
+  // by reading the chat: a chat's items are megabytes, and these are asked for every chat at every change
+  // (docs/plans/performance.md, item 14)
+
+  /** The questions in a chat that are still open, in the order asked. */
+  openQuestions(sessionId: string): Item[] {
+    return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND kind = 'question' AND json_extract(payload_json, '$.state') = 'open' ORDER BY ordinal`, sessionId).map(toItem);
+  }
+
+  /** The first item of a kind in a chat (what the owner first asked). */
+  firstOfKind(sessionId: string, kind: ItemKind): Item | undefined {
+    const row = this.core.get<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND kind = ? ORDER BY ordinal LIMIT 1`, sessionId, kind);
+    return row && toItem(row);
+  }
+
+  /** The last item of a kind in a chat (its summary). `shown`: the last one that is not hidden. */
+  lastOfKind(sessionId: string, kind: ItemKind, shown = false): Item | undefined {
+    const row = this.core.get<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND kind = ?${shown ? ' AND hidden = 0' : ''} ORDER BY ordinal DESC LIMIT 1`, sessionId, kind);
+    return row && toItem(row);
+  }
+
+  /** The last thing an agent did in a reply that can be seen (never the message it was given). */
+  lastDoneInTurn(turnId: string): Item | undefined {
+    const row = this.core.get<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE turn_id = ? AND hidden = 0 AND kind <> 'user_message' ORDER BY ordinal DESC LIMIT 1`, turnId);
+    return row && toItem(row);
   }
 
   // Drafts (the one thing a chat view holds that is not in the transcript)

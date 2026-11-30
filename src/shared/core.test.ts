@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import type { Baseline, CoreView } from './contracts/core';
-import { filesSaid, notReadyNote, outsideSaid, putRightSaid, readySaid, tookSaid, waitsToBuild } from './core';
+import { checkingSaid, filesSaid, heldToBuild, keptSaid, notReadyNote, outsideSaid, putRightSaid, readySaid, tookSaid, waitsToBuild } from './core';
 
 suite('The new core, as it is said to the owner (one sentence for each fact)', () => {
   const NOW = Date.UTC(2026, 10, 29, 22, 0);
@@ -38,6 +38,24 @@ suite('The new core, as it is said to the owner (one sentence for each fact)', (
     assert.equal(waitsToBuild(checking), 'waiting until Relay has checked the project can be built');
     assert.equal(notReadyNote(core(baseline({}))), undefined);
     assert.equal(waitsToBuild(core(baseline({}))), undefined);
+  });
+
+  test('a check under way says what Relay is doing and for how long, in the one sentence the project\'s row and a waiting slice both use', () => {
+    const at = (step: 'copy' | 'install' | 'test', ago: number) => core(baseline({ state: 'none', at: null, tookMs: null, running: true, doing: { step, since: NOW - ago } }), need(true));
+    assert.equal(checkingSaid(at('copy', 5000), NOW), 'Checking the project can be built: making a fresh copy of it');
+    assert.equal(checkingSaid(at('install', 40_000), NOW), 'Checking the project can be built: installing what it needs');
+    assert.equal(checkingSaid(at('test', 130_000), NOW), 'Checking the project can be built: running its tests, 2 min so far');
+    assert.equal(checkingSaid(core(baseline({})), NOW), undefined, 'nothing under way: nothing said');
+    assert.deepEqual(readySaid(at('test', 130_000), NOW), { state: 'checking', text: 'Checking it can be built… running its tests, 2 min so far', head: 'Checking it can be built…', rest: 'Running its tests, 2 min so far', working: true });
+    assert.equal(waitsToBuild(at('install', 5 * 60_000), NOW), 'waiting: checking the project can be built: installing what it needs, 5 min so far');
+    // (a slice held while a failed baseline is run again says the same; when nothing runs, which of the two it waits for)
+    assert.equal(heldToBuild(core(baseline({ state: 'failed', running: true, doing: { step: 'test', since: NOW - 60_000 } })), NOW), 'waiting: checking the project can be built: running its tests, 1 min so far');
+    assert.equal(heldToBuild(core(baseline({ state: 'failed' })), NOW), 'waiting until the project can be built: see Relay’s note');
+  });
+
+  test('the project\'s old .relay folder held files the records did not have: where they are kept is said', () => {
+    assert.equal(keptSaid({ detail: 'notes/new.md' }), 'Relay removed its old .relay folder from the project. 1 file in it was not in Relay\'s records: it is kept there, under "kept from the project": notes/new.md.');
+    assert.equal(keptSaid({ detail: 'notes/new.md\nnotes/other.md' }), 'Relay removed its old .relay folder from the project. 2 files in it were not in Relay\'s records: they are kept there, under "kept from the project": notes/new.md, other.md.');
   });
 
   test('what was changed outside Relay: how many files, the commit, the first five, a file beside the one before it by its name alone', () => {

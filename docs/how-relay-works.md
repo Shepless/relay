@@ -559,7 +559,23 @@ another's. (This costs an install for each copy. A cache of installed packages b
 **The baseline** is that recipe run once in a fresh copy of main: installed, then tested. It is saved as the
 project's ONE record (`baselines`, store migration 40; `baselineSchema`): the recipe, `passed`, `no_tests` or
 `failed`, when, how long, the commit, the end of the output, what is missing in plain sentences, and the git
-hooks that are switched on (Relay's commits skip them: what they check belongs in the test command).
+hooks that are switched on (Relay's commits skip them: what they check belongs in the test command). While it
+runs, what it is doing (`doing`: making the copy, installing, testing) is said with how long it has been at it
+(`checkingSaid`), on the project's row and on every slice that waits for it.
+
+**A copy's containers are its own.** What Relay runs in a copy (`NewCore.envFor`) and every agent started in one
+(`agentEnv`) is given `COMPOSE_PROJECT_NAME`, a name worked out from the copy's path (`composeNameOf` in
+`src/runtime/core/compose.ts`). It wins over a compose file's own `name:`, so nothing run in a copy reaches the
+owner's containers or another copy's. That Compose project is taken down with its volumes (`containersDown`) when
+a command of Relay's is ended for running too long, when a silent agent's go is ended, when the owner stops the
+slice and when the copy is removed: only for a project with a compose file, only when Docker has a project of
+that name.
+
+**Relay's commits in a project are Conventional Commits** (`src/runtime/core/commitMessage.ts`): the slice's one
+commit, "Changes made outside Relay", a Revert. The type is from what the slice is (`typeOf`), the subject is its
+title shaped as one (`subjectOf`). The project's own commit-msg hook is asked about the message on a file of the
+message alone (`fitMessage`); refused, the message is reshaped once from what the rule said; refused twice, it is
+committed all the same and the slice's list says so. The hook is never run by a commit.
 
 - **It is run** when the new core is turned on for a project (so, when a project is added), when what the recipe
   is worked out from changes (`recipeInputs`: every manifest and lockfile of the project, and the three records
@@ -674,7 +690,7 @@ however its slices were built).
 | Held as | Meaning | What happens |
 | --- | --- | --- |
 | `baseline` | The project's recipe does not run: its tests cannot start, they fail on main too, a copy cannot be installed | The baseline is run again; the slice carries on by itself when a run that ended after the hold passes. Nobody is asked about the slice |
-| `retrying` | Something Relay tries again by itself (the folder kept changing during the merge, a backup that could not be taken) | Tried again after a minute; after five goes at a merge, the one question |
+| `retrying` | Something Relay tries again by itself (the folder kept changing during the merge, a backup that could not be taken while the product runs) | Tried again after a minute; after five goes at a merge, the one question. A backup is different: three goes, then merged with a loud note in its list; and with the product not running it holds nothing (`ProductRuns.backupBeforeMerge`) |
 | `owner` | Relay has nothing left to try | One plain question in the slice's chat (shown in Needs you), with what Relay tried: Try again, or Stop this slice. Today's screens show the slice as failed, with what holds it as the reason |
 | `stopped` | The owner stopped it | Its work is kept in its copy; building it again carries on there |
 | `usage` | Its agent ran out of usage and has nothing else set to run on | It waits where it is, not failed; the limit is the one thing in Needs you (`stoppedByLimit`); when usage is back (`Runtime.carryOnAfterLimit`, by itself when the limit starts again or on "Carry on now") the step is given again in the same chat (`Pipeline.carryOn`) |
@@ -968,7 +984,13 @@ added to a screen.
 | What was changed in the project folder outside Relay, and what Relay did about it | `tidyFolder` in `src/runtime/core/merge.ts` (`commitOutside`, `putRight`, `unstageRelay` in `core/folder.ts`), recorded in `git_actions` | The plan's `core.outside` (the Project page's quiet line), Library › Git |
 | Whether a project's git hooks run for Relay's own commits (new core: never) | `hookless` in `src/runtime/core/folder.ts`; `Worktrees.hookless` for a build copy | Every commit, merge and checkout Relay makes in the project and its copies |
 | Whether `.relay/` entries left in a project's index are Relay's leftovers (the commit checked out no longer holds `.relay/`) | `unstageRelay` in `src/runtime/core/folder.ts` | The app's engine at every start (`NewCore.unstageLeftovers`), the merge's step a |
-| Whether a `.relay/` folder found in a project may be taken off the disk (every file in it is in the records, the same or older) | `removeLeftoverRecords` in `src/app/engine/records.ts` | The records' move, at every start |
+| What becomes of each file in a `.relay/` folder found in a project, which always goes: removed (the records have it, the same or newer), taken into the records (one of Relay's own settings files, newer in the project), or moved into the records under `kept-from-project/` and said | `removeLeftoverRecords` in `src/app/engine/records.ts`; the note by `keptSaid` in `src/shared/core.ts` | The records' move, at every start; a note in the project's chat (`sayFolder`) |
+| The message of a commit Relay makes in a project: its type, its subject, and what the project's own rule says of it | `fitMessage`, `typeOf` and `subjectOf` in `src/runtime/core/commitMessage.ts` | `Runtime.sliceSubject` (the merge, a pull request's commit), `commitOutside` and `putRight` in `core/folder.ts` |
+| The Docker Compose project name of a copy, and when its containers are taken down | `composeNameOf` and `composeDownCommand` in `src/runtime/core/compose.ts`; `NewCore.envFor`, `agentEnv`, `containersDown` | Every command run in a copy, every agent started in one; a command that ran too long (`ShellCommandRunner`), a silent agent ended, a slice stopped, a copy removed |
+| What a backup of the owner's data that could not be taken means for a merge (new core) | `ProductRuns.backupBeforeMerge` (`isRunning`, `BACKUP_TRIES`) | The merge's `beforeMove` in `Runtime.landCore`; a note of the slice's event list |
+| How far along a check that a project can be built is | `checkingSaid` in `src/shared/core.ts`, from the baseline's `doing` (`NewCore.at`) | `readySaid` (Settings › General), `heldToBuild` and `waitsToBuild` (a waiting slice's line) |
+| What the lists of chats read of a chat: its open questions, its summary, what was first asked, the step of a running reply, each by an index and never the chat | `JournalStore.openQuestions`, `firstOfKind`, `lastOfKind`, `lastDoneInTurn` (index `items_kind`, store migration 62; `items_turn`) | `buildDashboard` and `nowItems` in `src/runtime/board/dashboard.ts`; the plan (`planningNow`), the pipeline, the orchestrator |
+| Which store changes make a view again, and how soon after a slow one | `tables` and `unless` of its `ViewDef` in `src/plan/views.ts`; `REST` in `src/runtime/views/ViewHub.ts` (not sooner after it was made than three times what making it took) | `ViewHub.changed` and `soon` |
 | A project's recipe (new core): how it is installed and tested in a copy, what a copy is given, its ports and data | `recipeFromManifests` in `src/runtime/core/recipe.ts`, else an agent's, confirmed by Relay's own run (`NewCore.runBaseline`); kept on the baseline's record | Every copy (`NewCore.prepare`), every test run (`NewCore.testCommand` in `Checks.run`), the merge copy |
 | Whether a project is proven buildable (new core): its one baseline record | `NewCore.runBaseline`, in `baselines`; when it is run again by `NewCore.due` (`recipeInputs`) | `NewCore.holds`, the plan's `core.baseline` |
 | Why a slice does not start for want of a baseline, and the project-level need that says so once (`set-up`) | `NewCore.holds` and `NewCore.view` (`core.need`); the slice let through to put it right by `NewCore.exempt` | `SliceRuns.start` (the engine's refusal), the plan's `buildOne` |
@@ -980,7 +1002,7 @@ added to a screen.
 | A slice's tries (new core): times nothing was changed, failed test runs, the round of its check, re-plans | `triesOf`, with `LIMITS`, in `src/runtime/core/sliceLog.ts` | The pipeline's moves (`afterNoChange`, `afterTestsFailed`, `afterChanges`, `nextAsk`, `noVerdictIs`), the slice's view |
 | A slice's proof line, its times and its one-line progress (new core) | `proofOf`, `timesOf`, `progressOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.proof`, `core.times`, `core.line`) |
 | A slice's Activity (new core) | `activityOfLog` in `src/runtime/core/sliceLog.ts`, from the event list alone, after the plan's first line (`planTaken` in `src/runtime/board/activity.ts`, the same on the old path) | `slice.activity` (`Runtime.coreActivity`) |
-| The line of a slice of the new core held for the baseline | `heldToBuild` in `src/shared/core.ts` (the two sentences of `waitsToBuild`) | `Runtime.coreOf` (`waits`), the slice's view (`detail`, `progress`) |
+| The line of a slice of the new core held for the baseline | `heldToBuild` in `src/shared/core.ts` (the two sentences of `waitsToBuild`; while a check is under way, `checkingSaid`) | `Runtime.coreOf` (`waits`), the slice's view (`detail`, `progress`) |
 | Whether a slice of the new core that passed its check is merged or put up as a pull request, and what its pull request came to | `Runtime.landOrPutUp` (`pullRequestMode`, `PullRequests`) | `Pipeline.merging` (`merge: put_up`, `pr_closed`); the slice's view (`pullRequest`, `failure.owner` `closed`) |
 | Whether a slice of the new core waits for usage, and when it carries on | `Pipeline.holdForUsage` (its agent is out, and `nextRouteFor` gives nothing); `Pipeline.carryOn`, asked by `Runtime.carryOnAfterLimit` | The slice's view (held as `usage`); the limit's card is `stoppedByLimit`, unchanged |
 | What Relay did in the project folder for a slice's merge, in the slice's Activity (new core) | `folderNotes` in `Runtime` (from `git_actions`, in the sentences of `outsideSaid` and `putRightSaid`) | `Pipeline.merging`, as notes of the event list |

@@ -209,6 +209,51 @@ export class ProductRuns {
   }
 
   /**
+   * Whether the product is up: Relay's own run of it says so, or one of its services does (Docker Compose's own
+   * word), or something listens at its address (one started outside Relay).
+   */
+  async isRunning(project: string): Promise<boolean> {
+    const { recipe } = this.recipe(project);
+    const state = this.view(project).run?.state;
+    if (state === 'running' || state === 'starting') {
+      return true;
+    }
+    if (recipe && COMPOSE.test(recipe.start) && (await this.services(project)).some((service) => service.state === 'running' || service.state === 'starting')) {
+      return true;
+    }
+    return !!(await this.portHolder(recipe?.url));
+  }
+
+  /**
+   * The owner's data backed up before a merge reaches the product, and the one place that says what a backup that
+   * could not be taken means for the merge (the owner, 2026-11-30: a merge never waits for ever on a backup):
+   *
+   * - taken, or nothing to back up: null, and the merge goes on;
+   * - not taken, and the product is not running: there is no live data to protect in that state. The merge goes on,
+   *   with `note` for the slice's list;
+   * - not taken with the product running: `hold`, and the merge is tried again; at the `BACKUP_TRIES`th go in a row
+   *   (`tries` so far, counted by whoever merges) the merge goes on with a loud `note`. The owner is never asked.
+   */
+  async backupBeforeMerge(project: string, title: string, tries = 0): Promise<{ hold: string } | { note: string } | null> {
+    if (!this.backsUp(project)) {
+      return null;
+    }
+    const unsafe = await this.backup(project, `before "${title}" reaches the product`);
+    if (!unsafe) {
+      return null;
+    }
+    if (!(await this.isRunning(project))) {
+      this.deps.log.info('product.backup_skipped', { why: 'not_running' });
+      return { note: 'no backup of your data was taken: the product was not running' };
+    }
+    if (tries + 1 >= BACKUP_TRIES) {
+      this.deps.log.warn('product.backup_given_up', { tries: tries + 1 });
+      return { note: `NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE. Relay tried ${tries + 1} times and each failed. ${unsafe}. Back it up from the Run page before you use what this slice changed` };
+    }
+    return { hold: `${unsafe}` };
+  }
+
+  /**
    * Puts the project's data back from a backup: a backup of the data as it is now is taken first (so this can be undone
    * too), the product is stopped, the files put back and the restore command run, and the product started again when
    * it was running. A problem in a line, or null.
@@ -447,6 +492,8 @@ export function insideForReal(folder: string, file: string): boolean {
 
 /** A start command that runs the product with Docker Compose. */
 const COMPOSE = /\bdocker[ -]compose\b/;
+/** Goes at a backup before a merge, in a row, before the merge goes on without one (said loudly). */
+export const BACKUP_TRIES = 3;
 
 /** `docker compose ps --format json`'s rows (a JSON array, or one object a line, by Docker's version) as services. */
 export function composeServices(text: string): ProductService[] {

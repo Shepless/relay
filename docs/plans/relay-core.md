@@ -1,8 +1,8 @@
 # Relay's core, rebuilt: plan, build, merge, release without falling over
 
-Status: **the seven decisions answered by the owner (2026-11-29). Built so far (2026-11-29; run with real agents on frozen copies of Pocket Notes, and on copies of tiktok and
-wan-editor as they really are, both below; not yet with a real `gh` or a real release): stage 1 (build copies and the merge), stage 2 (the
-baseline) and stage 3 (the six-state pipeline on the event list), switched on per project (off for the projects
+Status: **the seven decisions answered by the owner (2026-11-29). Built so far (2026-11-29; run with real agents on
+frozen copies of Pocket Notes, and on copies of tiktok and wan-editor as they really are, both below; not yet with
+a real `gh` or a real release): stage 1 (build copies and the merge), stage 2 (the baseline) and stage 3 (the six-state pipeline on the event list), switched on per project (off for the projects
 Relay already has, on for new ones; Settings › General), and shown on the screens (Ready to build, Relay's notes);
 decisions 1 and 7 for every project (nothing gates a merge, no workflows, knowledge keeps itself up to date,
 "Needs you" as below); of stage 5 the release (rule 7, decision 5) and pull-request mode (decision 6); and of
@@ -416,10 +416,11 @@ Seven more sandbox slices were built for these (one over the six allowed); all s
    wan-editor's size each asking takes seconds).
    None of fixes 1 to 3 has run with a real agent: the real runs above were on the build before them (b8a83fd).
 
-5. **Not fixed, to decide or to do elsewhere:** the commit subject on a project with a commit rule (tiktok); the
-   Dashboard read (wan-editor); a `.relay/` folder kept for good by one file that is in it and not in the records;
-   tiktok's test runs sharing one database per copy (the project's own, to fix as a slice); a project whose docker
-   compose file names its project is not self-contained in a copy, whatever ports the copy is given.
+5. **Not fixed in that run; decided and fixed since** (see "Decisions made on the owner's behalf", below): the
+   commit subject on a project with a commit rule (tiktok); the Dashboard read (wan-editor); a `.relay/` folder kept
+   for good by one file that is in it and not in the records; a project whose docker compose file names its project
+   is not self-contained in a copy, whatever ports the copy is given. Still the project's own, to fix as a slice:
+   tiktok's test runs sharing one database within a copy.
 
 ### What is still not proven
 
@@ -452,6 +453,50 @@ Seven more sandbox slices were built for these (one over the six allowed); all s
   see: Build pressed, and minutes before its builder starts. On first start: the plan as it is, a first baseline of
   about five minutes (two installs, then the ship checks) before anything builds, and a first copy that waits on
   the same engine.
+
+## Decisions made on the owner's behalf (2026-11-30)
+
+What stopped tiktok and wan-editor in the second run, fixed on `feat/perf`. Each is a choice the owner did not
+make himself; each follows rule 5 (Relay acts, then tells; never a git or code question). Proved with scripted
+tests only: none has run with a real agent or on the real projects yet.
+
+1. **Every commit Relay makes in a project is a Conventional Commit** (`src/runtime/core/commitMessage.ts`):
+   `feat: unified stateless CDN transport`, `chore: changes made outside Relay`. The type comes from what the
+   slice is (adds: `feat`; puts right, or "Changes to …": `fix`; a Revert: `revert`; only documents: `docs`; only
+   tests: `test`). The subject is the slice's title with no capital on an ordinary first word, no full stop, 72
+   characters at most (a longer title is whole in the body). A scope is written only when the project's rule asks
+   for one. Before it commits, Relay asks the project's own commit-msg hook about the message, on a file of the
+   message alone; refused, it reshapes it once from what the rule said (a scope the rule names, its length, lower
+   case); refused again, it commits all the same and the slice's list says so. Nothing is ever stopped or asked.
+   The hook is never run by the commit itself. No agent is asked to reword (the old path did).
+2. **A project's old `.relay/` folder always goes.** Relay's own settings files in it (`worktrees.json`,
+   `run.json`, `remotes.json`, `settings.json`) are never a reason to keep it. *Decided differently from "drop
+   them":* when the project's copy is newer than the records' (an older Relay still installed wrote it), it is
+   taken into the records, since it holds what a copy needs and how the product is run, and dropping it would lose
+   that. Any other file the records do not have, or that is newer than theirs, is moved into the records under
+   `kept-from-project/` and named in a note in the project's chat.
+3. **A copy's containers are its own.** Everything Relay runs in a copy, and every agent it starts there, is given
+   `COMPOSE_PROJECT_NAME` worked out from the copy's path (`relay-<copy>-<hash>`), which wins over a compose file's
+   own `name:`. When a command is ended for running too long, when an agent that went silent is ended, when the
+   owner stops a slice and when a copy is removed, that Compose project is taken down with its volumes
+   (`docker compose -p <name> down -v`), only for a project that has a compose file, only when Docker is there and
+   has a project of that name. Never the project's own name.
+4. **A backup that cannot be taken never holds a merge for ever** (`ProductRuns.backupBeforeMerge`). The product
+   not running (Relay did not start it, none of its Compose services is up, nothing answers at its address): there
+   is no live data to protect, so the slice is merged and its list says "no backup of your data was taken: the
+   product was not running". The product running and the backup failing: held and tried again, three goes; then
+   merged with a loud note in the slice's list. The owner is not asked. *The rule table said "after five goes, the
+   one question"; that still stands for every other reason a merge is blocked.* What is lost by not asking: a
+   slice merged this way has no backup to take the owner's data back to (Revert still takes the code back).
+5. **The lists of chats are made without reading a chat** (performance, item 14). See
+   [the performance plan](performance.md#the-dashboard-read-item-14-built-2026-11-30).
+6. **While the first baseline runs, Relay says what it is doing** ("Checking it can be built… running its tests,
+   2 min so far"; a waiting slice: "waiting: checking the project can be built: running its tests, 2 min so
+   far"), from one sentence (`checkingSaid` in `src/shared/core.ts`). The baseline still holds every build until
+   it passes (rule 4).
+7. **Not done:** the same backup rule on the old path (a project the new core is off for still says "try again
+   once the backup works"); a hook that only runs through `npx commitlint` is asked like any other, and so works
+   only where its packages are installed in the folder asked from.
 
 ## Decisions (owner, 2026-11-29)
 

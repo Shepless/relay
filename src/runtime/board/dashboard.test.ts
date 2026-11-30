@@ -1,5 +1,8 @@
 import * as assert from 'node:assert/strict';
 import type { WorkNode } from '../../shared/contracts/dashboard';
+import { JournalStore } from '../store/JournalStore';
+import { OrchestrationStore } from '../store/OrchestrationStore';
+import { StoreCore } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 import { activityOf, buildDashboard, lastQuestion } from './dashboard';
 
@@ -224,5 +227,76 @@ suite('Dashboard', () => {
     journal.setTurnState(turn.id, 'ended');
     journal.setSessionState('s', 'idle');
     assert.equal(read(), '1 message waiting to send');
+  });
+
+  test('on a store with a great many chat items the lists are made without reading a chat: every read of items is by an index, and it takes milliseconds (performance, item 14)', () => {
+    const core = new StoreCore({ path: world.storePath, clock: world.clock, ids: world.ids });
+    const journal = new JournalStore(core);
+    const orchestration = new OrchestrationStore(core);
+    // 120 chats of 200 items each, 1.5 KB an item: 36 MB of replies, steps and thoughts, as a project of weeks has
+    const long = 'x'.repeat(1500);
+    const CHATS = 120;
+    const EACH = 200;
+    core.transaction(() => {
+      for (let chat = 0; chat < CHATS; chat++) {
+        const id = `chat-${chat}`;
+        journal.createSession({ id, agentName: 'Lead', runnerKind: 'fake' });
+        core.run("UPDATE sessions SET state = 'idle' WHERE id = ?", id);
+        core.run("INSERT INTO turns (id, session_id, ordinal, source, state, created_at, started_at, ended_at) VALUES (?, ?, 1, 'user', 'ended', 1, 1, 2)", `turn-${chat}`, id);
+        for (let n = 1; n <= EACH; n++) {
+          const kind = n === 1 ? 'user_message' : n % 50 === 0 ? 'summary' : n % 3 === 0 ? 'assistant_message' : n % 3 === 1 ? 'tool_call' : 'reasoning';
+          const payload = n === 1 ? { text: `Chat ${chat}: what was first asked` } : kind === 'summary' ? { text: n === EACH && chat === 7 ? 'All done.\n\nShall I go on to the next one?' : `summary ${n} of chat ${chat}` } : kind === 'tool_call' ? { callId: `c${n}`, title: 'Read a file', state: 'completed', output: long } : { text: long };
+          core.run('INSERT INTO items (session_id, item_id, turn_id, ordinal, revision, kind, payload_json, hidden, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, 0, 1, 1)', id, `i${n}`, `turn-${chat}`, n, kind, JSON.stringify(payload));
+        }
+      }
+    });
+    // One chat asks something, deep in its history; one is in the middle of a reply, on a step
+    journal.upsertItem({ sessionId: 'chat-3', itemId: 'q', kind: 'question', payload: { questionId: 'q', title: 'Which colour?', state: 'open', options: [{ id: 'red', label: 'Red' }] } });
+    journal.upsertItem({ sessionId: 'chat-3', itemId: 'answered', kind: 'question', payload: { questionId: 'answered', title: 'Which size?', state: 'answered', options: [] } });
+    core.run("UPDATE sessions SET state = 'working' WHERE id = 'chat-5'");
+    core.run("INSERT INTO turns (id, session_id, ordinal, source, state, created_at, started_at) VALUES ('now', 'chat-5', 2, 'user', 'running', 3, 3)");
+    journal.upsertItem({ sessionId: 'chat-5', turnId: 'now', kind: 'user_message', payload: { text: 'and then this' } });
+    journal.upsertItem({ sessionId: 'chat-5', turnId: 'now', itemId: 'step', kind: 'tool_call', payload: { callId: 'step', title: 'Edit src/parser.ts', state: 'running' } });
+    assert.equal((core.get<{ n: number }>('SELECT COUNT(*) AS n FROM items') as { n: number }).n, CHATS * EACH + 4);
+
+    // Every statement the build runs is noted; a chat read whole is a failure in itself
+    const ran = new Set<string>();
+    const [get, all] = [core.get.bind(core), core.all.bind(core)];
+    core.get = ((sql: string, ...params: never[]) => (ran.add(sql), get(sql, ...params))) as typeof core.get;
+    core.all = ((sql: string, ...params: never[]) => (ran.add(sql), all(sql, ...params))) as typeof core.all;
+    journal.listItems = () => assert.fail('a chat was read whole');
+    journal.listTurnItems = () => assert.fail('a reply was read whole');
+    const times: number[] = [];
+    let dashboard = buildDashboard(journal, orchestration, []);
+    for (let n = 0; n < 5; n++) {
+      const began = performance.now();
+      dashboard = buildDashboard(journal, orchestration, []);
+      times.push(performance.now() - began);
+    }
+    core.get = get;
+    core.all = all;
+
+    // What it says is what the chats hold
+    assert.deepEqual(dashboard.now.map((work) => [work.sessionId, work.root.activity]), [['chat-5', 'Edit src/parser.ts']]);
+    assert.deepEqual(dashboard.needsYou.map((need) => [need.chatId, need.text, need.questionId]), [['chat-3', 'Which colour?', 'q']]);
+    assert.equal(dashboard.yourTurn.length, CHATS - 1);
+    assert.equal(dashboard.yourTurn[0].sessionId, 'chat-3', 'the one that asks comes first');
+    assert.equal(dashboard.yourTurn[1].root.result, `summary ${EACH} of ${dashboard.yourTurn[1].sessionId.replace('-', ' ')}`);
+    const seven = dashboard.yourTurn.find((work) => work.sessionId === 'chat-7');
+    assert.deepEqual([seven?.title, seven?.why, seven?.root.result], ['Chat 7: what was first asked', 'Lead asked you: Shall I go on to the next one?', 'All done.\n\nShall I go on to the next one?']);
+
+    // Every read of items is found by an index: none goes through the table, or through a chat from its first item
+    const onItems = [...ran].filter((sql) => /\bFROM items\b/.test(sql));
+    assert.ok(onItems.length >= 4, 'the questions, the summary, what was first asked, the step of a running reply');
+    for (const sql of onItems) {
+      const plan = core.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...Array.from({ length: (sql.match(/\?/g) ?? []).length }, () => 'x')).map((row) => row.detail).join(' | ');
+      assert.match(plan, /SEARCH items USING INDEX items_(kind|turn) /, `${sql}: ${plan}`);
+      assert.doesNotMatch(plan, /SCAN|TEMP B-TREE/, `${sql}: ${plan}`);
+      assert.ok(/'question'/.test(sql) || /LIMIT 1\b/.test(sql), `one row, or only a chat's questions: ${sql}`);
+    }
+    // (36 MB read whole and parsed took over a second here; a quarter of a second leaves room for a busy machine)
+    const best = Math.min(...times);
+    assert.ok(best < 250, `made in ${best.toFixed(1)} ms`);
+    core.close();
   });
 });

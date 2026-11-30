@@ -619,14 +619,23 @@ function verify(scene, built, { from, extraCommits = [], since = 0, branchesBefo
   const problems = [];
   const check = (condition, message) => (condition ? undefined : problems.push(message));
   const subjects = git("log", "--format=%s", `${from}..main`).split("\n").filter(Boolean);
+  // Relay's commits are Conventional Commits (`type(scope): title`, src/runtime/core/commitMessage.ts): a commit is a
+  // title's when what follows its type is that title, whatever its case, cut to the subject's length at most
+  const said = (subject) => subject.replace(/^[a-z]+(\([^)]*\))?!?: /, "").toLowerCase();
+  const typed = (subject) => /^[a-z]+(\([^)]*\))?!?: \S/.test(subject);
+  const isOf = (subject, title) => {
+    const whole = title.toLowerCase().replace(/\.$/, "");
+    const forms = [whole, whole.replace(/^(fix(es|ed)?|revert(s|ed)?)\s+/, "").replace(/^"(.+)"$/, "$1")];
+    return typed(subject) && forms.some((form) => said(subject) === form || (said(subject).length >= 20 && form.startsWith(said(subject))));
+  };
   for (const { slice } of built) {
-    const mine = subjects.filter((subject) => subject === slice.title).length;
-    check(mine === 1, `main has ${mine} commits titled "${slice.title}" (expected exactly 1)`);
+    const mine = subjects.filter((subject) => isOf(subject, slice.title)).length;
+    check(mine === 1, `main has ${mine} commits for "${slice.title}" (expected exactly 1, as "type: title")`);
   }
-  const others = subjects.filter((subject) => !built.some(({ slice }) => slice.title === subject) && !extraCommits.includes(subject));
-  check(others.length === 0, `main has commits that are no slice's: ${others.map((subject) => `"${subject}"`).join(", ")}`);
+  const others = subjects.filter((subject) => !built.some(({ slice }) => isOf(subject, slice.title)) && !extraCommits.some((extra) => isOf(subject, extra)));
+  check(others.length === 0, `main has commits that are no slice's, or are not "type: subject": ${others.map((subject) => `"${subject}"`).join(", ")}`);
   for (const extra of extraCommits) {
-    check(subjects.filter((subject) => subject === extra).length === 1, `main has ${subjects.filter((subject) => subject === extra).length} commits titled "${extra}" (expected exactly 1)`);
+    check(subjects.filter((subject) => isOf(subject, extra)).length === 1, `main has ${subjects.filter((subject) => isOf(subject, extra)).length} commits for "${extra}" (expected exactly 1)`);
   }
   check(git("symbolic-ref", "--short", "HEAD") === "main", `the folder has ${git("symbolic-ref", "--short", "HEAD")} checked out, not main`);
   const status = git("status", "--porcelain");
@@ -789,7 +798,7 @@ await scenario("dirty", async (scene, result) => {
   check(readFileSync(join(scene.project, "README.md"), "utf8") === edited, "the edit to README.md was lost");
   check(existsSync(join(scene.project, "notes", "scratch-from-another-tool.txt")) && readFileSync(join(scene.project, "notes", "scratch-from-another-tool.txt"), "utf8") === "an untracked file another tool left\n", "the untracked file was lost");
   check(existsSync(join(scene.project, "TODO.md")) && readFileSync(join(scene.project, "TODO.md"), "utf8") === "- [ ] something the owner staged\n", "the staged file was lost");
-  const outside = scene.git("log", "-1", "--name-only", "--format=", "--grep=^Changes made outside Relay$", "main").split("\n").filter(Boolean).sort();
+  const outside = scene.git("log", "-1", "--name-only", "--format=", "-i", "--grep=^chore.*: changes made outside Relay$", "main").split("\n").filter(Boolean).sort();
   check(outside.join(", ") === "README.md, TODO.md, notes/scratch-from-another-tool.txt", `"Changes made outside Relay" holds ${outside.join(", ") || "nothing"} (expected README.md, TODO.md, notes/scratch-from-another-tool.txt)`);
   const said = store(scene).gitActions().filter((action) => action.kind === "outside_changes");
   check(said.length === 1, `Relay's record of git has ${said.length} lines for the outside changes (expected 1)`);

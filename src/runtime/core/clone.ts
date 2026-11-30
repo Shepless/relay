@@ -26,6 +26,23 @@ const volumeOf = (folder: string): string => {
 
 const run = (command: string, args: string[]): Promise<boolean> => new Promise((resolve) => execFile(command, args, { timeout: 10 * 60_000 }, (error) => resolve(!error)));
 
+/**
+ * Takes a folder out, whole. By one `rm -rf` where there is one: Node's own removal comes back to the engine for
+ * every folder inside, thousands of times for installed packages, and each of those waits its turn behind whatever
+ * else the engine is doing (wan-editor, 2026-11-30: packages that clone in 4 s were logged at 235 s). Nothing is done
+ * for a folder that is not there.
+ */
+export async function removeTree(folder: string): Promise<void> {
+  try {
+    await fs.promises.lstat(folder);
+  } catch {
+    return;
+  }
+  if (process.platform === 'win32' || !(await run('rm', ['-rf', folder]))) {
+    await fs.promises.rm(folder, { recursive: true, force: true });
+  }
+}
+
 async function linkTree(from: string, to: string): Promise<void> {
   await fs.promises.mkdir(to, { recursive: true });
   for (const entry of await fs.promises.readdir(from, { withFileTypes: true })) {

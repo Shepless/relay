@@ -985,7 +985,7 @@ export class Orchestrator {
     const run = store.getRun(task.runId) as Run;
     const answered = store.inbox(sessionId).filter((message) => message.type === 'answer');
     const question = store.inbox(run.coordinatorSessionId).filter((message) => message.type === 'question' && message.from === sessionId && !answered.some((answer) => answer.sequence > message.sequence)).at(-1);
-    const cards = store.listRunGates(task.runId).some((gate) => gate.taskId === task.id && gate.state === 'open') || [sessionId, run.coordinatorSessionId].some((chat) => journal.listItems(chat).some((item) => item.kind === 'question' && item.payload.state === 'open'));
+    const cards = store.listRunGates(task.runId).some((gate) => gate.taskId === task.id && gate.state === 'open') || [sessionId, run.coordinatorSessionId].some((chat) => journal.openQuestions(chat).length > 0);
     return question && !cards ? { on: 'lead', question } : { on: 'owner' };
   }
 
@@ -1004,7 +1004,7 @@ export class Orchestrator {
     if (store.listRunGates(task.runId).some((gate) => gate.taskId === task.id && gate.state === 'open')) {
       return true;
     }
-    if (journal.listItems(sessionId).some((item) => item.kind === 'question' && item.payload.state === 'open')) {
+    if (journal.openQuestions(sessionId).length > 0) {
       return true;
     }
     const run = store.getRun(task.runId) as Run;
@@ -1017,7 +1017,7 @@ export class Orchestrator {
     // still open in its chat. The worker ending its turn to wait is right; it has not walked away from its task
     // (a question of this go at the task, and a card put to the owner after it: not any old question, nor any old card)
     const mine = asked.filter((question) => question.createdAt >= dispatch.createdAt).at(-1);
-    return !!mine && journal.listItems(run.coordinatorSessionId).some((item) => item.kind === 'question' && item.payload.state === 'open' && item.createdAt >= mine.createdAt);
+    return !!mine && journal.openQuestions(run.coordinatorSessionId).some((item) => item.createdAt >= mine.createdAt);
   }
 
   // Delivery

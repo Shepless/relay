@@ -96,10 +96,10 @@ export class RecordsCommitter {
  *    `.relay/` line in `.gitignore`. The commit is built from the project's last commit on an index of its own, so
  *    nothing the owner staged or changed goes into it, and none of the project's hooks run.
  * 3. The owner's own index and `.gitignore` are brought to match, keeping what they had staged or edited.
- * 4. Only then is `.relay/` taken off the disk, and only when every file in it is in the records, the same or older
- *    (`removeLeftoverRecords`): a `.relay/` another tool wrote in since is left where it is, and said in the log.
+ * 4. Only then is `.relay/` taken off the disk (`removeLeftoverRecords`): a file another tool wrote in it since is
+ *    moved into the records under `kept-from-project/` first and named in `kept`, so the folder always goes.
  */
-export function moveRecordsOutOfProject(project: string, dir: string): { moved: true; files: number } | { moved: false; reason: string } {
+export function moveRecordsOutOfProject(project: string, dir: string): { moved: true; files: number; /** Files of the project's `.relay/` the records did not hold, now kept in them under `kept-from-project/`. */ kept?: string[] } | { moved: false; reason: string } {
   const source = path.join(project, '.relay');
   ensureRecordsRepo(dir);
   const imported = (() => {
@@ -149,9 +149,9 @@ export function moveRecordsOutOfProject(project: string, dir: string): { moved: 
           gitWith(project, ['update-index', '--add', '--cacheinfo', `100644,${blob},.gitignore`], env);
         }
         const tree = gitWith(project, ['write-tree'], env).trim();
-        const commit = gitWith(project, ['commit-tree', tree, '-p', head, '-m', 'Relay: moved its records out of the project'], { ...process.env, GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@relay.local', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@relay.local' }).trim();
+        const commit = gitWith(project, ['commit-tree', tree, '-p', head, '-m', MOVED_SUBJECT], { ...process.env, GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@relay.local', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@relay.local' }).trim();
         // (only if the branch is still where it was: nothing of the owner's is ever written over)
-        git(project, ['update-ref', '-m', 'Relay: moved its records out of the project', branch, commit, head]);
+        git(project, ['update-ref', '-m', MOVED_SUBJECT, branch, commit, head]);
       } finally {
         fs.rmSync(index, { force: true });
       }
@@ -177,24 +177,41 @@ export function moveRecordsOutOfProject(project: string, dir: string): { moved: 
 
   // 4. Off the disk, last of all, and only what the records hold
   const left = removeLeftoverRecords(project, dir);
-  return left.removed ? { moved: true, files } : { moved: false, reason: `the project's .relay/ is kept: ${left.reason}` };
+  return left.removed ? { moved: true, files, ...(left.kept.length ? { kept: left.kept } : {}) } : { moved: false, reason: `the project's .relay/ is kept: ${left.reason}` };
 }
 
+/** The one commit Relay makes in a project as its records leave it: a Conventional Commit subject, like every commit of Relay's in a project. */
+const MOVED_SUBJECT = "chore: move Relay's records out of the project";
+
+/** Relay's own settings files at the top of a project's records: what a copy needs, how the product is run, remote boxes, the project's settings. Kept up by Relay, never written as a record of the work. */
+const OWN_SETTINGS = new Set(['worktrees.json', 'run.json', 'remotes.json', 'settings.json']);
+/** What a file manager or an older Relay left there that is nobody's. */
+const NOBODYS = new Set(['.DS_Store', '.gitignore']);
+/** Where a file found in a project's `.relay/` that Relay's records do not hold is kept, in the records. */
+export const KEPT_FROM_PROJECT = 'kept-from-project';
+
 /**
- * Takes a `.relay/` folder off the project's disk once Relay's own copy of the records is in use: only when every
- * file in it is in the records too, the same or older there is nothing to lose (the records' copy is as new or
- * newer). A file the records do not have, or one that differs and was written after the records' copy (another tool
- * wrote there since the move), keeps the whole folder where it is, and the reason says which.
+ * Takes a `.relay/` folder off the project's disk once Relay's own copy of the records is in use. It always goes
+ * (rule 1: Relay keeps nothing of its own in the project), and nothing in it is lost:
+ *
+ * - a file the records have, the same or newer there: removed, there is nothing to lose;
+ * - one of Relay's own settings files (`OWN_SETTINGS`) that is not in the records or was written after the records'
+ *   copy (an older Relay still writes them in the project: tiktok's `worktrees.json`, 2026-11-30): the newer one is
+ *   taken into the records, where this Relay reads it. It is never a reason to keep the folder;
+ * - anything else the records do not have, or that was written after the records' copy (another tool wrote there
+ *   since the move): moved into the records under `kept-from-project/`, and named in `kept` for a note to the owner.
+ *
+ * Not before Relay has its own copy of the records: that is the one case the folder stays.
  */
-export function removeLeftoverRecords(project: string, dir: string): { removed: true } | { removed: false; reason: string } {
+export function removeLeftoverRecords(project: string, dir: string): { removed: true; kept: string[] } | { removed: false; reason: string } {
   const source = path.join(project, '.relay');
   if (!fs.existsSync(source)) {
-    return { removed: true };
+    return { removed: true, kept: [] };
   }
   if (!recordsImported(dir)) {
     return { removed: false, reason: 'Relay has no copy of the records yet' };
   }
-  const unsafe: string[] = [];
+  const kept: string[] = [];
   const walk = (folder: string): void => {
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       const from = path.join(folder, entry.name);
@@ -204,24 +221,28 @@ export function removeLeftoverRecords(project: string, dir: string): { removed: 
         }
         continue;
       }
-      const rel = path.relative(source, from);
-      const kept = path.join(dir, rel);
+      const rel = path.relative(source, from).split(path.sep).join('/');
+      const mine = path.join(dir, rel);
+      let safe = false;
       try {
-        const same = fs.existsSync(kept) && fs.readFileSync(kept).equals(fs.readFileSync(from));
-        if (!same && !(fs.existsSync(kept) && fs.statSync(from).mtimeMs <= fs.statSync(kept).mtimeMs)) {
-          unsafe.push(rel.split(path.sep).join('/'));
-        }
+        safe = NOBODYS.has(entry.name) || (fs.existsSync(mine) && (fs.readFileSync(mine).equals(fs.readFileSync(from)) || fs.statSync(from).mtimeMs <= fs.statSync(mine).mtimeMs));
       } catch {
-        unsafe.push(rel.split(path.sep).join('/'));
+        safe = false;
+      }
+      if (safe) {
+        continue;
+      }
+      const to = OWN_SETTINGS.has(rel) ? mine : path.join(dir, KEPT_FROM_PROJECT, rel);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(from, to);
+      if (!OWN_SETTINGS.has(rel)) {
+        kept.push(rel);
       }
     }
   };
   walk(source);
-  if (unsafe.length) {
-    return { removed: false, reason: `${unsafe.length === 1 ? 'a file in it is' : `${unsafe.length} files in it are`} not in Relay's records, or newer than the records' copy (${unsafe.slice(0, 3).join(', ')}${unsafe.length > 3 ? ', …' : ''})` };
-  }
   fs.rmSync(source, { recursive: true, force: true });
-  return { removed: true };
+  return { removed: true, kept };
 }
 
 /** Relay's own copy of a project's records has been made (its folder holds a commit). */

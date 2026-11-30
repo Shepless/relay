@@ -32,6 +32,8 @@ suite('Screens that are always current: views made once in the engine', () => {
     await settle(5);
     assert.deepEqual(noted, [], '5 ms: not slow');
     const again = async () => {
+      // (a third of a second on: past the rest a slow view is given)
+      now += 300;
       hub.changed({ table: 'slices' });
       await settle(10);
     };
@@ -172,6 +174,52 @@ suite('Screens that are always current: views made once in the engine', () => {
     hub.watch('health', (message) => got.push(message));
     await settle(3200);
     assert.deepEqual(got.map((message) => (message as { value?: unknown }).value), [{ ok: true }]);
+    hub.dispose();
+  });
+
+  test('a change of its table that a view does not show does not make it again: a word more of a reply is not a change to the list of chats', async () => {
+    let builds = 0;
+    const hub = new ViewHub({ dashboard: { build: () => ({ n: ++builds }), tables: ['items', 'turns'], unless: (event) => event.table === 'items' && event.op === 'update' && event.kind === 'assistant_message', everyMs: 0 } });
+    hub.watch('dashboard', () => undefined);
+    await settle(5);
+    for (let word = 0; word < 50; word++) {
+      hub.changed({ table: 'items', op: 'update', kind: 'assistant_message' });
+    }
+    await settle(10);
+    assert.equal(builds, 1, 'fifty words of a reply: not made again');
+    hub.changed({ table: 'items', op: 'insert', kind: 'assistant_message' });
+    await settle(10);
+    hub.changed({ table: 'items', op: 'update', kind: 'question' });
+    await settle(10);
+    hub.changed({ table: 'turns' });
+    await settle(10);
+    assert.equal(builds, 4, 'a reply begun, a question answered and a turn ended each count');
+    hub.dispose();
+  });
+
+  test('a view that is slow to make is left to rest three times as long as it took before it is made again, so the engine can answer', async () => {
+    let now = 1000;
+    let takes = 2;
+    const made: number[] = [];
+    const hub = new ViewHub({ plan: { build: () => (made.push(now), (now += takes), { at: now }), tables: ['slices'], everyMs: 0 } }, undefined, () => now);
+    hub.watch('plan', () => undefined);
+    await settle(5);
+    // Quick to make: made again at once
+    hub.changed({ table: 'slices' });
+    await settle(10);
+    assert.equal(made.length, 2);
+    // 40 ms to make: changes that come while it rests are gathered into one, made 120 ms after it ended and no sooner
+    takes = 40;
+    hub.changed({ table: 'slices' });
+    await settle(10);
+    assert.equal(made.length, 3);
+    takes = 1;
+    hub.changed({ table: 'slices' });
+    hub.changed({ table: 'slices' });
+    await settle(60);
+    assert.equal(made.length, 3, 'resting');
+    await settle(100);
+    assert.equal(made.length, 4, 'made once for all that changed meanwhile');
     hub.dispose();
   });
 });

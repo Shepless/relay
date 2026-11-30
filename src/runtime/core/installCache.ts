@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Recipe } from '../../shared/contracts/core';
 import type { RuntimeLog } from '../store/StoreCore';
-import { cloneTree, type CloneHow } from './clone';
+import { cloneTree, removeTree, type CloneHow } from './clone';
 import { MANIFESTS, parts } from './recipe';
 
 /** The folders an install fills, by name, in each part of a project. */
@@ -142,14 +142,11 @@ export class InstallCache {
     }
     const from = this.dir(project, key);
     try {
-      let how = 'clone' as CloneHow;
-      for (const folder of new Set([...this.foldersIn(copy), ...entry.folders])) {
-        await fs.promises.rm(path.join(copy, folder), { recursive: true, force: true });
-      }
-      for (const [index, folder] of entry.folders.entries()) {
-        const made = await cloneTree(path.join(from, `f${index}`), path.join(copy, folder), this.ways);
-        how = made === 'copy' || how === 'copy' ? 'copy' : made === 'links' || how === 'links' ? 'links' : 'clone';
-      }
+      // (each part's folder at the same time, and each taken out by one command: a copy is ready in the time the
+      // slowest of them takes, not their sum, and not a turn of the engine for every folder inside)
+      await Promise.all([...new Set([...this.foldersIn(copy), ...entry.folders])].map((folder) => removeTree(path.join(copy, folder))));
+      const made = await Promise.all(entry.folders.map((folder, index) => cloneTree(path.join(from, `f${index}`), path.join(copy, folder), this.ways)));
+      const how: CloneHow = made.includes('copy') ? 'copy' : made.includes('links') ? 'links' : 'clone';
       // (used now: it is among the ones kept)
       const now = new Date();
       await fs.promises.utimes(path.join(from, 'folders.json'), now, now).catch(() => undefined);
@@ -174,11 +171,9 @@ export class InstallCache {
     }
     const to = this.dir(project, key);
     try {
-      await fs.promises.rm(to, { recursive: true, force: true });
+      await removeTree(to);
       await fs.promises.mkdir(to, { recursive: true });
-      for (const [index, folder] of folders.entries()) {
-        await cloneTree(path.join(copy, folder), path.join(to, `f${index}`), this.ways);
-      }
+      await Promise.all(folders.map((folder, index) => cloneTree(path.join(copy, folder), path.join(to, `f${index}`), this.ways)));
       // (written last: a keeping cut short is no entry at all)
       await fs.promises.writeFile(path.join(to, 'folders.json'), JSON.stringify({ folders, madeAt: Date.now() }));
       await this.prune(project);
@@ -216,7 +211,7 @@ export class InstallCache {
 
   private async prune(project: string): Promise<void> {
     for (const key of this.keys(project).slice(KEEP)) {
-      await fs.promises.rm(this.dir(project, key), { recursive: true, force: true }).catch(() => undefined);
+      await removeTree(this.dir(project, key)).catch(() => undefined);
     }
   }
 }

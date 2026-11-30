@@ -9,7 +9,7 @@ import { dryRunSaid } from '../runtime/release/recipe';
 import type { Runtime } from '../runtime/Runtime';
 import type { SetupItem } from '../shared/contracts/projectSetup';
 import type { TopicEdit } from '../shared/contracts/knowledge';
-import { notReadyNote, outsideSaid, putRightSaid, readySaid } from '../shared/core';
+import { keptSaid, notReadyNote, outsideSaid, putRightSaid, readySaid } from '../shared/core';
 import type { NoteAction } from '../shared/notes';
 import { milestoneProgress } from '../shared/needs';
 import { SIDE_REQUESTS } from '../shared/contracts/slices';
@@ -225,6 +225,8 @@ export function screenRequests(parts: ScreenParts) {
     if (runtime.newCore.on(project)) {
       said.push(...runtime.git.list(folder, 200).filter((action) => action.kind === 'folder_put_right').slice(0, 5).map((action) => ({ id: `putright:${action.id}`, at: action.at, text: putRightSaid(action) })));
     }
+    // (and, for any project, when its old .relay folder went and held something the records did not)
+    said.push(...runtime.git.list(folder, 200).filter((action) => action.kind === 'relay_folder_kept').slice(0, 5).map((action) => ({ id: `kept:${action.id}`, at: action.at, text: keptSaid(action) })));
     for (const note of said.filter((candidate) => candidate.at >= since).sort((a, b) => a.at - b.at)) {
       if (runtime.projectChats.post(project, { id: note.id, text: note.text, actions: [] }, env.leadAgent())) {
         runtime.projectChats.settle(project, note.id, { state: 'done' });

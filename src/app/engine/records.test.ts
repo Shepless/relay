@@ -78,7 +78,7 @@ suite('The app: records kept outside the project', () => {
     assert.deepStrictEqual(moved, { moved: true, files: 2 });
     assert.strictEqual(fs.existsSync(path.join(project, '.relay')), false);
     assert.match(fs.readFileSync(path.join(project, '.gitignore'), 'utf8'), /^\.relay\/$/m);
-    assert.strictEqual(git(project, 'log', '-1', '--format=%s %an').trim(), 'Relay: moved its records out of the project Relay');
+    assert.strictEqual(git(project, 'log', '-1', '--format=%s %an').trim(), "chore: move Relay's records out of the project Relay");
     assert.deepStrictEqual(git(project, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort(), ['.gitignore', '.relay/roadmap.md']);
     assert.strictEqual(git(project, 'diff', '--cached', '--name-only').trim(), 'app.txt', 'the owner’s staged change is still staged, and not in Relay’s commit');
     assert.strictEqual(fs.readFileSync(path.join(records, 'knowledge', 'notes.md'), 'utf8'), 'not committed yet\n', 'what wasn’t committed came across too');
@@ -147,18 +147,42 @@ suite('The app: records kept outside the project', () => {
     write(path.join(project, '.relay', 'rules.md'), 'rules, as they were\n');
     fs.utimesSync(path.join(project, '.relay', 'rules.md'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
     write(path.join(records, 'rules.md'), 'rules, kept up by Relay\n');
-    assert.deepStrictEqual(removeLeftoverRecords(project, records), { removed: true });
+    assert.deepStrictEqual(removeLeftoverRecords(project, records), { removed: true, kept: [] });
+    assert.strictEqual(fs.readFileSync(path.join(records, 'rules.md'), 'utf8'), 'rules, kept up by Relay\n');
 
-    // A file the records do not have, and one written after the records' copy: the folder stays, and the reason names them
+    // A file the records do not have, and one written after the records' copy: each is kept safe in the records, apart
+    // from the records' own, and named; the folder goes all the same
     write(path.join(project, '.relay', 'notes', 'new.md'), 'only here\n');
     write(path.join(project, '.relay', 'rules.md'), 'rules, written by another tool since\n');
     fs.utimesSync(path.join(project, '.relay', 'rules.md'), new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
-    const left = removeLeftoverRecords(project, records);
-    assert.strictEqual(left.removed, false);
-    assert.match((left as { reason: string }).reason, /2 files in it are not in Relay's records, or newer than the records' copy \(notes\/new\.md, rules\.md\)/);
-    assert.strictEqual(fs.readFileSync(path.join(project, '.relay', 'rules.md'), 'utf8'), 'rules, written by another tool since\n');
-    assert.deepStrictEqual(moveRecordsOutOfProject(project, records).moved, false, 'and the move says it is kept, instead of removing it');
-    assert.strictEqual(fs.existsSync(path.join(project, '.relay', 'notes', 'new.md')), true);
+    assert.deepStrictEqual(removeLeftoverRecords(project, records), { removed: true, kept: ['notes/new.md', 'rules.md'] });
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay')), false);
+    assert.strictEqual(fs.readFileSync(path.join(records, 'kept-from-project', 'rules.md'), 'utf8'), 'rules, written by another tool since\n');
+    assert.strictEqual(fs.readFileSync(path.join(records, 'kept-from-project', 'notes', 'new.md'), 'utf8'), 'only here\n');
+    assert.strictEqual(fs.readFileSync(path.join(records, 'rules.md'), 'utf8'), 'rules, kept up by Relay\n', 'the records\' own copy is not written over');
+  });
+
+  test('Relay\'s own settings files are never a reason to keep the folder: tiktok\'s 76 files stayed for one worktrees.json an older Relay wrote there', () => {
+    const project = repo(path.join(tmp, 'project'));
+    write(path.join(project, '.relay', 'rules.md'), 'rules\n');
+    write(path.join(project, '.relay', 'worktrees.json'), '{"link":[]}\n');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'start');
+    const records = path.join(tmp, 'records');
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, records), { moved: true, files: 2 });
+    // An older Relay, still installed, writes its settings in the project after the move; a file manager leaves its own
+    write(path.join(project, '.relay', 'rules.md'), 'rules\n');
+    write(path.join(project, '.relay', 'worktrees.json'), '{"link":[".venv"]}\n');
+    fs.utimesSync(path.join(project, '.relay', 'worktrees.json'), new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
+    write(path.join(project, '.relay', 'run.json'), '{"start":"make dev","stop":"make stop"}\n');
+    write(path.join(project, '.relay', '.DS_Store'), 'x');
+    // The folder goes, with nothing to say: the newer settings are the ones Relay reads from now on
+    assert.deepStrictEqual(moveRecordsOutOfProject(project, records), { moved: true, files: 2 });
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay')), false);
+    assert.strictEqual(fs.readFileSync(path.join(records, 'worktrees.json'), 'utf8'), '{"link":[".venv"]}\n');
+    assert.strictEqual(fs.readFileSync(path.join(records, 'run.json'), 'utf8'), '{"start":"make dev","stop":"make stop"}\n');
+    assert.strictEqual(fs.existsSync(path.join(records, 'kept-from-project')), false);
+    assert.strictEqual(fs.existsSync(path.join(records, '.DS_Store')), false);
   });
 
   test('with a merge under way in the project, the move waits: Relay uses its own copy, and the project is left exactly as it is until the next start', () => {

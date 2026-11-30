@@ -30,6 +30,8 @@ export const baselineSchema = z.object({
   state: z.enum(['none', 'passed', 'no_tests', 'failed']),
   /** A run is under way now (the first, or a re-run: the state above is the last finished one's). */
   running: z.boolean(),
+  /** What the run under way is doing, and when the run began: said as how far along it is (`checkingSaid`). */
+  doing: z.object({ step: z.enum(['copy', 'install', 'test']), since: z.number() }).nullable().optional(),
   recipe: recipeSchema.nullable(),
   /** When the last run finished, and how long it took. */
   at: z.number().nullable(),

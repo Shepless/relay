@@ -149,7 +149,7 @@ suite('Runtime', () => {
     after.close();
   });
 
-  test('change events carry ids only, come after the commit, and are dropped by a rollback', () => {
+  test('change events carry ids only (and an item\'s kind, never its content), come after the commit, and are dropped by a rollback', () => {
     const runtime = world.open();
     const events: ChangeEvent[] = [];
     const visibleWhenTold: boolean[] = [];
@@ -165,8 +165,8 @@ suite('Runtime', () => {
     assert.deepEqual(events, [
       { table: 'sessions', op: 'insert', id: 's1', sessionId: 's1' },
       { table: 'sessions', op: 'update', id: 's1', sessionId: 's1' },
-      { table: 'items', op: 'insert', id: 'i1', sessionId: 's1' },
-      { table: 'items', op: 'update', id: 'i1', sessionId: 's1' },
+      { table: 'items', op: 'insert', id: 'i1', sessionId: 's1', kind: 'user_message' },
+      { table: 'items', op: 'update', id: 'i1', sessionId: 's1', kind: 'user_message' },
     ]);
     assert.deepEqual(visibleWhenTold, [true, true, true, true]);
 

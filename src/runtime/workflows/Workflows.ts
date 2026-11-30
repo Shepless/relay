@@ -163,7 +163,7 @@ export class Workflows {
       const workflow = this.deps.workflowsFor(session.cwd).find((candidate) => candidate.command === progress.command);
       const run = this.deps.store.getRun(progress.runId);
       // (a card left open by the workflow can no longer be answered: it is asked again where that is needed)
-      for (const card of this.deps.journal.listItems(session.id).filter((item) => item.kind === 'question' && item.payload.state === 'open' && item.payload.workflow === true)) {
+      for (const card of this.deps.journal.openQuestions(session.id).filter((item) => item.payload.workflow === true)) {
         this.deps.journal.upsertItem({ sessionId: session.id, itemId: card.itemId, kind: 'question', mode: 'merge', payload: { state: 'cancelled' } });
       }
       if (!carryOn || !workflow || !run || run.state !== 'active' || !workflow.stages[progress.index]) {

@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { GitResult, GitRunner } from '../git/Git';
+import { fitMessage, subjectOf } from './commitMessage';
 
 /**
  * The project folder under the new core (docs/plans/relay-core.md, rule 1): Relay's main copy of the project, which
@@ -19,8 +20,9 @@ export function hookless(git: GitRunner): GitRunner {
 
 /** Relay's own name on a commit it makes for itself, never signed (signing can ask for a passphrase). */
 export const AS_RELAY = ['-c', 'user.name=Relay', '-c', 'user.email=relay@relay.local', '-c', 'commit.gpgsign=false'];
-/** What Relay's commit of outside changes is called, on every project. */
+/** What Relay's commit of outside changes is called, on every project; and its subject, as it is written in a project with no rule of its own for a scope. */
 export const OUTSIDE_MESSAGE = 'Changes made outside Relay';
+export const OUTSIDE_SUBJECT = subjectOf('chore', OUTSIDE_MESSAGE);
 /** A checkout of a large project can take a while. */
 const SLOW = { timeoutMs: 10 * 60_000 };
 
@@ -163,7 +165,7 @@ export async function putRight(given: GitRunner, folder: string, main: string): 
       await git.run(folder, [...NO_HOOKS, 'checkout', '-q', '-B', from], SLOW);
     }
     await git.run(folder, ['add', '-A', '--ignore-errors'], SLOW);
-    const committed = await git.run(folder, [...NO_HOOKS, ...AS_RELAY, 'commit', '--no-verify', '-q', '-m', OUTSIDE_MESSAGE], SLOW);
+    const committed = await git.run(folder, [...NO_HOOKS, ...AS_RELAY, 'commit', '--no-verify', '-q', '-m', (await fitMessage(git, folder, { type: 'chore', title: OUTSIDE_MESSAGE })).message], SLOW);
     if (committed.code === 0) {
       did.push(`Committed what was uncommitted on ${from} there, as "${OUTSIDE_MESSAGE}"`);
     }
@@ -240,7 +242,8 @@ export async function commitOutside(given: GitRunner, folder: string): Promise<O
   if (files.length) {
     const listed = files.slice(0, 50).map((file) => `- ${file}`);
     const body = [...listed, ...(files.length > listed.length ? [`- and ${files.length - listed.length} more`] : [])].join('\n');
-    const committed = await git.run(folder, [...NO_HOOKS, ...AS_RELAY, 'commit', '--no-verify', '-q', '-m', OUTSIDE_MESSAGE, '-m', body], SLOW);
+    // (its subject is a Conventional Commit's, held to the project's own rule like every commit of Relay's: `fitMessage`)
+    const committed = await git.run(folder, [...NO_HOOKS, ...AS_RELAY, 'commit', '--no-verify', '-q', '-m', (await fitMessage(git, folder, { type: 'chore', title: OUTSIDE_MESSAGE, body, files })).message], SLOW);
     if (committed.code !== 0) {
       return { problem: `what was changed in the folder outside Relay could not be committed: ${gitSaid(committed)}` };
     }

@@ -245,15 +245,17 @@ export async function furnish(git: GitRunner, project: string, copy: string, rec
       await fs.promises.writeFile(path.join(copy, inside), lines.join('\n')).catch(() => undefined);
     }
   }
-  for (const entry of recipe.data) {
-    const inside = relativeInside(project, entry);
-    const source = inside && path.join(project, inside);
-    if (inside && source && fs.existsSync(source) && !fs.existsSync(path.join(copy, inside))) {
-      await fs.promises.mkdir(path.dirname(path.join(copy, inside)), { recursive: true });
-      // (cloned copy-on-write where the volume can: never byte by byte when it need not be, and never hard links, since data is changed in place)
-      await cloneTree(source, path.join(copy, inside), ['clone', 'copy']).catch(() => undefined);
-    }
-  }
+  // (each piece of data at the same time: a database and its two side files are one wait, not three)
+  await Promise.all(
+    recipe.data.map(async (entry) => {
+      const inside = relativeInside(project, entry);
+      const source = inside && path.join(project, inside);
+      if (inside && source && fs.existsSync(source) && !fs.existsSync(path.join(copy, inside))) {
+        // (cloned copy-on-write where the volume can: never byte by byte when it need not be, and never hard links, since data is changed in place)
+        await cloneTree(source, path.join(copy, inside), ['clone', 'copy']).catch(() => undefined);
+      }
+    }),
+  );
 }
 
 /** The project's git hooks that are switched on (a file that can be run, not a sample), by name. */

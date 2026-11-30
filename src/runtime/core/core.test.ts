@@ -8,7 +8,7 @@ import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
-import { OUTSIDE_MESSAGE } from './folder';
+import { OUTSIDE_SUBJECT } from './folder';
 import { stepsNamed, watchFolder } from './seal';
 
 async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
@@ -125,7 +125,7 @@ suite('The new core: a project it is on for', function () {
     assert.equal(landed.state, 'added', JSON.stringify(landed));
     assert.deepEqual(landed.files, ['a.txt']);
     assert.equal(landed.into, 'main');
-    assert.deepEqual(subjects(), ['Add the parser', OUTSIDE_MESSAGE, 'start']);
+    assert.deepEqual(subjects(), ['feat: add the parser', OUTSIDE_SUBJECT, 'start']);
     assert.equal(git('log', '-1', '--format=%P').split(' ').length, 1, 'one plain commit for the slice');
     assert.equal(git('rev-parse', '--short=7', 'HEAD'), landed.commit);
     assert.match(read('a.txt'), /^built by /);
@@ -155,7 +155,7 @@ suite('The new core: a project it is on for', function () {
     fs.writeFileSync(path.join(repo, 'a.txt'), 'changed outside Relay\n');
     const landed = await runtime.land(runId);
     assert.equal(landed.state, 'added', JSON.stringify(landed));
-    assert.deepEqual(subjects(), ['Add the parser', OUTSIDE_MESSAGE, 'start']);
+    assert.deepEqual(subjects(), ['feat: add the parser', OUTSIDE_SUBJECT, 'start']);
     assert.match(read('a.txt'), /^built by /, 'as its builder settled it');
     assert.equal(git('status', '--porcelain'), '');
     const tasks = runtime.orchestration.listTasks(runId).map((task) => task.title);
@@ -171,7 +171,7 @@ suite('The new core: a project it is on for', function () {
     const landed = await runtime.land(runId);
     assert.equal(landed.state, 'added', JSON.stringify(landed));
     assert.equal(commands.calls.length, 4);
-    assert.deepEqual(subjects(), ['Add the parser', 'start']);
+    assert.deepEqual(subjects(), ['feat: add the parser', 'start']);
     assert.equal(runtime.orchestration.listTasks(runId).some((task) => task.title.startsWith('Fix a failure')), true);
   });
 
@@ -204,10 +204,10 @@ suite('The new core: a project it is on for', function () {
     assert.match(runtime.newCore.holds(repo, 'x.md') ?? '', /^Nothing is built in this project until/);
   });
 
-  test('the project\'s hooks do not run for anything Relay commits, in the copy or in the folder', async () => {
+  test('the project\'s hooks do not run for anything Relay commits, in the copy or in the folder; its rule for commit messages is only ever asked about a message, on a file of the message alone, and stops nothing', async () => {
     const ran = path.join(world.dir, 'hook-ran');
     for (const hook of ['pre-commit', 'commit-msg', 'post-checkout', 'post-merge']) {
-      fs.writeFileSync(path.join(repo, '.git', 'hooks', hook), `#!/bin/sh\necho ${hook} >> "${ran}"\nexit 1\n`);
+      fs.writeFileSync(path.join(repo, '.git', 'hooks', hook), `#!/bin/sh\necho ${hook} "$1" >> "${ran}"\nexit 1\n`);
       fs.chmodSync(path.join(repo, '.git', 'hooks', hook), 0o755);
     }
     await startOn();
@@ -217,7 +217,10 @@ suite('The new core: a project it is on for', function () {
     fs.writeFileSync(path.join(repo, 'b.txt'), 'b, outside\n');
     const landed = await runtime.land(runId);
     assert.equal(landed.state, 'added', JSON.stringify(landed));
-    assert.equal(fs.existsSync(ran), false, fs.existsSync(ran) ? `hooks ran: ${fs.readFileSync(ran, 'utf8')}` : '');
+    // (a commit of git's own would have given the hook `.git/COMMIT_EDITMSG`, and run pre-commit before it)
+    const lines = fs.readFileSync(ran, 'utf8').trim().split('\n');
+    assert.ok(lines.every((line) => /^commit-msg \S*relay-msg-[^/]+\/COMMIT_EDITMSG$/.test(line)), `hooks ran: ${lines.join(' | ')}`);
+    assert.deepEqual(subjects().slice(0, 2), ['feat: add the parser', OUTSIDE_SUBJECT], 'refused by a rule that takes nothing, and committed all the same');
   });
 
   test('a chat in the project folder only looks there: a change it asks for is refused, and a file its steps changed anyway is put back', async () => {

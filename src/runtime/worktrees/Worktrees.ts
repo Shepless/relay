@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -17,6 +16,7 @@ import { Consents } from '../store/Consents';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
 import { recordsInProject, recordsRoot } from '../records';
+import { refusedBy } from '../core/commitMessage';
 import { NO_HOOKS } from '../core/folder';
 
 const COLUMNS = `id, repo_root AS repoRoot, path, branch, base_commit AS baseCommit, base_tree AS baseTree, run_id AS runId, state, step,
@@ -1149,16 +1149,4 @@ function gitSaid(result: { stdout: string; stderr: string }): string {
   const lines = `${result.stderr}\n${result.stdout}`.split('\n').map((line) => line.trim()).filter(Boolean);
   const said = lines.find((line) => /^(error|fatal):/i.test(line)) ?? lines[0] ?? 'git gave no reason';
   return `${said.replace(/^(error|fatal):\s*/i, '').replace(/\.$/, '').slice(0, 300)}.`;
-}
-
-/** What a project's commit-msg hook says against a message, in its own words; empty when it lets it through. */
-function refusedBy(hook: string, cwd: string, message: string): Promise<string> {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-msg-')), 'COMMIT_EDITMSG');
-  fs.writeFileSync(file, `${message.trim()}\n`);
-  return new Promise((resolve) => {
-    execFile(hook, [file], { cwd, timeout: 30_000 }, (error, stdout, stderr) => {
-      fs.rmSync(path.dirname(file), { recursive: true, force: true });
-      resolve(error ? `${stderr}\n${stdout}`.trim().slice(0, 2000) || `it stopped with ${String((error as { code?: unknown }).code ?? 'an error')}` : '');
-    });
-  });
 }

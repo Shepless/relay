@@ -10,6 +10,8 @@ export interface ViewDef<T = unknown> {
   build(of?: string): Promise<T | undefined> | T | undefined;
   /** The store tables it is read from: made again when one of them changes. */
   tables?: 'all' | readonly StoreTable[];
+  /** A change of one of its tables that it does not show (a word more of a reply's text): not made again for it. */
+  unless?(event: Pick<ChangeEvent, 'table' | 'op' | 'kind'>): boolean;
   /** What else it is made from (the plan files, the agents, the AI tools…): made again when told one changed. */
   topics?: readonly string[];
   /** Made again at most this often, however fast changes come. 100 ms when not said. */
@@ -20,6 +22,12 @@ export interface ViewDef<T = unknown> {
 
 /** A view that takes longer than this to make is noted in the log, with how long (docs/plans/performance.md, item 7). */
 export const SLOW_BUILD_MS = 20;
+/**
+ * A view is not made again sooner after it was made than this many times what making it took: the engine does one
+ * thing at a time, and a view that takes seconds, made again the moment it ends, leaves it answering nothing else
+ * (wan-editor, 2026-11-30: 2,082 of a run's 2,700 s). At most a quarter of the engine's time goes to any one view.
+ */
+export const REST = 3;
 /** One line per view at most this often, with how many slow builds there were since the last and the worst of them. */
 const SLOW_NOTE_MS = 10_000;
 
@@ -44,6 +52,9 @@ interface Live {
   /** A first build that failed, or had nothing yet, is tried again while watched. */
   retry?: ReturnType<typeof setTimeout>;
   last: number;
+  /** When it was last made, and how long that took: a view that is slow to make is not made again straight away (`REST`). */
+  ended?: number;
+  took?: number;
   /** Slow builds not yet in the log: how many, the worst, and when the last line was written. */
   slow?: { count: number; worstMs: number; notedAt: number };
 }
@@ -131,10 +142,10 @@ export class ViewHub {
   }
 
   /** A store change: each view read from that table is made again soon. */
-  changed(event: Pick<ChangeEvent, 'table'>): void {
+  changed(event: Pick<ChangeEvent, 'table'> & Partial<Pick<ChangeEvent, 'op' | 'kind'>>): void {
     for (const [name, view] of this.live) {
       const tables = view.def.tables;
-      if (tables === 'all' || tables?.includes(event.table)) {
+      if ((tables === 'all' || tables?.includes(event.table)) && !view.def.unless?.({ op: 'update', ...event })) {
         this.soon(name, view);
       }
     }
@@ -169,7 +180,7 @@ export class ViewHub {
       return;
     }
     const every = view.def.everyMs ?? 100;
-    const wait = Math.max(0, view.last + every - this.now());
+    const wait = Math.max(0, view.last + every - this.now(), (view.ended ?? 0) + REST * (view.took ?? 0) - this.now());
     view.timer = setTimeout(() => {
       view.timer = undefined;
       void this.build(name, view);
@@ -221,7 +232,9 @@ export class ViewHub {
       let next: unknown;
       try {
         next = await view.def.build(view.of);
-        this.timed(name, view, this.now() - view.last);
+        view.ended = this.now();
+        view.took = view.ended - view.last;
+        this.timed(name, view, view.took);
       } catch (error) {
         this.log.warn('views.build_failed', { view: name, message: error instanceof Error ? error.message : String(error) });
         this.tryAgain(name, view);

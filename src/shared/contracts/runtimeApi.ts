@@ -49,13 +49,15 @@ export const STORE_TABLES = [
 ] as const;
 export type StoreTable = (typeof STORE_TABLES)[number];
 
-/** One committed change. It carries ids only, never content; a client re-queries what it needs. */
+/** One committed change. It carries ids only (and what kind of item), never content; a client re-queries what it needs. */
 export const changeEventSchema = z.object({
   table: z.enum(STORE_TABLES),
   op: z.enum(['insert', 'update']),
   id: z.string(),
   sessionId: z.string().optional(),
   runId: z.string().optional(),
+  /** For an item: its kind, so that what does not show a reply's text is not made again at every word of it. */
+  kind: z.string().optional(),
 });
 export type ChangeEvent = z.infer<typeof changeEventSchema>;
 

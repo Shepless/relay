@@ -36,6 +36,7 @@ import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
 import { buildDashboard, loopStory } from './board/dashboard';
+import { fitMessage, subjectOf, typeOf } from './core/commitMessage';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks, couldNotStart } from './checks/Checks';
@@ -435,7 +436,8 @@ export class Runtime {
         }
         return new AcpAdapter({
           sessionId: session.id,
-          launch,
+          // (started in a copy of a project: its `docker compose` commands are the copy's own, as Relay's are there)
+          launch: this.newCore.isCopy(session.cwd) ? { ...launch, env: { ...(launch.env ?? {}), ...this.newCore.agentEnv(session.cwd) } } : launch,
           nativeSubagents: launch.nativeSubagents,
           readOnly: (() => {
             // (a chat asked only to look is read only in its runner's own terms as well)
@@ -601,7 +603,11 @@ export class Runtime {
     this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf, portOwner: deps.portOwner });
     // (a copy removed by any path, by hand, replaced by a newer build or tidied away, stops the product running from it first)
     if (this.worktrees) {
-      this.worktrees.leaving = (folder) => this.product.stopIfFrom(folder);
+      this.worktrees.leaving = async (folder) => {
+        await this.product.stopIfFrom(folder);
+        // (and the containers of the copy's own Compose project go with it)
+        await this.newCore.containersDown(folder);
+      };
     }
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones, prepared: (run, folder) => this.revertIfAsked(run, folder) });
     // A consent card's answer: remembered when it is to stand, and acted on
@@ -1399,7 +1405,7 @@ export class Runtime {
             orchestration.listRunDispatches(run.id).map((dispatch) => {
               const task = orchestration.getTask(dispatch.taskId);
               const worker = dispatch.sessionId ? journal.getSession(dispatch.sessionId) : undefined;
-              const summary = worker ? journal.listItems(worker.id).filter((item) => item.kind === 'summary').at(-1) : undefined;
+              const summary = worker ? journal.lastOfKind(worker.id, 'summary') : undefined;
               const report = typeof task?.result?.summary === 'string' && task.result.dispatchId === dispatch.id ? task.result.summary : undefined;
               return {
                 dispatchId: dispatch.id,
@@ -1546,6 +1552,10 @@ export class Runtime {
         }
         const stopped = await this.orchestrator.stopRun(stopping.runId);
         this.sliceRecords.sync();
+        // (what its agents left running in its copy's own containers is stopped with them)
+        for (const worktree of this.worktrees?.list().filter((one) => one.runId === stopping.runId && one.state !== 'removed') ?? []) {
+          await this.newCore.containersDown(worktree.path).catch(() => undefined);
+        }
         return { problem: stopped.ok ? null : (stopped.detail ?? 'Its build could not be stopped.') };
       },
       'project.commitFirst': async (params) => {
@@ -2068,7 +2078,7 @@ export class Runtime {
     }
     const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
     const held = heldOf(events);
-    return { ...shown, view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), times: timesOf(events, this.now()) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(this.newCore.view(record.project)) } : {}) };
+    return { ...shown, view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), times: timesOf(events, this.now()) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(this.newCore.view(record.project), this.now()) } : {}) };
   }
 
   /**
@@ -2461,11 +2471,37 @@ export class Runtime {
    *   (`repair`), `FIX_TRIES` times;
    * - never to the owner, and never anything about the folder: the owner is told afterwards what was done there.
    */
+  /**
+   * The top of a slice's one commit, in its copy: a Conventional Commit subject from what the slice is (`typeOf`) and
+   * its title, held to the project's own rule for commit messages and reshaped once when refused (`fitMessage`).
+   * Refused twice, it is committed all the same and the slice's list says so: a commit is never stopped by its
+   * message, and nobody is asked. Worked out once for a job.
+   */
+  private async sliceSubject(run: Run, worktree: Worktree, title: string): Promise<string> {
+    const key = `${run.id}\0${title}`;
+    const known = this.subjects.get(key);
+    if (known) {
+      return known;
+    }
+    const plan = run.specPath ? this.slicePlanOf?.(worktree.repoRoot, run.specPath) : undefined;
+    const files = [...this.fileChanges.reasons(run.id).keys()];
+    const fitted = await fitMessage(this.gitRunner, worktree.path, { type: typeOf({ title, reverts: !!plan?.reverts, follows: !!plan?.follows, files }), title, files }).catch(() => ({ message: subjectOf('feat', title), refused: undefined }));
+    if (fitted.refused) {
+      this.pipeline.mergeNoted(run.id, `the project's own rule for commit messages refused "${fitted.message.split('\n')[0]}" and Relay's second wording of it (${fitted.refused}): it is committed with that message all the same`);
+      this.core.log.info('commit.rule_refused', { runId: run.id });
+    }
+    this.subjects.set(key, fitted.message);
+    return fitted.message;
+  }
+  /** The top of each job's commit, once worked out (`sliceSubject`). */
+  private readonly subjects = new Map<string, string>();
+
   private async landCore(run: Run, worktree: Worktree, title: string): Promise<LandResult> {
     const worktrees = this.worktrees as Worktrees;
     const runId = run.id;
     const project = worktree.repoRoot;
-    const message = () => this.fileChanges.commitMessage(runId, title);
+    const head = await this.sliceSubject(run, worktree, title);
+    const message = () => ((body) => (body ? `${head}\n\n${body}` : head))(this.fileChanges.commitBody(runId));
     const committed = await worktrees.commit(worktree.id, message());
     if (!committed.ok) {
       return { state: 'blocked', files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
@@ -2515,11 +2551,25 @@ export class Runtime {
           }
           return { ok: true };
         },
-        // (going into the project itself, where the product runs from: the owner's data is backed up first, and a backup
-        // that cannot be taken stops it, so nothing reaches the product without a way back)
+        // (going into the project itself, where the product runs from: the owner's data is backed up first. What a
+        // backup that could not be taken means is decided in one place, `ProductRuns.backupBeforeMerge`: held and
+        // tried again while the product runs, a few times; never for a product that is not running; never for ever.
+        // What was not backed up is said in the slice's list)
         beforeMove: async () => {
-          const unsafe = this.product.backsUp(project) ? await this.product.backup(project, `before "${title}" reaches the product`) : null;
-          return unsafe ? `${unsafe} So it was not merged: it is tried again once the backup works.` : null;
+          const key = `backupTries:${runId}`;
+          const tries = Number(this.projectState.get(key) ?? 0);
+          const backed = await this.product.backupBeforeMerge(project, title, tries);
+          if (backed && 'hold' in backed) {
+            this.projectState.set(key, tries + 1);
+            return `${backed.hold} So it was not merged: Relay tries again by itself.`;
+          }
+          if (tries) {
+            this.projectState.set(key, undefined);
+          }
+          if (backed) {
+            this.pipeline.mergeNoted(runId, backed.note);
+          }
+          return null;
         },
       });
       if (result.state === 'merged' || result.state === 'nothing') {
@@ -2657,7 +2707,7 @@ export class Runtime {
       if (!run || !this.worktrees || !worktree || worktree.state !== 'ready') {
         return { state: 'blocked', files: [], text: 'Its copy of the project is not there to put up as a pull request.' };
       }
-      const committed = await this.worktrees.commit(worktree.id, this.fileChanges.commitMessage(runId, this.pipeline.titleOf(runId) ?? run.objective.split('\n')[0].slice(0, 120)));
+      const committed = await this.worktrees.commit(worktree.id, this.fileChanges.commitMessage(runId, await this.sliceSubject(run, worktree, this.pipeline.titleOf(runId) ?? run.objective.split('\n')[0].slice(0, 120))));
       if (!committed.ok) {
         return { state: 'blocked', files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
       }

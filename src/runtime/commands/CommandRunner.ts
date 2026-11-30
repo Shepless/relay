@@ -1,3 +1,4 @@
+import { composeDown } from '../core/compose';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import type { ProcessSpawner } from '../processes/ProcessSpawner';
 
@@ -52,6 +53,11 @@ export class ShellCommandRunner implements CommandRunner {
     }, input.timeoutMs ?? 30 * 60_000);
     const { code } = await child.exited;
     clearTimeout(timer);
+    // (ended by Relay in a copy of a project: the containers it started under the copy's own Compose name go with it,
+    // or the next run in that copy waits on what this one left running)
+    if (timedOut && input.env?.COMPOSE_PROJECT_NAME) {
+      await composeDown(this, input.env.COMPOSE_PROJECT_NAME);
+    }
     return { code: timedOut ? null : code, timedOut, tail };
   }
 }

@@ -420,7 +420,7 @@ export class Pipeline {
   private closeQuestion(runId: string, sliceId: string): void {
     const { journal, store } = this.deps;
     const chat = store.getRun(runId)?.coordinatorSessionId;
-    for (const item of chat ? journal.listItems(chat).filter((one) => one.kind === 'question' && one.payload.state === 'open' && (one.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === sliceId) : []) {
+    for (const item of chat ? journal.openQuestions(chat).filter((one) => (one.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === sliceId) : []) {
       journal.upsertItem({ sessionId: item.sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { state: 'answered', answer: { optionId: 'again' }, automatic: true } });
     }
   }
@@ -711,7 +711,7 @@ export class Pipeline {
         const last = seen?.mark === mark ? seen.since : Date.now();
         this.quietSince.set(taskId, { mark, since: last });
         // (never one that waits on the owner in the middle of its reply: a permission it asked for, a question of its own. That wait is the owner's to end)
-        const asking = () => journal.getSession(dispatch.sessionId as string)?.state === 'needs_user' || journal.listItems(dispatch.sessionId as string).some((item) => item.kind === 'question' && item.payload.state === 'open');
+        const asking = () => journal.getSession(dispatch.sessionId as string)?.state === 'needs_user' || journal.openQuestions(dispatch.sessionId as string).length > 0;
         if (Date.now() - last > silentMs && asking()) {
           // (and the silence is counted again from its answer, not from before it asked)
           this.quietSince.set(taskId, { mark, since: Date.now() });
@@ -722,6 +722,8 @@ export class Pipeline {
           orchestrator.giveUp(dispatch.id, 'silent');
           // (its AI tool is closed with whatever it was waiting on; the next go starts in a chat of its own)
           await sessions.close(dispatch.sessionId).catch(() => undefined);
+          // (and the containers it started in its copy, which it may have been waiting on, are taken down: the next go does not wait on them too)
+          await this.deps.newCore.containersDown(journal.getSession(dispatch.sessionId)?.cwd ?? '').catch(() => undefined);
           return true;
         }
         // (looked at again by the pipeline's own tick: a look asked for here, a minute off, would hold back every nearer one)
@@ -1320,7 +1322,7 @@ export class Pipeline {
   private askOwner(at: At, text: string, tried: string[]): boolean {
     const { sessions, journal } = this.deps;
     const chat = at.run.coordinatorSessionId;
-    const open = journal.listItems(chat).find((item) => item.kind === 'question' && item.payload.state === 'open' && (item.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === at.sliceId);
+    const open = journal.openQuestions(chat).find((item) => (item.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === at.sliceId);
     const asked = open
       ? ok(open)
       : sessions.askUser(chat, {

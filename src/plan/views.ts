@@ -16,10 +16,16 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
   const host = (name: HostRequestName) => () => parts.handler(name)?.({});
   /** A view of one thing: its handler, given what follows the colon of the view's name as `key`. */
   const hostOf = (name: HostRequestName, key: string) => (of?: string) => (of ? parts.handler(name)?.({ [key]: of }) : undefined);
+  // What the plan and the lists of chats show of a chat's items is its questions, its summary, what was first asked
+  // and the step its agent is on: never the text of a reply or a thought as it is written, many times a second. When
+  // the reply ends its turn and its chat change, and they are made again then (docs/plans/performance.md, item 14)
+  const written = (event: { table: string; op: string; kind?: string }) => event.table === 'items' && event.op === 'update' && (event.kind === 'assistant_message' || event.kind === 'reasoning');
   const defs: Record<string, ViewDef> = {
-    // (a job starting or ending changes where its slice stands; a question asked in a chat is an item, so every table counts)
-    plan: { build: host('host.plan.get'), tables: 'all', topics: ['plan', 'team'], everyMs: 250 },
-    dashboard: { build: () => runtimeValue('dashboard.get'), tables: 'all', everyMs: 250 },
+    // (a job starting or ending changes where its slice stands; a question asked in a chat is an item: of a chat's
+    // items only its questions count)
+    plan: { build: host('host.plan.get'), tables: 'all', unless: (event) => event.table === 'items' && event.kind !== 'question', topics: ['plan', 'team'], everyMs: 250 },
+    // (the tables `buildDashboard`, `stoppedByLimit` and the usage rows are read from, and no other)
+    dashboard: { build: () => runtimeValue('dashboard.get'), tables: ['sessions', 'turns', 'items', 'runs', 'tasks', 'dispatches', 'gates', 'checks', 'reviews', 'loops', 'usage_limits'], unless: written, everyMs: 250 },
     // (the project's own chat: which one it is, made the first time the Project page asks)
     projectChat: { build: host('host.project.chat'), tables: ['sessions'], topics: ['team'], everyMs: 1000 },
     proposals: { build: () => runtimeValue('proposals.list'), tables: ['proposals'] },

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { GitRunner } from '../git/Git';
+import { removeTree } from './clone';
 import { AS_RELAY, NO_HOOKS, commitOutside, gitDirOf, gitSaid, hookless, keep, putRight, uncommitted, unstageRelay } from './folder';
 
 /**
@@ -21,7 +22,7 @@ import { AS_RELAY, NO_HOOKS, commitOutside, gitDirOf, gitSaid, hookless, keep, p
 
 /** One thing the merge did, for Relay's record of what it does with git (and the screens' line about outside changes). */
 export interface MergeNote {
-  kind: 'outside_changes' | 'outside_left' | 'folder_put_right' | 'leftovers_unstaged' | 'move_finished';
+  kind: 'outside_changes' | 'outside_left' | 'folder_put_right' | 'leftovers_unstaged' | 'move_finished' | 'relay_folder_kept';
   text: string;
   /** The files, one per line, or what was done, one per line. */
   detail: string | null;
@@ -95,7 +96,7 @@ export function mergeCopyPath(home: string, project: string): string {
 
 async function removeCopy(git: GitRunner, project: string, copy: string): Promise<void> {
   await git.run(project, ['worktree', 'remove', '--force', copy]);
-  await fs.promises.rm(copy, { recursive: true, force: true });
+  await removeTree(copy);
   await git.run(project, ['worktree', 'prune']);
 }
 

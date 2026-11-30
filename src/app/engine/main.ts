@@ -233,9 +233,13 @@ async function main(): Promise<void> {
   // (Relay's own folder is used once the records are in it, or when the project has none to bring: a move that failed
   // part-way leaves the project's .relay/ in use, and is tried again on the next start)
   let ownRecords = false;
+  /** Files found in the project's `.relay/` that the records did not hold: kept in the records, and said once the engine can say it. */
+  let keptFromProject: string[] = [];
   if (TAKEN_OVER) {
     try {
-      projectLog.info('app.records', moveRecordsOutOfProject(entry.root, recordsDir));
+      const moved = moveRecordsOutOfProject(entry.root, recordsDir);
+      keptFromProject = moved.moved ? (moved.kept ?? []) : [];
+      projectLog.info('app.records', moved);
     } catch (error) {
       projectLog.warn('app.records_move_failed', { message: error instanceof Error ? error.message : String(error) });
     }
@@ -298,6 +302,8 @@ async function main(): Promise<void> {
     }
     projectLog.info('app.state_imported', { keys: Object.keys(state).length });
   }
+  // (what the project's old .relay/ held that the records did not is kept in the records, and said as a note of Relay's)
+  runtime.newCore.keptFromProject(entry.root, keptFromProject);
   // Relay's own leftovers in the project's index (`.relay/` entries the records' move left staged) are looked for at
   // every start, for every project whose records are outside it, and taken out: they stopped every merge (tiktok, 2026-11-29)
   if (ownRecords) {

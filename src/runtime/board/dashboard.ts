@@ -16,7 +16,8 @@ const firstLine = (text: unknown, max = 90): string => {
 
 /**
  * What an agent is doing right now, in one plain line, from the latest items of its chat. Nothing
- * extra is recorded for this: it is read from the same journal the chat is drawn from.
+ * extra is recorded for this: it is read from the same journal the chat is drawn from. `items` need hold no more
+ * than the chat's open questions and the last thing done in its running reply (`nowItems`).
  */
 export function activityOf(session: Session, turns: Turn[], items: Item[]): { activity: string; since: number | null } {
   const open = items.find((item) => item.kind === 'question' && item.payload.state === 'open');
@@ -58,6 +59,13 @@ export function activityOf(session: Session, turns: Turn[], items: Item[]): { ac
   }
 }
 
+/** The few items `activityOf` reads, found by index: a chat's open questions, and the last thing done in the reply it is in. Never the chat. */
+export function nowItems(journal: Pick<JournalStore, 'openQuestions' | 'lastDoneInTurn'>, sessionId: string, turns: Turn[]): Item[] {
+  const running = turns.find((turn) => turn.state === 'running');
+  const last = running && journal.lastDoneInTurn(running.id);
+  return [...journal.openQuestions(sessionId), ...(last ? [last] : [])];
+}
+
 export function stateOf(session: Session, dispatch: Dispatch | undefined, openQuestions: number): WorkState {
   if (openQuestions > 0 || session.state === 'needs_user') {
     return 'waiting';
@@ -91,7 +99,6 @@ export function stateOf(session: Session, dispatch: Dispatch | undefined, openQu
 
 const ACTIVE: ReadonlySet<WorkState> = new Set(['starting', 'working', 'waiting', 'unknown']);
 
-/** Builds the trees and the "needs you" list. One pass over the store; no git, no processes. */
 /** The last thing an agent said, when it ended on a question: what it is waiting to hear. */
 export function lastQuestion(text: string): string | undefined {
   const line = text
@@ -108,9 +115,18 @@ export function lastQuestion(text: string): string | undefined {
   return question.length > 140 ? `${question.slice(0, 139)}…` : question;
 }
 
+/**
+ * Builds the trees and the "needs you" list. One pass over the store; no git, no processes. No chat is read: of a
+ * chat's items it takes its open questions, its summary, what was first asked and what its running reply is doing,
+ * each found by an index (docs/plans/performance.md, item 14). What a chat that is the owner's turn last said is read
+ * only for that chat.
+ */
 export function buildDashboard(journal: JournalStore, store: OrchestrationStore, usage: UsageRow[], limits: { recent: number; doneAfterMs?: number; now?: number; /** Only these chats (one chat and its helpers): the rest are not read at all. */ only?: ReadonlySet<string>; /** Chats a usage limit stopped: that is one thing for the owner (`stoppedByLimit`), so none is also listed as cut off or having a problem. */ limited?: ReadonlySet<string> } = { recent: 12 }): Dashboard {
-  /** What each chat's agent last said, for "Asked you: ...". */
-  const saidLast = new Map<string, string>();
+  /** What a chat's agent last said, for "Asked you: ...": its last summary or reply that can be seen (never what Relay keeps unseen: a hand-over note is the agent's to its next session, not its answer). */
+  const saidLast = (sessionId: string): string => {
+    const [summary, reply] = [journal.lastOfKind(sessionId, 'summary', true), journal.lastOfKind(sessionId, 'assistant_message', true)];
+    return String((summary && reply ? (summary.ordinal > reply.ordinal ? summary : reply) : (summary ?? reply))?.payload.text ?? '');
+  };
   const only = limits.only;
   const sessions = only ? journal.listSessions().filter((session) => only.has(session.id)) : journal.listSessions();
   const runs = only ? store.listRuns().filter((run) => only.has(run.coordinatorSessionId)) : store.listRuns();
@@ -145,19 +161,17 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
 
   const node = (session: Session, attempt: { dispatch: Dispatch; task: Task } | undefined, seen: Set<string>): WorkNode => {
     const turns = journal.listTurns(session.id);
-    const items = journal.listItems(session.id);
+    const items = nowItems(journal, session.id, turns);
     const questions = items.filter((item) => item.kind === 'question' && item.payload.state === 'open');
     const state = stateOf(session, attempt?.dispatch, questions.length);
     const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as { category: string; current: string | null }[];
     const current = (category: string) => options.find((option) => option.category === category)?.current ?? undefined;
-    const summary = items.filter((item) => item.kind === 'summary').at(-1);
+    const summary = journal.lastOfKind(session.id, 'summary');
     const reported = attempt && typeof attempt.task.result?.summary === 'string' && attempt.task.result.dispatchId === attempt.dispatch.id ? attempt.task.result.summary : undefined;
-    const firstAsked = items.find((item) => item.kind === 'user_message');
+    const firstAsked = journal.firstOfKind(session.id, 'user_message');
     // What this go ruled: its review as recorded, else what it reported (the same reading as the job's graph)
     const said = attempt && attempt.task.result?.dispatchId === attempt.dispatch.id ? attempt.task.result.verdict : undefined;
     const ruled = attempt ? (reviewsOf(attempt.task.runId).get(attempt.dispatch.id) ?? (said === 'approved' || said === 'changes_needed' ? said : undefined)) : undefined;
-    // (never what Relay keeps unseen: a hand-over note is the agent's to its next session, not its answer)
-    saidLast.set(session.id, String(items.filter((item) => !item.hidden && (item.kind === 'summary' || item.kind === 'assistant_message')).at(-1)?.payload.text ?? ''));
     for (const question of questions) {
       ask({
         chatId: session.id,
@@ -247,7 +261,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       return { stage: 'working', why: '', asks: needs.length > 0, asking };
     }
     const first = needs[0];
-    const asked = lastQuestion(saidLast.get(session.id) ?? '');
+    const asked = first ? undefined : lastQuestion(saidLast(session.id));
     const why = first
       ? first.kind === 'answer'
         ? `${first.agent} asked you: ${first.text}`

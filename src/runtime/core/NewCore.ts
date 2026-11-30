@@ -9,6 +9,8 @@ import type { GitRunner } from '../git/Git';
 import type { GitActivity } from '../git/GitActivity';
 import type { ProjectState } from '../store/ProjectState';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
+import { removeTree } from './clone';
+import { composeDown, composeNameOf, hasCompose } from './compose';
 import { NO_HOOKS, pruneKept, unstageRelay } from './folder';
 import { InstallCache } from './installCache';
 import { forgetMerge, mergeCopyPath, mergeSlice, tidyFolder, type MergeInput, type MergeNote, type MergeResult } from './merge';
@@ -269,6 +271,16 @@ export class NewCore {
     return gone;
   }
 
+  /**
+   * Files another tool wrote in the project's `.relay/` that Relay's records did not hold were moved into the records
+   * (`removeLeftoverRecords`) and the folder removed: said afterwards, as what Relay did in the folder.
+   */
+  keptFromProject(project: string, files: string[]): void {
+    if (files.length) {
+      this.note(real(project), { kind: 'relay_folder_kept', text: `${files.length}`, detail: files.join('\n'), ref: null });
+    }
+  }
+
   // ---- Rule 4: the baseline ----------------------------------------------------------------------
 
   /** The project's one baseline record; undefined when none was ever started. */
@@ -292,7 +304,9 @@ export class NewCore {
     } catch {
       recipe = null;
     }
-    return { state: row.state, running: row.running_since !== null && this.running.has(real(project)), recipe, at: row.at, tookMs: row.took_ms, commit: row.commit_sha, tail: row.tail, missing: list(row.missing_json), hooks: list(row.hooks_json) };
+    const running = row.running_since !== null && this.running.has(real(project));
+    const step = running ? this.doing.get(real(project)) : undefined;
+    return { state: row.state, running, ...(step && row.running_since !== null ? { doing: { step, since: row.running_since } } : {}), recipe, at: row.at, tookMs: row.took_ms, commit: row.commit_sha, tail: row.tail, missing: list(row.missing_json), hooks: list(row.hooks_json) };
   }
 
   /** The recipe copies of the project are made with: the last one a baseline ran, when the new core is on. */
@@ -446,7 +460,28 @@ export class NewCore {
     });
   }
 
+  /** What each baseline under way is doing now (this run of Relay only): said to the owner as how far along it is (`checkingSaid`). */
+  private readonly doing = new Map<string, 'copy' | 'install' | 'test'>();
+
+  /** A baseline under way moves to its next step: everything that says how far along it is is told. */
+  private at(project: string, step: 'copy' | 'install' | 'test'): void {
+    this.doing.set(project, step);
+    this.deps.core.emit({ table: 'baselines', op: 'update', id: project });
+  }
+
   private async baselineNow(project: string): Promise<Baseline> {
+    // (said again each minute while it runs, so "2 min so far" is never a minute old)
+    const tick = setInterval(() => this.deps.core.emit({ table: 'baselines', op: 'update', id: project }), 60_000);
+    tick.unref?.();
+    try {
+      return await this.baselineRun(project);
+    } finally {
+      clearInterval(tick);
+      this.doing.delete(project);
+    }
+  }
+
+  private async baselineRun(project: string): Promise<Baseline> {
     const { core, git, log } = this.deps;
     const began = Date.now();
     core.transaction(() => {
@@ -513,8 +548,9 @@ export class NewCore {
   }
 
   private async removeCopy(project: string, copy: string): Promise<void> {
+    await this.containersDown(copy);
     await this.deps.git.run(project, ['worktree', 'remove', '--force', copy]);
-    await fs.promises.rm(copy, { recursive: true, force: true }).catch(() => undefined);
+    await removeTree(copy).catch(() => undefined);
     await this.deps.git.run(project, ['worktree', 'prune']);
     this.ports.delete(copy);
   }
@@ -522,12 +558,14 @@ export class NewCore {
   /** One recipe, run in a fresh copy of the project's main commit: installed, then tested. */
   private async tryRecipe(project: string, head: string, copy: string, recipe: Recipe): Promise<Tried> {
     const { git } = this.deps;
+    this.at(project, 'copy');
     await this.removeCopy(project, copy);
     await fs.promises.mkdir(path.dirname(copy), { recursive: true });
     const added = await git.run(project, [...NO_HOOKS, 'worktree', 'add', '--detach', copy, head], { timeoutMs: 10 * 60_000 });
     if (added.code !== 0) {
       throw new Error('the baseline copy could not be made');
     }
+    this.at(project, 'install');
     const failed = await this.prepare(project, copy, recipe);
     if (failed) {
       return failed;
@@ -535,6 +573,7 @@ export class NewCore {
     if (!recipe.test) {
       return { ok: true, state: 'no_tests' };
     }
+    this.at(project, 'test');
     const tested = await this.deps.commands.run({ cwd: copy, command: recipe.test, env: await this.envFor(copy, project, recipe), timeoutMs: 30 * 60_000 });
     if (tested.code === 0) {
       return { ok: true, state: 'passed' };
@@ -784,18 +823,47 @@ export class NewCore {
   }
 
   /**
-   * What everything Relay runs in a copy of the project is given: the project folder as `RELAY_PROJECT`, and the
-   * copy's own ports under the names the recipe has for them (`portsFor`). Empty when the new core is off for it.
+   * What everything Relay runs in a copy of the project is given: the project folder as `RELAY_PROJECT`, the copy's
+   * own ports under the names the recipe has for them (`portsFor`), and a Docker Compose project name that is the
+   * copy's alone (`composeNameOf`), so nothing run in a copy reaches the owner's containers or another copy's. Empty
+   * when the new core is off for it.
    */
   async envFor(copy: string, project: string, trying?: Recipe): Promise<Record<string, string>> {
     const recipe = trying ?? this.recipeOf(project);
     if (!recipe) {
       return {};
     }
-    // (the project folder itself runs on the ports its own settings name)
-    const own = real(copy) === real(project) ? Promise.resolve({}) : (this.ports.get(copy) ?? portsFor(copy, recipe));
+    // (the project folder itself runs on the ports, and under the Compose name, its own settings name)
+    if (real(copy) === real(project)) {
+      return { RELAY_PROJECT: real(project) };
+    }
+    const own = this.ports.get(copy) ?? portsFor(copy, recipe);
     this.ports.set(copy, own);
-    return { RELAY_PROJECT: real(project), ...(await own) };
+    return { RELAY_PROJECT: real(project), COMPOSE_PROJECT_NAME: composeNameOf(copy), ...(await own) };
+  }
+
+  /** Whether a folder is one of Relay's copies of a project (in Relay's own folder for them): never a project folder. */
+  isCopy(folder: string | null | undefined): folder is string {
+    const home = this.deps.home && path.resolve(this.deps.home);
+    return !!home && !!folder && path.resolve(folder).startsWith(home + path.sep);
+  }
+
+  /** What an agent started in a copy is given besides: the copy's own Compose name, as the commands Relay runs there have. */
+  agentEnv(folder: string | null | undefined): Record<string, string> {
+    return this.isCopy(folder) ? { COMPOSE_PROJECT_NAME: composeNameOf(folder) } : {};
+  }
+
+  /**
+   * The containers a copy's own Compose project left running are taken down, with their volumes: when what ran in
+   * it was ended by Relay (an agent that had gone silent, a slice the owner stopped) and when the copy is removed.
+   * Only for a copy, only when it has a compose file, only when Docker is there; never the project's own containers.
+   */
+  async containersDown(copy: string): Promise<void> {
+    if (!this.isCopy(copy) || !hasCompose(copy)) {
+      return;
+    }
+    await composeDown(this.deps.commands, composeNameOf(copy));
+    this.deps.log.info('copy.containers_down', { copy: path.basename(copy) });
   }
 
   // ---- What the screens are told -----------------------------------------------------------------

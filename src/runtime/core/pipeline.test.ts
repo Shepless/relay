@@ -132,8 +132,13 @@ class Tests implements CommandRunner {
   results: { code: number | null; tail?: string }[] = [{ code: 0 }];
   /** Runs when a test run begins (a test holds one open here). */
   before: ((cwd: string) => Promise<void>) | undefined;
+  /** What a command other than the tests answers, by its text (the product's backup command). */
+  others: Record<string, { code: number | null; tail?: string }> = {};
   async run(input: { cwd: string; command: string }) {
     this.calls.push({ cwd: input.cwd, command: input.command });
+    if (this.others[input.command]) {
+      return { timedOut: false, tail: '', ...this.others[input.command] };
+    }
     await this.before?.(input.cwd);
     const result = this.results.length > 1 ? (this.results.shift() as { code: number | null; tail?: string }) : this.results[0];
     return { code: result.code, timedOut: false, tail: result.tail ?? '' };
@@ -232,6 +237,85 @@ suite('The new core: the slice pipeline', function () {
     // The tests ran in the build copy, then on the merged result: never in the project folder
     assert.equal(tests.calls.some((call) => call.cwd === repo), false);
   });
+  test('a project with its own rule for commit messages (a commit-msg hook that takes only "type(scope): subject"): every commit Relay makes there is one the rule takes; the hook is asked, never run by a commit, and changes nothing', async () => {
+    // The project's rule, as tiktok has one: a hook git is set to use, that names the scopes it takes. It also writes
+    // in the file it is given, as some do: that must never reach a commit
+    const asked = marker('hook-asked');
+    fs.mkdirSync(path.join(repo, '.githooks'));
+    fs.writeFileSync(
+      path.join(repo, '.githooks', 'commit-msg'),
+      `#!/bin/sh\necho "$1" >> "${asked}"\nsubject=$(head -n 1 "$1")\necho "written by the hook" >> "$1"\necho "$subject" | grep -Eq '^(feat|fix|chore|docs|test|revert)\\((web|repo|docs)\\): [^ ].{0,60}$' || { echo "commit-check: \\"$subject\\": not 'type(scope): subject' with type feat|fix|chore|docs|test|revert and scope web|repo|docs" >&2; exit 1; }\n`,
+      { mode: 0o755 },
+    );
+    git('config', 'core.hooksPath', '.githooks');
+    git('add', '-A');
+    execFileSync('git', ['commit', '-q', '--no-verify', '-m', 'chore(repo): add the commit rule'], { cwd: repo });
+    fs.rmSync(asked, { force: true });
+    await startOn();
+    // Another tool leaves a file in the folder: Relay commits it at the merge, under the same rule
+    fs.writeFileSync(path.join(repo, 'left-by-another-tool.txt'), 'x\n');
+    await build();
+    await merged();
+    assert.deepEqual(subjects(), ['feat(repo): 01-parser', 'chore(repo): changes made outside Relay', 'chore(repo): add the commit rule', 'start']);
+    assert.doesNotMatch(git('log', '--format=%B', 'main'), /written by the hook/);
+    // The hook was asked about a file of the message alone, in a folder of its own: never git's own message file
+    const files = fs.readFileSync(asked, 'utf8').trim().split('\n');
+    assert.ok(files.length >= 2);
+    assert.ok(files.every((file) => /relay-msg-[^/]+\/COMMIT_EDITMSG$/.test(file)), files.join(' '));
+    // Nothing was refused in the end, so nothing is said of it, and nobody was asked
+    assert.equal(events().some((event) => event.kind === 'note' && /rule for commit messages/.test(event.data.text)), false);
+    assert.deepEqual(questions(), []);
+    assert.equal(git('status', '--porcelain'), '');
+  });
+
+  test('a rule that takes no message Relay can write never stops a merge: it is committed all the same, and the slice\'s list says so', async () => {
+    fs.mkdirSync(path.join(repo, '.githooks'));
+    fs.writeFileSync(path.join(repo, '.githooks', 'commit-msg'), '#!/bin/sh\necho "commit-check: every subject needs a ticket, like ABC-123" >&2\nexit 1\n', { mode: 0o755 });
+    git('config', 'core.hooksPath', '.githooks');
+    git('add', '-A');
+    execFileSync('git', ['commit', '-q', '--no-verify', '-m', 'the rule'], { cwd: repo });
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(subjects(), ['feat: 01-parser', 'the rule', 'start']);
+    assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note' && /rule for commit messages/.test(event.data.text)).map((event) => event.data.text), ['the project\'s own rule for commit messages refused "feat: 01-parser" and Relay\'s second wording of it (commit-check: every subject needs a ticket, like ABC-123): it is committed with that message all the same']);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('the owner\'s data cannot be backed up because the product is not running: there is no live data to protect, so the slice is merged and its list says no backup was taken', async () => {
+    // tiktok, 2026-11-30: "Your data could not be backed up: service "db" is not running", held to be tried again for ever
+    fs.mkdirSync(path.join(fs.realpathSync(world.dir), 'records'), { recursive: true });
+    fs.writeFileSync(path.join(fs.realpathSync(world.dir), 'records', 'run.json'), JSON.stringify({ start: 'make dev', stop: 'make stop', url: 'http://localhost:5199', backup: 'make backup' }));
+    tests.others['make backup'] = { code: 1, tail: 'service "db" is not running' };
+    await startOn();
+    await build();
+    await merged();
+    assert.equal(tests.calls.filter((call) => call.command === 'make backup' && call.cwd === repo).length, 1, 'tried once, in the project folder');
+    assert.equal(kinds().includes('merge:blocked'), false, kinds().join(' '));
+    assert.equal(kinds().includes('held:retrying'), false);
+    assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text), ['no backup of your data was taken: the product was not running']);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('the product is running and its backup fails: the merge is held and tried again by itself, three goes; then it is merged with a loud note, and the owner is never asked', async () => {
+    fs.mkdirSync(path.join(fs.realpathSync(world.dir), 'records'), { recursive: true });
+    fs.writeFileSync(path.join(fs.realpathSync(world.dir), 'records', 'run.json'), JSON.stringify({ start: 'make dev', stop: 'make stop', url: 'http://localhost:5199', backup: 'make backup' }));
+    tests.others['make backup'] = { code: 1, tail: 'pg_dump: error: out of disk' };
+    // (something answers at the product's address: it runs, started outside Relay)
+    world.ports[5199] = { pid: '4242', command: 'node server.js' };
+    await startOn();
+    await build();
+    await merged();
+    assert.equal(tests.calls.filter((call) => call.command === 'make backup').length, 3);
+    assert.equal(kinds().filter((kind) => kind === 'merge:blocked').length, 2, kinds().join(' '));
+    assert.equal(kinds().filter((kind) => kind === 'held:retrying').length, 2);
+    const held = events().find((event): event is LogEvent<'held'> => event.kind === 'held');
+    assert.equal(held?.data.text, 'Your data could not be backed up: pg_dump: error: out of disk So it was not merged: Relay tries again by itself.');
+    assert.deepEqual(events().filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text), ['NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE. Relay tried 3 times and each failed. Your data could not be backed up: pg_dump: error: out of disk. Back it up from the Run page before you use what this slice changed']);
+    assert.deepEqual(questions(), []);
+    assert.equal(record()?.state, 'done');
+  });
+
   test('the builder changes nothing: asked again once, then Lead re-plans once, and it is built from the new plan', async () => {
     const count = marker('coder-count');
     world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED, nth: { file: count, is: [3, 4, 5, 6] } }, { say: 'It reads a file.', only: NOT_ASKED });
@@ -437,7 +521,7 @@ suite('The new core: the slice pipeline', function () {
     };
     await build();
     await merged();
-    assert.deepEqual(subjects(), ['01-parser', 'Changes made outside Relay', 'start']);
+    assert.deepEqual(subjects(), ['feat: 01-parser', 'chore: changes made outside Relay', 'start']);
     assert.match(read('a.txt'), /^built by /);
     const settle = runtime.orchestration.listTasks(record()?.runId as string).filter((task) => task.title.startsWith('Settle a clash'));
     assert.equal(settle.length, 1);
@@ -461,7 +545,7 @@ suite('The new core: the slice pipeline', function () {
       await runtime.pipeline.quiet();
       await runtime.pipeline.advance((record() as NonNullable<ReturnType<typeof record>>).id);
       await merged();
-      assert.deepEqual(subjects(), ['01-parser', 'start'], 'one commit on main');
+      assert.deepEqual(subjects(), ['feat: 01-parser', 'start'], 'one commit on main');
       const tasks = runtime.orchestration.listTasks(record()?.runId as string);
       assert.equal(tasks.filter((task) => task.role === 'build').length, 1, 'the builder was not started twice');
       assert.equal(tasks.filter((task) => task.role === 'review').length, 1, 'the reviewer was not started twice');
@@ -480,7 +564,7 @@ suite('The new core: the slice pipeline', function () {
     runtime = await world.start();
     await merged();
     assert.equal(events().some((event) => event.kind === 'agent_ended' && !event.data.ok), true, 'the go that was cut off is on record');
-    assert.deepEqual(subjects(), ['01-parser', 'start']);
+    assert.deepEqual(subjects(), ['feat: 01-parser', 'start']);
   });
 
   test('Relay is killed while the builder works, and carries on at the next start (the product\'s way): the builder is told to simply end its reply, and a report it makes all the same wakes nobody', async () => {
@@ -495,7 +579,7 @@ suite('The new core: the slice pipeline', function () {
     await runtime.shutdown();
     runtime = await world.start();
     await merged();
-    assert.deepEqual(subjects(), ['01-parser', 'start']);
+    assert.deepEqual(subjects(), ['feat: 01-parser', 'start']);
     const run = runtime.orchestration.getRun(record()?.runId as string);
     const builder = runtime.orchestration.listRunDispatches(run?.id as string)[0].sessionId as string;
     const told = runtime.journal.listItems(builder).filter((item) => item.kind === 'user_message').map((item) => String(item.payload.text));
@@ -534,7 +618,7 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(runtime.activeSpecs().length, 2);
     await merged();
     await merged(OTHER);
-    assert.deepEqual(subjects().sort(), ['01-parser', '02-other', 'start']);
+    assert.deepEqual(subjects().sort(), ['feat: 01-parser', 'feat: 02-other', 'start']);
     assert.equal(read('a.txt'), 'built\n');
     assert.equal(read('c.txt'), 'other\n');
     assert.equal(runtime.activeSpecs().length, 0);

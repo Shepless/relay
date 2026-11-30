@@ -117,12 +117,13 @@ export class FileChanges {
    * was recorded (work from before this was kept).
    */
   commitMessage(runId: string, title: string): string {
-    const said = this.reasons(runId);
-    if (!said.size) {
-      return title;
-    }
-    const lines = [...said].map(([file, one]) => `- ${file} (${one.who}): ${one.why ?? 'no reason given'}`);
-    return `${title}\n\n${lines.join('\n')}`;
+    const body = this.commitBody(runId);
+    return body ? `${title}\n\n${body}` : title;
+  }
+
+  /** What a slice's commit says under its subject: each file it changed with who changed it and why. Empty when nothing was recorded. */
+  commitBody(runId: string): string {
+    return [...this.reasons(runId)].map(([file, one]) => `- ${file} (${one.who}): ${one.why ?? 'no reason given'}`).join('\n');
   }
 
   /**

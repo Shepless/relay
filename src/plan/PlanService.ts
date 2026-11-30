@@ -101,7 +101,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     const sessionId = planning[key.toLowerCase()];
     const session = sessionId ? runtime.journal.getSession(sessionId) : undefined;
     // Still planning while it works, or while it waits for the user to answer something it asked
-    const asking = !!session && (session.state === 'needs_user' || runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open'));
+    const asking = !!session && (session.state === 'needs_user' || runtime.journal.openQuestions(session.id).length > 0);
     if (sessionId && !asking && !runtime.chatBusy(sessionId)) {
       planning = Object.fromEntries(Object.entries(planning).filter(([, id]) => id !== sessionId));
       env.state.set(PLANNING, planning);
@@ -226,7 +226,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       // Its last word: a reply that began after the job's result reached it, and has ended
       const last = runtime.journal.listTurns(session.id).at(-1);
       const spoke = hadLastWord(last, entry.at);
-      const asking = runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open');
+      const asking = runtime.journal.openQuestions(session.id).length > 0;
       // (a chat in charge of other work still under way is not done, whatever this one slice did)
       // (nor while an agent it handed work to is still at it: a knowledge check after the build, say)
       const stillRunning = runtime.activity.inCharge(session.id);

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { NodeGitRunner } from '../git/Git';
-import { OUTSIDE_MESSAGE } from './folder';
+import { OUTSIDE_SUBJECT } from './folder';
 import { tidyFolder, type MergeNote } from './merge';
 import { moveToRemote, pullForward, type MoveToRemoteInput, type UpToDate } from './update';
 
@@ -107,7 +107,7 @@ suite('The new core: the folder brought up to date from the remote', function ()
     assert.equal(read('new/c.txt'), 'c\n');
     clean();
     const subjects = git(project, 'log', '--format=%s', 'main').split('\n');
-    assert.ok(subjects.includes(OUTSIDE_MESSAGE), 'what was changed outside Relay is a commit of its own');
+    assert.ok(subjects.includes(OUTSIDE_SUBJECT), 'what was changed outside Relay is a commit of its own');
     assert.equal(execFileSync('git', ['merge-base', '--is-ancestor', there, 'HEAD'], { cwd: project }).length, 0, 'the remote\'s commit is in main');
     assert.deepEqual(notes.map((note) => note.kind), ['outside_changes']);
     assert.match(notes[0].text, /^2 files were changed outside Relay; they were committed as [0-9a-f]{7}$/);

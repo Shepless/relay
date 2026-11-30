@@ -8,6 +8,11 @@ import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
+import { heldToBuild, readySaid } from '../../shared/core';
+import { ShellCommandRunner } from '../commands/CommandRunner';
+import type { ProcessRegistry } from '../processes/ProcessRegistry';
+import { NodeProcessSpawner } from '../processes/ProcessSpawner';
+import { composeDownCommand, composeNameOf } from './compose';
 import { portsFor, recipeFoundIn, recipeFromManifests, recipeInputs } from './recipe';
 
 async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
@@ -411,6 +416,88 @@ suite('The new core: the baseline', function () {
     // What a copy was given (its settings, its data) is never part of the slice's work
     assert.deepEqual(landed.files, ['a.txt']);
     assert.equal(git('status', '--porcelain'), '');
+  });
+
+  test('while the first baseline runs, the project and a waiting slice say what Relay is doing and for how long: installing, then running its tests', async () => {
+    nodeProject();
+    const said: { step: string | undefined; ready: string | undefined; waits: string }[] = [];
+    // (looked at as each of the project's commands is run: the install, then the tests; two minutes into the run)
+    answer = () => {
+      const view = runtime.newCore.view(repo);
+      const now = (view?.baseline?.doing?.since ?? 0) + 130_000;
+      said.push({ step: view?.baseline?.doing?.step, ready: readySaid(view, now)?.text, waits: heldToBuild(view, now) });
+      return {};
+    };
+    const baseline = await startOn();
+    assert.deepEqual(said, [
+      { step: 'install', ready: 'Checking it can be built… installing what it needs, 2 min so far', waits: 'waiting: checking the project can be built: installing what it needs, 2 min so far' },
+      { step: 'test', ready: 'Checking it can be built… running its tests, 2 min so far', waits: 'waiting: checking the project can be built: running its tests, 2 min so far' },
+    ]);
+    // Once it has run nothing is said to be under way
+    assert.equal(baseline?.doing, undefined);
+    assert.match(readySaid(runtime.newCore.view(repo), Date.now())?.text ?? '', /^Ready to build · /);
+  });
+
+  test('a project whose compose file names its Docker Compose project (tiktok\'s is `tiktok-dev`): every command Relay runs in a copy is given a Compose name that is the copy\'s alone, and the copy\'s containers are taken down with it; nothing is ever said to Docker about the project\'s own', async () => {
+    nodeProject();
+    write('docker-compose.yml', 'name: scratch-dev\nservices:\n  db:\n    image: postgres:16\n');
+    commit('its containers');
+    await startOn();
+    const inBaseline = ran.filter((one) => /\/baseline$/.test(one.cwd));
+    assert.deepEqual(inBaseline.map((one) => one.command), ['npm ci', 'npm test']);
+    const name = inBaseline[0].env.COMPOSE_PROJECT_NAME;
+    assert.match(name, /^relay-baseline-[0-9a-f]{10}$/);
+    assert.equal(inBaseline[1].env.COMPOSE_PROJECT_NAME, name);
+    assert.equal(name, composeNameOf(inBaseline[0].cwd));
+    // The baseline's copy is removed when it has run: what its tests may have left running under its name goes first
+    const downs = ran.filter((one) => /docker compose/.test(one.command));
+    assert.equal(downs[0].command, composeDownCommand(name));
+    assert.match(downs[0].command, new RegExp(`docker compose -p '${name}' down -v`));
+    // (and the spare copy's, made after it and removed: every one is a copy's own name, asked outside the project)
+    assert.ok(downs.every((one) => /docker compose -p 'relay-(baseline|spare)-[0-9a-f]{10}' down -v/.test(one.command) && one.cwd !== repo), downs.map((one) => one.command).join('\n'));
+    // A build's copy has another name; what is run in the project folder itself has none
+    ran = [];
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
+    const { loopId, runId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+    await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string)?.path as string;
+    const built = ran.find((one) => one.cwd === copy && one.command === 'npm test');
+    assert.equal(built?.env.COMPOSE_PROJECT_NAME, composeNameOf(copy));
+    assert.notEqual(built?.env.COMPOSE_PROJECT_NAME, name);
+    assert.deepEqual(runtime.newCore.agentEnv(copy), { COMPOSE_PROJECT_NAME: composeNameOf(copy) }, 'an agent started in the copy is given the same');
+    assert.deepEqual(runtime.newCore.agentEnv(repo), {}, 'and one in the project folder nothing');
+    assert.deepEqual(await runtime.newCore.envFor(repo, repo), { RELAY_PROJECT: repo });
+    assert.equal(ran.some((one) => /scratch-dev/.test(one.command) || one.env.COMPOSE_PROJECT_NAME === 'scratch-dev'), false);
+    // Merged, its copy removed: its containers are taken down too
+    const landed = await runtime.land(runId);
+    assert.equal(landed.state, 'added', JSON.stringify(landed));
+    await waitFor('the copy\'s containers to be taken down', () => ran.some((one) => one.command === composeDownCommand(composeNameOf(copy))));
+  });
+
+  test('a command Relay ends because it ran too long takes its whole group with it, and the containers it started under the copy\'s Compose name', async () => {
+    // (a `docker` of the test's own, first on the path: it has one project, the copy's, and writes down what it is asked)
+    const bin = path.join(world.dir, 'bin');
+    const asked = path.join(world.dir, 'docker-asked');
+    const name = composeNameOf('/relay/copies/slice-a');
+    write('docker', `#!/bin/sh\necho "$@" >> "${asked}"\n[ "$1 $2" = "compose ls" ] && echo "${name}"\nexit 0\n`, bin);
+    fs.chmodSync(path.join(bin, 'docker'), 0o755);
+    const was = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${was}`;
+    try {
+      const runner = new ShellCommandRunner(new NodeProcessSpawner(), { track: () => undefined } as unknown as ProcessRegistry, 'none');
+      const child = path.join(world.dir, 'child-alive');
+      const result = await runner.run({ cwd: world.dir, command: `(while true; do date > "${child}"; sleep 0.05; done) & sleep 30`, timeoutMs: 400, env: { COMPOSE_PROJECT_NAME: name } });
+      assert.deepEqual([result.code, result.timedOut], [null, true]);
+      assert.deepEqual(fs.readFileSync(asked, 'utf8').trim().split('\n'), ['compose ls -a -q', `compose -p ${name} down -v --remove-orphans --timeout 5`]);
+      // (what it started in the background went with it)
+      fs.rmSync(child, { force: true });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(fs.existsSync(child), false);
+      // A name that is not a copy's is never given to Docker
+      assert.equal(composeDownCommand('tiktok-dev'), 'true');
+    } finally {
+      process.env.PATH = was;
+    }
   });
 
   test('two copies of one project never share a port', async () => {

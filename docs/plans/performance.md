@@ -223,3 +223,32 @@ together), a large project's packages are cloned in about 4 seconds: inside the 
 Hard links made one file at a time from Node are slower here than a plain copy; that fallback wants batching
 before it is relied on.
 
+### The Dashboard read (item 14; built 2026-11-30)
+
+What the real run found on wan-editor's store (507 MB): the Dashboard view made 58 times in a run, 37 s each at the
+median, 2,082 of the run's 2,700 seconds; the engine answered nothing else meanwhile.
+
+- `buildDashboard` reads no chat. Of a chat's items it takes its open questions, its last summary, what was first
+  asked and the last thing done in a running reply, each by an index (`items_kind`, store migration 62, and
+  `items_turn`); what a chat last said is read only for a chat that is the owner's turn and asks nothing. The same
+  whole-chat read for "is a question open" is gone from the plan (`planningNow`), the pipeline, the orchestrator
+  and the workflows (`JournalStore.openQuestions`).
+- The Dashboard view is made again only for the tables it is read from, and not for a word more of a reply or a
+  thought (the item's kind is on the change event). The plan view counts only questions among a chat's items.
+- No view is made again sooner after it was made than three times what making it took (`REST` in `ViewHub`): at
+  most a quarter of the engine's time goes to any one view, however slow it is.
+
+Measured on a made-up store of the same size (578 MB, 510,000 items in 600 chats, 75 jobs with three helpers each), on this Mac
+while a full test run was using it: the old builder 1,147 ms, the new one 19 ms (the first, with nothing read yet,
+207 ms); what the two return is identical. In the tests: 24,000 items of 1.5 KB, every read of `items` asked of
+`EXPLAIN QUERY PLAN` (an index, one row or a chat's questions, no scan), a chat read whole fails the test. Not yet
+measured on the owner's real store. Not done of item 14: skipping done chats outside the twelve shown.
+
+### A copy made ready (the real run, 2026-11-30)
+
+wan-editor's kept packages (12,326 files, 274 MB) clone in 4.3 s alone and were logged at 39 s and 235 s in the
+engine. The step is two child processes and what Node does between them; each time it came back to the engine it
+waited behind a Dashboard build (above), and Node's own removal of a folder comes back once for every folder
+inside it. Changed: installed folders are taken out by one `rm -rf` (`removeTree`), the parts' folders and the
+data files are cloned side by side, and the Dashboard no longer holds the engine. Not measured again on the real
+project.

@@ -810,4 +810,13 @@ CREATE TABLE IF NOT EXISTS slice_log (
 );
 `,
   },
+  {
+    // What the lists of chats and slices show of a chat (its open questions, its summary, what was first asked) is
+    // found by the kind of item, not by reading every item of every chat at each change: on a 500 MB store that read
+    // took the engine 2 to 86 s, dozens of times a build (docs/plans/performance.md, item 14).
+    version: 62,
+    sql: `
+CREATE INDEX items_kind ON items (session_id, kind, ordinal);
+`,
+  },
 ];
