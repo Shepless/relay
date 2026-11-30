@@ -11,10 +11,10 @@ import { healthHost } from './health';
 import type { HostEnv } from './hostEnv';
 import { knowledgeHost } from './knowledge';
 import { createPlan } from './PlanService';
-import { screenRequests } from './screenRequests';
+import { screenRequests, syncOwns } from './screenRequests';
 import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
-import { addingRequests } from './adding';
+import { ADDED_NOTE, addingRequests } from './adding';
 import { planRequests } from './planRequests';
 import { windowRequests } from '../app/engine/windowRequests';
 import { slowPress, slowRequest } from './health';
@@ -401,6 +401,18 @@ suite('The screens’ parts, wherever Relay runs', () => {
       assert.strictEqual(runtime.journal.listTurns(chat?.id as string).length, 0);
       await screens.syncNotes();
       assert.strictEqual(runtime.projectChats.notes(root).length, 2, 'looked at again: the same two notes');
+    });
+
+    test('a note it does not own is never settled by it: the "What Relay did" note of adding a project keeps its button; one of its own that is no longer wanted goes', async () => {
+      const { root, screens } = withThingsToSetUp();
+      runtime.projectChats.post(root, { id: ADDED_NOTE, text: '', head: 'What Relay did', lines: [], actions: [{ id: 'planLead', label: 'Plan with Lead' }] }, 'Lead');
+      runtime.projectChats.post(root, { id: 'branch', text: 'no longer so', actions: [{ id: 'x', label: 'X' }] }, 'Lead');
+      await screens.syncNotes();
+      await screens.syncNotes();
+      const added = runtime.projectChats.notes(root).find((note) => note.id === ADDED_NOTE);
+      assert.deepStrictEqual([added?.state, added?.actions.map((action) => action.label)], ['open', ['Plan with Lead']]);
+      assert.strictEqual(runtime.projectChats.notes(root).find((note) => note.id === 'branch')?.state, 'gone');
+      assert.strictEqual(syncOwns(ADDED_NOTE), false);
     });
 
     test('a button pressed: it is done, and the note says what was chosen and how things stand now', async () => {

@@ -7,7 +7,7 @@ import { withCheckCommand } from '../runtime/checks/projectCheck';
 import { recordsRoot } from '../runtime/records';
 import { dryRunSaid } from '../runtime/release/recipe';
 import type { Runtime } from '../runtime/Runtime';
-import type { SetupItem } from '../shared/contracts/projectSetup';
+import { setupItemSchema, type SetupItem } from '../shared/contracts/projectSetup';
 import type { TopicEdit } from '../shared/contracts/knowledge';
 import { keptSaid, notReadyNote, outsideSaid, putRightSaid, readySaid } from '../shared/core';
 import type { NoteAction } from '../shared/notes';
@@ -46,6 +46,15 @@ const TESTS_NOTE = 'tests';
 const RELEASE_NOTE = 'release';
 /** The note that says the project cannot be built yet (docs/plans/relay-core.md, rule 4): one for each thing found missing. */
 const BASELINE_NOTE = 'baseline:';
+/** The project-set-up things a note of `syncNotes` can be about: the first part of its id. */
+const SETUP_IDS: readonly string[] = setupItemSchema.shape.id.options;
+
+/**
+ * Whether a note is one `syncNotes` owns, and so may settle: a set-up note, the tests, release and baseline notes.
+ * Every other note (the "What Relay did" note of adding a project, a line said once) is settled by whoever posted it.
+ */
+export const syncOwns = (id: string): boolean => id === TESTS_NOTE || id === RELEASE_NOTE || id.startsWith(BASELINE_NOTE) || SETUP_IDS.includes(id.split(':')[0]);
+
 /** What Relay did in the project folder by itself is said for this long after it happened, and not when it is found later than that. */
 const SAID_FOR_MS = 2 * 24 * 60 * 60_000;
 /** Buttons that ask the owner something first: cancelled, nothing was chosen. */
@@ -260,7 +269,8 @@ export function screenRequests(parts: ScreenParts) {
       for (const [id, note] of wanted) {
         runtime.projectChats.post(project, { id, text: note.text, actions: note.actions }, env.leadAgent());
       }
-      for (const note of runtime.projectChats.notes(project).filter((candidate) => candidate.state === 'open' && !wanted.has(candidate.id))) {
+      // (only its own: a note another part of Relay posted is that part's to settle)
+      for (const note of runtime.projectChats.notes(project).filter((candidate) => candidate.state === 'open' && syncOwns(candidate.id) && !wanted.has(candidate.id))) {
         runtime.projectChats.settle(project, note.id, { state: 'gone', did: await standsNow(project, itemOfNote(note.id)) });
       }
     });
