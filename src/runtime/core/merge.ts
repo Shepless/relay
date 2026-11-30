@@ -50,6 +50,12 @@ export interface MergeInput {
    * fault and never the slice's; the sentence stops the merge, with the slice's work kept.
    */
   test?(copy: string): Promise<{ ok: true } | { ok: false; output: string; command?: string } | { ok: false; recipe: string }>;
+  /**
+   * The merged results whose tests have passed, by what they hold (git's own name for the whole tree). A go that
+   * works out exactly the same result again, as one held only for a backup does, is not tested a second time: the
+   * pass stands. Kept by whoever merges, for as long as it runs.
+   */
+  passed?: { has(tree: string): boolean; add(tree: string): void };
   /** Called once the merged result is tested, just before the folder moves (the owner's data is backed up here). A sentence stops the merge. */
   beforeMove?(): Promise<string | null>;
   note?(note: MergeNote): void;
@@ -270,7 +276,9 @@ export async function mergeSlice(input: MergeInput): Promise<MergeResult> {
       await input.at?.('merged_in_copy');
 
       // c. The tests, on the merged result
-      if (input.test) {
+      // (exactly this result passed in an earlier go that was then held: it is not run again)
+      const tree = input.passed ? await out(git, copy, ['rev-parse', `${commit}^{tree}`]) : '';
+      if (input.test && !(tree && input.passed?.has(tree))) {
         const unready = await input.furnish?.(copy);
         if (unready) {
           return { state: 'blocked', text: unready };
@@ -281,6 +289,9 @@ export async function mergeSlice(input: MergeInput): Promise<MergeResult> {
         }
         if (!tested.ok) {
           return { state: 'tests_failed', output: tested.output, ...(tested.command ? { command: tested.command } : {}) };
+        }
+        if (tree) {
+          input.passed?.add(tree);
         }
       }
       await input.at?.('tested');

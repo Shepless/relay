@@ -513,6 +513,9 @@ When it does not go through (`Runtime.landCore`):
 - **Both are steps of the pipeline like the build itself** (`Runtime.coreStepFor`): the builder's reply ending is
   the signal, and nothing has to be reported. Whether the clash is settled is measured (`Worktrees.settled`);
   whether the failure is fixed is the tests, run again. What the builder said is its account, nothing more.
+- **A merged result that passed is not tested again** when a later go works out exactly the same result (the
+  merge was held for a backup, and nothing moved meanwhile): the pass stands (`MergeInput.passed`), and only the
+  backup is tried again.
 - **Every run of the tests on the merged result is in the slice's list** (a `test` event marked `merged`;
   `Pipeline.mergeTested`), under Merging in its Activity ("Relay ran `npm test` on the merged result · 61
   passed"). It is not one of the builder's three tries.
@@ -696,7 +699,7 @@ however its slices were built).
 | --- | --- | --- |
 | `baseline` | The project's recipe does not run: its tests cannot start, they fail on main too, a copy cannot be installed | The baseline is run again; the slice carries on by itself when a run that ended after the hold passes. Nobody is asked about the slice |
 | `retrying` | Something Relay tries again by itself (the folder kept changing during the merge, a backup that could not be taken while the product runs) | Tried again after a minute; after five goes at a merge, the one question. A backup is different: three goes, then merged with a loud note in its list; and with the product not running it holds nothing (`ProductRuns.backupBeforeMerge`) |
-| `owner` | Relay has nothing left to try | One plain question in the slice's chat (shown in Needs you), with what Relay tried: Try again, or Stop this slice. Today's screens show the slice as failed, with what holds it as the reason |
+| `owner` | Relay has nothing left to try | One plain question in the slice's chat (shown in Needs you), with what Relay tried: Try again, or Stop this slice. Where its check was still not satisfied after its rounds and a re-plan, the go-ahead is "Build it again from a new plan" (the hold's `again: 'replan'`), on the question and on the slice's card alike. Today's screens show the slice as failed, with what holds it as the reason |
 | `stopped` | The owner stopped it | Its work is kept in its copy; building it again carries on there |
 | `usage` | Its agent ran out of usage and has nothing else set to run on | It waits where it is, not failed; the limit is the one thing in Needs you (`stoppedByLimit`); when usage is back (`Runtime.carryOnAfterLimit`, by itself when the limit starts again or on "Carry on now") the step is given again in the same chat (`Pipeline.carryOn`) |
 
@@ -706,7 +709,7 @@ however its slices were built).
 | --- | --- | --- |
 | Building | The build copy is made when the builder first needs it (`NewCore.prepare`); the builder (Coder) is given the task, the plan's path, its lanes and the knowledge for its files. **Its reply ending is the signal**: nothing has to be reported (`CoreStep`, `Orchestrator.coreTurnEnded`). Relay then measures the copy against where it started (`Worktrees.diff`) | Changed → Testing. Nothing changed → asked again once with a plain note ("You changed nothing: …"); again nothing → Lead re-plans, once; again nothing twice → the one question |
 | Testing | The recipe's test command is run in the copy with the copy's own ports (`Checks.run` with `find: false`: a command is never looked for, and the rules and `worktrees.json` are never rewritten, from inside a slice). A run that passed on exactly these files is not made twice | Exit 0 → Checking. Non-zero → the baseline is asked first whether main fails too (`recipeAtFault`: a baseline proven on main's current commit says no; an older one is run again); if so, held for the baseline. Else the end of the output goes back to the builder, **3 failed runs in all**, then the one question. A command that cannot start → held for the baseline at once |
-| Checking | The size of the check is `riskOf` (unchanged) and its reviewers `reviewersFor` (the one rule, shared with the review loop). Each ends with **one call of the `verdict` tool**: `approve`, `approve_with_fixes` or `changes_needed`, with findings ({text, severity must or small, file, line}). Nothing else is read | All approve → the merge. Any `approve_with_fixes` → the findings go to the builder once, the tests run again, then the merge, with no second check. Any `changes_needed` → the findings go to the builder, the tests run again, and the reviewers that asked look again at their own findings (round 2); still changes → Lead re-plans, once; then the one question |
+| Checking | The size of the check is `riskOf` (unchanged) and its reviewers `reviewersFor` (the one rule, shared with the review loop). Each ends with **one call of the `verdict` tool**: `approve`, `approve_with_fixes` or `changes_needed`, with findings ({text, severity must or small, file, line}) and, when it does not simply approve, `plain`: one sentence for the owner of what is still wrong, with no code in it. Nothing else is read | All approve → the merge. Any `approve_with_fixes` → the findings go to the builder once, the tests run again, then the merge, with no second check. Any `changes_needed` → the findings go to the builder, the tests run again, and the reviewers that asked look again at their own findings (round 2); still changes → Lead re-plans, once; then the one question, worded in one place (`checkQuestion` in `core/sliceLog.ts`): what was built, how often it was checked and re-planned, which check is not satisfied by its role ("its Security check"), and one plain sentence of what is still wrong: the reviewer's `plain` when it is one (`plainSentence` refuses any that names a file, a function, a variable or a line), else "it still finds problems it wants fixed". A finding is never quoted to the owner: it stays in the slice's list. The buttons: "Build it again from a new plan" (Lead re-plans it first, with the last check's points; then it is built and checked again) and "Stop this slice" |
 | (a reviewer changed files) | A check only looks: what was tested is what is merged. When the verdicts are in, the copy is measured against the state the tests passed on, and every file that differs is put back as it was then (`Pipeline.setAside`). A read-only reviewer's edits were already put back by its own chat; this is for one that is not read only | Said in the slice's list ("2 files were changed in its copy during its check (…): put back as they were when the tests passed"). Its verdict stands |
 | (no verdict) | A reviewer whose reply ends without a verdict is asked once more, in the same chat, for just the verdict; then replaced once by a fallback (what it runs on next, else another model family) | Still none → no objection for a small or normal check, said in its proof ("Critic gave no verdict"); a UI or risky check is held with the one question |
 | Merged | What it does now is recorded first: the builder's `doesNow` if it gave one, else the builder is asked one short question, else the plan's own Outcome (`slicePlan` gives it; its title only when the plan has no Outcome). Then the merge of rule 1 (`Runtime.land`, which is `landCore`): a clash or failing tests on the merged result go to the builder in its copy | In the project → Merged, with its commit. Could not be settled → the one question. Blocked → tried again by itself |
@@ -755,8 +758,8 @@ nothing in memory that matters, so a step cut short is simply done again:
 
 **Act, then tell (rule 5).** Nothing in the pipeline asks the owner anything but the one question of a slice held
 as `owner`. The old "Try again" on a failed slice (`slice.retry`) and the question's own button do the same thing:
-`Pipeline.retry`, which carries on from where the slice is, with its tries started from nothing. Stop is
-`Pipeline.stop_`.
+`Pipeline.retry`, which carries on from where the slice is, with its tries started from nothing; for a slice held
+with `again: 'replan'` it asks Lead for a new plan first, and both buttons say so. Stop is `Pipeline.stop_`.
 
 **What an agent is asked to report: nothing.** A builder is told to simply end its reply (`workerPreamble`).
 `report_done` is still accepted; only `doesNow` and each file's `why` are read from it.
@@ -822,8 +825,9 @@ store. For a project the new core is on for they are one system, each connection
 ### A project Relay already has, switched over by itself
 
 `switchExisting` in `src/plan/switchOver.ts`, asked once at engine start (`plan.switchOver`). It does nothing while
-`SWITCH_EXISTING` in `src/runtime/core/NewCore.ts` is false, which it is until the owner says the proofs have
-passed. With it true, a project the new core is off for is switched once, when both of these hold:
+`SWITCH_EXISTING` in `src/runtime/core/NewCore.ts` is false. It is true since 2026-11-30, when the switch had
+been run on copies of tiktok and wan-editor as they really are. A project the new core is off for is switched
+once, when both of these hold:
 
 1. its baseline passes, run with the flag still off (so a failed one holds nothing up). It is run once: turning
    the new core on (`NewCore.set`) does not run a check again that has just passed, it only makes the spare copy;
@@ -835,8 +839,10 @@ between Building and Merged, looking every minute. From the moment it looks unti
 started in the project (`NewCore.switching`, asked in `plan.buildOne`): a build started on the old path would hold
 the switch up until it was merged, and a project with slices waiting in its queue would never be switched. A
 slice asked for meanwhile is answered `SWITCHING_HOLDS` and waits in the queue; its line says "Plan · waiting:
-Relay is moving this project to its new core (checking the project can be built: running its tests, 2 min so
-far)" (`waitsForSwitch` in `src/shared/core.ts`). Once it is decided the queue is looked at again, so what waited
+Relay is moving this project to its new core: checking it can be built: running its tests, 2 min so far"
+(`waitsForSwitch` in `src/shared/core.ts`). That is THE sentence for a project being moved (`movingSaid`): while
+it is, the plan's `core` says `switching` with `on` still false (`NewCore.view`), and the line at the top of the
+Project page (`projectLine`) and the row in Settings (`readySaid`, "Moving to the new core…") say the same. Once it is decided the queue is looked at again, so what waited
 starts by itself: on the new core, or as before when the project was not switched. Either way a note of Relay's with no buttons says what
 happened in the project's chat: "Relay switched this project to its new core: it builds and merges every slice in
 copies of its own. Ready to build: … You can turn it off in Settings.", or why not, in plain words, with nothing
@@ -1021,7 +1027,9 @@ added to a screen.
 | What Relay did in the project folder for a slice's merge, in the slice's Activity (new core) | `folderNotes` in `Runtime` (from `git_actions`, in the sentences of `outsideSaid` and `putRightSaid`) | `Pipeline.merging`, as notes of the event list |
 | How a slice's plan says it is built: title, outcome, lanes, reviewers, `follows`, `reverts`, `restore-data` | `slicePlanOf` in `src/plan/runtimeDeps.ts`, through `readSliceSpec` (the store for a moved project) | `SliceRuns.start`, the pipeline (`planOf`), `Releases`, `PullRequests`, `revertIfAsked` |
 | Whether a project Relay already has is switched to the new core by itself, and what is said of it | `switchExisting` in `src/plan/switchOver.ts`, with `SWITCH_EXISTING`, `NEVER_SWITCH` and `neverSwitched` in `src/runtime/core/NewCore.ts` | Engine start (`plan.switchOver` in `src/app/engine/main.ts`) |
-| Whether a project is being switched this minute, so nothing new is started in it, and what a slice that waits for that says | `NewCore.switching` (set by `switchExisting` only); `SWITCHING_HOLDS` and `waitsForSwitch` in `src/shared/core.ts` | `plan.buildOne` (every way a build is started), the plan's line of a queued slice |
+| Whether a project is being switched this minute, so nothing new is started in it, and what is said of it meanwhile | `NewCore.switching` (set by `switchExisting` only), told to the screens as the plan's `core.switching`; `movingSaid` in `src/shared/core.ts`, with `SWITCHING_HOLDS` and `waitsForSwitch` | `plan.buildOne` (every way a build is started), the plan's line of a queued slice |
+| The question a slice ends on when its check is still not satisfied after its rounds and a re-plan, and what its go-ahead does | `checkQuestion` and `plainSentence` in `src/runtime/core/sliceLog.ts` (the reviewer's `plain` of the `verdict` tool) | `Pipeline.afterRound` (`askOwner`, the hold's `again`), `Pipeline.retry`; the slice's failure (`owner: 'replan'`) on its card and its page |
+| Whether the tests are run again on a merged result | `MergeInput.passed` in `src/runtime/core/merge.ts` (the result's tree; kept by `NewCore.merge` while Relay runs): a result that passed and is worked out again unchanged, as after a hold for a backup, is not tested twice | `mergeSlice` |
 | What moves a slice of the new core, and when | `Pipeline.advance` in `src/runtime/core/pipeline.ts` | The engine's start, every change to the slice's job, a one-minute safety net |
 | How an agent's step in the pipeline ends: a builder's reply ending, a reviewer's one verdict | `CoreStep` and `coreTurnEnded` / `giveVerdict` in `src/runtime/orchestration/Orchestrator.ts`; the `verdict` tool | The pipeline (`watch`), `workerPreamble` |
 | Whether a failed test run is the recipe's fault and not a slice's (new core) | `Pipeline.recipeAtFault`: the baseline on main's current commit | Testing, and the merge's failing tests |

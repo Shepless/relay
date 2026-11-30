@@ -29,13 +29,27 @@ const ago = (at: number, now: number): string => {
  * Undefined when no check is under way.
  */
 export function checkingSaid(core: CoreView | undefined | null, now: number): string | undefined {
-  const doing = core?.on && core.baseline?.running ? core.baseline.doing : undefined;
+  const doing = (core?.on || core?.switching) && core.baseline?.running ? core.baseline.doing : undefined;
   if (!doing) {
     return undefined;
   }
   const minutes = Math.floor(Math.max(0, now - doing.since) / 60_000);
   const step = doing.step === 'install' ? 'installing what it needs' : doing.step === 'test' ? 'running its tests' : 'making a fresh copy of it';
   return `Checking the project can be built: ${step}${minutes >= 1 ? `, ${minutes} min so far` : ''}`;
+}
+
+/**
+ * A project Relay already had, being moved to the new core by itself (`switchExisting`), said as how far along it
+ * is: "Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far".
+ * THE sentence for it: the Project page's line, the row in Settings, and a slice that waits for it all say this.
+ * Undefined when it is not being moved.
+ */
+export function movingSaid(core: CoreView | undefined | null, now: number): string | undefined {
+  if (!core?.switching || core.on) {
+    return undefined;
+  }
+  const checking = checkingSaid(core, now)?.replace(/^Checking the project can be built/, 'checking it can be built');
+  return `Relay is moving this project to its new core${checking ? `: ${checking}` : ''}`;
 }
 
 export interface ReadySaid {
@@ -55,6 +69,12 @@ export interface ReadySaid {
  * for it: nothing is said then.
  */
 export function readySaid(core: CoreView | undefined | null, now: number): ReadySaid | undefined {
+  // (being moved to the new core by Relay itself: the one sentence for that, wherever readiness is said)
+  const moving = movingSaid(core, now);
+  if (moving) {
+    const far = moving.split(': ').slice(1).join(': ');
+    return { state: 'checking', text: moving, head: 'Moving to the new core…', rest: far ? `${far.charAt(0).toUpperCase()}${far.slice(1)}` : '', working: true };
+  }
   if (!core?.on) {
     return undefined;
   }
@@ -111,10 +131,9 @@ export function heldToBuild(core: CoreView | undefined | null, now = Date.now())
  * itself after.
  */
 export const SWITCHING_HOLDS = 'Relay is moving this project to its new core, which takes as long as installing and testing it once in a fresh copy. This slice starts by itself when that is done.';
-/** With how far along the check that it can be built is, while that runs: "waiting: Relay is moving this project to its new core (checking the project can be built: running its tests, 2 min so far)". */
-export function waitsForSwitch(baseline: CoreView['baseline'] | undefined, now = Date.now()): string {
-  const checking = baseline ? checkingSaid({ on: true, main: null, baseline, need: null, outside: [] }, now) : undefined;
-  return `waiting: Relay is moving this project to its new core${checking ? ` (${checking.charAt(0).toLowerCase()}${checking.slice(1)})` : ''}`;
+/** The end of a waiting slice's line, from the one sentence (`movingSaid`): "waiting: Relay is moving this project to its new core: checking it can be built: running its tests, 2 min so far". */
+export function waitsForSwitch(core: CoreView | undefined | null, now = Date.now()): string {
+  return `waiting: ${movingSaid(core, now) ?? 'Relay is moving this project to its new core'}`;
 }
 
 /** A list of files in a line: the first five, a file in the same folder as the one before it by its name alone, then "and 3 more". */

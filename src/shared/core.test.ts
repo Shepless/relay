@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import type { Baseline, CoreView } from './contracts/core';
-import { checkingSaid, filesSaid, heldToBuild, keptSaid, notReadyNote, outsideSaid, putRightSaid, readySaid, tookSaid, waitsToBuild } from './core';
+import { checkingSaid, filesSaid, heldToBuild, keptSaid, movingSaid, notReadyNote, outsideSaid, putRightSaid, readySaid, tookSaid, waitsForSwitch, waitsToBuild } from './core';
 
 suite('The new core, as it is said to the owner (one sentence for each fact)', () => {
   const NOW = Date.UTC(2026, 10, 29, 22, 0);
@@ -51,6 +51,21 @@ suite('The new core, as it is said to the owner (one sentence for each fact)', (
     // (a slice held while a failed baseline is run again says the same; when nothing runs, which of the two it waits for)
     assert.equal(heldToBuild(core(baseline({ state: 'failed', running: true, doing: { step: 'test', since: NOW - 60_000 } })), NOW), 'waiting: checking the project can be built: running its tests, 1 min so far');
     assert.equal(heldToBuild(core(baseline({ state: 'failed' })), NOW), 'waiting until the project can be built: see Relay’s note');
+  });
+
+  test('a project Relay is moving to its new core by itself: one sentence, with how far along its first check is, for the Project page, the row in Settings and a slice that waits', () => {
+    const moving = (given: Baseline | null): CoreView => ({ on: false, switching: true, main: null, baseline: given, need: null, outside: [] });
+    const testing = moving(baseline({ state: 'none', at: null, tookMs: null, running: true, doing: { step: 'test', since: NOW - 70_000 } }));
+    assert.equal(movingSaid(testing, NOW), 'Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far');
+    assert.equal(movingSaid(moving(null), NOW), 'Relay is moving this project to its new core', 'before its check has begun (it waits for a slice in flight)');
+    assert.deepEqual(readySaid(testing, NOW), { state: 'checking', text: 'Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far', head: 'Moving to the new core…', rest: 'Checking it can be built: running its tests, 1 min so far', working: true });
+    assert.equal(waitsForSwitch(testing, NOW), 'waiting: Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far');
+    // Not being moved: nothing of it is said, on or off
+    assert.equal(movingSaid(core(baseline({})), NOW), undefined);
+    assert.equal(movingSaid(undefined, NOW), undefined);
+    assert.equal(readySaid({ on: false, main: null, baseline: null, need: null, outside: [] }, NOW), undefined);
+    assert.equal(notReadyNote(testing), undefined);
+    assert.equal(waitsToBuild(testing, NOW), undefined);
   });
 
   test('the project\'s old .relay folder held files the records did not have: where they are kept is said', () => {

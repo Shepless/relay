@@ -360,7 +360,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
                 <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={(on) => void choosePref('newCore', on)} />
               </Setting>
             ) : null}
-            {appPrefs?.newCore ? <ReadyRow core={core} now={now} onDo={baseline} /> : null}
+            {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={baseline} /> : null}
             {appPrefs ? (
               <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
                 <Button onClick={() => void bridge.host('host.project.remove', {})}>Remove…</Button>

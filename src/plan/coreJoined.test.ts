@@ -10,6 +10,7 @@ import { heldOf, stateOf, type LogEvent } from '../runtime/core/sliceLog';
 import { useRecordsRoot } from '../runtime/records';
 import type { Runtime } from '../runtime/Runtime';
 import { TestWorld } from '../runtime/testing/harness';
+import { readySaid } from '../shared/core';
 import { readSettings } from '../shared/settings';
 import { createPlan, type PlanEnv } from './PlanService';
 import { slicePlanOf } from './runtimeDeps';
@@ -185,15 +186,15 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
 
   // ---- 8. A project Relay already has, switched over by itself -----------------------------------------------
 
-  test('switching is off unless the constant says so, and never for argus', async () => {
-    assert.equal(SWITCH_EXISTING, false, 'flipped by the owner only, once the proofs have passed');
+  test('a project Relay already has is switched by itself (the constant); never one whose folder is named for argus, whatever is said; and nothing at all where switching is off', async () => {
+    assert.equal(SWITCH_EXISTING, true, 'on since the proofs on copies of tiktok and wan-editor (2026-11-30)');
     assert.deepEqual(NEVER_SWITCH, ['argus']);
     assert.deepEqual(['/Users/x/Development/argus', '/Users/x/Development/Argus-next', '/Users/x/argus/tools', '/Users/x/Development/wan-editor'].map(neverSwitched), [true, true, false, false], 'by the folder\'s own name');
     const spec = planAsFiles();
     runtime = await world.start();
     const plan = createPlan(env(repo), runtime, () => undefined);
-    // The constant as it stands: nothing is run, moved, switched or said
-    assert.equal(await plan.switchOver(), 'off');
+    // Switching off: nothing is run, moved, switched or said
+    assert.equal(await plan.switchOver({ enabled: false }), 'off');
     assert.deepEqual([runtime.newCore.on(repo), plan.planInStore(), runtime.newCore.baselineOf(repo), notes()], [false, false, undefined, []]);
     assert.equal(typeof readSliceSpec(repo, spec), 'object');
     // argus: skipped whatever the constant says
@@ -202,6 +203,16 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
     const other = createPlan(env(argus), runtime, () => undefined);
     assert.equal(await other.switchOver({ enabled: true }), 'never');
     assert.deepEqual([runtime.newCore.on(argus), other.planInStore(), runtime.newCore.baselineOf(argus), runtime.projectChats.notes(argus)], [false, false, undefined, []]);
+    // (and as the engine asks at its start, with nothing said of whether: the constant alone never switches it either)
+    assert.equal(await other.switchOver(), 'never');
+    const next = path.join(fs.realpathSync(world.dir), 'Argus-next');
+    execFileSync('git', ['init', '-q', '-b', 'main', next]);
+    assert.equal(await createPlan(env(next), runtime, () => undefined).switchOver(), 'never');
+    assert.deepEqual([runtime.newCore.on(argus), runtime.newCore.on(next), runtime.newCore.switching(argus), runtime.newCore.switching(next)], [false, false, false, false]);
+    // Any other project is, by the constant alone
+    assert.equal(await plan.switchOver(), 'switched');
+    await runtime.newCore.settled();
+    assert.deepEqual([runtime.newCore.on(repo), plan.planInStore()], [true, true]);
   });
 
   test('it is switched when its baseline passes and its plan moves into the store identically, once, and a note says what happened; turned off again it is not switched a second time', async () => {
@@ -314,6 +325,9 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
     await plan.drain();
     assert.deepEqual([record(second), runtime.activeSpecs().some((entry) => entry.specPath === second)], [undefined, false]);
     assert.equal(lineOf(second), 'Plan · waiting: Relay is moving this project to its new core');
+    // The Project page's line and the row in Settings say the same, from the plan's own word on the new core
+    assert.deepEqual([plan.get().core?.on, plan.get().core?.switching], [false, true]);
+    assert.equal(readySaid(plan.get().core, Date.now())?.text, 'Relay is moving this project to its new core');
     await switching;
     assert.equal(outcome, 'switched');
     assert.deepEqual([runtime.newCore.switching(repo), runtime.newCore.on(repo), record(first)?.state], [false, true, 'done']);

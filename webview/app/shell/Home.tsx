@@ -64,6 +64,9 @@ export function homeActions(
     } else if (slice.record?.failure?.owner === 'closed') {
       // (its pull request was closed without being merged: the owner's choice, each button naming what it does)
       out.push({ ...base, word: 'Pull request closed', why: sentence(slice.record.reason ?? 'Its pull request was closed without being merged'), buttons: [{ label: 'Build it again', primary: true, run: () => act.retry(slice.specPath) }, ...(act.drop ? [{ label: 'Drop the slice', run: () => act.drop?.(slice.specPath) }] : [])] });
+    } else if (slice.record?.failure?.owner === 'replan') {
+      // (its check was still not satisfied after its rounds and a re-plan: the owner's choice, the button naming what it does)
+      out.push({ ...base, why: sentence(slice.record.reason ?? 'Its check is still not satisfied'), buttons: [{ label: 'Build it again from a new plan', primary: true, run: () => act.retry(slice.specPath) }] });
     } else {
       const found = slice.record?.failure?.tried[0];
       out.push({ ...base, why: `${sentence(slice.record?.reason ?? 'It could not be finished')}${found ? ` ${found.agent} looked first: ${sentence(found.said)}` : ''}`, buttons: [...(act.fix ? [{ label: 'Fix it with Lead', primary: true, run: () => act.fix?.(slice.specPath) }] : []), { label: 'Try again', primary: !act.fix, run: () => act.retry(slice.specPath) }] });

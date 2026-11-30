@@ -57,7 +57,7 @@ export interface LogData {
   /** The size of its check and who is asked, decided for a round. */
   check: { round: number; tier: string; why: string; seats: Seat[] };
   /** One reviewer's verdict for a round. `assumed`: it gave none, and a small check takes that as no objection. */
-  verdict: { round: number; key: string; agent: string; verdict: CoreVerdict; findings: CoreFinding[]; assumed?: boolean };
+  verdict: { round: number; key: string; agent: string; verdict: CoreVerdict; findings: CoreFinding[]; assumed?: boolean; /** What is still wrong, in the reviewer's one plain sentence for the owner, when it gave one (`checkQuestion`). */ plain?: string };
   /** A round of the check is over: what it comes to. */
   round: { round: number; outcome: 'approve' | 'fixes' | 'changes' };
   /** Its check is passed: it goes on to the merge. */
@@ -65,7 +65,7 @@ export interface LogData {
   /** A step of the merge. */
   merge: { step: 'started' | 'merged' | 'nothing' | 'blocked' | 'clash' | 'tests_failed' | /** Put up as a pull request instead (decision 6). */ 'put_up' | /** Its pull request was closed without being merged. */ 'pr_closed'; commit?: string; into?: string; files?: string[]; text?: string; /** The pull request's number and link, for `put_up`. */ number?: number | null; url?: string | null };
   /** Something holds it where it is. */
-  held: { kind: HeldKind; text: string; will: string; tried: string[]; questionId?: string; /** For `usage`: the chat a usage limit stopped. */ sessionId?: string };
+  held: { kind: HeldKind; text: string; will: string; tried: string[]; questionId?: string; /** What the owner's go-ahead does when it is not "from where it is": `replan`, built again from a new plan of Lead's. */ again?: 'replan'; /** For `usage`: the chat a usage limit stopped. */ sessionId?: string };
   /** What held it no longer does. */
   released: { why: string };
   /** It is tried again from where it is: by the owner's word, or by Relay. Its tries start from nothing. */
@@ -97,6 +97,8 @@ export interface Held {
   will: string;
   /** What Relay tried first. */
   tried: string[];
+  /** What the owner's go-ahead does when it is not "from where it is": built again from a new plan of Lead's. */
+  again?: 'replan';
   since: number;
   questionId?: string;
   sessionId?: string;
@@ -243,6 +245,66 @@ export function nextAsk(asked: number): 'review' | 'verdict' | 'fallback' | 'non
 /** A check with no verdict at all, after every ask: no objection for a small or normal one; a UI or risky one is held. */
 export function noVerdictIs(tier: string): 'no_objection' | 'held' {
   return tier === 'ui' || tier === 'risky' ? 'held' : 'no_objection';
+}
+
+/**
+ * A reviewer's plain sentence, when it is one: a sentence the owner can read, with nothing of the code in it. One
+ * that names a file, a function, a variable or a line, or holds code, is not taken (the owner is never asked a code
+ * question): undefined, and the fixed words are said in its place.
+ */
+export function plainSentence(text: string | undefined): string | undefined {
+  const said = (text ?? '').trim().split('\n')[0].trim().replace(/[.!\s]+$/, '');
+  if (said.length < 12 || said.length > 300) {
+    return undefined;
+  }
+  const code =
+    /[`{}<>=;$\\|]/.test(said) || // code, or a path or a shell line
+    /\w\/\w/.test(said) || // a path
+    /\b[\w-]+\.(py|ts|tsx|js|jsx|mjs|cjs|vue|json|md|ya?ml|toml|sql|sh|go|rs|rb|java|kt|swift|c|h|cpp|css|html)\b/i.test(said) || // a file
+    /_/.test(said) || // a name_with_underscores
+    /[A-Za-z]\.[A-Za-z]/.test(said) || // a dotted.name
+    /\b[a-z]+[A-Z][A-Za-z]*\b/.test(said) || // a camelCase name
+    /\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b/.test(said) || // a ClassName
+    /\w\(/.test(said) || // a call()
+    /\blines?\s+\d/i.test(said); // a line number
+  return code ? undefined : said;
+}
+
+/**
+ * THE question a slice ends on when its check still asks for changes after its rounds and a re-plan (rule 3, rule
+ * 5): what was built, how often it was checked and re-planned, which check is not satisfied (by its role), and one
+ * plain sentence of what is still wrong. That sentence is the reviewer's own (`plain` of its verdict, `plainSentence`);
+ * with none, fixed words. A finding is never quoted here: findings are in the slice's list, for whoever reads code.
+ * The owner's go-ahead builds it again from a new plan (`again: 'replan'`), and the button says so.
+ */
+export function checkQuestion(events: readonly LogEvent[], title: string): { text: string; tried: string[]; again: 'replan'; label: string } {
+  const go = goOf(events);
+  const rounds = of(go, 'round').length;
+  const replans = of(go, 'replan').filter((event) => event.data.step === 'done').length;
+  const last = of(go, 'round').at(-1)?.seq ?? Infinity;
+  // (the verdicts of the round that just closed: the ones given since the round before it closed)
+  const before = of(go, 'round').at(-2)?.seq ?? -1;
+  const asking = of(go, 'verdict').filter((event) => event.seq > before && event.seq < last && event.data.verdict === 'changes_needed');
+  const who = [...new Set(asking.map((event) => event.data.agent))];
+  const plain = asking.map((event) => plainSentence(event.data.plain)).find(Boolean);
+  const times = (n: number) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`);
+  const check = who.length === 1 ? `its ${who[0]} check is` : who.length === 2 ? `its ${who[0]} and ${who[1]} checks are` : who.length ? `its ${who[0]} check and ${who.length - 1} others are` : 'its check is';
+  const wrong = plain ? `${plain.charAt(0).toLowerCase()}${plain.slice(1)}` : who.length > 1 ? 'they still find problems they want fixed' : 'it still finds problems it wants fixed';
+  return {
+    text: `"${title}" was built, checked ${times(rounds)}${replans ? ` and re-planned ${times(replans)}` : ''}, and ${check} still not satisfied: ${wrong}. Build it again from a new plan, or stop it?`,
+    tried: ['Had its builder make the changes its check asked for.', ...(replans ? ['Had Lead re-plan it, and built it again.'] : [])],
+    again: 'replan',
+    label: 'Build it again from a new plan',
+  };
+}
+
+/** The points the last check that asked for any raised, in the whole of its list: what Lead is given when the owner asks for a new plan. */
+export function lastFindingsOf(events: readonly LogEvent[]): (CoreFinding & { agent: string })[] {
+  const checks = of(events, 'check');
+  const from = checks.at(-1)?.seq ?? -1;
+  return of(events, 'verdict')
+    .filter((event) => event.seq > from)
+    .flatMap((event) => event.data.findings.map((finding) => ({ ...finding, agent: event.data.agent })));
 }
 
 /** The findings its builder is to deal with now: the last round's, from the reviewers that raised any. */

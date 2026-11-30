@@ -67,7 +67,7 @@ export function agentTools(
       ...(record?.state === 'failed'
         ? [
             `Why it failed: ${record.reason ?? 'no reason was recorded'}`,
-            ...(record.failure ? [`Trying again: ${record.failure.again}`, ...(record.failure.owner ? [`Only the user can settle it: ${{ switch: 'they switch back to the branch it needs', commit: 'they commit their own uncommitted changes first', allow: 'they allow the test command to run', rebuild: 'they have it built again', settle: 'two rounds of checking were not enough; they let Lead re-plan it, or stop it', closed: 'its pull request was closed without being merged; they have it built again, or drop the slice' }[record.failure.owner]}.`] : [])] : []),
+            ...(record.failure ? [`Trying again: ${record.failure.again}`, ...(record.failure.owner ? [`Only the user can settle it: ${{ switch: 'they switch back to the branch it needs', commit: 'they commit their own uncommitted changes first', allow: 'they allow the test command to run', rebuild: 'they have it built again', settle: 'two rounds of checking were not enough; they let Lead re-plan it, or stop it', closed: 'its pull request was closed without being merged; they have it built again, or drop the slice', replan: 'its check was still not satisfied after its rounds and a re-plan; they have it built again from a new plan, or stop it' }[record.failure.owner]}.`] : [])] : []),
           ]
         : []),
       copy ? `Its work: in ${copy.path}, on the branch ${copy.branch}. Work there, never in the project's own folder.` : record ? 'Its work: not in a folder of its own (it was merged, or the folder was removed).' : 'Its work: it has never been built.',

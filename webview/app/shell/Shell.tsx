@@ -807,6 +807,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       entries={entries}
       chats={chatsAtWork(dashboard)}
       product={running.view?.run ? { state: running.now.state, url: running.view.run.url } : { state: running.now.state, url: null }}
+      core={plan.plan.core}
       lead={projectChat?.agent ?? 'Lead'}
       // (the one conversation with the agent in charge: the project's own chat, with no name and nothing to rename or delete)
       conversation={

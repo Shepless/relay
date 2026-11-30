@@ -364,7 +364,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
           // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`)
           const core = runtime.newCore.view(root);
           // (or that Relay is moving the project to its new core this minute: `waitsForSwitch`)
-          const held = (specPath: string): string | undefined => (runtime.newCore.switching(root) ? waitsForSwitch(runtime.newCore.baselineOf(root)) : core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
+          const held = (specPath: string): string | undefined => (runtime.newCore.switching(root) ? waitsForSwitch(core) : core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);

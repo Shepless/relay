@@ -445,10 +445,10 @@ export function milestoneLine(milestone: PlanMilestone, entries: SliceEntry[], n
  * The one line at the top of a project's Home: the milestone under way and how far it is, or that all is in. When
  * nothing needs the owner and nothing is at work it says so here, once: Home then shows no empty parts below it.
  */
-export function projectLine(milestones: PlanMilestone[], entries: SliceEntry[], others?: { needs: number; chats: number }): { milestone: PlanMilestone | null; text: string } {
+export function projectLine(milestones: PlanMilestone[], entries: SliceEntry[], others?: { needs: number; chats: number; /** Relay is moving the project to its new core now: THE sentence for it (`movingSaid`), said here in place of "nothing is being built". */ moving?: string }): { milestone: PlanMilestone | null; text: string } {
   const working = entries.some((entry) => entry.group === 'active') || (others?.chats ?? 0) > 0;
   // (said only where what needs the owner is known: Home, which then shows no empty parts)
-  const quiet = others && !working && !others.needs ? ' Nothing needs you, and nothing is being built.' : '';
+  const quiet = others?.moving ? ` ${others.moving}.` : others && !working && !others.needs ? ' Nothing needs you, and nothing is being built.' : '';
   if (!milestones.length) {
     return { milestone: null, text: `No roadmap yet.${quiet}` };
   }

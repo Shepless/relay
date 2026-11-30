@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { useClock } from '../ui';
 import type { Work } from '../../../src/shared/contracts/dashboard';
+import type { CoreView } from '../../../src/shared/contracts/core';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
+import { movingSaid } from '../../../src/shared/core';
 import { Button } from '../kit';
 import { ActionCards, DoneRows, MilestoneBar, Part, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
 import { doneThisWeek, inGroup, milestoneDone, milestoneLine, projectLine, runSaid, tagOf, type SliceEntry } from './model';
@@ -21,6 +23,8 @@ export interface ProjectPageProps {
   chats: Work[];
   /** The product: running and where, or not. */
   product?: { state: string; url: string | null };
+  /** The new core as the plan tells it: while Relay moves the project to it, the line at the top says so (`movingSaid`). */
+  core?: CoreView;
   /** The agent in charge, whose conversation this is. */
   lead: string;
   /** The conversation itself: the project's own chat, with its message box at its foot. */
@@ -52,7 +56,8 @@ export function ProjectPage(props: ProjectPageProps) {
   const now = useClock(props.now);
   const [allDone, setAllDone] = useState(false);
   const working = inGroup(entries, 'active');
-  const line = projectLine(milestones, entries, { needs: actions.length, chats: chats.length });
+  const moving = movingSaid(props.core, now);
+  const line = projectLine(milestones, entries, { needs: actions.length, chats: chats.length, moving });
   const done = doneThisWeek(entries, now);
   const run = runSaid(props.product);
   return (
@@ -65,7 +70,7 @@ export function ProjectPage(props: ProjectPageProps) {
           {run.word}
           {run.url ? <span className="k-hprod-url">{run.url}</span> : null}
         </button>
-        {milestones.length ? (
+        {milestones.length || moving ? (
           <p className="k-hline">
             {line.milestone ? (
               <>

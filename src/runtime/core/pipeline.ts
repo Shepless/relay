@@ -18,7 +18,7 @@ import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import type { NewCore } from './NewCore';
-import { afterChanges, afterNoChange, afterTestsFailed, approvedOf, findingsOf, goOf, heldOf, LIMITS, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, restartsOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
+import { afterChanges, afterNoChange, afterTestsFailed, approvedOf, checkQuestion, findingsOf, lastFindingsOf, goOf, heldOf, LIMITS, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, restartsOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
 
 export interface PipelineInput {
   runId: string;
@@ -397,6 +397,12 @@ export class Pipeline {
     // (its check stands: tried again, it goes on from the merge, not through its check a second time)
     if (approved) {
       this.log.add(sliceId, 'approved', approved.data, begun.data.runId);
+    }
+    // (held on a check that would not be satisfied: the go-ahead is "build it again from a new plan", so Lead is
+    // asked for one first, whichever button said it: the question's, or the slice's own on the Board)
+    if (held.again === 'replan' && !approved) {
+      const chat = this.deps.store.getRun(begun.data.runId)?.coordinatorSessionId;
+      this.log.add(sliceId, 'replan', { step: 'asked', why: 'its check was still not satisfied, and you asked for a new plan', turns: chat ? this.deps.journal.listTurns(chat).length : 0 }, begun.data.runId);
     }
     this.closeQuestion(begun.data.runId, sliceId);
     this.deps.sync();
@@ -802,7 +808,9 @@ export class Pipeline {
           return this.stopped ? false : unavailable();
         }
       }
-      const points = findingsOf(at.events, triesOf(at.events).round);
+      // (asked for by the owner after a hold: the points are those of the check before it)
+      const now = findingsOf(at.events, triesOf(at.events).round);
+      const points = now.length ? now : lastFindingsOf(at.events);
       const sent = sessions.send(lead, {
         source: 'system',
         from: 'Relay',
@@ -1058,8 +1066,9 @@ export class Pipeline {
     if (next === 'replan') {
       return this.askReplan(at, why);
     }
-    const points = findingsOf(events, closed.data.round);
-    return this.askOwner(at, `"${begun.data.title}" was built, checked twice and re-planned once, and its reviewers still ask for changes${points[0] ? ` (${points[0].agent}: ${first(points[0].text)})` : ''}. Try it again, or stop it?`, ['Had its builder make the changes its check asked for, twice.', 'Had Lead re-plan it once, and built it again.']);
+    // (the one question, worded in one place: `checkQuestion`. Never a finding quoted: those are in its list)
+    const question = checkQuestion(this.log.of(at.sliceId), begun.data.title);
+    return this.askOwner(at, question.text, question.tried, { again: question.again, label: question.label });
   }
 
   /** How big its check is (`riskOf`, unchanged), and who is asked (`reviewersFor`, the one rule). */
@@ -1155,7 +1164,8 @@ export class Pipeline {
     if (verdict !== 'approve' && !findings.length) {
       findings = [{ text: (result.summary ?? '').trim() || 'It asked for changes and did not say which.', severity: verdict === 'changes_needed' ? 'must' : 'small' }];
     }
-    this.add(at, 'verdict', { round: open.data.round ?? 1, key: open.data.key ?? '', agent: open.data.agent, verdict, findings });
+    const plain = verdict !== 'approve' ? (result.plain ?? '').trim().slice(0, 300) : '';
+    this.add(at, 'verdict', { round: open.data.round ?? 1, key: open.data.key ?? '', agent: open.data.agent, verdict, findings, ...(plain ? { plain } : {}) });
     return true;
   }
 
@@ -1319,7 +1329,7 @@ export class Pipeline {
   }
 
   /** Relay has nothing left to try: the one plain question, in the slice's chat, where Needs you shows it. Asked once. */
-  private askOwner(at: At, text: string, tried: string[]): boolean {
+  private askOwner(at: At, text: string, tried: string[], go: { again?: 'replan'; label?: string } = {}): boolean {
     const { sessions, journal } = this.deps;
     const chat = at.run.coordinatorSessionId;
     const open = journal.openQuestions(chat).find((item) => (item.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === at.sliceId);
@@ -1328,13 +1338,14 @@ export class Pipeline {
       : sessions.askUser(chat, {
           title: [text, tried.length ? `What Relay tried first:\n${tried.map((line) => `- ${line}`).join('\n')}` : ''].filter(Boolean).join('\n\n'),
           options: [
-            { id: 'again', label: 'Try again' },
+            // (the button names what the go-ahead does: from where it is, or from a new plan)
+            { id: 'again', label: go.label ?? 'Try again' },
             { id: 'stop', label: 'Stop this slice' },
           ],
           context: { coreHold: { sliceId: at.sliceId } },
         });
     this.at('owner_asked', at.sliceId);
-    this.add(at, 'held', { kind: 'owner', text, will: 'It waits for your answer.', tried, ...(asked.ok ? { questionId: asked.value.itemId } : {}) });
+    this.add(at, 'held', { kind: 'owner', text, will: 'It waits for your answer.', tried, ...(go.again ? { again: go.again } : {}), ...(asked.ok ? { questionId: asked.value.itemId } : {}) });
     // (the answer may be days away: what its tests left running in its copy's own containers does not wait with it.
     // tiktok, 2026-11-30: a held slice's test database stayed up after Relay was quit)
     if (at.copy?.path) {

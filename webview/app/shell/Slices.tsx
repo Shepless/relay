@@ -121,6 +121,10 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
           <Button variant="primary" title="Allows Relay to run this project's tests from now on, then tries again" onClick={() => onSettle('allow')}>
             Allow the tests and try again
           </Button>
+        ) : owner === 'replan' ? (
+          <Button variant="primary" title={failure?.again} onClick={onAgain}>
+            Build it again from a new plan
+          </Button>
         ) : owner === 'rebuild' || owner === 'closed' ? (
           <>
             <Button variant="primary" onClick={onAgain}>
@@ -133,14 +137,14 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
             Fix it with Lead
           </Button>
         ) : null}
-        {owner !== 'rebuild' && owner !== 'closed' && !settle ? (
+        {owner !== 'rebuild' && owner !== 'closed' && owner !== 'replan' && !settle ? (
           <Button variant={owner || onFix ? 'secondary' : 'primary'} title={failure?.again} onClick={onAgain}>
             Try again
           </Button>
         ) : null}
         {more}
       </div>
-      {failure?.again && owner !== 'rebuild' && owner !== 'closed' ? <p className="rl-muted">{failure.again}</p> : null}
+      {failure?.again && owner !== 'rebuild' && owner !== 'closed' && owner !== 'replan' ? <p className="rl-muted">{failure.again}</p> : null}
     </section>
   );
 }

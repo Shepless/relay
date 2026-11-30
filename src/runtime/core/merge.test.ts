@@ -266,6 +266,23 @@ suite('The new core: the merge', function () {
     clean();
   });
 
+  test('held for a backup and tried again: the merged result is the same, so its tests are not run a second time; a result that changed is tested', async () => {
+    const { branch } = slice('one', { 'a.txt': 'fine\n' });
+    const trees = new Set<string>();
+    const passed = { has: (tree: string) => trees.has(tree), add: (tree: string) => void trees.add(tree) };
+    let ran = 0;
+    const test = async () => (ran++, { ok: true as const });
+    assert.deepEqual(await merge(branch, { test, passed, beforeMove: async () => 'Your data could not be backed up.' }), { state: 'blocked', text: 'Your data could not be backed up.' });
+    assert.deepEqual(await merge(branch, { test, passed, beforeMove: async () => 'Your data could not be backed up.' }), { state: 'blocked', text: 'Your data could not be backed up.' });
+    assert.equal(ran, 1, 'the pass stands for the same merged result');
+    // The project moved on meanwhile: what would be merged is another result, and is tested
+    write('b.txt', 'b, outside\n');
+    merged(await merge(branch, { test, passed }));
+    assert.equal(ran, 2);
+    assert.equal(read('a.txt'), 'fine\n');
+    clean();
+  });
+
   for (const step of ['tidied', 'merged_in_copy', 'tested', 'marked', 'moved'] as const) {
     test(`cut short at "${step}" and run again: the slice is in exactly once, and the folder is whole`, async () => {
       const { branch } = slice('one', { 'a.txt': 'one\ntwo\nthree\nfour\n', 'c.txt': 'c\n' });

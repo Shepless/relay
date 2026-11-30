@@ -372,6 +372,11 @@ export const TOOLS: readonly Tool[] = [
         .array(z.object({ text: z.string().min(1).max(2000).describe('What is wrong and what to do about it.'), severity: z.enum(['must', 'small']).describe('"must": it has to change before the work is added. "small": a small fix, made without another check.'), file: z.string().optional(), line: z.number().int().optional() }))
         .optional()
         .describe('Each point you raise, one per entry. None for a plain approval.'),
+      plain: z
+        .string()
+        .max(300)
+        .optional()
+        .describe('When you do not simply approve: ONE plain sentence for the project\'s owner, who does not read code, saying what is still wrong as they would meet it in the product ("A second account\'s pause is ignored, so its reads go on while it should rest."). No file, function, variable or line names, no code, no jargon. Your findings stay as they are for the builder.'),
     }),
     run: (context, caller, args) => context.orchestrator.giveVerdict(caller, args),
   }),

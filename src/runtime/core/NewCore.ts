@@ -41,9 +41,11 @@ interface Flag {
 /**
  * Whether a project Relay already has is switched to the new core by itself at engine start, once, when it is proven
  * safe to (`switchExisting` in src/plan/switchOver.ts: its baseline passes with the flag still off, and its plan
- * moves into the store reading exactly as its files do). False: nothing is switched, and nothing is said.
+ * moves into the store reading exactly as its files do). False: nothing is switched, and nothing is said. True since
+ * 2026-11-30: the switch was run on copies of tiktok and wan-editor as they really are, with their work in flight
+ * (docs/plans/relay-core.md, "Proved on the joined branch, switched over by itself").
  */
-export const SWITCH_EXISTING = false;
+export const SWITCH_EXISTING = true;
 /** Whether it is done in this engine: the constant, or `RELAY_SWITCH_EXISTING=1` in its environment (the real-run script's way to prove the switch on a copy). */
 export const switchExistingOn = (): boolean => SWITCH_EXISTING || process.env.RELAY_SWITCH_EXISTING === '1';
 /** Projects never switched by themselves, whatever any setting says: matched on the folder's own name (the owner, 2026-11-29). */
@@ -222,6 +224,22 @@ export class NewCore {
     return main ? tidyFolder({ git: this.deps.git, project: real(project), main, note: (note) => this.note(real(project), note, runId) }) : { problem: 'the project has no main branch Relay can find' };
   }
 
+  /** The merged results of a project whose tests passed in this run of Relay (`MergeInput.passed`): the last few are enough. */
+  private readonly testedTrees = new Map<string, Set<string>>();
+  private passedFor(project: string): { has(tree: string): boolean; add(tree: string): void } {
+    const trees = this.testedTrees.get(project) ?? new Set<string>();
+    this.testedTrees.set(project, trees);
+    return {
+      has: (tree) => trees.has(tree),
+      add: (tree) => {
+        if (trees.size >= 20) {
+          trees.clear();
+        }
+        trees.add(tree);
+      },
+    };
+  }
+
   /** Merges a slice's branch into the project (see `mergeSlice`): the merge copy is given what the recipe says a copy needs. */
   async merge(input: { project: string; branch: string; message: string; runId?: string | null } & Pick<MergeInput, 'test' | 'beforeMove' | 'at'>): Promise<MergeResult> {
     const project = real(input.project);
@@ -247,6 +265,7 @@ export class NewCore {
         return undefined;
       },
       test: input.test,
+      passed: this.passedFor(project),
       beforeMove: input.beforeMove,
       at: input.at,
       note: (note) => this.note(project, note, input.runId),
@@ -904,7 +923,8 @@ export class NewCore {
   view(project: string): CoreView | undefined {
     const key = real(project);
     if (!this.on(key)) {
-      return undefined;
+      // (being moved to it by Relay itself: said, with how far along its first check is. `on` stays false: nothing of the new core is in force yet)
+      return this.moving.has(key) ? { on: false, switching: true, main: null, baseline: this.baselineOf(key) ?? null, need: null, outside: [] } : undefined;
     }
     const baseline = this.baselineOf(key) ?? null;
     const working = this.running.has(key);

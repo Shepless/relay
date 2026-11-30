@@ -74,9 +74,10 @@ export const failureSchema = z.object({
    * What only the owner can do about it, when it is theirs to settle: switch back to a branch, commit their own
    * changes, allow the tests, have it built again, settle what its check and its builder could not after two
    * rounds (let Lead re-plan the slice, or stop it), or choose what becomes of a slice whose pull request was closed
-   * without being merged (build it again, or drop it). Null when an agent can look into it.
+   * without being merged (build it again, or drop it), or have a slice of the new core whose check was still not
+   * satisfied after its rounds and a re-plan built again from a new plan (`replan`). Null when an agent can look into it.
    */
-  owner: z.enum(['switch', 'commit', 'allow', 'rebuild', 'settle', 'closed']).nullable(),
+  owner: z.enum(['switch', 'commit', 'allow', 'rebuild', 'settle', 'closed', 'replan']).nullable(),
   /** The branch to switch back to, for 'switch'. */
   branch: z.string().nullable(),
   /** What trying again runs, in a sentence. */
@@ -141,7 +142,7 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   core: z
     .object({
       state: z.enum(['planned', 'building', 'testing', 'checking', 'merged', 'released']),
-      held: z.object({ kind: z.enum(['baseline', 'retrying', 'owner', 'stopped', 'usage']), text: z.string(), will: z.string(), tried: z.array(z.string()), since: z.number() }).nullable(),
+      held: z.object({ kind: z.enum(['baseline', 'retrying', 'owner', 'stopped', 'usage']), text: z.string(), will: z.string(), tried: z.array(z.string()), again: z.enum(['replan']).optional(), since: z.number() }).nullable(),
       /** How it is going, in one short line. */
       line: z.string(),
       tries: z.object({ noChange: z.number(), testsFailed: z.number(), round: z.number(), replans: z.number(), builds: z.number() }),

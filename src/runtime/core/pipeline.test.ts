@@ -7,7 +7,7 @@ import { composeDownCommand, composeNameOf } from './compose';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import { TestWorld } from '../testing/harness';
-import { activityOfLog, afterChanges, afterNoChange, afterTestsFailed, approvedOf, heldOf, milestoneAllMerged, nextAsk, noVerdictIs, outcomeOf, progressOf, proofOf, shownAs, stateOf, timesOf, triesOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
+import { activityOfLog, checkQuestion, plainSentence, afterChanges, afterNoChange, afterTestsFailed, approvedOf, heldOf, milestoneAllMerged, nextAsk, noVerdictIs, outcomeOf, progressOf, proofOf, shownAs, stateOf, timesOf, triesOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
 
 async function waitFor(what: string, check: () => boolean, ms = 30000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -519,6 +519,46 @@ suite('The new core: the slice pipeline', function () {
     assert.match(looks[1].data.brief ?? '', /^Look again at your own points only/);
     assert.match(looks[1].data.brief ?? '', /It loses the last line\./);
     assert.deepEqual(questions(), []);
+  });
+
+  test('its check is never satisfied: after its rounds and one re-plan, the one question, in plain words with the reviewer\'s own plain sentence and never its finding; "Build it again from a new plan" has Lead re-plan it first', async () => {
+    const count = marker('critic-count');
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    const finding = { text: 'High: `instagram_ticket` caches one ticket per uid in self._ig_tickets for 120s (backend/app/client.py lines 81, 84).', severity: 'must' };
+    const asks = (plain?: string) => ({ relay: { tool: 'verdict', args: { verdict: 'changes_needed', findings: [finding], ...(plain ? { plain } : {}) } } });
+    world.agents.Critic.onDispatch = steps({ ...asks('Fresh reads can fail for two minutes after every sign-in.'), nth: { file: count, is: [1, 2, 3, 4] } }, verdictOf('approve', undefined, { nth: { file: count, is: [5] } }));
+    await startOn();
+    await build();
+    await held('owner');
+    assert.equal(kinds().filter((kind) => kind === 'replan:done').length, 1);
+    const asked = questions();
+    assert.equal(asked.length, 1);
+    const title = String(asked[0].payload.title);
+    assert.equal(title.split('\n')[0], '"01-parser" was built, checked 4 times and re-planned once, and its Critic check is still not satisfied: fresh reads can fail for two minutes after every sign-in. Build it again from a new plan, or stop it?');
+    assert.doesNotMatch(title, /instagram_ticket|_ig_tickets|client\.py|lines? \d|`/, 'the finding is never quoted to the owner');
+    assert.deepEqual((asked[0].payload.options as { id: string; label: string }[]).map((option) => option.label), ['Build it again from a new plan', 'Stop this slice']);
+    // The finding itself is where it was: in the slice's list
+    assert.equal(events().filter((event): event is LogEvent<'verdict'> => event.kind === 'verdict').at(-1)?.data.findings[0].text, finding.text);
+    // The owner's go-ahead: Lead re-plans it, it is built again, and this time its check is satisfied
+    const answered = await runtime.request('session.answer', { sessionId: asked[0].sessionId, questionId: asked[0].itemId, answer: { optionId: 'again' } });
+    assert.equal(answered.ok, true, JSON.stringify(answered));
+    await merged();
+    const after = kinds().slice(kinds().lastIndexOf('retried'));
+    assert.deepEqual(after.filter((kind) => /^(retried|replan|build|review|verdict)/.test(kind)), ['retried', 'replan:asked', 'replan:done', 'build:replanned', 'review:review', 'verdict:approve']);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('the one question\'s sentence is the reviewer\'s only when it is plain: with none, or with one that names code, the fixed words are said', () => {
+    assert.equal(plainSentence('A second account\'s pause is ignored, so its reads go on while it should rest.'), 'A second account\'s pause is ignored, so its reads go on while it should rest');
+    for (const code of ['`sp.ticket` is issued with the wrong revision', 'The cache in self._ig_tickets is kept for 120s', 'backend/app/security/outbound_gate.py still passes a lambda', 'installation_current was deleted', 'OutboundCallGate never compares the ticket', 'instagramTicket caches one ticket', 'See lines 81 and 84', 'It calls refresh() twice', 'client.py keeps a raw client', '', 'Bad.']) {
+      assert.equal(plainSentence(code), undefined, code);
+    }
+    const begun = { seq: 1, at: 1, kind: 'begun', data: { runId: 'r', title: 'The gate' } } as unknown as LogEvent;
+    const list = (...kinds: [string, Record<string, unknown>][]) => [begun, ...kinds.map(([kind, data], index) => ({ seq: index + 2, at: index + 2, kind, data }) as unknown as LogEvent)];
+    const verdict = (agent: string, plain?: string) => ['verdict', { round: 2, key: agent, agent, verdict: 'changes_needed', findings: [{ text: 'x_y is wrong', severity: 'must' }], ...(plain ? { plain } : {}) }] as [string, Record<string, unknown>];
+    const round = ['round', { round: 2, outcome: 'changes' }] as [string, Record<string, unknown>];
+    assert.equal(checkQuestion(list(verdict('Security'), round, verdict('Security', 'self._cache is stale'), round), 'The gate').text, '"The gate" was built, checked twice, and its Security check is still not satisfied: it still finds problems it wants fixed. Build it again from a new plan, or stop it?');
+    assert.equal(checkQuestion(list(round, verdict('Security'), verdict('Reviewer', 'Old sign-ins are still accepted.'), round), 'The gate').text, '"The gate" was built, checked twice, and its Security and Reviewer checks are still not satisfied: old sign-ins are still accepted. Build it again from a new plan, or stop it?');
   });
 
   test('a clash at the merge goes to the builder in its copy, and the slice is still merged: the owner is asked nothing', async () => {

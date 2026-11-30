@@ -56,6 +56,8 @@ export interface ReportedProof {
   rulings?: { finding: number; state: 'fixed' | 'dropped' | 'open'; why?: string }[];
   /** For a slice's build: what it does now, in one sentence for the owner (stage 5, the done card's "Does now"). */
   doesNow?: string;
+  /** For a check that does not approve: what is still wrong, in one plain sentence for the owner (the `verdict` tool's `plain`). */
+  plain?: string;
 }
 
 /**
@@ -529,7 +531,7 @@ export class Orchestrator {
     // Only the active dispatch may finish its task, and a reported failure is never a completion
     // (a file named with a reason counts as named among its files too)
     const files = [...new Set([...(input.files ?? []), ...(input.changes ?? []).map((change) => change.file)])];
-    const result = { summary: input.summary, files, dispatchId: dispatch.id, ...(input.changes?.length ? { changes: input.changes } : {}), ...(input.verdict ? { verdict: input.verdict } : {}), ...(input.covers?.length ? { covers: input.covers } : {}), ...(input.findings?.length ? { findings: input.findings } : {}), ...(input.answers?.length ? { answers: input.answers } : {}), ...(input.rulings?.length ? { rulings: input.rulings } : {}), ...(input.doesNow?.trim() ? { doesNow: input.doesNow.trim() } : {}) };
+    const result = { summary: input.summary, files, dispatchId: dispatch.id, ...(input.changes?.length ? { changes: input.changes } : {}), ...(input.verdict ? { verdict: input.verdict } : {}), ...(input.covers?.length ? { covers: input.covers } : {}), ...(input.findings?.length ? { findings: input.findings } : {}), ...(input.plain?.trim() ? { plain: input.plain.trim() } : {}), ...(input.answers?.length ? { answers: input.answers } : {}), ...(input.rulings?.length ? { rulings: input.rulings } : {}), ...(input.doesNow?.trim() ? { doesNow: input.doesNow.trim() } : {}) };
     if (task.state === 'dispatched' || task.state === 'blocked') {
       if (task.state === 'blocked') {
         store.setTaskState(task.id, 'dispatched');
@@ -938,7 +940,7 @@ export class Orchestrator {
    * A reviewer's verdict, through the one small tool for it (`verdict`): the verdict field and its findings, and
    * nothing else. It is the report of the review task the caller is on; no ids are asked of it.
    */
-  giveVerdict(caller: string, input: { verdict: 'approve' | 'approve_with_fixes' | 'changes_needed'; findings?: { text: string; severity?: 'must' | 'small'; file?: string; line?: number }[] }): Reply {
+  giveVerdict(caller: string, input: { verdict: 'approve' | 'approve_with_fixes' | 'changes_needed'; findings?: { text: string; severity?: 'must' | 'small'; file?: string; line?: number }[]; plain?: string }): Reply {
     const dispatch = this.currentDispatch(caller);
     const task = dispatch && this.deps.store.getTask(dispatch.taskId);
     if (!dispatch || !task || task.role !== 'review') {
@@ -946,7 +948,7 @@ export class Orchestrator {
     }
     const verdict: Verdict = input.verdict === 'approve' ? 'approved' : input.verdict === 'approve_with_fixes' ? 'approved_with_fixes' : 'changes_needed';
     const summary = input.findings?.length ? input.findings.map((finding) => `- ${finding.text}`).join('\n') : input.verdict.replace(/_/g, ' ');
-    const reported = this.reportDone(caller, { taskId: task.id, dispatchId: dispatch.id, outcome: 'succeeded', summary, verdict, findings: input.findings });
+    const reported = this.reportDone(caller, { taskId: task.id, dispatchId: dispatch.id, outcome: 'succeeded', summary, verdict, findings: input.findings, plain: input.plain });
     return reported.ok ? ok({ verdict: input.verdict, next: 'Your verdict is recorded. End your turn now.' }) : reported;
   }
 

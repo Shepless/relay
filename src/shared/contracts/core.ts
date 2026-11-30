@@ -70,6 +70,8 @@ export type OutsideChange = z.infer<typeof outsideChangeSchema>;
 
 export const coreViewSchema = z.object({
   on: z.boolean(),
+  /** Relay is moving the project to the new core by itself, now (`on` is still false): its first check is under way or about to be (`movingSaid`). */
+  switching: z.boolean().optional(),
   /** The branch the project folder is kept on. */
   main: z.string().nullable(),
   baseline: baselineSchema.nullable(),
