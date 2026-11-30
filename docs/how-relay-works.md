@@ -655,7 +655,8 @@ Building → building, Testing → checking, Checking → reviewing (merging onc
 The slice's view carries the new facts as `core` (`sliceViewSchema`).
 
 **Six states and no others:** Planned (no record) → Building → Testing → Checking → Merged, and Released, which
-is its milestone's (`milestoneAllMerged` says when a milestone may be released; the release itself is rule 7).
+is its milestone's (`milestoneAllMerged` says when a milestone may be released: the one rule `Releases.sync` asks,
+however its slices were built).
 **Failed and stopped are not states.** A slice is where it is, with a note of what holds it (`Held`):
 
 | Held as | Meaning | What happens |
@@ -664,6 +665,7 @@ is its milestone's (`milestoneAllMerged` says when a milestone may be released; 
 | `retrying` | Something Relay tries again by itself (the folder kept changing during the merge, a backup that could not be taken) | Tried again after a minute; after five goes at a merge, the one question |
 | `owner` | Relay has nothing left to try | One plain question in the slice's chat (shown in Needs you), with what Relay tried: Try again, or Stop this slice. Today's screens show the slice as failed, with what holds it as the reason |
 | `stopped` | The owner stopped it | Its work is kept in its copy; building it again carries on there |
+| `usage` | Its agent ran out of usage and has nothing else set to run on | It waits where it is, not failed; the limit is the one thing in Needs you (`stoppedByLimit`); when usage is back (`Runtime.carryOnAfterLimit`, by itself when the limit starts again or on "Carry on now") the step is given again in the same chat (`Pipeline.carryOn`) |
 
 **Every move, as built:**
 
@@ -711,8 +713,69 @@ do not meet, and "Build when ready" waits. A slice of the pipeline counts as bei
 it, also when no agent is (its tests run, it is merged, it waits for the baseline), and not while it is held for
 the owner or stopped (`Activity.core`, from `Pipeline.atWork`).
 
-Not built yet: knowledge kept up as a step after the merge (decision 7); a reviewer that changes files is not
-set aside as it is in the review loop; the tests run inside the merge are not written to the slice's list.
+Not built yet: a reviewer that changes files is not set aside as it is in the review loop; the tests run inside
+the merge are not written to the slice's list.
+
+### The pipeline joined to the rest
+
+The pipeline was built apart from the Project page, the removed gates, release, pull requests and the plan in the
+store. For a project the new core is on for they are one system, each connection decided in one place:
+
+- **The screens there are.** A slice of the pipeline is shown through its record's `state` column (`shownAs`), which
+  only ever holds a state the screens still have: building, checking, reviewing, merging, done, failed, stopped.
+  Never the review before a merge that went on 2026-11-29. Held, its line is: for `baseline`, the sentence a slice
+  waiting to start has, "waiting until the project can be built: see Relay's note" (`heldToBuild` in
+  `src/shared/core.ts`; what holds it, whole, stays in its event list and its Activity), and the project's own need
+  leaves Relay's note once; for `retrying` and `usage`, what holds it, in progress; for `owner`, Failed, with the
+  pipeline's one question as its card in Needs you (tied to the slice by its job, answered on the card: "Try
+  again", "Stop this slice"); for `stopped`, the one word a stopped slice has.
+- **Knowledge keeps itself.** `Runtime.sliceEnded` hands what the merge changed to `Upkeep.afterMerged` for a slice
+  the pipeline merged as for any other. How it went is a `note` of the slice's event list (`Pipeline.said`), which
+  is all its Activity is read from; it is not also written to `slice_events`.
+- **Release.** "A milestone's last slice is merged" is `milestoneAllMerged`, asked by `Releases.sync` for every
+  project. A slice counts as merged when its record says done, which for a slice of the pipeline is its event
+  list's Merged.
+- **Pull requests instead of merging.** The pipeline's merge step asks `Runtime.landOrPutUp`. With the setting on,
+  the slice's work is committed in its copy and put up once (`PullRequests.open`): the list says `merge: put_up`,
+  the slice stays in Checking, approved (shown as merging, "Pull request open"), and nothing more is said while it
+  is open. Merged on the remote, `PullRequests.check` has the pipeline look again: the folder is brought up to date
+  from the remote (`landFromRemote`) and the list says Merged at the remote's commit. Closed without being merged,
+  the list says `merge: pr_closed` and the slice is held as `owner` with no question: its card is "Pull request
+  closed", with "Build it again" (`slice.retry` closes its job and answers `build`, and whoever asked builds it from
+  its plan, which puts up a new one) and "Drop the slice". A pull request that cannot be opened is a blocked merge:
+  tried again, then the one question.
+- **The plan.** What the pipeline knows of a slice's plan is `slicePlanOf` in `src/plan/runtimeDeps.ts`, through
+  the one reader (`readSliceSpec`): from the store for a moved project. "What it does now" falls back to the plan's
+  outcome. Deleting a slice takes its plan rows (`planFiles(...).remove`) and its event list (`SliceRecords.forget`)
+  with its record. "Changes to …", "Revert …" and Side Requests are started by `SliceRuns.start` like any slice, so
+  they go through the six states; a Revert's copy has the commit reverted in it as it is made (`revertIfAsked`, the
+  same hook as on the old path), which is what the pipeline then measures, tests, checks and merges.
+- **A usage limit.** A step cut off by a limit is given again on what its agent runs on next (`nextRouteFor`). With
+  nothing left to run on, the slice is held as `usage` (above): it is not failed, and no question is asked about
+  it. Ten waits in one go, and Relay asks.
+- **Activity.** `slice.activity` for such a slice is `activityOfLog` of its event list, after the plan's own first
+  line (`planTaken` in `src/runtime/board/activity.ts`, shared with the old path), in the entry shape and step
+  words the tab has: Plan, Build, Test, Check, Merged. What Relay did in the project folder for the slice's merge
+  (outside changes committed, the folder put right) is added to the list as notes when the merge ends
+  (`folderNotes`, in the sentences of `outsideSaid` and `putRightSaid`).
+
+### A project Relay already has, switched over by itself
+
+`switchExisting` in `src/plan/switchOver.ts`, asked once at engine start (`plan.switchOver`). It does nothing while
+`SWITCH_EXISTING` in `src/runtime/core/NewCore.ts` is false, which it is until the owner says the proofs have
+passed. With it true, a project the new core is off for is switched once, when both of these hold:
+
+1. its baseline passes, run with the flag still off (so a failed one holds nothing up);
+2. its plan moves into the store reading exactly as its files do (`PlanStore.move`, which switches the plan only
+   then).
+
+Slices being built on the old path are left to finish there: it waits until none of the project's slices is
+between Building and Merged, looking every minute. Either way a note of Relay's with no buttons says what
+happened in the project's chat: "Relay switched this project to its new core: it builds and merges every slice in
+copies of its own. Ready to build: … You can turn it off in Settings.", or why not, in plain words, with nothing
+changed. What was decided is kept (`core.switch:<folder>`), so it is never tried twice and a project the owner
+turns back off stays off. A project whose folder's name holds one of `NEVER_SWITCH` (`argus`) is never switched
+by itself, whatever the constant says.
 
 ## When something fails
 
@@ -803,7 +866,7 @@ added to a screen.
 | A milestone's release: prepared when its last slice is merged (its notes, the version it would be, what the recipe runs), ready until the owner's go, then released or failed; again when a slice is merged into it after a release | `Releases.sync`, `release` and `notYet` (table `releases`); the notes by `releaseNotes` in `release/notes.ts`; given on the plan's milestone as `release` | `needsOf` (`releaseWaits`), its card (`releaseRow`), the milestone's page (`ReleaseBox`), `milestoneStanding` |
 | What a failed release says: what an agent found in plain words and whether it is safe to try again; what was already done (the tag here, the tag on the remote). A command that already made its tag is not run a second time | `Releases.release`, `diagnose` and `halfDone`; `tagStands` in `release/recipe.ts` | The card and the milestone's page: "Try the release again" only where it is not known to be unsafe, "Ask Lead to fix the release", "Not yet" |
 | Whether a slice is merged by Relay or put up as a pull request, and how its pull request stands (open, merged, closed) | `Runtime.mergeOrPutUp` (the setting `merge.pullRequests`, per project); `PullRequests` in `src/runtime/release/PullRequests.ts` (table `slice_prs`), looked at every few minutes; given on the slice's record as `pullRequest`; closed without being merged is a failure whose `owner` is `closed` (`SliceRecords.where`, `failureOf`) | The slice's word ("Pull request open", `standingOf`), its page, its card ("Build it again", "Drop the slice") |
-| Which topics are checked after a merge, and how that went | `upkeepHost.afterJob` (the topics that cover what the merge changed) and `Upkeep.afterMerged`; said by `upkeepLine`, kept as a slice event of kind `knowledge` | The slice's Activity (`activityOf`), the topic's page |
+| Which topics are checked after a merge, and how that went | `upkeepHost.afterJob` (the topics that cover what the merge changed) and `Upkeep.afterMerged`; said by `upkeepLine`, kept as a slice event of kind `knowledge` (for a slice of the new core's pipeline: as a note of its event list, `Pipeline.said`) | The slice's Activity (`activityOf`, `activityOfLog`), the topic's page |
 | How many things wait on the owner in a project: the cards of "Needs you", and one more while the agent in charge itself asks in the project's chat | `needsCount` (with `projectAsks`) in `src/shared/needs.ts` | The count on the rail's Project, the project switcher, the menu bar (`watchNeeds`, whose notification for such a question opens the Project page) |
 | Which questions are one thing to answer: several of one agent's own (`ask_user`; not a card that guards something) open at once are one deck, under one key | `asksOf` in `src/shared/needs.ts`; which questions are an agent's own by `ownQuestion` in `src/shared/questions.ts`, said on each as `own` by the engine's list | `needsOf`, the rows and cards (`chatNeeds`), the chat (`Deck`) |
 | When an agent is told the owner's answers to its own questions: together, once none of them is still open, in the order asked, in one message that starts one reply; one the owner skipped is said as skipped. A message written in the chat answers a question only when it is the one question open | `SessionManager.answer`, `answerAll` and `deliverOwn` (kept on each question as `undelivered`); worded by `Orchestrator.ownAnswered` | `session.answer` (one card), `session.answers` (the deck's Send); the chat shows the message as the owner's, a line per answer |
@@ -874,15 +937,21 @@ added to a screen.
 | What Relay did in the project folder by itself, as it is said afterwards: outside changes committed (once for each commit), the folder put right | `outsideSaid` and `putRightSaid` in `src/shared/core.ts`, from `core.outside` and the `folder_put_right` lines of `git_actions`; left once each by `sayFolder` in `src/plan/screenRequests.ts` | Notes with no buttons in the project's chat |
 | How a slice whose pull request was merged on the remote reaches the project folder: from the remote, never by merging its branch here | `Runtime.landFromRemote`; `moveToRemote` (new core) and `pullForward` (otherwise) in `src/runtime/core/update.ts` | `Runtime.land` (the run's `landing`); when it cannot be done, the slice's reason and a note in the project's chat |
 | Where a slice of the new core is: one of six states, read from its event list | `stateOf` in `src/runtime/core/sliceLog.ts` (table `slice_log`); the old `state` column by `shownAs` | The slice's view (`core.state`), `SliceRecords.where`, every screen through the record |
-| What holds a slice of the new core where it is, and what Relay will do or needs | `heldOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.held`, its `detail` and `progress`), the Board's Failed column (held as `owner`), Needs you (the one question) |
+| What holds a slice of the new core where it is, and what Relay will do or needs | `heldOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.held`, its `detail` and `progress`), the Board's Failed column (held as `owner`), Needs you (the one question; none for a pull request that was closed) |
 | A slice's tries (new core): times nothing was changed, failed test runs, the round of its check, re-plans | `triesOf`, with `LIMITS`, in `src/runtime/core/sliceLog.ts` | The pipeline's moves (`afterNoChange`, `afterTestsFailed`, `afterChanges`, `nextAsk`, `noVerdictIs`), the slice's view |
 | A slice's proof line, its times and its one-line progress (new core) | `proofOf`, `timesOf`, `progressOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.proof`, `core.times`, `core.line`) |
-| A slice's Activity (new core) | `activityOfLog` in `src/runtime/core/sliceLog.ts`, from the event list alone | `slice.activity` (`Runtime.coreActivity`) |
+| A slice's Activity (new core) | `activityOfLog` in `src/runtime/core/sliceLog.ts`, from the event list alone, after the plan's first line (`planTaken` in `src/runtime/board/activity.ts`, the same on the old path) | `slice.activity` (`Runtime.coreActivity`) |
+| The line of a slice of the new core held for the baseline | `heldToBuild` in `src/shared/core.ts` (the two sentences of `waitsToBuild`) | `Runtime.coreOf` (`waits`), the slice's view (`detail`, `progress`) |
+| Whether a slice of the new core that passed its check is merged or put up as a pull request, and what its pull request came to | `Runtime.landOrPutUp` (`pullRequestMode`, `PullRequests`) | `Pipeline.merging` (`merge: put_up`, `pr_closed`); the slice's view (`pullRequest`, `failure.owner` `closed`) |
+| Whether a slice of the new core waits for usage, and when it carries on | `Pipeline.holdForUsage` (its agent is out, and `nextRouteFor` gives nothing); `Pipeline.carryOn`, asked by `Runtime.carryOnAfterLimit` | The slice's view (held as `usage`); the limit's card is `stoppedByLimit`, unchanged |
+| What Relay did in the project folder for a slice's merge, in the slice's Activity (new core) | `folderNotes` in `Runtime` (from `git_actions`, in the sentences of `outsideSaid` and `putRightSaid`) | `Pipeline.merging`, as notes of the event list |
+| How a slice's plan says it is built: title, outcome, lanes, reviewers, `follows`, `reverts`, `restore-data` | `slicePlanOf` in `src/plan/runtimeDeps.ts`, through `readSliceSpec` (the store for a moved project) | `SliceRuns.start`, the pipeline (`planOf`), `Releases`, `PullRequests`, `revertIfAsked` |
+| Whether a project Relay already has is switched to the new core by itself, and what is said of it | `switchExisting` in `src/plan/switchOver.ts`, with `SWITCH_EXISTING`, `NEVER_SWITCH` and `neverSwitched` in `src/runtime/core/NewCore.ts` | Engine start (`plan.switchOver` in `src/app/engine/main.ts`) |
 | What moves a slice of the new core, and when | `Pipeline.advance` in `src/runtime/core/pipeline.ts` | The engine's start, every change to the slice's job, a one-minute safety net |
 | How an agent's step in the pipeline ends: a builder's reply ending, a reviewer's one verdict | `CoreStep` and `coreTurnEnded` / `giveVerdict` in `src/runtime/orchestration/Orchestrator.ts`; the `verdict` tool | The pipeline (`watch`), `workerPreamble` |
 | Whether a failed test run is the recipe's fault and not a slice's (new core) | `Pipeline.recipeAtFault`: the baseline on main's current commit | Testing, and the merge's failing tests |
 | Who checks a change of a given size | `reviewersFor` in `src/runtime/review/verdict.ts` | The review loop and the pipeline |
-| Whether a milestone may be released (every slice merged) | `milestoneAllMerged` in `src/runtime/core/sliceLog.ts` | Stage 5's release (not built yet) |
+| Whether a milestone may be released (every slice merged) | `milestoneAllMerged` in `src/runtime/core/sliceLog.ts`; a slice is merged when its record says done (for a slice of the pipeline: `shownAs` of its event list) | `Releases.sync`, for every project |
 | A copy's dependency key, whether its packages are kept, and what is installed in a copy | `InstallCache` in `src/runtime/core/installCache.ts` (`keyOf`, `has`, `installedIn`) | `NewCore.prepare` and `ensureInstalled` (every copy; before every test run of a slice) |
 | How a folder is copied: clone, hard links, or bytes | `cloneTree` in `src/runtime/core/clone.ts` | The install cache, a copy's data (`furnish`: never hard links) |
 | How long a copy took to be ready, by step | `NewCore.prepare` (`readiness`), said by `copyLine` | The slice's event list (`copy`), the log (`copy.ready`, `copy.slow` over 5 s) |

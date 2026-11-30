@@ -34,6 +34,25 @@ suite('The built-in team', () => {
     assert.deepEqual(definitions.get('Lead')?.handoffs, ['Architect', 'UIDesigner', 'Coder', 'Reviewer', 'Researcher', 'Writer', 'Security']);
   });
 
+  test('the team is told how a step of the pipeline ends, the way Relay tells it in the task: a builder\'s reply ending is the signal, a reviewer ends with the verdict tool, and nobody is told to agree a plan or get a sign-off', () => {
+    const text = (name: string) => fs.readFileSync(path.join(resources, 'team-defaults', `${name}.agent.md`), 'utf8');
+    // The builder: ending its reply is the signal for a slice; a report is for any other task
+    assert.match(text('Coder'), /A slice Relay gave you to build: when you are done, simply end your reply\. That is the signal/);
+    assert.match(text('Coder'), /Nothing has to be reported/);
+    assert.match(text('Coder'), /Any other task a coordinator gave you: report it with report_done exactly once/);
+    assert.doesNotMatch(text('Coder'), /signed-off specs/);
+    // Whoever checks a change: one call of the verdict tool, in the words the tool takes
+    for (const name of ['Reviewer', 'Security', 'UIDesigner']) {
+      assert.match(text(name), /A check Relay gave you ends with ONE call of the `verdict` tool: "approve", "approve_with_fixes" \(only small fixes are left\) or "changes_needed"/, name);
+      assert.match(text(name), /Any other review a coordinator gave you: report it with report_done and a `verdict` of "approved" or "changes_needed"/, name);
+    }
+    // Nobody agrees a plan or signs one off, and nobody is told to: only Lead mentions it, to say it is gone
+    for (const name of fs.readdirSync(path.join(resources, 'team-defaults')).map((file) => file.replace(/\.agent\.md$/, ''))) {
+      assert.doesNotMatch(text(name), /sign-?off|signed[- ]off|agreed-hash|spec_signoff/i, `${name} is still told of a sign-off`);
+    }
+    assert.match(text('Lead'), /nobody signs it off, and you do not ask another agent to agree it/);
+  });
+
   test('Lead\'s instructions follow the design: every change is a slice, nothing gates a merge, the release is the owner\'s go, no git or code question, decisions written down; an unedited copy of the version before is brought up to date, an edited one is left', () => {
     const shipped = fs.readFileSync(path.join(resources, 'team-defaults', 'Lead.agent.md'), 'utf8');
     for (const said of [/Every change to the project is a slice on the roadmap/, /You plan, answer and coordinate/, /Nothing waits for anyone before a merge/, /their one go-ahead is the release, which is theirs alone: you never release/, /Never ask them a git or code question/, /written down where the team will find it, not left in this chat/, /In the project folder you only read/]) {

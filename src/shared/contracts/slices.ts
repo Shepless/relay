@@ -141,7 +141,7 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   core: z
     .object({
       state: z.enum(['planned', 'building', 'testing', 'checking', 'merged', 'released']),
-      held: z.object({ kind: z.enum(['baseline', 'retrying', 'owner', 'stopped']), text: z.string(), will: z.string(), tried: z.array(z.string()), since: z.number() }).nullable(),
+      held: z.object({ kind: z.enum(['baseline', 'retrying', 'owner', 'stopped', 'usage']), text: z.string(), will: z.string(), tried: z.array(z.string()), since: z.number() }).nullable(),
       /** How it is going, in one short line. */
       line: z.string(),
       tries: z.object({ noChange: z.number(), testsFailed: z.number(), round: z.number(), replans: z.number(), builds: z.number() }),

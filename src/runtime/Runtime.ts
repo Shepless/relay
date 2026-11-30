@@ -44,6 +44,7 @@ import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, pullForward, type UpToDate } from './core/update';
 import { Pipeline } from './core/pipeline';
 import { activityOfLog, heldOf, progressOf, proofOf as coreProofOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
+import { heldToBuild, outsideSaid, putRightSaid } from '../shared/core';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
@@ -52,7 +53,7 @@ import { SliceRuns } from './slices/SliceRuns';
 import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { FileChanges } from './slices/FileChanges';
-import { activityOf, fileHistory } from './board/activity';
+import { activityOf, fileHistory, planTaken } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
 import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
 import { proofOf } from './board/delivered';
@@ -796,8 +797,9 @@ export class Runtime {
         this.orchestration.setLanding(runId, { state: 'blocked', files: [], text });
         this.sliceRecords.sync();
       },
-      closed: () => this.sliceRecords.sync(),
-      bringIn: (runId) => this.landPullRequest(runId),
+      // (a slice of the new core: its pipeline is told, and says what its pull request came to in its own event list)
+      closed: (runId) => (this.sliceRecords.sync(), this.pipeline.look(runId)),
+      bringIn: (runId) => (this.pipeline.ownsRun(runId) ? this.pipeline.advance(this.sliceRecords.ofRun(runId)?.id as string) : this.landPullRequest(runId)),
     });
     this.releases = new Releases({
       core: this.core,
@@ -842,7 +844,15 @@ export class Runtime {
       slice: (sliceId) => this.sliceRecords.byId(sliceId),
       attach: (run) => this.sliceRecords.attach(run),
       sync: () => this.sliceRecords.sync(),
-      land: (runId) => this.land(runId),
+      land: (runId) => this.landOrPutUp(runId),
+      folderNotes: (runId, since) =>
+        this.git
+          .forRun(runId)
+          .filter((action) => action.at >= since && (action.kind === 'outside_changes' || action.kind === 'outside_left' || action.kind === 'folder_put_right'))
+          .sort((a, b) => a.at - b.at)
+          // (the sentences Relay's notes in the project's chat say them with: `outsideSaid`, `putRightSaid`)
+          .map((action) => (action.kind === 'outside_changes' ? outsideSaid({ files: (action.detail ?? '').split('\n').filter(Boolean), commit: action.ref }) : action.kind === 'folder_put_right' ? putRightSaid(action) : `${action.text}.`)),
+      usageOut: (sessionId) => this.limitStops().some((stop) => stop.sessions.includes(sessionId)),
       saidDoesNow: (sliceId, text) => this.sliceRecords.saidDoesNow(sliceId, text),
       tiered: (runId, tier) => void this.sliceRecords.tiered(runId, tier),
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
@@ -1482,6 +1492,11 @@ export class Runtime {
         // (the new core: tried again from where it is held, by its pipeline; nothing is built again by whoever asked)
         const record = this.sliceRecords.get(params.project, params.specPath);
         if (record && this.pipeline.owns(record.id)) {
+          // (its pull request was closed without being merged: built again from its plan, on a new job, which puts up a new one)
+          if (record.state === 'failed' && held && this.pullRequests.of(held)?.state === 'closed') {
+            this.orchestration.setRunState(held, 'failed');
+            return { did: 'build' as const };
+          }
           return { did: this.pipeline.retry(record.id) ? ('merge' as const) : null };
         }
         const did = this.sliceRecords.retry(params.project, params.specPath) ?? null;
@@ -1583,7 +1598,7 @@ export class Runtime {
         const said = record.runId ? this.fileChanges.reasons(record.runId) : new Map();
         return found && said.size ? { ...found, files: found.files.map((file) => ((one) => (one ? { ...file, who: one.who, why: one.why } : file))(said.get(file.path))) } : found;
       },
-      'slice.activity': (params) => this.coreActivity(params.project, params.specPath) ?? activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan),
+      'slice.activity': (params) => this.coreActivity(params.project, params.specPath, params.plan) ?? activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan),
       'file.history': (params) => fileHistory({ fileChanges: this.fileChanges, store: this.orchestration, specOf: (sliceId) => this.sliceRecords.specOf(sliceId) }, params.project, params.path),
       'git.job': async (params) => {
         const run = this.orchestration.getRun(params.runId);
@@ -1936,7 +1951,13 @@ export class Runtime {
       renames,
       done: (outcome) => {
         const line = upkeepLine(outcome);
-        if (line) {
+        if (!line) {
+          return;
+        }
+        // (a slice of the new core: a line of its event list, which is all its Activity is read from)
+        if (this.pipeline.owns(record.id)) {
+          this.pipeline.said(record.id, `kept the knowledge up to date · ${line.replace(/^Knowledge: /, '')}`);
+        } else {
           this.sliceRecords.knowledgeKept(record.id, line);
         }
       },
@@ -1944,7 +1965,7 @@ export class Runtime {
   }
 
   /** The Activity of a slice of the new core: read from its event list alone. Undefined for any other slice. */
-  private coreActivity(project: string, specPath: string): ActivityEntry[] | undefined {
+  private coreActivity(project: string, specPath: string, plan?: { text: string; checks: number }): ActivityEntry[] | undefined {
     const record = this.sliceRecords.get(project, specPath);
     if (!record || !this.pipeline.owns(record.id)) {
       return undefined;
@@ -1953,7 +1974,9 @@ export class Runtime {
       const sessionId = this.orchestration.listDispatches(taskId).at(-1)?.sessionId;
       return sessionId && this.journal.getSession(sessionId) && !this.journal.isInternal(sessionId) ? sessionId : null;
     };
-    return activityOfLog(this.pipeline.log.of(record.id), kept);
+    const events = this.pipeline.log.of(record.id);
+    // (its first line is the plan it was built from, as for any slice: `planTaken`)
+    return [...(plan && events.length ? [planTaken(events[0].at, plan)] : []), ...activityOfLog(events, kept)];
   }
 
   private async sliceEnded(record: SliceRecord): Promise<void> {
@@ -2044,7 +2067,8 @@ export class Runtime {
       return undefined;
     }
     const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
-    return { ...shown, view: { state: stateOf(events), held: heldOf(events), line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), times: timesOf(events, this.now()) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null };
+    const held = heldOf(events);
+    return { ...shown, view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), times: timesOf(events, this.now()) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(this.newCore.view(record.project)) } : {}) };
   }
 
   /**
@@ -2583,6 +2607,39 @@ export class Runtime {
    * A slice's pull request was merged on the remote: the project's folder is brought up to date and the slice is
    * recorded as merged, by the engine's own merge of the slice's branch.
    */
+  /**
+   * The merge step of a slice of the new core's pipeline (`Pipeline.merging`): merged by `land`; or, in a project
+   * that opens pull requests instead, its work is committed in its copy and put up as one, once. What the pipeline is
+   * told: `pr_open` while it is open, `pr_closed` when it was closed without being merged, the merge's own result
+   * once it was merged on the remote (`landFromRemote`), and `blocked` with why when it could not be put up.
+   */
+  private async landOrPutUp(runId: string): Promise<LandResult | { state: 'pr_open' | 'pr_closed'; files: string[]; text: string; number: number | null; url: string | null }> {
+    const record = this.sliceRecords.ofRun(runId);
+    let put = this.pullRequests.of(runId);
+    if (!put && record && this.pullRequestMode(record.project)) {
+      const run = this.orchestration.getRun(runId);
+      const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+      if (!run || !this.worktrees || !worktree || worktree.state !== 'ready') {
+        return { state: 'blocked', files: [], text: 'Its copy of the project is not there to put up as a pull request.' };
+      }
+      const committed = await this.worktrees.commit(worktree.id, this.fileChanges.commitMessage(runId, this.pipeline.titleOf(runId) ?? run.objective.split('\n')[0].slice(0, 120)));
+      if (!committed.ok) {
+        return { state: 'blocked', files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
+      }
+      this.orchestration.setLanding(runId, null);
+      put = await this.pullRequests.open(runId);
+      if (!put) {
+        // (why is on the job, said by `PullRequests` as it failed)
+        return { state: 'blocked', files: [], text: ((text) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`)(this.orchestration.landingOf(runId)?.text ?? 'its pull request could not be opened') };
+      }
+    }
+    if (!put || put.state === 'merged') {
+      return this.land(runId);
+    }
+    const named = `pull request${put.number ? ` #${put.number}` : ''}`;
+    return put.state === 'open' ? { state: 'pr_open', files: [], text: `Its ${named} is open.`, number: put.number, url: put.url } : { state: 'pr_closed', files: [], text: `its ${named} was closed without being merged`, number: put.number, url: put.url };
+  }
+
   private landPullRequest(runId: string): Promise<LandResult> {
     // (in its turn, like any merge: `landNow` sees that its pull request is merged, and goes to `landFromRemote`)
     return this.land(runId);
@@ -2634,6 +2691,11 @@ export class Runtime {
     let carried = 0;
     for (const stop of this.limitStops().filter((candidate) => !runnerKind || candidate.runnerKind === runnerKind)) {
       for (const sessionId of stop.sessions) {
+        // (the chat of a step of the new core's pipeline: the pipeline gives the step again in it, and nothing else is said to it)
+        if (this.pipeline.carryOn(sessionId)) {
+          carried += 1;
+          continue;
+        }
         // (a chat whose reply the limit failed is started again first, with its memory, as its Carry on does)
         const state = this.journal.getSession(sessionId)?.state;
         if ((state === 'failed' || state === 'interrupted') && !this.sessions.isLive(sessionId) && !(await this.sessions.resume(sessionId)).ok) {

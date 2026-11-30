@@ -63,6 +63,12 @@ suite('Release is the last step, and pull-request mode', function () {
     fs.writeFileSync(path.join(repo, file), text, mode ? { mode } : {});
   };
   const commit = (message: string) => (git('add', '-A'), git('commit', '-q', '-m', message));
+  /**
+   * Whether a commit is what is merged: it is the project's head, or nothing but Relay's own records was committed
+   * after it. (Relay keeps `.relay/` committed by itself whenever a job comes to rest, which on a busy machine can be
+   * a moment after a release: comparing with the head itself failed by that moment, 2026-11-30.)
+   */
+  const onlyRecordsSince = (ref: string) => git('diff', '--name-only', ref, 'HEAD').split('\n').filter(Boolean).every((file) => file.startsWith('.relay/'));
 
   setup(() => {
     world = new TestWorld();
@@ -173,9 +179,10 @@ suite('Release is the last step, and pull-request mode', function () {
     assert.deepEqual([release()?.state, release()?.notYet, needs()], ['ready', true, []]);
     // The owner's go: the recipe is run in the project's folder, at what is merged
     assert.deepEqual(value((await runtime.request('release.go', { project: repo, milestone: 'first' })) as Outcome<{ problem: string | null }>), { problem: null });
-    assert.deepEqual([release()?.state, release()?.version, typeof release()?.releasedAt, release()?.commit], ['released', 'v1.0.0', 'number', git('rev-parse', '--short', 'HEAD').trim()]);
+    assert.deepEqual([release()?.state, release()?.version, typeof release()?.releasedAt, release()?.commit], ['released', 'v1.0.0', 'number', git('rev-parse', '--short', 'v1.0.0^{commit}').trim()]);
     assert.equal(there('tag', '--list').trim(), 'v1.0.0');
-    assert.equal(there('rev-parse', 'v1.0.0').trim(), git('rev-parse', 'HEAD').trim(), 'released at what is merged');
+    assert.equal(there('rev-parse', 'v1.0.0').trim(), git('rev-parse', 'v1.0.0').trim());
+    assert.equal(onlyRecordsSince('v1.0.0'), true, 'released at what is merged');
     assert.deepEqual(needs(), []);
     // Released once: a second go finds nothing to release, and looking again prepares nothing
     assert.equal(value((await runtime.request('release.go', { project: repo, milestone: 'first' })) as Outcome<{ problem: string | null }>).problem, 'This milestone is not ready to release.');
@@ -242,7 +249,7 @@ suite('Release is the last step, and pull-request mode', function () {
     assert.equal(await runtime.releases.release(repo, 'first'), null);
     assert.deepEqual([release()?.state, release()?.already], ['released', 'The tag v0.4.0 was already made here; only the push to the remote was left.']);
     assert.equal(there('tag', '--list').trim(), 'v0.4.0');
-    assert.equal(there('rev-parse', 'main').trim(), git('rev-parse', 'HEAD').trim(), 'its branch was pushed too');
+    assert.equal(onlyRecordsSince(there('rev-parse', 'main').trim()), true, 'its branch was pushed too');
     assert.match(there('tag', '-l', '--format=%(contents)', 'v0.4.0'), /made before/, 'the tag that was there is the one pushed');
   });
 

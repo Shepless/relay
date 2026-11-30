@@ -9,7 +9,12 @@ decisions 1 and 7 for every project (nothing gates a merge, no workflows, knowle
 stage 4 the plan in the store: its tables, the one reader, the move (only when the store reads exactly as the
 files do), every writer, and the pages written from it, for a project the new core is on for. It was proved on
 copies of wan-editor's and tiktok's records (16 milestones, 51 slices, 334 checks; 14 milestones, 71 slices, 339
-checks: identical). The overnight queue is not built.** The evidence it rests on is in
+checks: identical). The two halves (the pipeline; the Project page, no gates, release, pull requests and the plan in
+the store) are joined: a slice of the pipeline is shown by the screens there are, keeps knowledge up to date, makes
+its milestone ready to release, is put up as a pull request where the project asks for that, waits for usage
+instead of failing, and reads its plan from the store. A project Relay already has can be switched over by itself
+at start (its baseline passes and its plan moves identically; never argus), behind `SWITCH_EXISTING`, which is
+false until the owner says the proofs have passed. The overnight queue is not built.** The evidence it rests on is in
 [`relay-core-evidence.md`](relay-core-evidence.md); how what is built works is in
 [how Relay works](../how-relay-works.md#the-new-core-per-project).
 

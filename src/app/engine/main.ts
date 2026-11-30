@@ -339,6 +339,12 @@ async function main(): Promise<void> {
   if (moved) {
     projectLog.info('app.plan_move', { state: moved.state });
   }
+  // A project Relay already had is switched to the new core by itself, once, when its baseline passes and its plan
+  // moves into the store identically (`switchExisting`; nothing is done while `SWITCH_EXISTING` is false)
+  void plan
+    .switchOver({ closing: () => runtime.sessions.closing })
+    .then((outcome) => (outcome === 'off' || outcome === 'decided' ? undefined : projectLog.info('app.core_switch', { outcome })))
+    .catch((error: unknown) => projectLog.warn('app.core_switch_failed', { message: error instanceof Error ? error.message : String(error) }));
   // Work an older version left in a plain chat's job copy becomes a slice in Side Requests (B.5): once each, at start
   void plan.bringInJobCopies().catch((error: unknown) => projectLog.warn('app.job_copies_failed', { message: error instanceof Error ? error.message : String(error) }));
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));

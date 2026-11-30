@@ -50,8 +50,17 @@ export interface PipelineDeps {
   attach(run: Run): SliceRecord | undefined;
   /** Brings the records' `state` column in step with the event list (see `shownAs`). */
   sync(): void;
-  /** The merge of stage 1 (`Runtime.land`, which is `landCore` for these projects). */
-  land(runId: string): Promise<{ state: string; files: string[]; text: string; tried?: { agent: string; said: string }[] }>;
+  /**
+   * The merge of stage 1 (`Runtime.land`, which is `landCore` for these projects). In a project that opens pull
+   * requests instead of merging (decision 6) its work is put up as one, once: `pr_open` while that is open,
+   * `pr_closed` when it was closed without being merged; merged on the remote, the folder is brought up to date from
+   * there and it is `added` like any merge.
+   */
+  land(runId: string): Promise<{ state: string; files: string[]; text: string; tried?: { agent: string; said: string }[]; number?: number | null; url?: string | null }>;
+  /** What Relay did in the project folder by itself for a job's merge, since a time: outside changes committed, the folder put right. One sentence each. */
+  folderNotes?(runId: string, since: number): string[];
+  /** Whether a chat is still stopped by a usage limit with nothing else to run on (the one rule, `stoppedByLimit`). */
+  usageOut?(sessionId: string): boolean;
   /** What it does now, kept on its record for the done card. */
   saidDoesNow(sliceId: string, text: string): void;
   tiered(runId: string, tier: Tier): void;
@@ -278,7 +287,7 @@ export class Pipeline {
     return !!record && this.log.has(record.id) && goOf(this.log.of(record.id)).some((event) => event.kind === 'begun' && event.data.runId === runId);
   }
 
-  /** For a job of the pipeline's: whether Relay is at work on it (true), or it rests held for the owner, stopped or merged (false). Undefined: not the pipeline's. */
+  /** For a job of the pipeline's: whether Relay is at work on it (true), or it rests held for the owner, stopped, put up as a pull request or merged (false). Undefined: not the pipeline's. */
   atWork(runId: string): boolean | undefined {
     const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
     if (!record || !this.log.has(record.id)) {
@@ -290,7 +299,9 @@ export class Pipeline {
     }
     const held = heldOf(events);
     const state = stateOf(events);
-    return state !== 'merged' && state !== 'released' && held?.kind !== 'owner' && held?.kind !== 'stopped';
+    // (put up as a pull request: it waits on the project's own checks, perhaps for days, and takes no place among the builds under way)
+    const putUp = planOf(events).filter((event): event is LogEvent<'merge'> => event.kind === 'merge').at(-1)?.data.step === 'put_up';
+    return state !== 'merged' && state !== 'released' && held?.kind !== 'owner' && held?.kind !== 'stopped' && !putUp;
   }
 
   /** The agent that builds a job's slice. */
@@ -303,6 +314,38 @@ export class Pipeline {
   titleOf(runId: string): string | undefined {
     const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
     return record ? this.log.of(record.id).filter((event): event is LogEvent<'begun'> => event.kind === 'begun' && event.data.runId === runId).at(-1)?.data.title : undefined;
+  }
+
+  /** Something said about a slice from outside the pipeline (its knowledge was kept up to date): a line of its Activity. Said once. */
+  said(sliceId: string, text: string): void {
+    if (!this.log.has(sliceId) || this.log.of(sliceId).some((event) => event.kind === 'note' && event.data.text === text)) {
+      return;
+    }
+    this.log.add(sliceId, 'note', { text }, this.deps.slice(sliceId)?.runId);
+  }
+
+  /** Something about a job changed that no table says (its pull request was merged or closed on the remote): its slice is looked at now. */
+  look(runId: string): void {
+    this.pokeRun(runId);
+  }
+
+  /**
+   * Usage is back for a chat a limit stopped (its limit started again, or the owner said "Carry on now"): a slice
+   * that waits for it carries on, by its step being given again in that chat. True when a slice was waiting on it:
+   * nothing else is then to be said to that chat.
+   */
+  carryOn(sessionId: string): boolean {
+    let carried = false;
+    for (const sliceId of this.log.unfinished()) {
+      const held = heldOf(this.log.of(sliceId));
+      if (held?.kind === 'usage' && held.sessionId === sessionId) {
+        this.log.add(sliceId, 'released', { why: USAGE_BACK }, this.deps.slice(sliceId)?.runId);
+        this.deps.sync();
+        this.poke(sliceId, 0);
+        carried = true;
+      }
+    }
+    return carried;
   }
 
   /** The owner stops a slice: it is held as stopped, its work kept. Returns its job, for the caller to stop its agents; undefined when there is nothing to stop. */
@@ -399,6 +442,16 @@ export class Pipeline {
         return false;
       }
       this.add(at, 'released', { why: 'the project installs and its tests run again' });
+      return true;
+    }
+    if (held?.kind === 'usage') {
+      // It carries on when usage is back (`carryOn`). The safety net: its chat is no longer one a limit has stopped
+      // (it is gone, or something was said in it since), looked at no sooner than something blocked is tried again
+      const chat = held.sessionId ? this.deps.journal.getSession(held.sessionId) : undefined;
+      if (chat && (this.deps.usageOut?.(chat.id) !== false || Date.now() - (this.triedAt.get(sliceId) ?? 0) < (this.deps.timing?.retryMs ?? 60_000))) {
+        return false;
+      }
+      this.add(at, 'released', { why: USAGE_BACK });
       return true;
     }
     if (held?.kind === 'retrying') {
@@ -505,12 +558,22 @@ export class Pipeline {
     if (!at.copy && (!newCore.passing(at.project) || newCore.baselineOf(at.project)?.running)) {
       return this.holdForBaseline(at, 'Its copy of the project could not be made ready to build in.');
     }
-    const restarts = restartsOf(at.events, 'build');
+    const session = ended.data.sessionId ? journal.getSession(ended.data.sessionId) : undefined;
+    if (why === 'out_of_usage') {
+      // Usage is back since: the step is given again in the chat that has the work so far
+      if (at.events.some((event) => event.kind === 'released' && event.seq > ended.seq)) {
+        return this.startBuilder(at, reason);
+      }
+      // Nothing else for it to run on: it waits for usage, and is not failed (the limit is one thing in "Needs you")
+      if (!(session && this.deps.fallbackFor?.(session))) {
+        return this.holdForUsage(at, at.begun.data.builder, ended.data.sessionId);
+      }
+    }
+    const restarts = restartsOf(sinceUsage(at.events), 'build');
     if (restarts >= LIMITS.restarts) {
       return this.askOwner(at, `Relay could not keep an agent running to build "${at.begun.data.title}": it started ${at.begun.data.builder} ${restarts} times and each time it ended before it finished. Try it again, or stop it?`, [`Started ${at.begun.data.builder} ${restarts} times; the last one ended because ${plain(why)}.`]);
     }
     // Out of allowance, or failed once already: on what the agent runs on next, when it has something
-    const session = ended.data.sessionId ? journal.getSession(ended.data.sessionId) : undefined;
     const route = session && (why === 'out_of_usage' || restarts > 1) ? this.deps.fallbackFor?.(session) : undefined;
     return this.startBuilder(at, reason, { route, fresh: !!route || why === 'out_of_usage' });
   }
@@ -837,7 +900,15 @@ export class Pipeline {
         moved = (await this.watchReviewer({ ...at, events: now }, open)) || moved;
         continue;
       }
-      const ended = now.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review' && event.data.round === round && event.data.key === key && event.seq > opened);
+      const every = now.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review' && event.data.round === round && event.data.key === key && event.seq > opened);
+      // Cut off by a usage limit with nothing else to run on: it waits for usage, and is asked afresh when that is back
+      const cut = every.at(-1)?.data.why === 'out_of_usage' ? every.at(-1) : undefined;
+      const cutChat = cut?.data.sessionId ? this.deps.journal.getSession(cut.data.sessionId) : undefined;
+      if (cut && !now.some((event) => event.kind === 'released' && event.seq > cut.seq) && !(cutChat && this.deps.fallbackFor?.(cutChat))) {
+        return this.holdForUsage({ ...at, events: now }, seat.agent, cut.data.sessionId);
+      }
+      const waited = sinceUsage(now)[0]?.seq ?? 0;
+      const ended = every.filter((event) => event.seq >= waited);
       const ask = nextAsk(ended.length);
       if (ask !== 'none') {
         moved = this.startReviewer({ ...at, events: now }, seat, round, ask, check.data.tier as Tier, ended.at(-1)) || moved;
@@ -996,9 +1067,10 @@ export class Pipeline {
           return said === 'moved';
         }
       }
-      if (plan.filter((event): event is LogEvent<'merge'> => event.kind === 'merge').at(-1)?.data.step !== 'started') {
-        this.add(at, 'merge', { step: 'started' });
-      }
+      const lastMerge = plan.filter((event): event is LogEvent<'merge'> => event.kind === 'merge').at(-1);
+      // (put up as a pull request and waiting on the project's own checks: looked at again, nothing new is said)
+      const putUp = lastMerge?.data.step === 'put_up';
+      const startedAt = lastMerge?.data.step === 'started' || putUp ? (lastMerge as LogEvent<'merge'>).at : this.add(at, 'merge', { step: 'started' }).at;
       this.at('merge_started', at.sliceId);
       this.triedAt.set(at.sliceId, Date.now());
       const result = await this.deps.land(run.id);
@@ -1006,6 +1078,28 @@ export class Pipeline {
         return false;
       }
       this.at('merge_ended', at.sliceId);
+      // What Relay did in the project folder by itself for this merge is said in the slice's Activity, once each
+      const noted = new Set(this.log.of(at.sliceId).filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text));
+      for (const text of this.deps.folderNotes?.(run.id, startedAt) ?? []) {
+        if (!noted.has(text)) {
+          this.add(at, 'note', { text });
+        }
+      }
+      if (result.state === 'pr_open') {
+        // Pull-request mode: its work is put up, not merged. It waits on the project's own checks, and on nobody here
+        if (!putUp) {
+          this.add(at, 'merge', { step: 'put_up', number: result.number ?? null, url: result.url ?? null });
+          this.deps.log.info('pipeline.put_up', { sliceId: at.sliceId, runId: run.id });
+        }
+        return false;
+      }
+      if (result.state === 'pr_closed') {
+        // Closed there without being merged: the owner's choice, on the slice's own named actions (built again, or dropped). No question is asked
+        this.add(at, 'merge', { step: 'pr_closed', text: result.text });
+        this.add(at, 'held', { kind: 'owner', text: result.text, will: 'Build it again, or drop the slice.', tried: [] });
+        this.deps.log.info('pipeline.held', { sliceId: at.sliceId, kind: 'owner', why: 'pr_closed' });
+        return false;
+      }
       if (result.state !== 'added' && result.state !== 'nothing') {
         this.add(at, 'merge', { step: result.state === 'clash' ? 'clash' : result.state === 'tests_failed' ? 'tests_failed' : 'blocked', files: result.files, text: result.text });
         if (result.state === 'clash') {
@@ -1094,6 +1188,22 @@ export class Pipeline {
     return false;
   }
 
+  /**
+   * Its agent is out of usage, with nothing else to run on: the slice waits where it is (it has not failed), the
+   * limit itself is the one thing in "Needs you" (`stoppedByLimit`), and it carries on by itself when usage is back
+   * (`carryOn`). Waited out many times over in one go, Relay has nothing left to try, and asks.
+   */
+  private holdForUsage(at: At, agent: string, sessionId: string | undefined): boolean {
+    const waits = goOf(at.events).filter((event) => event.kind === 'held' && event.data.kind === 'usage').length;
+    if (waits >= USAGE_WAITS) {
+      return this.askOwner(at, `"${at.begun.data.title}" has waited for ${agent}'s usage ${waits} times, and each time ${agent} ran out again before it finished. Try it again, or stop it?`, [`Waited for ${agent}'s usage to start again, ${waits} times.`]);
+    }
+    this.triedAt.set(at.sliceId, Date.now());
+    this.add(at, 'held', { kind: 'usage', text: `Waiting for usage: ${agent} has none left, and nothing else is set for it to run on.`, will: 'It carries on by itself when its usage starts again.', tried: [], ...(sessionId ? { sessionId } : {}) });
+    this.deps.log.info('pipeline.held', { sliceId: at.sliceId, kind: 'usage' });
+    return false;
+  }
+
   /** Something Relay tries again by itself in a minute. */
   private holdToRetry(at: At, text: string): boolean {
     this.triedAt.set(at.sliceId, Date.now());
@@ -1123,6 +1233,21 @@ export class Pipeline {
     return false;
   }
 }
+
+/** Why a slice held for usage carries on. */
+const USAGE_BACK = 'usage is back';
+/** Times a slice waits out a usage limit in one go before Relay asks. */
+const USAGE_WAITS = 10;
+/** The events since a slice last waited out a usage limit (all of them when it never did): what went before is not counted against its agents. */
+const sinceUsage = (events: LogEvent[]): LogEvent[] => {
+  let from = 0;
+  events.forEach((event, at) => {
+    if (event.kind === 'released' && event.data.why === USAGE_BACK) {
+      from = at;
+    }
+  });
+  return events.slice(from);
+};
 
 const first = (text: string): string => {
   const line = text.replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';

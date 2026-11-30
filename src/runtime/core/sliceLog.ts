@@ -63,9 +63,9 @@ export interface LogData {
   /** Its check is passed: it goes on to the merge. */
   approved: { why: 'approve' | 'fixes_made' | 'not_reviewed' };
   /** A step of the merge. */
-  merge: { step: 'started' | 'merged' | 'nothing' | 'blocked' | 'clash' | 'tests_failed'; commit?: string; into?: string; files?: string[]; text?: string };
+  merge: { step: 'started' | 'merged' | 'nothing' | 'blocked' | 'clash' | 'tests_failed' | /** Put up as a pull request instead (decision 6). */ 'put_up' | /** Its pull request was closed without being merged. */ 'pr_closed'; commit?: string; into?: string; files?: string[]; text?: string; /** The pull request's number and link, for `put_up`. */ number?: number | null; url?: string | null };
   /** Something holds it where it is. */
-  held: { kind: HeldKind; text: string; will: string; tried: string[]; questionId?: string };
+  held: { kind: HeldKind; text: string; will: string; tried: string[]; questionId?: string; /** For `usage`: the chat a usage limit stopped. */ sessionId?: string };
   /** What held it no longer does. */
   released: { why: string };
   /** It is tried again from where it is: by the owner's word, or by Relay. Its tries start from nothing. */
@@ -86,8 +86,9 @@ export type LogEvent<K extends LogKind = LogKind> = { [P in K]: { sliceId: strin
  * - `retrying`: something Relay tries again by itself (the folder kept changing during the merge).
  * - `owner`: Relay has nothing left to try; one plain question is with the owner.
  * - `stopped`: the owner stopped it; its work is kept.
+ * - `usage`: its agent is out of usage and has nothing else to run on; it carries on by itself when usage returns.
  */
-export type HeldKind = 'baseline' | 'retrying' | 'owner' | 'stopped';
+export type HeldKind = 'baseline' | 'retrying' | 'owner' | 'stopped' | 'usage';
 export interface Held {
   kind: HeldKind;
   /** What holds it, in plain words. */
@@ -98,6 +99,7 @@ export interface Held {
   tried: string[];
   since: number;
   questionId?: string;
+  sessionId?: string;
 }
 
 /** How many times each thing is tried before the next thing is (rule 3's table). */
@@ -390,10 +392,11 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
   let round = 1;
   let state: CoreState = 'planned';
   const checkStep = () => `Check${(CHECK_WORD as Record<string, string>)[tier] ? `: ${(CHECK_WORD as Record<string, string>)[tier]}` : ''}${round > 1 ? ` · round ${round}` : ''}`;
-  const stepNow = () => (state === 'testing' ? 'Test' : state === 'checking' ? checkStep() : state === 'merged' ? 'Merging' : 'Build');
+  // (its check is passed: what happens from there on is its merge)
+  let approved = false;
+  const stepNow = () => (approved || state === 'merged' ? 'Merged' : state === 'testing' ? 'Test' : state === 'checking' ? checkStep() : 'Build');
   const add = (at: number, step: string, kind: ActivityKind, actors: ActivityEntry['actors'], parts: ActivityPart[], detail: ActivityEntry['detail'] = null, links: ActivityEntry['links'] = {}) =>
     out.push({ at, step, try: Math.max(1, builds), kind, actors, parts, text: plainOf(parts), detail, links });
-  let approved = false;
   for (const event of events) {
     const at = event.at;
     switch (event.kind) {
@@ -438,7 +441,7 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
       }
       case 'test': {
         const { command, exit, cannotStart, none, passed, failed, tail } = event.data;
-        const step = approved ? 'Merging' : 'Test';
+        const step = approved ? 'Merged' : 'Test';
         if (none) {
           add(at, step, 'note', [RELAY], [words('ran no tests: this project has none')]);
         } else if (cannotStart) {
@@ -474,11 +477,15 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
       case 'merge': {
         const { step, commit, files, text } = event.data;
         if (step === 'merged') {
-          add(at, 'Merging', 'added', [RELAY], commit ? [words('added it to the project as '), { commit: commit.slice(0, 7) }, ...(files?.length ? [words(` · ${filesWord(files.length)}`)] : [])] : [words('added it to the project')], null, commit ? { commit } : {});
+          add(at, 'Merged', 'added', [RELAY], commit ? [words('added it to the project as '), { commit: commit.slice(0, 7) }, ...(files?.length ? [words(` · ${filesWord(files.length)}`)] : [])] : [words('added it to the project')], null, commit ? { commit } : {});
         } else if (step === 'nothing') {
-          add(at, 'Merging', 'added', [RELAY], [words('found all of it in the project already')]);
+          add(at, 'Merged', 'added', [RELAY], [words('found all of it in the project already')]);
+        } else if (step === 'put_up') {
+          add(at, 'Merged', 'note', [RELAY], [words(`opened pull request${event.data.number ? ` #${event.data.number}` : ''} instead of merging: the project's own checks decide${event.data.url ? ` · ${event.data.url}` : ''}`)]);
+        } else if (step === 'pr_closed') {
+          add(at, 'Merged', 'failed', [RELAY], [words(text ?? 'its pull request was closed without being merged')]);
         } else if (step !== 'started') {
-          add(at, 'Merging', 'note', [RELAY], [words(step === 'clash' ? `a clash with work merged before it${files?.length ? `, in ${files.slice(0, 3).join(', ')}` : ''}, could not be settled` : step === 'tests_failed' ? 'the tests fail on the merged result' : (text ?? 'could not merge it yet'))], step === 'tests_failed' && text ? { text: `\`\`\`\n${text.slice(-1500)}\n\`\`\`` } : null);
+          add(at, 'Merged', 'note', [RELAY], [words(step === 'clash' ? `a clash with work merged before it${files?.length ? `, in ${files.slice(0, 3).join(', ')}` : ''}, could not be settled` : step === 'tests_failed' ? 'the tests fail on the merged result' : (text ?? 'could not merge it yet'))], step === 'tests_failed' && text ? { text: `\`\`\`\n${text.slice(-1500)}\n\`\`\`` } : null);
         }
         break;
       }

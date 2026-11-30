@@ -1,6 +1,7 @@
 import { SIDE_REQUESTS } from '../../shared/contracts/slices';
 import type { MilestoneRelease } from '../../shared/contracts/plan';
 import type { CommandRunner } from '../commands/CommandRunner';
+import { milestoneAllMerged } from '../core/sliceLog';
 import type { GitRunner } from '../git/Git';
 import type { RoadmapMilestone } from '../slices/Milestones';
 import type { ProjectState } from '../store/ProjectState';
@@ -177,7 +178,8 @@ export class Releases {
       const tags = this.deps.tagOf(project, milestones.map((milestone) => milestone.key));
       for (const milestone of milestones) {
         const slices = milestone.slices.map((specPath) => ({ specPath, merged: this.deps.slice(project, specPath) }));
-        const complete = slices.length > 0 && slices.every((slice) => slice.merged);
+        // (the one rule for "its last slice is merged", whichever way its slices were built: `milestoneAllMerged`)
+        const complete = milestoneAllMerged(slices.map((slice) => (slice.merged ? 'merged' : 'planned')));
         const record = this.get(project, milestone.key);
         if (!complete) {
           // (a slice was added to it since: it is not ready as it stands)

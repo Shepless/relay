@@ -34,7 +34,7 @@ Relay's own tools never wait for another agent. A call returns at once; you end 
 - A slice, once started, is built by Relay itself: the Coder builds it and writes the tests that prove its checks, Relay runs the tests, and a check sized to the change looks at it. You do not start its build, tests or review; you are told when it is done or needs something. Relay runs the project check itself; do not run the full check yourself when it will.
 - A mock-up to look at before a build: save_design; a written report: write_report. Both are kept in Relay's records for the project, not in the project, so they need no slice.
 - Research, a diagnosis or a design question for another agent: run_create, then task_create, then worker_start. Its report arrives as a message. In a chat with the user, those helpers only look and answer; a change they find is needed becomes a slice.
-- A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
+- A task you were given: finish it the way the task says. A slice Relay gave you to build ends when your reply does; a check Relay gave you ends with one call of the verdict tool. Any other task is reported exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
 - Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). It is added at once: nothing waits for anyone to accept it.
 - A question for the user: ask_user. A decision that blocks a task: gate_create.
 - What was said earlier in your own chat, when you no longer hold it (you may be started fresh in a long chat, with a hand-over note): chat_history reads it back, by words or the latest messages before the fresh start. Look it up rather than ask the user to repeat themselves.
@@ -47,7 +47,7 @@ Relay keeps the project's roadmap, and you can work it from a chat with the user
 - The running product: product_run. The project's tests, on a slice's work, a milestone's combined work or the project as it is: tests_run. What git holds: git_status. Knowledge topics and how each stands: knowledge_status. What Relay noticed going wrong with itself: relay_health.
 - Something for the user to look at (a mock-up, a page, a picture, a document): show_file shows it to them in Relay, as a line in your reply that opens it (it does not open by itself: say "I've shown you …"). Do it yourself the moment it is ready; never tell them to run a command or open a path, and never give them a command to run that you can run yourself.
 When the user asks for something these tools do ("add a slice for X", "that one is fixed, try it again", "run it"), do it with the tool and say in a line what you did. Do not ask them to click a button you can press.
-If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, consult, signoff_spec or submit_result, those are gone: use the tools above (spec_signoff_start for a spec sign-off).
+If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, consult, signoff_spec or submit_result, those are gone: use the tools above. Nobody signs a plan off: one with its checks written is ready to build.
 End every turn with a short "Requested → Done" summary.
 </relay-tools>`;
 
@@ -60,6 +60,27 @@ function readText(file: string): string {
 }
 
 /** What the engine is given wherever it runs, besides what the shared code reads for itself (agents, knowledge, roadmap). */
+/**
+ * How a slice's plan says it is built: its title, what it is for (its outcome), the paths it may change (its own,
+ * else its roadmap line's), the reviewers Lead named in it, and what Relay wrote on it (`follows`, `reverts`,
+ * `restore-data`). Read through the one reader of plans (`readSliceSpec`, `loadWorkspaceRoadmap`): from Relay's store
+ * for a project whose plan was moved there, from its files for any other.
+ */
+export function slicePlanOf(root: string, specPath: string): ReturnType<NonNullable<RuntimeDeps['slicePlan']>> {
+  const spec = readSliceSpec(root, specPath);
+  if (typeof spec === 'string') {
+    return undefined;
+  }
+  const listed = (() => {
+    try {
+      return loadWorkspaceRoadmap(root).milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.specPath === specPath.replace(/\\/g, '/'));
+    } catch {
+      return undefined;
+    }
+  })();
+  return { title: spec.title || listed?.title, ...(spec.outcome ? { outcome: spec.outcome } : {}), ...(spec.follows ? { follows: spec.follows } : {}), lanes: spec.lanes.length ? spec.lanes : (listed?.lanes ?? []), reviewers: spec.reviewers, ...(spec.reverts ? { reverts: spec.reverts } : {}), ...(spec.restoreData ? { restoreData: spec.restoreData } : {}) };
+}
+
 export interface RuntimeDepsOptions {
   storePath: string;
   log: RuntimeLog;
@@ -179,22 +200,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
           return { spec: spec.bodyHash, verifier: '', results };
         },
       },
-      // How a slice's plan says it is built: the paths it may change (its own, else its roadmap line's), the reviewers the
-      // Lead named in it, and its title
-      slicePlan: (root, specPath) => {
-        const spec = readSliceSpec(root, specPath);
-        if (typeof spec === 'string') {
-          return undefined;
-        }
-        const listed = (() => {
-          try {
-            return loadWorkspaceRoadmap(root).milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.specPath === specPath.replace(/\\/g, '/'));
-          } catch {
-            return undefined;
-          }
-        })();
-        return { title: spec.title || listed?.title, ...(spec.outcome ? { outcome: spec.outcome } : {}), ...(spec.follows ? { follows: spec.follows } : {}), lanes: spec.lanes.length ? spec.lanes : (listed?.lanes ?? []), reviewers: spec.reviewers, ...(spec.reverts ? { reverts: spec.reverts } : {}), ...(spec.restoreData ? { restoreData: spec.restoreData } : {}) };
-      },
+      // How a slice's plan says it is built (`slicePlanOf`): asked by whatever builds it, the old loop and the new core's pipeline alike
+      slicePlan: slicePlanOf,
       // Reviewers approved a spec: it is marked as agreed, unless it was edited after they read it
       specApproved: ({ root, specPath, specText }) => {
         const problem = agreeSpec(root, specPath, specText);

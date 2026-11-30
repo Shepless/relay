@@ -71,7 +71,16 @@ export function waitsToBuild(core: CoreView | undefined | null): string | undefi
   if (!core?.on || !core.need) {
     return undefined;
   }
-  return core.baseline?.state === 'failed' ? 'waiting until the project can be built: see Relay’s note' : 'waiting until Relay has checked the project can be built';
+  return heldToBuild(core);
+}
+
+/**
+ * The same two sentences for a slice that is already under way and that its pipeline holds for the baseline (its
+ * tests could not be run in its copy, or fail on the project as it is): it waits for one of the two whatever the
+ * project's need says this minute, since the baseline is being run again.
+ */
+export function heldToBuild(core: CoreView | undefined | null): string {
+  return core?.baseline?.state === 'failed' ? 'waiting until the project can be built: see Relay’s note' : 'waiting until Relay has checked the project can be built';
 }
 
 /** A list of files in a line: the first five, a file in the same folder as the one before it by its name alone, then "and 3 more". */

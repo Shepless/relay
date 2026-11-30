@@ -9,6 +9,7 @@ import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, mil
 import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import { planFiles } from '../roadmap/PlanFiles';
 import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
+import { switchExisting, type SwitchDeps, type SwitchOutcome } from './switchOver';
 import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
 import { hadLastWord } from '../roadmap/Finished';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
@@ -1502,6 +1503,17 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (root && store.moved(root)) {
         store.writePages(root);
       }
+    },
+    /**
+     * A project Relay already has, switched to the new core by itself when it is proven safe to (`switchExisting`):
+     * asked once at engine start, and it does nothing while `SWITCH_EXISTING` is false.
+     */
+    switchOver(options: Pick<SwitchDeps, 'enabled' | 'everyMs' | 'closing'> = {}): Promise<SwitchOutcome> {
+      const root = rootOf();
+      if (!root) {
+        return Promise.resolve('off');
+      }
+      return switchExisting({ runtime, root, move: () => store.move(root), back: () => void store.back(root), lead, log: log ?? { info: () => undefined, warn: () => undefined }, changed, ...options });
     },
     /** Whether this project's plan is in Relay's store. */
     planInStore(): boolean {

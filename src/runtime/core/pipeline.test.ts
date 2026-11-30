@@ -111,7 +111,7 @@ suite('The new core: a slice read from its event list (pure rules)', () => {
     assert.equal(progressOf(events.slice(0, 6)), 'Relay is running the tests');
     assert.deepEqual(
       activityOfLog(events).map((entry) => `${entry.step} | ${entry.actors.map((actor) => actor.name).join(', ')} ${entry.text}`),
-      ['Build | Relay handed the build to Coder', 'Build | Coder built it · 2 files +6 −0', 'Test | Relay ran npm test · 12 passed', 'Check: Small | Critic approved', 'Merging | Relay added it to the project as abc1234 · 2 files'],
+      ['Build | Relay handed the build to Coder', 'Build | Coder built it · 2 files +6 −0', 'Test | Relay ran npm test · 12 passed', 'Check: Small | Critic approved', 'Merged | Relay added it to the project as abc1234 · 2 files'],
     );
   });
 
@@ -228,7 +228,7 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(view.value[0].core?.state, 'merged');
     assert.match(view.value[0].core?.proof ?? '', /^tests passed · Small check: Critic approved · merged as [0-9a-f]{7}$/);
     const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
-    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merging']);
+    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged']);
     // The tests ran in the build copy, then on the merged result: never in the project folder
     assert.equal(tests.calls.some((call) => call.cwd === repo), false);
   });
@@ -314,7 +314,9 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(runtime.newCore.baselineOf(repo)?.state, 'failed', 'the baseline was run again, and says so');
     assert.deepEqual(kinds().filter((kind) => /^(test|build|held)/.test(kind)), ['build:build', 'test:cannot start', 'held:baseline'], kinds().join(' '));
     assert.equal(record()?.state, 'checking', 'it is where it is, not failed');
-    assert.match(runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).detail, /^Waiting for the baseline\. The project's tests could not be run in its copy: `npm test` could not start\./);
+    // (its line is the one a slice waiting to start has; what holds it, whole, is its event list's)
+    assert.equal(runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).detail, 'waiting until the project can be built: see Relay’s note');
+    assert.match(runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>).core?.held?.text ?? '', /^Waiting for the baseline\. The project's tests could not be run in its copy: `npm test` could not start\./);
     assert.deepEqual(questions(), [], 'nobody is asked about a slice for what is the project\'s set-up');
     assert.equal(fs.existsSync(path.join(path.dirname(repo), 'records', 'rules.md')), false, 'no test command was looked for or written from inside a slice');
     // The project's set-up is put right (here: the command runs again), and the baseline passes

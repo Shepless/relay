@@ -56,6 +56,12 @@ const EVERY = new Set(['read', 'search', 'fetch', 'execute']);
  * command run, from the agents' chats while they are kept) are entries of kind 'step', placed before the entry they
  * led to. Agents' thinking is never in it.
  */
+/** The first line of a slice's Activity, the same whichever way it is built: the plan it was built from, as written, with how many checks. */
+export function planTaken(at: number, plan: { text: string; checks: number }): ActivityEntry {
+  const parts = [words(`took the plan as written${plan.checks ? ` · ${plan.checks} check${plan.checks === 1 ? '' : 's'}` : ''}`)];
+  return { at, step: 'Plan', try: 1, kind: 'plan', actors: [RELAY], parts, text: plainOf(parts), detail: plan.text.trim() ? { text: plan.text } : null, links: {} };
+}
+
 export function activityOf(deps: ActivityDeps, project: string, specPath: string, plan?: { /** The plan as it was built from (markdown). */ text: string; checks: number; /** Its checks, by number, with the proof each asks for. */ items?: { n: number; text: string; proof?: string }[] }): ActivityEntry[] {
   const { store, journal, sliceRecords, fileChanges } = deps;
   const record = sliceRecords.get(project, specPath);
@@ -76,7 +82,7 @@ export function activityOf(deps: ActivityDeps, project: string, specPath: string
     const lead = journal.getSession(run.coordinatorSessionId);
     const loops = store.listLoops(run.id).filter((loop) => loop.kind === 'review_loop');
     if (index === 0 && plan) {
-      add({ at: run.createdAt, step: 'Plan', kind: 'plan', actors: [RELAY], parts: [words(`took the plan as written${plan.checks ? ` · ${plan.checks} check${plan.checks === 1 ? '' : 's'}` : ''}`)], detail: plan.text.trim() ? { text: plan.text } : null });
+      add(planTaken(run.createdAt, plan));
     }
     const tasks = store.listTasks(run.id).sort((a, b) => a.createdAt - b.createdAt);
     const builds = tasks.filter((task) => task.role === 'build');

@@ -56,8 +56,9 @@ export interface SliceRecordsDeps {
   /**
    * The new core (docs/plans/relay-core.md, rule 2): for a slice whose life is its event list, where it is as these
    * records show it (`shownAs`) and what its view adds, both read from that list. Undefined for any other slice.
+   * `waits`: for one held for the baseline, the end of its line (`heldToBuild`, the sentence a waiting slice has).
    */
-  ofCore?(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null } | undefined;
+  ofCore?(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; waits?: string } | undefined;
 }
 
 /**
@@ -621,18 +622,21 @@ export class SliceRecords {
     const core = this.deps.ofCore?.(record);
     if (core) {
       const working = record.state === 'building' || record.state === 'checking' || record.state === 'reviewing' || record.state === 'merging';
-      const line = core.view.held?.text ?? core.view.line;
+      // (held for the baseline: the sentence a slice waiting to start has; stopped by the owner: its word says it all, as for any stopped slice)
+      const line = core.view.held?.kind === 'baseline' && core.waits ? core.waits : core.view.held?.kind === 'stopped' ? '' : (core.view.held?.text ?? core.view.line);
+      // (its pull request was closed without being merged: the owner's choice between building it again and dropping it)
+      const closed = pullRequest?.state === 'closed';
       return {
         ...record,
         ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}),
         live,
-        progress: working ? { stage: record.state as 'building' | 'checking' | 'reviewing' | 'merging', doing: core.view.held ? `${core.view.held.text} ${core.view.held.will}`.trim() : live ?? (core.view.line || null), since: core.view.times.startedAt ?? record.updatedAt } : null,
+        progress: working ? { stage: record.state as 'building' | 'checking' | 'reviewing' | 'merging', doing: core.view.held ? (core.view.held.kind === 'baseline' && core.waits ? core.waits : `${core.view.held.text} ${core.view.held.will}`.trim()) : live ?? (core.view.line || null), since: core.view.times.startedAt ?? record.updatedAt } : null,
         workChat: chat,
         detail: record.state === 'done' ? (record.mergeCommit ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}` : 'merged') : record.state === 'failed' ? '' : line,
         tries: core.view.tries.builds ? { n: core.view.tries.builds, of: Math.max(core.view.tries.builds, 3) } : null,
-        retry: record.state === 'failed' ? 'merge' : null,
+        retry: record.state === 'failed' ? (closed ? 'build' : 'merge') : null,
         sentBack: [],
-        failure: record.state === 'failed' ? { owner: null, branch: null, again: 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
+        failure: record.state === 'failed' ? { owner: closed ? 'closed' : null, branch: null, again: closed ? 'Building it again starts from its plan as it stands now, and puts up a new pull request.' : 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
         core: core.view,
       };
     }

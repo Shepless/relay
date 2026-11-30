@@ -36,6 +36,17 @@ interface Flag {
   main?: string;
 }
 
+/**
+ * Whether a project Relay already has is switched to the new core by itself at engine start, once, when it is proven
+ * safe to (`switchExisting` in src/plan/switchOver.ts: its baseline passes with the flag still off, and its plan
+ * moves into the store reading exactly as its files do). False: nothing is switched, and nothing is said.
+ */
+export const SWITCH_EXISTING = false;
+/** Projects never switched by themselves, whatever any setting says: matched on the folder's own name (the owner, 2026-11-29). */
+export const NEVER_SWITCH = ['argus'];
+/** Whether a project is one of those: its folder's name holds one of the names, in any case. */
+export const neverSwitched = (project: string): boolean => NEVER_SWITCH.some((name) => path.basename(path.resolve(project)).toLowerCase().includes(name.toLowerCase()));
+
 const FLAG = 'newCore:';
 /** Slices allowed to build while the baseline fails: the ones made to fix it. */
 const EXEMPT = 'newCore.exempt:';
