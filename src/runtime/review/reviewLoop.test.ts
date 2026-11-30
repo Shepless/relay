@@ -1969,7 +1969,11 @@ suite('Review loop, checks and receipts', function () {
   test('work whose tests failed once combined is tested again before any later attempt to add it; a merge of the user\'s own is never touched', async () => {
     world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'second\n' } }, report({ files: ['b.txt'] })] };
     // Both builds pass their own tests; combined with the first, the second fails once, then passes
-    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 1, tail: '  1 failing\n' }, { code: 0, tail: '  9 passing\n' }]);
+    // (by copy, not by the order of the runs: the two builds run side by side, and the first may be tested again
+    // combined with what Relay committed of its own records meanwhile)
+    const second = new ScriptedCommands([{ code: 0 }, { code: 1, tail: '  1 failing\n' }, { code: 0, tail: '  9 passing\n' }]);
+    const first = new ScriptedCommands([{ code: 0 }]);
+    world.commands = { run: (input) => (/[\\/]add-b-[^\\/]*$/.test(input.cwd) ? second : first).run(input) };
     world.permissions = 'auto';
     runtime = await world.start();
     const lead = await open();

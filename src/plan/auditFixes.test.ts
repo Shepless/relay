@@ -222,7 +222,10 @@ suite('The audit of v2.0.0, fixed: a slice of the new core, end to end', functio
     // 6. Its proof is its event list's, on the done card and in its receipt; no per-check ruling is shown
     const slice = sliceOf(plan, spec);
     assert.match(slice?.delivered?.proof ?? '', /^tests passed · Small check: Reviewer approved · merged as [0-9a-f]{7}$/);
-    const receipt = fs.readFileSync(path.join(records, 'reports', 'slice-01-the-parser.md'), 'utf8');
+    // (the receipt is written as the slice ends, which may be just after it is ticked)
+    const receiptFile = path.join(records, 'reports', 'slice-01-the-parser.md');
+    await waitFor('the slice\'s receipt', () => fs.existsSync(receiptFile), 20000);
+    const receipt = fs.readFileSync(receiptFile, 'utf8');
     assert.match(receipt, /Proof: +tests passed · Small check: Reviewer approved · merged as [0-9a-f]{7}/);
     assert.doesNotMatch(receipt, /not ruled on|not reviewed|Tries:/);
     const item = await runtime.relayActions?.item({ sessionId: 'x', agent: 'Lead', chat: 'Lead' }, { slice: spec });
@@ -302,6 +305,8 @@ suite('The audit of v2.0.0, fixed: a slice of the new core, end to end', functio
     for (let n = 0; n < 5; n++) {
       runtime.sliceRecords.sync();
     }
+    // (removed once it is: waited for, then a moment more for a second removal, which must not come)
+    await waitFor('the earlier copy to be removed', () => removed.length > 0, 20000);
     await new Promise((resolve) => setTimeout(resolve, 400));
     assert.deepEqual(removed, [earlier?.worktreeId], 'the earlier copy, removed once');
   });

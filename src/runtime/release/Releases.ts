@@ -258,7 +258,10 @@ export class Releases {
         return null;
       };
       const released = async (version: string | null, already: string | null): Promise<string | null> => {
-        const commit = firstLine((await git.run(project, ['rev-parse', '--short', 'HEAD'])).stdout) || null;
+        // (what its tag names, when it has one: Relay may commit its own records to the project just after a release,
+        // and then the head is no longer what was released)
+        const tagged = version ? await git.run(project, ['rev-parse', '--short', `${version}^{commit}`]) : undefined;
+        const commit = firstLine((tagged?.code === 0 ? tagged : await git.run(project, ['rev-parse', '--short', 'HEAD'])).stdout) || null;
         record = this.set(record, { state: 'released', version, releasedAt: this.deps.core.clock.now(), commit, output: null, found: null, safe: null, already });
         log.info('release.released', { milestone, byItself });
         if (byItself) {

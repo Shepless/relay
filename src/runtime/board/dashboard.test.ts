@@ -272,9 +272,11 @@ suite('Dashboard', () => {
     const times: number[] = [];
     let dashboard = buildDashboard(journal, orchestration, []);
     for (let n = 0; n < 5; n++) {
-      const began = performance.now();
+      // (the processor time of this process, not the clock's: tests running side by side share the machine)
+      const began = process.cpuUsage();
       dashboard = buildDashboard(journal, orchestration, []);
-      times.push(performance.now() - began);
+      const used = process.cpuUsage(began);
+      times.push((used.user + used.system) / 1000);
     }
     core.get = get;
     core.all = all;

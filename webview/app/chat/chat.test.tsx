@@ -1,4 +1,3 @@
-import { performance } from 'node:perf_hooks';
 import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
@@ -527,10 +526,12 @@ suite('Chat rendering from journal fixtures', () => {
       ordinal += 5;
     }
     assert.equal(items.length, 5000);
-    const from = performance.now();
+    // (the processor time of this process, not the clock's: tests running side by side share the machine)
+    const from = process.cpuUsage();
     const blocks = buildTranscript(turns, items);
     const html = renderToStaticMarkup(<>{blocks.map((block) => <TurnView key={block.turn?.id} block={block} actions={{ ...actions, agent: 'Lead' }} />)}</>);
-    const ms = performance.now() - from;
+    const used = process.cpuUsage(from);
+    const ms = (used.user + used.system) / 1000;
     assert.equal(blocks.length, 1000);
     assert.ok(html.length > 0 && ordinal === 5000);
     assert.ok(ms < 1500, `drawing the chat took ${Math.round(ms)} ms`);

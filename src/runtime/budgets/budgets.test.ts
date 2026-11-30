@@ -1,5 +1,4 @@
 import * as assert from 'node:assert/strict';
-import { performance } from 'node:perf_hooks';
 import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
@@ -9,6 +8,8 @@ import { buildDashboard } from '../board/dashboard';
  * Budgets (design, section 12): Relay stays quick with a long history. A workspace with 200 chats,
  * each with helpers and a finished job, and one chat with 5,000 entries. Each budget is ten to twenty
  * times what this took when it was written (32 ms, 2 ms and 11 ms on a laptop), so it fails on a real slowdown, not on a busy machine.
+ * What is timed is the processor time Relay's own process spent, not the time on the clock: tests running side by side
+ * share the machine, and their work is not Relay's.
  */
 suite('Budgets', function () {
   this.timeout(120000);
@@ -23,9 +24,10 @@ suite('Budgets', function () {
     return (outcome as { ok: true; value: T }).value;
   };
   const timed = <T>(work: () => T): { value: T; ms: number } => {
-    const from = performance.now();
+    const from = process.cpuUsage();
     const value = work();
-    return { value, ms: performance.now() - from };
+    const used = process.cpuUsage(from);
+    return { value, ms: (used.user + used.system) / 1000 };
   };
 
   /** A chat with `turns` replies, each with a message in, some steps, and a message out. */
@@ -82,9 +84,10 @@ suite('Budgets', function () {
     fill(runtime, 'long', 1000);
     assert.equal(runtime.journal.listItems('long').length, 5000);
     await runtime.request('session.transcript', { sessionId: 'long' });
-    const from = performance.now();
+    const from = process.cpuUsage();
     const answer = await runtime.request('session.transcript', { sessionId: 'long' });
-    const ms = performance.now() - from;
+    const used = process.cpuUsage(from);
+    const ms = (used.user + used.system) / 1000;
     assert.equal(answer.ok && answer.value.items.length, 5000);
     assert.ok(ms < 200, `reading the chat took ${Math.round(ms)} ms`);
   });

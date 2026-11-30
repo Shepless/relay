@@ -187,7 +187,10 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
     write('up.sh', 'sleep 0.3');
     write('run.sh', '');
     const second = runs.start(project, 'main');
-    await sleep(150);
+    // (the next start is under way once the first is stopped: waited for, not given a moment)
+    for (const deadline = Date.now() + 10_000; (runs.view(project).run?.start?.beganAt ?? 0) <= (start?.beganAt ?? 0) && Date.now() < deadline; ) {
+      await sleep(10);
+    }
     assert.equal(runs.view(project).run?.start?.lastGoodMs, start?.tookMs, 'the last good start\'s time');
     await second;
   });

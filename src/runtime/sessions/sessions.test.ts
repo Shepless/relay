@@ -906,8 +906,12 @@ suite('Sessions on the fake runner', function () {
     await runtime.sessions.settled(quiet.id);
     value(runtime.sessions.answer(quiet.id, review()?.itemId as string, { optionId: 'keep' }));
     await waitFor('nothing left to review', () => runtime.journal.getSession(quiet.id)?.state === 'idle');
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const pending = await runtime.request('session.changes', { sessionId: quiet.id });
+    // (Keep moves the chat's starting point after the card is answered, file by file: asked until it has, not after a pause)
+    let pending = await runtime.request('session.changes', { sessionId: quiet.id });
+    for (const deadline = Date.now() + 20000; pending.ok && pending.value.files.length && Date.now() < deadline; ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      pending = await runtime.request('session.changes', { sessionId: quiet.id });
+    }
     assert.deepEqual(pending.ok && pending.value.files, []);
     assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'changed again\n');
 
