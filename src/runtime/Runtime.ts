@@ -1534,7 +1534,15 @@ export class Runtime {
         // (an empty title goes back to what was first asked)
         return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), title: params.title.trim().slice(0, 80) } }) : undefined;
       },
-      'session.close': (params) => sessions.close(params.sessionId),
+      // (a chat that stopped with a problem or was cut off has no agent to close: closing it leaves it as it is, so it
+      // is no longer asked about)
+      'session.close': async (params) => {
+        const closed = await sessions.close(params.sessionId);
+        if (closed.ok && this.settleChat(params.sessionId, DISMISS.closed)) {
+          return ok(journal.getSession(params.sessionId) as Session);
+        }
+        return closed;
+      },
       'session.resume': (params) => sessions.resume(params.sessionId),
       'session.signIn': (params) => sessions.signIn(params.sessionId, params.methodId),
       'session.setDraft': (params) => {
