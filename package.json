@@ -2,7 +2,7 @@
   "name": "relay",
   "displayName": "Relay",
   "description": "Your own agent team in VS Code: Claude, Antigravity and other agents that hand work to each other, on your own subscriptions.",
-  "version": "2.1.6",
+  "version": "2.1.7",
   "publisher": "shepless",
   "enabledApiProposals": [],
   "license": "MIT",
