@@ -217,6 +217,13 @@
           "maximum": 60,
           "description": "Minutes the project's full test run may take. Relay times it while nothing is being built; over budget, it files one Side Request to bring it back under."
         },
+        "relay.tests.runsAtOnce": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 8,
+          "description": "How many of Relay's own test runs (a slice's tests, the tests of a merged result, a project's baseline) may run at once on this computer, across every project. The others wait their turn, and say so. 0: decided by the computer (one on 12 cores or fewer, two above)."
+        },
         "relay.plan.buildAtOnce": {
           "type": "number",
           "default": 3,

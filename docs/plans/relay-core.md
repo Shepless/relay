@@ -91,7 +91,7 @@ A slice has six states and no others:
 | Building | makes the build copy, starts the builder with the plan and the knowledge for its files | the builder's turn ends and the copy differs from where it started | no change after 2 tries: Relay asks Lead to re-plan, once; then one plain question |
 | Testing | runs the project's test recipe in the copy | exit code 0 | output goes back to the builder (3 tries); a recipe that cannot run is the baseline's fault, not the slice's (rule 4) |
 | Checking | starts the reviewers the change's size asks for | each gives one verdict field: approve, approve with small fixes, changes needed | changes go back to the builder; 2 rounds, then Lead re-plans |
-| Merged | merges in a copy, runs the tests on the result, moves the folder forward | the folder is at the new commit | a clash goes to the builder in the copy; never to the owner |
+| Merged | merges in a copy, runs the tests on the result, moves the folder forward: Relay's code only, under the merge lock, first come first served | the folder is at the new commit | the merged result's tests run once more on the same tree (a flaky test passes); failing twice, or a clash, the lock is given back at once and the slice goes back to Building in its own copy with main brought in, then to the back of the queue; never to the owner (2026-11-30) |
 | Released | runs the release recipe (rule 7) | the recipe exits 0 | said plainly, with what Relay tried |
 
 - Relay decides every move from what it measures: the diff, an exit code, one verdict field.

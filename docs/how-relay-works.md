@@ -515,25 +515,58 @@ A squash is used, and not a merge commit or a rebase, because it gives main exac
 the slice's own history was (its tries, a clash settled in its copy), keeps main a straight line the folder can
 always be fast-forwarded along, and makes Revert a plain `git revert` of one commit.
 
-When it does not go through (`Runtime.landCore`):
+**The merge lock and the merge queue.** One merge at a time per project (`Runtime.land`, the `landing` chain), in an
+explicit queue (`mergeQueue`, `inTurn`): first come, first served, a milestone's merge in the same line. A slice
+takes its place only once no agent works in its copy and its one commit message is worded (`quietCopy`,
+`subjectFirst`): **a slice never holds the merge lock while an agent works.** Under the lock, merging is Relay's
+code only (`Runtime.landPipeline`): bring main in, test the merged result, fast-forward. tiktok, 2026-11-30: a
+slice whose merged result failed one test held the lock for 17 minutes while its builder looked into it, and the
+next approved slice sat frozen behind it.
 
-- **A clash** goes to the slice's builder, in its copy: main is brought into the copy with the clash left marked,
-  the builder settles it (`settleClash`), and the merge is worked out again. Never to the owner. A clash that was
-  settled is a line in the slice's list ("it changes notes/notes.js, which work merged before it changed too:
-  Coder settled the clash in its own copy"; `Pipeline.mergeNoted`).
-- **Tests that fail on the merged result** go to the builder with the output, in its copy brought up to date on
-  main first (`repair`), twice. Then the slice says so, with the output and what was tried.
-- **Both are steps of the pipeline like the build itself** (`Runtime.coreStepFor`): the builder's reply ending is
-  the signal, and nothing has to be reported. Whether the clash is settled is measured (`Worktrees.settled`);
-  whether the failure is fixed is the tests, run again. What the builder said is its account, nothing more.
+When it does not go through, for a slice of the pipeline (`Runtime.landPipeline`, `Pipeline.giveWay`):
+
+- **Tests that fail on the merged result are run once more on the same tree** before anyone is called (a test
+  event marked `merged` and `rerun`). It is a different tree from the slice's own passing run, so a failure there
+  is often another heavy run on the same cores. Passing then, it is merged, with the one flaky note
+  (`flakyNote`: "flaky: "test_x" failed, then passed when run again on the same files (on the merged result)").
+- **Failing twice, it gives way**: the lock is given back at once (`gaveWay: 'tests'`; nothing is recorded against
+  its merge), the next slice in the queue merges straight away, and the slice goes back to Building in its own
+  copy (`state` with `from: 'merge'`). Relay brings main into the copy first (`Pipeline.backInCopy`,
+  `Worktrees.sync`), and its builder is given the failing tests by name, as the merged result's, run twice
+  (`buildBrief`). Its own tests pass again (on the copy as it now is): its check stands, and it joins the **back**
+  of the queue (unless it is the only one).
+- **A clash gives way the same way** (`gaveWay: 'clash'`): the lock is given back first, main is brought into its
+  copy with the clash left marked (`sync` with `keep`), and its builder settles it there as a step of its own
+  (`clash`). Whether it is settled is measured (`Worktrees.settled`), never taken from what it said; settled, it is
+  a line in the slice's list ("it changes notes/notes.js, which work merged before it changed too: Coder settled
+  the clash in its own copy"), then its tests, then the queue. Not settled: the one question.
+- **Said in the list**: "merge: gave way (its merged result failed) · back to building" (a `merge` event, step
+  `gave_way`, under Merged in its Activity). After `LIMITS.gaveWay` (3) goes in one go, the one question. A
+  failure main shows without it is the recipe's (`recipeAtFault`), not the slice's.
+- A job of the new core that is no slice of the pipeline keeps the older way (`Runtime.landCore`): its builder
+  settles a clash (`settleClash`) or fixes a failure (`repair`) in its copy while the merge waits, twice.
 - **A merged result that passed is not tested again** when a later go works out exactly the same result (the
   merge was held for a backup, and nothing moved meanwhile): the pass stands (`MergeInput.passed`), and only the
   backup is tried again.
 - **Every run of the tests on the merged result is in the slice's list** (a `test` event marked `merged`;
   `Pipeline.mergeTested`), under Merging in its Activity ("Relay ran `npm test` on the merged result · 61
   passed"). It is not one of the builder's three tries.
-- **Who looked when they failed there is in the list too**: a note between the run that failed and the run that
-  passed, with the builder's name and the first line of what it found (`Pipeline.mergeNoted`).
+- **Where the time went is in the list**: a wait for the merge lock (a `merge` event, step `waiting_lock`, with whom it waits
+  after) and for a test slot (step `waiting_slot`), each written when it begins and again with its length when it ends;
+  and each of the merge's own steps with how long it took (`merge_step`: tidied, combined, tested, moved). While a
+  wait lasts it is the slice's line ("waiting for the tests of M2 11 to finish", "waiting to merge after M2 11"),
+  once over a line of its Activity ("waited 3 min for the tests of M2 11 to finish"), and its times count it
+  (`timesOf`: `waitingMerge`, `waitingTests`).
+
+**Heavy test runs take turns on this computer** (`TestSlots`, `src/runtime/core/testSlots.ts`). Relay runs at most N
+of its own test runs at once across every project the app has open: a slice's tests in its copy
+(`Pipeline.testing`), the tests of a merged result, and a baseline's (`NewCore`). The others wait their turn, first
+asked first served, and the waiting slice's line says what for ("waiting for the tests of M2 11 to finish", with
+the project's name when the run is another project's; a baseline's step line says the same). The limit is the
+app's, kept by the main process as the warm-chat limit is (`SlotQueue`; each engine asks through `EngineTestSlots`
+in `src/app/engine/testSlots.ts`, and an engine that stops lets go of its own). N is the setting
+`tests.runsAtOnce`; 0, the default, is decided by the computer (`runsAtOnce`: one on 12 cores or fewer, two above).
+An agent's own test commands are not counted.
 - **A merge copy that cannot be made ready** (an install that fails) is the recipe's fault, not the slice's: the
   slice's work is kept, and the baseline is run again.
 
@@ -1098,7 +1131,10 @@ added to a screen.
 | Where the Roadmap opens: at 100% on the milestone under way (the first with slices not all in; else the next to plan; else the last), what is above it in view when both fit | `openedOn` and `readingAt` in `webview/app/shell/Roadmap.tsx` | The Roadmap as it opens, and "Milestone" beside the zoom |
 | Whether Relay's new core is on for a project, and its main branch | `NewCore.on` and `NewCore.mainOf` in `src/runtime/core/NewCore.ts` (`project_state`, key `newCore:<folder>`); first said by `decideDefault` | Everything below; Settings › General ("Relay's new core"); the plan's `core` |
 | Whether a chat may change files in the project folder (new core: never) | `NewCore.looksOnly`; what is put back after a reply by `watchFolder` in `src/runtime/core/seal.ts` | `SessionManager` (the chat's access level, the check after each reply), the AI tool's own mode, Relay's tools (`readOnly`) |
-| How a slice's work reaches the project folder (new core): the folder put right, outside changes committed, the merge worked out and tested in a merge copy, the folder moved forward in one step | `mergeSlice` in `src/runtime/core/merge.ts`; who is asked when it does not go through, `Runtime.landCore` | `Runtime.land` (the run's `landing`, as before) |
+| How a slice's work reaches the project folder (new core): the folder put right, outside changes committed, the merge worked out and tested in a merge copy, the folder moved forward in one step | `mergeSlice` in `src/runtime/core/merge.ts`; for a slice of the pipeline, Relay's code only under the lock (`Runtime.landPipeline`); for any other job, who is asked when it does not go through, `Runtime.landCore` | `Runtime.land` (the run's `landing`, as before) |
+| The merge lock and the order of the merge queue: one merge at a time per project, first come first served (a milestone's merge in the same line), one that comes back joining at the back; never held while an agent works (it is joined only once no agent works in the copy and the commit message is worded) | `Runtime.land`, `inTurn` (`mergeQueue`), `quietCopy`, `subjectFirst` | Every merge; the waiting slice's `waiting_lock` events (`Pipeline.waited`) |
+| What a slice does when its merged result fails or clashes: run once more on the same tree (passing: merged, with the flaky note), else it gives the lock back at once and goes back to Building in its own copy with main brought in (failing tests named, or the clash left marked), then its tests and the back of the queue; `LIMITS.gaveWay` goes, then the one question | `Runtime.landPipeline` (the rerun, `flakyNote`, `gaveWay`); `Pipeline.giveWay`, `backInCopy`, `buildBrief`; `gaveWayOf` | The slice's list (`merge` step `gave_way`, "merge: gave way (its merged result failed) · back to building"), its line (`progressOf`) |
+| How many of Relay's own test runs run at once on this computer, across every project, and who waits for whom | `SlotQueue` and `runsAtOnce` in `src/runtime/core/testSlots.ts`, kept by the app's main process (`tests.runsAtOnce`; 0 is one on 12 cores or fewer, two above); each engine through `EngineTestSlots` | `Pipeline.inTestSlot` (a slice's tests, a merged result's), the baseline's test step (`NewCore`); the waiting slice's line and `waiting_slot` events |
 | What was changed in the project folder outside Relay, and what Relay did about it | `tidyFolder` in `src/runtime/core/merge.ts` (`commitOutside`, `putRight`, `unstageRelay` in `core/folder.ts`), recorded in `git_actions` | The plan's `core.outside` (the Project page's quiet line), Library › Git |
 | Whether a project's git hooks run for Relay's own commits (new core: never) | `hookless` in `src/runtime/core/folder.ts`; `Worktrees.hookless` for a build copy | Every commit, merge and checkout Relay makes in the project and its copies |
 | Whether `.relay/` entries left in a project's index are Relay's leftovers (the commit checked out no longer holds `.relay/`) | `unstageRelay` in `src/runtime/core/folder.ts` | The app's engine at every start (`NewCore.unstageLeftovers`), the merge's step a |
@@ -1119,7 +1155,7 @@ added to a screen.
 | Where a slice of the new core is: one of six states, read from its event list | `stateOf` in `src/runtime/core/sliceLog.ts` (table `slice_log`); the old `state` column by `shownAs` | The slice's view (`core.state`), `SliceRecords.where`, every screen through the record |
 | What holds a slice of the new core where it is, and what Relay will do or needs | `heldOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.held`, its `detail` and `progress`), the Board's Failed column (held as `owner`), Needs you (the one question; none for a pull request that was closed) |
 | A slice's tries (new core): times nothing was changed, failed test runs, the round of its check, re-plans | `triesOf`, with `LIMITS`, in `src/runtime/core/sliceLog.ts` | The pipeline's moves (`afterNoChange`, `afterTestsFailed`, `afterChanges`, `nextAsk`, `noVerdictIs`), the slice's view |
-| A slice's proof line, its times and its one-line progress (new core) | `proofOf`, `timesOf`, `progressOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.proof`, `core.times`, `core.line`); a done slice's card and pull-request description (`Runtime.delivered`, `describe`); its receipt (`SliceReceiptFacts.pipeline`); `roadmap_item`. No check of such a slice is ruled on one by one |
+| A slice's proof line, its times (with how long it waited for the merge lock and for a test slot, from its `waiting_lock` and `waiting_slot` merge events) and its one-line progress (a wait that lasts is said first: `waitLine`) (new core) | `proofOf`, `timesOf`, `progressOf` in `src/runtime/core/sliceLog.ts` | The slice's view (`core.proof`, `core.times`, `core.line`); a done slice's card and pull-request description (`Runtime.delivered`, `describe`); its receipt (`SliceReceiptFacts.pipeline`); `roadmap_item`. No check of such a slice is ruled on one by one |
 | How each acceptance check of a slice stands, and the count on its card. A slice of the new core is reviewed as a whole (the `verdict` tool), so every check stands as its check does: "Checked in code review" once the round its code came from was approved, with who approved it; "Being checked" while it is; "Not met" while a finding of a reviewer who asked for changes names it (its id, or "check N"), until a later round approves; else "Not checked yet"; "Not reviewed" when it went on without one. Never under way once merged; the Evidence tab's heading and the card count "N of M checked". Any other slice: its own ruling and evidence, "N of M met" | `reviewOf` in `src/runtime/core/sliceLog.ts` (`core.review`); `checkStandingOf` and the count `checksCounted` in `webview/app/shell/Slices.tsx` (`checkStanding` for the old path) | The slice's Evidence tab and its drawer (`Checks`), its card in a chat (`SliceCard`) |
 | What failed in a test run, and how many: found in its whole output, kept as a file beside the project's store (`test-output/<check>.log`, the newest 40): the failing tests by name with where each failed (pytest's `FAILED` lines and `FAILURES` sections, vitest's and jest's `FAIL` and `×`, mocha's numbered failures, node:test's `not ok`, TypeScript's `error TS`, and make's `*** [target]`), then the start and end of the output, then the file. The count of failures is the failures named (else the reporter's own count): one reading for both | `testFailures` and `failureReport` in `src/runtime/checks/failures.ts`; `Checks.run` (the output by `CommandRunner.run`'s `saveTo`); `parseTestCounts` reads through it | The `test` event (`tail`, `failures`, `output`), the builder's brief, the slice's Activity, Lead's re-plan request, the check's own record |
 | A builder asked to fix failing tests that changes nothing: the tests are run ONCE more on the same files (a test event marked `rerun`, not a try of the builder's). They pass: the failure was flaky, the slice carries on, and a note in its list names the flaky tests. They fail again: the builder is given the failing tests by name once more, plainly; changing nothing again, the slice is held for the owner with the failing tests' names and "Let Lead look at it" / "Stop this slice" (Lead is given what fails, and the slice is built again from its plan) | `Pipeline.building` (the `tests` diff with no files), `testing` (`rerun`) and `rerunFailed`, `buildBrief`; `triesOf` leaves a rerun out; `Pipeline.retry` (Lead's request says why) | The question, the slice's failure (`owner: 'replan'`) |

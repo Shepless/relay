@@ -10,6 +10,8 @@ export const DEFAULTS = {
   'plan.buildAtOnce': 4,
   'review.effortFollowsSize': true,
   'tests.fullRunBudget': 3,
+  /** How many of Relay's own test runs may run at once on this computer, across every project (`TestSlots`): 0 is decided by the computer, one up to 12 cores. Read by the app's main process. */
+  'tests.runsAtOnce': 0,
   'plan.tickWhenDone': true,
   'release.byItself': false,
   'merge.pullRequests': false,
