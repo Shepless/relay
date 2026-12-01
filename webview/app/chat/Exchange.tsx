@@ -235,7 +235,8 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
                 </div>
               ) : null}
               {exchange.results.map((item) => (
-                <a key={item.itemId} className={`k-ev k-ev-${item.payload.state === 'failed' ? 'bad' : 'done'}`} href="#" title="Open the slice" onClick={(event) => (event.preventDefault(), typeof item.payload.specPath === 'string' && actions.openSlice?.(item.payload.specPath))}>
+                // (a failure a later job cleared, `retireSliceResults`: quiet, never red, never green)
+                <a key={item.itemId} className={`k-ev k-ev-${item.payload.state === 'failed' ? 'bad' : item.payload.state === 'superseded' ? 'quiet' : 'done'}`} href="#" title="Open the slice" onClick={(event) => (event.preventDefault(), typeof item.payload.specPath === 'string' && actions.openSlice?.(item.payload.specPath))}>
                   <i aria-hidden="true" />
                   <span>{text(item)}</span>
                 </a>

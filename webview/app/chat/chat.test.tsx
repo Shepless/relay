@@ -801,6 +801,21 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.match(renderToStaticMarkup(<ExchangeView exchange={built[1]} actions={actions} agent="Lead" />), /class="k-ev k-ev-done"[^>]*><i aria-hidden="true"><\/i><span>Done\. Merged into milestone\/character-studio-3d as 32059a9\.<\/span>/);
   });
 
+  test('a slice\'s failure that a later job cleared (built again and merged) is quiet in its chat: never red, never green', () => {
+    const k = turn('k1', 1, 'mail', 'ended');
+    const built = exchangesOf(
+      buildTranscript([k], [
+        item('user_message', 'k1', { text: '[worker_done] Review loop ended: Worker split\nrun: 050a41d4', source: 'mail' }),
+        item('notice', null, { noticeKind: 'slice_result', state: 'superseded', title: 'Worker split', text: 'Failed in this job; built again later and merged as abc1234.', failed: 'Failed: its tests failed after 3 tries by Coder. Try it again, or stop it?', specPath: '.relay/milestones/v1/10-worker-split.md' }),
+      ]),
+      null,
+      stepTitle,
+    );
+    const html = renderToStaticMarkup(<ExchangeView exchange={built[0]} actions={actions} agent="Lead" />);
+    assert.match(html, /class="k-ev k-ev-quiet"[^>]*><i aria-hidden="true"><\/i><span>Failed in this job; built again later and merged as abc1234\.<\/span>/);
+    assert.doesNotMatch(html, /k-ev-bad|k-ev-done|Try it again/);
+  });
+
   test('a picture the owner sent is a thumbnail on their message; clicked, it opens full size over the window', () => {
     const picture = { mimeType: 'image/png', data: 'AAAA' };
     const sent = exchangesOf(buildTranscript([turn('p1', 1, 'user', 'ended')], [item('user_message', 'p1', { text: 'see attached', images: [picture, picture] })]), null, stepTitle);

@@ -942,7 +942,8 @@ export class Runtime {
       questionsEnd: (record, why) => this.withdrawSliceQuestions(record.specPath, why),
       supersede: (project, specPath, keepRunId) => {
         // An earlier build of the slice, never merged: the merged one replaces it
-        for (const run of this.orchestration.listRuns().filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
+        const runs = this.orchestration.listRuns();
+        for (const run of runs.filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
           // (once: it is asked from every record's change and every sync, and a removal under way is not begun again)
           const copy = run.worktreeId as string;
           if (this.holdsWork(run.id) && !this.activity.busy(run.id) && !this.superseding.has(copy)) {
@@ -953,6 +954,8 @@ export class Runtime {
               .finally(() => this.superseding.delete(copy));
           }
         }
+        // (and what an earlier job's chat said of its failure is cleared: the slice is merged now)
+        this.retireSliceResults(project, specPath, keepRunId, 'merged', runs);
       },
     });
     this.pullRequestMode = (project) => deps.pullRequestMode?.(project) === true;
@@ -2395,6 +2398,11 @@ export class Runtime {
     if (run && this.journal.getSession(run.coordinatorSessionId)) {
       this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId: `slice-result:${run.id}`, kind: 'notice', payload: { noticeKind: 'slice_result', state: record.state, title, text: sliceResultLine(facts), specPath: record.specPath, receipt } });
     }
+    // An earlier job's failure of the same slice no longer stands: it is merged (marked done too), or failed again since,
+    // and only the newest failure keeps its "Try it again"
+    if (record.runId) {
+      this.retireSliceResults(record.project, record.specPath, record.runId, record.state === 'done' ? (record.mergeCommit ? 'merged' : 'marked') : 'again');
+    }
     try {
       fs.mkdirSync(nodePath.join(recordsRoot(record.project), 'reports'), { recursive: true });
       fs.writeFileSync(recordPath(record.project, receipt), sliceReceipt(facts));
@@ -2402,6 +2410,33 @@ export class Runtime {
       this.core.log.warn('slice.receipt_failed', { sliceId: record.id });
     }
     this.core.log.info('slice.ended', { sliceId: record.id, state: record.state });
+  }
+
+  /** The jobs whose failed result in their chat has been cleared (`retireSliceResults`): never read again. */
+  private readonly resultsRetired = new Set<string>();
+
+  /**
+   * What an earlier job's chat said of a slice that failed there ("Failed … Try it again, or stop it?") is cleared once
+   * it no longer stands (docs/how-relay-works.md, "No stale state"): the slice was built again and merged, marked done,
+   * or failed again in a later job, whose own line says so. It stays, quiet, saying what became of it. Each job once.
+   */
+  private retireSliceResults(project: string, specPath: string, keepRunId: string, how: 'merged' | 'marked' | 'again', runs = this.orchestration.listRuns()): void {
+    const commit = how === 'merged' ? this.sliceRecords.ofRun(keepRunId)?.mergeCommit : undefined;
+    const later = how === 'merged' ? `built again later and merged${commit ? ` as ${commit}` : ''}` : how === 'marked' ? 'later marked done' : 'built again later';
+    for (const run of runs.filter((candidate) => candidate.id !== keepRunId && !this.resultsRetired.has(candidate.id) && candidate.specPath?.replace(/\\/g, '/') === specPath && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
+      const itemId = `slice-result:${run.id}`;
+      const said = this.journal.getItem(run.coordinatorSessionId, itemId);
+      if (said?.payload.state !== 'failed') {
+        // (nothing to clear: no line, or one that did not fail; a failure written later is looked at again then)
+        if (said) {
+          this.resultsRetired.add(run.id);
+        }
+        continue;
+      }
+      this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId, kind: 'notice', payload: { ...said.payload, state: 'superseded', failed: said.payload.text, text: `Failed in this job; ${later}.` } });
+      this.resultsRetired.add(run.id);
+      this.core.log.info('slice.result_retired', { runId: run.id, how });
+    }
   }
 
   /** The agent that built a job's work (the builder of its last build, check and review). */
