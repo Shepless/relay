@@ -318,15 +318,17 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
         );
       }
       if (item.payload.noticeKind === 'slice_result') {
-        // A slice's end, in one line: done and where it was merged, or failed and why
+        // A slice's end, in one line: done and where it was merged, or failed and why; a failure a later job cleared
+        // (`retireSliceResults`) is quiet and says what became of it
         const failed = item.payload.state === 'failed';
+        const later = item.payload.state === 'superseded';
         return (
           <div className={`slice-result${failed ? ' sr-failed' : ''}`}>
-            <NextMark of={failed ? 'prob' : 'done'} />
+            <NextMark of={failed ? 'prob' : later ? 'skip' : 'done'} title={later ? 'Built again' : undefined} />
             <span className="sr-text">
               <b>{String(item.payload.title ?? 'Slice')}:</b> {String(item.payload.text ?? '')}
             </span>
-            <span className={`k-chip ${failed ? 'k-chip-bad' : 'k-chip-done'}`}>{failed ? 'Failed' : 'Done'}</span>
+            <span className={`k-chip${failed ? ' k-chip-bad' : later ? '' : ' k-chip-done'}`}>{failed ? 'Failed' : later ? 'Built again' : 'Done'}</span>
           </div>
         );
       }

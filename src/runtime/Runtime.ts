@@ -84,6 +84,7 @@ import type { Worktree } from '../shared/contracts/worktrees';
 import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
 import { callTool, describeTools, type KnowledgePack, type ToolContext } from './orchestration/tools';
+import { workerPreamble } from './orchestration/workerPreamble';
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
 import type { Session } from '../shared/contracts/journal';
@@ -106,6 +107,8 @@ export interface RuntimeDeps {
   inspector?: ProcessInspector;
   /** How to start the runner of a session's agent. Undefined when the agent has no runner configured. */
   launchFor?(session: Session): (RunnerLaunch & { nativeSubagents?: boolean }) | undefined;
+  /** The AI tool `launchFor` starts for a session, by the same reading of its agent (see `SessionManagerDeps.launchKindFor`). */
+  launchKindFor?(session: Session): string | undefined;
   /** The agents a chat can be started with. */
   agents?(): AgentInfo[];
   preambleFor?(session: Session): string | undefined;
@@ -429,6 +432,8 @@ export class Runtime {
   private readonly toolNameFor: (runnerKind: string) => string | undefined;
   /** Nothing is started by Relay itself yet (`RuntimeDeps.quiet`): lifted by the owner's first message. */
   private quietStart = false;
+  /** What a quiet start held back of carrying on after a restart (`start`): done once, when the owner's first message lifts it. */
+  private held: (() => Promise<void>) | undefined;
   private readonly gitRunner: GitRunner;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -519,6 +524,7 @@ export class Runtime {
       routeFor: deps.routeFor,
       nextRouteFor: deps.nextRouteFor,
       routeTo: deps.routeTo,
+      launchKindFor: deps.launchKindFor,
       // (the next chat for this agent should see the limit, so it starts on a fallback)
       onUsageLimit: (session) => void this.request('usage.refresh', { runnerKind: session.runnerKind }),
       onHeadsUp: (input) => this.headsUpListeners.forEach((listener) => listener(input)),
@@ -620,6 +626,7 @@ export class Runtime {
       activity: () => this.git,
       ask: (folder, text) => this.askAside(deps, folder, text),
       testSlots: deps.testSlots,
+      quiet: () => this.quietStart,
     });
     this.usage = new UsageService({
       core: this.core,
@@ -682,7 +689,8 @@ export class Runtime {
       activity: () => this.git,
       roadmap: (project) => deps.roadmapFor?.(project),
       check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
-      autoMerge: () => deps.autoMerge?.() ?? true,
+      // (never while a quiet start holds back what Relay does by itself: its store may be a copy of the owner's)
+      autoMerge: () => !this.quietStart && (deps.autoMerge?.() ?? true),
       // (the merge queue: in the same line as a job's or a slice's work going into the project)
       inLine: (work) => this.inTurn({ id: `milestone:${++this.milestoneMerges}`, name: 'a milestone' }, work),
       beforeMerge: async (project, title) => (this.product.backsUp(project) ? this.product.backup(project, `before the milestone "${title}" reaches the product`) : null),
@@ -921,7 +929,8 @@ export class Runtime {
       pullRequestOf: (runId) => this.pullRequests.of(runId),
       holdsWork: (runId) => this.holdsWork(runId),
       chatBusy: (sessionId) => this.chatBusy(sessionId),
-      autoMerge: () => deps.autoMerge?.() ?? true,
+      // (never while a quiet start holds back what Relay does by itself: its store may be a copy of the owner's)
+      autoMerge: () => !this.quietStart && (deps.autoMerge?.() ?? true),
       headOf: async (runId) => {
         const run = this.orchestration.getRun(runId);
         const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
@@ -934,7 +943,8 @@ export class Runtime {
       questionsEnd: (record, why) => this.withdrawSliceQuestions(record.specPath, why),
       supersede: (project, specPath, keepRunId) => {
         // An earlier build of the slice, never merged: the merged one replaces it
-        for (const run of this.orchestration.listRuns().filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
+        const runs = this.orchestration.listRuns();
+        for (const run of runs.filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
           // (once: it is asked from every record's change and every sync, and a removal under way is not begun again)
           const copy = run.worktreeId as string;
           if (this.holdsWork(run.id) && !this.activity.busy(run.id) && !this.superseding.has(copy)) {
@@ -945,6 +955,8 @@ export class Runtime {
               .finally(() => this.superseding.delete(copy));
           }
         }
+        // (and what an earlier job's chat said of its failure is cleared: the slice is merged now)
+        this.retireSliceResults(project, specPath, keepRunId, 'merged', runs);
       },
     });
     this.pullRequestMode = (project) => deps.pullRequestMode?.(project) === true;
@@ -1916,6 +1928,13 @@ export class Runtime {
     // (the owner wrote something: from here Relay starts what it needs as always)
     if (name === 'session.send' || name === 'session.start') {
       this.quietStart = false;
+      // (and what it held back at start is carried on now, before the message: as a start that was not quiet would have)
+      const held = this.held;
+      this.held = undefined;
+      if (held) {
+        this.core.log.info('runtime.held_released', {});
+        await held().catch((error: unknown) => this.core.log.warn('runtime.held_failed', { error: String(error) }));
+      }
     }
     try {
       const answer = await (this.handlers[name] as (params: unknown) => unknown)(checked.value);
@@ -2380,6 +2399,11 @@ export class Runtime {
     if (run && this.journal.getSession(run.coordinatorSessionId)) {
       this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId: `slice-result:${run.id}`, kind: 'notice', payload: { noticeKind: 'slice_result', state: record.state, title, text: sliceResultLine(facts), specPath: record.specPath, receipt } });
     }
+    // An earlier job's failure of the same slice no longer stands: it is merged (marked done too), or failed again since,
+    // and only the newest failure keeps its "Try it again"
+    if (record.runId) {
+      this.retireSliceResults(record.project, record.specPath, record.runId, record.state === 'done' ? (record.mergeCommit ? 'merged' : 'marked') : 'again');
+    }
     try {
       fs.mkdirSync(nodePath.join(recordsRoot(record.project), 'reports'), { recursive: true });
       fs.writeFileSync(recordPath(record.project, receipt), sliceReceipt(facts));
@@ -2387,6 +2411,33 @@ export class Runtime {
       this.core.log.warn('slice.receipt_failed', { sliceId: record.id });
     }
     this.core.log.info('slice.ended', { sliceId: record.id, state: record.state });
+  }
+
+  /** The jobs whose failed result in their chat has been cleared (`retireSliceResults`): never read again. */
+  private readonly resultsRetired = new Set<string>();
+
+  /**
+   * What an earlier job's chat said of a slice that failed there ("Failed … Try it again, or stop it?") is cleared once
+   * it no longer stands (docs/how-relay-works.md, "No stale state"): the slice was built again and merged, marked done,
+   * or failed again in a later job, whose own line says so. It stays, quiet, saying what became of it. Each job once.
+   */
+  private retireSliceResults(project: string, specPath: string, keepRunId: string, how: 'merged' | 'marked' | 'again', runs = this.orchestration.listRuns()): void {
+    const commit = how === 'merged' ? this.sliceRecords.ofRun(keepRunId)?.mergeCommit : undefined;
+    const later = how === 'merged' ? `built again later and merged${commit ? ` as ${commit}` : ''}` : how === 'marked' ? 'later marked done' : 'built again later';
+    for (const run of runs.filter((candidate) => candidate.id !== keepRunId && !this.resultsRetired.has(candidate.id) && candidate.specPath?.replace(/\\/g, '/') === specPath && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
+      const itemId = `slice-result:${run.id}`;
+      const said = this.journal.getItem(run.coordinatorSessionId, itemId);
+      if (said?.payload.state !== 'failed') {
+        // (nothing to clear: no line, or one that did not fail; a failure written later is looked at again then)
+        if (said) {
+          this.resultsRetired.add(run.id);
+        }
+        continue;
+      }
+      this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId, kind: 'notice', payload: { ...said.payload, state: 'superseded', failed: said.payload.text, text: `Failed in this job; ${later}.` } });
+      this.resultsRetired.add(run.id);
+      this.core.log.info('slice.result_retired', { runId: run.id, how });
+    }
   }
 
   /** The agent that built a job's work (the builder of its last build, check and review). */
@@ -3720,23 +3771,39 @@ export class Runtime {
       }
     }
     const report = await this.processes.reconcile((sessionId) => !!this.journal.getSession(sessionId));
-    // A build, check and review that was under way is picked up from its saved progress (it starts
-    // waiting on its tasks again before their chats are continued); one that cannot be is ended.
-    const running = this.orchestration.lastRecovery.loops;
-    const cut = running.filter((loopId) => !(this.carryOn && this.reviewLoop.resume(loopId)));
-    for (const loopId of cut) {
-      this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
-    }
-    // A workflow that was under way is carried on from its stage: it waits again on what it had started, before those chats are continued
     this.rewatchConsults();
-    this.workflows.resume(this.carryOn);
-    if (this.carryOn) {
-      await this.continueAfterRestart(cut);
-      this.orchestrator.restartUnconfirmed(cut);
+    // What a restart carries on starts agents and runners by itself. A quiet start (RELAY_NO_PROBE=1, a throwaway
+    // copy for a screenshot) holds all of it, as it was, until the owner's first message (`request`): its store may be
+    // a copy of the owner's, whose chats name the owner's real agent conversations (2026-11-30: a quiet copy sent
+    // "you were cut off" into them, and started a build). Held, not ended: nothing is marked cut off that was not
+    const carry = async () => {
+      // A build, check and review that was under way is picked up from its saved progress (it starts
+      // waiting on its tasks again before their chats are continued); one that cannot be is ended.
+      const running = this.orchestration.lastRecovery.loops;
+      const cut = running.filter((loopId) => !(this.carryOn && this.reviewLoop.resume(loopId)));
+      for (const loopId of cut) {
+        this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
+      }
+      // A workflow that was under way is carried on from its stage: it waits again on what it had started, before those chats are continued
+      this.workflows.resume(this.carryOn);
+      if (this.carryOn) {
+        await this.continueAfterRestart(cut);
+        this.orchestrator.restartUnconfirmed(cut);
+      }
+      // Work that could not be continued has no runner any more
+      this.orchestrator.recover(cut);
+      this.orchestration.lastRecovery = { loops: [] };
+    };
+    if (this.quietStart) {
+      this.held = async () => {
+        await carry();
+        this.pipeline.start();
+        this.newCore.start();
+      };
+      this.core.log.info('runtime.held_quiet', {});
+    } else {
+      await carry();
     }
-    // Work that could not be continued has no runner any more
-    this.orchestrator.recover(cut);
-    this.orchestration.lastRecovery = { loops: [] };
     // (jobs left open from before jobs were closed when over)
     this.closeFinishedJobs();
     // Slices are brought in step with what was carried on or cut off, and approved work that was never
@@ -3746,7 +3813,9 @@ export class Runtime {
     this.withdrawStaleQuestions();
     this.withdrawOrphanCards();
     // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
-    this.pipeline.start();
+    if (!this.held) {
+      this.pipeline.start();
+    }
     // A helper that fails or is cut off after its job ended, or whose job ends after it failed, is left as it is at once
     this.core.onChange((event) => {
       if (event.table === 'sessions' && event.sessionId) {
@@ -3769,7 +3838,9 @@ export class Runtime {
     void this.keepRelayFolder().catch(() => undefined);
     this.milestones.start();
     // (the new core: a baseline that is due is run, now and every hour)
-    this.newCore.start();
+    if (!this.held) {
+      this.newCore.start();
+    }
     // (a run Relay last said was running is looked at again: it may have been stopped while Relay was closed)
     void this.product.lookAgainAll().catch(() => undefined);
     // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
@@ -3867,17 +3938,30 @@ export class Runtime {
           return;
         }
         this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'continued_after_restart' } });
+        // Its conversation could not be picked up (its tool started it afresh): it remembers nothing, so it is given
+        // its task again, as it was first given (`workerPreamble`), with what to check before it changes anything.
+        // Told only "carry on", it had to piece its task together from the inbox and git (2026-11-30)
+        const run = dispatch && task && this.sessions.startedFresh(sessionId) ? this.orchestration.getRun(task.runId) : undefined;
+        const ends = task ? this.orchestrator.coreStep(task.id)?.ends : undefined;
         this.sessions.send(sessionId, {
           source: 'system',
           from: 'Relay',
-          text: [
-            '[restart] You were cut off',
-            ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
-            '',
-            'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
-            // (a step of the new core's pipeline ends as it was told at first: with its reply, or its one verdict)
-            ...(dispatch && task ? [((ends) => (ends === 'turn' ? 'When you are done, simply end your reply: there is nothing you have to report.' : ends === 'verdict' ? 'End with ONE call of the `verdict` tool, then end your reply.' : `When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`))(this.orchestrator.coreStep(task.id)?.ends)] : []),
-          ].join('\n'),
+          text: run && dispatch && task
+            ? [
+                '[restart] You were cut off',
+                '',
+                'Relay was restarted while you were working, and your earlier conversation could not be picked up again, so you do not remember it. Here is the task you were given. What you had already done is still in the files (they are as you left them): check it first (git status, git diff), then carry on from there. Do not start again from the beginning.',
+                '',
+                workerPreamble({ run, task, dispatch, coordinator: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? 'Lead', followUp: false, ends }),
+              ].join('\n')
+            : [
+                '[restart] You were cut off',
+                ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
+                '',
+                'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
+                // (a step of the new core's pipeline ends as it was told at first: with its reply, or its one verdict)
+                ...(dispatch && task ? [ends === 'turn' ? 'When you are done, simply end your reply: there is nothing you have to report.' : ends === 'verdict' ? 'End with ONE call of the `verdict` tool, then end your reply.' : `When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`] : []),
+              ].join('\n'),
         });
         this.sessions.continueQueue(sessionId);
         this.core.log.info('runtime.continued', { sessionId, dispatchId: dispatch?.id ?? null });

@@ -159,6 +159,74 @@ suite('Carrying on after a restart', function () {
     assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
   });
 
+  test('a worker whose conversation could not be picked up after a restart is given its task again, not only told to carry on', async () => {
+    const { worker, runId, taskId, dispatchId } = await cutOff(false);
+    world.continueAfterRestart = true;
+    // (its tool cannot resume or load a conversation: the chat starts afresh)
+    world.fakeArgs = ['--no-resume'];
+    const runtime: Runtime = await world.start();
+    await waitFor('the worker to report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(worker.id);
+    world.fakeArgs = [];
+    const items = runtime.journal.listItems(worker.id);
+    assert.deepEqual(items.filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), ['context_not_restored', 'continued_after_restart']);
+    const turns = runtime.journal.listTurns(worker.id);
+    const told = String(items.find((item) => item.turnId === turns[1]?.id && item.kind === 'user_message')?.payload.text);
+    assert.match(told, /^\[restart\] You were cut off\n\nRelay was restarted while you were working, and your earlier conversation could not be picked up again, so you do not remember it\. Here is the task you were given\./);
+    // (the task as it was first given: its ids, its title and spec, and how to finish)
+    for (const line of [`run: ${runId}`, `task: ${taskId}`, `dispatch: ${dispatchId}`, '# long work', 'do it', `call the \`report_done\` tool exactly once with task "${taskId}"`]) {
+      assert.ok(told.includes(line), line);
+    }
+    assert.equal(runtime.orchestration.getDispatch(dispatchId)?.state, 'succeeded');
+  });
+
+  test('a quiet start (RELAY_NO_PROBE=1) carries nothing on by itself after a restart: the cut-off worker waits, untold, until the owner writes, and then it is continued', async () => {
+    const { worker, taskId, dispatchId } = await cutOff(false);
+    world.continueAfterRestart = true;
+    world.quiet = true;
+    const runtime: Runtime = await world.start();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // Nothing was resumed, sent or ended: the worker's chat, its task and its attempt are as the restart left them
+    assert.equal(runtime.sessions.isLive(worker.id), false);
+    assert.deepEqual(runtime.journal.listTurns(worker.id).map((turn) => turn.source), ['dispatch']);
+    assert.deepEqual(runtime.journal.listItems(worker.id).filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), []);
+    assert.deepEqual([runtime.orchestration.getDispatch(dispatchId)?.state, runtime.orchestration.getTask(taskId)?.state], ['ready', 'dispatched']);
+    // The owner writes: what was held is carried on, as a start that was not quiet would have
+    assert.equal((await runtime.request('session.start', { agentName: 'Lead', cwd: world.dir, text: 'hello' })).ok, true);
+    assert.equal(runtime.quiet, false);
+    await waitFor('the worker to report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(worker.id);
+    assert.deepEqual(runtime.journal.listItems(worker.id).filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), ['continued_after_restart']);
+    assert.equal(runtime.orchestration.getDispatch(dispatchId)?.state, 'succeeded');
+  });
+
+  test('a chat whose agent was moved to another AI tool since it was made moves with it when started again: its tool is set, the old tool\'s conversation is not asked for, and the agent starts from Relay\'s notes', async () => {
+    const first = await world.start();
+    const chat = value(await first.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir }));
+    value(first.sessions.send(chat.id, { source: 'user', text: JSON.stringify({ steps: [{ say: 'hello' }] }) }));
+    await first.sessions.settled(chat.id);
+    const before = first.journal.getSession(chat.id) as Session;
+    assert.ok(before.runnerSessionId);
+    await first.shutdown();
+    // (made on Claude Code; its agent has been moved since, so its runner now starts on another tool)
+    const raw = new StoreCore({ path: world.storePath });
+    raw.run(`UPDATE sessions SET runner_kind = 'claude' WHERE id = ?`, chat.id);
+    raw.close();
+    world.launchKind = () => 'generic';
+    const runtime: Runtime = await world.start();
+    value(await runtime.sessions.resume(chat.id));
+    const now = runtime.journal.getSession(chat.id) as Session;
+    assert.equal(now.runnerKind, 'generic');
+    assert.notEqual(now.runnerSessionId, before.runnerSessionId, "the old tool's conversation was not sent to the new one");
+    assert.equal(now.runner?.route, undefined, 'it follows its agent: no route is pinned on it');
+    assert.equal((now.runner?.handover as { from?: string } | undefined)?.from, 'records');
+    const notices = runtime.journal.listItems(chat.id).filter((item) => item.kind === 'notice');
+    assert.deepEqual(notices.map((item) => [item.payload.noticeKind, item.payload.text]), [['route', "Coder now runs on Generic, not Claude Code: it starts again here from Relay's notes of this chat."]]);
+    assert.deepEqual(world.events('session.agent_moved').map((facts) => [facts.from, facts.to]), [['claude', 'generic']]);
+  });
+
   test('a build, check and review that was cut off is handed back to the agent in charge once, with its worker not left running', async () => {
     const { lead, worker, runId, taskId, dispatchId, loopId } = await cutOff(true);
     world.continueAfterRestart = true;

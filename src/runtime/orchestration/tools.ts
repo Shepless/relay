@@ -255,7 +255,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'milestone_remove',
     audience: 'chat',
-    description: 'Delete a milestone with every slice plan in it. The user is asked to confirm first, on their screen. What was already merged stays in the project.',
+    description: 'Delete a milestone with every slice plan in it. Only the user\'s click does it: a card is put up in this chat, and this returns at once; what came of it arrives as a message. Refused while one of its slices is being worked on. What was already merged stays in the project.',
     input: z.object({ id: id(MILESTONE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.removeMilestone(who, args)),
   }),
@@ -277,7 +277,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'slice_remove',
     audience: 'chat',
-    description: 'Delete a slice: its plan and its line in its milestone. The user is asked to confirm first, on their screen. Refused while it is being worked on.',
+    description: 'Delete a slice: its plan and its line in its milestone. Only the user\'s click does it: a card is put up in this chat, and this returns at once; what came of it arrives as a message. Refused while it is being worked on.',
     input: z.object({ slice: id(SLICE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.removeSlice(who, args)),
   }),

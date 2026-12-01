@@ -11,7 +11,9 @@
  *                                          own name beside its title; with "options", those instead of Allow and Reject;
  *                                          with "command", the shell command it is for, as Claude Code gives it, or
  *                                          "commandLine", as Antigravity gives it;
- *                                          with "input", the tool's whole input: {"CommandLine": "…"})
+ *                                          with "input", the tool's whole input: {"CommandLine": "…"};
+ *                                          with "endsOnReject", a refusal ends the whole reply at once, saying
+ *                                          nothing, as Antigravity does)
  *   {"wait": ms}                           pauses (a cancel ends the pause and the turn)
  *   {"hang": true}                         never returns and ignores cancel
  *   {"helper": true}                       starts a helper process and says `helper: <pid>`
@@ -301,6 +303,10 @@ class FakeAgent implements Agent {
             { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
           ],
         });
+        const chosen = response.outcome.outcome === 'selected' ? (step.permission.options ?? [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'reject', kind: 'reject_once' }]).find((option: { optionId: string; kind?: string }) => option.optionId === (response.outcome as { optionId: string }).optionId) : undefined;
+        if (step.permission.endsOnReject && (!chosen || String(chosen.kind).startsWith('reject'))) {
+          break;
+        }
         if (!cancelled) {
           await say(`permission: ${response.outcome.outcome === 'selected' ? response.outcome.optionId : 'cancelled'}`);
         }

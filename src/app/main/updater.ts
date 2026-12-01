@@ -145,9 +145,21 @@ export function lockHolder(lock: string): number | undefined {
 /** Signs an app ad hoc, for this Mac only: what `npm run app:build` does after building. */
 const sealHere = (app: string) => new Promise<void>((resolve, reject) => execFile('codesign', ['--force', '--deep', '--sign', '-', app], (error) => (error ? reject(error) : resolve())));
 
+/** Whether a process is still running (EPERM: alive, another user's). */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 export class Updater {
   private ready: { version: string; app: string } | undefined;
   private checking: Promise<void> | undefined;
+  /** The swap script this Relay started for "Update to", still waiting for it to quit (`install`, `disarm`). */
+  private armed: { pid: number; lock: string; version: string } | undefined;
 
   constructor(private readonly deps: UpdaterDeps) {}
 
@@ -246,22 +258,64 @@ export class Updater {
     settled();
     this.deps.log('update.ready', { version });
     this.deps.tell(this.state());
+    // (an older download this one replaces is not needed any more)
+    await this.prune(version);
+  }
+
+  /**
+   * Removes the downloads no longer needed (each is a whole Relay.app, about 260 MB): every version that is not newer
+   * than the one running (installed, or overtaken by an install from elsewhere), and, given the one now ready
+   * (`keep`), every other one too. Only folders named as a version; never update.log, the script or the lock. Nothing
+   * while an install holds the lock (its script may still be copying from one). Off the main thread's way
+   * (`fs.promises`), and never throws: a failure is logged.
+   */
+  async prune(keep?: string): Promise<void> {
+    const folder = this.deps.folder;
+    const holder = lockHolder(path.join(folder, LOCK_NAME));
+    if (holder !== undefined) {
+      this.deps.log('update.prune_skipped', { holder });
+      return;
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(folder, { withFileTypes: true });
+    } catch {
+      return; // (no downloads yet)
+    }
+    const gone = entries.filter((entry) => entry.isDirectory() && versionOf(entry.name) && entry.name !== this.ready?.version && (!newer(entry.name, this.deps.version) || (keep !== undefined && entry.name !== keep))).map((entry) => entry.name);
+    for (const name of gone) {
+      try {
+        await fs.promises.rm(path.join(folder, name), { recursive: true, force: true });
+        this.deps.log('update.pruned', { version: name });
+      } catch (error) {
+        this.deps.log('update.prune_failed', { version: name, error: String((error as Error)?.message ?? error).slice(0, 200) });
+      }
+    }
   }
 
   /**
    * Installs the update that is ready: swap-app.sh, started now and left running on its own, takes the install lock,
    * waits for this Relay to have quit, puts the new app where this one is, whole (the old one back if that fails) and
    * opens it. `quit` is Relay's own quit that waits for agents to finish their step. False when nothing is ready, or
-   * another install (`npm run app:install`) is under way: then Relay stays open.
+   * another install (`npm run app:install`) is under way: then Relay stays open, and `busy` says so.
+   * Pressed again while its own script still waits (the owner said "Don't quit", then changed their mind back): that
+   * same install carries on.
    */
-  install(installed: string, pid: number, quit: () => void): boolean {
+  install(installed: string, pid: number, quit: () => void, busy?: (said: string) => void): boolean {
     if (!this.ready || !this.deps.swapScript) {
       return false;
     }
+    if (this.armed && alive(this.armed.pid)) {
+      this.deps.log('update.installing', { version: this.armed.version, again: true });
+      quit();
+      return true;
+    }
+    this.armed = undefined;
     const lock = path.join(this.deps.folder, LOCK_NAME);
     const holder = lockHolder(lock);
     if (holder !== undefined) {
       this.deps.log('update.install_busy', { holder });
+      busy?.(`Relay is already being installed (process ${holder}), so this update waits until that install is over.`);
       return false;
     }
     // (a copy out of the app: the script must not be read from the app it is replacing)
@@ -272,8 +326,42 @@ export class Updater {
     const child = spawn('/bin/sh', [script, 'update', this.ready.app, installed, lock, String(pid)], { detached: true, stdio: ['ignore', out, out], env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } });
     fs.closeSync(out);
     child.unref();
+    if (child.pid !== undefined) {
+      this.armed = { pid: child.pid, lock, version: this.ready.version };
+    }
     this.deps.log('update.installing', { version: this.ready.version });
     quit();
     return true;
+  }
+
+  /**
+   * The owner said "Don't quit" while Relay waited to quit for an update: the swap script it started is stopped, and
+   * the install lock it took let go. Left running, it held the lock (so "Update to" did nothing, and app:install was
+   * refused), and the next quit of any kind, a crash too, swapped the app and opened it again. Nothing when no script
+   * of this Relay's waits.
+   */
+  disarm(): void {
+    const armed = this.armed;
+    this.armed = undefined;
+    if (!armed) {
+      return;
+    }
+    // (it was started detached, so it leads its own process group: its `sleep` goes with it)
+    for (const target of [-armed.pid, armed.pid]) {
+      try {
+        process.kill(target, 'SIGTERM');
+      } catch {
+        // (already gone)
+      }
+    }
+    // (the lock, when it is still the script's: never another install's)
+    try {
+      if (Number(fs.readFileSync(armed.lock, 'utf8').trim().split(/\s+/)[0]) === armed.pid) {
+        fs.rmSync(armed.lock, { force: true });
+      }
+    } catch {
+      // (no lock: the script had not taken it yet, or let it go)
+    }
+    this.deps.log('update.install_cancelled', { version: armed.version });
   }
 }

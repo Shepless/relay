@@ -80,6 +80,10 @@ suite('What an agent may do', () => {
       'echo done >&2',
       'docker ps',
       'docker compose logs backend',
+      // (the shell's own words around commands that only read: Lead's, refused on 2026-11-30)
+      'for f in .relay/milestones/shot-keyframe-studio/*.md; do echo "== $f"; head -n 45 "$f"; done',
+      'if [ -f a.txt ]; then cat a.txt; else ls; fi',
+      'for f in a b\ndo\n  wc -l "$f"\ndone',
     ];
     const writes = [
       'echo probe > made.txt',
@@ -104,6 +108,15 @@ suite('What an agent may do', () => {
       'xargs rm < list.txt',
       'echo "unclosed',
       '',
+      // (a loop or a condition is checked command by command: one that writes inside it writes)
+      'for f in *.md; do rm "$f"; done',
+      'for f in *.md; do cat "$f" > all.txt; done',
+      'for f in $(ls); do cat "$f"; done',
+      'while true; do python3 x.py; done',
+      'if true; then mv a b; fi',
+      'for f in a; do cat "$f"; done > out.txt',
+      'done rm',
+      'for',
     ];
     assert.deepEqual(reads.filter((line) => !readsOnly(line)), []);
     assert.deepEqual(writes.filter((line) => readsOnly(line)), []);

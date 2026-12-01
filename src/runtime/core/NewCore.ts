@@ -34,6 +34,11 @@ export interface NewCoreDeps {
   ask?(folder: string, text: string): Promise<string | undefined>;
   /** The app-wide test slots (`TestSlots`): a baseline's run of the tests takes one, as a slice's does. */
   testSlots?: TestSlots;
+  /**
+   * A quiet start (RELAY_NO_PROBE=1, a throwaway copy for a screenshot): a project's flag is kept, but nothing is run or
+   * copied for it by itself (no baseline, no spare copy) until the quiet start is lifted, when `start` looks again.
+   */
+  quiet?(): boolean;
 }
 
 /** What is kept of the flag for one project (`project_state`, key `newCore:<its folder>`). */
@@ -158,6 +163,10 @@ export class NewCore {
     this.flags.set(key, flag);
     this.deps.state.set(FLAG + key, flag);
     this.deps.log.info('core.flag', { project: key, on });
+    // (its store may be a copy of the owner's: a copy of their project is not made, nor their tests run, by itself)
+    if (this.deps.quiet?.()) {
+      return;
+    }
     if (on && this.deps.home) {
       await this.mainOf(key);
       // (a project being added is checked once the owner has said "Add": `addingDone`)

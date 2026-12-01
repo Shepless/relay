@@ -1,10 +1,10 @@
 import * as assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { assetsOf, checkDue, latestAnswer, latestHeaders, newer, signedBy, UPDATE_SCHEDULE, Updater, versionOf, type UpdateState } from './updater';
+import { assetsOf, checkDue, latestAnswer, latestHeaders, lockHolder, newer, signedBy, UPDATE_SCHEDULE, Updater, versionOf, type UpdateState } from './updater';
 
 suite('Updates from GitHub', () => {
   const pair = crypto.generateKeyPairSync('ed25519');
@@ -116,5 +116,89 @@ suite('Updates from GitHub', () => {
     // (checked again later: the same release is not downloaded or said twice)
     await updater.check();
     assert.deepEqual([asked, told.length], [2, 1]);
+  });
+
+  test('downloads no longer needed are removed: every version not newer than the one running, and, once one is ready, every other; nothing else, and nothing while an install holds the lock', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
+    const app = (version: string) => (fs.mkdirSync(path.join(folder, version, 'Relay.app', 'Contents'), { recursive: true }), fs.writeFileSync(path.join(folder, version, 'Relay.app', 'Contents', 'Info.plist'), 'x'));
+    ['2.1.5', '2.1.7', '2.1.8'].forEach(app);
+    fs.writeFileSync(path.join(folder, 'update.log'), 'a line\n');
+    fs.writeFileSync(path.join(folder, 'swap-app.sh'), '#!/bin/sh\n');
+    fs.mkdirSync(path.join(folder, 'notes'));
+    const logged: [string, unknown][] = [];
+    const updater = new Updater({ version: '2.1.7', folder, token: async () => undefined, fetch: globalThis.fetch, tell: () => undefined, log: (event, facts) => logged.push([event, facts]) });
+    // An install under way (another Relay's app:install, or a swap still copying): nothing is touched
+    const lock = path.join(folder, 'installing.lock');
+    fs.writeFileSync(lock, `${process.pid} 0\n`);
+    await updater.prune();
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.5', '2.1.7', '2.1.8', 'installing.lock', 'notes', 'swap-app.sh', 'update.log']);
+    assert.deepEqual(logged.at(-1), ['update.prune_skipped', { holder: process.pid }]);
+    fs.rmSync(lock);
+    // At start: what is not newer than 2.1.7 goes; 2.1.8, downloaded and not yet installed, stays
+    await updater.prune();
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.8', 'notes', 'swap-app.sh', 'update.log']);
+    assert.deepEqual(logged.slice(-2), [['update.pruned', { version: '2.1.5' }], ['update.pruned', { version: '2.1.7' }]]);
+    // Once 2.1.9 is ready, the 2.1.8 it replaces goes too
+    app('2.1.9');
+    await updater.prune('2.1.9');
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.9', 'notes', 'swap-app.sh', 'update.log']);
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  test('"Don\'t quit" after "Update to" calls the install off: its swap script is stopped and its lock let go, so a later quit swaps nothing and "Update to" works again; another install holding the lock is said, never a dead button', async () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
+    const folder = path.join(work, 'updates');
+    fs.mkdirSync(folder, { recursive: true });
+    const lock = path.join(folder, 'installing.lock');
+    // (a stand-in for swap-app.sh's update: takes the lock, then waits for Relay to quit; it swaps and opens nothing)
+    const script = path.join(work, 'swap.sh');
+    fs.writeFileSync(script, ['#!/bin/sh', 'lock=$4 relay=$5', '( set -C; echo "$$ 0" > "$lock" ) 2>/dev/null || exit 3', 'while kill -0 "$relay" 2>/dev/null; do sleep 1; done', 'rm -f "$lock"', 'echo swapped >> "$(dirname "$lock")/swapped"', ''].join('\n'));
+    // (Relay, as the script sees it: a process the test ends)
+    const relay = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
+    const logged: string[] = [];
+    const updater = new Updater({ version: '1.0.0', folder, token: async () => undefined, fetch: globalThis.fetch, tell: () => undefined, log: (event) => logged.push(event), swapScript: script });
+    (updater as unknown as { ready: { version: string; app: string } }).ready = { version: '1.0.1', app: path.join(folder, '1.0.1', 'Relay.app') };
+    const holderNow = async (what: string, want: (pid: number | undefined) => boolean) => {
+      const deadline = Date.now() + 5000;
+      while (!want(lockHolder(lock))) {
+        assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return lockHolder(lock);
+    };
+    let quits = 0;
+    const busy: string[] = [];
+    try {
+      assert.equal(updater.install('/nowhere/Relay.app', relay.pid as number, () => quits++), true);
+      const first = await holderNow('the script to take the lock', (pid) => pid !== undefined);
+      // (pressed again while it waits: the same install carries on, no second script)
+      assert.equal(updater.install('/nowhere/Relay.app', relay.pid as number, () => quits++), true);
+      assert.deepEqual([quits, lockHolder(lock)], [2, first]);
+      // The owner says "Don't quit": the script is gone, and so is its lock
+      updater.disarm();
+      await holderNow('the lock to be let go', (pid) => pid === undefined);
+      assert.equal(fs.existsSync(lock), false);
+      assert.equal(logged.includes('update.install_cancelled'), true);
+      // "Update to" works again: a new script, and Relay quits for it
+      assert.equal(updater.install('/nowhere/Relay.app', relay.pid as number, () => quits++), true);
+      const second = await holderNow('a new script to take the lock', (pid) => pid !== undefined);
+      assert.notEqual(second, first);
+      updater.disarm();
+      await holderNow('the lock to be let go', (pid) => pid === undefined);
+      // Another install holds the lock: refused, and said
+      fs.writeFileSync(lock, `${process.pid} 0\n`);
+      assert.equal(updater.install('/nowhere/Relay.app', relay.pid as number, () => quits++, (said) => busy.push(said)), false);
+      assert.deepEqual(busy, [`Relay is already being installed (process ${process.pid}), so this update waits until that install is over.`]);
+      assert.equal(quits, 3);
+      updater.disarm();
+      assert.equal(fs.existsSync(lock), true, 'another install\'s lock is never let go');
+    } finally {
+      updater.disarm();
+      relay.kill();
+    }
+    // (Relay gone now: no script was left to swap it)
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    assert.equal(fs.existsSync(path.join(folder, 'swapped')), false);
+    fs.rmSync(work, { recursive: true, force: true });
   });
 });

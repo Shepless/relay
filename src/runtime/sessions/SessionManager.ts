@@ -112,6 +112,11 @@ export interface SessionManagerDeps {
    * Left out: every tool can.
    */
   keepsReadOnly?(runnerKind: string): boolean;
+  /**
+   * The AI tool a chat's runner is started on now (`launchFor`'s, by the same reading of its agent): it differs from
+   * the chat's recorded one when its agent was moved to another tool since the chat was made. Left out: never moved.
+   */
+  launchKindFor?(session: Session): string | undefined;
 }
 
 /** Where a chat runs when that is not simply its agent's own AI tool and model, and why. */
@@ -165,6 +170,10 @@ interface Live {
   freshTried?: boolean;
   /** Files it wrote in the project folder in its last reply, moved into its own copy: it is told at the start of its next prompt. */
   wroteOutside?: { project: string; files: string[] };
+  /** What Relay refused in the reply under way (the last of it): on a runner that ends its reply at a refusal, the chat is told after (`followRefusal`). */
+  refused?: { turnId: string; questionId: string; what: string };
+  /** The turn Relay sent to tell it what was refused: one ended by a refusal again is not followed again (once in a row). */
+  refusalTold?: string;
   pumping: Promise<void> | undefined;
   closing: boolean;
   /** The runner's process has ended. */
@@ -462,6 +471,14 @@ export class SessionManager {
     return started;
   }
 
+  /**
+   * Whether a live chat's agent was started without its earlier conversation (its tool could not pick it up, or the
+   * chat moved to another tool) and has not been sent anything since: it remembers nothing of this chat yet.
+   */
+  startedFresh(sessionId: string): boolean {
+    return this.live.get(sessionId)?.preambleDue === true;
+  }
+
   /** Chats being started again right now, by id. */
   private readonly resuming = new Map<string, Promise<Outcome<Session>>>();
 
@@ -496,6 +513,9 @@ export class SessionManager {
     if (!internal && !earlier) {
       given = this.reroute(given);
     }
+    // (its agent was moved to another AI tool since this chat was made: the chat moves with it, before anything reads its tool)
+    const followed = internal ? undefined : this.followAgent(given);
+    given = followed ?? given;
     // (a chat that may only read is never started on an AI tool that cannot be held to it: it moves to one that can)
     const held = internal ? { session: given, moved: false } : this.holdToReadOnly(given);
     if ('problem' in held) {
@@ -506,7 +526,7 @@ export class SessionManager {
     }
     const session = held.session;
     // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)
-    const earlierRunnerSessionId = held.moved ? undefined : earlier;
+    const earlierRunnerSessionId = held.moved || followed ? undefined : earlier;
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
     let starting: RunnerAdapter | undefined;
     try {
@@ -626,6 +646,36 @@ export class SessionManager {
     const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
     const sealed = !runner?.mayChange && this.deps.projectFolder?.looksOnly(session) === true;
     return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto';
+  }
+
+  /**
+   * A chat whose agent now runs on another AI tool than the one the chat was made on (the owner moved the agent since:
+   * 2026-11-30, a Coder made on Claude Code was started on Antigravity after a restart, still labelled, spoken to and
+   * resumed as Claude Code, and lost its conversation). Its runner is started from the agent as it is now
+   * (`launchFor`), so the chat is moved to that tool first: its tool is set, what the old tool offered is dropped,
+   * the old tool's conversation id is not sent (the caller drops it), and a chat with a conversation starts from
+   * Relay's notes of it, as any move to another tool does. One line says so. Not a chat routed somewhere on purpose
+   * (its route decides where it runs). Undefined when nothing moved.
+   */
+  private followAgent(session: Session): Session | undefined {
+    const now = session.runner?.route ? undefined : this.deps.launchKindFor?.(session);
+    if (!now || now === session.runnerKind) {
+      return undefined;
+    }
+    const { journal, log } = this.deps;
+    const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
+    if (talked) {
+      this.prime(session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
+    }
+    // (what the old tool offered, and a model picked on it, are not this one's: it says its own when it starts)
+    const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(journal.getSession(session.id)?.runner ?? {}) } as Record<string, unknown>;
+    journal.setRunnerInfo(session.id, { runner });
+    journal.setRunnerKind(session.id, now);
+    const tool = (kind: string) => (kind === 'claude' ? 'Claude Code' : kind.charAt(0).toUpperCase() + kind.slice(1));
+    const why = `${session.agentName} now runs on ${tool(now)}, not ${tool(session.runnerKind)}: ${talked ? 'it starts again here from Relay\'s notes of this chat.' : 'this chat starts there.'}`;
+    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: why } });
+    log.info('session.agent_moved', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: now });
+    return journal.getSession(session.id) as Session;
   }
 
   /**
@@ -1653,6 +1703,46 @@ export class SessionManager {
         await this.handOver(sessionId, live, 'relay');
         return;
       }
+      this.followRefusal(sessionId, live, next);
+    }
+  }
+
+  /**
+   * A chat with the owner (Lead's, or another chat of theirs) on a runner that ends its whole reply when a step of it is
+   * refused (`endsTurnOnReject`: Antigravity): when Relay refused something in the reply that just ended, and nothing
+   * was said after it, the chat is told what was refused and why, and to carry on without it. Otherwise it sat silent
+   * with its work half done (2026-11-30: Lead's overnight request, dropped at a refused shell read). Once in a row: a
+   * reply to that message ended by a refusal again is left for the owner. Not a helper on a task (its job notices a
+   * reply that ended short), nor a reply the owner stopped, nor when something else already waits to be sent.
+   */
+  private followRefusal(sessionId: string, live: Live, turn: Turn): void {
+    const { journal, log } = this.deps;
+    const refused = live.refused?.turnId === turn.id ? live.refused : undefined;
+    live.refused = undefined;
+    const again = live.refusalTold === turn.id;
+    live.refusalTold = undefined;
+    const session = journal.getSession(sessionId);
+    if (!refused || again || !session || session.dispatchId || journal.isInternal(sessionId) || !dialectFor(session.runnerKind).endsTurnOnReject) {
+      return;
+    }
+    const ended = journal.getTurn(turn.id);
+    if (ended?.state !== 'ended' || ended.stopReason !== 'end_turn' || live.held || live.closing || live.gone || this.frozen || this.live.get(sessionId) !== live || journal.queuedTurns(sessionId).length) {
+      return;
+    }
+    const items = journal.listTurnItems(turn.id);
+    const at = items.findIndex((item) => item.itemId === refused.questionId);
+    if (at < 0 || items.slice(at + 1).some((item) => item.kind === 'assistant_message')) {
+      return;
+    }
+    const what = refused.what.length > 300 ? `${refused.what.slice(0, 300)}…` : refused.what;
+    const told = this.record(sessionId, {
+      source: 'system',
+      from: 'Relay',
+      text: `[refused] Relay refused \`${what}\`: this chat may only read, and a shell command that might write is refused. That ended your reply part-way. Carry on with what you were doing without it: read files with your file tools or Relay's tools instead.`,
+    });
+    if (told.ok) {
+      live.refusalTold = told.value.id;
+      log.info('session.refusal_followed', { sessionId, turnId: turn.id });
     }
   }
 
@@ -2306,6 +2396,9 @@ export class SessionManager {
             this.deps.log.info(more.refused ? 'question.refused' : 'question.allowed', { sessionId, questionId: payload.questionId, reason });
           };
           if (verdict === 'refuse') {
+            if (asking.turnId) {
+              asking.refused = { turnId: asking.turnId, questionId: payload.questionId, what: asked.command ?? payload.title };
+            }
             return settle(payload.options.find((option) => option.kind?.startsWith('reject')), { refused: 'read_only' }, 'read_only');
           }
           const always = payload.options.find((option) => option.kind === 'allow_always');
