@@ -1,3 +1,7 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { withCheckCommand } from '../runtime/checks/projectCheck';
+import { recordsRoot } from '../runtime/records';
 import type { Runtime } from '../runtime/Runtime';
 import type { HostRequestName } from '../shared/contracts/webviewProtocol';
 import type { RunRecipe } from '../shared/contracts/product';
@@ -15,6 +19,8 @@ export interface PlanRequestDeps {
   root(): string | undefined;
   /** Tells the screens the plan changed. */
   changed(): void;
+  /** Clears cached project setup and tells the setup view when rules / test command change. */
+  setupChanged?(): void;
   /** Saves a setting the owner chose on a screen. */
   writeSetting(key: 'tests.fullRunBudget' | 'review.effortFollowsSize' | 'release.byItself' | 'merge.pullRequests', value: string | number | boolean): Promise<void>;
   /** The settings as they are now, where the screens show a setting's value (Settings › Tests, Settings › Approvals). */
@@ -51,7 +57,7 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.run.serviceLog': async ({ name }: { name: string }) => ({ log: await plan.runServiceLog(name) }),
     'host.run.restart': async () => ({ problem: await plan.runRestart() }),
     'host.run.backup': async () => ({ problem: await plan.runBackup() }),
-    'host.run.restore': async ({ id }: { id: string }) => ({ problem: await plan.runRestore(id) }),
+    'host.run.restore': async ({ id }: { id: string }) => plan.runRestore(id),
     'host.run.restartService': async ({ name }: { name: string }) => ({ problem: await plan.runRestartService(name) }),
     'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
     'host.slice.steps': async ({ specPath }: { specPath: string }) => plan.steps(specPath),
@@ -67,7 +73,7 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
     'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
     'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
-    'host.plan.stop': async ({ specPath, ask }: { specPath: string; ask?: boolean }) => ({ problem: await plan.stopSlice(specPath, ask) }),
+    'host.plan.stop': async ({ specPath, ask }: { specPath: string; ask?: boolean }) => plan.stopSlice(specPath, ask),
     'host.plan.putBack': async ({ specPath }: { specPath: string }) => ({ problem: await plan.putBack(specPath) }),
     'host.plan.buildWhenReady': async ({ specPath }: { specPath: string }) => plan.buildWhenReady(specPath),
     'host.plan.unqueue': async ({ specPath }: { specPath: string }) => (plan.unqueue(specPath), {}),
@@ -122,12 +128,24 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
       const standing = root ? await runtime.request('tests.standing', { project: root }) : undefined;
       return { ...(standing?.ok ? standing.value : { last: null, budgetMinutes: 3, command: null, over: false }), effortFollowsSize: deps.settings?.effortFollowsSize() ?? true };
     },
-    'host.tests.set': async ({ fullRunBudget, effortFollowsSize }: { fullRunBudget?: number; effortFollowsSize?: boolean }) => {
+    'host.tests.set': async ({ fullRunBudget, effortFollowsSize, command }: { fullRunBudget?: number; effortFollowsSize?: boolean; command?: string }) => {
       if (fullRunBudget !== undefined) {
         await deps.writeSetting('tests.fullRunBudget', fullRunBudget);
       }
       if (effortFollowsSize !== undefined) {
         await deps.writeSetting('review.effortFollowsSize', effortFollowsSize);
+      }
+      if (command !== undefined) {
+        const root = deps.root();
+        if (root) {
+          const rules = path.join(recordsRoot(root), 'rules.md');
+          fs.mkdirSync(path.dirname(rules), { recursive: true });
+          fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', command.trim()));
+          deps.setupChanged?.();
+          if (runtime.newCore.on(root)) {
+            void runtime.newCore.runBaseline(root).then(() => deps.changed(), () => deps.changed());
+          }
+        }
       }
       deps.changed();
       return {};

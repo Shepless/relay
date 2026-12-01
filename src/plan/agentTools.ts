@@ -6,11 +6,11 @@ import { MAIN_TARGET, type RunRecipe } from '../shared/contracts/product';
 import type { HealthReport } from '../shared/contracts/health';
 import type { KnowledgeMap } from '../shared/contracts/knowledge';
 import type { AgentEdit, AgentSave } from '../shared/contracts/team';
+import { releaseWaits } from '../shared/needs';
 import { sliceStands } from '../shared/planStatus';
 import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayChanged';
 import * as nodePath from 'node:path';
 import type { createPlan } from './PlanService';
-import { sliceInFlight } from './switchOver';
 import { cardWaits, fallbacksProblem, leadActions, type LeadParts } from './leadActions';
 import { DEFAULTS, SETTING_LABELS, SETTING_LIMITS, type SettingKey } from '../shared/settings';
 import { THEMES } from '../shared/contracts/webviewProtocol';
@@ -107,6 +107,7 @@ export function agentTools(
           runtime.orchestrator.tellChat(sessionId, `The user chose "Keep the data as it is": nothing was restored.`);
           return;
         }
+        runtime.journal.upsertItem({ sessionId, turnId: runtime.journal.runningTurn(sessionId)?.id ?? null, kind: 'notice', payload: { noticeKind: 'card_running', text: `Restoring ${go.project}'s data…` } });
         const done = await runtime.request('product.restore', { project: root, id: go.backup });
         const problem = done.ok ? done.value.problem : 'it could not be restored';
         tell(sessionId, { kind: 'restored', project: go.project, at: go.at, problem });
@@ -119,6 +120,7 @@ export function agentTools(
         runtime.orchestrator.tellChat(sessionId, `The user said "Not yet": ${go.what} is not released. It stays ready to release on its milestone's page.`);
         return;
       }
+      runtime.journal.upsertItem({ sessionId, turnId: runtime.journal.runningTurn(sessionId)?.id ?? null, kind: 'notice', payload: { noticeKind: 'card_running', text: `Releasing ${go.what}…` } });
       const problem = await plan.release(go.milestone);
       const release = plan.get().milestones.find((milestone) => milestone.id === go.milestone)?.release;
       const failed = problem ?? (release?.state === 'failed' ? (release.found ?? 'the release recipe failed') : null);
@@ -339,7 +341,7 @@ export function agentTools(
       const view = await plan.runGet();
       if (input.do === 'now') {
         const problem = await plan.runBackup();
-        return problem ? refused(problem) : said("The user's data is backed up. They can restore it from Product › Your data.");
+        return problem ? refused(problem) : said("The user's data is backed up. They can restore it from Run › Your data.");
       }
       const backups = view.backups ?? [];
       const where = view.recipe?.content?.length ? view.recipe.content.join(', ') : view.recipe?.backup ? 'its database, with its own backup command' : '';
@@ -504,7 +506,7 @@ export function agentTools(
     },
     async show(who, input) {
       const problem = await showFile(input.path, who.sessionId);
-      return problem ? refused(problem) : said('It is open in Relay in front of the user. Tell them in a line what they are looking at and what you want to know from them.');
+      return problem ? refused(problem) : said('It is shown as a link in your reply (and as a notice if they are elsewhere); it does not open by itself. Say "I\'ve shown you …" and what you want to know from them.');
     },
     async health(_who, input) {
       if (!health) {
@@ -626,7 +628,7 @@ export function agentTools(
         plan.unqueue(specPath);
         return said(`${tell(who.sessionId, { kind: 'slice_stopped', title, queued: true })} It is built when someone asks for it again (slice_build).`);
       }
-      const problem = await plan.stopSlice(specPath);
+      const { problem } = await plan.stopSlice(specPath);
       if (problem) {
         return refused(problem);
       }
@@ -667,8 +669,9 @@ export function agentTools(
         if (runtime.newCore.on(root) === on) {
           return said(`${label} is already ${on ? 'on' : 'off'} for this project. Nothing changed.`);
         }
-        if (sliceInFlight(runtime, root)) {
-          return refused(`a slice is between building and merged, so Relay's new core cannot be turned ${on ? 'on' : 'off'} now. Ask again once it is merged or stopped`);
+        const problem = runtime.newCoreToggleProblem(root, on);
+        if (problem) {
+          return refused(problem);
         }
         await runtime.newCore.set(root, on);
         settings.coreSet?.(on);
@@ -810,6 +813,9 @@ export function agentTools(
       const release = milestone.release;
       if (!release || (release.state !== 'ready' && release.state !== 'failed')) {
         return refused(release?.state === 'released' ? `${milestone.title} is released already` : release?.state === 'releasing' ? `${milestone.title} is being released now` : `no release of ${milestone.title} is prepared: one is prepared when its last slice is merged`);
+      }
+      if (!releaseWaits({ ...milestone, release: { ...release, notYet: false } })) {
+        return refused(`${milestone.title} still has slices that are not done yet, so it is not ready to release`);
       }
       const what = `${release.version ?? milestone.title} of ${projectName()}`;
       const go: OwnerGo = { act: 'release', milestone: milestone.id, what };

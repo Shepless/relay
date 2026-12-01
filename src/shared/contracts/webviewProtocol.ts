@@ -78,7 +78,7 @@ export const hostRequests = {
   /** Adding this project (docs/design/mockups/add-project.html): what Relay found and how far adding has got; null once it was added before this flow, or is done with. */
   'host.adding.get': { params: z.object({}), result: addingViewSchema.nullable() },
   /** The owner's part of adding it: what Relay found looks right or is changed (validated as the Run page's recipe is), the plan in or out, Add, Cancel, and the three buttons when its tests fail. */
-  'host.adding.act': { params: z.object({ action: z.enum(ADDING_ACTIONS), start: z.string().max(500).optional(), stop: z.string().max(500).optional(), url: z.string().max(500).optional() }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
+  'host.adding.act': { params: z.object({ action: z.enum(ADDING_ACTIONS), start: z.string().max(500).optional(), stop: z.string().max(500).optional(), url: z.string().max(500).optional(), command: z.string().max(500).optional() }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
   /** What Relay checks when it starts working in a project, and what is left to set up. */
   'host.setup.get': { params: z.object({}), result: projectSetupSchema },
   /** Does one thing from the setup card (always the user's click); a problem says why it did not happen. */
@@ -154,7 +154,7 @@ export const hostRequests = {
   /** Backs up the owner's data now. */
   'host.run.backup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Puts the owner's data back from a backup, after asking. */
-  'host.run.restore': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.run.restore': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), cancelled: z.boolean().optional() }) },
   /** Restarts one service of the product. */
   'host.run.restartService': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Retry of a failed slice: its approved work is merged again, or it is built again. */
@@ -211,7 +211,7 @@ export const hostRequests = {
   'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Tries again to merge a milestone that could not be merged. */
-  'host.plan.stop': { params: z.object({ specPath: z.string().min(1), ask: z.boolean().optional() }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.stop': { params: z.object({ specPath: z.string().min(1), ask: z.boolean().optional() }), result: z.object({ problem: z.string().nullable(), cancelled: z.boolean().optional() }) },
   'host.plan.putBack': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.buildWhenReady': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), queued: z.boolean() }) },
   'host.plan.unqueue': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
@@ -246,8 +246,8 @@ export const hostRequests = {
       effortFollowsSize: z.boolean(),
     }),
   },
-  /** Changes the project's budget for its full test run (minutes), or whether a check's effort follows its size. */
-  'host.tests.set': { params: z.object({ fullRunBudget: z.number().int().min(1).max(60).optional(), effortFollowsSize: z.boolean().optional() }), result: z.object({}) },
+  /** Changes the project's budget for its full test run (minutes), whether a check's effort follows its size, or its test command. */
+  'host.tests.set': { params: z.object({ fullRunBudget: z.number().int().min(1).max(60).optional(), effortFollowsSize: z.boolean().optional(), command: z.string().max(500).optional() }), result: z.object({}) },
   /** The owner's answer to the one-time "Set up tests for this project": a Side Request that sets them up, or never asked again. */
   'host.plan.setUpTests': { params: z.object({ answer: z.enum(['add', 'not_now']) }), result: z.object({ problem: z.string().nullable() }) },
   // The new core's baseline, from the note that says nothing builds (the plan's `core.need`): run it again, or have it put right by a slice
@@ -369,8 +369,10 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('refresh') }),
   /** Relay's panel is asked to show a chat (one the host started for something done in the panel). */
   z.object({ type: z.literal('show'), sessionId: z.string().min(1) }),
-  /** Relay's panel is asked to show a file in its middle (an agent has something for the owner to look at). */
-  z.object({ type: z.literal('showFile'), path: z.string().min(1), sessionId: z.string().optional() }),
+  /** Relay's panel is asked to show a file in its middle (`open: true` when the owner clicked to open it directly). */
+  z.object({ type: z.literal('showFile'), path: z.string().min(1), sessionId: z.string().optional(), open: z.boolean().optional() }),
+  /** Relay's panel is asked to switch to a section (Git or Settings). */
+  z.object({ type: z.literal('showSection'), section: z.enum(['git', 'settings']) }),
   /** The app asks the owner something in its own dialog (dialogs.ts); the window answers with the same id. */
   z.object({ type: z.literal('ask'), id: z.number().int(), question: questionSchema }),
   /** A view the screen watches: the whole of it (`value`), or only what changed since `version - 1` (`patch`). */

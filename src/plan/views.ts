@@ -60,11 +60,11 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     // (the project's own chat: which one it is, made the first time the Project page asks)
     projectChat: { build: host('host.project.chat'), tables: ['sessions'], unless: contextOnly, topics: ['team'], everyMs: 1000 },
     proposals: { build: () => runtimeValue('proposals.list'), tables: ['proposals'] },
-    sessions: { build: () => runtimeValue('sessions.list'), tables: ['sessions'], everyMs: 250 },
-    subs: { build: host('host.subs.get'), tables: ['usage_limits', 'sessions'], topics: ['subs', 'team'], everyMs: 500 },
+    sessions: { build: () => runtimeValue('sessions.list'), tables: ['sessions'], unless: contextOnly, everyMs: 250 },
+    subs: { build: host('host.subs.get'), tables: ['usage_limits', 'sessions'], unless: contextOnly, topics: ['subs', 'team'], everyMs: 500 },
     // (its figures of use, how often each topic was given to agents, come from the store as agents are given topics)
     knowledge: { build: host('host.knowledge.get'), tables: ['knowledge_deliveries'], topics: ['knowledge', 'team'], everyMs: 1000 },
-    team: { build: host('host.team.get'), topics: ['team', 'subs'] },
+    team: { build: host('host.team.get'), topics: ['team', 'subs', 'knowledge'] },
     // (what it checks is kept for 20 s; and some of it, the owner's uncommitted changes and branch, changes with no
     // word to Relay: looked at again every 25 s while shown)
     setup: { build: host('host.setup.get'), topics: ['setup', 'team', 'plan'], refreshMs: 25_000 },
@@ -113,7 +113,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
         const answer = await runtime.request('job.view', { runId });
         return answer.ok ? answer.value : null;
       },
-      tables: 'all',
+      tables: ['runs', 'tasks', 'dispatches', 'checks', 'reviews', 'loops', 'gates', 'sessions', 'items'],
+      unless: (event) => contextOnly(event) || written(event),
       everyMs: 500,
     },
     // (a slice's changes, line by line: while it is built its copy changes with no word to Relay, so looked at again every few seconds)

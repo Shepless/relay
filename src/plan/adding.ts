@@ -254,13 +254,13 @@ export function addingHost(parts: AddingParts) {
 
   // ---- What the owner does -------------------------------------------------------------------------
 
-  const act = async (action: AddingAction, input: { start?: string; stop?: string; url?: string } = {}): Promise<{ problem: string | null; said?: string }> => {
+  const act = async (action: AddingAction, input: { start?: string; stop?: string; url?: string; command?: string } = {}): Promise<{ problem: string | null; said?: string }> => {
     const view = get();
     if (!view) {
       return { problem: 'This project is already added.' };
     }
     const stage = view.stage;
-    if (action === 'run-ok' || action === 'run-save' || action === 'plan-in' || action === 'plan-out' || action === 'add') {
+    if (action === 'run-ok' || action === 'run-save' || action === 'test-save' || action === 'plan-in' || action === 'plan-out' || action === 'add') {
       if (stage !== 'found') {
         return { problem: stage === 'looking' ? 'Relay is still looking.' : 'It is added already.' };
       }
@@ -280,12 +280,25 @@ export function addingHost(parts: AddingParts) {
       }
       const changed = !view.run || next.start !== view.run.start || next.stop !== view.run.stop || next.url !== view.run.url;
       change({ run: { ...next, state: 'found', by: 'owner', changed: changed || !!view.run?.changed, why: null } });
+    } else if (action === 'test-save') {
+      const cmd = (input.command ?? '').trim();
+      if (!cmd) {
+        return { problem: 'Give the command that runs the project’s tests.' };
+      }
+      if (/[\r\n]/.test(cmd)) {
+        return { problem: 'The test command must be one line.' };
+      }
+      const rules = path.join(recordsRoot(root()), 'rules.md');
+      fs.mkdirSync(path.dirname(rules), { recursive: true });
+      fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', cmd));
+      const prev = view.look.test ?? { command: null, from: 'rules' as const, compose: null, config: [] };
+      change({ look: { ...view.look, test: { ...prev, command: /^none$/i.test(cmd) ? null : cmd, from: 'rules' } } });
     } else if (action === 'plan-in' || action === 'plan-out') {
       change({ plan: action === 'plan-in' ? 'in' : 'out' });
     } else if (action === 'add') {
       return add(view);
     } else if (action === 'cancel') {
-      if (stage !== 'looking' && stage !== 'found') {
+      if (stage !== 'looking' && stage !== 'found' && stage !== 'failed') {
         return { problem: 'It is added already: remove it from the project menu instead.' };
       }
       runtime.newCore.addingDone(root(), false);
@@ -293,12 +306,17 @@ export function addingHost(parts: AddingParts) {
       put(null);
       parts.removeProject(said);
       return { problem: null, said };
-    } else if (action === 'fix-slice' || action === 'no-tests' || action === 'output') {
+    } else if (action === 'retry' || action === 'fix-slice' || action === 'no-tests' || action === 'output') {
       if (stage !== 'failed') {
         return { problem: 'Its check is not failing.' };
       }
       if (action === 'output') {
         await env.showText(runtime.newCore.baselineOf(root())?.tail ?? 'It printed nothing.', 'log');
+        return { problem: null };
+      }
+      if (action === 'retry') {
+        change({ stage: 'proving', lead: null, addedAt: now() });
+        check(runtime.newCore.runBaseline(root()));
         return { problem: null };
       }
       if (action === 'fix-slice') {
@@ -378,6 +396,6 @@ export function addingHost(parts: AddingParts) {
 export function addingRequests(host: Pick<ReturnType<typeof addingHost>, 'get' | 'act'>) {
   return {
     'host.adding.get': async () => host.get(),
-    'host.adding.act': async ({ action, start, stop, url }: { action: AddingAction; start?: string; stop?: string; url?: string }) => ((done) => ({ problem: done.problem, said: done.said ?? null }))(await host.act(action, { start, stop, url })),
+    'host.adding.act': async ({ action, start, stop, url, command }: { action: AddingAction; start?: string; stop?: string; url?: string; command?: string }) => ((done) => ({ problem: done.problem, said: done.said ?? null }))(await host.act(action, { start, stop, url, command })),
   };
 }

@@ -177,7 +177,14 @@ suite('The app engine', () => {
       const lockFile = path.join(process.env.RELAY_HOME as string, 'projects', 'p2', 'lock');
       fs.mkdirSync(path.dirname(lockFile), { recursive: true });
       fs.writeFileSync(lockFile, '999999');
-      assert.ok(lockProject('p2').ok, 'a process that is gone holds nothing');
+      const taken = lockProject('p2', process.pid);
+      assert.ok(taken.ok, 'a process that is gone holds nothing');
+      // Release must not unlink a lock now held by another pid
+      fs.writeFileSync(lockFile, String(process.pid + 12345));
+      if (taken.ok) {
+        taken.release();
+      }
+      assert.strictEqual(fs.existsSync(lockFile), true, 'release leaves another holder\'s lock intact');
     } finally {
       home.done();
     }

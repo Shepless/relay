@@ -1,4 +1,4 @@
-import { askKey, needKinds, needsCount, needsOf, projectAsks, type Need, type NeedKind } from '../../shared/needs';
+import { askKey, needsOf, projectNeedsSummary, type Need, type NeedKind } from '../../shared/needs';
 import type { Dashboard } from '../../shared/contracts/dashboard';
 import type { Plan } from '../../shared/contracts/plan';
 import type { ViewHub } from '../../runtime/views/ViewHub';
@@ -59,15 +59,13 @@ export function watchNeeds(views: ViewHub, project: string, out: { count(n: numb
     }
     const needs = needsOf(plan, dashboard);
     // What the agent in charge itself asks in the project's chat is answered there: one more in the count (as on the
-    // rail's Project), a question by kind, and a notification that opens the Project page
-    const asks = projectAsks(dashboard);
+    // rail's Project), classified via chatNeedKind (red when failed/cut off, amber for a question), and notified on
+    const { count, kinds, asks } = projectNeedsSummary(plan, dashboard);
     // (told whenever how many, or of which kinds, changes)
-    const kinds = needKinds(needs);
-    kinds.question += asks.length ? 1 : 0;
     const now = JSON.stringify(kinds);
     if (now !== told) {
       told = now;
-      out.count(needsCount(needs, dashboard), kinds);
+      out.count(count, kinds);
     }
     const first = !seen;
     const before = seen ?? new Set<string>();
@@ -79,8 +77,12 @@ export function watchNeeds(views: ViewHub, project: string, out: { count(n: numb
     if (gone.length) {
       out.withdraw?.(gone);
     }
-    for (const ask of asks.filter((one) => !before.has(askKey(one)) && (one.kind === 'answer' || one.kind === 'decision'))) {
-      out.notify({ title: `Relay · ${project}`, body: `${ask.agent} ${ask.kind === 'answer' ? 'asks' : 'needs a decision'}: ${ask.text.split('\n')[0].slice(0, 160)}`, open: { kind: 'home' }, key: askKey(ask) });
+    for (const ask of asks.filter((one) => !before.has(askKey(one)) && (one.kind === 'answer' || one.kind === 'decision' || one.kind === 'failed'))) {
+      const body =
+        ask.kind === 'failed'
+          ? `${ask.agent} couldn't finish: ${ask.text.split('\n')[0].slice(0, 160)}`
+          : `${ask.agent} ${ask.kind === 'answer' ? 'asks' : 'needs a decision'}: ${ask.text.split('\n')[0].slice(0, 160)}`;
+      out.notify({ title: `Relay · ${project}`, body, open: { kind: 'home' }, key: askKey(ask) });
     }
     for (const need of needs.filter((one) => !before.has(one.key))) {
       const notice = noticeOf(need, plan, project);

@@ -3,7 +3,7 @@ import * as nodePath from 'node:path';
 
 import { houseRules, rulesFiles } from './HouseRules';
 import { getAgentDefinitions } from '../config/AgentConfig';
-import { KnowledgeArea, knowledgeBrief, knowledgeDirs, libraryIndex, listAreas, pinnedIn, refreshContents } from './Knowledge';
+import { invalidateKnowledgeCache, KnowledgeArea, knowledgeBrief, knowledgeDirs, libraryIndex, listAreas, pinnedIn, refreshContents } from './Knowledge';
 import { workspaceFolders } from '../utils/Workspace';
 
 /** The open workspace's knowledge areas (its own first, then the shared ones). */
@@ -12,10 +12,10 @@ export function projectAreas(): KnowledgeArea[] {
 }
 
 /** An agent's areas, in the order its file names them (names not found are left out). */
-export function areasOf(def: { knowledge?: string[] } | undefined): KnowledgeArea[] {
+export function areasOf(def: { knowledge?: string[] } | undefined, all = projectAreas()): KnowledgeArea[] {
   if (!def?.knowledge?.length) { return []; }
-  const all = new Map(projectAreas().map(a => [a.name, a]));
-  return def.knowledge.flatMap(n => all.get(n) ?? []);
+  const byName = new Map(all.map(a => [a.name, a]));
+  return def.knowledge.flatMap(n => byName.get(n) ?? []);
 }
 
 /** Areas every agent is given in full (`everyone: true`). */
@@ -24,9 +24,9 @@ export function everyoneAreas(all = projectAreas()): KnowledgeArea[] {
 }
 
 /** Which agents own each area (they list it in `knowledge:`): the specialists for its subject. */
-export function areaOwners(): Map<string, string[]> {
+export function areaOwners(all = projectAreas()): Map<string, string[]> {
   const owners = new Map<string, string[]>();
-  const shared = new Set(everyoneAreas().map(a => a.name));
+  const shared = new Set(everyoneAreas(all).map(a => a.name));
   for (const d of getAgentDefinitions().values()) {
     for (const a of (d.knowledge ?? []).filter(x => !shared.has(x))) { owners.set(a, [...owners.get(a) ?? [], d.name]); }
   }
@@ -41,14 +41,14 @@ export function areaOwners(): Map<string, string[]> {
 export function knowledgeFor(def: { knowledge?: string[] } | undefined): string {
   const all = projectAreas();
   // Its own subjects, plus the essentials every agent gets
-  const own = [...everyoneAreas(all), ...areasOf(def).filter(a => !a.everyone)];
-  return [knowledgeBrief(own), libraryIndex(all, areaOwners(), new Set(own.map(a => a.name)))].filter(Boolean).join('\n\n');
+  const own = [...everyoneAreas(all), ...areasOf(def, all).filter(a => !a.everyone)];
+  return [knowledgeBrief(own), libraryIndex(all, areaOwners(all), new Set(own.map(a => a.name)))].filter(Boolean).join('\n\n');
 }
 
 /** The names of the areas `knowledgeFor` gives an agent in full or as contents pages (for the run journal). */
 export function knowledgeAreaNames(def: { knowledge?: string[] } | undefined): string[] {
   const all = projectAreas();
-  return [...new Set([...everyoneAreas(all), ...areasOf(def).filter(a => !a.everyone)].map(a => a.name))];
+  return [...new Set([...everyoneAreas(all), ...areasOf(def, all).filter(a => !a.everyone)].map(a => a.name))];
 }
 
 /** The areas pinned with #name in a message, and what every agent on it is given about them ('' when none). */
@@ -70,6 +70,7 @@ export function watchKnowledge(): { dispose(): void } {
   const watchers: fs.FSWatcher[] = [];
   for (const { dir, scope, root } of dirs) {
     const changed = (file: string) => {
+      invalidateKnowledgeCache();
       const rel = nodePath.normalize(file);
       const area = rel.split(nodePath.sep)[0];
       if (!area || area.startsWith('..') || rel === nodePath.join(area, 'README.md')) { return; }

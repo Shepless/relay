@@ -246,7 +246,10 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
     edit: () => env.openSettings('agents'),
     signIn(name: string): void {
       // (typed, not run: the user sees the command and presses Enter)
-      env.runInTerminal(`Sign in: ${name}`, signInCli(name), cwdNow());
+      const cli = signInCli(name);
+      if (cli) {
+        env.runInTerminal(`Sign in: ${name}`, cli, cwdNow());
+      }
     },
   };
 }

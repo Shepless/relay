@@ -24,6 +24,13 @@ function readJson(file: string): Record<string, unknown> {
   }
 }
 
+function writeAtomic(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
 /**
  * A settings file's text with one setting changed, everything else (other settings, comments, layout) kept as it is.
  * A file with a mistake in it is never written over: it says where the mistake is, so nothing the owner wrote is lost.
@@ -93,8 +100,7 @@ export class SettingsFiles {
   /** Saves a setting the owner chose on a screen: in the project's file when it belongs to a project, else the global one. */
   write(key: SettingKey | 'agents' | 'theme' | 'startAtLogin' | 'notify', value: unknown): void {
     const file = (PROJECT_KEYS as readonly string[]).includes(key) ? this.projectFile : globalSettingsPath();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, withSetting(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', key, value));
+    writeAtomic(file, withSetting(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', key, value));
     this.reload();
     this.listeners.forEach((listener) => listener());
   }
@@ -124,8 +130,7 @@ export function importVsCodeSettings(source = path.join(os.homedir(), 'Library',
   } catch {
     taken = {};
   }
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, JSON.stringify(taken, null, 2) + '\n');
+  writeAtomic(target, JSON.stringify(taken, null, 2) + '\n');
   return Object.keys(taken);
 }
 

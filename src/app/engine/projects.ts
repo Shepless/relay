@@ -14,16 +14,41 @@ export { addProject, listProjects, projectHome, projectId, type ProjectEntry } f
 export function lockProject(id: string, pid = process.pid): { ok: true; release(): void } | { ok: false; heldBy: number } {
   const file = path.join(projectHome(id), 'lock');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  for (let tries = 0; tries < 2; tries++) {
+  for (let tries = 0; tries < 3; tries++) {
     try {
       fs.writeFileSync(file, String(pid), { flag: 'wx' });
-      return { ok: true, release: () => fs.rmSync(file, { force: true }) };
+      return {
+        ok: true,
+        release: () => {
+          try {
+            if (Number(fs.readFileSync(file, 'utf8').trim()) === pid) {
+              fs.rmSync(file, { force: true });
+            }
+          } catch {
+            // (already removed)
+          }
+        },
+      };
     } catch {
-      const holder = Number(fs.readFileSync(file, 'utf8').trim());
+      let holder = 0;
+      try {
+        holder = Number(fs.readFileSync(file, 'utf8').trim());
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          continue;
+        }
+        return { ok: false, heldBy: 0 };
+      }
       if (holder && holder !== pid && alive(holder)) {
         return { ok: false, heldBy: holder };
       }
-      fs.rmSync(file, { force: true });
+      try {
+        if (Number(fs.readFileSync(file, 'utf8').trim()) === holder) {
+          fs.rmSync(file, { force: true });
+        }
+      } catch {
+        // (removed concurrently; retry)
+      }
     }
   }
   return { ok: false, heldBy: 0 };

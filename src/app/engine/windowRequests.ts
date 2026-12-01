@@ -1,12 +1,15 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { attach as attachFiles } from '../../host/attachments';
 import { PageServer } from '../../host/pageServer';
 import { kindOf } from '../../host/viewer';
 import type { HostEnv } from '../../plan/hostEnv';
 import { searchFolder, viewerFiles } from '../../plan/viewerFiles';
+import { recordsRoot } from '../../runtime/records';
 import type { EngineOut } from './hostEnv';
 import type { Runtime } from '../../runtime/Runtime';
 import type { HostRequestName, Theme } from '../../shared/contracts/webviewProtocol';
@@ -16,6 +19,48 @@ import { NodeGitRunner } from '../../runtime/git/Git';
 import type { Plan } from '../../shared/contracts/plan';
 import type { RemoveData, RemoveWork } from '../../shared/removal';
 import { removalOf, takeOut } from './removal';
+
+const execFileAsync = promisify(execFile);
+const FILE_LIST_CACHE_MS = 15_000;
+
+/** Canonicalizes a path via `realpathSync`, walking up to the nearest existing ancestor when the leaf does not exist yet. */
+function canonicalPath(target: string): string {
+  const resolved = path.resolve(target);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let cur = resolved;
+    while (true) {
+      const parent = path.dirname(cur);
+      if (parent === cur) {
+        return resolved;
+      }
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {
+        // keep walking up
+      }
+    }
+  }
+}
+
+/** Linear O(N+M) case-insensitive subsequence match (zero backtracking / zero ReDoS). */
+function matchesSubsequence(file: string, needle: string): boolean {
+  if (!needle) {
+    return true;
+  }
+  const hay = file.toLowerCase();
+  let j = 0;
+  for (let i = 0; i < hay.length && j < needle.length; i++) {
+    if (hay.charCodeAt(i) === needle.charCodeAt(j)) {
+      j++;
+    }
+  }
+  return j === needle.length;
+}
 
 type Handler = (params: any) => Promise<unknown>;
 /** The app's own settings (Settings › General): start at log-in, and notifications. Both on unless turned off. */
@@ -37,6 +82,42 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
+  // Canonicalized root containment for viewer/open/preview requests: only registered project folders, worktrees, Relay storage and tmp
+  const allowedRoots = (): string[] => {
+    const raw = [
+      ...env.folders(),
+      ...env.folders().map((folder) => recordsRoot(folder)),
+      home,
+      env.storageDir,
+      relayDir(),
+      attachments,
+      ...(runtime.copiesHome ? [runtime.copiesHome] : []),
+      ...(runtime.worktrees?.list().map((copy) => copy.path) ?? []),
+      os.tmpdir(),
+    ];
+    return [...new Set(raw.filter(Boolean).map((dir) => canonicalPath(dir)))];
+  };
+  const insideRoot = (rootDir: string, candidate: string): boolean => candidate === rootDir || candidate.startsWith(rootDir.endsWith(path.sep) ? rootDir : rootDir + path.sep);
+  const isAllowedPath = (target: string): boolean => {
+    const canonical = canonicalPath(target);
+    return allowedRoots().some((rootDir) => insideRoot(rootDir, canonical));
+  };
+  // Short per-root cache for `git ls-files` so `#` file search never blocks the engine thread
+  const fileListCache = new Map<string, { at: number; files: string[] }>();
+  const listProjectFiles = async (root: string): Promise<string[]> => {
+    const cached = fileListCache.get(root);
+    if (cached && Date.now() - cached.at < FILE_LIST_CACHE_MS) {
+      return cached.files;
+    }
+    try {
+      const { stdout } = await execFileAsync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      const listed = stdout.split('\n').filter(Boolean);
+      fileListCache.set(root, { at: Date.now(), files: listed });
+      return listed;
+    } catch {
+      return [];
+    }
+  };
   // An agent's web page is shown live in the window, from a server on this computer only (see pageServer.ts)
   const pages = new PageServer();
   env.onDispose(() => pages.dispose());
@@ -98,10 +179,9 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
       // (Relay's new core, for this project: the one switch, kept in its store by `NewCore.set`)
       const root = env.root();
       if (typeof chosen.newCore === 'boolean' && root && chosen.newCore !== runtime.newCore.on(root)) {
-        // (never while a slice is between Building and Merged: its pipeline would go on, and the old path would merge it)
-        const busy = chosen.newCore ? [] : runtime.coreInFlight(root);
-        if (busy.length) {
-          return { problem: `${busy.length === 1 ? `"${busy[0]}" is` : `${busy.length} slices are`} being built on the new core. Turn it off once ${busy.length === 1 ? 'it is' : 'they are'} merged, or stopped and put back to Planned.` };
+        const problem = runtime.newCoreToggleProblem(root, chosen.newCore);
+        if (problem) {
+          return { problem };
         }
         // (what will happen is said in one plain sentence first, in the app's own dialog; cancelled, nothing changes)
         const said = chosen.newCore ? CORE_ON : CORE_OFF;
@@ -132,17 +212,46 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
       return { problem: null, said: done.said };
     },
     'host.openChat': async ({ sessionId }: { sessionId: string }) => (toWindows({ type: 'show', sessionId }), {}),
-    'host.openFile': async ({ path: target, cwd }: { path: string; cwd?: string }) => (toWindows({ type: 'showFile', path: path.resolve(cwd ?? env.root() ?? '', target) }), {}),
-    'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => (toWindows({ type: 'showFile', path: path.resolve(env.root() ?? '', target), sessionId }), {}),
-    'host.viewer.read': async ({ file, sessionId }: { file: string; sessionId?: string }) => files.read(file, sessionId),
+    'host.openFile': async ({ path: target, cwd }: { path: string; cwd?: string }) => {
+      const full = path.resolve(cwd ?? env.root() ?? '', target);
+      if (!isAllowedPath(full)) {
+        return undefined;
+      }
+      toWindows({ type: 'showFile', path: full, open: true });
+      return {};
+    },
+    'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
+      const full = path.resolve(env.root() ?? '', target);
+      if (!isAllowedPath(full)) {
+        return undefined;
+      }
+      toWindows({ type: 'showFile', path: full, sessionId });
+      return {};
+    },
+    'host.viewer.read': async ({ file, sessionId }: { file: string; sessionId?: string }) => {
+      if (!files.missing(file) && !isAllowedPath(file)) {
+        return undefined;
+      }
+      return files.read(file, sessionId);
+    },
     'host.viewer.inRelay': async ({ path: target, cwd, sessionId }: { path: string; cwd?: string; sessionId?: string }) => {
       const { file, shown } = await files.find(target, { cwd, sessionId });
+      if (file && !isAllowedPath(file)) {
+        return undefined;
+      }
+      if (!file && path.isAbsolute(shown) && !isAllowedPath(shown)) {
+        return undefined;
+      }
       if (file && kindOf(file) === 'html') {
         return { file: shown, src: '', pdfWorker: '', external: false, page: await pages.urlFor(file) };
       }
       return { file: shown, src: address(shown), pdfWorker, external: false };
     },
     'host.viewer.act': async ({ file, action, sessionId, line }: { file: string; action: 'edit' | 'open' | 'reveal' | 'browser' | 'changes'; sessionId?: string; line?: number }) => {
+      const resolved = path.isAbsolute(file) ? file : path.resolve(env.root() ?? '', file);
+      if (!isAllowedPath(resolved)) {
+        return undefined;
+      }
       if (action === 'edit') {
         out.toMain({ type: 'editor', path: file, line });
       } else if (action === 'open') {
@@ -164,14 +273,9 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
       if (!root) {
         return { paths: [] };
       }
-      const wanted = new RegExp(query.replace(/[^\w.\-/]/g, '').split('').map((c) => c.replace(/[.\-/]/g, '\\$&')).join('.*'), 'i');
-      let files: string[] = [];
-      try {
-        files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\n').filter(Boolean);
-      } catch {
-        files = [];
-      }
-      return { paths: files.filter((file) => wanted.test(file)).sort((a, b) => a.length - b.length).slice(0, 30) };
+      const needle = query.replace(/[^\w.\-/]/g, '').toLowerCase();
+      const listed = await listProjectFiles(root);
+      return { paths: listed.filter((file) => matchesSubsequence(file, needle)).sort((a, b) => a.length - b.length).slice(0, 30) };
     },
     // (what was dropped on the window, or picked in the file dialog, is kept in Relay's own folder, not in the project)
     'host.attach': async ({ pick, paths, data }: { pick?: boolean; paths?: string[]; data?: { name: string; data: string }[] }) => {

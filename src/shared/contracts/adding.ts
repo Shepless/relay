@@ -107,5 +107,5 @@ export const addingViewSchema = z.object({
 });
 export type AddingView = z.infer<typeof addingViewSchema>;
 
-export const ADDING_ACTIONS = ['run-ok', 'run-save', 'plan-in', 'plan-out', 'add', 'cancel', 'fix-slice', 'no-tests', 'output'] as const;
+export const ADDING_ACTIONS = ['run-ok', 'run-save', 'test-save', 'plan-in', 'plan-out', 'add', 'cancel', 'retry', 'fix-slice', 'no-tests', 'output'] as const;
 export type AddingAction = (typeof ADDING_ACTIONS)[number];

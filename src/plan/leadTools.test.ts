@@ -358,7 +358,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.equal((await plan.build(S)).problem, null);
     await waitFor('the slow slice to be building', () => record(S)?.state === 'building');
     // While it is in flight, Relay's new core is not switched
-    assert.deepEqual(await call('project_setting_set', { setting: 'new_core', value: 'off' }), { text: 'Refused: a slice is between building and merged, so Relay\'s new core cannot be turned off now. Ask again once it is merged or stopped', isError: true });
+    assert.deepEqual(await call('project_setting_set', { setting: 'new_core', value: 'off' }), { text: 'Refused: "Slow thing" is being built on the new core. Turn it off once it is merged, or stopped and put back to Planned.', isError: true });
     assert.equal(runtime.newCore.on(repo), true);
     const stopped = await call('slice_stop', { slice: S });
     assert.equal(stopped.isError, false, stopped.text);
@@ -383,6 +383,8 @@ suite('The agent in charge\'s own tools, at work', function () {
       ['Coder', 'project_change', { effort: 'low', fallbacks: 'Antigravity/gemini-4-argon, Claude Code/opus' }],
       ['Coder', 'project_change', { effort: 'low', access: 'read-only' }],
     ]);
+    // Stopped but still on the new core: put back to Planned first, then the new core can be turned off (SSOT with Settings)
+    assert.equal(await plan.putBack(S), null);
     // With nothing in flight, the new core is turned off, as Settings does
     const off = await call('project_setting_set', { setting: 'new_core', value: 'off' });
     assert.equal(off.isError, false, off.text);

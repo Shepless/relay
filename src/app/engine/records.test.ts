@@ -214,14 +214,14 @@ suite('The app: records kept outside the project', () => {
     assert.deepStrictEqual(moveRecordsOutOfProject(project, records), { moved: true, files: 1 }, 'the next start finishes it');
   });
 
-  test('the records keep their own history: a change is committed by Relay a moment later, with the file named', () => {
+  test('the records keep their own history: a change is committed by Relay a moment later, with the file named', async () => {
     const records = path.join(tmp, 'records');
     const committer = new RecordsCommitter(records, undefined, 10);
     committer.start();
     write(path.join(records, 'roadmap.md'), '# Roadmap\n');
-    assert.strictEqual(committer.commitNow(), true);
+    assert.strictEqual(await committer.commitNow(), true);
     assert.strictEqual(git(records, 'log', '-1', '--format=%s|%an').trim(), 'Relay: updated roadmap.md|Relay');
-    assert.strictEqual(committer.commitNow(), false, 'nothing new, nothing committed');
-    committer.stop();
+    assert.strictEqual(await committer.commitNow(), false, 'nothing new, nothing committed');
+    await committer.stop();
   });
 });

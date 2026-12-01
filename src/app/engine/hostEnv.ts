@@ -1,6 +1,7 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import { leadAgentName } from '../../config/AgentConfig';
 import { watchFolder, type HostEnv } from '../../plan/hostEnv';
 import { recordsRoot } from '../../runtime/records';
@@ -8,6 +9,8 @@ import type { Runtime } from '../../runtime/Runtime';
 import { relayDir } from '../../utils/RelayHome';
 import type { Questions } from './questions';
 import type { SettingsFiles } from './settings';
+
+const execFileAsync = promisify(execFile);
 
 /** What only the main process can do (src/app/main/main.ts): a link, the clipboard, the bin, a file in its own app or in VS Code, the Finder, the browser, a terminal. */
 export type MainMessage =
@@ -24,8 +27,13 @@ export type MainMessage =
 
 /** What the engine can tell the windows and the main process (see main.ts). */
 export interface EngineOut {
-  /** To every window: show this chat, or this file. */
-  toWindows(message: { type: 'show'; sessionId: string } | { type: 'showFile'; path: string; sessionId?: string }): void;
+  /** To every window: show this chat, this file, or this section. */
+  toWindows(
+    message:
+      | { type: 'show'; sessionId: string }
+      | { type: 'showFile'; path: string; sessionId?: string; open?: boolean }
+      | { type: 'showSection'; section: 'git' | 'settings' },
+  ): void;
   /** To the main process: what only it can do (a link, the clipboard, the bin, a file in its own app, a terminal). */
   toMain(message: MainMessage): void;
   /** To the main process, waiting for its answer: the files the owner picks to attach (none when they cancel). */
@@ -43,12 +51,11 @@ export interface EngineOut {
  */
 export function engineHostEnv(root: string, runtime: Runtime, settings: SettingsFiles, out: EngineOut, questions: Questions, home: string, installRoot: string, version: string): HostEnv & { dispose(): void } {
   const stops: (() => void)[] = [];
-  const notYet = (what: string, facts: unknown) => out.log.info(`app.${what}_not_yet`, facts);
   const shown = (name: string, content: string) => {
     const file = path.join(home, 'shown', name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, content);
-    out.toWindows({ type: 'showFile', path: file });
+    out.toWindows({ type: 'showFile', path: file, open: true });
   };
   return {
     root: () => root,
@@ -76,7 +83,7 @@ export function engineHostEnv(root: string, runtime: Runtime, settings: Settings
     settings: settings.read,
     leadAgent: leadAgentName,
     openChat: (sessionId) => out.toWindows({ type: 'show', sessionId }),
-    openToRead: async (file) => out.toWindows({ type: 'showFile', path: file }),
+    openToRead: async (file) => out.toWindows({ type: 'showFile', path: file, open: true }),
     // (to edit is in VS Code: the app only shows)
     openToEdit: async (file) => out.toMain({ type: 'editor', path: file }),
     ask: async ({ title, prompt, placeHolder, value }) => {
@@ -98,14 +105,15 @@ export function engineHostEnv(root: string, runtime: Runtime, settings: Settings
       // (git's own diff of the two files, read in Relay's viewer; Relay's own change viewer comes with A.7)
       let diff = '';
       try {
-        diff = execFileSync('git', ['diff', '--no-index', '--', left, right], { encoding: 'utf8' });
+        const { stdout } = await execFileAsync('git', ['diff', '--no-index', '--', left, right], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+        diff = stdout;
       } catch (error) {
         diff = String((error as { stdout?: string }).stdout ?? '');
       }
       shown('compare.diff', `# ${title}\n${diff || 'The two are the same.'}`);
     },
-    openSettings: async (section) => notYet('settings', { section }),
-    showGit: async () => notYet('show_git', {}),
+    openSettings: async () => out.toWindows({ type: 'showSection', section: 'settings' }),
+    showGit: async () => out.toWindows({ type: 'showSection', section: 'git' }),
     runInTerminal: (_title, command, cwd) => out.toMain({ type: 'terminal', command, cwd }),
     writeAgents: async (agents) => settings.write('agents', agents),
     onDispose: (stop) => void stops.push(stop),

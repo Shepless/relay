@@ -7,7 +7,9 @@ import { withCheckCommand } from '../runtime/checks/projectCheck';
 import { recordsRoot } from '../runtime/records';
 import { dryRunSaid } from '../runtime/release/recipe';
 import type { Runtime } from '../runtime/Runtime';
+import { relativeInside } from '../shared/contracts/changes';
 import { setupItemSchema, type SetupItem } from '../shared/contracts/projectSetup';
+import type { Plan } from '../shared/contracts/plan';
 import type { TopicEdit } from '../shared/contracts/knowledge';
 import { keptSaid, notReadyNote, outsideSaid, putRightSaid, readySaid } from '../shared/core';
 import type { NoteAction } from '../shared/notes';
@@ -173,12 +175,12 @@ export function screenRequests(parts: ScreenParts) {
     tell('plan');
     return { problem: null, said: recipe.kind === 'none' ? 'Relay will not offer to release this project. It can be changed in Settings, under Approvals.' : `${recipe.kind === 'command' ? `Relay releases it with \`${recipe.command}\`.` : 'Relay releases it by tagging the version and pushing.'} ${dryRunSaid(saved.value.proved)} Nothing was published.`.replace(/\s+/g, ' ') };
   };
-  const suggested = async (project: string): Promise<Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>> => {
+  const suggested = async (project: string, currentPlan: Plan): Promise<Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>> => {
     const { items } = await setupOf(project);
     const out = new Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>();
     // How the project is released: asked once it has a milestone whose every slice is merged, and nobody has said
     const recipe = await runtime.request('release.recipe', { project });
-    if (recipe.ok && !recipe.value.saved && plan.get().milestones.some((milestone) => milestone.id !== SIDE_REQUESTS.id && milestone.slices.length > 0 && milestoneProgress(milestone).done === milestone.slices.length)) {
+    if (recipe.ok && !recipe.value.saved && currentPlan.milestones.some((milestone) => milestone.id !== SIDE_REQUESTS.id && milestone.slices.length > 0 && milestoneProgress(milestone).done === milestone.slices.length)) {
       const found = recipe.value.suggestion;
       const name = path.basename(project);
       out.set(RELEASE_NOTE, {
@@ -193,7 +195,7 @@ export function screenRequests(parts: ScreenParts) {
     }
     // The project cannot be built yet (the new core's baseline failed): said once for each thing found missing, with
     // the two things that can be done about it. Not a card in "Needs you": nothing is asked, and Relay can have it fixed
-    const core = plan.get().core;
+    const core = currentPlan.core;
     const notReady = notReadyNote(core);
     if (notReady) {
       out.set(`${BASELINE_NOTE}${createHash('sha1').update((core?.need?.missing ?? []).join('\n')).digest('hex').slice(0, 8)}`, { text: notReady, actions: [{ id: 'baselineFix', label: 'Ask Lead to fix it' }, { id: 'baselineRun', label: 'Check again' }], item: 'baseline' as SetupItem['id'] });
@@ -206,7 +208,7 @@ export function screenRequests(parts: ScreenParts) {
       if (item.id === 'check' && !suggestCheck(project)) {
         // (no command, and none that looks like one: the project has no tests Relay can run. Offered once, with the
         // way to have them set up; "Not now" is never asked again)
-        if (plan.get().offerTests) {
+        if (currentPlan.offerTests) {
           out.set(TESTS_NOTE, { text: 'Relay found no command that runs this project\'s tests. Until there are some, its slices are "not proven by tests" and each gets a reviewer. Relay can add a Side Request that sets them up.', actions: [{ id: 'setUpTests', label: 'Set up tests' }, { id: 'setCheck', label: 'Set the test command' }], item: 'check' });
         }
         continue;
@@ -217,9 +219,9 @@ export function screenRequests(parts: ScreenParts) {
     return out;
   };
   /** How the thing a note was about stands now, in a sentence: said when the owner chose a button, and when it went away by itself. */
-  const standsNow = async (project: string, item: SetupItem['id']): Promise<string | undefined> => {
+  const standsNow = async (project: string, item: SetupItem['id'], currentCore?: Plan['core']): Promise<string | undefined> => {
     if ((item as string) === 'baseline') {
-      const ready = readySaid(plan.get().core, Date.now());
+      const ready = readySaid(currentCore ?? runtime.newCore.view(project), Date.now());
       return ready?.state === 'ready' ? `${ready.text}.` : undefined;
     }
     const now = (await setupOf(project)).items.find((candidate) => candidate.id === item);
@@ -231,9 +233,9 @@ export function screenRequests(parts: ScreenParts) {
    * tells): what was changed there outside Relay and committed, once for each such commit, and when the folder had
    * to be put right (another branch checked out, a merge left half way). Oldest first, as they happened.
    */
-  const sayFolder = (project: string): void => {
+  const sayFolder = (project: string, currentCore: Plan['core']): void => {
     const since = Date.now() - SAID_FOR_MS;
-    const said: { id: string; at: number; text: string }[] = (plan.get().core?.outside ?? []).map((change) => ({ id: `outside:${change.commit ?? change.at}`, at: change.at, text: outsideSaid(change) }));
+    const said: { id: string; at: number; text: string }[] = (currentCore?.outside ?? []).map((change) => ({ id: `outside:${change.commit ?? change.at}`, at: change.at, text: outsideSaid(change) }));
     let folder = project;
     try {
       folder = fs.realpathSync(project);
@@ -264,14 +266,15 @@ export function screenRequests(parts: ScreenParts) {
       }
       // (a plan kept in Relay's store: a page of it somebody changed by hand is written again from the store, and said)
       plan.checkPlanPages();
-      const wanted = await suggested(project);
-      sayFolder(project);
+      const currentPlan = plan.get();
+      const wanted = await suggested(project, currentPlan);
+      sayFolder(project, currentPlan.core);
       for (const [id, note] of wanted) {
         runtime.projectChats.post(project, { id, text: note.text, actions: note.actions }, env.leadAgent());
       }
       // (only its own: a note another part of Relay posted is that part's to settle)
       for (const note of runtime.projectChats.notes(project).filter((candidate) => candidate.state === 'open' && syncOwns(candidate.id) && !wanted.has(candidate.id))) {
-        runtime.projectChats.settle(project, note.id, { state: 'gone', did: await standsNow(project, itemOfNote(note.id)) });
+        runtime.projectChats.settle(project, note.id, { state: 'gone', did: await standsNow(project, itemOfNote(note.id), currentPlan.core) });
       }
     });
     syncing = next.catch(() => undefined);
@@ -413,14 +416,24 @@ export function screenRequests(parts: ScreenParts) {
       if (!copy || copy.state !== 'ready') {
         return { problem: 'That job\'s copy is gone.' };
       }
+      const inside = relativeInside(copy.path, file);
+      if (!inside) {
+        return { problem: 'That path is outside the job\'s copy.' };
+      }
       // (the job's version on the left, yours on the right: yours is the one you edit)
-      await env.showDiff(path.join(copy.path, file), path.join(copy.repoRoot, file), `${path.basename(file)}: the job's ↔ yours`);
+      await env.showDiff(path.join(copy.path, inside), path.join(copy.repoRoot, inside), `${path.basename(inside)}: the job's ↔ yours`);
       return { problem: null };
     },
     'host.git.drop': async ({ stash }: { stash: string }) => {
       const cwd = root();
-      const dropped = cwd ? await runtime.request('git.drop', { cwd, stash }) : undefined;
-      return { problem: !dropped ? 'Open a project folder first.' : dropped.ok ? dropped.value.problem : (dropped.error.issues[0] ?? 'It could not be dropped.') };
+      if (!cwd) {
+        return { problem: 'Open a project folder first.' };
+      }
+      if (!(await env.confirm({ message: `Drop the changes Relay put aside as ${stash}?`, detail: 'They cannot be got back.', action: 'Drop' }))) {
+        return { problem: null };
+      }
+      const dropped = await runtime.request('git.drop', { cwd, stash });
+      return { problem: dropped.ok ? dropped.value.problem : (dropped.error.issues[0] ?? 'It could not be dropped.') };
     },
     'host.git.compare': async ({ stash }: { stash: string }) => {
       const cwd = root();
@@ -492,6 +505,10 @@ export function screenRequests(parts: ScreenParts) {
       first.unref();
       timer.unref();
       env.onDispose(() => (clearTimeout(first), clearInterval(timer)));
+    },
+    /** Clears cached project setup so the next read re-inspects the project. */
+    invalidateSetup(): void {
+      setupCache = undefined;
     },
     /** Opens the project setup card (asked for from a command or a link). */
     openSetup(): void {

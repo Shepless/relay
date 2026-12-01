@@ -76,4 +76,27 @@ suite('The menu bar and notifications: what needs the owner', () => {
     stop();
     hub.dispose();
   });
+
+  test('a failed or cut-off project chat is classified as failed (red), not question, and a failed one notifies', async () => {
+    const plan = { milestones: [] };
+    let dashboard: { needsYou: unknown[]; projectChats: string[] } = { needsYou: [], projectChats: ['own'] };
+    const hub = new ViewHub({ plan: { build: () => plan, tables: 'all', everyMs: 1 }, dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 } });
+    const told: [number, number, number][] = [];
+    const notices: Notice[] = [];
+    const stop = watchNeeds(hub, 'argus', { count: (n, by) => told.push([n, by.failed, by.question]), notify: (notice) => notices.push(notice) });
+    await settle(10);
+    dashboard = { ...dashboard, needsYou: [ask({ sessionId: 'own', chatId: 'own', kind: 'failed', questionId: null, text: 'The runner exited unexpectedly.' })] };
+    hub.changed({ table: 'sessions' });
+    await settle(20);
+    assert.deepEqual(told.at(-1), [1, 1, 0]);
+    assert.deepEqual(notices.map(({ key: _key, ...notice }) => notice), [
+      { title: 'Relay · argus', body: "Lead couldn't finish: The runner exited unexpectedly.", open: { kind: 'home' } },
+    ]);
+    dashboard = { ...dashboard, needsYou: [ask({ sessionId: 'own', chatId: 'own', kind: 'cut_off', questionId: null, text: 'Cut off.' })] };
+    hub.changed({ table: 'sessions' });
+    await settle(20);
+    assert.deepEqual(told.at(-1), [1, 1, 0]);
+    stop();
+    hub.dispose();
+  });
 });

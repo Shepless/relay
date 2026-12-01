@@ -101,6 +101,7 @@ suite('The audit of v2.0.0, fixed: a slice of the new core, end to end', functio
     world.ticking = true;
     world.permissions = 'auto';
     world.autoMerge = true;
+    world.inCharge = 'Lead';
     world.commands = new Commands();
     world.slicePlan = slicePlanOf as typeof world.slicePlan;
     fs.mkdirSync(path.join(world.dir, 'ws'));

@@ -569,4 +569,39 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.strictEqual(slowRequest('host.plan.tick', 2000), true);
     assert.deepStrictEqual(slowPress('cockpit', 240.4), { kind: 'slow_screen', severity: 'warning', what: 'A press on the cockpit screen took 240 ms to show what it did.', count: 1, ids: ['press:cockpit'] });
   });
+
+  test('viewer and open/preview enforce canonicalized root containment, searchFiles runs async subsequence search, and git/tests/cancel guards hold', async () => {
+    const { root, records, env, plan, screens } = inTheApp();
+    fs.mkdirSync(path.join(root, 'src', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'deep', 'index.ts'), 'export {};\n');
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init'], { cwd: root });
+    const { sent, out } = windowOut();
+    const wh = windowRequests(env, runtime, out, path.join(tmp, 'home'));
+    // Outside all registered roots: rejected (undefined -> not_found)
+    assert.strictEqual(await wh['host.openFile']({ path: '/etc/hosts' }), undefined);
+    assert.strictEqual(await wh['host.preview']({ sessionId: 's1', path: '/etc/hosts' }), undefined);
+    assert.strictEqual(await wh['host.viewer.read']({ file: '/etc/hosts' }), undefined);
+    assert.strictEqual(await wh['host.viewer.inRelay']({ path: '/etc/hosts' }), undefined);
+    assert.strictEqual(await wh['host.viewer.act']({ file: '/etc/hosts', action: 'edit' }), undefined);
+    assert.deepStrictEqual(sent.windows, []);
+    assert.deepStrictEqual(sent.main, []);
+    // Inside project: works cleanly
+    assert.deepStrictEqual(await wh['host.openFile']({ path: 'src/deep/index.ts' }), {});
+    assert.strictEqual(sent.windows.length, 1);
+    // Async subsequence file search (no regex / ReDoS)
+    const found = (await wh['host.searchFiles']({ query: 'sdidx' })) as { paths: string[] };
+    assert.deepStrictEqual(found.paths, ['src/deep/index.ts']);
+    // host.git.drop asks confirmation (inTheApp confirms false -> nothing dropped, no error)
+    assert.deepStrictEqual(await screens.handlers['host.git.drop']({ stash: 'stash@{0}' }), { problem: null });
+    // host.tests.set writes check-command to rules.md and calls setupChanged
+    let setupNotified = 0;
+    const ph = planRequests(plan, { runtime, root: () => root, changed: () => undefined, setupChanged: () => void setupNotified++, writeSetting: async () => undefined, topicTitles: () => new Map() });
+    await ph['host.tests.set']({ command: 'npm run verify' });
+    assert.match(fs.readFileSync(path.join(records, 'rules.md'), 'utf8'), /^check-command: npm run verify$/m);
+    assert.strictEqual(setupNotified, 1);
+    // host.plan.stop returns cancelled: true when confirm is declined
+    const stopped = (await ph['host.plan.stop']({ specPath: '.relay/milestones/m1/01-a.md', ask: true })) as { problem: string | null; cancelled?: boolean };
+    assert.deepStrictEqual(stopped, { problem: null, cancelled: true });
+  });
 });

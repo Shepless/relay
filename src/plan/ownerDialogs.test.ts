@@ -43,6 +43,7 @@ const OWNER_DIALOGS: Record<string, string> = {
   'src/plan/knowledge.ts › create › ask': 'the Knowledge page\'s "New topic" (Lead: topic_save)',
   'src/plan/screenRequests.ts › fix › ask': 'the set-up\'s "Make a branch" (Lead gives the name itself: project_setup)',
   'src/plan/screenRequests.ts › setRelease › ask': 'the release note\'s "Another way" (Lead: release_recipe_save)',
+  'src/plan/screenRequests.ts › host.git.drop › confirm': 'the Git page\'s Drop (Lead: git_tidy drop_stash, a card)',
   'src/plan/screenRequests.ts › host.git.removeCopy › confirm': 'the Git page\'s Remove (Lead: git_tidy remove_copy, a card)',
   'src/plan/subscriptions.ts › add › pick': 'Subscriptions\' Add (the owner\'s alone: host.subs.add)',
   'src/plan/subscriptions.ts › add › ask': 'Subscriptions\' Add (the owner\'s alone: host.subs.add)',
@@ -286,8 +287,14 @@ suite('An agent\'s delete with no window: a card that waits for the owner\'s cli
     click('Allow and start it');
     await waitFor('it to start', () => commands.seen.includes('bash start.sh'));
     await waitFor('Lead to be told', () => toldLead(/^The user said "Allow and start it": Relay may run ws with those commands, and it is started\./));
-    // Allowed now: the next start runs at once, with no card
+    // Allowed now: stored in runtime.consents (standing_answers), so it shows in Settings & project_setup and can be forgotten
     assert.equal(plan.commandsAllowed({ start: 'bash start.sh', stop: 'echo stop' }), true);
+    const listed = await runtime.request('answers.list', {});
+    assert.ok(listed.ok);
+    const runAnswer = listed.value.find((row) => row.key.startsWith('run:'));
+    assert.ok(runAnswer, 'run allowance is stored in standing_answers');
+    await runtime.request('answers.remove', { key: runAnswer.key });
+    assert.equal(plan.commandsAllowed({ start: 'bash start.sh', stop: 'echo stop' }), false, 'forgetting the standing answer revokes run allowance');
     assert.deepEqual(dialogs, [], 'no dialog was asked');
   });
 });

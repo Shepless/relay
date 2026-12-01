@@ -47,6 +47,8 @@ export interface LeadParts {
   };
   /** The house rules' files: this project's, and every project's (`rulesFiles`). */
   rulesFile?(scope: 'project' | 'app'): string | undefined;
+  /** Called when house rules or the test command change, to clear setup caches and notify screens. */
+  setupChanged?(): void;
   /** The Subscriptions page (`subscriptionsHost`): the AI tools that are set up. */
   subs?: {
     list(): Subscription[];
@@ -216,6 +218,14 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         tell(sessionId, { kind: 'card_kept', what: go.what });
         runtime.orchestrator.tellChat(sessionId, `The user chose "${go.no}": nothing was done. Do not ask again unless they tell you to.`);
         return;
+      }
+      const cmdStep = go.steps.find((step): step is Extract<Step, { do: 'command' }> => step.do === 'command');
+      const runStep = go.steps.find((step): step is Extract<Step, { do: 'run' }> => step.do === 'run' && !!step.then);
+      if (cmdStep) {
+        runtime.journal.upsertItem({ sessionId, turnId: runtime.journal.runningTurn(sessionId)?.id ?? null, kind: 'notice', payload: { noticeKind: 'card_running', text: `Running \`${cmdStep.command}\`…` } });
+      } else if (runStep) {
+        const verb = runStep.then === 'start' ? 'Starting' : runStep.then === 'stop' ? 'Stopping' : 'Restarting';
+        runtime.journal.upsertItem({ sessionId, turnId: runtime.journal.runningTurn(sessionId)?.id ?? null, kind: 'notice', payload: { noticeKind: 'card_running', text: `${verb} ${project()}…` } });
       }
       const problems: string[] = [];
       const outputs: string[] = [];
@@ -623,6 +633,7 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       const title = rulesTemplate(input.scope === 'project' ? 'project' : 'shared', project()).split('\n')[0];
       fs.mkdirSync(nodePath.dirname(file), { recursive: true });
       fs.writeFileSync(file, /^#\s/.test(text) ? `${text}\n` : `${title}\n\n${text}\n`);
+      parts?.setupChanged?.();
       return said(`${tell(who.sessionId, { kind: 'rules', scope: input.scope, note: input.note.trim() })} Every agent is given them from its next start.`);
     },
     async releaseRecipe(who, input) {
@@ -861,6 +872,7 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         const rules = nodePath.join(recordsRoot(root), 'rules.md');
         fs.mkdirSync(nodePath.dirname(rules), { recursive: true });
         fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', input.value.trim()));
+        parts?.setupChanged?.();
         if (input.do === 'note') {
           runtime.projectChats.settle(root, input.id, { state: 'done', chose: 'Set the test command', did: `The test command is \`${input.value.trim()}\`.` });
         }
@@ -935,9 +947,9 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       }
       const name = nodePath.basename(root);
       const work = { later: 'its unfinished work kept for later', merge: 'its unfinished work merged first', discard: 'its unfinished work thrown away' }[input.work];
-      const data = input.data === 'delete' ? 'Relay\'s data for it deleted' : 'its chats, roadmap and records kept';
+      const data = input.data === 'delete' ? "Relay's data for it permanently deleted (its chats, roadmap, records and backups cannot be got back)" : 'its chats, roadmap and records kept';
       const what = `remove ${name} from Relay (${work}; ${data}; its folder is not touched)`;
-      return card(who, { steps: [{ do: 'project_remove', work: input.work, data: input.data, name }], what, did: `${name} is removed from Relay`, yes: 'Remove it', no: 'Keep it' }, `Remove ${name} from Relay? ${work.charAt(0).toUpperCase()}${work.slice(1)}; ${data}. Its folder is not touched.`);
+      return card(who, { steps: [{ do: 'project_remove', work: input.work, data: input.data, name }], what, did: `${name} is removed from Relay`, yes: input.data === 'delete' ? 'Remove and delete data' : 'Remove it', no: 'Keep it' }, `Remove ${name} from Relay? ${work.charAt(0).toUpperCase()}${work.slice(1)}; ${data}. Its folder is not touched.`);
     },
 
     // ---- The roadmap: deleting is the owner's click on a card (never a window's dialog: with no window open it was
@@ -1053,6 +1065,8 @@ export function leadPartsOf(input: {
   knowledge: { save(name: string, settings: TopicSettings): { problem: string | null }; remove(name: string, asked?: boolean): Promise<boolean> };
   subs?: { get(): Subscription[]; update(name: string, version?: string): Promise<void>; readModels(name?: string): Promise<void>; remove(name: string, asked?: boolean): Promise<void> };
   host?: LeadParts['host'];
+  topicsChanged?(): void;
+  setupChanged?(): void;
 }): LeadParts {
   return {
     team: {
@@ -1072,12 +1086,16 @@ export function leadPartsOf(input: {
         if (!root) {
           return { problem: 'no project folder is open' };
         }
-        return { name: createArea(nodePath.join(recordsRoot(root), 'knowledge'), title, description, 'project', root).name };
+        const created = createArea(nodePath.join(recordsRoot(root), 'knowledge'), title, description, 'project', root);
+        input.topicsChanged?.();
+        return { name: created.name };
       },
       save: (name, settings) => input.knowledge.save(name, settings),
       remove: async (name) => ((await input.knowledge.remove(name, true)) ? { problem: null } : { problem: `there is no topic ${name}` }),
+      ...(input.topicsChanged ? { changed: input.topicsChanged } : {}),
     },
     rulesFile: (scope) => (scope === 'app' ? nodePath.join(relayDir(), 'rules.md') : input.root() ? nodePath.join(recordsRoot(input.root() as string), 'rules.md') : undefined),
+    ...(input.setupChanged ? { setupChanged: input.setupChanged } : {}),
     ...(input.subs ? { subs: { list: () => (input.subs as NonNullable<typeof input.subs>).get(), update: (name: string, version?: string) => (input.subs as NonNullable<typeof input.subs>).update(name, version), readModels: (name?: string) => (input.subs as NonNullable<typeof input.subs>).readModels(name), remove: (name: string) => (input.subs as NonNullable<typeof input.subs>).remove(name, true) } } : {}),
     ...(input.host ? { host: input.host } : {}),
   };

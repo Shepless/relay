@@ -309,3 +309,22 @@ export function needKinds(needs: Need[]): Record<NeedKind, number> {
   }
   return count;
 }
+
+/**
+ * Everything waiting on the owner in one project, counted and classified one way (for the rail, the project switcher,
+ * the menu bar and notifications): the cards of "Needs you", plus one more while the project's own chat asks or has a
+ * problem (classified via `chatNeedKind`: `'failed'` if any ask in it failed or was cut off, else `'question'`).
+ */
+export function projectNeedsSummary(plan: Plan | undefined, dashboard: Dashboard | undefined): { count: number; kinds: Record<NeedKind, number>; asks: NeedsYou[] } {
+  const needs = needsOf(plan, dashboard);
+  const asks = projectAsks(dashboard);
+  const kinds = needKinds(needs);
+  if (asks.length) {
+    if (asks.some((ask) => chatNeedKind(ask.kind) === 'failed')) {
+      kinds.failed += 1;
+    } else {
+      kinds.question += 1;
+    }
+  }
+  return { count: needs.length + (asks.length ? 1 : 0), kinds, asks };
+}

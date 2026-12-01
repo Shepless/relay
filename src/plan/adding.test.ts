@@ -378,6 +378,35 @@ suite('Adding an existing project', function () {
     assert.equal(host.get()?.stage, 'ended');
   });
 
+  test('adding supports test-save in found stage, and retry and cancel in failed stage', async () => {
+    let failTest = true;
+    commands.answer = (command) => (command === 'npm run check' && failTest ? { code: 1, tail: 'still failing' } : { code: 0 });
+    const { host } = await start();
+    await host.begin();
+    assert.equal(host.get()?.stage, 'found');
+    assert.deepEqual(await host.act('test-save', { command: 'npm run check' }), { problem: null });
+    assert.equal(host.get()?.look.test?.command, 'npm run check');
+    assert.match(fs.readFileSync(path.join(records, 'rules.md'), 'utf8'), /^check-command: npm run check$/m);
+    await host.act('add');
+    await waitFor('the check to fail', () => host.get()?.stage === 'failed');
+    // Retry re-runs baseline and transitions to done once fixed
+    failTest = false;
+    assert.deepEqual(await host.act('retry'), { problem: null });
+    await waitFor('retry to pass', () => host.get()?.stage === 'done');
+  });
+
+  test('cancel is allowed in failed stage too', async () => {
+    commands.answer = (command) => (command === 'make test' ? { code: 2, tail: '1 failed' } : { code: 0 });
+    const { host } = await start();
+    await host.begin();
+    await host.act('add');
+    await waitFor('the check to fail', () => host.get()?.stage === 'failed');
+    const cancelled = await host.act('cancel');
+    assert.equal(cancelled.problem, null);
+    assert.equal(host.get(), null);
+    assert.equal(removed.length, 1);
+  });
+
   test('"Add it anyway, without tests" sets the check command to none, and says so', async () => {
     commands.answer = (command) => (command === 'make test' ? { code: 2, tail: '1 failed' } : { code: 0 });
     const { host } = await start();

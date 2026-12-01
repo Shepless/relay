@@ -1,6 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * A project's records kept outside it (docs/plans/relay-app.md, A.4b): `~/.relay/projects/<id>/records/`, its own
@@ -10,6 +13,11 @@ const RELAY_AUTHOR = ['-c', 'user.name=Relay', '-c', 'user.email=relay@relay.loc
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+async function gitAsync(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  return stdout;
 }
 
 /** The records folder, as a git repository of its own (made the first time). */
@@ -30,9 +38,18 @@ export function commitRecords(dir: string, message: string): boolean {
   return true;
 }
 
+async function commitRecordsAsync(dir: string, message: string): Promise<boolean> {
+  await gitAsync(dir, ['add', '-A']);
+  if (!(await gitAsync(dir, ['status', '--porcelain'])).trim()) {
+    return false;
+  }
+  await gitAsync(dir, [...RELAY_AUTHOR, 'commit', '-q', '-m', message]);
+  return true;
+}
+
 /** What changed since the last commit, as the files' names: what a commit's message says when nobody gave one. */
-function changedNames(dir: string): string[] {
-  return git(dir, ['status', '--porcelain', '--untracked-files=all'])
+async function changedNamesAsync(dir: string): Promise<string[]> {
+  return (await gitAsync(dir, ['status', '--porcelain', '--untracked-files=all']))
     .split('\n')
     .filter(Boolean)
     .map((line) => line.slice(3).trim());
@@ -40,15 +57,18 @@ function changedNames(dir: string): string[] {
 
 /**
  * Commits the records a moment after they settle, whoever wrote them (the agents' tools, the owner's screens).
- * The message names the files; who and why are added with each step's record in stage 3 (C.2).
+ * Runs git asynchronously on a serialized queue so it never blocks the engine thread.
  */
 export class RecordsCommitter {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private watcher: fs.FSWatcher | undefined;
+  private queue: Promise<unknown> = Promise.resolve();
+  private stopped = false;
 
   constructor(private readonly dir: string, private readonly log: { warn(event: string, facts?: unknown): void } = { warn: () => undefined }, private readonly settleMs = 1000) {}
 
   start(): void {
+    this.stopped = false;
     ensureRecordsRepo(this.dir);
     try {
       this.watcher = fs.watch(this.dir, { recursive: true }, (_event, name) => {
@@ -59,31 +79,46 @@ export class RecordsCommitter {
     } catch (error) {
       this.log.warn('records.watch_failed', { message: String(error) });
     }
-    this.commitNow();
-  }
-
-  soon(): void {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.commitNow(), this.settleMs);
-  }
-
-  commitNow(note?: string): boolean {
-    try {
-      const names = changedNames(this.dir);
-      if (!names.length) {
-        return false;
-      }
-      return commitRecords(this.dir, note ?? `Relay: updated ${names.length === 1 ? names[0] : `${names.length} files (${names.slice(0, 3).join(', ')}${names.length > 3 ? ', …' : ''})`}`);
-    } catch (error) {
-      this.log.warn('records.commit_failed', { message: String(error) });
-      return false;
+    if (fs.readdirSync(this.dir).some((entry) => entry !== '.git')) {
+      void this.commitNow();
     }
   }
 
-  stop(): void {
+  soon(): void {
+    if (this.stopped) {
+      return;
+    }
     clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.commitNow(), this.settleMs);
+  }
+
+  commitNow(note?: string): Promise<boolean> {
+    const next = this.queue.then(async () => {
+      try {
+        const names = await changedNamesAsync(this.dir);
+        if (!names.length) {
+          return false;
+        }
+        return await commitRecordsAsync(this.dir, note ?? `Relay: updated ${names.length === 1 ? names[0] : `${names.length} files (${names.slice(0, 3).join(', ')}${names.length > 3 ? ', …' : ''})`}`);
+      } catch (error) {
+        this.log.warn('records.commit_failed', { message: String(error) });
+        return false;
+      }
+    });
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
     this.watcher?.close();
-    this.commitNow();
+    this.watcher = undefined;
+    await this.commitNow();
   }
 }
 

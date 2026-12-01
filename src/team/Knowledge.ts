@@ -64,6 +64,39 @@ const SOURCES = 'sources.md';
 const MARK = '<!-- Contents below are kept up to date by Relay -->';
 const TEXT = /\.(md|markdown|txt)$/i;
 
+type FileSig = { mtimeMs: number; size: number; ino: number };
+const fileCache = new Map<string, { sig: FileSig; file: KnowledgeFile }>();
+const readmeCache = new Map<string, { sig: FileSig; meta: Record<string, string> }>();
+const listCache = new Map<string, { dirs: Array<[string, number]>; files: Array<[string, FileSig | null]>; areas: KnowledgeArea[] }>();
+
+function statSig(target: string): FileSig | null {
+  try {
+    const s = fs.statSync(target);
+    return { mtimeMs: s.mtimeMs, size: s.size, ino: s.ino };
+  } catch {
+    return null;
+  }
+}
+
+function sameSig(a: FileSig | null, b: FileSig | null): boolean {
+  if (a === b) { return true; }
+  if (!a || !b) { return false; }
+  return a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino;
+}
+
+function dirMtime(dir: string): number {
+  try {
+    return fs.statSync(dir).mtimeMs;
+  } catch {
+    return -1;
+  }
+}
+
+/** Clears cached knowledge area listings (called automatically on writes and folder watch events). */
+export function invalidateKnowledgeCache(): void {
+  listCache.clear();
+}
+
 /** Where areas live: each project's `.relay/knowledge` first (wins on equal names), then the shared one. */
 export function knowledgeDirs(workspaceFolders: string[], home = os.homedir()): Array<{ dir: string; scope: KnowledgeArea['scope']; root?: string }> {
   return [
@@ -99,35 +132,63 @@ function frontMatter(text: string): { meta: Record<string, string>; body: string
 const list = (v: string | undefined) => (v ? v.replace(/^\[|\]$/g, '').split(',').map(s => s.trim().replace(/^(['"])(.*)\1$/, '$2')).filter(Boolean) : []);
 
 /** Text files under a folder (a few levels deep), sorted. */
-function textFiles(dir: string, depth = 3): string[] {
+function textFiles(dir: string, depth = 3, seenDirs?: Array<[string, number]>): string[] {
+  if (seenDirs) { seenDirs.push([dir, dirMtime(dir)]); }
   let entries: fs.Dirent[];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
   return entries.sort((a, b) => a.name.localeCompare(b.name)).flatMap(e => {
     const p = nodePath.join(dir, e.name);
-    if (e.isDirectory()) { return depth > 0 && !e.name.startsWith('.') ? textFiles(p, depth - 1) : []; }
+    if (e.isDirectory()) { return depth > 0 && !e.name.startsWith('.') ? textFiles(p, depth - 1, seenDirs) : []; }
     return TEXT.test(e.name) ? [p] : [];
   });
 }
 
-/** One area as it is on disk (`root`: the project, for `include:` paths). */
-export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: string): KnowledgeArea {
-  const name = nodePath.basename(dir);
+function readCachedFile(filePath: string, rel: string, seenFiles?: Array<[string, FileSig | null]>): KnowledgeFile {
+  const sig = statSig(filePath);
+  if (seenFiles) { seenFiles.push([filePath, sig]); }
+  const cached = sig ? fileCache.get(filePath) : undefined;
+  if (cached && sameSig(cached.sig, sig) && cached.file.rel === rel) {
+    return cached.file;
+  }
+  let text = '';
+  try { text = fs.readFileSync(filePath, 'utf8'); } catch { /* unreadable */ }
+  const entry: KnowledgeFile = { path: filePath, rel, heading: headingOf(text), title: titleOf(text), tokens: estimate(text) };
+  if (sig) {
+    if (fileCache.size > 2000) { fileCache.clear(); }
+    fileCache.set(filePath, { sig, file: entry });
+  }
+  return entry;
+}
+
+function readCachedReadmeMeta(readmePath: string, seenFiles?: Array<[string, FileSig | null]>): Record<string, string> {
+  const sig = statSig(readmePath);
+  if (seenFiles) { seenFiles.push([readmePath, sig]); }
+  const cached = sig ? readmeCache.get(readmePath) : undefined;
+  if (cached && sameSig(cached.sig, sig)) {
+    return cached.meta;
+  }
   let readme = '';
-  try { readme = fs.readFileSync(nodePath.join(dir, README), 'utf8'); } catch { /* no README yet */ }
+  try { readme = fs.readFileSync(readmePath, 'utf8'); } catch { /* no README yet */ }
   const { meta } = frontMatter(readme);
+  if (sig) {
+    if (readmeCache.size > 500) { readmeCache.clear(); }
+    readmeCache.set(readmePath, { sig, meta });
+  }
+  return meta;
+}
+
+function readAreaTracked(dir: string, scope: KnowledgeArea['scope'], root: string | undefined, seenDirs?: Array<[string, number]>, seenFiles?: Array<[string, FileSig | null]>): KnowledgeArea {
+  const name = nodePath.basename(dir);
+  const meta = readCachedReadmeMeta(nodePath.join(dir, README), seenFiles);
   const include = list(meta.include);
-  const file = (path: string, rel: string): KnowledgeFile => {
-    let text = '';
-    try { text = fs.readFileSync(path, 'utf8'); } catch { /* unreadable */ }
-    return { path, rel, heading: headingOf(text), title: titleOf(text), tokens: estimate(text) };
-  };
-  const own = textFiles(dir).filter(p => nodePath.relative(dir, p) !== README).map(p => file(p, nodePath.relative(dir, p)));
+  const own = textFiles(dir, 3, seenDirs).filter(p => nodePath.relative(dir, p) !== README).map(p => readCachedFile(p, nodePath.relative(dir, p), seenFiles));
   const extra = include.flatMap(inc => {
     const base = inc.startsWith('~/') ? nodePath.join(os.homedir(), inc.slice(2)) : nodePath.isAbsolute(inc) ? inc : root ? nodePath.join(root, inc) : undefined;
     // (never a walk of a folder macOS guards, Documents or Desktop: it would ask on Relay's behalf. A project inside one reads its own files only)
     if (!base || (inGuarded(base) && !(root && !nodePath.relative(root, base).startsWith('..')))) { return []; }
-    const paths = fs.existsSync(base) && fs.statSync(base).isFile() ? [base] : textFiles(base);
-    return paths.map(p => file(p, root ? projectRelative(root, p) : p));
+    const baseStat = fs.existsSync(base) ? fs.statSync(base) : undefined;
+    const paths = baseStat?.isFile() ? [base] : textFiles(base, 3, seenDirs);
+    return paths.map(p => readCachedFile(p, root ? projectRelative(root, p) : p, seenFiles));
   });
   const files = [...own, ...extra];
   return {
@@ -143,19 +204,34 @@ export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: stri
   };
 }
 
+/** One area as it is on disk (`root`: the project, for `include:` paths). */
+export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: string): KnowledgeArea {
+  return readAreaTracked(dir, scope, root);
+}
+
 /** Every area: a project's first, then the shared ones not shadowed by a project area of the same name. */
 export function listAreas(dirs: ReturnType<typeof knowledgeDirs>): KnowledgeArea[] {
+  const key = dirs.map(d => `${d.scope}\0${d.dir}\0${d.root ?? ''}`).join('\x01');
+  const cached = listCache.get(key);
+  if (cached && cached.dirs.every(([d, mtime]) => dirMtime(d) === mtime) && cached.files.every(([f, sig]) => sameSig(statSig(f), sig))) {
+    return cached.areas;
+  }
   const seen = new Set<string>();
   const areas: KnowledgeArea[] = [];
+  const seenDirs: Array<[string, number]> = [];
+  const seenFiles: Array<[string, FileSig | null]> = [];
   for (const { dir, scope, root } of dirs) {
+    seenDirs.push([dir, dirMtime(dir)]);
     let names: string[];
     try { names = fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => e.name).sort(); } catch { continue; }
     for (const n of names) {
       if (seen.has(n)) { continue; }
       seen.add(n);
-      areas.push(readArea(nodePath.join(dir, n), scope, root));
+      areas.push(readAreaTracked(nodePath.join(dir, n), scope, root, seenDirs, seenFiles));
     }
   }
+  if (listCache.size > 32) { listCache.clear(); }
+  listCache.set(key, { dirs: seenDirs, files: seenFiles, areas });
   return areas;
 }
 
@@ -170,6 +246,7 @@ export function createArea(parent: string, title: string, description = '', scop
   const notes = nodePath.join(dir, NOTES);
   if (!fs.existsSync(notes)) { fs.writeFileSync(notes, `# Notes\n\nLearnings kept from the team's work (each approved by the user).\n`); }
   refreshContents(dir, scope, root);
+  invalidateKnowledgeCache();
   return readArea(dir, scope, root);
 }
 
@@ -188,6 +265,7 @@ export function refreshContents(dir: string, scope: KnowledgeArea['scope'] = 'pr
   const next = `${head}\n\n${MARK}\n\n## Contents\n\n${rows.length ? rows.join('\n') : '_No files yet._'}\n\nAbout ${k(area.tokens)} tokens in all.\n`;
   if (next === text) { return false; }
   fs.writeFileSync(path, next);
+  invalidateKnowledgeCache();
   return true;
 }
 
@@ -198,6 +276,7 @@ export function appendNote(area: KnowledgeArea, note: string, from: string, now 
   const date = now.toISOString().slice(0, 10);
   const text = note.trim().replace(/\s*\n\s*/g, ' ');
   fs.appendFileSync(path, `\n- ${date}: ${text} _(${from})_\n`);
+  invalidateKnowledgeCache();
   refreshContents(area.dir, area.scope, area.root);
 }
 
@@ -265,4 +344,5 @@ export function setEveryone(dir: string, on: boolean): void {
   if (on) { lines.push('everyone: true'); }
   const rest = m ? text.slice(m[0].length) : text;
   fs.writeFileSync(path, `---\n${lines.join('\n')}\n---\n${rest}`);
+  invalidateKnowledgeCache();
 }

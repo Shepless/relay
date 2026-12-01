@@ -1,15 +1,18 @@
+import { createHash } from 'node:crypto';
 import { milestoneProgress, milestoneStanding as standingForAll } from '../shared/needs';
 import { planProgress, planStatusText } from '../shared/planStatus';
 import { gitText } from '../runtime/git/Git';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Runtime } from '../runtime/Runtime';
+import { riskOf } from '../runtime/review/risk';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, slicePlanFormat, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
 import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import { planFiles } from '../roadmap/PlanFiles';
 import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
+import { projectRiskRules } from './runtimeDeps';
 import { switchExisting, type SwitchDeps, type SwitchOutcome } from './switchOver';
 import { contextOnly } from './views';
 import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
@@ -72,9 +75,18 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   env.onDispose(() => store.close());
   env.onDispose(runtime.onChange((event) => event.table === 'plan' && changed()));
   const lead = () => env.leadAgent();
-  const load = (root: string) => {
+  const load = (root: string, sliceRecordsList = runtime.sliceRecords.list(root)) => {
     const active = runtime.activeSpecs();
-    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()), merged: new Set(runtime.sliceRecords.list(root).filter((record) => record.state === 'done').map((record) => record.specPath)), unfinished: new Set(runtime.sliceRecords.list(root).filter((record) => record.state !== 'done').map((record) => record.specPath)) }) };
+    const merged = new Set<string>();
+    const unfinished = new Set<string>();
+    for (const record of sliceRecordsList) {
+      if (record.state === 'done') {
+        merged.add(record.specPath);
+      } else {
+        unfinished.add(record.specPath);
+      }
+    }
+    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()), merged, unfinished }) };
   };
 
   // What stops a slice or a milestone from being deleted now: one rule, asked by the delete itself and by Lead before
@@ -105,8 +117,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), settleLater(), void gitLater(), drainLater()), 400));
   env.onDispose(env.watchRecords(touched));
   // (a job starting or ending changes which slices are being built)
-  // (`baselines`: a project that can now be built starts the slices that waited for that)
-  env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'baselines') && touched()));
+  // (`baselines`: a project that can now be built starts the slices that waited for that; `slices`: pure slice transitions drain/settle too)
+  env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'baselines' || event.table === 'slices') && touched()));
 
   // Build when ready (the owner, 2026-11-27): the slices the owner asked to build, in the order asked, each started by
   // itself as soon as it can be (what it needs is in, there is a free build slot, nothing under way shares its files)
@@ -184,15 +196,42 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     changed();
   };
   /**
-   * The run recipe's commands the user has allowed Relay to run (asked again when they change): the last few, so a
-   * recipe put back after a new one failed to start runs again without asking. (One, as text, before 2.1.8.)
+   * The run recipe's commands the user has allowed Relay to run (asked again when they change): stored in
+   * `runtime.consents` (`standing_answers`) so they appear in Settings › Standing answers and `project_setup`,
+   * with fallback migration from legacy `relay.run.allowed`.
    */
   const RUN_ALLOWED = 'relay.run.allowed';
-  const allowedRuns = (): string[] => ((kept) => (Array.isArray(kept) ? kept.filter((one): one is string => typeof one === 'string') : typeof kept === 'string' ? [kept] : []))(env.state.get<unknown>(RUN_ALLOWED));
-  const commandsAllowed = (recipe: { start: string; stop: string }) => allowedRuns().includes(`${recipe.start}\n${recipe.stop}`);
-  const allowCommands = (recipe: { start: string; stop: string }) => {
+  const runConsentKey = (folder: string, recipe: { start: string; stop: string }): string => `run:${createHash('sha256').update(`${folder}\0${recipe.start}\n${recipe.stop}`).digest('hex').slice(0, 24)}`;
+  const runConsentLabel = (folder: string, recipe: { start: string; stop: string }): string => `Run ${path.basename(folder)} (${recipe.start})`;
+  const legacyAllowedRuns = (): string[] => ((kept) => (Array.isArray(kept) ? kept.filter((one): one is string => typeof one === 'string') : typeof kept === 'string' ? [kept] : []))(env.state.get<unknown>(RUN_ALLOWED));
+  const commandsAllowed = (recipe: { start: string; stop: string }): boolean => {
+    const root = rootOf();
+    if (root) {
+      const key = runConsentKey(root, recipe);
+      // Explicit consent check (`get === 'allow'`), never bypassed by `permissions: 'auto'`
+      if (runtime.consents.get(key) === 'allow') {
+        return true;
+      }
+      const asked = `${recipe.start}\n${recipe.stop}`;
+      const legacy = legacyAllowedRuns();
+      if (legacy.includes(asked)) {
+        runtime.consents.set(key, runConsentLabel(root, recipe), 'allow');
+        const rest = legacy.filter((one) => one !== asked);
+        env.state.set(RUN_ALLOWED, rest.length ? rest : undefined);
+        return true;
+      }
+      return false;
+    }
+    return legacyAllowedRuns().includes(`${recipe.start}\n${recipe.stop}`);
+  };
+  const allowCommands = (recipe: { start: string; stop: string }): void => {
+    const root = rootOf();
+    if (root) {
+      runtime.consents.set(runConsentKey(root, recipe), runConsentLabel(root, recipe), 'allow');
+      return;
+    }
     const asked = `${recipe.start}\n${recipe.stop}`;
-    env.state.set(RUN_ALLOWED, [...allowedRuns().filter((one) => one !== asked), asked].slice(-5));
+    env.state.set(RUN_ALLOWED, [...legacyAllowedRuns().filter((one) => one !== asked), asked].slice(-5));
   };
   /**
    * The recipe's commands are run only once the owner has allowed them, asked once and again when they change: for a
@@ -413,17 +452,20 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     })[reason ?? ''] ?? 'Not shown to be met.';
 
   type Loaded = ReturnType<typeof load>;
+  interface PlanShared {
+    records: Map<string, ReturnType<typeof runtime.sliceRecords.view>>;
+    core: ReturnType<typeof runtime.newCore.view>;
+    switching: boolean;
+    testCommand: string | undefined;
+    product(): ReturnType<typeof runtime.product.view>;
+    riskRules(): ReturnType<typeof projectRiskRules>;
+  }
   /** One milestone as the tab shows it. */
-  const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number): Plan['milestones'][number] => {
-          // The engine's own record of each slice that has been started: the only truth about where it is
-          const records = new Map(runtime.sliceRecords.list(root).map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
-          // (the product, read once and only when a slice of the milestone is done: where each done slice is)
-          let read: ReturnType<typeof runtime.product.view> | undefined;
-          const product = () => (read ??= runtime.product.view(root));
-          // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`)
-          const core = runtime.newCore.view(root);
-          // (or that Relay is moving the project to its new core this minute: `waitsForSwitch`)
-          const held = (specPath: string): string | undefined => (runtime.newCore.switching(root) ? waitsForSwitch(core) : core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
+  const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number, shared: PlanShared): Plan['milestones'][number] => {
+          const { records, core, switching, testCommand, product, riskRules } = shared;
+          // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`;
+          // or that Relay is moving the project to its new core this minute: `waitsForSwitch`)
+          const held = (specPath: string): string | undefined => (switching ? waitsForSwitch(core) : core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
@@ -498,7 +540,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
                 title: slice.title,
                 record,
                 // (its record's size once its build decided it; before it is built, the same rule from its lanes)
-                checkSize: record ? (record.tier ?? null) : slice.checked ? null : runtime.plannedCheck(root, slice.spec?.lanes.length ? slice.spec.lanes : slice.lanes, slice.spec?.reviewers ?? []),
+                checkSize: record
+                  ? (record.tier ?? null)
+                  : slice.checked
+                    ? null
+                    : riskOf({ files: (slice.spec?.lanes.length ? slice.spec.lanes : slice.lanes).map((file) => ({ path: file })), planned: true }, { ...riskRules(), noTests: !testCommand, namedReviewers: (slice.spec?.reviewers ?? []).length }).tier,
                 line,
                 hasSpec: !!slice.spec,
                 step: steps.get(slice.specPath)?.step ?? 1,
@@ -559,11 +605,26 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (!root) {
         return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], recent: [], problems: [] };
       }
-      const { active, roadmap } = load(root);
+      const sliceRecordList = runtime.sliceRecords.list(root);
+      const { active, roadmap } = load(root, sliceRecordList);
+      const records = new Map(sliceRecordList.map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
+      const core = runtime.newCore.view(root);
+      const switching = runtime.newCore.switching(root);
+      const testCommand = runtime.testCommandOf(root);
+      let productRead: ReturnType<typeof runtime.product.view> | undefined;
+      let rulesRead: ReturnType<typeof projectRiskRules> | undefined;
+      const shared: PlanShared = {
+        records,
+        core,
+        switching,
+        testCommand,
+        product: () => (productRead ??= runtime.product.view(root)),
+        riskRules: () => (rulesRead ??= projectRiskRules()),
+      };
       const limit = settings.buildAtOnce();
       // (each milestone's short tag: given once by the engine and kept, read here for every screen)
       const tags = runtime.milestoneTags.of(root, roadmap.milestones.map((milestone) => milestone.id));
-      const milestones = roadmap.milestones.map((milestone) => ({ ...milestoneView(root, milestone, active, limit), tag: tags.get(milestone.id) }));
+      const milestones = roadmap.milestones.map((milestone) => ({ ...milestoneView(root, milestone, active, limit, shared), tag: tags.get(milestone.id) }));
       // What was just finished: the newest job of each slice, one line per milestone (its latest), and only for a day
       const lines = new Map<string, Plan['news'][number]>();
       for (const entry of [...finished].sort((a, b) => a.at - b.at)) {
@@ -596,10 +657,10 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         ...planProgress({ milestones }),
         parallel: inGit,
         limit,
-        check: runtime.testCommandOf(root) ?? null,
+        check: testCommand ?? null,
         // (on the new core "no tests" is what the baseline found, not a guess from the files: it installs, and has none)
-        offerTests: (runtime.newCore.on(root) ? runtime.newCore.baselineOf(root)?.state === 'no_tests' : !resolveProjectCheck(root).command) && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
-        core: runtime.newCore.view(root),
+        offerTests: (runtime.newCore.on(root) ? runtime.newCore.baselineOf(root)?.state === 'no_tests' : !testCommand) && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
+        core,
         news,
         recent,
         // (a slice listed before its spec is written is shown on its row, not as a fault)
@@ -827,21 +888,21 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       return done?.ok ? done.value.problem : 'It could not be backed up.';
     },
     /** Puts the owner's data back from a backup, after asking: the product is stopped, and started again if it ran. */
-    async runRestore(id: string): Promise<string | null> {
+    async runRestore(id: string): Promise<{ problem: string | null; cancelled?: boolean }> {
       const root = rootOf();
       const view = root ? await runtime.request('product.get', { project: root }) : undefined;
       const backup = view?.ok ? view.value.backups?.find((one) => one.id === id) : undefined;
       if (!root || !backup) {
-        return 'That backup is not there any more.';
+        return { problem: 'That backup is not there any more.' };
       }
       const when = new Date(backup.at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
       const sure = await env.confirm({ message: `Restore your data from ${when}?`, detail: `Relay stops the product, puts your data back as it was then (${backup.why}), and starts it again if it was running. Your data as it is now is backed up first, so this can be undone.`, action: 'Restore' });
       if (!sure) {
-        return null;
+        return { problem: null, cancelled: true };
       }
       const done = await runtime.request('product.restore', { project: root, id });
       changed();
-      return done.ok ? done.value.problem : 'It could not be restored.';
+      return { problem: done.ok ? done.value.problem : 'It could not be restored.' };
     },
     /** Restarts the whole product: stopped with its stop command, then started again from the project. */
     async runRestart(byAgent = false): Promise<string | null> {
@@ -1017,8 +1078,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       } catch {
         return 'It could not be deleted: its files could not be changed.';
       }
-      // (its record goes with it: a slice written later under the same name starts fresh)
+      // (its record and queue entry go with it: a slice written later under the same name starts fresh)
       runtime.sliceRecords.forget(root, specPath);
+      if (queue.includes(specPath)) {
+        setQueue(queue.filter((queued) => queued !== specPath));
+      }
       // (and the old loop's news of its jobs: matched by its path, it would be taken for a slice written later under the same name)
       if (finished.some((entry) => entry.specPath === specPath)) {
         finished = finished.filter((entry) => entry.specPath !== specPath);
@@ -1060,11 +1124,16 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       } catch {
         return 'It could not be deleted: its files could not be changed.';
       }
-      // (its record and its slices' records go with it: made again later under the same names, they start fresh)
+      // (its record, release row and its slices' records/queue entries go with it: made again later under the same names, they start fresh)
+      const removedPaths = new Set(milestone.slices.map((slice) => slice.specPath));
       for (const slice of milestone.slices) {
         runtime.sliceRecords.forget(root, slice.specPath);
       }
+      if (queue.some((queued) => removedPaths.has(queued))) {
+        setQueue(queue.filter((queued) => !removedPaths.has(queued)));
+      }
       runtime.milestones.forget(root, id);
+      runtime.releases.forget(root, id);
       await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
       return null;
@@ -1075,9 +1144,12 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (!root) {
         return { problem: 'Open a project folder first.' };
       }
-      // (on the new core a milestone is finished when its release is out, which Relay records: never by hand)
+      // (on the new core a sliced milestone is finished when its release is out, never by hand; empty pre-existing milestones may be imported as shipped)
       if (input.status === 'shipped' && runtime.newCore.on(root)) {
-        return { problem: 'a milestone is shipped when its release is out, and Relay marks it so. Leave its status out, or say active, scoped or horizon' };
+        const existing = input.id ? load(root).roadmap.milestones.find((candidate) => candidate.id === input.id) : undefined;
+        if (existing && existing.slices.length > 0) {
+          return { problem: 'a milestone is shipped when its release is out, and Relay marks it so. Leave its status out, or say active, scoped or horizon' };
+        }
       }
       const saved = saveMilestoneFiles(root, input);
       if ('problem' in saved) {
@@ -1908,16 +1980,16 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       return answer.ok ? answer.value.problem : (answer.error.issues[0] ?? 'It could not be put back to Planned.');
     },
     /** The owner stops a slice's build: its work is kept, and building it again carries on from there. */
-    async stopSlice(specPath: string, ask = false): Promise<string | null> {
+    async stopSlice(specPath: string, ask = false): Promise<{ problem: string | null; cancelled?: boolean }> {
       const root = rootOf();
       const title = root ? findSlice(load(root).roadmap, specPath)?.slice.title || specPath : specPath;
       if (ask && !(await env.confirm({ message: `Stop "${title}"?`, detail: 'Its agents stop after the step under way. Its work so far is kept in its own copy; building it again carries on from there.', action: 'Stop' }))) {
-        return null;
+        return { problem: null, cancelled: true };
       }
       const answer = root ? await runtime.request('slice.stop', { project: root, specPath }) : undefined;
       setQueue(queue.filter((queued) => queued !== specPath));
       changed();
-      return !answer ? 'Open a project folder first.' : answer.ok ? answer.value.problem : (answer.error.issues[0] ?? 'Its build could not be stopped.');
+      return { problem: !answer ? 'Open a project folder first.' : answer.ok ? answer.value.problem : (answer.error.issues[0] ?? 'Its build could not be stopped.') };
     },
   };
   drainLater = () => void service.drain();

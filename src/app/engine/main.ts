@@ -7,7 +7,7 @@ import { createPlan } from '../../plan/PlanService';
 import { planStore } from '../../plan/PlanStore';
 import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
-import { hostRequests, THEMES, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
+import { hostRequests, THEMES, webviewToHostSchema, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
 import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
 import { windowRequests } from './windowRequests';
@@ -115,18 +115,31 @@ const watching = new Map<MessagePortLike, Map<string, () => void>>();
 const questions = new Questions(() => ports, { info: (event, facts) => log?.info(event, facts) });
 
 async function answer(port: MessagePortLike, data: unknown): Promise<void> {
-  const message = data as { type?: string; id?: number; name?: string; params?: unknown; value?: unknown };
-  if (message?.type === 'answer' && typeof message.id === 'number') {
+  const checked = validate(webviewToHostSchema, data);
+  if (!checked.ok) {
+    return;
+  }
+  const message = checked.value;
+  if (message.type === 'answer') {
     questions.answer(message.id, message.value);
     return;
   }
-  const watch = data as { type?: string; view?: unknown };
-  const slow = data as { type?: string; route?: unknown; ms?: unknown };
-  if (slow?.type === 'slow' && typeof slow.route === 'string' && typeof slow.ms === 'number') {
-    noteHealth(slowPress(slow.route.slice(0, 40), slow.ms));
+  if (message.type === 'slow') {
+    noteHealth(slowPress(message.route, message.ms));
     return;
   }
-  if ((watch?.type === 'watch' || watch?.type === 'unwatch') && typeof watch.view === 'string') {
+  if (message.type === 'failed') {
+    log?.warn(message.fatal ? 'app.screen_broke' : 'app.screen_error', { route: message.route, kind: message.kind, where: message.where, fingerprint: message.fingerprint });
+    noteHealth({
+      kind: 'screen_broke',
+      severity: message.fatal ? 'problem' : 'warning',
+      what: message.fatal ? `The ${message.route} screen broke (${message.kind} at ${message.where}).` : `An error on the ${message.route} screen (${message.kind} at ${message.where}).`,
+      count: 1,
+      ids: [message.fingerprint],
+    });
+    return;
+  }
+  if (message.type === 'watch' || message.type === 'unwatch') {
     await started;
     // (a window closed or reloaded while the engine was starting: nothing is watched for it)
     if (!ports.includes(port)) {
@@ -134,21 +147,21 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     }
     const mine = watching.get(port) ?? new Map<string, () => void>();
     watching.set(port, mine);
-    mine.get(watch.view)?.();
-    mine.delete(watch.view);
-    if (watch.type === 'watch' && views) {
-      mine.set(watch.view, views.watch(watch.view, (sent) => port.postMessage(sent), { window: true }));
+    mine.get(message.view)?.();
+    mine.delete(message.view);
+    if (message.type === 'watch' && views) {
+      mine.set(message.view, views.watch(message.view, (sent) => port.postMessage(sent), { window: true }));
     }
     return;
   }
   // (a place that shows the AI tools' models was opened, Subscriptions, the Agents page or a chat's picker: they are
   // read now when the last reading is old. Asked by name: the project page watches 'subs' and 'team' all the time)
-  if (watch?.type === 'wantModels') {
+  if (message.type === 'wantModels') {
     await started;
     wantModels();
     return;
   }
-  if (message?.type !== 'request' || typeof message.id !== 'number' || typeof message.name !== 'string') {
+  if (message.type !== 'request') {
     return;
   }
   const runtime = await started;
@@ -174,6 +187,7 @@ async function respond(runtime: Runtime, name: string, params: unknown): Promise
       return value === undefined ? { ok: false, error: { code: 'not_found', issues: [] } } : { ok: true, value };
     } catch (error) {
       log?.warn('app.request_failed', { name, message: error instanceof Error ? error.message : String(error) });
+      noteHealth({ kind: 'failed_request', severity: 'problem', what: `Relay's own code failed answering ${name}.`, count: 1, ids: [name] });
       return { ok: false, error: { code: 'failed', issues: [] } };
     }
   }
@@ -207,7 +221,10 @@ parent?.on('message', (event) => {
     port.on('close', () => {
       watching.get(port)?.forEach((stop) => stop());
       watching.delete(port);
-      ports.splice(ports.indexOf(port), 1);
+      const idx = ports.indexOf(port);
+      if (idx >= 0) {
+        ports.splice(idx, 1);
+      }
     });
     port.start();
     questions.joined(port);
@@ -257,6 +274,7 @@ async function main(): Promise<void> {
     parent?.postMessage({ type: 'engine', state: 'locked', heldBy: lock.heldBy });
     return;
   }
+  try {
   const home = projectHome(entry.id);
   const projectLog = logTo(path.join(home, 'relay.log'));
   log = projectLog;
@@ -460,6 +478,9 @@ async function main(): Promise<void> {
   // (and the pictures and long tool outputs of rows written before are moved to files, in the background, a batch at a time)
   const payloads = setTimeout(() => void runtime.tidyPayloads().catch((error: unknown) => projectLog.warn('app.payloads_failed', { message: error instanceof Error ? error.message : String(error) })), 5_000);
   env.onDispose(() => clearTimeout(payloads));
+  const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell, adding: added });
+  // What is left to set up is a note from Relay in the project's chat, kept up to date while Relay runs
+  screens.watchNotes();
   // Relay's own actions, as agents are given them: the same as the extension's
   runtime.relayActions = agentTools(runtime, plan, () => entry.root, knowledge, health, async (file, sessionId) => {
     const full = path.isAbsolute(file) ? file : path.resolve(entry.root, file);
@@ -471,14 +492,19 @@ async function main(): Promise<void> {
   }, {
     // (what the agent in charge may change, as Settings, the Agents and Knowledge pages, Subscriptions and the rest of
     // the window write it: through the same hosts, and the window's own handlers for what has no host of its own)
-    ...leadPartsOf({ root: () => entry.root, team, knowledge, subs, host: async (name, params) => screenHandlers[name]?.(params) }),
+    ...leadPartsOf({
+      root: () => entry.root,
+      team,
+      knowledge,
+      subs,
+      host: async (name, params) => screenHandlers[name]?.(params),
+      topicsChanged: () => tell('knowledge'),
+      setupChanged: () => (screens.invalidateSetup(), tell('plan'), tell('setup')),
+    }),
     write: async (key, value) => settings.write(key, value),
     runners: () => Object.keys(relayAgentsSetting()),
     coreSet: (on) => void (on && plan.movePlan()),
   });
-  const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell, adding: added });
-  // What is left to set up is a note from Relay in the project's chat, kept up to date while Relay runs
-  screens.watchNotes();
   screenHandlers = {
     ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }, (on) => void (on && plan.movePlan()), () => plan.get()),
     ...screens.handlers,
@@ -487,6 +513,7 @@ async function main(): Promise<void> {
       runtime,
       root: () => entry.root,
       changed: () => tell('plan'),
+      setupChanged: () => (screens.invalidateSetup(), tell('setup')),
       writeSetting: async (key, value) => settings.write(key, value),
       settings: settings.read,
       topicTitles: () => new Map(knowledge.get().topics.map((topic) => [topic.name, topic.title])),
@@ -543,14 +570,17 @@ async function main(): Promise<void> {
   quit = async () => {
     stopWorking();
     clearTimeout(workingSoon);
+    clearTimeout(timer);
+    timer = undefined;
     questions.cancelAll();
     stopNeeds();
     views?.dispose();
     env.dispose();
     settings.close();
-    records?.stop();
+    await records?.stop();
     await runtime.shutdown();
     lock.release();
+    projectLog.close();
   };
   ready(runtime);
   // (for checking the viewer without a person: RELAY_APP_SHOW_FILE=<file> shows it once the window is up)
@@ -559,9 +589,15 @@ async function main(): Promise<void> {
     setTimeout(() => toWindows({ type: 'showFile', path: shown }), 1500);
   }
   parent?.postMessage({ type: 'engine', state: 'ready', project: entry });
+  } catch (error) {
+    lock.release();
+    log?.close();
+    throw error;
+  }
 }
 
 /** Settles once the engine's start has ended, however it ended (up, no project, locked, failed). */
 const starting = main().catch((error: unknown) => {
   parent?.postMessage({ type: 'engine', state: 'failed', message: error instanceof Error ? error.message : String(error) });
+  setTimeout(() => process.exit(1), 50);
 });

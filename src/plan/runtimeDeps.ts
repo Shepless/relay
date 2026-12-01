@@ -120,6 +120,16 @@ export interface RuntimeDepsOptions {
   quiet?: boolean;
 }
 
+/** The project's risk rules from its knowledge packs (`require-review:` and `UIDesigner` owners), read once per call. */
+export function projectRiskRules(): { reviewed: string[]; uiPaths: string[] } {
+  const areas = projectAreas();
+  const ui = new Set([...areaOwners(areas).entries()].filter(([, owners]) => owners.includes('UIDesigner')).map(([name]) => name));
+  return {
+    reviewed: areas.filter((area) => (area.requireReview ?? []).length).flatMap((area) => area.include),
+    uiPaths: areas.filter((area) => ui.has(area.name)).flatMap((area) => area.include),
+  };
+}
+
 /**
  * Everything the engine is given about agents, AI tools, knowledge, the roadmap and workflows: the same in the
  * VS Code extension (src/host/runtimeHost.ts) and the app (src/app/engine). `runtime` is the engine these deps are
@@ -206,9 +216,10 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       // The packs that concern an agent: the ones every agent gets, then its own. Indexed in its
       // first turn; read in full with knowledge_get.
       knowledgeFor: (session) => {
-        const mine = new Set([...everyoneAreas(), ...areasOf(getAgentConfigs()[session.agentName]?.definition).filter((area) => !area.everyone)].map((area) => area.name));
+        const all = projectAreas();
+        const mine = new Set([...everyoneAreas(all), ...areasOf(getAgentConfigs()[session.agentName]?.definition, all).filter((area) => !area.everyone)].map((area) => area.name));
         // Every pack can be read by name; only the agent's own and the ones for everyone are listed in its first message
-        return projectAreas().map((area) => {
+        return all.map((area) => {
           const text = area.files.map((file) => `## ${file.rel}\n\n${readText(file.path)}`).join('\n\n');
           return { name: area.name, summary: area.description ?? area.title, text, hash: createHash('sha256').update(text).digest('hex').slice(0, 16), concerns: mine.has(area.name) };
         });
@@ -277,7 +288,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
           return [];
         }
         const resolution = await resolveKnowledge({ root, areas, taskText, receipts: [] });
-        return fitKnowledge(resolution, areasOf(getAgentConfigs()[session.agentName]?.definition), role);
+        return fitKnowledge(resolution, areasOf(getAgentConfigs()[session.agentName]?.definition, areas), role);
       },
       // Explicit path rules only: a pack that names reviewers (`require-review:`) requires them for
       // changes under the paths it covers (`include:`). Never a loose match on a pack's text.
@@ -294,11 +305,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         return required;
       },
       // The size of a check (D.4) reads the same path rules, and the paths of the topics the UI designer looks after
-      riskRules: () => {
-        const areas = projectAreas();
-        const ui = new Set([...areaOwners().entries()].filter(([, owners]) => owners.includes('UIDesigner')).map(([name]) => name));
-        return { reviewed: areas.filter((area) => (area.requireReview ?? []).length).flatMap((area) => area.include), uiPaths: areas.filter((area) => ui.has(area.name)).flatMap((area) => area.include) };
-      },
+      riskRules: () => projectRiskRules(),
       // A window reload or close mid-job does not end the job: Relay carries on when the window is back
       // (always: the setting that turned it off was removed, 2026-11-27; tests may still turn it off)
       continueAfterRestart: options.continueAfterRestart ?? true,
