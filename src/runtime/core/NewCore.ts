@@ -12,6 +12,7 @@ import type { ProjectState } from '../store/ProjectState';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { SQLInputValue } from 'node:sqlite';
 import { removeTree } from './clone';
+import { checkDiskSpace, MIN_BUILD_FREE_BYTES } from './diskGuard';
 import { composeDown, composeNameOf, hasCompose } from './compose';
 import { NO_HOOKS, pruneKept, unstageRelay } from './folder';
 import { InstallCache } from './installCache';
@@ -780,6 +781,11 @@ export class NewCore {
   /** One recipe, run in a fresh copy of the project's main commit: installed, then tested. */
   private async tryRecipe(project: string, head: string, copy: string, recipe: Recipe): Promise<Tried> {
     const { git } = this.deps;
+    const disk = checkDiskSpace(copy, MIN_BUILD_FREE_BYTES, 'build');
+    if (!disk.ok) {
+      this.deps.log.warn('baseline.low_disk', { project, freeBytes: disk.freeBytes, minBytes: disk.minBytes });
+      return { ok: false, command: 'disk', output: disk.message, missing: disk.message };
+    }
     this.at(project, 'copy');
     await this.removeCopy(project, copy);
     await fs.promises.mkdir(path.dirname(copy), { recursive: true });

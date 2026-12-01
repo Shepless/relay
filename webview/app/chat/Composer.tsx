@@ -76,6 +76,7 @@ export function Composer(props: {
   const [resuming, setResuming] = useState(false);
   const [movingTool, setMovingTool] = useState(false);
   const [freshing, setFreshing] = useState(false);
+  const rawPasteNext = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const searching = useRef(0);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -255,6 +256,9 @@ export function Composer(props: {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key.toLowerCase() === 'v' && (event.metaKey || event.ctrlKey) && event.shiftKey) {
+      rawPasteNext.current = true;
+    }
     if (suggest) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
@@ -282,7 +286,11 @@ export function Composer(props: {
     }
   };
 
-  const onPaste = attached.onPaste;
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const raw = rawPasteNext.current;
+    rawPasteNext.current = false;
+    attached.onPaste(event, raw);
+  };
 
   const agent = props.agent ?? 'the agent';
   const model = props.options.find((option) => option.category === 'model');
@@ -347,32 +355,15 @@ export function Composer(props: {
     </span>
   );
 
-  if (status.needsResume || (status.closed && props.waitingOn?.length)) {
+  if (status.closed && props.waitingOn?.length) {
     return (
       <div className="k-cbox k-cbox-held">
-        {props.waitingOn?.length ? (
-          <>
-            <span>
-              {props.agent ?? 'This agent'} is resting while {props.waitingOn.join(' and ')} work{props.waitingOn.length === 1 ? 's' : ''}. It starts again by itself when the report arrives.
-            </span>
-            <Button size="lg" disabled={resuming} title="Starts it now, so you can talk to it while it waits" onClick={runResume}>
-              {resuming ? 'Starting…' : 'Start it now'}
-            </Button>
-          </>
-        ) : (
-          <>
-            <span>This chat's agent is not running.</span>
-            {whoPicker}
-            {runFresh ? (
-              <Button size="sm" variant="quiet" disabled={resuming || freshing} title={`${agent} starts again with a summary of this conversation and the project as it stands. Nothing is lost from the thread.`} onClick={() => void runFresh()}>
-                {freshing ? 'Starting fresh…' : 'Start fresh'}
-              </Button>
-            ) : null}
-            <Button variant="primary" size="lg" disabled={resuming || movingTool || freshing} onClick={runResume}>
-              {resuming ? 'Resuming…' : 'Resume'}
-            </Button>
-          </>
-        )}
+        <span>
+          {props.agent ?? 'This agent'} is resting while {props.waitingOn.join(' and ')} work{props.waitingOn.length === 1 ? 's' : ''}. It starts again by itself when the report arrives.
+        </span>
+        <Button size="lg" disabled={resuming} title="Starts it now, so you can talk to it while it waits" onClick={runResume}>
+          {resuming ? 'Starting…' : 'Start it now'}
+        </Button>
       </div>
     );
   }
@@ -381,6 +372,19 @@ export function Composer(props: {
   return (
     <div className={`k-cbox${dragging ? ' k-cbox-drop' : ''}`} {...dragHandlers}>
       {dragging ? <div className="k-cbox-dropnote">Drop to attach</div> : null}
+      {status.needsResume ? (
+        <div className="k-cbox-note">
+          <span>This chat's agent is not running. Type a message to restart it, or resume now.</span>
+          {runFresh ? (
+            <Button size="sm" variant="quiet" disabled={resuming || freshing} title={`${agent} starts again with a summary of this conversation and the project as it stands. Nothing is lost from the thread.`} onClick={() => void runFresh()}>
+              {freshing ? 'Starting fresh…' : 'Start fresh'}
+            </Button>
+          ) : null}
+          <Button size="sm" variant="primary" disabled={resuming || movingTool || freshing} onClick={runResume}>
+            {resuming ? 'Resuming…' : 'Resume'}
+          </Button>
+        </div>
+      ) : null}
       {status.held ? (
         <div className="k-cbox-note">
           <span>
@@ -414,7 +418,7 @@ export function Composer(props: {
         ref={input}
         rows={1}
         value={value}
-        placeholder={status.busy ? `Message ${agent}: sent when it finishes` : `Message ${agent}`}
+        placeholder={status.needsResume ? `Message ${agent}: restarts it and sends` : status.busy ? `Message ${agent}: sent when it finishes` : `Message ${agent}`}
         aria-label="Message"
         onChange={(event) => change(event.target.value, event.target.selectionStart ?? event.target.value.length)}
         onBlur={() => flushDraft()}
@@ -501,6 +505,27 @@ const attachHint = () =>
     ? 'Attach files or pictures (or drag them onto the message box)'
     : 'Attach files or pictures (or drag them onto the message box; from Finder, hold Shift while dropping)';
 
+/** Huge pastes (>400 lines or >40 KB) fold into an attached text file so long logs never freeze the composer. */
+export const PASTE_FOLD_LINES = 400;
+export const PASTE_FOLD_CHARS = 40_000;
+
+export function shouldFoldPaste(text: string): { fold: boolean; lines: number } {
+  if (!text) {
+    return { fold: false, lines: 0 };
+  }
+  const lines = text.split(/\r\n|\r|\n/).length;
+  return { fold: lines > PASTE_FOLD_LINES || text.length > PASTE_FOLD_CHARS, lines };
+}
+
+function utf8Base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
 /**
  * Attaching files to a message, shared by the message box and the new-chat screen: the button's
  * dialog, files dragged in from VS Code's file list or from elsewhere, and the list of what is attached.
@@ -575,25 +600,45 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
     },
     onDrop,
   };
-  /** A picture pasted into the box is attached to the message. */
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+  /** A picture pasted into the box is attached; a huge text paste folds into a `.txt` attachment unless `raw` (⌘⇧V). */
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>, raw = false) => {
     const pictures = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
-    if (!pictures.length) {
+    if (pictures.length) {
+      event.preventDefault();
+      for (const file of pictures) {
+        if (count() >= MAX_ATTACHED) {
+          setNote(`Not attached: a picture (a message can carry ${MAX_ATTACHED} at most).`);
+          break;
+        }
+        imagesNow.current += 1;
+        setReading((busy) => busy + 1);
+        void readBase64(file).then((data) => {
+          setReading((busy) => busy - 1);
+          addImages((current) => [...current, { mimeType: file.type, data }]);
+        });
+      }
+      return;
+    }
+    if (raw) {
+      return;
+    }
+    const text = event.clipboardData.getData('text/plain');
+    const check = shouldFoldPaste(text);
+    if (!check.fold) {
       return;
     }
     event.preventDefault();
-    for (const file of pictures) {
-      if (count() >= MAX_ATTACHED) {
-        setNote(`Not attached: a picture (a message can carry ${MAX_ATTACHED} at most).`);
-        break;
-      }
-      imagesNow.current += 1;
-      setReading((busy) => busy + 1);
-      void readBase64(file).then((data) => {
-        setReading((busy) => busy - 1);
-        addImages((current) => [...current, { mimeType: file.type, data }]);
-      });
+    if (count() >= MAX_ATTACHED) {
+      setNote(`Not attached: pasted text (a message can carry ${MAX_ATTACHED} at most).`);
+      return;
     }
+    let n = 1;
+    while (filesNow.current.some((other) => other.name === `pasted-${n}.txt`)) {
+      n++;
+    }
+    const name = `pasted-${n}.txt`;
+    ask({ data: [{ name, data: utf8Base64(text) }] });
+    setNote(`Folded ${check.lines} pasted lines into ${name} (⌘⇧V pastes inline).`);
   };
   return {
     files,

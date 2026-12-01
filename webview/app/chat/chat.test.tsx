@@ -6,7 +6,7 @@ import { Markdown, lexing, tokensOf } from '../Markdown';
 import { JobStrip, NowStrip, SHOWN, StartForm, latest } from './ChatView';
 import { NOT_RECALLING, recallStep } from './recall';
 import { factsOf, fingerprintOf } from '../failures';
-import { Composer, toolChoices } from './Composer';
+import { Composer, PASTE_FOLD_CHARS, PASTE_FOLD_LINES, shouldFoldPaste, toolChoices } from './Composer';
 import { problemOf } from '../feedback';
 import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
@@ -267,12 +267,18 @@ suite('Chat rendering from journal fixtures', () => {
       quiet,
       /<span class="k-ghost who-label"><span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code<\/span><span class="k-meter k-mem" title="How much of what Lead can hold at once is in use\. Relay starts a fresh Lead at about 80%, once Lead has finished what it is saying\."><span class="k-bar" role="img" aria-label="Lead’s memory: 18% used"><i style="width:18%"><\/i><\/span>Lead’s memory: 18% used<\/span><button type="button" class="k-ghost" title="Lead starts again with a summary of this conversation and the project as it stands\. Nothing is lost from the thread\.">Start fresh<\/button><span class="k-grow"><\/span>/,
     );
-    // needsResume keeps the AI tool picker and Start fresh accessible
+    // needsResume keeps the textarea enabled (typing restarts it), along with AI tool picker and Start fresh
     const held = box({ status: { busy: false, queued: 0, openQuestions: 0, held: false, needsResume: true, closed: true }, tools: { current: 'claude', choices: [{ runner: 'claude', label: 'claude' }, { runner: 'codex', label: 'codex' }] } });
     assert.match(held, /This chat&#x27;s agent is not running\./);
+    assert.match(held, /<textarea[^>]*placeholder="Message Lead: restarts it and sends"/);
     assert.match(held, /class="who-pick"/);
     assert.match(held, />Start fresh<\/button>/);
     assert.match(held, />Resume<\/button>/);
+    // Huge paste folding threshold: >400 lines or >40 KB folds into an attached file
+    assert.deepEqual(shouldFoldPaste('short\ntext'), { fold: false, lines: 2 });
+    assert.deepEqual(shouldFoldPaste(Array.from({ length: PASTE_FOLD_LINES }, (_, i) => `line ${i}`).join('\n')), { fold: false, lines: PASTE_FOLD_LINES });
+    assert.deepEqual(shouldFoldPaste(Array.from({ length: PASTE_FOLD_LINES + 1 }, (_, i) => `line ${i}`).join('\n')), { fold: true, lines: PASTE_FOLD_LINES + 1 });
+    assert.equal(shouldFoldPaste('x'.repeat(PASTE_FOLD_CHARS + 1)).fold, true);
     assert.match(box({ memory: 74 }), /<span class="k-meter k-mem" [^>]*><span class="k-bar" role="img"/);
     assert.match(box({ memory: 77 }), /<span class="k-meter k-mem k-mem-warn" [^>]*><span class="k-bar k-bar-needs" role="img" aria-label="Lead’s memory: 77% used"><i style="width:77%">/);
     assert.match(box({ memory: 92 }), /<span class="k-meter k-mem k-mem-warn" [^>]*><span class="k-bar k-bar-bad" role="img" aria-label="Lead’s memory: 92% used">/);

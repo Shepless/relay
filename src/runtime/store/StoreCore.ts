@@ -1,6 +1,9 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { ChangeEvent } from '../../shared/contracts/runtimeApi';
+import { checkDiskSpace, MIN_MIGRATION_OVERHEAD_BYTES } from '../core/diskGuard';
 import { MIGRATIONS, type Migration } from './migrations';
 import type { TransitionMap } from './transitions';
 
@@ -50,6 +53,139 @@ type Row = Record<string, unknown>;
 
 /** How many statements are kept ready. Most SQL here is fixed text; what is built per call (a list of ids) must not pile up. */
 const STATEMENTS_KEPT = 400;
+/** How many pre-migration store backups are kept per project store directory (distinct version boundaries). */
+const STORE_BACKUPS_KEPT = 2;
+/** Cap WAL file growth at 64 MiB so checkpoints stay bounded on long-running servers. */
+export const JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+
+export interface StoreBackup {
+  id: string;
+  dir: string;
+  fromVersion: number;
+  toVersion: number;
+  at: number;
+  files: string[];
+}
+
+const backupsDirOf = (storePath: string) => path.join(path.dirname(storePath), 'store-backups');
+
+function fileSize(file: string): number {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return 0;
+  }
+}
+
+/** Lists pre-migration store backups for `storePath`, newest first. */
+export function listStoreBackups(storePath: string): StoreBackup[] {
+  if (!storePath || storePath === ':memory:') {
+    return [];
+  }
+  const root = backupsDirOf(storePath);
+  if (!fs.existsSync(root)) {
+    return [];
+  }
+  const out: StoreBackup[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const dir = path.join(root, entry.name);
+    const metaFile = path.join(dir, 'meta.json');
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')) as Partial<StoreBackup>;
+      if (typeof meta.fromVersion === 'number' && typeof meta.toVersion === 'number' && typeof meta.at === 'number') {
+        out.push({ id: entry.name, dir, fromVersion: meta.fromVersion, toVersion: meta.toVersion, at: meta.at, files: Array.isArray(meta.files) ? meta.files.filter((f): f is string => typeof f === 'string') : [] });
+      }
+    } catch {
+      // (skip unreadable or incomplete entries)
+    }
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+
+/**
+ * Copies `storePath` (+ `-wal` and `-shm` when present) before applying pending schema migrations.
+ * Keeps the last `STORE_BACKUPS_KEPT` version boundaries and never overwrites an existing backup for the
+ * same `fromVersion -> toVersion` boundary (so a retry after a failed upgrade preserves the clean snapshot).
+ */
+export function backupStoreBeforeMigration(storePath: string, fromVersion: number, toVersion: number, clock: Clock, log: RuntimeLog): StoreBackup | null {
+  if (!storePath || storePath === ':memory:' || fromVersion <= 0 || fromVersion >= toVersion || !fs.existsSync(storePath)) {
+    return null;
+  }
+  const root = backupsDirOf(storePath);
+  const id = `from-v${fromVersion}-to-v${toVersion}`;
+  const target = path.join(root, id);
+  const existingMeta = path.join(target, 'meta.json');
+  if (fs.existsSync(existingMeta)) {
+    try {
+      const kept = JSON.parse(fs.readFileSync(existingMeta, 'utf8')) as StoreBackup;
+      return { ...kept, id, dir: target };
+    } catch {
+      // (incomplete directory: recreate cleanly below)
+    }
+  }
+  const base = path.basename(storePath);
+  const candidates = [base, `${base}-wal`, `${base}-shm`].filter((name) => fs.existsSync(path.join(path.dirname(storePath), name)));
+  const totalBytes = candidates.reduce((sum, name) => sum + fileSize(path.join(path.dirname(storePath), name)), 0);
+  const disk = checkDiskSpace(path.dirname(storePath), totalBytes * 2 + MIN_MIGRATION_OVERHEAD_BYTES, 'migration');
+  if (!disk.ok) {
+    log.warn('store.backup_skipped_low_disk', { fromVersion, toVersion, freeBytes: disk.freeBytes, minBytes: disk.minBytes });
+    throw new Error(disk.message);
+  }
+  fs.mkdirSync(root, { recursive: true });
+  const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
+  fs.mkdirSync(temp, { recursive: true });
+  try {
+    for (const name of candidates) {
+      fs.copyFileSync(path.join(path.dirname(storePath), name), path.join(temp, name));
+    }
+    const at = clock.now();
+    const record: StoreBackup = { id, dir: target, fromVersion, toVersion, at, files: candidates };
+    fs.writeFileSync(path.join(temp, 'meta.json'), JSON.stringify({ fromVersion, toVersion, at, files: candidates }, null, 2));
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.renameSync(temp, target);
+    for (const old of listStoreBackups(storePath).slice(STORE_BACKUPS_KEPT)) {
+      fs.rmSync(old.dir, { recursive: true, force: true });
+    }
+    log.info('store.backed_up', { fromVersion, toVersion, bytes: totalBytes });
+    return record;
+  } catch (error) {
+    fs.rmSync(temp, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/**
+ * Restores `storePath` from a pre-migration backup directory. The caller must close any open `StoreCore`
+ * on `storePath` first. Copies the current store aside into `before-restore-<ts>` before replacing it.
+ */
+export function restoreStoreBackup(storePath: string, backupDir: string): void {
+  const base = path.basename(storePath);
+  const sourceDb = path.join(backupDir, base);
+  if (!fs.existsSync(sourceDb)) {
+    throw new Error('That database backup is missing its store file.');
+  }
+  const storeDir = path.dirname(storePath);
+  const safety = path.join(backupsDirOf(storePath), `before-restore-${Date.now()}`);
+  fs.mkdirSync(safety, { recursive: true });
+  for (const name of [base, `${base}-wal`, `${base}-shm`]) {
+    const live = path.join(storeDir, name);
+    if (fs.existsSync(live)) {
+      fs.copyFileSync(live, path.join(safety, name));
+    }
+  }
+  for (const name of [base, `${base}-wal`, `${base}-shm`]) {
+    const src = path.join(backupDir, name);
+    const dst = path.join(storeDir, name);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, dst);
+    } else if (name !== base && fs.existsSync(dst)) {
+      fs.rmSync(dst, { force: true });
+    }
+  }
+}
 
 /**
  * The one connection to the workspace's SQLite database, and the only writer. Opens it in WAL mode,
@@ -81,9 +217,12 @@ export class StoreCore {
     try {
       this.db.exec('PRAGMA journal_mode = WAL');
       this.db.exec('PRAGMA synchronous = NORMAL');
+      // (macOS APFS / power-cut safety in WAL mode: ensure checkpoints issue F_FULLFSYNC and cap WAL growth at 64 MiB)
+      this.db.exec('PRAGMA checkpoint_fullfsync = ON');
+      this.db.exec(`PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`);
       this.db.exec('PRAGMA foreign_keys = ON');
       this.db.exec('PRAGMA busy_timeout = 5000');
-      this.migrate(options.migrations ?? MIGRATIONS);
+      this.migrate(options.migrations ?? MIGRATIONS, options.path);
     } catch (error) {
       this.db.close();
       throw error;
@@ -94,11 +233,20 @@ export class StoreCore {
     return (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   }
 
-  private migrate(migrations: readonly Migration[]): void {
+  private migrate(migrations: readonly Migration[], storePath: string): void {
     const known = migrations.reduce((highest, migration) => Math.max(highest, migration.version), 0);
     const found = this.schemaVersion;
     if (found > known) {
       throw new StoreTooNewError(found, known);
+    }
+    if (found > 0 && found < known) {
+      // (flush WAL frames cleanly before copying so the pre-migration snapshot is self-contained)
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+      } catch {
+        // (wal + shm are copied alongside the db file regardless)
+      }
+      backupStoreBeforeMigration(storePath, found, known, this.clock, this.log);
     }
     for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
       if (migration.version <= found) {

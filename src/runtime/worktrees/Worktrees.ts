@@ -17,6 +17,7 @@ import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../st
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
 import { recordsInProject, recordsRoot } from '../records';
 import { fitMessage, refusedBy } from '../core/commitMessage';
+import { checkDiskSpace, MIN_BUILD_FREE_BYTES } from '../core/diskGuard';
 import { NO_HOOKS } from '../core/folder';
 import { inside } from '../browser/agentBrowser';
 
@@ -395,6 +396,11 @@ export class Worktrees {
     const head = repoRoot ? await git.run(into?.path ?? repoRoot, ['rev-parse', main ? `refs/heads/${main}` : 'HEAD']) : undefined;
     if (!repoRoot || !head || head.code !== 0) {
       return refuse('conflict', `${input.folder} is not a git repository with a commit; a worktree needs one`);
+    }
+    const disk = checkDiskSpace(this.deps.home || repoRoot, MIN_BUILD_FREE_BYTES, 'build');
+    if (!disk.ok) {
+      log.warn('worktree.low_disk', { freeBytes: disk.freeBytes, minBytes: disk.minBytes });
+      return refuse('conflict', disk.message);
     }
     const id = core.ids.next();
     const kind = input.kind ?? 'job';

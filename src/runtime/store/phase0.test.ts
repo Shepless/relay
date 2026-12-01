@@ -1,0 +1,205 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { checkDiskSpace, MIN_BACKUP_FREE_BYTES, MIN_BUILD_FREE_BYTES, setDiskFreeOverrideForTests } from '../core/diskGuard';
+import { TestWorld } from '../testing/harness';
+import { JOURNAL_SIZE_LIMIT_BYTES, listStoreBackups, restoreStoreBackup, StoreCore } from './StoreCore';
+
+suite('Phase 0 — SQLite durability, pre-migration backups, disk guard, cut-off recovery & type-to-resume', function () {
+  this.timeout(30000);
+  let tmp: string;
+
+  setup(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-phase0-'));
+    setDiskFreeOverrideForTests(null);
+  });
+
+  teardown(() => {
+    setDiskFreeOverrideForTests(null);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test('StoreCore enables checkpoint_fullfsync and 64 MiB journal_size_limit on disk', () => {
+    const dbPath = path.join(tmp, 'relay.db');
+    const store = new StoreCore({ path: dbPath });
+    try {
+      const fullfsync = store.get<{ checkpoint_fullfsync: number }>('PRAGMA checkpoint_fullfsync');
+      const limit = store.get<{ journal_size_limit: number }>('PRAGMA journal_size_limit');
+      assert.equal(fullfsync?.checkpoint_fullfsync, 1);
+      assert.equal(limit?.journal_size_limit, JOURNAL_SIZE_LIMIT_BYTES);
+    } finally {
+      store.close();
+    }
+  });
+
+  test('StoreCore backs up before migrating, preserves boundary on retry, keeps last 2 boundaries, and restores cleanly', () => {
+    const dbPath = path.join(tmp, 'relay.db');
+    let now = 1_000_000;
+    const clock = { now: () => (now += 1000) };
+
+    const m1 = [{ version: 1, sql: 'CREATE TABLE demo (id INTEGER PRIMARY KEY, name TEXT);' }];
+    const m2 = [...m1, { version: 2, sql: 'ALTER TABLE demo ADD COLUMN extra TEXT;' }];
+    const m3 = [...m2, { version: 3, sql: 'ALTER TABLE demo ADD COLUMN more TEXT;' }];
+    const m4 = [...m3, { version: 4, sql: 'ALTER TABLE demo ADD COLUMN fourth TEXT;' }];
+
+    // Initial v1 store with data
+    const s1 = new StoreCore({ path: dbPath, clock, migrations: m1 });
+    s1.run('INSERT INTO demo (id, name) VALUES (?, ?)', 1, 'before-v2');
+    s1.close();
+    assert.equal(listStoreBackups(dbPath).length, 0, 'brand new store needs no pre-migration backup');
+
+    // Upgrade v1 -> v2 creates backup from-v1-to-v2
+    const s2 = new StoreCore({ path: dbPath, clock, migrations: m2 });
+    assert.equal(s2.schemaVersion, 2);
+    s2.run('UPDATE demo SET name = ? WHERE id = 1', 'after-v2');
+    s2.close();
+    const afterV2 = listStoreBackups(dbPath);
+    assert.equal(afterV2.length, 1);
+    assert.equal(afterV2[0].id, 'from-v1-to-v2');
+    const firstAt = afterV2[0].at;
+
+    // Simulate failed v2 -> v3 migration: backup is created, then a retry preserves the original snapshot
+    const badM3 = [...m2, { version: 3, sql: 'INVALID SQL STATEMENT;' }];
+    assert.throws(() => new StoreCore({ path: dbPath, clock, migrations: badM3 }));
+    const afterFail = listStoreBackups(dbPath);
+    assert.equal(afterFail.length, 2);
+    const v2v3 = afterFail.find((b) => b.id === 'from-v2-to-v3');
+    assert.ok(v2v3);
+    const failAt = v2v3.at;
+    assert.throws(() => new StoreCore({ path: dbPath, clock, migrations: badM3 }));
+    assert.equal(listStoreBackups(dbPath).find((b) => b.id === 'from-v2-to-v3')?.at, failAt, 'retry does not overwrite clean snapshot');
+
+    // Successful v2 -> v3 -> v4 keeps only the 2 newest distinct boundaries
+    const s3 = new StoreCore({ path: dbPath, clock, migrations: m3 });
+    s3.close();
+    const s4 = new StoreCore({ path: dbPath, clock, migrations: m4 });
+    assert.equal(s4.schemaVersion, 4);
+    s4.close();
+    const kept = listStoreBackups(dbPath);
+    assert.equal(kept.length, 2);
+    assert.deepEqual(
+      kept.map((b) => b.id),
+      ['from-v3-to-v4', 'from-v2-to-v3'],
+    );
+    assert.ok(firstAt < failAt);
+
+    // Restoring from-v2-to-v3 puts schema and data back to v2
+    restoreStoreBackup(dbPath, kept[1].dir);
+    const restored = new StoreCore({ path: dbPath, clock, migrations: m2 });
+    try {
+      assert.equal(restored.schemaVersion, 2);
+      assert.equal(restored.get<{ name: string }>('SELECT name FROM demo WHERE id = 1')?.name, 'after-v2');
+    } finally {
+      restored.close();
+    }
+  });
+
+  test('disk-space circuit breaker refuses builds, backups and migrations cleanly when space is low', () => {
+    setDiskFreeOverrideForTests(500 * 1024 * 1024); // 500 MB free
+    const build = checkDiskSpace(tmp, MIN_BUILD_FREE_BYTES, 'build');
+    assert.equal(build.ok, false);
+    if (!build.ok) {
+      assert.match(build.message, /nearly out of disk space/i);
+      assert.match(build.message, /start another build/);
+    }
+    const backup = checkDiskSpace(tmp, MIN_BACKUP_FREE_BYTES, 'backup');
+    assert.equal(backup.ok, false);
+
+    // Pre-migration backup refuses when disk is below margin
+    const dbPath = path.join(tmp, 'low.db');
+    setDiskFreeOverrideForTests(null);
+    const s1 = new StoreCore({ path: dbPath, migrations: [{ version: 1, sql: 'CREATE TABLE t (id INTEGER);' }] });
+    s1.close();
+    setDiskFreeOverrideForTests(10 * 1024 * 1024); // 10 MB free
+    assert.throws(
+      () => new StoreCore({ path: dbPath, migrations: [{ version: 1, sql: 'CREATE TABLE t (id INTEGER);' }, { version: 2, sql: 'ALTER TABLE t ADD COLUMN x TEXT;' }] }),
+      /nearly out of disk space/i,
+    );
+  });
+
+  test('sendWhenLive lets an owner message restart a failed or interrupted chat, while system messages still cannot', async () => {
+    const world = new TestWorld();
+    const runtime = await world.start();
+    try {
+      const opened = await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir });
+      assert.ok(opened.ok);
+      const id = opened.value.id;
+      await runtime.sessions.close(id);
+      // Mark session interrupted via valid state transition (stopped -> starting -> interrupted)
+      assert.ok(runtime.journal.setSessionState(id, 'starting').ok);
+      assert.ok(runtime.journal.setSessionState(id, 'interrupted').ok);
+
+      // System message cannot auto-restart an interrupted chat
+      const sys = runtime.sessions.sendWhenLive(id, { source: 'system', from: 'Relay', text: 'ping' });
+      assert.equal(sys.ok, false);
+
+      // Owner message restarts it and delivers cleanly
+      const sent = runtime.sessions.sendWhenLive(id, { source: 'user', text: JSON.stringify({ steps: [{ say: 'Back online!' }] }) });
+      assert.equal(sent.ok, true);
+      await runtime.sessions.settled(id);
+      const replies = runtime.journal.listItems(id).filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text));
+      assert.ok(replies.includes('Back online!'));
+    } finally {
+      await world.shutdown();
+    }
+  });
+
+  test('continueAfterRestart names interrupted tool steps and caps crash loops at 3 within 5 minutes', async () => {
+    const world = new TestWorld();
+    world.continueAfterRestart = true;
+    world.time = 10_000_000;
+    const runtime = await world.start();
+    let sessionId: string;
+    try {
+      const opened = await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir });
+      assert.ok(opened.ok);
+      sessionId = opened.value.id;
+      await runtime.sessions.close(sessionId);
+      // Seed an active turn with an in-flight tool_call and simulate an abrupt crash (`close()`, not graceful `shutdown()`)
+      assert.ok(runtime.journal.setSessionState(sessionId, 'starting').ok);
+      assert.ok(runtime.journal.setSessionState(sessionId, 'idle').ok);
+      assert.ok(runtime.journal.setSessionState(sessionId, 'working').ok);
+      const turn = runtime.journal.createTurn({ sessionId, source: 'user' });
+      assert.ok(turn.ok);
+      assert.ok(runtime.journal.setTurnState(turn.value.id, 'running').ok);
+      runtime.journal.upsertItem({
+        sessionId,
+        turnId: turn.value.id,
+        kind: 'tool_call',
+        payload: { tool: 'run_command', title: 'docker compose up -d', state: 'running' },
+      });
+      runtime.close();
+
+      // Restart 1: continuation prompt names the interrupted step
+      world.time += 10_000;
+      const runtime2 = await world.start();
+      await runtime2.sessions.settled(sessionId);
+      const messages = runtime2.journal.listItems(sessionId).filter((item) => item.kind === 'user_message').map((item) => String(item.payload.text));
+      assert.ok(messages.some((text) => text.includes('docker compose up -d') && text.includes('Verify whether they already took effect')));
+
+      // Seed 3 recent autoContinues and another interrupted turn to verify the crash-loop cap
+      await runtime2.sessions.close(sessionId);
+      const now = world.clock.now();
+      const s = runtime2.journal.getSession(sessionId);
+      runtime2.journal.setRunnerInfo(sessionId, { runner: { ...(s?.runner ?? {}), autoContinues: [now - 60_000, now - 30_000, now - 10_000] } });
+      assert.ok(runtime2.journal.setSessionState(sessionId, 'starting').ok);
+      assert.ok(runtime2.journal.setSessionState(sessionId, 'idle').ok);
+      assert.ok(runtime2.journal.setSessionState(sessionId, 'working').ok);
+      const turn2 = runtime2.journal.createTurn({ sessionId, source: 'user' });
+      assert.ok(turn2.ok);
+      assert.ok(runtime2.journal.setTurnState(turn2.value.id, 'running').ok);
+      runtime2.close();
+
+      // Restart 2: 4th crash within 5 minutes is capped and paused with crash_loop notice
+      world.time += 10_000;
+      const runtime3 = await world.start();
+      const notices = runtime3.journal.listItems(sessionId).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'crash_loop');
+      assert.equal(notices.length, 1);
+      assert.equal(runtime3.journal.getSession(sessionId)?.state, 'interrupted');
+      assert.equal(runtime3.sessions.isLive(sessionId), false);
+    } finally {
+      await world.shutdown();
+    }
+  });
+});

@@ -698,13 +698,17 @@ suite('Sessions on the fake runner', function () {
     assert.equal(state(coder), 'idle');
     // One start, for both messages
     assert.equal(world.logged.filter((entry) => entry.event === 'session.opened' && entry.facts.sessionId === coder.id).length, 2);
-    // A chat that failed or was cut off is the owner's to resume: a message to it is still refused, and nothing is written
+    // A chat that failed or was cut off is never restarted by a system message, while an owner message restarts it and sends
     value(runtime.journal.setSessionState(coder.id, 'failed'));
     await runtime.sessions.close(coder.id);
     assert.deepEqual([state(coder), runtime.sessions.isLive(coder.id)], ['failed', false]);
     const before = items(coder).length;
-    assert.equal((await runtime.request('session.send', { sessionId: coder.id, text: 'y' })).ok, false);
+    assert.equal(runtime.sessions.sendWhenLive(coder.id, { source: 'system', from: 'Relay', text: 'sys' }).ok, false);
     assert.equal(items(coder).length, before);
+    const restarted = value((await runtime.request('session.send', { sessionId: coder.id, text: script({ say: 'four' }) })) as Outcome<Turn>);
+    assert.equal(restarted.state, 'queued');
+    await runtime.sessions.settled(coder.id);
+    assert.equal(items(coder).filter((item) => item.kind === 'assistant_message').at(-1)?.payload.text, 'four');
   });
 
   test("a start that fails while a message waits is tried once more, then said on that turn with what was tried; the message is kept, and goes when the chat is resumed", async () => {

@@ -4193,6 +4193,9 @@ export class Runtime {
         // nothing was cut off. It goes on waiting, and the owner's answer starts it again; told "you were cut off,
         // carry on", it would carry on without the answer
         // (its last reply that ran: one still queued behind it is sent when it carries on)
+        if (this.journal.openQuestions(sessionId).length > 0) {
+          return;
+        }
         const last = this.journal.listTurns(sessionId).filter((turn) => turn.state !== 'queued').at(-1);
         if (last && last.state !== 'interrupted' && !this.journal.listTurns(sessionId).some((turn) => turn.state === 'queued')) {
           return;
@@ -4215,6 +4218,40 @@ export class Runtime {
         if (session.parentSessionId && !dispatch) {
           return;
         }
+        // Crash-loop cap: at most 3 automatic continuations within 5 minutes. Beyond that, set the chat aside
+        // in Needs you rather than retrying a crashing session for ever.
+        const now = this.core.clock.now();
+        const prior = Array.isArray(session.runner?.autoContinues) ? (session.runner.autoContinues as unknown[]).filter((t): t is number => typeof t === 'number' && now - t < 5 * 60_000) : [];
+        if (prior.length >= 3) {
+          this.journal.upsertItem({
+            sessionId,
+            kind: 'notice',
+            payload: {
+              noticeKind: 'crash_loop',
+              text: 'This chat was cut off 3 times in 5 minutes, so Relay paused it instead of retrying again. Send a message or click Resume when you want it to carry on.',
+            },
+          });
+          this.core.log.warn('runtime.continue_capped', { sessionId, recent: prior.length });
+          lost.push(sessionId);
+          return;
+        }
+        this.journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoContinues: [...prior, now] } });
+        // Inspect the interrupted turn's tool calls so the resumed agent knows which step was cut off (e.g. a
+        // migration or docker compose up) and verifies whether it already took effect before repeating it.
+        const lastItems = last ? this.journal.listItems(sessionId).filter((item) => item.turnId === last.id) : [];
+        const hadOutput = lastItems.some((item) => item.kind !== 'user_message' && item.kind !== 'notice');
+        const toolCalls = lastItems.filter((item) => item.kind === 'tool_call');
+        const inFlight = toolCalls.filter((item) => item.payload.state === 'running' || item.payload.state === 'pending');
+        const notedCalls = (inFlight.length ? inFlight : toolCalls.slice(-3)).map((item) => {
+          const toolName = typeof item.payload.tool === 'string' ? item.payload.tool : typeof item.payload.name === 'string' ? item.payload.name : 'tool';
+          const detail = typeof item.payload.title === 'string' && item.payload.title.trim() ? item.payload.title.trim().slice(0, 120) : typeof item.payload.command === 'string' && item.payload.command.trim() ? item.payload.command.trim().slice(0, 120) : '';
+          return detail && detail !== toolName ? `${toolName} (${detail})` : toolName;
+        });
+        const cutOffDetail = notedCalls.length
+          ? `Steps that were in flight when Relay stopped: ${notedCalls.join('; ')}. Verify whether they already took effect before repeating them (for example, do not run a migration or docker compose up a second time if it already ran).`
+          : !hadOutput
+            ? 'Your previous turn stopped before any reply or tool call ran, so it is safe to proceed cleanly from the last message.'
+            : '';
         const resumed = await this.sessions.resume(sessionId);
         if (!resumed.ok) {
           this.core.log.warn('runtime.continue_failed', { sessionId });
@@ -4235,6 +4272,7 @@ export class Runtime {
                 '[restart] You were cut off',
                 '',
                 'Relay was restarted while you were working, and your earlier conversation could not be picked up again, so you do not remember it. Here is the task you were given. What you had already done is still in the files (they are as you left them): check it first (git status, git diff), then carry on from there. Do not start again from the beginning.',
+                ...(cutOffDetail ? ['', cutOffDetail] : []),
                 '',
                 workerPreamble({ run, task, dispatch, coordinator: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? 'Lead', followUp: false, ends }),
               ].join('\n')
@@ -4243,6 +4281,7 @@ export class Runtime {
                 ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
                 '',
                 'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
+                ...(cutOffDetail ? ['', cutOffDetail] : []),
                 // (a step of the new core's pipeline ends as it was told at first: with its reply, or its one verdict)
                 ...(dispatch && task ? [ends === 'turn' ? 'When you are done, simply end your reply: there is nothing you have to report.' : ends === 'verdict' ? 'End with ONE call of the `verdict` tool, then end your reply.' : `When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`] : []),
               ].join('\n'),

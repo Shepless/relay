@@ -937,8 +937,15 @@ export class SessionManager {
     // (still being started: its AI tool is up, a message already waits for it, or the owner resumed it. A helper
     // Relay has only begun to start for its task is not the owner's to write to yet, as before)
     const starting = session.state === 'starting' && (!!live || this.waiting.has(sessionId) || this.resuming.has(sessionId));
-    if (this.frozen || !(live?.closing || session.state === 'stopped' || starting)) {
+    // Typing a message into a failed or interrupted chat restarts it automatically — only for the owner's own message.
+    const ownerRestart = input.source === 'user' && (session.state === 'failed' || session.state === 'interrupted');
+    if (this.frozen || !(live?.closing || session.state === 'stopped' || starting || ownerRestart)) {
       return refuse('conflict', `session ${sessionId} is not running; resume it first`);
+    }
+    if (ownerRestart && session.runner?.autoContinues) {
+      const rest = { ...session.runner };
+      delete rest.autoContinues;
+      this.deps.journal.setRunnerInfo(sessionId, { runner: rest });
     }
     const recorded = this.record(sessionId, input);
     if (!recorded.ok) {

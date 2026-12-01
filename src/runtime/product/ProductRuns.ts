@@ -12,6 +12,7 @@ import type { SliceRecords } from '../slices/SliceRecords';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import { recordsRoot } from '../records';
+import { checkDiskSpace, MIN_BACKUP_FREE_BYTES } from '../core/diskGuard';
 
 /** Why a refresh after a merge, left under way when Relay closed, is cut short. */
 export const REFRESH_CUT_SHORT = 'Relay was closed while it was refreshing the running product.';
@@ -894,6 +895,11 @@ export class ProductRuns {
     const home = this.deps.backupsOf?.(project);
     if (!recipe || !home || !this.backsUp(project)) {
       return null;
+    }
+    const disk = checkDiskSpace(home, MIN_BACKUP_FREE_BYTES, 'backup');
+    if (!disk.ok) {
+      this.deps.log.warn('product.backup_low_disk', { freeBytes: disk.freeBytes, minBytes: disk.minBytes });
+      return disk.message;
     }
     const at = Date.now();
     // (a folder of its own, always: two backups in the same millisecond, the one taken just before a restore and the
