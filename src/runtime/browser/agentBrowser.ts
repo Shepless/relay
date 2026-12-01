@@ -4,14 +4,15 @@ import * as path from 'node:path';
  * Browsers close with their agent (the owner, 2026-11-30: four headless Chromes agents had started ran for eight days
  * at about 20% CPU each). Every agent is given a profile root of its own, a folder under Relay's (`<relay home>/
  * agent-profiles/<chat>`), through its environment (`profileEnv`), for its scripts to keep a browser's profile in.
- * When its chat or job ends, the browsers that are its are ended (`ProcessRegistry.endBrowsers`), found two ways:
+ * When its chat or job ends, the browsers that are its are ended (`ProcessRegistry.endBrowsers`), found three ways:
  * - by a `--user-data-dir` under its profile root;
+ * - by the profile root its environment carries from the agent that started it, where macOS shows it (`ps -E`): it
+ *   shows Playwright's own Chromium and headless shell's (ad hoc signed; measured 2026-12-01), wherever the browser
+ *   runs and whoever its parent is now, never an installed Google Chrome's;
  * - by where the browser runs, for one whose script put its profile elsewhere and has since ended, leaving the browser
  *   to launchd (its parent is pid 1): a browser keeps the folder it was started in, the agent's own, and one started
  *   in a copy of Relay's (`<relay home>/worktrees/…`) is an agent's.
- * A browser's environment cannot tell: macOS shows no Chrome's environment to `ps -E`, so the profile root an agent's
- * browser inherits is never seen on it. A Chrome the owner opened themselves has neither (it runs in `/`), so it is
- * never touched.
+ * A Chrome the owner opened themselves has none of them (it runs in `/`), so it is never touched.
  */
 
 /** The variable that carries an agent's profile root: inherited by everything it starts. */
@@ -40,7 +41,7 @@ export interface FoundBrowser {
 /** A program that is a Chrome or Chromium browser (not its helpers: they end with it). */
 const BROWSER = /(?:^|\/)(?:chrome-headless-shell|headless_shell|chrome|chromium|google chrome(?: for testing| canary| beta| dev)?|microsoft edge|brave browser)(?:\.exe)?$/i;
 
-/** A browser's main process in a process listing (`ps -A -ww -o pid=,ppid=,lstart=,command=`), with its parent. */
+/** A browser's main process in a process listing (`ps -A -E -ww -o pid=,ppid=,lstart=,command=`), with its parent. */
 interface Listed {
   pid: number;
   ppid: number;
@@ -50,8 +51,8 @@ interface Listed {
 
 /**
  * The browsers' main processes in the listing: its program told apart from its arguments by the browser's own name,
- * since a path may hold spaces ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"). Not their helpers
- * (`--type=`): they end with it.
+ * since a path may hold spaces ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), and from the
+ * environment `ps -E` puts after them. Not their helpers (`--type=`): they end with it.
  */
 function browserMains(listing: string): Listed[] {
   const found: Listed[] = [];
@@ -62,7 +63,7 @@ function browserMains(listing: string): Listed[] {
       continue;
     }
     const command = match[4];
-    const program = /^(.*?)(?=\s+-|$)/.exec(command)?.[1] ?? '';
+    const program = /^(.*?)(?=\s+-|\s+[A-Z_][A-Z0-9_]*=|$)/.exec(command)?.[1] ?? '';
     const startedAt = Date.parse(match[3]);
     if (BROWSER.test(program.trim()) && !/\s--type=/.test(command) && !Number.isNaN(startedAt)) {
       found.push({ pid: Number(match[1]), ppid: Number(match[2]), startedAt, command });
@@ -71,9 +72,12 @@ function browserMains(listing: string): Listed[] {
   return found;
 }
 
-/** The browsers in the listing that an agent started with its profile under its profile root (`home/<chat>`). */
+/**
+ * The browsers in the listing that an agent started: with its profile under its profile root (`home/<chat>`), or with
+ * that root in the environment it inherited from the agent (shown by `ps -E` for a browser that is not hardened).
+ */
 export function browsersIn(listing: string, home: string): FoundBrowser[] {
-  const marked = new RegExp(`--user-data-dir=${escape(home)}[\\\\/]([^\\s\\\\/]+)`);
+  const marked = new RegExp(`(?:--user-data-dir=|\\s${PROFILES_VAR}=)${escape(home)}[\\\\/]([^\\s\\\\/]+)`);
   return browserMains(listing).flatMap((one) => ((by) => (by ? [{ pid: one.pid, startedAt: one.startedAt, sessionId: by[1] }] : []))(marked.exec(one.command)));
 }
 

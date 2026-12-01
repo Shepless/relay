@@ -8,7 +8,7 @@ import { TestWorld } from '../testing/harness';
 import { NodeProcessInspector, NodeProcessSpawner, type SpawnSpec } from '../processes/ProcessSpawner';
 import { headsUpSaid, installedAppOf } from '../sessions/appHeadsUp';
 import { commandOf } from '../acp/requests/PermissionRequests';
-import { browsersIn, cwdsIn, inside, orphanBrowsersIn, PROFILES_VAR, profileRootOf } from './agentBrowser';
+import { browsersIn, cwdsIn, inside, orphanBrowsersIn, PROFILES_VAR, profileEnv, profileRootOf } from './agentBrowser';
 
 const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps });
 
@@ -128,7 +128,7 @@ suite('Installed apps and agents\' browsers', () => {
     }
   });
 
-  test('ending a chat ends the browsers started from its agent, by its profile root or, left to launchd, by running in its copy; one without either is left alone, and one left running is said in Relay\'s health', async function () {
+  test('ending a chat ends the browsers started from its agent, by its profile root (in its profile or its environment) or, left to launchd, by running in its copy; one without any is left alone, and one left running is said in Relay\'s health', async function () {
     // (macOS only: where a process runs is read with lsof, and the release build's tests run on the Linux home server)
     if (process.platform !== 'darwin') {
       this.skip();
@@ -150,8 +150,8 @@ suite('Installed apps and agents\' browsers', () => {
       const ending = await open(copy);
       const staying = await open();
       // Fake browsers: plain Node, named as a browser is (never a real Chrome), each waiting until it is ended
-      const fake = (argv0: string, args: string[]) => {
-        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...args], { argv0, stdio: 'ignore', detached: true });
+      const fake = (argv0: string, args: string[], env: Record<string, string> = {}) => {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...args], { argv0, env: { ...process.env, ...env }, stdio: 'ignore', detached: true });
         fakes.push(child);
         return child.pid as number;
       };
@@ -171,6 +171,9 @@ suite('Installed apps and agents\' browsers', () => {
       };
       const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
       const byDir = fake(chrome, ['--headless', `--user-data-dir=${path.join(profileRootOf(home, ending.id), 'shots')}`]);
+      // (Playwright's headless shell, its profile elsewhere, started in the project folder and not a copy: known by the
+      // profile root its environment carries, which macOS shows for a browser that is not hardened, 2026-12-01)
+      const byEnv = fake('/Users/me/Library/Caches/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-mac-arm64/chrome-headless-shell', ['--headless', '--user-data-dir=/tmp/playwright_chromiumdev_profile-x'], profileEnv(home, ending.id));
       // (Antigravity's: its profile outside Relay's, its script ended; a real Chrome shows no environment to ps -E)
       const byCopy = orphan('/tmp/x/chrome-headless-shell', ['--headless', '--user-data-dir=/tmp/ch-MYOAJh'], copy);
       const others = fake(chrome, ['--headless', `--user-data-dir=${path.join(profileRootOf(home, staying.id), 'p')}`]);
@@ -181,23 +184,23 @@ suite('Installed apps and agents\' browsers', () => {
       const ownersAlone = orphan(chrome, ['--user-data-dir=/tmp/owners-profile-2'], '/');
       const inspector = new NodeProcessInspector();
       const deadline = Date.now() + 5000;
-      while (inspector.browsers(home, copies).length < 4 && Date.now() < deadline) {
+      while (inspector.browsers(home, copies).length < 5 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      assert.deepEqual(inspector.browsers(home, copies).map((browser) => [browser.pid, browser.sessionId ?? browser.cwd?.replace(/^\/private/, '')]).sort(), [[byDir, ending.id], [byCopy, copy.replace(/^\/private/, '')], [others, staying.id], [fromBefore, left.replace(/^\/private/, '')]].sort());
-      assert.deepEqual(inspector.browsers(home).map((browser) => browser.pid).sort(), [byDir, others].sort(), 'by where it runs only when asked');
+      assert.deepEqual(inspector.browsers(home, copies).map((browser) => [browser.pid, browser.sessionId ?? browser.cwd?.replace(/^\/private/, '')]).sort(), [[byDir, ending.id], [byEnv, ending.id], [byCopy, copy.replace(/^\/private/, '')], [others, staying.id], [fromBefore, left.replace(/^\/private/, '')]].sort());
+      assert.deepEqual(inspector.browsers(home).map((browser) => browser.pid).sort(), [byDir, byEnv, others].sort(), 'by where it runs only when asked');
 
       await runtime.sessions.close(ending.id);
       const until = Date.now() + 5000;
-      while ((alive(byDir) || alive(byCopy)) && Date.now() < until) {
+      while ((alive(byDir) || alive(byEnv) || alive(byCopy)) && Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      assert.ok(!alive(byDir) && !alive(byCopy), 'its browsers are ended with it');
+      assert.ok(!alive(byDir) && !alive(byEnv) && !alive(byCopy), 'its browsers are ended with it');
       assert.ok(alive(others), 'another chat\'s browser is left alone');
       assert.ok(alive(fromBefore), 'and one in another copy');
       assert.ok(alive(owners) && alive(ownersAlone), 'and so are the ones the owner opened');
       const health = runtime.health.check(world.time);
-      assert.deepEqual(health.filter((finding) => finding.kind === 'agent_browser').map((finding) => [finding.severity, finding.count]), [['warning', 2]]);
+      assert.deepEqual(health.filter((finding) => finding.kind === 'agent_browser').map((finding) => [finding.severity, finding.count]), [['warning', 3]]);
 
       // At the next start, what an agent of this project left is ended too: by its profile root, or in one of its copies
       const raw = new StoreCore({ path: world.storePath });
@@ -235,16 +238,22 @@ suite('Installed apps and agents\' browsers', () => {
       `  105   500 Mon Nov 30 19:25:16 2026     node vite.js --user-data-dir=${home}/s-1`,
       '  106   500 Mon Nov 30 19:25:16 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --user-data-dir=/tmp/x',
       `  107     1 Mon Nov 30 19:25:16 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --user-data-dir=${home}/s-3/p`,
+      // (with ps -E: Playwright's headless shell shows the environment it inherited from its agent; a Chrome with no
+      // arguments and its environment is still a Chrome; a dev server that carries the root is no browser)
+      `  108   500 Mon Nov 30 19:25:16 2026     /Users/me/Library/Caches/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-mac-arm64/chrome-headless-shell --headless --user-data-dir=/var/folders/x/playwright_chromiumdev_profile-1 HOME=/Users/me ${PROFILES_VAR}=${home}/s-4 PATH=/usr/bin`,
+      '  109     1 Mon Nov 30 08:00:00 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome HOME=/Users/me',
+      `  110   500 Mon Nov 30 19:25:16 2026     node vite.js ${PROFILES_VAR}=${home}/s-1`,
     ].join('\n');
     assert.deepEqual(
       browsersIn(listing, home).map((found) => [found.pid, found.sessionId]),
       [
         [102, 's-2'],
         [107, 's-3'],
+        [108, 's-4'],
       ],
-      'a helper (103) and a dev server (105) are never taken',
+      'a helper (103) and a dev server (105, 110) are never taken',
     );
-    assert.deepEqual(orphanBrowsersIn(listing, home).map((found) => found.pid), [101, 104], 'launchd\'s, with no profile root: where they run decides (one under a process, 106, is that process\'s)');
+    assert.deepEqual(orphanBrowsersIn(listing, home).map((found) => found.pid), [101, 104, 109], 'launchd\'s, with no profile root: where they run decides (one under a process, 106, is that process\'s)');
     assert.deepEqual([...cwdsIn('p101\nfcwd\nn/Users/me/.relay/worktrees/notes-1/slice-03\np104\nfcwd\nn/\n')], [[101, '/Users/me/.relay/worktrees/notes-1/slice-03'], [104, '/']]);
     assert.deepEqual(
       [inside('/Users/me/.relay/worktrees/notes-1/slice-03/web', '/Users/me/.relay/worktrees'), inside('/', '/Users/me/.relay/worktrees'), inside('/Users/me/.relay/worktrees-old', '/Users/me/.relay/worktrees'), inside('/private/var/folders/a/b', '/var/folders/a')],

@@ -45,8 +45,8 @@ export interface ProcessInspector {
   /** Signals one process, not its group. */
   killOne?(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean;
   /**
-   * The browsers agents started with their profile under Relay's browser folder `home` (`browsersIn`), wherever they
-   * now are in the process tree; and, given `copies` (Relay's copies, `<relay home>/worktrees`), those whose parent is
+   * The browsers agents started with their profile, or the profile root in their environment, under Relay's browser
+   * folder `home` (`browsersIn`), wherever they now are in the process tree; and, given `copies` (Relay's copies, `<relay home>/worktrees`), those whose parent is
    * gone that run inside it, with where they run (`orphanBrowsersIn`, `cwd`).
    */
   browsers?(home: string, copies?: string): FoundBrowser[];
@@ -169,8 +169,9 @@ export class NodeProcessInspector implements ProcessInspector {
     if (process.platform === 'win32') {
       return [];
     }
-    // (no -E: macOS shows no browser's environment, and every other process's made the listing megabytes long)
-    const ps = spawnSync('ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'lstart=', '-o', 'command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+    // (-E: each command with its environment, so a browser that is not hardened, Playwright's Chromium and headless
+    // shell, is known by the profile root it inherited from its agent; an installed Chrome shows none. About 400 KB)
+    const ps = spawnSync('ps', ['-A', '-E', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'lstart=', '-o', 'command='], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
     if (ps.status !== 0) {
       return [];
     }
