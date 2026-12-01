@@ -67,6 +67,7 @@ export function RemoveChoices({ view, problem, onClose, onGo, initial }: { view:
   const [work, setWork] = useState<RemoveWork>(initial?.work ?? 'later');
   const [data, setData] = useState<RemoveData>(initial?.data ?? 'keep');
   const [typed, setTyped] = useState(initial?.typed ?? '');
+  const [busy, setBusy] = useState(false);
   const del = data === 'delete';
   const built = view.unfinished.filter((one) => one.kind === 'built').map((one) => one.where);
   const all = view.unfinished.map((one) => one.where);
@@ -77,14 +78,24 @@ export function RemoveChoices({ view, problem, onClose, onGo, initial }: { view:
     // (kept for later only while Relay's data is kept: deleting it falls back to merging what is finished)
     setWork(to === 'keep' ? 'later' : built.length ? 'merge' : 'discard');
   };
+  const goRemove = () => {
+    if (busy) {
+      return;
+    }
+    const out = onGo(work, data, typed);
+    if (out && typeof (out as Promise<unknown>).then === 'function') {
+      setBusy(true);
+      void (out as Promise<unknown>).finally(() => setBusy(false));
+    }
+  };
   const sizes = view.sizes;
   const foot = (
     <>
       <span className="k-slide-foot-says">{problem ?? (del ? `Deletes ${sizeSaid(sizes.total)}. Nothing in the folder’s files changes.` : `Kept in ${view.kept}. Nothing in the folder’s files changes.`)}</span>
       <span className="k-grow" />
-      <Button onClick={onClose}>Cancel</Button>
-      <Button variant={del ? 'danger' : 'primary'} disabled={del && typed.trim() !== view.name} onClick={() => onGo(work, data, typed)}>
-        {del ? 'Remove and delete Relay’s data' : 'Remove from Relay'}
+      <Button disabled={busy} onClick={onClose}>Cancel</Button>
+      <Button variant={del ? 'danger' : 'primary'} disabled={busy || (del && typed.trim() !== view.name)} onClick={goRemove}>
+        {busy ? (del ? 'Deleting…' : 'Removing…') : del ? 'Remove and delete Relay’s data' : 'Remove from Relay'}
       </Button>
     </>
   );

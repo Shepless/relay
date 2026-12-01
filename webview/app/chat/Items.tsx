@@ -22,7 +22,7 @@ export interface ItemActions {
   openDiff(path: string): void;
   answer(questionId: string, answer: { optionId: string } | { text: string } | { cancel: true }): void;
   /** The owner's answers to several questions of the agent's own, given together (the deck's Send): each answered or skipped. */
-  answers?(answers: { questionId: string; answer: { optionId: string } | { text: string } | { skip: true } }[]): void;
+  answers?(answers: { questionId: string; answer: { optionId: string } | { text: string } | { skip: true } }[]): void | Promise<boolean>;
   /** A button of one of Relay's notes in the project's chat: one of its own, by id, or `not_now`. */
   note?(id: string, action: string): void;
   /** Signs in to the chat's AI tool with one of the methods it offers. */

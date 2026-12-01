@@ -473,7 +473,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
   const reset = () => void bridge.host('host.team.reset', { name }).then((answer) => said(answer, `${name} is back to its default.`) && setVersion((n) => n + 1));
   const remove = () =>
     void bridge.host('host.team.remove', { name, scope }).then((answer) => {
-      if (said(answer, scope === 'project_change' ? "This project's changes were removed." : `${name} was deleted. You can close this tab.`)) {
+      if (said(answer, scope === 'project_change' ? "This project's changes were removed." : `${name} was deleted.`)) {
         if (scope === 'project_change') {
           setVersion((n) => n + 1);
         } else {

@@ -2,15 +2,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { useClock } from '../ui';
 import type { Dashboard, Work } from '../../../src/shared/contracts/dashboard';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
-import { chatsAtWork } from '../../../src/shared/needs';
+import { chatsAtWork, NEED_KINDS, projectNeedsSummary, type NeedKind } from '../../../src/shared/needs';
 import { usePlan } from '../cockpit/Plan';
+import { DialogHost } from '../dialogs';
 import type { useFeedback } from '../feedback';
 import { Button } from '../kit';
-import { bridgeTo, type ProjectRow } from '../projects';
+import { bridgeTo, closeBridge, type ProjectRow } from '../projects';
 import { useView } from '../views';
 import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
-import { ActionCards, DoneRows, homeActions, kindsOf, MilestoneBar, NeedDots, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
-import { doneThisWeek, inGroup, milestoneNow, type SliceEntry } from './model';
+import { ActionCards, DoneRows, homeActions, MilestoneBar, NeedDots, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
+import { doneThisWeek, inGroup, milestoneNow, tagOf, type SliceEntry } from './model';
 
 /** One project's part of Home across every project, read over its own line to its engine. */
 interface Feed {
@@ -18,6 +19,9 @@ interface Feed {
   milestones: PlanMilestone[];
   entries: SliceEntry[];
   actions: HomeAction[];
+  /** Count & kinds from the shared `projectNeedsSummary` (includes project chat asks so cards match Dock/Rail/ProjectSwitch). */
+  needs: number;
+  kinds: Record<NeedKind, number>;
   chats: Work[];
 }
 
@@ -26,10 +30,20 @@ type Open = (projectId: string, at?: string) => void;
 
 /**
  * Reads one project for Home across every project: its plan, what its chats ask and what its agents do, from the
- * same views and with the same buttons as its own Home (./acts), on its own line (A.12). Draws nothing itself.
+ * same views and with the same buttons as its own Home (./acts), on its own line (A.12). Draws nothing itself except
+ * its dialog host so confirmation/input dialogs from another project open properly.
  */
 function ProjectFeed({ row, feedback, onFeed, onOpen }: { row: ProjectRow; feedback: ReturnType<typeof useFeedback>; onFeed(id: string, feed: Feed): void; onOpen: Open }) {
-  const bridge = bridgeTo(row.id);
+  const [bridge, setBridge] = useState<ReturnType<typeof bridgeTo>>(undefined);
+  useEffect(() => {
+    const line = bridgeTo(row.id);
+    setBridge(line);
+    return () => {
+      if (line) {
+        closeBridge(row.id);
+      }
+    };
+  }, [row.id]);
   if (!bridge) {
     return null;
   }
@@ -44,7 +58,7 @@ function Reader({ bridge, row, feedback, onFeed, onOpen }: { bridge: NonNullable
     if (!plan.plan) {
       return;
     }
-    const act = inboxActs(bridge, feedback, openChat);
+    const act = { ...inboxActs(bridge, feedback, openChat), openUsage: () => onOpen(row.id, 'usage') };
     const roadmap = roadmapActs(bridge, feedback);
     const { entries, others } = feedOf(plan.plan, dashboard, act, roadmap, (id) => onOpen(row.id, `milestone/${id}`));
     const actions = homeActions(entries, others, {
@@ -53,14 +67,15 @@ function Reader({ bridge, row, feedback, onFeed, onOpen }: { bridge: NonNullable
       retry: roadmap.retry,
       open: (specPath) => onOpen(row.id, `slice/overview/${specPath}`),
     });
-    onFeed(row.id, { tag: { id: row.id, name: row.name, root: row.root }, milestones: plan.plan.milestones, entries, actions, chats: chatsAtWork(dashboard) });
+    const summary = projectNeedsSummary(plan.plan, dashboard);
+    onFeed(row.id, { tag: { id: row.id, name: row.name, root: row.root }, milestones: plan.plan.milestones, entries, actions, needs: summary.count, kinds: summary.kinds, chats: chatsAtWork(dashboard) });
   }, [plan.plan, dashboard, row.name]);
-  return null;
+  return <DialogHost bridge={bridge} />;
 }
 
 /**
  * Home across every project (the owner, 2026-11-27, mock-up docs/design/mockups/project-home.html): a card per
- * project (its milestone under way, what needs the owner, who is at work), then every project's Actions required,
+ * project (its milestone under way, what needs the owner, who is at work), then every project's Needs you,
  * Working now and Done this week together, each labelled with its project. A project's card opens it.
  */
 export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: ProjectRow[]; feedback: ReturnType<typeof useFeedback>; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onOpen: Open; onAdd(): void }) {
@@ -69,8 +84,10 @@ export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: P
   const onFeed = useCallback((id: string, feed: Feed) => setFeeds((current) => ({ ...current, [id]: feed })), []);
   const up = rows.filter((row) => row.up);
   const shown = rows.map((row) => ({ row, feed: feeds[row.id] }));
-  const actions = shown.flatMap(({ feed }) => (feed ? feed.actions.map((action) => ({ ...action, project: feed.tag })) : []));
-  const needsCount = shown.reduce((sum, { row, feed }) => sum + (feed ? feed.actions.length : (row.needs ?? 0)), 0);
+  const actions = shown
+    .flatMap(({ feed }) => (feed ? feed.actions.map((action) => ({ ...action, project: feed.tag })) : []))
+    .sort((a, b) => NEED_KINDS.indexOf(a.kind) - NEED_KINDS.indexOf(b.kind));
+  const needsCount = shown.reduce((sum, { row, feed }) => sum + (feed ? feed.needs : (row.needs ?? 0)), 0);
   const agents = rows.reduce((sum, row) => sum + row.working, 0);
   const working = shown.flatMap(({ row, feed }) =>
     feed
@@ -80,11 +97,12 @@ export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: P
         ]
       : [],
   );
-  const done = shown
+  const allDone = shown
     .flatMap(({ row, feed }) => (feed ? doneThisWeek(feed.entries, now).map((entry) => ({ project: feed.tag, entry, open: () => onOpen(row.id, `slice/overview/${entry.slice.specPath}`) })) : []))
-    .sort((a, b) => (b.entry.slice.record?.mergedAt ?? b.entry.at ?? 0) - (a.entry.slice.record?.mergedAt ?? a.entry.at ?? 0))
-    .slice(0, 8);
-  const asking = shown.filter(({ row, feed }) => (feed ? feed.actions.length : (row.needs ?? 0)) > 0).length;
+    .sort((a, b) => (b.entry.slice.record?.mergedAt ?? b.entry.at ?? 0) - (a.entry.slice.record?.mergedAt ?? a.entry.at ?? 0));
+  const done = allDone.slice(0, 8);
+  const allDoneEntries = allDone.map((item) => item.entry);
+  const asking = shown.filter(({ row, feed }) => (feed ? feed.needs : (row.needs ?? 0)) > 0).length;
   return (
     <div className="k-home">
       {up.map((row) => (
@@ -120,8 +138,8 @@ export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: P
       <div className="k-pcards">
         {shown.map(({ row, feed }) => {
           const current = feed ? milestoneNow(feed.milestones) : undefined;
-          const needs = feed ? feed.actions.length : (row.needs ?? 0);
-          const kinds = feed ? kindsOf(feed.actions) : row.kinds;
+          const needs = feed ? feed.needs : (row.needs ?? 0);
+          const kinds = feed ? feed.kinds : row.kinds;
           return (
             <button key={row.id} type="button" className="k-pcard" onClick={() => onOpen(row.id)} title={`Open ${row.name}`}>
               <span className="k-pcard-top">
@@ -136,7 +154,7 @@ export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: P
                 <>
                   <span className="k-pcard-line">
                     <span>
-                      {current.id} · {current.title}
+                      {tagOf(current)} · {current.title}
                     </span>
                     {current.slices.length ? (
                       <span>
@@ -171,9 +189,9 @@ export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: P
       </div>
       <div className="k-hgrid">
         <div className="k-hcol">
-          <section className="k-hpart" aria-label="Actions required">
+          <section className="k-hpart" aria-label="Needs you">
             <h2 className="k-hpart-head">
-              Actions required<span className={`k-hpart-n${actions.length ? ' k-hpart-needs' : ''}`}>{actions.length}</span>
+              Needs you<span className={`k-hpart-n${actions.length ? ' k-hpart-needs' : ''}`}>{actions.length}</span>
             </h2>
             <ActionCards actions={actions} projects />
           </section>
@@ -187,9 +205,9 @@ export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: P
         <div className="k-hcol">
           <section className="k-hpart" aria-label="Done in the last 7 days">
             <h2 className="k-hpart-head">
-              Done in the last 7 days<span className="k-hpart-n">{done.length}</span>
+              Done in the last 7 days<span className="k-hpart-n">{allDone.length}</span>
             </h2>
-            <DoneRows rows={done} now={now} />
+            <DoneRows rows={done} now={now} among={allDoneEntries} />
           </section>
         </div>
       </div>

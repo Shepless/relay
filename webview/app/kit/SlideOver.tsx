@@ -17,7 +17,7 @@ export function SlideOver({ label, onClose, foot, children }: { label: string; o
   close.current = onClose;
   useEffect(() => {
     let down: { x: number; y: number } | null = null;
-    const outside = (target: EventTarget | null) => target instanceof Element && !box.current?.contains(target) && !target.closest('.k-dialog, .k-menu, .k-pswitch-menu, .rl-toast, [role="dialog"], [role="menu"]');
+    const outside = (target: EventTarget | null) => target instanceof Element && !box.current?.contains(target) && !target.closest('.k-dialog, .k-menu, .k-pswitch-menu, .rl-toast, .cmd-wrap, .cmd-palette, [role="dialog"], [role="menu"]');
     const press = (event: PointerEvent) => (down = outside(event.target) ? { x: event.clientX, y: event.clientY } : null);
     const lift = (event: PointerEvent) => {
       if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) < 5 && outside(event.target)) {
@@ -32,8 +32,8 @@ export function SlideOver({ label, onClose, foot, children }: { label: string; o
   useEffect(() => {
     const frame = requestAnimationFrame(() => setShown(true));
     const escape = (event: KeyboardEvent) => {
-      // (a dialog over it takes Escape first)
-      if (event.key === 'Escape' && !document.querySelector('.k-dialog')) {
+      // (a dialog, command bar, file modal or lightbox over it takes Escape first)
+      if (event.key === 'Escape' && !document.querySelector('.k-dialog, .cmd-wrap, .k-fmodal, .k-lightbox')) {
         close.current();
       }
     };

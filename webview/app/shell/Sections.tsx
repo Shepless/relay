@@ -447,9 +447,22 @@ const lengthOf = (ms: number) => {
  */
 export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number; /** What is shown before the host answers. */ initial?: HostResult<'host.tests.get'> }) {
   const [tests, setTests] = useState<HostResult<'host.tests.get'> | undefined>(initial);
+  const [editingCmd, setEditingCmd] = useState(false);
+  const [cmdDraft, setCmdDraft] = useState('');
+  const [savingCmd, setSavingCmd] = useState(false);
   const load = () => void bridge.host('host.tests.get', {}).then((answer) => answer.ok && setTests(answer.value));
   useEffect(load, [bridge]);
-  const set = (change: { fullRunBudget?: number; effortFollowsSize?: boolean }) => void bridge.host('host.tests.set', change).then(load);
+  const set = (change: { fullRunBudget?: number; effortFollowsSize?: boolean; command?: string }) => bridge.host('host.tests.set', change).then(load);
+  const saveCommand = () => {
+    if (savingCmd) {
+      return;
+    }
+    setSavingCmd(true);
+    void set({ command: cmdDraft.trim() }).finally(() => {
+      setSavingCmd(false);
+      setEditingCmd(false);
+    });
+  };
   const last = tests?.last;
   const took = last?.endedAt ? last.endedAt - last.startedAt : null;
   const budget = tests?.budgetMinutes ?? 3;
@@ -458,6 +471,52 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
   return (
     <div className="k-stack rl-narrowcol">
       <Settings>
+        <Setting
+          name="Test command"
+          help={tests?.command ? `Runs before each slice merges: ${tests.command}` : 'Relay knows no command that runs this project’s tests yet.'}
+        >
+          {editingCmd ? (
+            <div className="k-line">
+              <input
+                className="k-input"
+                type="text"
+                aria-label="Test command"
+                placeholder="npm test"
+                value={cmdDraft}
+                disabled={savingCmd}
+                onChange={(event) => setCmdDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    saveCommand();
+                  } else if (event.key === 'Escape') {
+                    setEditingCmd(false);
+                  }
+                }}
+                autoFocus
+              />
+              <Button variant="primary" size="sm" disabled={savingCmd} onClick={saveCommand}>
+                {savingCmd ? 'Saving…' : 'Save'}
+              </Button>
+              <Button variant="quiet" size="sm" disabled={savingCmd} onClick={() => setEditingCmd(false)}>
+                Cancel
+              </Button>
+            </div>
+          ) : (
+            <div className="k-line">
+              {tests?.command ? <Code>{tests.command}</Code> : <span className="rl-muted">Not set</span>}
+              <Button
+                size="sm"
+                onClick={() => {
+                  setCmdDraft(tests?.command ?? '');
+                  setEditingCmd(true);
+                }}
+              >
+                {tests?.command ? 'Change' : 'Set'}
+              </Button>
+            </div>
+          )}
+        </Setting>
         <Setting
           name={`Full test run: ${says}`}
           help={`Timed by Relay when nothing is being built, at most once a day and after each milestone is done.${last ? ` Last timed ${agoOf(last.startedAt, now)}, with ${last.command}${counts}.` : tests?.command ? ` It runs ${tests.command}.` : ' Relay knows no command that runs this project’s tests.'}`}
@@ -468,12 +527,12 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
           <Select
             label="Time budget for the full run"
             value={String(budget)}
-            onChange={(value) => set({ fullRunBudget: Number(value) })}
+            onChange={(value) => void set({ fullRunBudget: Number(value) })}
             options={[...new Set([...BUDGETS, budget])].sort((a, b) => a - b).map((minutes) => ({ value: String(minutes), label: `${minutes} minute${minutes === 1 ? '' : 's'}` }))}
           />
         </Setting>
         <Setting name="Effort follows the check’s size" help="The quick evidence check of a small slice runs fast and low; a risky one’s reviews run high. An agent’s own model, if you chose one, wins.">
-          <Switch on={tests?.effortFollowsSize ?? true} onChange={(on) => set({ effortFollowsSize: on })} label="Effort follows the check’s size" />
+          <Switch on={tests?.effortFollowsSize ?? true} onChange={(on) => void set({ effortFollowsSize: on })} label="Effort follows the check’s size" />
         </Setting>
       </Settings>
     </div>
@@ -1033,7 +1092,7 @@ export function CommitSide({ bridge, hash, owner, now: given }: { bridge: Bridge
           <Panel title="Files" open>
             {detail.files.slice(0, 60).map((file) => {
               const where = movedFrom(file.path);
-              return <FileRow key={file.path} path={where.path} from={where.from} added={file.added ?? 0} removed={file.removed ?? 0} />;
+              return <FileRow key={file.path} path={where.path} from={where.from} added={file.added ?? null} removed={file.removed ?? null} />;
             })}
           </Panel>
         ) : null}

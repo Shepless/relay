@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Bridge } from '../bridge';
 import { STATE } from '../ui';
@@ -116,13 +116,36 @@ export function pillRows(helpers: readonly WorkNode[], open: (sessionId: string)
 export function HelpersPillView({ pill, onOpen, startOpen = false, startUnfolded = false }: { pill: HelpersPill | null; onOpen(sessionId: string): void; startOpen?: boolean; startUnfolded?: boolean }) {
   const [open, setOpen] = useState(startOpen);
   const [unfolded, setUnfolded] = useState(startUnfolded);
+  const wrap = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const away = (event: PointerEvent) => {
+      if (wrap.current && !wrap.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', away, true);
+    window.addEventListener('keydown', key);
+    return () => {
+      window.removeEventListener('pointerdown', away, true);
+      window.removeEventListener('keydown', key);
+    };
+  }, [open]);
   if (!pill?.shown) {
     return null;
   }
   const working = pill.atWork.length > 0;
   const list = pillList(pill, unfolded);
   return (
-    <span className="k-menu k-hpill-wrap" onBlur={(event) => (event.currentTarget.contains(event.relatedTarget as Node | null) ? undefined : setOpen(false))}>
+    <span ref={wrap} className="k-menu k-hpill-wrap" onBlur={(event) => (event.currentTarget.contains(event.relatedTarget as Node | null) ? undefined : setOpen(false))}>
       <button type="button" className={`k-hpill${working ? ' k-hpill-work' : ''}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className={`k-map-dot${working ? ' k-map-dot-work' : ''}`} aria-hidden="true" />
         {pillSaid(pill)}

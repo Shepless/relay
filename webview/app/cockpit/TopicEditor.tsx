@@ -304,7 +304,7 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing, used 
   }, [topic, editing]);
 
   if (gone) {
-    return <p className="empty">This topic is no longer there. You can close this tab.</p>;
+    return <p className="empty">This topic is no longer there.</p>;
   }
   if (!topic || !settings) {
     return <p className="empty">Loading…</p>;

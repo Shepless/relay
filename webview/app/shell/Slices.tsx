@@ -64,8 +64,8 @@ export interface SliceActions {
   buildWhenReady?(specPath: string): void;
   /** Takes it out of the queue. */
   unqueue?(specPath: string): void;
-  /** Stops its build, after asking: its work is kept, and building it again carries on from there. */
-  stop?(specPath: string): void;
+  /** Stops its build, after asking: its work is kept, and building it again carries on from there. Resolves false if cancelled or failed. */
+  stop?(specPath: string): void | Promise<boolean>;
   /** Its builder did not build it, on purpose: it goes back to Planned, its copy removed. */
   putBack?(specPath: string): void;
   /** The owner's notes on lines of its change, sent together; resolves once sent (true) or refused. */
@@ -464,7 +464,7 @@ function Waiting({ bridge, entry, act, reverted }: { bridge: Bridge; entry: Slic
           onAgain={() => act.retry(slice.specPath)}
           onFix={act.fix ? () => act.fix?.(slice.specPath) : undefined}
           onSettle={act.settle ? (action) => act.settle?.(slice.specPath, action) : undefined}
-          onCommit={act.setAside ? { label: 'Keep my changes aside and merge it', title: 'Your uncommitted changes are kept in git\'s stash, its work is merged, and its chat puts yours back on top', run: () => act.setAside?.(slice.specPath) } : undefined}
+          onCommit={act.setAside ? { label: 'Keep my changes aside and merge it', title: 'Your uncommitted changes are kept aside safely, its work is merged, and its chat puts yours back on top', run: () => act.setAside?.(slice.specPath) } : undefined}
           onReplan={() => act.replan?.(slice.specPath)}
           onStop={() => act.stop?.(slice.specPath)}
           onDrop={() => act.remove(slice.specPath)}
@@ -1521,11 +1521,20 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
   const counted = checksCounted(slice, standings);
   const rows = checks.map((check, index) => ({ key: check.id, text: <Inline text={check.text} />, ...(counted.built ? { word: standings[index].word, tone: standings[index].tone } : {}) }));
   const refine = !!act.refine && phase !== 'done';
+  const changePlan = async () => {
+    if (building && act.stop) {
+      const stopped = await act.stop(slice.specPath);
+      if (stopped === false) {
+        return;
+      }
+    }
+    act.refine?.(slice.specPath);
+  };
   return (
     <ChatCard
       label={slice.title}
       chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
-      where={`${milestone.title} · ${entry.n}`}
+      where={`${tagOf(milestone)} · ${entry.n}`}
       title={slice.title}
       strip={<Steps entry={entry} history={[]} now={now} />}
       // (where it is now, in one line under its strip: the one rule, `nowSaid`, for a slice of the new core)
@@ -1536,7 +1545,7 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
         more:
           refine || (building && act.stop) ? (
             <div className="k-line">
-              {refine ? <Button onClick={() => (building && act.stop?.(slice.specPath), act.refine?.(slice.specPath))}>Change the plan</Button> : null}
+              {refine ? <Button onClick={() => void changePlan()}>Change the plan</Button> : null}
               {building && act.stop ? <Button onClick={() => act.stop?.(slice.specPath)}>Stop</Button> : null}
             </div>
           ) : null,
@@ -1649,7 +1658,7 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
               />
             </div>
           </Panel>
-          {runId ? <JobGit bridge={bridge} runId={runId} now={now} /> : <p className="rl-muted">It has no branch or worktree yet: they are made when it is built.</p>}
+          {runId ? <JobGit bridge={bridge} runId={runId} now={now} /> : <p className="rl-muted">It has no branch or build copy yet: they are made when it is built.</p>}
         </div>
       ) : null}
     </>

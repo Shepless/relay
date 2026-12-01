@@ -2651,6 +2651,10 @@ button.composer-file {
   padding: 8px 0;
   white-space: pre;
 }
+.code-chunk {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 3600px;
+}
 .code-line {
   display: flex;
 }
@@ -3226,9 +3230,9 @@ button.composer-file {
   cursor: pointer;
 }
 .cmd-wrap {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 30;
+  z-index: 55;
   display: flex;
   justify-content: center;
   padding-top: 48px;
@@ -4337,7 +4341,7 @@ h2.rl-s {
   padding: 10px 8px 10px 12px;
   font-size: var(--k-t-md);
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.5);
-  z-index: 30;
+  z-index: 70;
   align-items: center;
   gap: 10px;
 }

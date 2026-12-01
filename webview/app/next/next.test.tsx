@@ -265,7 +265,7 @@ suite('Git: what Relay did with git', () => {
     // never added from here (work reaches the project only as a slice)
     assert.match(html, /<b>Work from &quot;Scope milestone M4&quot;, a job of Lead&#x27;s<\/b>.*The job was stopped before its work was added.*<span class="git-left-files"><code>\.relay\/milestones\/M4\/01-tape\.md<\/code><code>calculator\/tape\.js<\/code><\/span>.*>Throw its work away<\/button>/);
     assert.doesNotMatch(html, /Add its work/);
-    assert.match(html, /git refused, so nothing was merged<span class="k-chip git-checkout">your checkout<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
+    assert.match(html, /git refused, so nothing was merged<span class="k-chip git-checkout">your folder<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
     assert.match(html, /Committed the job&#x27;s work in its copy<code class="git-ref">af2a178<\/code><span class="k-chip git-copy">job copy<\/span>/);
   });
 });

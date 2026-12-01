@@ -44,7 +44,7 @@ export function Composer(props: {
   /** Stops the reply under way and gives the agent this message next: it carries on with its work, redirected. */
   onInterrupt?(text: string, images: { mimeType: string; data: string }[], files: Attachment[]): void | Promise<boolean>;
   onContinue(): void;
-  onResume(): void;
+  onResume(): void | Promise<unknown>;
   /** The chat's agent, and the helpers it is waiting for: a closed chat with helpers at work wakes by itself. */
   agent?: string;
   /** The AI tool it answers on ("Claude Code"), for the chip beside the message box. */
@@ -55,11 +55,11 @@ export function Composer(props: {
   onOption(optionId: string, value: string): void;
   /** The AI tools the chat can move to (`toolChoices`), and the one it is on: a pick moves the same chat there. */
   tools?: ToolChoices;
-  onTool?(runner: string, model: string | undefined): void;
+  onTool?(runner: string, model: string | undefined): void | Promise<unknown>;
   /** How full the agent's memory is, in percent, when its AI tool says: the meter after who answers. */
   memory?: number;
   /** "Start fresh": the agent starts again with a summary of the conversation and the project. */
-  onFresh?(): void;
+  onFresh?(): void | Promise<unknown>;
   /** Text put back in the box ("Edit" on a message still waiting to be sent), each time `at` changes. */
   put?: { text: string; at: number };
 }) {
@@ -73,10 +73,72 @@ export function Composer(props: {
   // (the arrow beside Queue: queue it, or steer)
   const [ways, setWays] = useState(false);
   const [agents, setAgents] = useState<string[]>([]);
+  const [resuming, setResuming] = useState(false);
+  const [movingTool, setMovingTool] = useState(false);
+  const [freshing, setFreshing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const searching = useRef(0);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraft = useRef<string | null>(null);
+  const onDraftRef = useRef(props.onDraft);
+  onDraftRef.current = props.onDraft;
+
+  const flushDraft = (override?: string) => {
+    if (draftTimer.current !== null) {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    if (override !== undefined) {
+      pendingDraft.current = null;
+      onDraftRef.current(override);
+    } else if (pendingDraft.current !== null) {
+      const text = pendingDraft.current;
+      pendingDraft.current = null;
+      onDraftRef.current(text);
+    }
+  };
+  const scheduleDraft = (text: string) => {
+    pendingDraft.current = text;
+    if (draftTimer.current !== null) {
+      clearTimeout(draftTimer.current);
+    }
+    draftTimer.current = setTimeout(() => {
+      draftTimer.current = null;
+      if (pendingDraft.current !== null) {
+        const latest = pendingDraft.current;
+        pendingDraft.current = null;
+        onDraftRef.current(latest);
+      }
+    }, 350);
+  };
+  useEffect(() => {
+    return () => {
+      flushDraft();
+      if (searchTimer.current !== null) {
+        clearTimeout(searchTimer.current);
+      }
+    };
+  }, []);
+
   // Up and Down go back through what the owner said before, as a terminal does
-  const recall = useRecall(props.bridge, value, (text) => (setValue(text), props.onDraft(text), setSuggest(undefined)));
+  const recall = useRecall(props.bridge, value, (text) => (setValue(text), scheduleDraft(text), setSuggest(undefined)));
+
+  // (the options close on a click anywhere else, or Escape: the owner, 2026-11-27)
+  const who = useRef<HTMLDetailsElement>(null);
+  const [whoOpen, setWhoOpen] = useState(false);
+  // (its picker opened: the models it offers are read if the last reading is old)
+  useWantModels(props.bridge, whoOpen);
+  useEffect(() => {
+    if (!whoOpen) {
+      return;
+    }
+    const away = (event: PointerEvent) => (who.current?.contains(event.target as Node) ? undefined : setWhoOpen(false));
+    const key = (event: globalThis.KeyboardEvent) => (event.key === 'Escape' && !document.querySelector('.k-select-list:not([hidden])') ? setWhoOpen(false) : undefined);
+    window.addEventListener('pointerdown', away, true);
+    window.addEventListener('keydown', key);
+    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', key));
+  }, [whoOpen]);
 
   // (a message taken back to be edited is in the box again, the caret at its end)
   useEffect(() => {
@@ -84,7 +146,7 @@ export function Composer(props: {
       return;
     }
     setValue(props.put.text);
-    props.onDraft(props.put.text);
+    scheduleDraft(props.put.text);
     const area = input.current;
     area?.focus();
     area?.setSelectionRange(props.put.text.length, props.put.text.length);
@@ -106,10 +168,14 @@ export function Composer(props: {
   const change = (next: string, caret: number) => {
     recall.typed();
     setValue(next);
-    props.onDraft(next);
+    scheduleDraft(next);
     // A trigger counts at the start or after a space, and runs until the caret with no space in it
     const before = next.slice(0, caret);
     const match = /(^|\s)([@#])([^\s@#]*)$/.exec(before);
+    if (searchTimer.current !== null) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
     if (!match) {
       searching.current++;
       return setSuggest(undefined);
@@ -122,14 +188,20 @@ export function Composer(props: {
       setSuggest(choices.length ? { trigger, at, query, choices, index: 0 } : undefined);
     } else {
       const asked = ++searching.current;
-      void props.bridge.host('host.searchFiles', { query, cwd: props.cwd ?? undefined }).then((answer) => {
-        // (an answer that arrives after the text moved on, or after the message was sent, is not shown)
+      searchTimer.current = setTimeout(() => {
+        searchTimer.current = null;
         if (asked !== searching.current) {
           return;
         }
-        const choices = answer.ok ? answer.value.paths.slice(0, 8) : [];
-        setSuggest(choices.length ? { trigger, at, query, choices, index: 0 } : undefined);
-      });
+        void props.bridge.host('host.searchFiles', { query, cwd: props.cwd ?? undefined }).then((answer) => {
+          // (an answer that arrives after the text moved on, or after the message was sent, is not shown)
+          if (asked !== searching.current) {
+            return;
+          }
+          const choices = answer.ok ? answer.value.paths.slice(0, 8) : [];
+          setSuggest(choices.length ? { trigger, at, query, choices, index: 0 } : undefined);
+        });
+      }, 120);
     }
   };
 
@@ -140,7 +212,7 @@ export function Composer(props: {
     const inserted = suggest.trigger === '@' ? `@${choice} ` : `${choice} `;
     const next = value.slice(0, suggest.at) + inserted + value.slice(suggest.at + 1 + suggest.query.length);
     setValue(next);
-    props.onDraft(next);
+    scheduleDraft(next);
     setSuggest(undefined);
     requestAnimationFrame(() => {
       input.current?.focus();
@@ -157,6 +229,10 @@ export function Composer(props: {
     const kept = { value, images, files };
     recall.sent(text);
     searching.current++;
+    if (searchTimer.current !== null) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
     const sent = now && props.onInterrupt ? props.onInterrupt(text, images, files) : props.onSend(text, images, files);
     // Refused (the agent could not be reached, or could not be interrupted): nothing typed is lost
     void Promise.resolve(sent).then((ok) => {
@@ -164,7 +240,7 @@ export function Composer(props: {
         // (anything typed or attached since is kept too: the refused message goes back in front of it)
         setValue((current) => {
           const merged = current.trim() ? `${kept.value}\n${current}` : kept.value;
-          props.onDraft(merged);
+          flushDraft(merged);
           return merged;
         });
         setImages((current) => [...kept.images, ...current]);
@@ -175,7 +251,7 @@ export function Composer(props: {
     setImages([]);
     attached.clear();
     setSuggest(undefined);
-    props.onDraft('');
+    flushDraft('');
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -208,6 +284,69 @@ export function Composer(props: {
 
   const onPaste = attached.onPaste;
 
+  const agent = props.agent ?? 'the agent';
+  const model = props.options.find((option) => option.category === 'model');
+  const modelSaid = model ? (model.values.find((choice) => choice.id === model.current)?.label ?? model.current) : undefined;
+  const hasPicker = props.options.length > 0 || (props.tools?.choices.length ?? 0) > 1;
+  const runResume = () => {
+    if (resuming) {
+      return;
+    }
+    const out = props.onResume();
+    if (out && typeof (out as Promise<unknown>).then === 'function') {
+      setResuming(true);
+      void (out as Promise<unknown>).finally(() => setResuming(false));
+    }
+  };
+  const runTool = props.onTool
+    ? (runner: string, chosenModel: string | undefined) => {
+        if (movingTool) {
+          return;
+        }
+        const out = props.onTool?.(runner, chosenModel);
+        if (out && typeof (out as Promise<unknown>).then === 'function') {
+          setMovingTool(true);
+          void (out as Promise<unknown>).finally(() => setMovingTool(false));
+        }
+      }
+    : undefined;
+  const runFresh = props.onFresh
+    ? () => {
+        if (freshing) {
+          return;
+        }
+        const out = props.onFresh?.();
+        if (out && typeof (out as Promise<unknown>).then === 'function') {
+          setFreshing(true);
+          void (out as Promise<unknown>).finally(() => setFreshing(false));
+        }
+        return out;
+      }
+    : undefined;
+  const whoLabel = [props.agent, movingTool ? 'Switching…' : props.tool, movingTool ? undefined : modelSaid].filter(Boolean).join(' · ');
+  const whoPicker = hasPicker ? (
+    <details className="who-pick" ref={who} open={whoOpen} onToggle={(event) => setWhoOpen(event.currentTarget.open)}>
+      {/* Who answers, on which tool and model: one chip, its switches one click away */}
+      <summary className="k-ghost" title="Who answers, on which model, and how hard it thinks">
+        <span className="k-av k-av-sm" aria-hidden="true">
+          {agent.charAt(0).toUpperCase()}
+        </span>
+        {whoLabel}
+        <svg className="k-cbox-down" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+        </svg>
+      </summary>
+      <OptionsPanel agent={agent} tool={props.tool} options={props.options} onOption={props.onOption} tools={props.tools} onTool={runTool} moving={movingTool} />
+    </details>
+  ) : (
+    <span className="k-ghost who-label">
+      <span className="k-av k-av-sm" aria-hidden="true">
+        {agent.charAt(0).toUpperCase()}
+      </span>
+      {whoLabel}
+    </span>
+  );
+
   if (status.needsResume || (status.closed && props.waitingOn?.length)) {
     return (
       <div className="k-cbox k-cbox-held">
@@ -216,15 +355,21 @@ export function Composer(props: {
             <span>
               {props.agent ?? 'This agent'} is resting while {props.waitingOn.join(' and ')} work{props.waitingOn.length === 1 ? 's' : ''}. It starts again by itself when the report arrives.
             </span>
-            <Button size="lg" title="Starts it now, so you can talk to it while it waits" onClick={props.onResume}>
-              Start it now
+            <Button size="lg" disabled={resuming} title="Starts it now, so you can talk to it while it waits" onClick={runResume}>
+              {resuming ? 'Starting…' : 'Start it now'}
             </Button>
           </>
         ) : (
           <>
             <span>This chat's agent is not running.</span>
-            <Button variant="primary" size="lg" onClick={props.onResume}>
-              Resume
+            {whoPicker}
+            {runFresh ? (
+              <Button size="sm" variant="quiet" disabled={resuming || freshing} title={`${agent} starts again with a summary of this conversation and the project as it stands. Nothing is lost from the thread.`} onClick={() => void runFresh()}>
+                {freshing ? 'Starting fresh…' : 'Start fresh'}
+              </Button>
+            ) : null}
+            <Button variant="primary" size="lg" disabled={resuming || movingTool || freshing} onClick={runResume}>
+              {resuming ? 'Resuming…' : 'Resume'}
             </Button>
           </>
         )}
@@ -232,25 +377,7 @@ export function Composer(props: {
     );
   }
 
-  const agent = props.agent ?? 'the agent';
-  const model = props.options.find((option) => option.category === 'model');
-  const modelSaid = model ? (model.values.find((choice) => choice.id === model.current)?.label ?? model.current) : undefined;
   const empty = (!value.trim() && !images.length && !files.length) || attached.busy;
-  // (the options close on a click anywhere else, or Escape: the owner, 2026-11-27)
-  const who = useRef<HTMLDetailsElement>(null);
-  const [whoOpen, setWhoOpen] = useState(false);
-  // (its picker opened: the models it offers are read if the last reading is old)
-  useWantModels(props.bridge, whoOpen);
-  useEffect(() => {
-    if (!whoOpen) {
-      return;
-    }
-    const away = (event: PointerEvent) => (who.current?.contains(event.target as Node) ? undefined : setWhoOpen(false));
-    const key = (event: globalThis.KeyboardEvent) => (event.key === 'Escape' && !document.querySelector('.k-select-list') ? setWhoOpen(false) : undefined);
-    window.addEventListener('pointerdown', away, true);
-    window.addEventListener('keydown', key);
-    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', key));
-  }, [whoOpen]);
   return (
     <div className={`k-cbox${dragging ? ' k-cbox-drop' : ''}`} {...dragHandlers}>
       {dragging ? <div className="k-cbox-dropnote">Drop to attach</div> : null}
@@ -290,30 +417,19 @@ export function Composer(props: {
         placeholder={status.busy ? `Message ${agent}: sent when it finishes` : `Message ${agent}`}
         aria-label="Message"
         onChange={(event) => change(event.target.value, event.target.selectionStart ?? event.target.value.length)}
+        onBlur={() => flushDraft()}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
       />
       <div className="k-cbox-row">
-        <button type="button" className="k-ghost" aria-label="Attach files" title={ATTACH_HINT} onClick={attached.pick}>
+        <button type="button" className="k-ghost" aria-label="Attach files" title={attachHint()} onClick={attached.pick}>
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
           </svg>
         </button>
-        <details className="who-pick" ref={who} open={whoOpen} onToggle={(event) => setWhoOpen(event.currentTarget.open)}>
-          {/* Who answers, on which tool and model: one chip, its switches one click away */}
-          <summary className="k-ghost" title="Who answers, on which model, and how hard it thinks">
-            <span className="k-av k-av-sm" aria-hidden="true">
-              {agent.charAt(0).toUpperCase()}
-            </span>
-            {[props.agent, props.tool, modelSaid].filter(Boolean).join(' · ')}
-            <svg className="k-cbox-down" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
-            </svg>
-          </summary>
-          {props.options.length || (props.tools?.choices.length ?? 0) > 1 ? <OptionsPanel agent={agent} tool={props.tool} options={props.options} onOption={props.onOption} tools={props.tools} onTool={props.onTool} /> : null}
-        </details>
+        {whoPicker}
         {/* (the agent's memory, and a fresh start: only where its AI tool says how full it is) */}
-        {props.memory !== undefined ? <MemoryMeter agent={agent} percent={props.memory} onFresh={props.onFresh} busy={status.busy} /> : null}
+        {props.memory !== undefined ? <MemoryMeter agent={agent} percent={props.memory} onFresh={runFresh} busy={status.busy} freshing={freshing} /> : null}
         <span className="k-grow" />
         {status.busy ? (
           <button type="button" className="k-stop" aria-label={`Stop ${agent}`} title={`Stop ${agent} (Esc)`} onClick={props.onStop}>
@@ -380,7 +496,10 @@ function readBase64(file: File): Promise<string> {
   });
 }
 
-const ATTACH_HINT = 'Attach files or pictures (or drag them onto the message box; from Finder, hold Shift while dropping)';
+const attachHint = () =>
+  typeof window !== 'undefined' && 'relayApp' in window
+    ? 'Attach files or pictures (or drag them onto the message box)'
+    : 'Attach files or pictures (or drag them onto the message box; from Finder, hold Shift while dropping)';
 
 /**
  * Attaching files to a message, shared by the message box and the new-chat screen: the button's
@@ -519,7 +638,7 @@ export function AttachedFiles({ attached }: { attached: Pick<ReturnType<typeof u
 /** The button that attaches files. */
 export function AttachButton({ onPick }: { onPick(): void }) {
   return (
-    <IconButton icon="attach" label="Attach files" className="composer-attach" title={ATTACH_HINT} onClick={onPick} />
+    <IconButton icon="attach" label="Attach files" className="composer-attach" title={attachHint()} onClick={onPick} />
   );
 }
 
@@ -528,7 +647,7 @@ export function AttachButton({ onPick }: { onPick(): void }) {
  * which tool at its top; the model as a list to pick from; how hard it thinks as choices side by side; anything on or
  * off as a switch; anything else as a list. (How careful a build is was removed with stage 4: Relay sizes the check.)
  */
-function OptionsPanel({ agent, tool, options, onOption, tools, onTool }: { agent: string; tool?: string; options: RunnerOptionView[]; onOption(optionId: string, value: string): void; tools?: ToolChoices; onTool?(runner: string, model: string | undefined): void }) {
+function OptionsPanel({ agent, tool, options, onOption, tools, onTool, moving }: { agent: string; tool?: string; options: RunnerOptionView[]; onOption(optionId: string, value: string): void; tools?: ToolChoices; onTool?(runner: string, model: string | undefined): void; moving?: boolean }) {
   const onOff = (option: RunnerOptionView) => option.values.length === 2 && option.values.every((choice) => /^(on|off|true|false)$/i.test(choice.id));
   const order = (option: RunnerOptionView) => (option.category === 'model' ? 0 : option.category === 'effort' || option.category === 'thought_level' ? 1 : onOff(option) ? 3 : 4);
   const name = (option: RunnerOptionView) => (option.category === 'model' ? 'Model' : option.category === 'thought_level' || /thinking/i.test(option.label) ? 'Thinking' : option.category === 'effort' ? 'Effort' : option.label);
@@ -539,7 +658,7 @@ function OptionsPanel({ agent, tool, options, onOption, tools, onTool }: { agent
           {agent.charAt(0).toUpperCase()}
         </span>
         <b>{agent}</b>
-        {tool ? <span>on {tool}</span> : null}
+        {moving ? <span>switching…</span> : tool ? <span>on {tool}</span> : null}
       </div>
       {/* (another AI tool: the same chat carries on there, from Relay's notes of it; its models are then in Model) */}
       {tools && tools.choices.length > 1 && onTool ? (
@@ -548,6 +667,7 @@ function OptionsPanel({ agent, tool, options, onOption, tools, onTool }: { agent
           <Select
             label="AI tool"
             value={tools.current}
+            disabled={moving}
             onChange={(runner) => (runner === tools.current ? undefined : onTool(runner, tools.choices.find((choice) => choice.runner === runner)?.model))}
             options={tools.choices.map((choice) => ({ value: choice.runner, label: choice.label }))}
           />

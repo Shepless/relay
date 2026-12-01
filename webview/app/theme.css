@@ -85,7 +85,7 @@
   --r-field-fg: #cccccc;
   --r-field-line: #3c3c3c;
   --r-focus: #8f8fff;
-  --r-on-accent: #ffffff;
+  --r-on-accent: #141424;
   --r-needs: #cca700;
   --r-needs-chart: #cca700;
   --r-work: #3794ff;
@@ -269,9 +269,12 @@
 :root[data-relay-theme] .rl:not(.rl-narrow) {
   grid-template-columns: 220px 320px minmax(0, 1fr) 320px;
 }
-/* (the window's own title bar is above: Relay fills what is under it, not the whole window) */
+/* (the window's own title bar is above: Relay fills what is under it, not the whole window; drawers sit below the 34px title bar) */
 :root[data-relay-theme] .rl {
   height: 100%;
+}
+:root[data-relay-theme] .k-slide {
+  top: 34px;
 }
 :root[data-relay-theme] .rl.rl-noright:not(.rl-narrow) {
   grid-template-columns: 220px 320px minmax(0, 1fr);

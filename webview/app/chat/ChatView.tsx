@@ -103,13 +103,18 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
 
   // What is held of this chat: read whole when it is opened, then only what was written since (transcript.ts)
   const kept = useRef<Kept | undefined>(undefined);
+  const loadGen = useRef(0);
   const load = useCallback(async (whole = false): Promise<void> => {
     if (!sessionId) {
       return;
     }
+    const gen = ++loadGen.current;
     const held = !whole && kept.current?.session.id === sessionId ? kept.current : undefined;
     // (Relay's own window draws a step as one line: it asks for steps without what each tool was given and gave back)
     const answer = await bridge.request('session.transcript', { sessionId, ...(inside ? { slim: true } : {}), ...(held ? { afterUpdatedAt: held.newest } : {}) });
+    if (gen !== loadGen.current) {
+      return;
+    }
     if (!answer.ok) {
       setMissing(true);
       return;
@@ -126,8 +131,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     setData(next);
   }, [bridge, sessionId, !inside]);
 
-  // A reply as it is written: its words come on the live line the moment its AI tool sends them, and are drawn at the
-  // next frame on top of what is held, ahead of the store (transcript.ts, `withLive`). Nothing is read for them
+  // A reply as it is written: its words come on the live line the moment its AI tool sends them, and are drawn
+  // throttled (~66ms) on top of what is held, ahead of the store (transcript.ts, `withLive`). Nothing is read for them
   const live = useRef(new Map<string, LiveText>());
   const [liveAt, setLiveAt] = useState(0);
   useEffect(() => {
@@ -137,17 +142,35 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       return;
     }
     let frame = 0;
+    let timer = 0;
+    let lastDraw = 0;
+    const draw = () => {
+      frame = 0;
+      lastDraw = Date.now();
+      setLiveAt((at) => at + 1);
+    };
     const off = bridge.onStream((delta) => {
       if (delta.sessionId !== sessionId || !placeDelta(live.current, delta, kept.current?.session.id === sessionId ? kept.current.byId.get(delta.itemId) : undefined)) {
         return;
       }
-      // (at most one drawing a frame, however many deltas came in it)
-      frame ||= requestAnimationFrame(() => {
-        frame = 0;
-        setLiveAt((at) => at + 1);
-      });
+      if (frame || timer) {
+        return;
+      }
+      const wait = 66 - (Date.now() - lastDraw);
+      if (wait <= 0) {
+        frame = requestAnimationFrame(draw);
+      } else {
+        timer = window.setTimeout(() => {
+          timer = 0;
+          frame = requestAnimationFrame(draw);
+        }, wait);
+      }
     });
-    return () => (off(), cancelAnimationFrame(frame));
+    return () => {
+      off();
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, [bridge, sessionId]);
   const shownData = useMemo(() => (data ? withLive(data, live.current) : data), [data, liveAt]);
   // A helper's chat being looked at is opened: once it is finished it no longer keeps its lead's helpers pill up
@@ -175,17 +198,33 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     // Many events arrive while an answer streams; one query per frame answers them all
     let frame = 0;
     let workerFrame = 0;
-    return bridge.onChanges((events) => {
+    const streaming = !!bridge.onStream;
+    const off = bridge.onChanges((events) => {
       // A worker's progress shows in this chat too: its rows carry its run or its own session, not this one
-      // (only its own helpers: another chat streaming in another tab is none of this one's business)
-      if (events.some((event) => event.table === 'dispatches' || event.table === 'tasks' || event.table === 'loops' || ((event.table === 'sessions' || event.table === 'items') && !!event.sessionId && event.sessionId !== sessionId && helperIds.current.has(event.sessionId)))) {
+      // (only its own helpers or unscoped job events: another chat streaming in another tab is none of this one's business)
+      const affectsWorkers = events.some((event) => {
+        if (event.table === 'dispatches' || event.table === 'tasks' || event.table === 'loops') {
+          return !event.sessionId || event.sessionId === sessionId || helperIds.current.has(event.sessionId);
+        }
+        return (event.table === 'sessions' || event.table === 'items') && !!event.sessionId && event.sessionId !== sessionId && helperIds.current.has(event.sessionId);
+      });
+      if (affectsWorkers) {
         // (helpers stream as they work; a few reads a second is plenty for a one-line activity)
         workerFrame ||= window.setTimeout(() => {
           workerFrame = 0;
           void loadWorkers();
         }, 300);
       }
-      const mine = events.filter((event) => event.sessionId === sessionId);
+      const mine = events.filter((event) => {
+        if (event.sessionId !== sessionId) {
+          return false;
+        }
+        // When live streaming is active, incremental text/reasoning updates arrive on onStream directly
+        if (streaming && event.table === 'items' && event.op === 'update' && (event.kind === 'assistant_message' || event.kind === 'reasoning')) {
+          return false;
+        }
+        return true;
+      });
       if (!mine.length) {
         return;
       }
@@ -194,6 +233,11 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         void load();
       });
     });
+    return () => {
+      off();
+      cancelAnimationFrame(frame);
+      clearTimeout(workerFrame);
+    };
   }, [bridge, sessionId, load, loadWorkers]);
 
   // Two chats side by side need room: in a narrow window the one beside takes the place of this one
@@ -339,7 +383,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       });
     },
     // (the deck's Send: every answer in one request, so the agent is told them together)
-    answers: (answers) => void bridge.request('session.answers', { sessionId, answers }).then(say),
+    answers: (answers) => bridge.request('session.answers', { sessionId, answers }).then((reply) => (say(reply), reply.ok)),
     // (Edit or Cancel on a message still waiting to be sent: it leaves the chat; edited, its text is in the box again)
     takeBack: (turnId, edit) => void bridge.request('session.takeBack', { sessionId, turnId }).then((answer) => (answer.ok ? (edit ? setPutBack({ text: answer.value.text, at: Date.now() }) : undefined) : say(answer))),
     // (a button of one of Relay's notes: done by the host, which then says on the note what was chosen; agent files are looked at under Agents)
@@ -386,7 +430,18 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
             <Menu
               items={[
                 !session.parentSessionId && { label: 'Rename this chat', run: () => setRenaming(chatTitle(session) || '') },
-                !session.parentSessionId && { label: 'Delete this chat', run: () => void bridge.host('host.deleteChats', { sessionIds: [sessionId] }).then((answer) => say(answer)) },
+                !session.parentSessionId && {
+                  label: 'Delete this chat',
+                  danger: true,
+                  run: () =>
+                    void bridge.host('host.deleteChats', { sessionIds: [sessionId] }).then((answer) => {
+                      if (answer.ok && answer.value.deleted > 0) {
+                        feedback.done('Chat deleted.');
+                      } else {
+                        say(answer);
+                      }
+                    }),
+                },
               ]}
             />
           </ActionBar>
@@ -539,13 +594,13 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         }}
         onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}
         onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}
-        onResume={() => void bridge.request('session.resume', { sessionId }).then(say)}
+        onResume={() => bridge.request('session.resume', { sessionId }).then(say)}
         onOption={(optionId, value) => void bridge.request('session.setOption', { sessionId, optionId, value }).then(say)}
         tools={tools}
-        onTool={(runner, model) => void bridge.request('session.move', { sessionId, runner, ...(model ? { model } : {}) }).then(say)}
+        onTool={(runner, model) => bridge.request('session.move', { sessionId, runner, ...(model ? { model } : {}) }).then(say)}
         memory={memoryPercent(session.runner?.context as { used?: unknown; size?: unknown } | undefined)}
         // (the engine asks the agent for a hand-over note, then starts a new one for this same chat; said here if it could not)
-        onFresh={() => void bridge.request('session.fresh', { sessionId }).then((answer) => (answer.ok ? undefined : say(answer)))}
+        onFresh={() => bridge.request('session.fresh', { sessionId }).then((answer) => (answer.ok ? undefined : say(answer)))}
       />
       </div>
       )}

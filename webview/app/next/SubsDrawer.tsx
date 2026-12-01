@@ -1,7 +1,7 @@
 import { limitStanding, limitTone } from '../../../src/shared/limits';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Chip, Empty, Label, ListHead } from '../kit';
+import { About, BarActions, Chip, Empty, Label, ListHead, Spinner } from '../kit';
 import { useState } from 'react';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import { LimitBar, VersionBlock, tightest, type SubscriptionActions } from '../cockpit/Subscriptions';
@@ -44,7 +44,7 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
         const says = [sub.working ? `${sub.working} working` : '', top ? `${top.label} · ${Math.round(top.usedPercent)}%` : sub.usageSupported ? (reading ? 'reading…' : 'not read yet') : 'not reported'].filter(Boolean).join(' · ');
         return (
           <button type="button" key={sub.name} className="rl-item rl-item-one rl-item-subs" aria-current={selected === sub.name ? 'true' : undefined} onClick={() => onPick(sub.name)}>
-            <span className={`k-mark k-mark-${status === 'work' ? 'work' : tone === 'bad' ? 'bad' : tone === 'needs' ? 'needs' : MARK[status]}`} aria-hidden="true" />
+            {status === 'work' ? <Spinner /> : <span className={`k-mark k-mark-${tone === 'bad' ? 'bad' : tone === 'needs' ? 'needs' : MARK[status]}`} aria-hidden="true" />}
             <b>{sub.name}</b>
             <span className={`rl-ago${tone ? ` rl-tone-${tone}` : ''}`} title={says}>
               {says}
@@ -131,17 +131,11 @@ export function SubPage({ sub, now: given, reading, actions }: { sub: Subscripti
             </Button>
           ) : null}
           {/* (read when a place that shows them is opened, not on a timer: said when) */}
-          {sub.modelsReadAt ? <span className="k-hint">read {readAgo(sub.modelsReadAt)}</span> : null}
+          {sub.modelsReadAt ? <span className="k-hint">read {ago(sub.modelsReadAt, now)}</span> : null}
         </div>
       ) : (
         <Empty>{sub.modelsState === 'reading' ? 'Asking it what models it offers…' : sub.modelsState === 'failed' ? 'It could not be asked. It may need signing in.' : 'Not read yet.'}</Empty>
       )}
     </>
   );
-}
-
-/** When a tool's models were read, in a few words ("just now", "12 min ago", "3 h ago"). */
-function readAgo(at: number): string {
-  const minutes = Math.round((Date.now() - at) / 60_000);
-  return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
 }

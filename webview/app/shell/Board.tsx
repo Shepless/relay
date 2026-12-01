@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { Button, CheckBadge, ConfirmDialog, Select } from '../kit';
 import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, startAllOf, tagOf, type BoardColumn, type SliceEntry } from './model';
@@ -36,6 +36,20 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
   // Cards dropped and waiting for Relay to move them: shown where they were dropped, faded and not draggable, until
   // their slice is there or the move was refused or queued (the owner, 2026-11-27)
   const [moving, setMoving] = useState<Record<string, BoardColumn>>({});
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const active = timers.current;
+    return () => {
+      active.forEach(clearTimeout);
+      active.clear();
+    };
+  }, []);
+  // Reset milestone filter if the filtered milestone was deleted
+  useEffect(() => {
+    if (only !== 'all' && !milestones.some((milestone) => milestone.id === only)) {
+      setOnly('all');
+    }
+  }, [milestones, only]);
   const columnOf = (entry: SliceEntry): BoardColumn => moving[entry.slice.specPath] ?? boardColumnOf(entry);
   const hold = (entry: SliceEntry, to: BoardColumn, run: Promise<BoardOutcome>) => {
     const { specPath } = entry.slice;
@@ -47,7 +61,11 @@ export function Board({ milestones, entries, selected, act }: { milestones: Plan
     });
     void run.then((outcome) => (outcome === 'moved' ? undefined : settle()), settle);
     // (never held for ever: Relay's answer and the plan's change come in seconds)
-    setTimeout(settle, 60_000);
+    const timer = setTimeout(() => {
+      timers.current.delete(timer);
+      settle();
+    }, 60_000);
+    timers.current.add(timer);
   };
   // A card is let go once its slice is where it was dropped
   useEffect(() => {
@@ -183,7 +201,7 @@ function Card({ entry, waiting, current, lifted, onOpen, onOnly, onLift, onDrop 
       aria-busy={waiting || undefined}
       draggable={!waiting}
       tabIndex={0}
-      role="button"
+      role="group"
       aria-label={`${entry.slice.title}: ${stands.word}`}
       title={said && !said.done ? nowLine(said, now).title : undefined}
       onDragStart={(event) => {
@@ -193,7 +211,12 @@ function Card({ entry, waiting, current, lifted, onOpen, onOnly, onLift, onDrop 
       }}
       onDragEnd={onDrop}
       onClick={onOpen}
-      onKeyDown={(event) => (event.key === 'Enter' ? onOpen() : undefined)}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          onOpen();
+        }
+      }}
     >
       <span className="k-bcard-meta">
         <button

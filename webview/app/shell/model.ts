@@ -29,7 +29,7 @@ export const PHASE_NAME: Record<Phase, string> = { plan: PHASE_WORD.planned, bui
 export const stepName = (step: Step, merging = false): string => (step === 'done' ? (merging ? PHASE_WORD.merging : 'Merged') : PHASE_NAME[step]);
 export const PHASE_MEANS: Record<Step, string> = {
   plan: 'What it is for and what done means, written before any code',
-  build: 'Built on its own branch, in its own worktree',
+  build: 'Built on its own branch, in its own copy',
   test: "Relay runs the project's tests on exactly what was built",
   review: 'One independent check, sized to the change. Its first question: does each check have a test that really proves it, and did it pass?',
   done: 'Added into your project by Relay once it is proven; a clash is settled by its builder. Done means merged, nothing else',
@@ -48,8 +48,8 @@ export interface QuestionAsk {
   who: string;
   text: string;
   options: { id: string; label: string; description?: string }[];
-  pick(optionId: string): void;
-  say?(text: string): void;
+  pick(optionId: string): void | Promise<boolean>;
+  say?(text: string): void | Promise<boolean>;
   /** When it was asked. */
   at?: number;
   /** Dismissed without an answer: its agent is told the owner dismissed it (`DISMISS`). */

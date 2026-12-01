@@ -155,7 +155,7 @@ suite('The team map', () => {
     const coder = picture.nodes.find((node) => node.id === 'agent:Coder')?.data;
     assert.equal(coder?.kind === 'agent' && coder.status, 'work', 'an agent at work shows it');
     assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[2].data} />), /Read only/);
-    assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[0].data} />), /in charge/);
+    assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[0].data} />), /In charge/);
     assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[5].data} />), /No agent has this name/);
   });
 

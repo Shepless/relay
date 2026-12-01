@@ -27,8 +27,7 @@ import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { ClockProvider, useClock } from '../ui';
 import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
-import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceCard, SliceList, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
-import { usePanels } from '../kit/Panel';
+import { NeedPage, Num, SLICE_TABS, SliceCard, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { PaneBar, SlideOver, openDetail, type DetailTarget } from '../kit';
 import { RoadmapMap } from './Roadmap';
 import { Board, type BoardOutcome } from './Board';
@@ -44,7 +43,7 @@ import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
 import { RemoveDrawer } from './Remove';
 import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
-import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, worksOn, type SliceEntry } from './model';
+import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, tagOf, worksOn, type SliceEntry } from './model';
 import type { ReplyLink } from '../../../src/shared/touched';
 import type { LinkShown } from '../chat/Exchange';
 
@@ -374,8 +373,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
   }, [lastRemoved?.at]);
   const switchTo = (to: string, at?: string) => projectsApi()?.switchTo(to, at);
-  // Home's panels: which are closed, remembered while moving around and for the next time Relay is opened
-  const panels = usePanels(HOME_CLOSED);
   const [commanding, setCommanding] = useState(false);
   const [reading, setReading] = useState(false);
   // Where the buttons of what is in the middle go (Save, Delete…): the row at its top, beside Back
@@ -387,6 +384,14 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const width = useWidth();
   const narrow = width < NARROW_PX;
   const feedback = useFeedback();
+  // The detail of a thing opened from a chat: in the one drawer, over the chat, which stays where it was; a file in the
+  // Viewer (the one rule, kit/Detail.tsx `openDetail`; the owner, 2026-11-30)
+  const [detail, setDetail] = useState<Exclude<DetailTarget, { kind: 'file' }> | null>(null);
+  // "Earlier chats", at the head of the conversation: the old chats, in the panel over the page's right
+  const [earlier, setEarlier] = useState(false);
+  // Which view kinds are currently open or picked (so section-specific views only watch while needed)
+  const hasViewKind = (kinds: View['kind'][]) =>
+    place.over.some((candidate) => kinds.includes(candidate.kind)) || (place.picked[place.section] ? kinds.includes((place.picked[place.section] as View).kind) : false);
   // What Home shows, kept current by the host and sent only where it changed (A.6)
   const dashboard = useView<RuntimeResult<'dashboard.get'>>(bridge, 'dashboard');
   const proposals = useView<RuntimeResult<'proposals.list'>>(bridge, 'proposals') ?? [];
@@ -395,32 +400,60 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const projectChat = useView<HostResult<'host.project.chat'>>(bridge, every ? 'none' : 'projectChat');
   const ownChat = useRef<string | undefined>(undefined);
   ownChat.current = projectChat?.sessionId ?? undefined;
-  // "Earlier chats", at the head of the conversation: the old chats, in the panel over the page's right
-  const [earlier, setEarlier] = useState(false);
-  const subs = useView<HostResult<'host.subs.get'>>(bridge, 'subs');
+  const subs = useView<HostResult<'host.subs.get'>>(bridge, place.section === 'usage' ? 'subs' : 'none');
   useWantModels(bridge, SHOWS_MODELS.includes(place.section));
-  const knowledge = useView<HostResult<'host.knowledge.get'>>(bridge, 'knowledge');
+  const knowledge = useView<HostResult<'host.knowledge.get'>>(bridge, place.section === 'knowledge' || hasViewKind(['topic', 'topicEdit']) || detail?.kind === 'topic' ? 'knowledge' : 'none');
   const plan = usePlan(bridge);
   // Adding this project (docs/design/mockups/add-project.html): shown in place of the Project page while Relay looks,
   // waits on the owner, proves it (until they leave that page) or shows what failed (`addingShown`)
   const adding = useView<HostResult<'host.adding.get'>>(bridge, every ? 'none' : 'adding');
   const [leftAdding, setLeftAdding] = useState(false);
-  const addingAct = useCallback((action: AddingAction, input?: { start?: string; stop?: string; url?: string }) => bridge.host('host.adding.act', { action, ...input }).then((answer) => (feedback.tell(answer), answer)), [bridge]);
-  const setup = useSetup(bridge);
-  /** The project this window shows, by its folder's name (for the app's sidebar). */
-  const projectName = setup.setup?.root ? setup.setup.root.split(/[\\/]/).filter(Boolean).pop() : undefined;
-  const health = useHealth(bridge);
-  const team = useTeam(bridge);
-  const git = useGit(bridge);
+  const addingAct = useCallback((action: AddingAction, input?: { start?: string; stop?: string; url?: string; command?: string }) => bridge.host('host.adding.act', { action, ...input }).then((answer) => (feedback.tell(answer), answer)), [bridge]);
+  const setup = useSetup(bridge, place.section === 'settings' || !IN_APP);
+  const currentProjectRow = projects?.projects.find((row) => row.id === projectId);
+  const projectRoot = setup.setup?.root ?? currentProjectRow?.root;
+  /** The project this window shows, by its name or folder's name (for the app's sidebar). */
+  const projectName = currentProjectRow?.name ?? (projectRoot ? projectRoot.split(/[\\/]/).filter(Boolean).pop() : undefined);
+  const health = useHealth(bridge, place.section === 'settings');
+  const team = useTeam(bridge, place.section === 'agents' || hasViewKind(['agent', 'agentEdit', 'teamMap']));
+  const git = useGit(bridge, place.section === 'git');
 
-  const pick = (view: View) => setPlace((current) => go.pick(current, view));
+  // Ensure at most one SlideOver drawer is open at a time (opening any closes the others)
+  const unpickPanel = (current: Place): Place => (CANVASED.includes(current.section) && !current.over.length ? go.unpick(current) : current);
+  const openEarlier = () => {
+    setRemoving(null);
+    setDetail(null);
+    setPlace(unpickPanel);
+    setEarlier(true);
+  };
+  const openRemoving = (id: string) => {
+    setEarlier(false);
+    setDetail(null);
+    setPlace(unpickPanel);
+    setRemoving(id);
+  };
+  const pick = (view: View) => {
+    setEarlier(false);
+    setRemoving(null);
+    setDetail(null);
+    setPlace((current) => go.pick(current, view));
+  };
   // A file opens over the whole window, wherever it is opened from (signed off 2026-11-27); anything else in place
   const [fileOpen, setFileOpen] = useState<{ path: string; cwd?: string; line?: number; sessionId?: string; at?: number; tab?: 'history' } | null>(null);
   const open = (view: View) => (view.kind === 'file' ? setFileOpen({ path: view.path, cwd: view.cwd, line: view.line, sessionId: view.sessionId, at: Date.now(), tab: view.tab }) : setPlace((current) => go.open(current, view)));
-  // The detail of a thing opened from a chat: in the one drawer, over the chat, which stays where it was; a file in the
-  // Viewer (the one rule, kit/Detail.tsx `openDetail`; the owner, 2026-11-30)
-  const [detail, setDetail] = useState<Exclude<DetailTarget, { kind: 'file' }> | null>(null);
-  const showDetail = useCallback((target: DetailTarget) => openDetail(target, { drawer: setDetail, viewer: (file) => setFileOpen({ path: file.path, cwd: file.cwd, line: file.line, sessionId: file.sessionId, at: Date.now() }) }), []);
+  const showDetail = useCallback(
+    (target: DetailTarget) =>
+      openDetail(target, {
+        drawer: (next) => {
+          setEarlier(false);
+          setRemoving(null);
+          setPlace(unpickPanel);
+          setDetail(next);
+        },
+        viewer: (file) => setFileOpen({ path: file.path, cwd: file.cwd, line: file.line, sessionId: file.sessionId, at: Date.now() }),
+      }),
+    [],
+  );
   // (going somewhere else closes it: it belongs to what it was opened over)
   useEffect(() => setDetail(null), [place.section, place.over.length]);
   // A file an agent showed while the owner was elsewhere: never popped up over what they are doing. Its chat's row
@@ -472,8 +505,12 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const unfold = useCallback((id: string, open: boolean) => setUnfolded((was) => new Set(open ? [...was, id] : [...was].filter((one) => one !== id))), []);
   useEffect(() => UNFOLDED.set(projectId ?? '', unfolded), [projectId, unfolded]);
   useEffect(() => {
-    // (and a file an agent has for the owner to look at: a mock-up, a picture. Shown here, in the middle, never in a tab)
-    const showFile = (path: string, sessionId?: string) => {
+    // (and a file an agent has for the owner to look at, or one opened directly by the user with `open: true`)
+    const showFile = (path: string, sessionId?: string, direct?: boolean) => {
+      if (direct) {
+        setFileOpen({ path, sessionId, at: Date.now() });
+        return;
+      }
       if (sessionId && onChat.current === sessionId) {
         return;
       }
@@ -496,7 +533,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     const offSlice = bridge.onShowSlice((specPath) => setPlace((current) => go.jump(current, 'slices', { kind: 'slice', specPath, tab: 'overview' })));
     // (an agent about to start an installed app: the words of its card in the chat, `headsUpSaid`)
     const offSay = bridge.onSay((text) => feedback.done(text));
-    return () => (offChat(), offFile(), offSlice(), offSay());
+    // (host asked to navigate directly to Git or Settings)
+    const offSection = bridge.onShowSection?.((section) => setPlace((current) => go.section(current, section)));
+    return () => (offChat(), offFile(), offSlice(), offSay(), offSection?.());
   }, [bridge]);
   // "Set up this project" was asked for: its steps are under Settings
   useEffect(() => {
@@ -519,7 +558,13 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const productAct: ProductActions = {
     restart: () => bridge.host('host.run.restart', {}).then((answer) => toldOf(answer, 'Restarted.')),
     backupNow: () => bridge.host('host.run.backup', {}).then((answer) => toldOf(answer, 'Backed up.')),
-    restore: (id) => bridge.host('host.run.restore', { id }).then((answer) => toldOf(answer)),
+    restore: (id) =>
+      bridge.host('host.run.restore', { id }).then((answer) => {
+        const cancelled = answer.ok && (answer.value as { cancelled?: boolean }).cancelled === true;
+        if (!cancelled) {
+          toldOf(answer, 'Data restored.');
+        }
+      }),
     restartService: (name) => bridge.host('host.run.restartService', { name }).then((answer) => toldOf(answer, `${name} restarted.`)),
     fix: () => bridge.host('host.run.fix', {}).then((answer) => toldOf(answer, 'Lead is on it, in the project’s chat.')),
     saveRecipe: (recipe) => bridge.host('host.run.saveRecipe', { recipe }).then((answer) => (answer.ok ? answer.value : { problem: answer.error.issues[0] ?? 'It could not be saved.' })),
@@ -548,15 +593,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       console.error(`Relay: Home's "Needs you" does not match the list of what needs you.\nDrawn:\n${drawn}\nThe list:\n${needs.map((need) => need.key).sort().join('\n')}`);
     }
   }, [drawn]);
-  // Something new needs the owner: "Needs you" opens by itself, even when they had closed it
-  const needing = needs.length;
-  const [needed, setNeeded] = useState(needing);
-  useEffect(() => {
-    if (needing > needed) {
-      panels.open('home:needs');
-    }
-    setNeeded(needing);
-  }, [needing]);
   // (a week old: the hour it is read at changes nothing)
   const old = useMemo(() => oldChats(chats, Date.now()), [chats]);
   const counts: Partial<Record<Section, number>> = {
@@ -577,15 +613,17 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         ? others.some((row) => row.key === view.key)
         : view.kind === 'milestone'
           ? !!plan.plan?.milestones.some((milestone) => milestone.id === view.id)
-          : view.kind === 'agent'
-            ? !team || agents.some((agent) => agent.name === view.name)
-            : view.kind === 'sub'
-              ? !subs || subs.some((candidate) => candidate.name === view.name)
-            : view.kind === 'topic'
-              ? !knowledge || topics.some((topic) => topic.name === view.name)
-              : view.kind === 'suggestions'
-                ? proposals.length > 0
-                : true;
+          : view.kind === 'chat'
+            ? view.id === 'new' || !sessions || sessions.some((session) => session.id === view.id)
+            : view.kind === 'agent'
+              ? !team || agents.some((agent) => agent.name === view.name)
+              : view.kind === 'sub'
+                ? !subs || subs.some((candidate) => candidate.name === view.name)
+              : view.kind === 'topic'
+                ? !knowledge || topics.some((topic) => topic.name === view.name)
+                : view.kind === 'suggestions'
+                  ? proposals.length > 0
+                  : true;
   const first = ((): View | undefined => {
     if (place.section === 'agents') {
       return agents[0] ? { kind: 'agent', name: agents[0].name } : undefined;
@@ -655,7 +693,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   );
   // "Chat with it", on an agent's page: a chat with that agent alone, opened in place (kept under Earlier chats once it holds something)
   const chatWith = (name: string) =>
-    void bridge.request('agent.chat', { agentName: name, cwd: setup.setup?.root ?? '' }).then((answer) => (answer.ok ? open({ kind: 'chat', id: answer.value.id }) : feedback.tell(answer)));
+    void bridge.request('agent.chat', { agentName: name, cwd: projectRoot ?? '' }).then((answer) => (answer.ok ? open({ kind: 'chat', id: answer.value.id }) : feedback.tell(answer)));
   // (a link under a reply: its name and how it stands now, from the same plan every screen reads; none when it is gone)
   const milestonesNow = plan.plan?.milestones;
   const linkOf = useCallback(
@@ -703,23 +741,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const hasList = LISTED.includes(place.section);
   const picked = base;
   const list =
-    place.section === 'slices' ? (
-      <SliceList
-        entries={entries}
-        selected={picked?.kind === 'slice' ? picked.specPath : undefined}
-        onPick={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
-        closed={panels.closed}
-        onToggle={panels.toggle}
-        others={others}
-        chats={chatsAtWork(dashboard)}
-        chat={view?.kind === 'chat' ? view.id : undefined}
-        onChat={showChat}
-        need={picked?.kind === 'need' ? picked.key : picked?.kind === 'milestone' ? `milestone:${picked.id}` : undefined}
-        onNeed={(key) => pick(key.startsWith('milestone:') ? { kind: 'milestone', id: key.slice('milestone:'.length) } : { kind: 'need', key })}
-       
-        empty={plan.plan && !plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
-      />
-    ) : place.section === 'usage' ? (
+    place.section === 'usage' ? (
       <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
       <AgentList agents={team?.agents} catalog={team?.catalog ?? {}} dashboard={dashboard} asking={agentsAsking(needs)} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
@@ -747,7 +769,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} />;
       }
       if (place.section === 'settings') {
-        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} onRemove={projectId ? () => setRemoving(projectId) : undefined}
+        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} onRemove={projectId ? () => openRemoving(projectId) : undefined}
         />;
       }
       const nothing: Partial<Record<Section, string>> = {
@@ -856,7 +878,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         const topic = topics.find((candidate) => candidate.name === detail.name);
         return topic ? (
           <div className="rl-embed">
-            <TopicEditor key={`read:${topic.name}`} bridge={bridge} topicName={topic.name} start="read" used={topic.given} />
+            <TopicEditor key={`read:${topic.name}`} bridge={bridge} topicName={topic.name} start="read" standing={((stands) => (stands.tone === 'work' ? undefined : { word: stands.why ? `${stands.word}: ${stands.why}` : stands.word, tone: stands.tone }))(topicStanding(topic))} used={topic.given} />
           </div>
         ) : (
           <p className="rl-muted rl-mid">Loading…</p>
@@ -921,9 +943,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     <p className="rl-muted rl-mid">Loading…</p>
   ) : place.section === 'slices' ? (
     <ProjectPage
-      project={{ id: projectId ?? projectName ?? 'project', name: projectName ?? 'Your project', root: setup.setup?.root ?? undefined }}
+      project={{ id: projectId ?? projectName ?? 'project', name: projectName ?? 'Your project', root: projectRoot ?? undefined }}
       milestones={plan.plan.milestones}
-      actions={homeActions(entries, others, { ...sliceAct, drop: sliceAct.remove, open: (specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' })) })}
+      actions={homeActions(entries, others, { ...sliceAct, drop: sliceAct.remove, open: (specPath) => pick({ kind: 'slice', specPath, tab: 'overview' }) })}
       entries={entries}
       chats={chatsAtWork(dashboard)}
       product={running.view?.run ? { state: running.now.state, url: running.view.run.url, outside: running.now.state === 'running' && running.view.run.outside, goneAt: running.now.state === 'stopped' ? running.view.run.goneAt : undefined } : { state: running.now.state, url: null }}
@@ -941,8 +963,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       }
       pill={projectChat?.sessionId ? <HelpersPillFor bridge={bridge} sessionId={projectChat.sessionId} onOpen={showChat} /> : null}
       narrow={narrow}
-      onEarlier={() => (setPlace(go.unpick), setEarlier(true))}
-      onSlice={(specPath) => (setEarlier(false), pick({ kind: 'slice', specPath, tab: 'overview' }))}
+      onEarlier={openEarlier}
+      onSlice={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
       onChat={showChat}
       onMilestone={(id) => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id }))}
       onRoadmap={() => setPlace((current) => go.section(current, 'roadmap'))}
@@ -990,7 +1012,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // (each place that can say something; the toast shows the first it has not already let go)
   const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
   const setFull = (full: boolean) => void bridge.host('host.window.full', { full }).then((answer) => feedback.tell(answer));
-  const commands = useMemo(() => commandsOf({ entries: every ? [] : entries, chats: every ? [] : chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow, sections: every ? EVERY_PROJECT : undefined }), [every, entries, chats, narrow]);
+  const commands = useMemo(() => commandsOf({ entries: every ? [] : entries, chats: every ? [] : chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow, inApp: IN_APP, sections: every ? EVERY_PROJECT : undefined }), [every, entries, chats, narrow]);
   const sectionButtons = (
     <>
       {(every ? SECTIONS.filter(([id]) => EVERY_PROJECT.includes(id)) : SECTIONS).map(([id, label]) => (
@@ -1039,8 +1061,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   );
   // One way back, at the top of the middle: to what was shown before; narrow, with nothing before it, to the list
   const back = (label: string) => <IconButton icon="arrow-left" label={label} onClick={() => setPlace(go.back)} />;
+  const openFileInside = (path: string, from?: { cwd?: string; line?: number; sessionId?: string }) => open({ kind: 'file', path, ...from });
   const centre = (
-    <InsideRelay.Provider value={{ actions: actionsSlot, title: titleSlot, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: (path) => open({ kind: 'file', path }) }}>
+    <InsideRelay.Provider value={{ actions: actionsSlot, title: titleSlot, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: openFileInside, openChat: showChat }}>
       {/* (the page bar: the way back, the name of what is open, and its buttons, put there by the page itself. It stays put while the page scrolls; with nothing in it, it takes no room) */}
       <header className="k-pagebar">
         {isOver ? back('Back') : narrow && hasList ? back('Back to the list') : null}
@@ -1051,7 +1074,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       {earlierOpen ? (
         <SlideOver key="earlier" label="Earlier chats" onClose={() => setEarlier(false)}>
           {(slots) => (
-            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: (path) => open({ kind: 'file', path }) }}>
+            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: openFileInside, openChat: showChat }}>
               <PageTitle>Earlier chats</PageTitle>
               <EarlierChats rows={chats} onPick={(id) => (setEarlier(false), open({ kind: 'chat', id }))} old={old.length} onDeleteOld={deleteOld} />
             </InsideRelay.Provider>
@@ -1070,7 +1093,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       {detail ? (
         <SlideOver key={`detail:${detail.kind}:${'specPath' in detail ? detail.specPath : 'id' in detail ? detail.id : 'runId' in detail ? detail.runId : detail.name}`} label={DETAIL_LABEL[detail.kind]} onClose={() => setDetail(null)}>
           {(slots) => (
-            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => (setDetail(null), open({ kind: 'agentEdit', name })), openFile: (path) => showDetail({ kind: 'file', path }) }}>
+            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => (setDetail(null), open({ kind: 'agentEdit', name })), openFile: (path, from) => showDetail({ kind: 'file', path, ...from }), openChat: (id) => (setDetail(null), showChat(id)) }}>
               {detailBody}
             </InsideRelay.Provider>
           )}
@@ -1079,7 +1102,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       {panelOf ? (
         <SlideOver key={panelOf.kind === 'slice' ? panelOf.specPath : panelOf.id} label={panelOf.kind === 'slice' ? 'Slice' : 'Milestone'} onClose={() => setPlace(go.unpick)}>
           {(slots) => (
-            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: (path) => open({ kind: 'file', path }) }}>
+            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: openFileInside, openChat: showChat }}>
               {middle}
             </InsideRelay.Provider>
           )}
@@ -1093,11 +1116,17 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     return (
       <div className="rl rl-narrow">
         <div className="rl-nhead">
-          <b>Relay</b>
+          {projects?.projects.length ? (
+            <ProjectSwitch now={projects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} onRemove={openRemoving} onAddAgain={(root) => projectsApi()?.addAgain?.(root)} />
+          ) : (
+            <b>Relay</b>
+          )}
           <span className="k-grow" />
-          <Button onClick={() => setFull(true)} title="Fill the window with Relay">
-            Open full view
-          </Button>
+          {!IN_APP ? (
+            <Button onClick={() => setFull(true)} title="Fill the window with Relay">
+              Open full view
+            </Button>
+          ) : null}
         </div>
         <nav className="rl-rail rl-rail-row" aria-label="Relay sections">
           {sectionButtons}
@@ -1125,9 +1154,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       <nav className="rl-rail" aria-label="Relay sections">
         {/* (in the app, the sidebar begins with the project it shows, and switches to another or to every project) */}
         {projects?.projects.length ? (
-          <ProjectSwitch now={projects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} onRemove={(id) => setRemoving(id)} onAddAgain={(root) => projectsApi()?.addAgain?.(root)} />
+          <ProjectSwitch now={projects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} onRemove={openRemoving} onAddAgain={(root) => projectsApi()?.addAgain?.(root)} />
         ) : IN_APP && projectName ? (
-          <div className="rl-project" title={setup.setup?.root ?? projectName}>
+          <div className="rl-project" title={projectRoot ?? projectName}>
             <span className="rl-av" aria-hidden="true">
               {initialsOf(projectName)}
             </span>
@@ -1237,12 +1266,12 @@ export function moveOutcome(answer: { ok: boolean; value?: unknown }, queued = f
 }
 
 /** What the command bar offers: the slices and earlier chats to open, then where to go. */
-export function commandsOf(input: { entries: SliceEntry[]; chats: { id: string; title: string }[]; go(to: (place: Place) => Place): void; full(): void; narrow: boolean; /** Only these sections (every project together: not one project's). */ sections?: Section[] }): Command[] {
+export function commandsOf(input: { entries: SliceEntry[]; chats: { id: string; title: string }[]; go(to: (place: Place) => Place): void; full(): void; narrow: boolean; /** Running in the standalone Relay app: hide VS Code collapse/full-view command. */ inApp?: boolean; /** Only these sections (every project together: not one project's). */ sections?: Section[] }): Command[] {
   return [
-    ...input.entries.filter((entry) => entry.group === 'needs' || entry.group === 'active' || entry.group === 'next').map((entry) => ({ label: `Slice ${entry.n}: ${entry.slice.title}`, hint: entry.slice.line ?? '', icon: 'package', run: () => input.go((place) => go.jump(place, 'slices', { kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })) })),
+    ...input.entries.filter((entry) => entry.group === 'needs' || entry.group === 'active' || entry.group === 'next').map((entry) => ({ label: `Slice ${tagOf(entry.milestone)} · ${entry.n}: ${entry.slice.title}`, hint: entry.slice.line ?? '', icon: 'package', run: () => input.go((place) => go.jump(place, 'slices', { kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' })) })),
     ...input.chats.slice(0, 20).map((chat) => ({ label: `Chat: ${chat.title}`, hint: 'Open', icon: 'comment', run: () => input.go((place) => go.chat(place, chat.id)) })),
     ...[...SECTIONS.filter(([id]) => !input.sections || input.sections.includes(id)), ['settings', 'Settings'] as [Section, string]].map(([id, label]) => ({ label, hint: 'Go to', icon: 'arrow-right', run: () => input.go((place) => go.jump(place, id)) })),
-    { label: input.narrow ? 'Open full view' : 'Collapse: put Relay beside your code', hint: 'Window', icon: 'window', run: input.full },
+    ...(input.inApp ? [] : [{ label: input.narrow ? 'Open full view' : 'Collapse: put Relay beside your code', hint: 'Window', icon: 'window', run: input.full }]),
   ];
 }
 

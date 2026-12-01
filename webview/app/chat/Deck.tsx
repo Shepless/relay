@@ -1,6 +1,41 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Item } from '../../../src/shared/contracts/journal';
-import { Button } from '../kit';
+import { Button, coded } from '../kit';
+
+/** Whether any overlay (drawer, dialog, lightbox, command bar, file modal) is open over the chat. */
+export const hasOverlay = (): boolean => typeof document !== 'undefined' && document.querySelector('.k-slide, .k-dialog, .k-lightbox, .cmd-wrap, .k-modal, .k-fmodal') !== null;
+
+/** Whether a modal overlay is open over a drawer (dialog, lightbox, command bar, file modal). */
+export const hasBlockingOverlay = (): boolean => typeof document !== 'undefined' && document.querySelector('.k-dialog, .k-lightbox, .cmd-wrap, .k-modal, .k-fmodal') !== null;
+
+/** A question as it was written: its paragraphs, inline code, and its lines that start "- " or "1. " as lists. Nothing is cut. */
+export function wholeQuestion(text: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  text.split(/\n\s*\n+/).forEach((block, b) => {
+    const lines = block.split('\n');
+    let at = 0;
+    while (at < lines.length) {
+      const kind = /^\s*[-*] /.test(lines[at]) ? 'ul' : /^\s*\d+[.)] /.test(lines[at]) ? 'ol' : '';
+      if (!kind) {
+        if (lines[at].trim()) {
+          out.push(<p key={`${b}:${at}`}>{coded(lines[at])}</p>);
+        }
+        at += 1;
+        continue;
+      }
+      const test = kind === 'ul' ? /^\s*[-*] / : /^\s*\d+[.)] /;
+      const items: string[] = [];
+      const start = at;
+      while (at < lines.length && test.test(lines[at])) {
+        items.push(lines[at].replace(test, ''));
+        at += 1;
+      }
+      const list = items.map((item, index) => <li key={index}>{coded(item)}</li>);
+      out.push(kind === 'ul' ? <ul key={`${b}:${start}`}>{list}</ul> : <ol key={`${b}:${start}`}>{list}</ol>);
+    }
+  });
+  return out;
+}
 
 /**
  * Several questions an agent asks at once, as one deck (the owner, 2026-11-29, docs/design/mockups/first-use-fixes.html,
@@ -65,10 +100,11 @@ export const KEPT = new Map<string, DeckState>();
 /** A deck's key in `KEPT`: its question ids, in any order. */
 export const deckKeptKey = (ids: string[]): string => [...ids].sort().join('\n');
 
-export function Deck({ questions, agent, onSend, initial }: { questions: Item[]; agent: string; onSend(answers: ReturnType<typeof deckSent>): void; /** Where it starts (a test, the gallery); left out, where the owner left it. */ initial?: DeckState }) {
+export function Deck({ questions, agent, onSend, initial }: { questions: Item[]; agent: string; onSend(answers: ReturnType<typeof deckSent>): void | Promise<boolean | void>; /** Where it starts (a test, the gallery); left out, where the owner left it. */ initial?: DeckState }) {
   const ids = questions.map(idOf);
   const key = deckKeptKey(ids);
   const [state, setState] = useState<DeckState>(() => initial ?? KEPT.get(key) ?? DECK_START);
+  const [sending, setSending] = useState(false);
   const at = Math.min(state.at, ids.length);
   const question = questions[at];
   const kept = question ? state.answers[idOf(question)] : undefined;
@@ -90,12 +126,15 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
     setTyped(shown && 'text' in shown ? shown.text : '');
   };
   const options = question ? optionsOf(question) : [];
-  // 1 to 9 pick an answer of the question shown, as on a question by itself
+  // 1 to 9 pick an answer of the question shown, as on a question by itself (never behind an open overlay)
   useEffect(() => {
-    if (!options.length) {
+    if (!options.length || sending) {
       return;
     }
     const press = (event: KeyboardEvent) => {
+      if (hasOverlay()) {
+        return;
+      }
       const typing = event.target instanceof HTMLElement && event.target.closest('textarea, input, select, [contenteditable="true"]') !== null;
       const index = Number(event.key) - 1;
       if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, options.length)) {
@@ -109,6 +148,21 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
   const answered = ids.filter((id) => state.answers[id]).length;
   if (!question) {
     // The last step: every answer, each to change with a click, and the one Send
+    const submit = () => {
+      if (sending) {
+        return;
+      }
+      setSending(true);
+      void Promise.resolve(onSend(deckSent(state, ids))).then(
+        (ok) => {
+          setSending(false);
+          if (ok !== false) {
+            KEPT.delete(key);
+          }
+        },
+        () => setSending(false),
+      );
+    };
     return (
       <div className="k-ask k-deck" role="group" aria-label={`${agent} asks, your answers`}>
         <div className="k-ask-head k-deck-head">
@@ -121,7 +175,7 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
           {questions.map((one, index) => {
             const said = answerSaid(one, state.answers[idOf(one)]);
             return (
-              <button key={idOf(one)} type="button" className="k-rev-row" title="Change this answer" onClick={() => move(deckGo(state, index))}>
+              <button key={idOf(one)} type="button" className="k-rev-row" title="Change this answer" disabled={sending} onClick={() => move(deckGo(state, index))}>
                 <span className="k-rev-n">{index + 1}</span>
                 <span className="k-rev-q">{String(one.payload.title ?? '')}</span>
                 <span className="k-rev-a">{said ?? <span className="k-chip">Skipped</span>}</span>
@@ -130,19 +184,12 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
           })}
         </div>
         <div className="k-deck-nav">
-          <Button size="sm" onClick={() => move(deckBack({ ...state, at }))}>
+          <Button size="sm" disabled={sending} onClick={() => move(deckBack({ ...state, at }))}>
             Back
           </Button>
           <span className="k-grow" />
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              KEPT.delete(key);
-              onSend(deckSent(state, ids));
-            }}
-          >
-            Send
+          <Button variant="primary" size="sm" disabled={sending} onClick={submit}>
+            {sending ? 'Sending…' : 'Send'}
           </Button>
         </div>
       </div>
@@ -161,7 +208,7 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
           {answered ? ` · ${answered} answered` : ''}
         </span>
       </div>
-      <div className="k-ask-q">{String(question.payload.title ?? '')}</div>
+      <div className="k-ask-q q-full">{wholeQuestion(String(question.payload.title ?? ''))}</div>
       <div className="k-ask-opts">
         {options.map((option, index) => (
           <button key={option.id} type="button" className="k-ask-opt" aria-pressed={kept && 'optionId' in kept && kept.optionId === option.id ? true : undefined} onClick={() => move(deckPick({ ...state, at }, ids, option.id))}>

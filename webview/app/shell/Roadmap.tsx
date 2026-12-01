@@ -214,6 +214,16 @@ const PRO = { hideAttribution: true };
 function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, end, unfolded = NONE, onUnfold }: RoadmapMapProps) {
   const flow = useReactFlow();
   const [zoom, setZoom] = useState(1);
+  // Re-read arrowhead colours whenever the app or editor theme changes
+  const [themeTick, setThemeTick] = useState(0);
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    const observer = new MutationObserver(() => setThemeTick((tick) => tick + 1));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-relay-theme', 'class', 'style'] });
+    return () => observer.disconnect();
+  }, []);
   // (which milestones are finished is the one rule every screen reads, `milestoneDone`; folded: finished, and not unfolded)
   const finished = useMemo(() => new Set(milestones.filter((milestone) => milestoneDone(milestone, entries)).map((milestone) => milestone.id)), [milestones, entries]);
   const folded = useMemo(() => new Set([...finished].filter((id) => !unfolded.has(id))), [finished, unfolded]);
@@ -252,7 +262,7 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
       const how = picked === route.from ? 'k-map-edge-out' : picked === route.to ? 'k-map-edge-in' : waiting ? 'k-map-edge-wait' : '';
       return { id: route.id, source: route.from, target: route.to, type: 'routed', data: { points: route.points }, className: `k-map-edge ${how}`, zIndex: how === 'k-map-edge-out' ? 3 : 2, markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: how ? lit : plain }, focusable: false, selectable: false };
     });
-  }, [milestones, layout, byPath, picked]);
+  }, [milestones, layout, byPath, picked, themeTick]);
 
   const fit = (band?: { x: number; y: number; w: number; h: number }) => {
     const all = layout.bands;
@@ -316,6 +326,10 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
     <div className="k-map">
       <div className="k-map-bar">
         <div className="k-map-legend">
+          <span>
+            <span className="k-map-dot k-map-dot-bad" />
+            failed
+          </span>
           <span>
             <span className="k-map-dot k-map-dot-needs" />
             needs you

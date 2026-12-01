@@ -61,6 +61,14 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   // (the start's clock: read every second while it starts, and only then)
   const ticking = useNow(running.now.state === 'starting' && given === undefined, 1000);
   const now = given ?? ticking;
+  const [restarting, setRestarting] = useState(false);
+  const doRestart = () => {
+    if (restarting) {
+      return;
+    }
+    setRestarting(true);
+    void act.restart().finally(() => setRestarting(false));
+  };
   if (!view) {
     return <p className="rl-muted rl-mid">Loading…</p>;
   }
@@ -159,8 +167,8 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
           </Button>
         ) : null}
         {on ? (
-          <Button title="Stops it with its stop command, then starts it again from your project" onClick={() => act.restart()}>
-            Restart
+          <Button disabled={restarting} title="Stops it with its stop command, then starts it again from your project" onClick={doRestart}>
+            {restarting ? 'Restarting…' : 'Restart'}
           </Button>
         ) : null}
         {on || state === 'starting' || (failure && left) ? (
@@ -361,10 +369,18 @@ function StartFailed({ project, start, running, act }: { project: string; start:
  * Lead found when it read it, the last lines, and buttons that say what they do.
  */
 function RefreshFailed({ refresh, act }: { refresh: ProductRefresh; act: ProductActions }) {
+  const [restarting, setRestarting] = useState(false);
   const failure = refresh.failure;
   if (!failure) {
     return null;
   }
+  const doRestart = () => {
+    if (restarting) {
+      return;
+    }
+    setRestarting(true);
+    void act.restart().finally(() => setRestarting(false));
+  };
   return (
     <section className="k-box k-box-bad rl-failure">
       <div className="k-line">
@@ -403,8 +419,8 @@ function RefreshFailed({ refresh, act }: { refresh: ProductRefresh; act: Product
           <Button variant="primary" title="Lead finds what stops the refresh and puts it right, then brings the product up to date" onClick={() => act.fix?.()}>
             Let Lead fix the refresh
           </Button>
-          <Button title="Stops it with its stop command, then starts it again from your project: it runs the new code" onClick={() => act.restart()}>
-            Restart it instead
+          <Button disabled={restarting} title="Stops it with its stop command, then starts it again from your project: it runs the new code" onClick={doRestart}>
+            {restarting ? 'Restarting…' : 'Restart it instead'}
           </Button>
         </div>
       )}
@@ -421,10 +437,19 @@ type RecipeField = 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh';
  * under its field, in one line. Saved while it runs, it offers to restart it with the new command.
  */
 export function HowPage({ project, recipe, running, act, editing: startEditing, refusedAtFirst }: { project: string; recipe: RunRecipe; running: Running; act: ProductActions; /** Opened in its edit state, with a refusal already said (a test, a mock-up). */ editing?: boolean; refusedAtFirst?: { field?: string; problem: string } }) {
+  const draftFrom = (source: RunRecipe): Record<RecipeField, string> => ({ start: source.start, stop: source.stop, url: source.url ?? '', backup: source.backup ?? '', restore: source.restore ?? '', refresh: refreshText(source.refresh) });
   const [editing, setEditing] = useState(!!startEditing);
-  const [draft, setDraft] = useState<Record<RecipeField, string>>({ start: recipe.start, stop: recipe.stop, url: recipe.url ?? '', backup: recipe.backup ?? '', restore: recipe.restore ?? '', refresh: refreshText(recipe.refresh) });
+  const [draft, setDraft] = useState<Record<RecipeField, string>>(() => draftFrom(recipe));
   const [refused, setRefused] = useState<{ field?: string; problem: string } | undefined>(refusedAtFirst);
   const [saved, setSaved] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const doRestartNew = () => {
+    if (restarting || !act.restartNew) {
+      return;
+    }
+    setRestarting(true);
+    void act.restartNew().finally(() => setRestarting(false));
+  };
   const fields: [RecipeField, string][] = [['start', 'Start'], ['stop', 'Stop'], ['url', 'Address'], ...(recipe.backup ? ([['backup', 'Backup']] as [RecipeField, string][]) : []), ...(recipe.restore ? ([['restore', 'Restore']] as [RecipeField, string][]) : [])];
   const save = async () => {
     // (After a merge, one rule a line; left empty where it had rules or said none: none needed)
@@ -473,14 +498,14 @@ export function HowPage({ project, recipe, running, act, editing: startEditing, 
     <>
       <PageTitle>How it runs</PageTitle>
       <ActionBar>
-        <BarActions actions={[{ label: 'Change with Lead', title: 'Opens a chat with Lead: it tries new commands before saving them', run: () => running.setup() }, { label: 'Edit', run: () => (setEditing(true), setSaved(false)) }]} />
+        <BarActions actions={[{ label: 'Change with Lead', title: 'Opens a chat with Lead: it tries new commands before saving them', run: () => running.setup() }, { label: 'Edit', run: () => (setDraft(draftFrom(recipe)), setRefused(undefined), setEditing(true), setSaved(false)) }]} />
       </ActionBar>
       <About where={`${project} · worked out by Lead, kept in Relay’s records for this project`} heading={`How ${project} runs`} />
       {saved && running.now.state === 'running' ? (
         <div className="k-line">
           <span className="rl-muted">Saved. The product still runs with the command before.</span>
-          <Button variant="primary" title="Stops it, then starts it with the new command; if that fails, the one before is put back" onClick={() => act.restartNew?.()}>
-            Restart it with the new command
+          <Button variant="primary" disabled={restarting} title="Stops it, then starts it with the new command; if that fails, the one before is put back" onClick={doRestartNew}>
+            {restarting ? 'Restarting…' : 'Restart it with the new command'}
           </Button>
         </div>
       ) : null}
@@ -522,6 +547,7 @@ function ServicePage({ bridge, project, service, running, act }: { bridge: Bridg
   const live = useView<{ log: string }>(bridge, `serviceLog:${service.name}`);
   const [follow, setFollow] = useState(true);
   const [held, setHeld] = useState<string | undefined>();
+  const [restarting, setRestarting] = useState(false);
   const log = follow ? live?.log : held;
   const box = useRef<HTMLPreElement>(null);
   // (followed: the newest line stays in sight)
@@ -530,13 +556,20 @@ function ServicePage({ bridge, project, service, running, act }: { bridge: Bridg
       box.current.scrollTop = box.current.scrollHeight;
     }
   }, [follow, log]);
+  const doRestart = () => {
+    if (restarting) {
+      return;
+    }
+    setRestarting(true);
+    void act.restartService(service.name).finally(() => setRestarting(false));
+  };
   const run = running.view?.run;
   const stands = serviceSaid(service);
   return (
     <>
       <PageTitle>{service.name}</PageTitle>
       <ActionBar>
-        <BarActions actions={[{ label: 'Restart', run: () => act.restartService(service.name) }]} />
+        <BarActions actions={[{ label: restarting ? 'Restarting…' : 'Restart', disabled: restarting, run: doRestart }]} />
       </ActionBar>
       <About where={`${project} · ${service.name === 'app' ? 'the product, as one service' : 'a service of the product'}`} heading={service.name} />
       {stands.failed ? (
@@ -580,11 +613,27 @@ function BackupsPage({ project, running, act }: { project: string; running: Runn
   const recipe = running.view?.recipe;
   const backups = running.view?.backups ?? [];
   const knows = !!recipe?.content?.length || !!recipe?.backup;
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState<string | null>(null);
+  const doBackup = () => {
+    if (backingUp) {
+      return;
+    }
+    setBackingUp(true);
+    void act.backupNow().finally(() => setBackingUp(false));
+  };
+  const doRestore = (id: string) => {
+    if (restoring) {
+      return;
+    }
+    setRestoring(id);
+    void act.restore(id).finally(() => setRestoring(null));
+  };
   return (
     <>
       <PageTitle>Backups</PageTitle>
       <ActionBar>
-        <BarActions actions={[knows ? { label: 'Back up now', run: () => act.backupNow() } : { label: 'Ask Lead where your data is', primary: true, run: () => running.setup() }]} />
+        <BarActions actions={[knows ? { label: backingUp ? 'Backing up…' : 'Back up now', disabled: backingUp || !!restoring, run: doBackup } : { label: 'Ask Lead where your data is', primary: true, run: () => running.setup() }]} />
       </ActionBar>
       <About where={`${project} · your data`} heading="Backups">
         Taken before each new piece of work reaches the running product, so a change that damages your data can be undone. The last 10 are kept.
@@ -608,7 +657,7 @@ function BackupsPage({ project, running, act }: { project: string; running: Runn
           <Settings>
             {backups.map((backup) => (
               <Setting key={backup.id} name={dayOf(backup.at)} help={`${backup.why} · ${sizeOf(backup.bytes)}`}>
-                <BarActions actions={[{ label: 'Restore', run: () => act.restore(backup.id) }]} />
+                <BarActions actions={[{ label: restoring === backup.id ? 'Restoring…' : 'Restore', disabled: backingUp || !!restoring, run: () => doRestore(backup.id) }]} />
               </Setting>
             ))}
           </Settings>

@@ -24,8 +24,12 @@ export interface Bridge {
   onRefresh(listener: () => void): () => void;
   /** Called when the host asks this view to show a chat. */
   onShow(listener: (sessionId: string) => void): () => void;
-  /** Called when the host asks this view to show a file (an agent has something for the owner to look at). */
-  onShowFile(listener: (path: string, sessionId?: string) => void): () => void;
+  /** Called when the host asks this view to show a file (an agent has something for the owner to look at, or the owner opened one directly). */
+  onShowFile(listener: (path: string, sessionId?: string, open?: boolean) => void): () => void;
+  /** Called when the host asks this view to open a section directly (Git or Settings). */
+  onShowSection?(listener: (section: 'git' | 'settings') => void): () => void;
+  /** Closes this bridge's port when it is a cross-project line no longer shown. */
+  close?(): void;
   /**
    * Watches a view the host keeps current (src/runtime/views/ViewHub.ts): `listener` is called with its value now
    * (when it is already here) and each time it changes. One watch per view however many screens show it.
@@ -68,6 +72,7 @@ export interface RelayAppApi {
   onMessage(handler: (data: unknown) => void): void;
   getState(): unknown;
   setState(state: unknown): void;
+  close?(): void;
 }
 
 /** The line to the engine: the window's own, or (Home across every project) one project's (webview/app/projects.ts). */
@@ -75,17 +80,19 @@ export function connect(line?: RelayAppApi): Bridge {
   // (in the Relay app there is no VS Code: the window talks to the engine over the port the app gives it)
   const app = line ?? (window as unknown as { relayApp?: RelayAppApi }).relayApp;
   const vscode = app ?? acquireVsCodeApi();
-  const waiting = new Map<number, (response: unknown) => void>();
+  const waiting = new Map<number, { resolve: (response: unknown) => void; reject: (error: Error) => void }>();
   const listeners = new Set<(events: ChangeEvent[]) => void>();
   const streamListeners = new Set<(delta: StreamDelta) => void>();
   const topicListeners = new Set<{ topics: ReadonlySet<UpdateTopic>; listener: () => void }>();
   const refreshListeners = new Set<() => void>();
   const showListeners = new Set<(sessionId: string) => void>();
-  const showFileListeners = new Set<(path: string, sessionId?: string) => void>();
+  const showFileListeners = new Set<(path: string, sessionId?: string, open?: boolean) => void>();
+  const showSectionListeners = new Set<(section: 'git' | 'settings') => void>();
   const askListeners = new Set<(id: number, question: Question) => void>();
   const sliceListeners = new Set<(specPath: string) => void>();
   const sayListeners = new Set<(text: string) => void>();
   const settledListeners = new Set<(id: number) => void>();
+  let closed = false;
   /** Each view watched: the copy here, its version, and who shows it. */
   const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; shown?(value: unknown): boolean; done?: boolean }[] }>();
   /** What the screens are shown: the view, with what actions are expected to do laid over it. */
@@ -97,16 +104,79 @@ export function connect(line?: RelayAppApi): Bridge {
     }
   };
   let next = 1;
-  const post = (message: WebviewToHost) => vscode.postMessage(message);
+  const post = (message: WebviewToHost) => {
+    if (!closed) {
+      vscode.postMessage(message);
+    }
+  };
+
+  const applyView = (view: string, version: number, value: unknown, patch: { path: (string | number)[]; value?: unknown; remove?: true }[] | undefined) => {
+    const watched = watchedViews.get(view);
+    if (!watched) {
+      return;
+    }
+    if (patch) {
+      // (a change that does not follow from the copy here: a message was missed, so the whole view is asked for again)
+      if (watched.version !== version - 1 || watched.value === undefined) {
+        post({ type: 'watch', view });
+        return;
+      }
+      watched.value = applyPatch(watched.value, patch);
+    } else {
+      watched.value = value;
+    }
+    watched.version = version;
+    // (a layer whose action the host has done goes once the view itself shows what it did: whichever version that
+    // is. One made before the action, arriving after the answer, does not take it away early)
+    const real = watched.value;
+    watched.layers = watched.layers.filter((layer) => !layer.done || !(layer.shown ? layer.shown(real) : sameValue(layer.apply(real), real)));
+    tellView(watched);
+  };
 
   const receive = (data: unknown) => {
+    if (closed || !data || typeof data !== 'object') {
+      return;
+    }
+    const raw = data as Record<string, unknown>;
+    // Fast-path structural validation for high-frequency streaming and view messages (avoids Zod parsing per token)
+    if (raw.type === 'stream') {
+      const delta = raw.delta as Record<string, unknown> | undefined;
+      if (
+        delta &&
+        typeof delta === 'object' &&
+        typeof delta.sessionId === 'string' &&
+        typeof delta.itemId === 'string' &&
+        (delta.kind === 'assistant_message' || delta.kind === 'reasoning') &&
+        typeof delta.text === 'string' &&
+        (delta.replace === undefined || typeof delta.replace === 'boolean')
+      ) {
+        for (const listener of [...streamListeners]) {
+          listener(delta as unknown as StreamDelta);
+        }
+      }
+      return;
+    }
+    if (raw.type === 'view') {
+      if (typeof raw.view === 'string' && raw.view.length > 0 && typeof raw.version === 'number' && Number.isInteger(raw.version) && (raw.patch === undefined || Array.isArray(raw.patch))) {
+        applyView(raw.view, raw.version, raw.value, raw.patch as { path: (string | number)[]; value?: unknown; remove?: true }[] | undefined);
+      }
+      return;
+    }
+    if (raw.type === 'showSection') {
+      if (raw.section === 'git' || raw.section === 'settings') {
+        for (const listener of [...showSectionListeners]) {
+          listener(raw.section);
+        }
+      }
+      return;
+    }
     // Checked like any other message that crosses a boundary
     const message = validate(hostToWebviewSchema, data);
     if (!message.ok) {
       return;
     }
     if (message.value.type === 'response') {
-      waiting.get(message.value.id)?.(message.value.response);
+      waiting.get(message.value.id)?.resolve(message.value.response);
       waiting.delete(message.value.id);
     } else if (message.value.type === 'topic') {
       const topic = message.value.topic;
@@ -122,8 +192,9 @@ export function connect(line?: RelayAppApi): Bridge {
         listener(message.value.sessionId);
       }
     } else if (message.value.type === 'showFile') {
+      const direct = typeof raw.open === 'boolean' ? raw.open : undefined;
       for (const listener of [...showFileListeners]) {
-        listener(message.value.path, message.value.sessionId);
+        listener(message.value.path, message.value.sessionId, direct);
       }
     } else if (message.value.type === 'say') {
       for (const listener of [...sayListeners]) {
@@ -134,28 +205,7 @@ export function connect(line?: RelayAppApi): Bridge {
         listener(message.value.specPath);
       }
     } else if (message.value.type === 'view') {
-      const { view, version, value, patch } = message.value;
-      const watched = watchedViews.get(view);
-      if (!watched) {
-        return;
-      }
-      if (patch) {
-        // (a change that does not follow from the copy here: a message was missed, so the whole view is asked for again)
-        if (watched.version !== version - 1 || watched.value === undefined) {
-          post({ type: 'watch', view });
-          return;
-        }
-        watched.value = applyPatch(watched.value, patch);
-      } else {
-        watched.value = value;
-      }
-      watched.version = version;
-      // (a layer whose action the host has done goes once the view shows what it did)
-      // (a layer whose action the host has done goes once the view itself shows what it did: whichever version that
-      // is. One made before the action, arriving after the answer, does not take it away early)
-      const real = watched.value;
-      watched.layers = watched.layers.filter((layer) => !layer.done || !(layer.shown ? layer.shown(real) : sameValue(layer.apply(real), real)));
-      tellView(watched);
+      applyView(message.value.view, message.value.version, message.value.value, message.value.patch);
     } else if (message.value.type === 'stream') {
       for (const listener of [...streamListeners]) {
         listener(message.value.delta);
@@ -168,23 +218,28 @@ export function connect(line?: RelayAppApi): Bridge {
       for (const listener of [...settledListeners]) {
         listener(message.value.id);
       }
-    } else {
+    } else if (message.value.type === 'changes') {
       for (const listener of [...listeners]) {
         listener(message.value.events);
       }
     }
   };
+  const onWindowMessage = (event: MessageEvent) => receive(event.data);
   if (app) {
     app.onMessage(receive);
   } else {
-    window.addEventListener('message', (event: MessageEvent) => receive(event.data));
+    window.addEventListener('message', onWindowMessage);
   }
   post({ type: 'ready' });
 
   const ask = (name: string, params: unknown) =>
-    new Promise<any>((resolve) => {
+    new Promise<any>((resolve, reject) => {
+      if (closed) {
+        reject(new Error('Bridge closed'));
+        return;
+      }
       const id = next++;
-      waiting.set(id, resolve);
+      waiting.set(id, { resolve, reject });
       post({ type: 'request', id, name, params });
     });
 
@@ -216,6 +271,26 @@ export function connect(line?: RelayAppApi): Bridge {
     onShowFile(listener) {
       showFileListeners.add(listener);
       return () => showFileListeners.delete(listener);
+    },
+    onShowSection(listener) {
+      showSectionListeners.add(listener);
+      return () => showSectionListeners.delete(listener);
+    },
+    close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      if (!app) {
+        window.removeEventListener('message', onWindowMessage);
+      }
+      app?.close?.();
+      const err = new Error('Bridge closed');
+      for (const pending of waiting.values()) {
+        pending.reject(err);
+      }
+      waiting.clear();
+      watchedViews.clear();
     },
     onShowSlice(listener) {
       sliceListeners.add(listener);

@@ -265,8 +265,14 @@ suite('Chat rendering from journal fixtures', () => {
     const quiet = box({ memory: 18 });
     assert.match(
       quiet,
-      /<\/details><span class="k-meter k-mem" title="How much of what Lead can hold at once is in use\. Relay starts a fresh Lead at about 80%, once Lead has finished what it is saying\."><span class="k-bar" role="img" aria-label="Lead’s memory: 18% used"><i style="width:18%"><\/i><\/span>Lead’s memory: 18% used<\/span><button type="button" class="k-ghost" title="Lead starts again with a summary of this conversation and the project as it stands\. Nothing is lost from the thread\.">Start fresh<\/button><span class="k-grow"><\/span>/,
+      /<span class="k-ghost who-label"><span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code<\/span><span class="k-meter k-mem" title="How much of what Lead can hold at once is in use\. Relay starts a fresh Lead at about 80%, once Lead has finished what it is saying\."><span class="k-bar" role="img" aria-label="Lead’s memory: 18% used"><i style="width:18%"><\/i><\/span>Lead’s memory: 18% used<\/span><button type="button" class="k-ghost" title="Lead starts again with a summary of this conversation and the project as it stands\. Nothing is lost from the thread\.">Start fresh<\/button><span class="k-grow"><\/span>/,
     );
+    // needsResume keeps the AI tool picker and Start fresh accessible
+    const held = box({ status: { busy: false, queued: 0, openQuestions: 0, held: false, needsResume: true, closed: true }, tools: { current: 'claude', choices: [{ runner: 'claude', label: 'claude' }, { runner: 'codex', label: 'codex' }] } });
+    assert.match(held, /This chat&#x27;s agent is not running\./);
+    assert.match(held, /class="who-pick"/);
+    assert.match(held, />Start fresh<\/button>/);
+    assert.match(held, />Resume<\/button>/);
     assert.match(box({ memory: 74 }), /<span class="k-meter k-mem" [^>]*><span class="k-bar" role="img"/);
     assert.match(box({ memory: 77 }), /<span class="k-meter k-mem k-mem-warn" [^>]*><span class="k-bar k-bar-needs" role="img" aria-label="Lead’s memory: 77% used"><i style="width:77%">/);
     assert.match(box({ memory: 92 }), /<span class="k-meter k-mem k-mem-warn" [^>]*><span class="k-bar k-bar-bad" role="img" aria-label="Lead’s memory: 92% used">/);
@@ -617,9 +623,11 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.doesNotMatch(html, /Or write your own answer below/);
     assert.equal(count(html, '<button'), 4, 'the only buttons are its answers, Send for the owner’s own, and Copy reply at the reply’s foot');
     assert.equal(count(html, 'aria-label="Copy reply"'), 1);
-    // A card that guards something (a decision on a job) takes only its own buttons: no box
-    const guard = exchangesOf(buildTranscript([t2], [item('user_message', 't2', { text: 'go' }), ask('open', { gateId: 'g1' })]), null, stepTitle);
-    assert.doesNotMatch(renderToStaticMarkup(<ExchangeView exchange={guard[0]} actions={actions} agent="Lead" />), /k-own|k-ask-own/);
+    // A card that guards something (a decision on a job or permission card) takes only its own buttons: no box, no 1-9 kbd hints, and formats inline backticks
+    const guard = exchangesOf(buildTranscript([t2], [item('user_message', 't2', { text: 'go' }), ask('open', { gateId: 'g1', title: 'Run `npm test`?\nFolder: /tmp' })]), null, stepTitle);
+    const guardHtml = renderToStaticMarkup(<ExchangeView exchange={guard[0]} actions={actions} agent="Lead" />);
+    assert.doesNotMatch(guardHtml, /k-own|k-ask-own|<kbd>/);
+    assert.match(guardHtml, /<div class="k-ask-q">Run <code class="k-code">npm test<\/code>\?\nFolder: \/tmp<\/div>/);
     // Answered in the chat: the card goes, and the next thing the owner says answers it
     const answered = exchangesOf(buildTranscript([t2, t3], [item('user_message', 't2', { text: 'go' }), ask('cancelled', { inChat: true }), item('user_message', 't3', { text: 'Lets build these out as a milestone' })]), null, stepTitle);
     assert.deepEqual([answered[0].questions.length, answered[1].opening?.kind === 'you' && answered[1].opening.answering], [0, 'How would you like to proceed with these 5 Pose Studio fix slices?']);
@@ -680,7 +688,7 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.equal(
       deck(DECK_START),
       '<div class="k-ask k-deck" role="group" aria-label="Lead asks, question 1 of 3"><div class="k-ask-head k-deck-head"><span>Lead asks</span><span class="k-deck-n">1 of 3</span></div>' +
-        '<div class="k-ask-q">Ready to restart `wan-editor-backend-dev`?</div>' +
+        '<div class="k-ask-q q-full"><p>Ready to restart <code class="k-code">wan-editor-backend-dev</code>?</p></div>' +
         '<div class="k-ask-opts"><button type="button" class="k-ask-opt"><kbd>1</kbd><span>Yes — sync latest DB and restart now</span></button><button type="button" class="k-ask-opt"><kbd>2</kbd><span>No — I will restart the containers myself when ready</span></button>' +
         '<input class="k-input k-ask-own" type="text" placeholder="Something else…" aria-label="Your own answer" value=""/></div>' +
         '<div class="k-deck-nav"><span class="k-grow"></span><button type="button" class="k-btn k-btn-sm">Skip</button></div></div>',
@@ -960,6 +968,14 @@ suite('A chat draws only what changed (docs/plans/performance.md, items 9, 10)',
     tokensOf(`${text} more`);
     tokensOf(text);
     assert.equal(lexing.count, before + 2);
+    // Streaming replies bypass inserting intermediate prefixes into the LRU cache so cached completed messages are not evicted
+    const countBeforeStream = lexing.count;
+    for (let i = 0; i < 220; i++) {
+      renderToStaticMarkup(<Markdown streaming text={`stream prefix ${i} ${text}`} />);
+    }
+    assert.equal(lexing.count, countBeforeStream + 220);
+    tokensOf(text);
+    assert.equal(lexing.count, countBeforeStream + 220, 'completed text was not evicted by streaming prefixes');
   });
 
   test("who helps in a chat is read in one go: no job asked for inside Relay's window, one change of state, none when nothing is new", async () => {

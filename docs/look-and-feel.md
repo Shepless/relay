@@ -452,7 +452,7 @@ Grey is "still to come". Relay's indigo marks what is selected, and the one prim
 
 ## The words
 
-- **A slice's steps are named exactly:** Plan, Build, Test, Check, Merged (the last says "Merging" while Relay adds it; a done slice's chip says Done). No step is the owner's. The Board's columns are To do, In progress, Failed, Done. A check's size is said quietly on the slice's page and at its step in Activity ("Check: Small"), never on a card.
+- **A slice's steps are named exactly:** Plan, Build, Test, Check, Merged (the last says "Merging" while Relay adds it; a done slice's chip says Done). No step is the owner's. The Board's columns are To do, In progress, Failed, Done. A check's size is shown quietly as its pill (`CheckBadge`) on the Board, the Roadmap and the slice's page, and at its step in Activity ("Check: Small").
 - **A slice has one status line**, the same wherever it is shown: "Build · try 2 of 3, fixing what the review asked for".
 - **The word is "try"**, not "round" or "attempt".
 - **Plain words, the owner's side of the screen.** "Merged into your branch", not "landed". No jargon the owner did

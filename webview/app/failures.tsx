@@ -60,7 +60,7 @@ export class ScreenGuard extends Component<{ report(facts: FailureFacts, fatal: 
     return (
       <div className="screen-broke" role="alert">
         <p>
-          <b>Something on this screen broke.</b> It has been noted in Relay's log (the Relay output channel), without any of your text.
+          <b>Something on this screen broke.</b> It has been noted in Relay's log, without any of your text.
         </p>
         <Button size="lg" onClick={() => this.setState({ broken: false })}>
           Draw it again

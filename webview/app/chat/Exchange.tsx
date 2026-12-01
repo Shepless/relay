@@ -4,9 +4,8 @@ import type { Item } from '../../../src/shared/contracts/journal';
 import { noteOf } from '../../../src/shared/notes';
 import { ownQuestion } from '../../../src/shared/questions';
 import { LINKS_SHOWN, linksOf, type ReplyLink } from '../../../src/shared/touched';
-import { Button, IconButton } from '../kit';
-import { Deck } from './Deck';
-import { DidNote, RelayNote } from '../kit';
+import { Button, DidNote, IconButton, RelayNote, coded } from '../kit';
+import { Deck, hasOverlay } from './Deck';
 import { Markdown } from '../Markdown';
 import { STATE, useNow } from '../ui';
 import { shortIds, type ItemActions } from './Items';
@@ -185,7 +184,7 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
           {running ? (
             exchange.answer.length ? (
               <div className="k-answer k-answer-live" ref={answerBox} aria-live="off">
-                <Markdown text={shortIds(withoutSummary(exchange.answer.map(text).join('\n\n')))} onLink={actions.openLink} fileLinks />
+                <Markdown streaming text={shortIds(withoutSummary(exchange.answer.map(text).join('\n\n')))} onLink={actions.openLink} fileLinks />
               </div>
             ) : null
           ) : (
@@ -483,14 +482,19 @@ function Ask({ item, actions, agent, keys = true }: { item: Item; actions: Excha
   const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string; label: string; description?: string }[]) : [];
   const questionId = String(item.payload.questionId);
   const own = ownQuestion(item);
+  // 1 to 9 answer an agent's own question only — never a permission/guard card, and never behind an overlay
+  const canKey = keys && own;
   const [typed, setTyped] = useState('');
   const send = () => (typed.trim() ? actions.answer(questionId, { text: typed.trim() }) : undefined);
   useEffect(() => {
-    if (!options.length || !keys) {
+    if (!options.length || !canKey) {
       return;
     }
     const key = (event: KeyboardEvent) => {
-      const typing = event.target instanceof HTMLElement && (event.target.closest('textarea, input, select, [contenteditable="true"]') !== null);
+      if (hasOverlay()) {
+        return;
+      }
+      const typing = event.target instanceof HTMLElement && event.target.closest('textarea, input, select, [contenteditable="true"]') !== null;
       const index = Number(event.key) - 1;
       if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, options.length)) {
         event.preventDefault();
@@ -499,16 +503,16 @@ function Ask({ item, actions, agent, keys = true }: { item: Item; actions: Excha
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [questionId, options.length, keys]);
+  }, [questionId, options.length, canKey]);
   return (
     <div className="k-ask" role="group" aria-label={`${agent} asks`}>
       <div className="k-ask-head">{item.payload.questionKind === 'permission' ? 'Permission needed' : `${agent} asks`}</div>
-      <div className="k-ask-q">{String(item.payload.title ?? '')}</div>
+      <div className="k-ask-q">{coded(String(item.payload.title ?? ''))}</div>
       {options.length ? (
         <div className="k-ask-opts">
           {options.map((option, index) => (
             <button key={option.id} type="button" className="k-ask-opt" onClick={() => actions.answer(questionId, { optionId: option.id })}>
-              {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
+              {canKey ? index < 9 ? <kbd>{index + 1}</kbd> : <span /> : null}
               <span>
                 {option.label}
                 {option.description ? <small>{option.description}</small> : null}
@@ -543,9 +547,8 @@ function NoteLine({ item, actions }: { item: Item; actions: ExchangeActions }) {
         <div className="k-ask-head">Sign in needed</div>
         <div className="k-ask-q">This agent's AI tool needs you to sign in before it can work.</div>
         <div className="k-ask-opts">
-          {methods.map((method, index) => (
+          {methods.map((method) => (
             <button key={method.id} type="button" className="k-ask-opt" title={method.description} onClick={() => actions.signIn?.(method.id)}>
-              <kbd>{index + 1}</kbd>
               <span>{method.name}</span>
             </button>
           ))}

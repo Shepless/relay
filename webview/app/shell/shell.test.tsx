@@ -25,7 +25,7 @@ import { RemoveChoices } from './Remove';
 import { initialsOf } from '../projects';
 import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, SettingsSection, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
-import { Changes, FileRow, SlideOver, splitActions } from '../kit';
+import { BarActions, Changes, FileRow, SlideOver, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { HowPage, ProductPage, type ProductPick } from './Product';
@@ -417,7 +417,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     // (git has its own tab: Steps says nothing of branches)
     assert.doesNotMatch(page('01', 'steps'), /Where it merges/);
     assert.match(page('01', 'git'), /<div class="k-stack"><section class="k-panel" aria-label="Where it merges" data-open="true">/);
-    assert.match(page('04', 'git'), /Merges into<\/dt><dd><code class="k-code">milestone\/v1<\/code>, then <code class="k-code">main<\/code><\/dd>.*?<dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
+    assert.match(page('04', 'git'), /Merges into<\/dt><dd><code class="k-code">milestone\/v1<\/code>, then <code class="k-code">main<\/code><\/dd>.*?<dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or build copy yet/);
     assert.match(page('01', 'git'), /Into <code class="k-code">milestone\/v1<\/code> as <code class="k-code">3f2a91c<\/code>/);
   });
 
@@ -711,8 +711,8 @@ suite('The full layout: getting around', () => {
   test('the command bar: the slices under way, earlier chats, every section, and the window; each goes straight there; there is no New chat', () => {
     const went: string[] = [];
     const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(go.open(go.section(START, 'git'), { kind: 'log' })))), full: () => went.push('full'), narrow: false });
-    assert.deepEqual(commands.map((command) => command.label), ['Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 07: Timeline', 'Chat: Plan the Foundation milestone', 'Project', 'Run', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
-    assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice 03: Scrapbook grid']);
+    assert.deepEqual(commands.map((command) => command.label), ['Slice v1 · 02: Job queue', 'Slice v1 · 03: Scrapbook grid', 'Slice v1 · 04: Prompts', 'Slice v1 · 07: Timeline', 'Chat: Plan the Foundation milestone', 'Project', 'Run', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
+    assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice v1 · 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();
     matchCommands(commands, 'collapse')[0].run();
     assert.deepEqual(matchCommands(commands, 'new chat'), []);
@@ -721,6 +721,8 @@ suite('The full layout: getting around', () => {
     assert.deepEqual([slice.section, shown(slice), slice.over, went[1]], ['slices', sliceView('.relay/milestones/v1/03-grid.md'), [], 'full']);
     assert.deepEqual([chat.section, shown(chat)], ['slices', { kind: 'chat', id: 's1' }]);
     assert.equal(commandsOf({ entries: [], chats: [], go: noop, full: noop, narrow: true }).at(-1)?.label, 'Open full view');
+    // Standalone app omits VS Code full-view / collapse command
+    assert.equal(commandsOf({ entries: [], chats: [], go: noop, full: noop, narrow: true, inApp: true }).some((command) => /full view|Collapse/i.test(command.label)), false);
   });
 });
 
@@ -1374,7 +1376,7 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     const calls: string[] = [];
     const act = { refine: (specPath: string) => calls.push(`refine ${specPath}`), stop: (specPath: string) => calls.push(`stop ${specPath}`) } as unknown as SliceActions;
     const html = renderToStaticMarkup(<SliceCard entry={entry('07')} act={act} now={NOW} onOpen={() => undefined} />);
-    assert.match(html, /^<section class="k-ccard" aria-label="Timeline"><div class="k-ccard-top"><button type="button" class="k-ccard-head" title="Open Timeline"><span class="k-chip k-chip-work">Building<\/span><span class="k-ccard-where">Foundation · 07<\/span><b class="k-ccard-title">Timeline<\/b><\/button><div class="k-ccard-strip"><ol class="rl-steps"/);
+    assert.match(html, /^<section class="k-ccard" aria-label="Timeline"><div class="k-ccard-top"><button type="button" class="k-ccard-head" title="Open Timeline"><span class="k-chip k-chip-work">Building<\/span><span class="k-ccard-where">v1 · 07<\/span><b class="k-ccard-title">Timeline<\/b><\/button><div class="k-ccard-strip"><ol class="rl-steps"/);
     assert.match(html, /<button type="button" class="k-ccard-fold" aria-expanded="false"><span>\d+ checks? · [^<]+<\/span>/);
     // (folded: no check and no button shows)
     assert.doesNotMatch(html, /k-ccard-row|>Stop<|>Change the plan</);
@@ -2073,10 +2075,14 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
 
   test('Settings › Tests: the full run against its budget with its bar, when it was last timed and with what, the budget, and the effort switch', () => {
     const html = renderToStaticMarkup(<TestsTab bridge={bridge} now={NOW} initial={{ last: { id: 't', project: '/w', command: 'node --test notes/', startedAt: NOW - 120 * MIN, endedAt: NOW - 120 * MIN + 100_000, passed: 42, failed: 0, slowest: [] }, budgetMinutes: 3, command: 'node --test notes/', over: false, effortFollowsSize: true }} />);
+    assert.match(html, /<b>Test command<\/b><span>Runs before each slice merges: node --test notes\/<\/span><\/div><div class="k-line"><code class="k-code">node --test notes\/<\/code><button type="button" class="k-btn k-btn-sm">Change<\/button><\/div>/);
     assert.match(html, /<b>Full test run: 1 min 40 s of 3 min<\/b><span>Timed by Relay when nothing is being built, at most once a day and after each milestone is done\. Last timed 2h ago, with node --test notes\/: 42 passed\.<\/span>/);
     assert.match(html, /<span class="k-bar" role="img" aria-label="1 min 40 s of 3 min" title="1 min 40 s of 3 min"><i style="width:56%"><\/i><\/span>/);
     assert.match(html, /<b>Time budget for the full run<\/b>/);
     assert.match(html, /<b>Effort follows the check’s size<\/b>.*?role="switch" class="k-switch" aria-checked="true"/);
+    // BarActions forwards disabled to overflow menu items
+    const barHtml = renderToStaticMarkup(<BarActions actions={[{ label: 'Save', primary: true, run: noop }, { label: 'Edit', run: noop }, { label: 'Delete', danger: true, disabled: true, run: noop }]} />);
+    assert.match(barHtml, /role="menuitem" class="k-menu-item k-menu-danger" disabled="">Delete<\/button>/);
   });
 });
 

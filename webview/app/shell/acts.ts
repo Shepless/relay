@@ -19,10 +19,10 @@ export function inboxActs(bridge: Bridge, feedback: Feedback, openChat: (session
   const told = (answer: Parameters<Feedback['tell']>[0], done?: string) => feedback.tell(answer, done);
   return {
     openChat,
-    answer: (need, optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => told(answer)),
-    say: (need, text) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { text } }).then((answer) => told(answer)),
-    answerAll: (sessionId, answers) => void bridge.request('session.answers', { sessionId, answers }).then((answer) => told(answer)),
-    decide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => told(answer)),
+    answer: (need, optionId) => bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => (told(answer), answer.ok)),
+    say: (need, text) => bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { text } }).then((answer) => (told(answer), answer.ok)),
+    answerAll: (sessionId, answers) => bridge.request('session.answers', { sessionId, answers }).then((answer) => (told(answer), answer.ok)),
+    decide: (need, option) => bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => (told(answer), answer.ok)),
     carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
     dismiss: (need) => void bridge.request('needs.dismiss', { sessionId: need.sessionId, ...(need.kind === 'decision' && need.gateId ? { gateId: need.gateId } : need.kind === 'answer' && need.questionId ? { questionId: need.questionId } : {}) }).then((answer) => told(answer)),
     carryOnLimit: (runnerKind) => void bridge.request('usage.carryOn', { runnerKind }).then((answer) => told(answer, answer.ok && answer.value.carriedOn ? 'Carrying on.' : 'Nothing could be carried on yet: its usage is still out.')),
@@ -58,7 +58,12 @@ export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
       bridge.host('host.slice.notes', { specPath, text }).then((answer) => feedback.tell(answer, answer.ok && answer.value.sentTo ? `Your notes went to ${answer.value.sentTo}.` : 'Your notes were sent.')),
     buildWhenReady: (specPath) => void bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.')),
     unqueue: (specPath) => void bridge.host('host.plan.unqueue', { specPath }).then((answer) => feedback.tell(answer, 'Taken out of the queue.')),
-    stop: (specPath) => void bridge.host('host.plan.stop', { specPath, ask: true }).then((answer) => feedback.tell(answer)),
+    stop: (specPath) =>
+      bridge.host('host.plan.stop', { specPath, ask: true }).then((answer) => {
+        const value = answer.ok ? (answer.value as { problem: string | null; cancelled?: boolean }) : undefined;
+        feedback.tell(answer);
+        return !!value && !value.problem && !value.cancelled;
+      }),
     putBack: (specPath) => void bridge.host('host.plan.putBack', { specPath }).then((answer) => feedback.tell(answer, 'Put back to Planned. It waits to be built.')),
     setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
     // (said nothing of: it only clears a dot)

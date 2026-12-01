@@ -1,8 +1,9 @@
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { WorkState } from '../../../src/shared/contracts/dashboard';
 import type { Team, TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
+import { ActionBar, InsideRelay, PageTitle } from '../inside';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { Graph } from '../graph/Graph';
@@ -116,7 +117,7 @@ export function TeamNode({ box }: { box: TeamBox }) {
         <Icon name={agent.icon ?? 'person'} />
         <span className="map-node-title">{agent.name}</span>
         <span className="spacer" />
-        {agent.isDefault ? <span className="k-chip">in charge</span> : null}
+        {agent.isDefault ? <span className="k-chip">In charge</span> : null}
         {agent.checks.length ? (
           <span className="k-chip k-chip-bad" title={agent.checks.join(' ')}>
             <Icon name="warning" />
@@ -131,12 +132,19 @@ export function TeamNode({ box }: { box: TeamBox }) {
 
 /** The team map page: who hands work to whom, kept up to date, with the picked agent's details below. */
 export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: string }) {
+  const inside = useContext(InsideRelay);
   const team = useTeam(bridge);
   const dashboard = useView<Dashboard>(bridge, 'dashboard');
   const [fallbacks, setFallbacks] = useState(false);
   const [picked, setPicked] = useState<string | undefined>(agentName ? `agent:${agentName}` : undefined);
+  const openAgent = (name?: string) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', name ? { name } : {}));
   if (!team) {
-    return <p className="empty">Loading…</p>;
+    return (
+      <>
+        <PageTitle>Team map</PageTitle>
+        <p className="empty">Loading…</p>
+      </>
+    );
   }
   const picture = teamPicture(team, { live: liveStates(dashboard), fallbacks });
   const placed = layoutGraph(picture, { direction: 'TB', ...SIZE });
@@ -149,18 +157,30 @@ export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: str
   ];
   return (
     <div className="run map-page">
+      <PageTitle after={<span className="hint">{team.agents.length} agent{team.agents.length === 1 ? '' : 's'}</span>}>Team map</PageTitle>
+      <ActionBar>
+        <Button icon="person-add" onClick={() => openAgent()}>
+          New agent
+        </Button>
+      </ActionBar>
       <header className="run-head">
-        <h1>Team</h1>
-        <span className="hint">
-          {team.agents.length} agent{team.agents.length === 1 ? '' : 's'}
-        </span>
+        {!inside ? (
+          <>
+            <h1>Team</h1>
+            <span className="hint">
+              {team.agents.length} agent{team.agents.length === 1 ? '' : 's'}
+            </span>
+          </>
+        ) : null}
         <span className="spacer" />
         <label className="team-map-toggle">
           <input type="checkbox" checked={fallbacks} onChange={(event) => setFallbacks(event.target.checked)} /> Show fallbacks
         </label>
-        <Button icon="person-add" onClick={() => void bridge.host('host.openAgent', {})}>
-          New agent
-        </Button>
+        {!inside ? (
+          <Button icon="person-add" onClick={() => openAgent()}>
+            New agent
+          </Button>
+        ) : null}
       </header>
       {notes.length ? (
         <ul className="team-map-notes">
@@ -193,7 +213,7 @@ export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: str
             <b>{agent.name}</b>
             {agent.isDefault ? <span className="k-chip">In charge</span> : null}
             <span className="spacer" />
-            <Button variant="primary" icon="edit" onClick={() => void bridge.host('host.openAgent', { name: agent.name })}>
+            <Button variant="primary" icon="edit" onClick={() => openAgent(agent.name)}>
               Edit
             </Button>
           </div>

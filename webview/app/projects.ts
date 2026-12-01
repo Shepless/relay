@@ -66,6 +66,15 @@ export function bridgeTo(id: string): Bridge | undefined {
   return bridge;
 }
 
+/** Closes a project's cross-project line when no longer shown, so its engine stops streaming to this window. */
+export function closeBridge(id: string): void {
+  const bridge = lines.get(id);
+  if (bridge) {
+    lines.delete(id);
+    bridge.close?.();
+  }
+}
+
 /**
  * A project's two letters, for its square: its first word's and its last word's, so projects that start alike still
  * differ ("relay-sandbox" → "RS", "relay-sandbox-notes" → "RN", "argus" → "AR").

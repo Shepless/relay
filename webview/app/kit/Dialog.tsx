@@ -6,22 +6,52 @@ import { Button } from './Button';
  * one of a list, and a short notice that goes by itself. One look: a card over a dimmed window, its question on
  * top, its buttons at the bottom right with the main one last. Escape always cancels.
  */
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 function Dialog({ title, children, actions, onCancel, wide }: { title: string; children?: ReactNode; actions?: ReactNode; onCancel(): void; wide?: boolean }) {
   const card = useRef<HTMLDivElement>(null);
-  // The first field, or else the main button, has the focus (Cancel, when the main button throws something away); Escape cancels from anywhere in it
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  // The first field, or else the main button, has the focus (Cancel, when the main button throws something away); Escape cancels from anywhere, Tab traps focus inside
   useEffect(() => {
     const first = card.current?.querySelector<HTMLElement>('input, [data-focus], .k-btn-primary');
     first?.focus();
   }, []);
-  const keys = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      onCancel();
-    }
-  };
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        cancel.current();
+        return;
+      }
+      if (event.key === 'Tab' && card.current) {
+        const items = Array.from(card.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (!items.length) {
+          event.preventDefault();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !card.current.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
   return (
     <div className="k-dialog-back" onMouseDown={(event) => (event.target === event.currentTarget ? onCancel() : undefined)}>
-      <div ref={card} className={`k-dialog${wide ? ' k-dialog-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} onKeyDown={keys}>
+      <div ref={card} className={`k-dialog${wide ? ' k-dialog-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <h2 className="k-dialog-title">{title}</h2>
         {children}
         {actions ? <div className="k-dialog-actions">{actions}</div> : null}

@@ -4,8 +4,8 @@ import type { Bridge } from '../bridge';
 import { useView } from '../views';
 
 /** What Relay checked about the project, kept up to date: read again when the host says something changed. */
-export function useSetup(bridge: Bridge): { setup: ProjectSetup | undefined; said: Said; fix(id: string): void; hide(): void } {
-  const setup = useView<ProjectSetup>(bridge, 'setup');
+export function useSetup(bridge: Bridge, active = true): { setup: ProjectSetup | undefined; said: Said; fix(id: string): void; hide(): void } {
+  const setup = useView<ProjectSetup>(bridge, active ? 'setup' : 'none');
   // (an old problem is not shown again when the card is put away)
   const feedback = useFeedback();
   return {

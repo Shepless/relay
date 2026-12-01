@@ -1,7 +1,6 @@
 import { asksOf, chatNeedKind, DISMISS } from '../../../src/shared/needs';
-import { Button } from '../Button';
 import type { Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
-import { Mark, Pip, type Status, type Step } from './status';
+import type { Status, Step } from './status';
 
 /** One thing that needs the owner, as a row: what it is, how it stands, and what can be done about it right there. */
 export interface InboxRow {
@@ -20,7 +19,7 @@ export interface InboxRow {
    * What is asked, to be answered in place: who asks, the question whole, its answers (each with a line on what it
    * means, when the agent gave one), and, for an agent's own question, the owner's own words.
    */
-  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void; say?(text: string): void; /** When it was asked. */ at?: number; /** Dismissed without an answer (`DISMISS`). */ dismiss?(): void };
+  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void | Promise<boolean>; say?(text: string): void | Promise<boolean>; /** When it was asked. */ at?: number; /** Dismissed without an answer (`DISMISS`). */ dismiss?(): void };
   /** Several questions of one agent's, open at once: how many. They are answered together, in its chat. */
   deck?: number;
   /** Those questions, each whole, answered together with one Send (`session.answers`, as the chat's own deck sends them). */
@@ -38,7 +37,7 @@ export interface DeckAsk {
   who: string;
   at?: number;
   questions: { id: string; text: string; options: { id: string; label: string; description?: string }[] }[];
-  send(answers: { questionId: string; answer: { optionId: string } | { text: string } | { skip: true } }[]): void;
+  send(answers: { questionId: string; answer: { optionId: string } | { text: string } | { skip: true } }[]): void | Promise<boolean>;
   /** Every one of them dismissed without an answer (`DISMISS`). */
   dismiss?(): void;
 }
@@ -46,12 +45,12 @@ export interface DeckAsk {
 /** What those rows can do. Each is one request to the host or the engine. */
 export interface InboxActions {
   openChat(sessionId: string): void;
-  answer(need: NeedsYou, optionId: string): void;
+  answer(need: NeedsYou, optionId: string): void | Promise<boolean>;
   /** An answer in the owner's own words, to an agent's own question. */
-  say?(need: NeedsYou, text: string): void;
-  decide(need: NeedsYou, option: string): void;
+  say?(need: NeedsYou, text: string): void | Promise<boolean>;
+  decide(need: NeedsYou, option: string): void | Promise<boolean>;
   /** Answers to several of one agent's questions, sent together. */
-  answerAll?(sessionId: string, answers: Parameters<DeckAsk['send']>[0]): void;
+  answerAll?(sessionId: string, answers: Parameters<DeckAsk['send']>[0]): void | Promise<boolean>;
   carryOn(need: NeedsYou): void;
   /** The card dismissed (`DISMISS`): a question cancelled and its agent told so; a chat with a problem left as it is. */
   dismiss?(need: NeedsYou): void;
@@ -103,30 +102,4 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
     });
   }
   return [...rows.filter((row) => row.status === 'prob'), ...rows.filter((row) => row.status !== 'prob')];
-}
-
-/** One row: its mark, title, what it is about, and its buttons right there. */
-export function Row({ row }: { row: InboxRow }) {
-  return (
-    <div className={`in-row in-${row.status}${row.locked ? ' locked' : ''}`}>
-      <Mark of={row.status} />
-      <button type="button" className="in-main" onClick={row.open} disabled={!row.open} title={row.open ? 'Open' : undefined}>
-        <span className="in-title">{row.title}</span>
-        {row.meta || row.pip ? (
-          <span className="in-meta">
-            {row.pip ? <Pip steps={row.pip} /> : null} {row.meta}
-          </span>
-        ) : null}
-      </button>
-      {row.actions.length ? (
-        <span className="in-actions">
-          {row.actions.map((action, index) => (
-            <Button key={action.label} variant={action.quiet ? 'quiet' : index === 0 && (row.status === 'needs' || row.status === 'prob' || row.status === 'idle') ? 'primary' : 'secondary'} size={action.quiet ? 'sm' : undefined} title={action.title} onClick={action.run}>
-              {action.label}
-            </Button>
-          ))}
-        </span>
-      ) : null}
-    </div>
-  );
 }

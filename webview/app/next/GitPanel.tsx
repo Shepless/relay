@@ -16,15 +16,16 @@ export interface GitActions {
   open(): void;
 }
 
-/** This project's git activity and leftovers, kept fresh: re-read when Relay records something, and every few seconds (a stash can be made or dropped outside Relay). */
-export function useGit(bridge: Bridge): GitActivityView | undefined {
-  return useView<GitActivityView>(bridge, 'git');
+/** This project's git activity and leftovers, kept fresh while `active` is true. */
+export function useGit(bridge: Bridge, active = true): GitActivityView | undefined {
+  return useView<GitActivityView>(bridge, active ? 'git' : 'none');
 }
 
 /** The buttons, as requests to the host, each saying how it went. */
 export function gitActions(bridge: Bridge, tell: (answer: Parameters<ReturnType<typeof useFeedback>['tell']>[0], done?: string) => unknown, open: () => void): GitActions {
+  const inApp = typeof window !== 'undefined' && 'relayApp' in window;
   return {
-    compare: (stash) => void bridge.host('host.git.compare', { stash }).then((answer) => tell(answer, 'Opened beside the chat.')),
+    compare: (stash) => void bridge.host('host.git.compare', { stash }).then((answer) => tell(answer, inApp ? undefined : 'Opened beside the chat.')),
     drop: (stash) => void bridge.host('host.git.drop', { stash }).then((answer) => tell(answer, 'Dropped.')),
     removeCopy: (worktreeId) => void bridge.host('host.git.removeCopy', { worktreeId }).then((answer) => tell(answer, 'Removed.')),
     open,
@@ -95,7 +96,9 @@ export function leftBehind(view: GitActivityView, act: GitActions): ReactNode {
                           <Button variant="primary" onClick={() => act.compare(item.id)}>
                             Compare
                           </Button>
-                          <Button onClick={() => act.drop(item.id)}>Drop</Button>
+                          <Button variant="danger" onClick={() => act.drop(item.id)}>
+                            Drop
+                          </Button>
                         </>
                       ) : (
                         <Button onClick={() => act.removeCopy(item.id)}>{item.files.length ? 'Throw its work away' : 'Remove the copy'}</Button>
@@ -122,7 +125,7 @@ export function gitLog(view: GitActivityView, now: number): ReactNode {
                     <span className="git-what">
                       {action.text}
                       {action.ref ? <code className="git-ref">{action.ref.length === 40 ? action.ref.slice(0, 7) : action.ref}</code> : null}
-                      <span className={`k-chip git-${action.place}`}>{action.place === 'checkout' ? 'your checkout' : 'job copy'}</span>
+                      <span className={`k-chip git-${action.place}`}>{action.place === 'checkout' ? 'your folder' : 'job copy'}</span>
                       {action.detail ? <span className="git-detail">{action.detail}</span> : null}
                     </span>
                   </li>
@@ -182,7 +185,7 @@ export function JobGitSections({ job, now, show }: { job: GitJob; now: number; s
         ))}
         {job.files.slice(0, 12).map((file) => {
           const where = movedFrom(file.path);
-          return <FileRow key={file.path} path={where.path} from={where.from} added={file.added ?? 0} removed={file.removed ?? 0} />;
+          return <FileRow key={file.path} path={where.path} from={where.from} added={file.added ?? null} removed={file.removed ?? null} />;
         })}
         {job.uncommitted || job.files.length > 12 || job.links.length ? (
           <div className="git-body">

@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { ActionBar, PageTitle } from '../inside';
-import { Button, Field, FoundList, FoundRow, Label, Segmented, StepClock, StepMark, StepRow, StepRows, StepSub, said } from '../kit';
+import { Button, Field, FoundList, FoundRow, Label, Segmented, Spinner, StepClock, StepMark, StepRow, StepRows, StepSub, said } from '../kit';
 import { clockSaid, countsSaid, foundOf, LOOK_NAME, lookLine, provingSteps, stepTime } from '../../../src/shared/adding';
 import type { AddingAction, AddingView } from '../../../src/shared/contracts/adding';
 import type { Baseline } from '../../../src/shared/contracts/core';
 import { checkingSaid } from '../../../src/shared/core';
 
 /** What the adding screen asks the engine to do (`host.adding.act`). */
-export type AddingAct = (action: AddingAction, input?: { start?: string; stop?: string; url?: string }) => unknown;
+export type AddingAct = (action: AddingAction, input?: { start?: string; stop?: string; url?: string; command?: string }) => unknown;
 
 const CANCEL_TITLE = (name: string) => `Takes ${name} off Relay’s list; nothing in the folder changed`;
 
@@ -70,13 +70,22 @@ function Looking({ view, now, act }: { view: AddingView; now: number; act: Addin
 function Found({ view, act }: { view: AddingView; act: AddingAct }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ start: view.run?.start ?? '', stop: view.run?.stop ?? '', url: view.run?.url ?? '' });
+  const [editingTest, setEditingTest] = useState(false);
+  const [testDraft, setTestDraft] = useState(view.look.test?.command ?? '');
   const items = foundOf(view);
   const run = view.run;
   const edit = () => (setDraft({ start: run?.start ?? '', stop: run?.stop ?? '', url: run?.url ?? '' }), setEditing(true));
+  const editTest = () => (setTestDraft(view.look.test?.command ?? ''), setEditingTest(true));
   const save = async () => {
     const answer = (await act('run-save', draft)) as { ok?: boolean; value?: { problem: string | null } } | undefined;
     if (!answer || (answer.ok !== false && !answer.value?.problem)) {
       setEditing(false);
+    }
+  };
+  const saveTest = async () => {
+    const answer = (await act('test-save', { command: testDraft.trim() })) as { ok?: boolean; value?: { problem: string | null } } | undefined;
+    if (!answer || (answer.ok !== false && !answer.value?.problem)) {
+      setEditingTest(false);
     }
   };
   const file = view.look.docs?.plan?.file;
@@ -114,6 +123,10 @@ function Found({ view, act }: { view: AddingView; act: AddingAct }) {
                     Change
                   </Button>
                 </>
+              ) : item.id === 'test' && !editingTest ? (
+                <Button variant="quiet" size="sm" onClick={editTest}>
+                  {view.look.test?.command ? 'Change' : 'Set'}
+                </Button>
               ) : item.id === 'plan' && file ? (
                 <Segmented
                   label="Its plan"
@@ -143,6 +156,27 @@ function Found({ view, act }: { view: AddingView; act: AddingAct }) {
                       Save
                     </Button>
                     <Button variant="quiet" size="sm" onClick={() => setEditing(false)}>
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              ) : item.id === 'test' && editingTest ? (
+                <div className="add-edit">
+                  <Field name="Test command" help="Run in each slice’s copy before it merges. Leave blank for no tests.">
+                    <input
+                      className="k-input"
+                      value={testDraft}
+                      placeholder="npm test"
+                      onChange={(event) => setTestDraft(event.target.value)}
+                      onKeyDown={(event) => (event.key === 'Enter' && !event.nativeEvent.isComposing ? (event.preventDefault(), void saveTest()) : undefined)}
+                      autoFocus
+                    />
+                  </Field>
+                  <div className="add-edit-do">
+                    <Button variant="primary" size="sm" onClick={saveTest}>
+                      Save
+                    </Button>
+                    <Button variant="quiet" size="sm" onClick={() => setEditingTest(false)}>
                       Cancel
                     </Button>
                   </div>
@@ -228,21 +262,31 @@ function Failed({ view, baseline, now, act }: { view: AddingView; baseline: Base
   return (
     <>
       <PageTitle after={<span className="rl-muted">after {stepTime(baseline?.tookMs ?? 0, true)}</span>}>Can’t be built yet</PageTitle>
+      <ActionBar>
+        <Button variant="quiet" title={CANCEL_TITLE(view.name)} onClick={() => act('cancel')}>
+          Cancel
+        </Button>
+      </ActionBar>
       <section className="k-box k-box-bad rl-failure">
         <div className="k-line">
           <span className="k-chip k-chip-accent k-chip-bad">Failed</span>
           {step ? <span className="k-hint">{`at step ${bad + 1} of ${rows.length}: ${step.step === 'test' ? 'its tests' : step.name.toLowerCase()}`}</span> : null}
         </div>
         <h3>{said(baseline?.missing.join(' ') || 'It could not be installed and tested in a fresh copy.')}</h3>
-        {view.lead ? (
-          <div className="rl-tried">
-            <Label>What Lead found</Label>
-            <div className="rl-tried-row">
-              <b>Lead</b>
+        <div className="rl-tried">
+          <Label>What Lead found</Label>
+          <div className="rl-tried-row">
+            <b>Lead</b>
+            {view.lead ? (
               <p>{said(view.lead)}</p>
-            </div>
+            ) : (
+              <p className="k-line">
+                <Spinner />
+                Lead is reading the failure…
+              </p>
+            )}
           </div>
-        ) : null}
+        </div>
         {baseline?.tail ? (
           <details className="k-fold">
             <summary>
@@ -255,6 +299,9 @@ function Failed({ view, baseline, now, act }: { view: AddingView; baseline: Base
         <div className="k-line">
           <Button variant="primary" title="Lead plans one slice that fixes the test or the code; it is the only slice built until the tests pass" onClick={() => act('fix-slice')}>
             Let Lead fix it as a first slice
+          </Button>
+          <Button title="Runs the check again from scratch" onClick={() => act('retry')}>
+            Check again
           </Button>
           <Button title="Builds are merged with no tests run, until you give it a test command" onClick={() => act('no-tests')}>
             Add it anyway, without tests

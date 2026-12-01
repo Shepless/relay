@@ -7,12 +7,12 @@ import { fileLink } from './links';
  * Markdown drawn as React elements from marked's tokens. No HTML string is ever injected: raw HTML
  * in an agent's answer is shown as the text it is. Links are handed to `onLink`; nothing navigates.
  */
-export const Markdown = memo(function Markdown({ text, onLink, imagesFrom, fileLinks = false, plainLinks }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string; /** A link to a file in the project is shown as its name and lines ("siray.service.ts:347–350"), not its whole path (a chat). */ fileLinks?: boolean; /** Links that go nowhere, by their address: shown as their words, not as a link; one whose file is `missing` with a small mark saying so (a knowledge file). */ plainLinks?: ReadonlyMap<string, 'missing' | 'text'> }) {
+export const Markdown = memo(function Markdown({ text, onLink, imagesFrom, fileLinks = false, plainLinks, streaming = false }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string; /** A link to a file in the project is shown as its name and lines ("siray.service.ts:347–350"), not its whole path (a chat). */ fileLinks?: boolean; /** Links that go nowhere, by their address: shown as their words, not as a link; one whose file is `missing` with a small mark saying so (a knowledge file). */ plainLinks?: ReadonlyMap<string, 'missing' | 'text'>; /** Active streaming reply: bypasses inserting intermediate prefixes into the shared LRU cache so completed messages are not evicted. */ streaming?: boolean }) {
   return (
     <ImagesFrom.Provider value={imagesFrom}>
       <FileLinks.Provider value={fileLinks}>
         <PlainLinks.Provider value={plainLinks}>
-          <div className="md">{blocks(tokensOf(text), onLink)}</div>
+          <div className="md">{blocks(tokensOf(text, !streaming), onLink)}</div>
         </PlainLinks.Provider>
       </FileLinks.Provider>
     </ImagesFrom.Provider>
@@ -47,7 +47,7 @@ const KEPT = 200;
 const read = new Map<string, Token[]>();
 /** How many texts have been read into tokens (for the tests: one reading per text). */
 export const lexing = { count: 0 };
-export function tokensOf(text: string): Token[] {
+export function tokensOf(text: string, cache = true): Token[] {
   const kept = read.get(text);
   if (kept) {
     // (used again: the last to go)
@@ -57,9 +57,11 @@ export function tokensOf(text: string): Token[] {
   }
   lexing.count++;
   const tokens = marked.lexer(text);
-  read.set(text, tokens);
-  if (read.size > KEPT) {
-    read.delete(read.keys().next().value as string);
+  if (cache) {
+    read.set(text, tokens);
+    if (read.size > KEPT) {
+      read.delete(read.keys().next().value as string);
+    }
   }
   return tokens;
 }

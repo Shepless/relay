@@ -421,7 +421,7 @@ export function BarActions({ actions }: { actions: (BarAction | false | null | u
   const { shown, more } = splitActions(actions);
   return (
     <>
-      <Menu items={more.map((action) => ({ label: action.label, danger: action.danger, title: action.title, run: action.run }))} />
+      <Menu items={more.map((action) => ({ label: action.label, danger: action.danger, title: action.title, disabled: action.disabled, run: action.run }))} />
       {shown.map((action) => (
         <Button key={action.label} variant={action.primary ? 'primary' : action.danger ? 'danger' : 'secondary'} icon={action.icon} title={action.title} disabled={action.disabled} onClick={action.run}>
           {action.label}
@@ -546,9 +546,9 @@ export function About({ chip, where, heading, after, children }: { chip?: ReactN
  * More: what is rare or cannot be undone, behind one sign at the left of a page's buttons. Nothing when there is
  * nothing to put in it.
  */
-export function Menu({ items, label = 'More' }: { items: ({ label: string; danger?: boolean; title?: string; run(): void } | false | null | undefined)[]; label?: string }) {
+export function Menu({ items, label = 'More' }: { items: ({ label: string; danger?: boolean; title?: string; disabled?: boolean; run(): void } | false | null | undefined)[]; label?: string }) {
   const [open, setOpen] = useState(false);
-  const list = items.filter((item): item is { label: string; danger?: boolean; title?: string; run(): void } => !!item);
+  const list = items.filter((item): item is { label: string; danger?: boolean; title?: string; disabled?: boolean; run(): void } => !!item);
   if (!list.length) {
     return null;
   }
@@ -565,7 +565,11 @@ export function Menu({ items, label = 'More' }: { items: ({ label: string; dange
               role="menuitem"
               className={`k-menu-item${item.danger ? ' k-menu-danger' : ''}`}
               title={item.title}
+              disabled={item.disabled}
               onClick={() => {
+                if (item.disabled) {
+                  return;
+                }
                 setOpen(false);
                 item.run();
               }}

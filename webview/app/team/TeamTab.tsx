@@ -25,8 +25,8 @@ export function modelName(catalog: Team['catalog'], runner: string, model: strin
 export const scopeOf = (source: AgentSource): EditScope => (source === 'project' ? 'project' : source === 'project_change' ? 'project_change' : 'shared');
 
 /** The team, read from the agent files, and read again whenever one changes. */
-export function useTeam(bridge: Bridge): Team | undefined {
-  return useView<Team>(bridge, 'team');
+export function useTeam(bridge: Bridge, active = true): Team | undefined {
+  return useView<Team>(bridge, active ? 'team' : 'none');
 }
 
 /** What each agent is doing right now, from the Dashboard's trees: the busiest state wins. */

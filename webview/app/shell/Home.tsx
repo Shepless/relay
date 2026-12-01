@@ -248,7 +248,18 @@ export function ActionCards({ actions, projects, now }: { actions: (HomeAction &
 /** One row of Home's lists: a mark, what it is, a line under it, and when (or a button) at its end. */
 function Row({ tone, project, n, title, line, end, says, hover, onOpen }: { tone: string; project?: ProjectTag; n?: string; title: ReactNode; line: ReactNode; end?: ReactNode; /** Its line is a sentence, which may take two lines. */ says?: boolean; /** Its line whole, on its hover. */ hover?: string; onOpen?(): void }) {
   return (
-    <div className="k-hrow" role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={(event) => (onOpen && event.key === 'Enter' ? onOpen() : undefined)}>
+    <div
+      className="k-hrow"
+      role={onOpen ? 'button' : undefined}
+      tabIndex={onOpen ? 0 : undefined}
+      onClick={onOpen}
+      onKeyDown={(event) => {
+        if (onOpen && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          onOpen();
+        }
+      }}
+    >
       <span className={`k-map-dot k-map-dot-${tone}`} aria-hidden="true" />
       <span className="k-hrow-t">
         {project ? <ProjectMark project={project} size="sm" /> : null}

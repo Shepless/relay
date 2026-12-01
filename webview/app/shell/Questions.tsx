@@ -1,12 +1,14 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, SlideOver } from '../kit';
 import { DISMISS } from '../../../src/shared/needs';
-import { DECK_START, KEPT, deckBack, deckGo, deckNext, deckPick, deckSent, type DeckState } from '../chat/Deck';
+import { DECK_START, KEPT, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, hasBlockingOverlay, wholeQuestion, type DeckState } from '../chat/Deck';
 import type { DeckAsk } from '../next/Needs';
 import { useClock } from '../ui';
 import { ProjectMark, type ProjectTag } from './Home';
 import { agoOf, type QuestionAsk } from './model';
+
+export { wholeQuestion };
 
 /**
  * A question as Needs you shows it (the owner, 2026-11-30, docs/design/mockups/question-cards.html, A): a small card
@@ -73,35 +75,6 @@ export function QuestionCard({ question, open, projects, now: given, onOpen }: {
   );
 }
 
-/** A question as it was written: its paragraphs, and its lines that start "- " or "1. " as lists. Nothing is cut. */
-export function wholeQuestion(text: string): ReactNode[] {
-  const out: ReactNode[] = [];
-  text.split(/\n\s*\n+/).forEach((block, b) => {
-    const lines = block.split('\n');
-    let at = 0;
-    while (at < lines.length) {
-      const kind = /^\s*[-*] /.test(lines[at]) ? 'ul' : /^\s*\d+[.)] /.test(lines[at]) ? 'ol' : '';
-      if (!kind) {
-        if (lines[at].trim()) {
-          out.push(<p key={`${b}:${at}`}>{lines[at]}</p>);
-        }
-        at += 1;
-        continue;
-      }
-      const test = kind === 'ul' ? /^\s*[-*] / : /^\s*\d+[.)] /;
-      const items: string[] = [];
-      const start = at;
-      while (at < lines.length && test.test(lines[at])) {
-        items.push(lines[at].replace(test, ''));
-        at += 1;
-      }
-      const list = items.map((item, index) => <li key={index}>{item}</li>);
-      out.push(kind === 'ul' ? <ul key={`${b}:${start}`}>{list}</ul> : <ol key={`${b}:${start}`}>{list}</ol>);
-    }
-  });
-  return out;
-}
-
 /** The drawer: where it was asked, the whole question, its answers full width, and the owner's own words with their own Send. */
 export function QuestionDrawer({ question, now: given, onClose, onSent }: { question: QuestionOf; /** The time now; left out, the shared clock's. */ now?: number; onClose(): void; onSent(): void }) {
   const now = useClock(given);
@@ -137,7 +110,42 @@ export function QuestionDrawer({ question, now: given, onClose, onSent }: { ques
 /** One question: picking an answer sends it at once; the owner's own words go with their own Send. */
 function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
   const [own, setOwn] = useState('');
-  const send = () => (own.trim() && ask.say ? (ask.say(own.trim()), onSent()) : undefined);
+  const [sending, setSending] = useState(false);
+  const submit = (run: () => void | Promise<boolean | void>) => {
+    if (sending) {
+      return;
+    }
+    setSending(true);
+    void Promise.resolve(run()).then(
+      (ok) => {
+        setSending(false);
+        if (ok !== false) {
+          onSent();
+        }
+      },
+      () => setSending(false),
+    );
+  };
+  const pick = (optionId: string) => submit(() => ask.pick(optionId));
+  const send = () => (own.trim() && ask.say ? submit(() => ask.say?.(own.trim())) : undefined);
+  useEffect(() => {
+    if (!ask.options.length || sending) {
+      return;
+    }
+    const press = (event: KeyboardEvent) => {
+      if (hasBlockingOverlay()) {
+        return;
+      }
+      const typing = event.target instanceof HTMLElement && event.target.closest('textarea, input, select, [contenteditable="true"]') !== null;
+      const index = Number(event.key) - 1;
+      if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, ask.options.length)) {
+        event.preventDefault();
+        pick(ask.options[index].id);
+      }
+    };
+    window.addEventListener('keydown', press);
+    return () => window.removeEventListener('keydown', press);
+  }, [ask, sending]);
   return (
     <>
       <div className="k-ask k-deck q-ask" role="group" aria-label={`${ask.who} asks`}>
@@ -148,7 +156,7 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
         {ask.options.length ? (
           <div className="k-ask-opts">
             {ask.options.map((option, index) => (
-              <button key={option.id} type="button" className="k-ask-opt" onClick={() => (ask.pick(option.id), onSent())}>
+              <button key={option.id} type="button" className="k-ask-opt" disabled={sending} onClick={() => pick(option.id)}>
                 {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
                 <span>
                   {option.label}
@@ -164,9 +172,23 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
               {ask.options.length ? 'Or write your own answer' : 'Write your answer'}
             </label>
             <div className="k-own q-own">
-              <textarea className="k-input k-ask-own" id="q-own" rows={2} placeholder={ask.options.length ? 'Something else…' : 'Your answer'} value={own} onChange={(event) => setOwn(event.target.value)} />
-              <Button variant="primary" disabled={!own.trim()} onClick={send}>
-                Send
+              <textarea
+                className="k-input k-ask-own"
+                id="q-own"
+                rows={2}
+                placeholder={ask.options.length ? 'Something else…' : 'Your answer'}
+                value={own}
+                disabled={sending}
+                onChange={(event) => setOwn(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    send();
+                  }
+                }}
+              />
+              <Button variant="primary" disabled={sending || !own.trim()} onClick={send}>
+                {sending ? 'Sending…' : 'Send'}
               </Button>
             </div>
           </>
@@ -180,24 +202,67 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
 /** Several questions asked together: one at a time, each answer kept (also while the drawer is closed), sent together at the end. */
 function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
   const ids = deck.questions.map((question) => question.id);
-  const key = ids[0];
+  const key = deckKeptKey(ids);
   const [state, setState] = useState<DeckState>(() => KEPT.get(key) ?? DECK_START);
+  const [sending, setSending] = useState(false);
   const at = Math.min(state.at, ids.length);
   const question = deck.questions[at];
   const kept = question ? state.answers[question.id] : undefined;
   const [typed, setTyped] = useState(kept && 'text' in kept ? kept.text : '');
+  const [stateOf, setStateOf] = useState(key);
+  if (stateOf !== key) {
+    const now = KEPT.get(key) ?? DECK_START;
+    const shown = deck.questions[now.at] ? now.answers[deck.questions[now.at].id] : undefined;
+    setStateOf(key);
+    setState(now);
+    setTyped(shown && 'text' in shown ? shown.text : '');
+  }
   const move = (next: DeckState) => {
     KEPT.set(key, next);
     setState(next);
     const shown = deck.questions[next.at] ? next.answers[deck.questions[next.at].id] : undefined;
     setTyped(shown && 'text' in shown ? shown.text : '');
   };
+  useEffect(() => {
+    if (!question || !question.options.length || sending) {
+      return;
+    }
+    const press = (event: KeyboardEvent) => {
+      if (hasBlockingOverlay()) {
+        return;
+      }
+      const typing = event.target instanceof HTMLElement && event.target.closest('textarea, input, select, [contenteditable="true"]') !== null;
+      const index = Number(event.key) - 1;
+      if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, question.options.length)) {
+        event.preventDefault();
+        move(deckPick({ ...state, at }, ids, question.options[index].id));
+      }
+    };
+    window.addEventListener('keydown', press);
+    return () => window.removeEventListener('keydown', press);
+  });
   const answered = ids.filter((id) => state.answers[id]).length;
   const saidOf = (index: number) => {
     const answer = state.answers[ids[index]];
     return !answer ? undefined : 'text' in answer ? answer.text : (deck.questions[index].options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId);
   };
   if (!question) {
+    const submit = () => {
+      if (sending) {
+        return;
+      }
+      setSending(true);
+      void Promise.resolve(deck.send(deckSent(state, ids))).then(
+        (ok) => {
+          setSending(false);
+          if (ok !== false) {
+            KEPT.delete(key);
+            onSent();
+          }
+        },
+        () => setSending(false),
+      );
+    };
     return (
       <>
         <div className="k-ask k-deck q-ask" role="group" aria-label={`${deck.who} asks, your answers`}>
@@ -209,7 +274,7 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
           </div>
           <div className="k-rev">
             {deck.questions.map((one, index) => (
-              <button key={one.id} type="button" className="k-rev-row" title="Change this answer" onClick={() => move(deckGo(state, index))}>
+              <button key={one.id} type="button" className="k-rev-row" title="Change this answer" disabled={sending} onClick={() => move(deckGo(state, index))}>
                 <span className="k-rev-n">{index + 1}</span>
                 <span className="k-rev-q">{one.text}</span>
                 <span className="k-rev-a">{saidOf(index) ?? <span className="k-chip">Skipped</span>}</span>
@@ -217,20 +282,12 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
             ))}
           </div>
           <div className="k-deck-nav">
-            <Button size="sm" onClick={() => move(deckBack({ ...state, at }))}>
+            <Button size="sm" disabled={sending} onClick={() => move(deckBack({ ...state, at }))}>
               Back
             </Button>
             <span className="k-grow" />
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                KEPT.delete(key);
-                deck.send(deckSent(state, ids));
-                onSent();
-              }}
-            >
-              Send
+            <Button variant="primary" size="sm" disabled={sending} onClick={submit}>
+              {sending ? 'Sending…' : 'Send'}
             </Button>
           </div>
         </div>
@@ -269,7 +326,20 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
           {question.options.length ? 'Or write your own answer' : 'Write your answer'}
         </label>
         <div className="k-own q-own">
-          <textarea className="k-input k-ask-own" id="q-own" rows={2} placeholder={question.options.length ? 'Something else…' : 'Your answer'} value={typed} onChange={(event) => setTyped(event.target.value)} />
+          <textarea
+            className="k-input k-ask-own"
+            id="q-own"
+            rows={2}
+            placeholder={question.options.length ? 'Something else…' : 'Your answer'}
+            value={typed}
+            onChange={(event) => setTyped(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                next();
+              }
+            }}
+          />
         </div>
         <div className="k-deck-nav">
           {at > 0 ? (

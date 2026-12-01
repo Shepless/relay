@@ -171,17 +171,33 @@ function Picture({ src, name }: { src: string; name: string }) {
   );
 }
 
-/** Text and code with line numbers; a line asked for is marked and scrolled to. */
+const CODE_CHUNK = 200;
+
+/** Text and code with line numbers; grouped into 200-line chunks with content-visibility: auto; a line asked for is marked and scrolled to. */
 export function Code({ text, line }: { text: string; line?: number }) {
   const marked = useRef<HTMLDivElement>(null);
-  const lines = useMemo(() => text.replace(/\n$/, '').split('\n'), [text]);
+  const chunks = useMemo(() => {
+    const lines = text.replace(/\n$/, '').split('\n');
+    const out: { start: number; lines: string[] }[] = [];
+    for (let start = 0; start < lines.length; start += CODE_CHUNK) {
+      out.push({ start, lines: lines.slice(start, start + CODE_CHUNK) });
+    }
+    return out;
+  }, [text]);
   useEffect(() => marked.current?.scrollIntoView({ block: 'center' }), [line, text]);
   return (
     <div className="viewer-code" role="document">
-      {lines.map((content, index) => (
-        <div key={index} ref={index + 1 === line ? marked : undefined} className={`code-line${index + 1 === line ? ' at' : ''}`}>
-          <span className="code-n">{index + 1}</span>
-          <span className="code-t">{content || ' '}</span>
+      {chunks.map((chunk) => (
+        <div key={chunk.start} className="code-chunk">
+          {chunk.lines.map((content, offset) => {
+            const number = chunk.start + offset + 1;
+            return (
+              <div key={number} ref={number === line ? marked : undefined} className={`code-line${number === line ? ' at' : ''}`}>
+                <span className="code-n">{number}</span>
+                <span className="code-t">{content || ' '}</span>
+              </div>
+            );
+          })}
         </div>
       ))}
     </div>
@@ -333,7 +349,12 @@ function startPdfWorker(pdfjs: typeof import('pdfjs-dist'), worker: string | und
   pdfWorker ??= (async () => {
     try {
       const code = await (await fetch(worker)).text();
-      pdfjs.GlobalWorkerOptions.workerPort = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), { type: 'module' });
+      const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      try {
+        pdfjs.GlobalWorkerOptions.workerPort = new Worker(url, { type: 'module' });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
     } catch {
       pdfjs.GlobalWorkerOptions.workerSrc = worker;
     }
@@ -341,7 +362,7 @@ function startPdfWorker(pdfjs: typeof import('pdfjs-dist'), worker: string | und
   return pdfWorker;
 }
 
-/** A PDF, page by page, drawn by pdf.js (bundled with Relay, loaded only when a PDF is shown). */
+/** A PDF, rendered lazily page by page as pages scroll into view (off-screen canvases released, worker/document destroyed on unmount). */
 function Pdf({ src, worker }: { src: string; worker?: string }) {
   const holder = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -354,27 +375,109 @@ function Pdf({ src, worker }: { src: string; worker?: string }) {
       return;
     }
     target.replaceChildren();
+    let loadingTask: { destroy(): Promise<void> } | undefined;
+    let doc: { numPages: number; getPage(n: number): Promise<any>; destroy(): Promise<void> } | undefined;
+    let observer: IntersectionObserver | undefined;
+    const tasks = new Map<number, { cancel(): void }>();
+    const rendered = new Set<number>();
+
+    const releaseCanvas = (canvas: HTMLCanvasElement, pageNum: number) => {
+      tasks.get(pageNum)?.cancel();
+      tasks.delete(pageNum);
+      rendered.delete(pageNum);
+      canvas.width = 0;
+      canvas.height = 0;
+    };
+
     void (async () => {
       try {
         const pdfjs = await import(/* webpackChunkName: "pdf" */ 'pdfjs-dist');
         await startPdfWorker(pdfjs, worker);
-        const document = await pdfjs.getDocument({ url: src, isEvalSupported: false }).promise;
         if (cancelled) {
           return;
         }
-        setPages(document.numPages);
+        const task = pdfjs.getDocument({ url: src, isEvalSupported: false });
+        loadingTask = task;
+        const loaded = await task.promise;
+        if (cancelled) {
+          void loaded.destroy();
+          return;
+        }
+        doc = loaded;
+        setPages(loaded.numPages);
+        const total = Math.min(loaded.numPages, 300);
         const width = Math.max(320, target.clientWidth - 24);
-        for (let number = 1; number <= Math.min(document.numPages, 300) && !cancelled; number++) {
-          const page = await document.getPage(number);
-          const base = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: (width / base.width) * zoom * (window.devicePixelRatio || 1) });
+        const dpr = window.devicePixelRatio || 1;
+        // Read page 1's aspect ratio for initial placeholder sizing so scrolling stays stable
+        const first = await loaded.getPage(1);
+        if (cancelled) {
+          return;
+        }
+        const firstBase = first.getViewport({ scale: 1 });
+        const cssWidth = width * zoom;
+        const defaultHeight = Math.round((firstBase.height / firstBase.width) * cssWidth);
+
+        const canvases = new Map<number, HTMLCanvasElement>();
+        const renderPage = async (pageNum: number) => {
+          if (cancelled || !doc || rendered.has(pageNum)) {
+            return;
+          }
+          const canvas = canvases.get(pageNum);
+          if (!canvas) {
+            return;
+          }
+          rendered.add(pageNum);
+          try {
+            const page = await doc.getPage(pageNum);
+            if (cancelled || !rendered.has(pageNum)) {
+              return;
+            }
+            const base = page.getViewport({ scale: 1 });
+            const viewport = page.getViewport({ scale: (width / base.width) * zoom * dpr });
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            canvas.style.width = `${viewport.width / dpr}px`;
+            canvas.style.height = `${viewport.height / dpr}px`;
+            const renderTask = page.render({ canvas, canvasContext: canvas.getContext('2d') as CanvasRenderingContext2D, viewport });
+            tasks.set(pageNum, renderTask);
+            await renderTask.promise;
+            tasks.delete(pageNum);
+          } catch {
+            tasks.delete(pageNum);
+            rendered.delete(pageNum);
+          }
+        };
+
+        for (let number = 1; number <= total; number++) {
           const canvas = window.document.createElement('canvas');
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          canvas.style.width = `${viewport.width / (window.devicePixelRatio || 1)}px`;
           canvas.className = 'pdf-page';
+          canvas.dataset.page = String(number);
+          canvas.style.width = `${cssWidth}px`;
+          canvas.style.height = `${defaultHeight}px`;
           target.appendChild(canvas);
-          await page.render({ canvas, canvasContext: canvas.getContext('2d') as CanvasRenderingContext2D, viewport }).promise;
+          canvases.set(number, canvas);
+        }
+
+        if (typeof IntersectionObserver !== 'undefined') {
+          observer = new IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) {
+                const canvas = entry.target as HTMLCanvasElement;
+                const pageNum = Number(canvas.dataset.page);
+                if (entry.isIntersecting) {
+                  void renderPage(pageNum);
+                } else if (rendered.has(pageNum)) {
+                  releaseCanvas(canvas, pageNum);
+                }
+              }
+            },
+            { rootMargin: '400px 0px' },
+          );
+          canvases.forEach((canvas) => observer?.observe(canvas));
+        } else {
+          for (let number = 1; number <= total && !cancelled; number++) {
+            await renderPage(number);
+          }
         }
       } catch {
         if (!cancelled) {
@@ -384,6 +487,20 @@ function Pdf({ src, worker }: { src: string; worker?: string }) {
     })();
     return () => {
       cancelled = true;
+      observer?.disconnect();
+      tasks.forEach((task) => task.cancel());
+      tasks.clear();
+      rendered.clear();
+      target.querySelectorAll('canvas').forEach((canvas) => {
+        canvas.width = 0;
+        canvas.height = 0;
+      });
+      target.replaceChildren();
+      if (doc) {
+        void doc.destroy();
+      } else if (loadingTask) {
+        void loadingTask.destroy();
+      }
     };
   }, [src, worker, zoom]);
   return (
