@@ -30,7 +30,7 @@ import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outco
 import { AcpAdapter } from './acp/session/AcpAdapter';
 import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
-import { homedSpawner, NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
+import { homedSpawner, NodeProcessInspector, NodeProcessSpawner, STARTED_BY, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
 import { SessionManager, type AgentSettings, type NextRoute, type SessionRoute } from './sessions/SessionManager';
 import { riskOf, type RiskRules, type Tier } from './review/risk';
@@ -209,7 +209,7 @@ export interface RuntimeDeps {
   profilesHome?: string;
   /**
    * The Relay home this Relay is (`RELAY_HOME`, else ~/.relay; left out: read so). Every process it starts carries it
-   * (`RELAY_HOME`), every process and chat it records is marked with it, and at start it acts only on what is its own:
+   * (`RELAY_STARTED_BY`), every process and chat it records is marked with it, and at start it acts only on what is its own:
    * a store copied from another home holds that home's processes, chats and copies, which this Relay never ends,
    * continues or removes (2026-12-01).
    */
@@ -590,7 +590,9 @@ export class Runtime {
       mcpServersFor: (session) => [
         ...(deps.mcpServersFor?.(session) ?? []),
         ...(deps.mcpServer && this.toolServer.listening
-          ? [{ name: 'relay', command: deps.mcpServer.command, args: [deps.mcpServer.script], env: { ...(deps.mcpServer.env ?? {}), RELAY_URL: this.toolServer.url, RELAY_TOKEN: this.toolServer.token, RELAY_CALLER: session.id } }]
+          ? // (its pid is recorded when it says hello: it carries this home as everything Relay starts does, since an AI
+            // tool may start it with only a few of its own variables)
+            [{ name: 'relay', command: deps.mcpServer.command, args: [deps.mcpServer.script], env: { ...(deps.mcpServer.env ?? {}), RELAY_URL: this.toolServer.url, RELAY_TOKEN: this.toolServer.token, RELAY_CALLER: session.id, [STARTED_BY]: this.relayHome } }]
           : []),
       ],
       adapterFor: (session, sink) => {
@@ -658,7 +660,8 @@ export class Runtime {
       activity: () => this.git,
       ask: (folder, text) => this.askAside(deps, folder, text),
       testSlots: deps.testSlots,
-      quiet: () => this.quietStart,
+      // (and in a store of another Relay home's: its project's baseline and spare copy are that Relay's)
+      quiet: () => this.startsNothing,
     });
     this.usage = new UsageService({
       core: this.core,
@@ -787,7 +790,7 @@ export class Runtime {
       askLead: async (project, text, title) => {
         const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
         const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
-        if (!agent || this.quietStart) {
+        if (!agent || this.startsNothing) {
           return;
         }
         const opened = await this.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: project });
@@ -1526,6 +1529,9 @@ export class Runtime {
       'knowledge.upkeep': async (params) => {
         if (this.quietStart) {
           return refuse('conflict', 'Relay was started to start no AI tool by itself (RELAY_NO_PROBE)');
+        }
+        if (this.othersStore) {
+          return refuse('conflict', 'this project\'s store was made by another Relay: its knowledge is that Relay\'s to build');
         }
         const session = await this.upkeep.startAlone(params.task as UpkeepTask, params.cwd);
         return session ? { sessionId: session.id } : refuse('conflict', 'the agent for this knowledge task could not be started');
@@ -2623,12 +2629,14 @@ export class Runtime {
    * it writes is half written): it is done a moment after, when things move again.
    */
   async keepRelayFolder(): Promise<void> {
-    if (!this.worktrees || this.sessions.closing) {
+    // (never in a store of another Relay home's: its projects and copies are that Relay's to commit in)
+    if (!this.worktrees || this.sessions.closing || this.othersStore) {
       return;
     }
     const projects = new Set([...this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project), ...this.openProjects()]);
     for (const worktree of this.worktrees.list()) {
-      if (worktree.state !== 'ready') {
+      // (and never in another Relay's copy, whatever store records it)
+      if (worktree.state !== 'ready' || !this.worktrees.ours(worktree)) {
         continue;
       }
       projects.add(worktree.repoRoot);
@@ -3228,7 +3236,7 @@ export class Runtime {
   private async askAside(deps: RuntimeDeps, folder: string, text: string): Promise<string | undefined> {
     const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
     const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
-    if (!agent || this.quietStart) {
+    if (!agent || this.startsNothing) {
       return undefined;
     }
     const opened = await this.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: folder, internal: true, lookOnly: true });
@@ -3412,7 +3420,7 @@ export class Runtime {
    * not say is the owner's to carry on, from its card.
    */
   async carryOnWhenLimitsReset(): Promise<void> {
-    if (this.stopping || this.quietStart) {
+    if (this.stopping || this.startsNothing) {
       return;
     }
     const now = this.core.clock.now();
@@ -3428,6 +3436,17 @@ export class Runtime {
   /** Whether Relay is still holding back from starting anything by itself (a quiet start, before the owner's first message). */
   get quiet(): boolean {
     return this.quietStart;
+  }
+
+  /**
+   * Whether Relay starts nothing in a project by itself now: no agent, no test run, no commit. A quiet start, until the
+   * owner's first message; a store of another Relay home's (`ownStore`), for the whole run, since its projects, chats
+   * and copies are that Relay's. Without it a store held at its start still had its timers run the project's full
+   * tests in that Relay's project folder, carry on the chats a usage limit stopped, and start Lead there for a project
+   * being added (2026-12-01).
+   */
+  private get startsNothing(): boolean {
+    return this.quietStart || this.othersStore;
   }
 
   /** How many chats have a reply under way or are being started. */
@@ -3862,7 +3881,7 @@ export class Runtime {
     void this.product.lookAgainAll().catch(() => undefined);
     // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
     const time = () => {
-      if (this.quietStart) {
+      if (this.startsNothing) {
         return;
       }
       for (const { project } of this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices')) {

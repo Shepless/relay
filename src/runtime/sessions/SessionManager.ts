@@ -543,8 +543,9 @@ export class SessionManager {
       const failed = journal.setSessionState(session.id, 'failed');
       return failed.ok ? refuse('conflict', problem) : failed;
     }
-    const foreign = !!earlier && !internal && this.deps.home?.owns(session) === false;
-    if (foreign) {
+    // (a chat of Relay's own too: never that Relay's conversation, though nothing is said in it)
+    const foreign = !!earlier && this.deps.home?.owns(session) === false;
+    if (foreign && !internal) {
       this.notOwnConversation(session);
     }
     // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)

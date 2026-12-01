@@ -36,7 +36,8 @@ export interface NewCoreDeps {
   testSlots?: TestSlots;
   /**
    * A quiet start (RELAY_NO_PROBE=1, a throwaway copy for a screenshot): a project's flag is kept, but nothing is run or
-   * copied for it by itself (no baseline, no spare copy) until the quiet start is lifted, when `start` looks again.
+   * copied for it by itself (no baseline, no spare copy) until the quiet start is lifted, when `start` looks again. And
+   * a store of another Relay home's, for the whole run (`Runtime.startsNothing`).
    */
   quiet?(): boolean;
 }
@@ -542,6 +543,11 @@ export class NewCore {
     if (under) {
       return under;
     }
+    // (Relay starts nothing by itself (`quiet`): a quiet start until the owner writes, a store of another Relay home's
+    // for the whole run. A baseline makes a copy in the project's own git: whoever asks, it is not run then)
+    if (this.deps.quiet?.()) {
+      return Promise.resolve(this.baselineOf(key) ?? { state: 'none', running: false, recipe: null, at: null, tookMs: null, commit: null, tail: null, missing: [], hooks: [] });
+    }
     const run = this.baselineNow(key).finally(() => {
       this.running.delete(key);
       this.changed(key);
@@ -560,6 +566,9 @@ export class NewCore {
     const key = real(project);
     if (!this.on(key) || !this.deps.home) {
       return { problem: 'Relay\'s new core is not on for this project, so it has no recipe for building and testing it to change.', baseline: undefined };
+    }
+    if (this.deps.quiet?.()) {
+      return { problem: 'Relay is starting nothing by itself in this project now (a quiet start, or a store another Relay made), so the recipe could not be tried.', baseline: undefined };
     }
     while (this.running.has(key)) {
       await this.running.get(key)?.catch(() => undefined);
@@ -943,7 +952,8 @@ export class NewCore {
    */
   spare(project: string): void {
     const key = real(project);
-    if (this.stopped || !this.deps.home || !this.on(key) || !this.passing(key)) {
+    // (nor a spare copy, while Relay starts nothing by itself)
+    if (this.stopped || !this.deps.home || !this.on(key) || !this.passing(key) || this.deps.quiet?.()) {
       return;
     }
     const under = this.sparing.get(key);

@@ -51,7 +51,7 @@ export interface ProcessInspector {
    */
   browsers?(home: string, copies?: string): FoundBrowser[];
   /**
-   * Whether the live process carries this Relay home in its environment (`RELAY_HOME`, which every process Relay starts
+   * Whether the live process carries this Relay home in its environment (`STARTED_BY`, which every process Relay starts
    * is given: `homedSpawner`). True when it does; false when its environment was read and names another home;
    * undefined when that cannot be told (its environment cannot be read, or names no home): never taken for this home's.
    */
@@ -59,17 +59,24 @@ export interface ProcessInspector {
 }
 
 /**
- * The one way Relay starts a process: given `RELAY_HOME`, the Relay home that started it, in its environment. At the
+ * The variable that names the Relay home that started a process. Not `RELAY_HOME`, which says where a Relay keeps its
+ * own things: given that, a Relay an agent starts with only `HOME` moved (a throwaway one) would take the owner's
+ * home for its own, and end the owner's agents as its own at its start.
+ */
+export const STARTED_BY = 'RELAY_STARTED_BY';
+
+/**
+ * The one way Relay starts a process: given `STARTED_BY`, the Relay home that started it, in its environment. At the
  * next start a process is ended only when it still carries that home (`ProcessRegistry.reconcile`), so a Relay
  * started on a copy of another home's store never ends that home's processes by their pids (2026-12-01).
  */
 export function homedSpawner(spawner: ProcessSpawner, home: string): ProcessSpawner {
-  return { spawn: (spec) => spawner.spawn({ ...spec, env: { ...(spec.env ?? {}), RELAY_HOME: home } }) };
+  return { spawn: (spec) => spawner.spawn({ ...spec, env: { ...(spec.env ?? {}), [STARTED_BY]: home } }) };
 }
 
 /** Whether an environment, as `KEY=value` entries, names this home: true, false (another), or undefined (none). */
 export function homeIn(entries: string[], home: string): boolean | undefined {
-  const named = entries.filter((entry) => entry.startsWith('RELAY_HOME=')).map((entry) => entry.slice('RELAY_HOME='.length));
+  const named = entries.filter((entry) => entry.startsWith(`${STARTED_BY}=`)).map((entry) => entry.slice(STARTED_BY.length + 1));
   return named.length ? named.at(-1) === home : undefined;
 }
 
@@ -228,11 +235,11 @@ export class NodeProcessInspector implements ProcessInspector {
     // end or by the next entry)
     const ps = spawnSync('ps', ['-E', '-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
     const line = ps.status === 0 ? ps.stdout.replace(/\n+$/, '') : '';
-    if (!line.includes(' RELAY_HOME=')) {
+    const entry = ` ${STARTED_BY}=`;
+    if (!line.includes(entry)) {
       return undefined;
     }
-    const at = line.lastIndexOf(' RELAY_HOME=');
-    const rest = line.slice(at + ' RELAY_HOME='.length);
+    const rest = line.slice(line.lastIndexOf(entry) + entry.length);
     return rest === home || (rest.startsWith(`${home} `) && /^ [A-Za-z_][A-Za-z0-9_]*=/.test(rest.slice(home.length)));
   }
 

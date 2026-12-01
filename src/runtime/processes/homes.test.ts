@@ -2,8 +2,8 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { StoreCore } from '../store/StoreCore';
-import { TestWorld } from '../testing/harness';
-import { homedSpawner, homeIn, NodeProcessInspector, NodeProcessSpawner, type ChildHandle } from './ProcessSpawner';
+import { ScriptedCommands, TestWorld } from '../testing/harness';
+import { homedSpawner, homeIn, NodeProcessInspector, NodeProcessSpawner, STARTED_BY, type ChildHandle, type SpawnSpec } from './ProcessSpawner';
 
 // (asks the process table, so a process that has exited but is not yet reaped does not count as alive)
 const alive = (pid: number) => new NodeProcessInspector().inspect(pid) !== undefined;
@@ -48,20 +48,28 @@ suite('A Relay acts only on what its own home started', function () {
   };
 
   test('the environment names the home a process was started by: whole entries only, the last one counts', () => {
-    assert.equal(homeIn(['PATH=/bin', 'RELAY_HOME=/a/b'], '/a/b'), true);
-    assert.equal(homeIn(['RELAY_HOME=/a/b/c'], '/a/b'), false);
-    assert.equal(homeIn(['RELAY_HOME=/a', 'RELAY_HOME=/a/b'], '/a/b'), true);
+    assert.equal(homeIn(['PATH=/bin', 'RELAY_STARTED_BY=/a/b'], '/a/b'), true);
+    assert.equal(homeIn(['RELAY_STARTED_BY=/a/b/c'], '/a/b'), false);
+    assert.equal(homeIn(['RELAY_STARTED_BY=/a', 'RELAY_STARTED_BY=/a/b'], '/a/b'), true);
     assert.equal(homeIn(['PATH=/bin'], '/a/b'), undefined);
+    // (RELAY_HOME says where a Relay keeps its things, not who started a process)
+    assert.equal(homeIn(['RELAY_HOME=/a/b'], '/a/b'), undefined);
   });
 
   test('every process Relay starts carries its home, and the live process is read for it', async () => {
     const home = path.join(first.dir, 'home a');
-    const child = homedSpawner(new NodeProcessSpawner(), home).spawn({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], shell: 'none', env: { RELAY_HOME: '/somewhere/else' } });
+    const child = homedSpawner(new NodeProcessSpawner(), home).spawn({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], shell: 'none', env: { [STARTED_BY]: '/somewhere/else', RELAY_HOME: home } });
     children.push(child);
     await new Promise((resolve) => setTimeout(resolve, 200));
     const inspector = new NodeProcessInspector();
     assert.equal(inspector.carriesHome(child.pid, home), true, 'its home, though the caller gave another and it has a space in it');
     assert.equal(inspector.carriesHome(child.pid, path.join(first.dir, 'home')), false);
+  });
+
+  test('what Relay starts is not given RELAY_HOME: a Relay an agent starts with only HOME moved keeps a home of its own, not the owner\'s', () => {
+    const given: SpawnSpec[] = [];
+    homedSpawner({ spawn: (spec) => (given.push(spec), {} as ChildHandle) }, '/Users/owner/.relay').spawn({ command: 'agent', args: [], shell: 'none', env: { A: '1' } });
+    assert.deepEqual(given.map((spec) => spec.env), [{ A: '1', [STARTED_BY]: '/Users/owner/.relay' }]);
   });
 
   test('a store copied into a second home: a live process of the first home is never signalled by the second\'s start, nor when its chat closes there; the first home still ends its own at its next start', async () => {
@@ -107,6 +115,9 @@ suite('A Relay acts only on what its own home started', function () {
     const theirs = a.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: first.dir });
     a.journal.setRunnerInfo(theirs.id, { runnerSessionId: 'conversation-of-home-a', runner: { home: path.resolve(first.relayHome as string) } });
     a.journal.setSessionState(theirs.id, 'stopped');
+    const theirsInternal = a.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: first.dir, internal: true });
+    a.journal.setRunnerInfo(theirsInternal.id, { runnerSessionId: 'internal-of-home-a', runner: { home: path.resolve(first.relayHome as string) } });
+    a.journal.setSessionState(theirsInternal.id, 'stopped');
     const copy = path.join(first.dir, 'worktrees', 'project', 'slice-01');
     fs.mkdirSync(copy, { recursive: true });
     fs.writeFileSync(path.join(copy, 'work.txt'), 'the first home\'s work');
@@ -136,11 +147,51 @@ suite('A Relay acts only on what its own home started', function () {
     assert.equal(now?.runner?.home, path.resolve(second.relayHome as string));
     assert.equal(second.warnings('session.other_home').length, 1);
     assert.ok(b.journal.listItems(theirs.id).some((item) => item.kind === 'notice' && /^This chat was started by another Relay/.test(String(item.payload.text))));
+    // (a chat of Relay's own, too: never on that home's conversation, and nothing said in it)
+    assert.equal((await b.sessions.resume(theirsInternal.id)).ok, true);
+    assert.notEqual(b.journal.getSession(theirsInternal.id)?.runnerSessionId, 'internal-of-home-a');
+    assert.equal(b.journal.listItems(theirsInternal.id).filter((item) => item.kind === 'notice').length, 0);
     // (a chat of this home's own picks its conversation up as ever)
     const ours = b.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: second.dir });
     b.journal.setRunnerInfo(ours.id, { runnerSessionId: 'conversation-of-home-b', runner: { home: path.resolve(second.relayHome as string) } });
     b.journal.setSessionState(ours.id, 'stopped');
     assert.equal((await b.sessions.resume(ours.id)).ok, true);
     assert.equal(b.journal.getSession(ours.id)?.runnerSessionId, 'conversation-of-home-b');
+  });
+
+  test('a store copied into a second home starts nothing there by itself, for the whole run, even once the owner writes: no baseline or spare copy in the project\'s git, no test run, no knowledge upkeep, no Lead asked aside, no carry-on after a limit', async () => {
+    const a = first.open();
+    await a.start();
+    a.close();
+    copyStore();
+    const real = new NodeProcessSpawner();
+    const started: string[] = [];
+    second.spawner = { spawn: (spec) => (started.push(spec.command), real.spawn(spec)) };
+    const commands = new ScriptedCommands([{ code: 0 }]);
+    second.commands = commands;
+    const b = second.open();
+    await b.start();
+    assert.equal(second.warnings('runtime.store_of_another_home').length, 1);
+    const holdsBack = async () => {
+      await b.newCore.set(first.dir, true);
+      assert.equal(b.newCore.on(first.dir), true, 'its flag is kept');
+      assert.equal((await b.newCore.runBaseline(first.dir)).running, false);
+      assert.equal((await b.newCore.saveRecipe(first.dir, { install: [], test: 'npm test', link: [], copy: [], ports: [], data: [] } as unknown as Parameters<typeof b.newCore.saveRecipe>[1])).baseline, undefined);
+      b.newCore.spare(first.dir);
+      const upkeep = await b.request('knowledge.upkeep', { cwd: first.dir, task: { topic: 'ingest', kind: 'quick', agent: 'Lead', title: 'Knowledge: quick check of Ingest', spec: 'Check it.', dir: '.relay/knowledge' } });
+      assert.equal(upkeep.ok, false);
+      assert.equal(await b.askLead(first.dir, 'Look at this.'), undefined);
+      await b.carryOnWhenLimitsReset();
+      await b.keepRelayFolder();
+      assert.deepEqual([second.events('baseline.started').length, second.events('spare.ready').length], [0, 0]);
+      assert.deepEqual(commands.calls, [], 'no command was run');
+      assert.deepEqual(b.journal.listInternalSessions(), [], 'no chat of Relay\'s own was opened');
+    };
+    await holdsBack();
+    assert.deepEqual(started, [], 'no process was started');
+    // The owner writes: the agent they wrote to starts, and the store is still held
+    assert.equal((await b.request('session.start', { agentName: 'Lead', cwd: second.dir, text: 'hello' })).ok, true);
+    assert.ok(started.length > 0, 'the agent the owner wrote to is started');
+    await holdsBack();
   });
 });

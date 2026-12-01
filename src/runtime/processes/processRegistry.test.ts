@@ -2,7 +2,7 @@ import type { ChildHandle } from './ProcessSpawner';
 import * as assert from 'node:assert/strict';
 import { TestWorld } from '../testing/harness';
 import { ProcessRegistry } from './ProcessRegistry';
-import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector } from './ProcessSpawner';
+import { homedSpawner, NodeProcessInspector, NodeProcessSpawner, type ProcessInspector } from './ProcessSpawner';
 
 // (asks the process table, so a process that has exited but is not yet reaped does not count as alive)
 const alive = (pid: number) => new NodeProcessInspector().inspect(pid) !== undefined;
@@ -120,7 +120,8 @@ suite('Process ownership', function () {
   test('a real orphan left by an earlier host is killed on the next start; a live process that is not ours is left alone', async () => {
     const first = world.open();
     const session = first.journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
-    const orphan = new NodeProcessSpawner().spawn({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], shell: 'none' });
+    // (started as Relay starts everything: carrying its home, by which the next start knows it for its own)
+    const orphan = homedSpawner(new NodeProcessSpawner(), first.relayHome).spawn({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], shell: 'none' });
     assert.ok(first.processes.track(orphan, session.id));
     // This test's own process, recorded with a start time that is not its own: alive, but not provably ours
     const mine = new NodeProcessInspector().inspect(process.pid);

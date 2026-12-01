@@ -173,7 +173,7 @@ export class ProcessRegistry {
   /**
    * Run on activation. A recorded process that is still alive is an orphan only if its pid and its
    * start time (to the second) both match the record, its record is this Relay home's, and the live process carries
-   * this home in its environment (`RELAY_HOME`, given to everything Relay starts); only those are killed. Anything
+   * this home in its environment (`RELAY_STARTED_BY`, given to everything Relay starts); only those are killed. Anything
    * else is reported, not touched: a Relay started on a copy of another home's store (2026-12-01, a throwaway one on a
    * copy of wan-editor's) ended the owner's live agents by the pids it read there. The command is not compared: a
    * runner started through the user's login shell and npx renames itself as it starts (`zsh -l -c …` → `npm exec …`),
