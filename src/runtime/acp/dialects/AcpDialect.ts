@@ -23,4 +23,9 @@ export interface AcpDialect {
   modes?: Partial<Record<'read' | 'auto' | 'ask', string[]>>;
   /** For a subagent's own updates: the tool call that started it. */
   parentCallId?(update: Record<string, unknown>): string | undefined;
+  /**
+   * The runner ends the whole reply when a permission it asked for is refused, saying nothing after it (measured:
+   * Antigravity). Relay then tells the chat what was refused and why, once, so it carries on (`SessionManager`).
+   */
+  endsTurnOnReject?: boolean;
 }

@@ -313,6 +313,36 @@ suite('Lead only reads, on every AI tool', function () {
     assert.equal((await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir })).ok, false);
     assert.equal(world.events('session.read_only_not_held').length, 2);
   });
+
+  test('on Antigravity, which ends the whole reply when a step is refused, Lead is told what was refused and carries on; once in a row; a tool that goes on after a refusal is told nothing', async () => {
+    agySays('request-review');
+    // (a follow-up that is itself ended by a refusal: not followed again)
+    world.agents.Lead.onMail = [{ permission: { id: 'again', ...agyAsks('python3 x.py'), endsOnReject: true } }];
+    runtime = world.open();
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    assert.equal(runtime.journal.getSession(lead.id)?.runnerKind, 'antigravity');
+    const command = 'for f in a b; do echo "$f" > /tmp/out.txt; done';
+    value(runtime.sessions.send(lead.id, { source: 'user', text: script({ permission: { id: 'p1', ...agyAsks(command), endsOnReject: true } }, { say: 'never said' }) }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await runtime.sessions.settled(lead.id);
+    const turns = runtime.journal.listTurns(lead.id);
+    assert.deepEqual(turns.map((turn) => [turn.source, turn.state]), [['user', 'ended'], ['system', 'ended']]);
+    const told = runtime.journal.listItems(lead.id).find((item) => item.turnId === turns[1].id && item.kind === 'user_message');
+    assert.equal(told?.payload.text, `[refused] Relay refused \`${command}\`: this chat may only read, and a shell command that might write is refused. That ended your reply part-way. Carry on with what you were doing without it: read files with your file tools or Relay's tools instead.`);
+    assert.equal(world.events('session.refusal_followed').length, 1);
+    // (its reply to that was refused too, and ended: left for the owner, not told again)
+    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question').map((item) => [item.turnId === turns[1].id, item.payload.refused]), [[false, 'read_only'], [true, 'read_only']]);
+    // A tool that goes on after a refusal (Claude Code, Codex) says what it does next itself: nothing is sent
+    world.routeFor = undefined;
+    world.agents.Lead.onMail = undefined;
+    const other = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    assert.equal(runtime.journal.getSession(other.id)?.runnerKind, 'generic');
+    value(runtime.sessions.send(other.id, { source: 'user', text: script({ permission: { id: 'p2', title: 'rm -rf build', kind: 'execute', command: 'rm -rf build', endsOnReject: true } }) }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await runtime.sessions.settled(other.id);
+    assert.deepEqual(runtime.journal.listTurns(other.id).map((turn) => turn.source), ['user']);
+    assert.equal(world.events('session.refusal_followed').length, 1);
+  });
 });
 
 suite('The card says what the record says', () => {

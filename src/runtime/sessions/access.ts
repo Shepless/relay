@@ -87,6 +87,8 @@ const WRITING_FLAGS: Record<string, RegExp> = {
   sort: /^(-o.*|--output.*)$/,
   tree: /^-o$/,
 };
+/** The shell's words that lead into a command of a loop or a condition: what follows is checked as any command is. */
+const SHELL_LEADS: ReadonlySet<string> = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!']);
 /** What git does that only reads. */
 const GIT_READS: ReadonlySet<string> = new Set(['log', 'status', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'grep', 'describe', 'shortlog', 'cat-file', 'rev-list', 'merge-base', 'reflog', 'whatchanged', 'name-rev', 'for-each-ref', 'show-ref', 'var', 'help', 'version']);
 /** What docker does that only reads. */
@@ -214,9 +216,25 @@ export function readsOnly(line: string): boolean {
   if (!commands || !commands.length) {
     return false;
   }
-  return commands.every(({ words, redirects }) => {
+  return commands.every(({ words: said, redirects }) => {
     if (!redirects.every(harmless)) {
       return false;
+    }
+    // The shell's own words around a command (2026-11-30: Lead's `for f in …; do echo; head -n 45 "$f"; done` was
+    // refused as if `for`, `do` and `done` were commands): `do`, `then`, `else`, `elif`, `if`, `while`, `until` and `!`
+    // lead into a command, checked as any is; `for NAME in WORDS` runs nothing; `done` and `fi` alone end one
+    let words = said;
+    while (words.length && SHELL_LEADS.has(words[0])) {
+      words = words.slice(1);
+    }
+    if (!words.length) {
+      return true;
+    }
+    if (words[0] === 'for') {
+      return /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[1] ?? '') && (words.length === 2 || words[2] === 'in');
+    }
+    if (words[0] === 'done' || words[0] === 'fi') {
+      return words.length === 1;
     }
     // (variables set for it, or on their own: `M=/a/b; cat $M/x`)
     const rest = words.slice(words.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)));

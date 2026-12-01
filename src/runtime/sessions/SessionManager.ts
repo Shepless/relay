@@ -170,6 +170,10 @@ interface Live {
   freshTried?: boolean;
   /** Files it wrote in the project folder in its last reply, moved into its own copy: it is told at the start of its next prompt. */
   wroteOutside?: { project: string; files: string[] };
+  /** What Relay refused in the reply under way (the last of it): on a runner that ends its reply at a refusal, the chat is told after (`followRefusal`). */
+  refused?: { turnId: string; questionId: string; what: string };
+  /** The turn Relay sent to tell it what was refused: one ended by a refusal again is not followed again (once in a row). */
+  refusalTold?: string;
   pumping: Promise<void> | undefined;
   closing: boolean;
   /** The runner's process has ended. */
@@ -1699,6 +1703,46 @@ export class SessionManager {
         await this.handOver(sessionId, live, 'relay');
         return;
       }
+      this.followRefusal(sessionId, live, next);
+    }
+  }
+
+  /**
+   * A chat with the owner (Lead's, or another chat of theirs) on a runner that ends its whole reply when a step of it is
+   * refused (`endsTurnOnReject`: Antigravity): when Relay refused something in the reply that just ended, and nothing
+   * was said after it, the chat is told what was refused and why, and to carry on without it. Otherwise it sat silent
+   * with its work half done (2026-11-30: Lead's overnight request, dropped at a refused shell read). Once in a row: a
+   * reply to that message ended by a refusal again is left for the owner. Not a helper on a task (its job notices a
+   * reply that ended short), nor a reply the owner stopped, nor when something else already waits to be sent.
+   */
+  private followRefusal(sessionId: string, live: Live, turn: Turn): void {
+    const { journal, log } = this.deps;
+    const refused = live.refused?.turnId === turn.id ? live.refused : undefined;
+    live.refused = undefined;
+    const again = live.refusalTold === turn.id;
+    live.refusalTold = undefined;
+    const session = journal.getSession(sessionId);
+    if (!refused || again || !session || session.dispatchId || journal.isInternal(sessionId) || !dialectFor(session.runnerKind).endsTurnOnReject) {
+      return;
+    }
+    const ended = journal.getTurn(turn.id);
+    if (ended?.state !== 'ended' || ended.stopReason !== 'end_turn' || live.held || live.closing || live.gone || this.frozen || this.live.get(sessionId) !== live || journal.queuedTurns(sessionId).length) {
+      return;
+    }
+    const items = journal.listTurnItems(turn.id);
+    const at = items.findIndex((item) => item.itemId === refused.questionId);
+    if (at < 0 || items.slice(at + 1).some((item) => item.kind === 'assistant_message')) {
+      return;
+    }
+    const what = refused.what.length > 300 ? `${refused.what.slice(0, 300)}…` : refused.what;
+    const told = this.record(sessionId, {
+      source: 'system',
+      from: 'Relay',
+      text: `[refused] Relay refused \`${what}\`: this chat may only read, and a shell command that might write is refused. That ended your reply part-way. Carry on with what you were doing without it: read files with your file tools or Relay's tools instead.`,
+    });
+    if (told.ok) {
+      live.refusalTold = told.value.id;
+      log.info('session.refusal_followed', { sessionId, turnId: turn.id });
     }
   }
 
@@ -2352,6 +2396,9 @@ export class SessionManager {
             this.deps.log.info(more.refused ? 'question.refused' : 'question.allowed', { sessionId, questionId: payload.questionId, reason });
           };
           if (verdict === 'refuse') {
+            if (asking.turnId) {
+              asking.refused = { turnId: asking.turnId, questionId: payload.questionId, what: asked.command ?? payload.title };
+            }
             return settle(payload.options.find((option) => option.kind?.startsWith('reject')), { refused: 'read_only' }, 'read_only');
           }
           const always = payload.options.find((option) => option.kind === 'allow_always');
