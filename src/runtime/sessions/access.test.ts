@@ -90,6 +90,10 @@ suite('What an agent may do', () => {
       'while read line; do echo "$line"; done < list.txt',
       'if [ -f a.md ]; then cat a.md; else echo none; fi',
       'ls *.md | while read f; do tail -n 5 "$f"; done',
+      // (an input redirect's file, quoted, with what the shell reads in it)
+      'cat < "a;b c.txt" | head -n 3',
+      'while read l; do echo "$l"; done <\'my list.txt\'',
+      'cat <&3',
     ];
     const writes = [
       'echo probe > made.txt',
@@ -131,6 +135,14 @@ suite('What an agent may do', () => {
       'if true; then echo x > a.txt; fi',
       'for f in *.md; do head "$f"; done > all.txt',
       'cat <> a.txt',
+      // (an input redirect's file is read as the shell reads it: a quote in it never hides a command after it; the
+      // first ran `rm -rf y` in bash while it was taken for two reads)
+      'cat < "a;echo x" ; rm -rf y; echo \'"\' \\\'',
+      'cat < \'a;echo x\' ; rm -rf y; echo "\'" \\"',
+      'cat <> "a b.txt"',
+      'cat < ; rm -rf y',
+      'cat <| rm -rf y',
+      'cat <',
     ];
     assert.deepEqual(reads.filter((line) => !readsOnly(line)), []);
     assert.deepEqual(writes.filter((line) => readsOnly(line)), []);

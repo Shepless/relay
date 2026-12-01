@@ -117,8 +117,17 @@ function commandsOf(line: string): { words: string[]; redirects: Redirect[] }[] 
   let redirects: Redirect[] = [];
   let word = '';
   let quote: '"' | "'" | null = null;
+  // (the input redirect whose file the next word names: read as any word is, quotes and all, then set aside. Cut
+  // short at the first space or `;` instead, `cat < "a;echo x" ; rm -rf y; echo '"' \'` was read as two harmless
+  // commands, quotes shifted by one, and `rm -rf y` hidden inside the second)
+  let input: '<' | '<>' | null = null;
   const endWord = () => {
-    if (word) {
+    if (word && input) {
+      if (input === '<>') {
+        redirects.push({ op: '<>', target: word });
+      }
+      input = null;
+    } else if (word) {
       words.push(word);
     }
     word = '';
@@ -166,23 +175,21 @@ function commandsOf(line: string): { words: string[]; redirects: Redirect[] }[] 
       return null;
     }
     if (char === '<') {
-      // An input redirect (`done < list.txt`, `<&3`) only reads; `<>` opens its file for writing too
+      // An input redirect (`done < list.txt`, `<&3`) only reads; `<>` opens its file for writing too. Its file is the
+      // next word (`input`); one with none before the next operator is not read here
       endWord();
+      if (input) {
+        return null;
+      }
       const writes = line[index + 1] === '>';
       if (writes || line[index + 1] === '&') {
         index++;
       }
-      while (line[index + 1] === ' ') {
-        index++;
-      }
-      let target = '';
-      while (index + 1 < line.length && !/[\s;&|<>]/.test(line[index + 1])) {
-        target += line[++index];
-      }
-      if (writes) {
-        redirects.push({ op: '<>', target });
-      }
+      input = writes ? '<>' : '<';
       continue;
+    }
+    if (input && !word && (char === '>' || char === ';' || char === '|' || char === '&' || char === '\n' || char === '(' || char === ')' || char === '{' || char === '}')) {
+      return null;
     }
     if (char === '>' || (char === '&' && line[index + 1] === '>')) {
       // A redirect: the fd before it, the operator, and where it goes
@@ -228,7 +235,7 @@ function commandsOf(line: string): { words: string[]; redirects: Redirect[] }[] 
     return null;
   }
   endCommand();
-  return out;
+  return input ? null : out;
 }
 
 /**
