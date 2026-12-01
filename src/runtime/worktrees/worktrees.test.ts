@@ -223,7 +223,9 @@ suite('Worktrees', function () {
     assert.equal(merged.merged, true);
     // Asked once, told what the rule said; the same message is not asked for again
     assert.deepEqual(asked.map((one) => [one.message, /not a feat: subject/.test(one.refusal)]), [['Add the tidy step', true]]);
-    assert.deepEqual(git(repo, 'log', '--format=%s', '-2').trim().split('\n'), ['feat: add the tidy step', 'feat: add the tidy step']);
+    // (the merge, and the copy's commit it brought in: read by parent, since `log -2` orders a commit made in the same
+    // second as the one before it either way)
+    assert.deepEqual([git(repo, 'log', '--format=%s', '-1', 'HEAD').trim(), git(repo, 'log', '--format=%s', '-1', 'HEAD^2').trim()], ['feat: add the tidy step', 'feat: add the tidy step']);
 
     // No agent can write one that passes: nothing is committed, and the reason is the rule's own
     trees().reword = async () => 'still wrong';
