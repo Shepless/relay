@@ -626,6 +626,7 @@ export class Runtime {
       activity: () => this.git,
       ask: (folder, text) => this.askAside(deps, folder, text),
       testSlots: deps.testSlots,
+      quiet: () => this.quietStart,
     });
     this.usage = new UsageService({
       core: this.core,

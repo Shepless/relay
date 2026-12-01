@@ -311,6 +311,10 @@ suite('Runtime', () => {
       assert.equal((await runtime.request('usage.refresh', {})).ok, true);
       const upkeep = await runtime.request('knowledge.upkeep', { cwd: world.dir, task: { topic: 'ingest', kind: 'quick', agent: 'Lead', title: 'Knowledge: quick check of Ingest', spec: 'Check it.', dir: '.relay/knowledge' } });
       assert.equal(upkeep.ok, false);
+      // (a project switched to the new core: its flag is kept, and no baseline is run nor copy made by itself)
+      await runtime.newCore.set(world.dir, true);
+      assert.equal(runtime.newCore.on(world.dir), true);
+      assert.deepEqual([world.events('baseline.started').length, world.events('spare.ready').length], [0, 0]);
       assert.deepEqual(started, [], 'no process was started');
       assert.deepEqual(commands.calls, [], 'no command was run');
       assert.deepEqual(runtime.journal.listInternalSessions(), [], 'and no chat of Relay\'s own was opened');
