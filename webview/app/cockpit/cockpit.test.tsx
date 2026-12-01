@@ -82,7 +82,7 @@ suite('Cockpit and agent cards', () => {
     assert.equal(rows.length, 12);
     assert.equal(new Set(rows.map((row) => row[0])).size, 12, 'no two rows read the same');
     // One list, then the open file: its path and Open, with its size not said a second time
-    assert.match(html, /<div class="k-files"><nav class="k-flist" aria-label="Its files"><div class="k-label"><span>Its files<\/span><span>tokens<\/span><\/div><button.*<\/nav><div class="k-fpage"><div class="k-line topic-file-line"><span class="k-hint">current-state\.md<\/span><button[^>]*>Open<\/button><\/div><\/div><\/div>$/);
+    assert.match(html, /<div class="k-tfiles"><nav class="k-flist" aria-label="Its files"><div class="k-label"><span>Its files<\/span><span>tokens<\/span><\/div><button.*<\/nav><div class="k-fpage"><div class="k-line topic-file-line"><span class="k-hint">current-state\.md<\/span><button[^>]*>Open<\/button><\/div><\/div><\/div>$/);
     assert.equal((html.match(/about 1\.2k tokens/g) ?? []).length, 1);
     // A file with no label from the host (an older one) is its path, not its first line
     assert.match(renderToStaticMarkup(<TopicRead topic={{ ...topic, files: files.map(({ label: _label, ...file }) => file) }} settings={topic.settings} onOpenFile={() => undefined} />), /<span class="k-fitem-name">role-qa\.md<\/span>/);

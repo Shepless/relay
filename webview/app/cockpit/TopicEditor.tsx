@@ -156,7 +156,7 @@ export function TopicRead({ bridge, topic, settings, used, onOpenFile, onOpenPat
     <>
       <p className="topic-says">{topicSentences(topic, settings, used).join(' · ')}.</p>
       {many && file ? (
-        <div className="k-files">
+        <div className="k-tfiles">
           <nav className="k-flist" aria-label="Its files">
             <Label end="tokens">Its files</Label>
             {topic.files.map((one) => (

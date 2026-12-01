@@ -1907,7 +1907,9 @@ button.k-file:hover {
   display: flex;
   align-items: center;
   gap: var(--k-s-2);
-  /* (as tall as its small button, with or without one: the four headers line up) */
+  /* (its content as tall as its small button, with or without one, so the four headers line up: content-box, since
+     every box elsewhere counts its padding and border in its height, and then this 24px held them and did nothing) */
+  box-sizing: content-box;
   min-height: 24px;
   padding: var(--k-s-2) var(--k-s-3);
   border-bottom: 1px solid var(--k-line);
@@ -2209,14 +2211,9 @@ button.k-file:hover {
   padding: var(--k-s-4);
   border-left: 1px solid var(--k-line);
 }
-/* (in the narrow column a card takes the width, and a row's title is one line) */
+/* (in the narrow column a card takes the width) */
 .k-side .k-acards {
   grid-template-columns: minmax(0, 1fr);
-}
-.k-side .k-hrow-t {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .k-more {
   display: flex;
@@ -2555,10 +2552,16 @@ button.k-acard-title:hover {
   align-items: center;
   gap: var(--k-s-2);
   min-width: 0;
+  color: var(--k-fg);
+}
+/* (the title's words in a span of their own: an ellipsis never reaches the bare text of a flex row, which was cut
+   mid-word) */
+.k-hrow-tx {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--k-fg);
 }
 .k-hrow-n {
   flex: none;
@@ -2566,8 +2569,9 @@ button.k-acard-title:hover {
   font-size: var(--k-t-xs);
   color: var(--k-faint);
 }
+/* (level with the title, in its row: spanning the line under it too, it sank beside a two-line sentence) */
 .k-hrow-end {
-  grid-row: 1 / span 2;
+  grid-row: 1;
   grid-column: 3;
   font-size: var(--k-t-sm);
   color: var(--k-faint);
@@ -3187,13 +3191,13 @@ details[open] > summary > .k-chev {
   transform: rotate(90deg);
 }
 .k-work,
-.k-files {
+.k-edited {
   border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
   background: var(--k-head);
 }
 .k-work > summary,
-.k-files > summary {
+.k-edited > summary {
   list-style: none;
   display: flex;
   align-items: center;
@@ -3204,7 +3208,7 @@ details[open] > summary > .k-chev {
   cursor: pointer;
 }
 .k-work > summary::-webkit-details-marker,
-.k-files > summary::-webkit-details-marker,
+.k-edited > summary::-webkit-details-marker,
 .k-ev > summary::-webkit-details-marker {
   display: none;
 }
@@ -3362,20 +3366,20 @@ details[open] > summary > .k-chev {
   font-size: var(--k-t-sm);
   color: var(--k-faint);
 }
-.k-files ul {
+.k-edited ul {
   list-style: none;
   margin: 0;
   padding: var(--k-s-1) 11px var(--k-s-2);
   border-top: 1px solid var(--k-line);
 }
-.k-files li {
+.k-edited li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--k-s-2);
   padding: 3px 0;
   font-size: var(--k-t-sm);
 }
-.k-files li a {
+.k-edited li a {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3386,10 +3390,10 @@ details[open] > summary > .k-chev {
   color: var(--k-fg);
   text-decoration: none;
 }
-.k-files li a:hover {
+.k-edited li a:hover {
   color: var(--accent);
 }
-.k-files li span {
+.k-edited li span {
   font-family: var(--k-mono);
   font-size: var(--k-t-xs);
   color: var(--k-done);
@@ -4043,7 +4047,7 @@ details.k-ev pre {
 
 /* The files of one thing (a knowledge topic): a narrow list at the left, a row a file, that scrolls by itself; the one
    that is open at its right. Never tabs: with twenty files they wrapped over many rows. */
-.k-files {
+.k-tfiles {
   display: grid;
   grid-template-columns: minmax(160px, 240px) minmax(0, 1fr);
   gap: var(--k-s-4);
@@ -4119,7 +4123,7 @@ details.k-ev pre {
   white-space: nowrap;
 }
 @media (max-width: 720px) {
-  .k-files {
+  .k-tfiles {
     grid-template-columns: minmax(0, 1fr);
   }
   .k-flist {
@@ -4652,9 +4656,11 @@ button.k-tl-who:hover {
 
 /* A question in Needs you, as a small card of one height (the owner, 2026-11-30, docs/design/mockups/question-cards.html,
    A): who asks, its slice or chat, two lines of the question and how long ago. No answers on it: a click opens the
-   whole question in the side drawer. */
+   whole question in the side drawer. Its foot keeps a strip as tall as a small button for its quiet Dismiss, every card
+   alike so a row of them stays one height: Dismiss drawn over the question's second line hid its words. */
 .q-card {
-  height: 114px;
+  height: calc(114px + 24px + var(--k-s-1));
+  padding-bottom: calc(var(--k-s-3) + 24px + var(--k-s-1));
   width: 100%;
   box-sizing: border-box;
   color: inherit;
@@ -4677,7 +4683,8 @@ button.k-tl-who:hover {
 .q-card > .k-acard-head {
   flex: none;
 }
-/* (a question's quiet Dismiss, in the card's bottom corner, outside its button: the agent is told the owner won't answer) */
+/* (a question's quiet Dismiss, in the strip at the card's foot, outside its button: the agent is told the owner won't
+   answer) */
 .q-wrap {
   position: relative;
   min-width: 0;

@@ -82,7 +82,8 @@ export function homeActions(
     }
   }
   for (const row of others) {
-    const kind: ActionKind = row.key.startsWith('milestone:') ? 'failed' : row.key.startsWith('limit:') ? 'limit' : row.key.startsWith('release:') ? 'release' : 'question';
+    // (a chat's row is a problem, 'prob', exactly when it was cut off or has one: a failure by chatNeedKind, red, never a question)
+    const kind: ActionKind = row.key.startsWith('milestone:') ? 'failed' : row.key.startsWith('limit:') ? 'limit' : row.key.startsWith('release:') ? 'release' : row.status === 'prob' ? 'failed' : 'question';
     // (a question of a chat's is named by its chat, and answered on its card like a slice's)
     out.push({ key: row.key, kind, where: row.key.startsWith('milestone:') || kind === 'release' ? 'Milestone' : kind === 'limit' ? 'AI tool' : 'Chat', ...(row.fold ? { fold: row.fold } : {}), ...(kind === 'release' && row.status === 'prob' ? { word: 'Release failed' } : {}), title: row.ask || row.deck ? (row.chatTitle ?? row.title) : row.title, why: row.ask || row.deckAsk ? '' : (row.meta ?? ''), buttons: row.ask || row.deckAsk ? [] : row.actions.map((button, index) => ({ label: button.label, primary: index === 0 && !button.quiet, quiet: button.quiet, title: button.title, run: button.run })), open: row.open, ...(row.ask ? { ask: row.ask } : row.deckAsk ? { deck: row.deckAsk } : {}) });
   }
@@ -252,7 +253,9 @@ function Row({ tone, project, n, title, line, end, says, hover, onOpen }: { tone
       <span className="k-hrow-t">
         {project ? <ProjectMark project={project} size="sm" /> : null}
         {n ? <span className="k-hrow-n">{n}</span> : null}
-        {title}
+        <span className="k-hrow-tx" title={typeof title === 'string' ? title : undefined}>
+          {title}
+        </span>
       </span>
       <span className="k-hrow-end">{end}</span>
       <span className={`k-hrow-s${says ? ' k-hrow-says' : ''}`} title={hover}>

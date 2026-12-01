@@ -8,7 +8,7 @@ import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { ActivityEntry, SliceEvent, SliceNow, SliceStep } from '../../../src/shared/contracts/slices';
-import { agentsAsking, asksOf, chatsAsking, chatsAtWork, milestoneStanding, needKinds, needsOf } from '../../../src/shared/needs';
+import { agentsAsking, asksOf, chatsAsking, chatsAtWork, milestoneStanding, needKindOf, needKinds, needsOf } from '../../../src/shared/needs';
 import { feedOf, limitRow, startsAgain } from './acts';
 import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
@@ -23,7 +23,7 @@ import { DONE_SHOWN, ProjectPage, runSaid } from './Project';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { RemoveChoices } from './Remove';
 import { initialsOf } from '../projects';
-import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, TestsTab, TopicList, topicStanding } from './Sections';
+import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, SettingsSection, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
 import { Changes, FileRow, SlideOver, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
@@ -825,12 +825,16 @@ suite('The full layout: chats, agents and knowledge', () => {
       ['need:crit:g-crit', 'decision'],
       ['need:cut:cut_off', 'cut_off'],
     ]);
-    assert.deepEqual(needKinds(needs), { failed: 2, question: 4, limit: 1, release: 0 });
+    // (a chat that was cut off is a failure, red, never a question: its count, its card and the dots agree)
+    assert.deepEqual(needKinds(needs), { failed: 3, question: 3, limit: 1, release: 0 });
     // The Project page, drawn the way the screen draws it, is that list thing for thing: nothing more, nothing missing
     const act = new Proxy({}, { get: () => noop }) as never;
     const { entries: drawn, others } = feedOf(withAll, board, act, act);
     assert.deepEqual(listedKeys(drawn, others).sort(), needs.map((need) => need.key).sort());
     assert.deepEqual(homeActions(drawn, others, { retry: noop, open: noop }).map((card) => card.key).sort(), needs.map((need) => need.key).sort());
+    const cards = homeActions(drawn, others, { retry: noop, open: noop });
+    assert.deepEqual(cards.map((card) => [card.key, card.kind]).sort(), needs.map((need) => [need.key, needKindOf(need)]).sort(), 'each card is of the kind the one rule says');
+    assert.equal(cards.find((card) => card.key === 'need:cut:cut_off')?.kind, 'failed');
     // The chat list and the agent list say "needs you" for exactly the chats and agents in the list
     assert.deepEqual([[...chatsAsking(needs)].sort(), [...agentsAsking(needs)].sort()], [['chat-3', 'cut', 'free', 'free-2'], ['Coder', 'Critic', 'Docs', 'Lead']]);
     const rows = chatRows(['chat-3', 'free', 'free-2', 'cut', 'quiet'].map((id) => session(id, {})), drawn, board, needs);
@@ -1016,6 +1020,15 @@ suite('The full layout: chats, agents and knowledge', () => {
     // (one line each: a dot for how it stands, its name, and since when, or what is out of date: the owner, 2026-11-29)
     assert.match(list, /<span class="rl-ico">2<\/span><b>Suggested by agents<\/b>.*aria-current="true" title="Up to date · \d+d ago"><span class="rl-dot rl-dot-done"[^>]*><\/span><b>Queue and jobs<\/b><span class="rl-ago">\d+d ago<\/span>.*<span class="rl-dot rl-dot-needs"[^>]*><\/span><b>Prompt blocks<\/b><span class="rl-ago rl-needs-text">Out of date<\/span>/);
     assert.doesNotMatch(renderToStaticMarkup(<TopicList topics={topics} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /Suggested by agents/);
+    // (before the team or the knowledge has been read, never "none": the engine may still be starting)
+    const reading = renderToStaticMarkup(<AgentList agents={undefined} catalog={catalog} dashboard={live} asking={new Set()} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />);
+    assert.match(reading, /<p class="k-empty">Reading the team…<\/p>/);
+    assert.doesNotMatch(reading, /No agents yet/);
+    assert.match(renderToStaticMarkup(<AgentList agents={[]} catalog={catalog} dashboard={live} asking={new Set()} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />), /No agents yet\. New agent makes one\./);
+    const unread = renderToStaticMarkup(<TopicList topics={undefined} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />);
+    assert.match(unread, /<p class="k-empty">Reading the knowledge…<\/p>/);
+    assert.doesNotMatch(unread, /No knowledge yet/);
+    assert.match(renderToStaticMarkup(<TopicList topics={[]} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /No knowledge yet\./);
     // Their context is beside them, on the right: what an agent is working on and hands work to; who a topic is given to
     // (an agent's own page is the same page read and edited: see the team's tests, AgentRead)
     // (beside them is only what the middle does not say: what an agent is doing now; how much a topic is used and where it is kept)
@@ -1773,7 +1786,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.match(html, /<h2 class="k-hpart-head">Working now<span class="k-hpart-n">2<\/span><button type="button" class="k-hpart-link">Board →<\/button><\/h2>/);
     assert.match(html, /<h2 class="k-hpart-head">Milestones<button type="button" class="k-hpart-link">Roadmap →<\/button><\/h2>/);
     // (a slice at work is named by its milestone's short tag, as everywhere)
-    assert.match(html, /<span class="k-hrow-n">v1 · 02<\/span>Job queue/);
+    assert.match(html, /<span class="k-hrow-n">v1 · 02<\/span><span class="k-hrow-tx" title="Job queue">Job queue<\/span>/);
     // What is next to build is not on this page, and there is no New chat: neither the parts nor their buttons
     assert.doesNotMatch(html, /Up next|New chat|Actions required|>Build<|Plan it/);
     // (the commit is on the slice's own page, not here: stage 5)
@@ -1793,7 +1806,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     const seven = milestone({ slices: [1, 2, 3, 4, 5, 6, 7].map(merged) });
     const html = renderToStaticMarkup(page({ milestones: [seven], entries: entriesOf(plan(seven)), actions: [] }));
     assert.match(html, /<h2 class="k-hpart-head">Done in the last 7 days<span class="k-hpart-n">7<\/span><\/h2>/);
-    assert.deepEqual([...html.matchAll(/<\/span>(Done \d)<\/span><span class="k-hrow-end">/g)].map((match) => match[1]), ['Done 1', 'Done 2', 'Done 3', 'Done 4', 'Done 5'], 'the latest five, newest first');
+    assert.deepEqual([...html.matchAll(/>(Done \d)<\/span><\/span><span class="k-hrow-end">/g)].map((match) => match[1]), ['Done 1', 'Done 2', 'Done 3', 'Done 4', 'Done 5'], 'the latest five, newest first');
     assert.match(html, /<div class="k-more"><button type="button" class="k-btn k-btn-quiet k-btn-sm">Show all 7<\/button><\/div>/);
     // (five or fewer: all of them, and nothing to show more of)
     const five = milestone({ slices: [1, 2, 3, 4, 5].map(merged) });
@@ -1811,7 +1824,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.match(html, /<span class="k-hrow-pre">Revert:<\/span> Core backend/);
     // (what is in backticks in a sentence is shown as code)
     assert.match(renderToStaticMarkup(<>{withCode('Adds the `Ans` key and `Copy`.')}</>), /^Adds the <code class="k-code">Ans<\/code> key and <code class="k-code">Copy<\/code>\.$/);
-    assert.match(html, /Core backend<\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
+    assert.match(html, /Core backend<\/span><\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
     // Nothing done this week either: that part is not shown, and with no roadmap what is shown is the way to get one
     const none = renderToStaticMarkup(page({ milestones: [], entries: [], actions: [], empty: <div className="k-box">This project has no roadmap yet.</div> }));
     assert.match(none, /<aside class="k-side" aria-label="Where the project is"><div class="k-box">This project has no roadmap yet\.<\/div><\/aside>/);
@@ -1888,7 +1901,7 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
 
   test('Done in the last 7 days: the title, what it does now and the time, with a dot until it is opened; no commit', () => {
     const html = renderToStaticMarkup(<DoneRows rows={[{ entry: done(false, 'It answers every request.'), open: noop }, { entry: done(true, null), open: noop }]} now={NOW} />);
-    assert.match(html, /<span class="k-hrow-n">v1 · 01<\/span>Core backend<\/span><span class="k-hrow-end"><span class="k-hrow-new" title="New: you haven’t opened it yet"><\/span>2h ago<\/span><span class="k-hrow-s k-hrow-says">It answers every request\.<\/span>/);
+    assert.match(html, /<span class="k-hrow-n">v1 · 01<\/span><span class="k-hrow-tx" title="Core backend">Core backend<\/span><\/span><span class="k-hrow-end"><span class="k-hrow-new" title="New: you haven’t opened it yet"><\/span>2h ago<\/span><span class="k-hrow-s k-hrow-says">It answers every request\.<\/span>/);
     // (opened: no dot; done before there was a sentence: what was asked)
     assert.match(html, /<span class="k-hrow-end">2h ago<\/span><span class="k-hrow-s k-hrow-says">I can see the core backend\.<\/span>/);
     assert.equal((html.match(/k-hrow-new/g) ?? []).length, 1);
@@ -2045,6 +2058,15 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     });
     const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={entriesOf(plan(milestone({ slices: [shown] })))[0]} tab="evidence" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />);
     assert.match(html, /<span class="rl-k">Proved by tests · No passing test covers it: what was shown is not one of the project&#x27;s tests\.<\/span>/);
+  });
+
+  // (while the engine starts, nothing is read yet: General was missing, the page jumped to it later, and Approvals said
+  // "Nothing yet." of what had not been read)
+  test('Settings before anything has been read: every tab, General open, and "Reading…", never "Nothing yet."', () => {
+    const html = renderToStaticMarkup(<SettingsSection bridge={bridge} setup={undefined} health={undefined} now={NOW} onSetupFix={noop} onSetupHide={noop} onCopyHealth={noop} onClearHealth={noop} />);
+    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)<\/button>/g)].map((tab) => `${tab[2]}${tab[1] === 'true' ? ' (open)' : ''}`), ['General (open)', 'Approvals', 'Tests']);
+    assert.match(html, /<div class="rl-narrowcol"><p class="k-empty">Reading…<\/p>/);
+    assert.doesNotMatch(html, /Nothing yet|k-settings/);
   });
 
   test('Settings › Tests: the full run against its budget with its bar, when it was last timed and with what, the budget, and the effort switch', () => {

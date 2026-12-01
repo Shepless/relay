@@ -444,7 +444,8 @@ function openingOf(item: Item, turn: Turn | undefined, asked: string | undefined
   // (what the owner answered on a card is theirs, though Relay words it for the agent: their answer, and what it answers)
   const answered = source === 'system' && item.payload.from === 'user';
   if (source === 'system' && !answered) {
-    return { kind: 'kickoff', item, specPath: KICKOFF.exec(text)?.[1], text: text.split('\n')[0] };
+    // (its first line without Relay's own kind, as a report's and a task's: "[restart] You were cut off" showed its tag)
+    return { kind: 'kickoff', item, specPath: KICKOFF.exec(text)?.[1], text: text.split('\n')[0].replace(/^\[\w+\]\s*/, '') };
   }
   const answers = Array.isArray(item.payload.answers) ? (item.payload.answers as { question: string; answer: string | null }[]).filter((entry) => typeof entry?.question === 'string') : [];
   if (answers.length) {

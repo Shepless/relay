@@ -674,7 +674,7 @@ function Files({ exchange, actions }: { exchange: Exchange; actions: ExchangeAct
   }
   const added = edits.reduce((sum, file) => sum + (file.added ?? 0), 0);
   return (
-    <details className="k-files">
+    <details className="k-edited">
       <summary>
         <Chevron />
         <span>

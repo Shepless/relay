@@ -355,8 +355,14 @@
   padding: 0 8px 10px;
   gap: 2px;
 }
+/* (its bar reaches the column's top and pads its words down by the floating page's 8px margin and 1px border, so the
+   list's title and button share a centre line with the page's; it stays at the top, on the rail's colour, so the rows
+   that scroll under it are hidden) */
 :root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list > .k-pagebar {
-  background: transparent;
+  top: 0;
+  height: calc(46px + 9px);
+  padding-top: 9px;
+  background: var(--r-rail);
   border-bottom: 0;
   margin: 0 -8px 2px;
   padding-left: 14px;
