@@ -8,6 +8,7 @@ import { recordsRoot } from '../runtime/records';
 import { loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import type { Runtime } from '../runtime/Runtime';
 import type { AgentEdit, AgentSave, EditScope, Team, TeamAgent } from '../shared/contracts/team';
+import { MAIN_TARGET } from '../shared/contracts/product';
 import type { Subscription } from '../shared/contracts/subscriptions';
 import type { HostRequestName } from '../shared/contracts/webviewProtocol';
 import { CHANGED_NOTICE, changeSaid, type AgentWhere, type RelayChange } from '../shared/relayChanged';
@@ -75,8 +76,15 @@ type Step =
   | { do: 'settle'; specPath?: string; milestoneId?: string; action: 'switch' | 'allow' }
   | { do: 'project_remove'; work: 'later' | 'merge' | 'discard'; data: 'keep' | 'delete'; name: string }
   | { do: 'slice_delete'; specPath: string }
-  | { do: 'milestone_delete'; id: string };
-/** A card Lead put up for what only the owner's click does (`what`: "remove the agents A and B from tiktok"; `did`: what is true once it is done). */
+  | { do: 'milestone_delete'; id: string }
+  /** The run recipe's commands allowed as the card showed them; then, when given, the product started, stopped or restarted. */
+  | { do: 'run'; start: string; stop: string; then?: 'start' | 'stop' | 'restart'; target?: string };
+/**
+ * A card an agent put up for what only the owner's click does (`what`: "remove the agents A and B from tiktok"; `did`:
+ * what is true once it is done; `next`: what the agent is told to do then, when there is more). The ONE way an agent's
+ * action is put to the owner: never the app's dialog, which a missing window would lose. It waits in the chat and in
+ * Needs you until the owner clicks, through a reload or a restart.
+ */
 export interface OwnerCard {
   act: 'card';
   steps: Step[];
@@ -84,7 +92,12 @@ export interface OwnerCard {
   did: string;
   yes: string;
   no: string;
+  next?: string;
 }
+/** Puts an owner's-click card up in the agent's chat and says, in one line, that it waits for the owner's click. */
+export type PutCard = (who: Who, made: Omit<OwnerCard, 'act'>, title: string) => Said;
+/** What an agent is told when its card is up: it waits for the owner's click, never "the user did not confirm". */
+export const cardWaits = (yes: string) => `Waiting for the owner's click on the card in this chat: only "${yes}" does it, and nothing is done yet. End your turn: what came of it arrives as a message.`;
 
 const said = (text: string): Said => ({ problem: null, said: text });
 const refused = (problem: string): Said => ({ problem });
@@ -111,7 +124,7 @@ export type LeadActions = Pick<
  * ONE line in the chat (`changeSaid`); what cannot be undone is a card (`OwnerCard`), and only the owner's click on it
  * acts. `tell` keeps the line with the reply under way.
  */
-export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan>, rootOf: () => string | undefined, parts: LeadParts | undefined, tell: (sessionId: string, change: RelayChange) => string, runners: () => string[] | undefined): LeadActions {
+export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan>, rootOf: () => string | undefined, parts: LeadParts | undefined, tell: (sessionId: string, change: RelayChange) => string, runners: () => string[] | undefined): LeadActions & { card: PutCard } {
   const project = () => nodePath.basename(rootOf() ?? '') || 'the project';
   const request = async (name: Parameters<Runtime['request']>[0], params: unknown): Promise<string | null> => {
     const answer = await runtime.request(name, params);
@@ -123,14 +136,14 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
   };
 
   // ---- Cards: what only the owner's click does -------------------------------------------------------------
-  const card = (who: Who, made: Omit<OwnerCard, 'act'>, title: string): Said => {
+  const card: PutCard = (who, made, title) => {
     const go: OwnerCard = { act: 'card', ...made };
     const asked = runtime.sessions.askUser(who.sessionId, { title, options: [{ id: 'yes', label: made.yes }, { id: 'no', label: made.no }], context: { ownerGo: go } });
     if (!asked.ok) {
       return refused(asked.detail ?? 'the question could not be put to the user');
     }
     tell(who.sessionId, { kind: 'asked', what: made.what });
-    return said(`The user is asked, on a card in this chat. Only their click on "${made.yes}" does it; nothing is done yet. End your turn: what came of it arrives as a message.`);
+    return said(cardWaits(made.yes));
   };
   const doStep = async (step: Step): Promise<string | null> => {
     const root = rootOf();
@@ -161,9 +174,19 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       }
       // (asked at the click again: it may have gone, or begun to be worked on, since the card was put up)
       case 'slice_delete':
-        return plan.deleteSlice(step.specPath, undefined, true);
+        return plan.deleteSlice(step.specPath, true);
       case 'milestone_delete':
-        return plan.deleteMilestone(step.id, undefined, true);
+        return plan.deleteMilestone(step.id, true);
+      case 'run': {
+        plan.allowCommands({ start: step.start, stop: step.stop });
+        if (!step.then) {
+          return null;
+        }
+        // (through the Run page's own paths, as an agent: what changed since the card is said, never asked in a dialog)
+        const problem = step.then === 'start' ? await plan.runStart(step.target ?? MAIN_TARGET, true) : step.then === 'stop' ? await plan.runStop(true) : await plan.runRestart(true);
+        const now = problem || step.then === 'stop' ? undefined : (await plan.runGet()).run;
+        return problem ?? (now?.state === 'failed' ? `it could not be started: ${now.reason ?? 'no reason was given'}` : null);
+      }
     }
   };
   runtime.sessions.onRuntimeAnswer((sessionId, question, answer) => {
@@ -186,7 +209,7 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       }
       const problem = problems.length ? problems.join('; ') : null;
       tell(sessionId, { kind: 'card_done', did: go.did, problem });
-      runtime.orchestrator.tellChat(sessionId, problem ? `The user said "${go.yes}", and it did not all go through: ${problem}` : `The user said "${go.yes}": ${go.did}.`);
+      runtime.orchestrator.tellChat(sessionId, problem ? `The user said "${go.yes}", and it did not all go through: ${problem}` : `The user said "${go.yes}": ${go.did}.${go.next ? ` ${go.next}` : ''}`);
     })().catch(() => undefined);
   });
 
@@ -248,6 +271,7 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
   const titleOf = (session: { id: string; agentName: string; runner: Record<string, unknown> | null }) => chatTitle(session) ?? `${session.agentName}'s chat`;
 
   return {
+    card,
     async agents(_who, input) {
       const now = team();
       if (!now) {
@@ -944,7 +968,7 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       if (saved.problem || !saved.specPath) {
         return refused(saved.problem ?? 'it could not be added to the other milestone');
       }
-      const gone = await plan.deleteSlice(slice.specPath, who.agent, true);
+      const gone = await plan.deleteSlice(slice.specPath, true);
       if (gone) {
         return refused(`it is in ${to?.id ?? input.to} now, but the old one could not be taken out of ${from.id}: ${gone}`);
       }

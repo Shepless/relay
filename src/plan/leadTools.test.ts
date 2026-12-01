@@ -236,6 +236,14 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.equal((await plan.runGet()).run?.state, 'running');
     commands.seen = [];
     commands.rules = [{ when: /start-new/, code: 1, tail: 'Error: port 5175 is already in use' }];
+    // (commands the owner has not allowed yet: a card first, never the Run page's dialog, and nothing done until the click)
+    const asked = await call('run_recipe_save', { start: 'bash start-new.sh', stop: 'echo stop-new', prove: true });
+    assert.deepEqual(asked, { text: 'Waiting for the owner\'s click on the card in this chat: only "Allow them" does it, and nothing is done yet. End your turn: what came of it arrives as a message.', isError: false });
+    const card = runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question' && item.payload.state === 'open').at(-1) as Item;
+    assert.equal(card.payload.title, 'Run ws with these commands? To start it: bash start-new.sh. To stop it: echo stop-new. Relay runs them for you from now on.');
+    assert.deepEqual([commands.seen, runJson().start], [[], 'bash start-old.sh']);
+    assert.ok(runtime.sessions.answer(lead.id, card.itemId, { optionId: 'yes' }).ok);
+    await waitFor('Lead to be told', () => runtime.journal.listItems(lead.id).some((item) => item.kind === 'user_message' && String(item.payload.text) === 'The user said "Allow them": Relay may run ws with those commands. Save the run recipe again with prove now: its commands may run.'));
     const proved = await call('run_recipe_save', { start: 'bash start-new.sh', stop: 'echo stop-new', prove: true });
     assert.deepEqual(proved, { text: 'Refused: it did not start with the new commands: Run bash start-new.sh failed: Error: port 5175 is already in use. Relay put the previous way back, and it is running that way again.', isError: true });
     assert.deepEqual(commands.seen, ['echo stop-old', 'bash start-new.sh', 'echo stop-new', 'bash start-old.sh'], 'stopped with the commands that started it; the new one tried; what it left stopped; the old one started');

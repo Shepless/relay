@@ -305,7 +305,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'product_run',
     audience: 'chat',
-    description: 'The running product, as the Run button has it: see what is running (status), start it (from the project as it is merged, or one of the targets status lists), stop it, restart the whole of it, or read its log. refresh brings the running product up to date now, as Relay does by itself after a merge: the recipe\'s refresh rules (run_recipe_save, refresh), all of them, or those whose "when" matches the paths given; use it rather than running a project\'s reload script yourself. One runs at a time. Tell the user when you start, stop or refresh it.',
+    description: 'The running product, as the Run button has it: see what is running (status), start it (from the project as it is merged, or one of the targets status lists), stop it, restart the whole of it, or read its log. refresh brings the running product up to date now, as Relay does by itself after a merge: the recipe\'s refresh rules (run_recipe_save, refresh), all of them, or those whose "when" matches the paths given; use it rather than running a project\'s reload script yourself. One runs at a time. Commands the user has not allowed Relay to run yet (the first time, and when they change) are put to them on a card in this chat; their click runs it. Tell the user when you start, stop or refresh it.',
     input: z.object({
       do: z.enum(['status', 'start', 'stop', 'restart', 'log', 'refresh']),
       target: z.string().min(1).optional().describe('For start: one of the targets that status lists. Left out: the user\'s own branch.'),

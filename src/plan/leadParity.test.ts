@@ -416,7 +416,7 @@ suite('Lead managing a project, at work', function () {
     // A card, at once: nothing is deleted, and Lead is not told the owner refused
     const asked = await call('slice_remove', { slice: '.relay/milestones/m1/01-parser.md' });
     assert.equal(asked.isError, false, asked.text);
-    assert.match(asked.text, /The user is asked, on a card in this chat\. Only their click on "Delete" does it/);
+    assert.match(asked.text, /^Waiting for the owner's click on the card in this chat: only "Delete" does it, and nothing is done yet\./);
     assert.equal(card().payload.title, 'Delete the slice "The parser"? Its plan file and its line in First things are removed.');
     assert.deepEqual((card().payload.options as { label: string }[]).map((option) => option.label), ['Delete', 'Keep']);
     assert.equal(lines().at(-1), 'Lead asked you whether to delete the slice "The parser" from tiktok.');
