@@ -519,6 +519,36 @@ tests only: none has run with a real agent or on the real projects yet.
     baseline passes and its plan moves identically; never one whose folder is named for argus; one whose baseline
     fails or whose plan would read differently stays as it is, with its note. Each has its test.
     8 to 10 are proved with scripted tests only.
+12. **A slice of the new core has no Evidence tab, and its builder is not asked to record evidence** (the owner,
+    2026-11-30 at night: "almost NONE have had evidence items ticked … if it's just a bottleneck and not adding
+    anything, drop it; make an informed decision"). Read from the owner's stores (read only, 23:20):
+
+    | | tiktok | wan-editor |
+    | --- | --- | --- |
+    | Slices of the new core | 35 | 16 |
+    | with anything its builder recorded (`evidence_record`) | 9 (34 rows) | 9 (34 rows) |
+    | with a ruling per check by a reviewer (`slice_checks`, kind `review`) | 0 | 0 |
+    | Relay's own test runs kept as evidence (also on Steps) | 114 | 43 |
+    | with a task ticked by its builder (`task_done`) | 10 (43 ticks) | 9 (43 ticks) |
+    | plan tasks ticked in the plan itself | 0 of 167 | 0 of 79 |
+
+    On the new core the reviewers rule on the whole slice (`verdict`), so no check is ever ruled on its own, and
+    each check stands by that verdict (`reviewOf`: "Checked in code review", with who approved it). What a builder
+    records for a check is read by nothing that decides anything: not the pipeline, not its reviewers (their brief
+    does not carry it), not the merge or the release; only the Evidence tab, a line on Steps and Lead's reading of
+    the slice. It cost a tool call and a snapshot of the copy each time, in 18 of the 51 slices. So: the
+    Evidence tab is shown only for a slice of the old path (`hasEvidenceTab`); a slice of the new core has its checks
+    on its Overview, each with its standing from the one rule (`checkStandingOf`, "N of M checked"), and its test
+    runs on its Steps as before; `evidence_record` is one of `OLD_CORE_TOOLS`, not offered on the new core. The old
+    path is unchanged, and what was recorded is kept and still shown on Steps.
+13. **A slice's tasks are ticked by one rule** (`tasksDone` in `src/shared/tasks.ts`; the owner: "none of the tasks
+    in the Overview ever get ticked off"): ticked in the plan, ticked by its builder as it went (`task_done`, which a
+    builder has and calls by itself in 19 of the 51 slices; nobody is asked to call it more), or every one once
+    the slice is finished (merged). The Overview now keeps the list once merged, every task ticked, with "N of M
+    done"; before, it hid the list then, so a tick was seen only while a builder happened to tick. Nothing waits on
+    it and no agent does more. Its Overview reads: the whole plan, then its checks (new core), then its tasks
+    (the owner: "the whole plan before the tasks"), and its tabs read Overview, Steps, … (a chat's card still opens
+    the drawer on Steps).
 
 ## Proved on the joined branch, switched over by itself (2026-11-30)
 

@@ -23,7 +23,19 @@ import { lastedSaid, tookSaid } from '../../../src/shared/core';
  * where its work is in git, and the knowledge its agents were given.
  */
 export type SliceTab = 'steps' | 'overview' | 'evidence' | 'changes' | 'git' | 'knowledge';
-export const SLICE_TABS: [SliceTab, string][] = [['steps', 'Steps'], ['overview', 'Overview'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['git', 'Git'], ['knowledge', 'Knowledge']];
+// (Overview first, then Steps: the owner, 2026-11-30. A caller may still open it on Steps, as a slice's card in a chat does)
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['steps', 'Steps'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['git', 'Git'], ['knowledge', 'Knowledge']];
+
+/**
+ * Whether a slice has an Evidence tab: only one built on the old path (its record has no `core`), and one not built yet
+ * in a project that is not on the new core. A slice of the new core is proved by its reviewers' verdict and Relay's own
+ * runs of the tests (both on its Steps), so it has no Evidence tab: its checks, each with how it stands
+ * (`checkStandingOf`), are on its Overview (decided for the owner 2026-11-30, docs/plans/relay-core.md).
+ */
+export const hasEvidenceTab = (slice: SliceEntry['slice'], coreProject?: boolean): boolean => (slice.record ? !slice.record.core : !coreProject);
+
+/** The tabs a slice's page shows, in order. */
+export const sliceTabsOf = (slice: SliceEntry['slice'], coreProject?: boolean): [SliceTab, string][] => SLICE_TABS.filter(([id]) => id !== 'evidence' || hasEvidenceTab(slice, coreProject));
 /** The step of a slice's timeline each step of its strip opens. */
 const STRIP_STEP: Record<Step, SliceStep['step']> = { plan: 'plan', build: 'build', test: 'test', review: 'check', done: 'merge' };
 
@@ -581,33 +593,43 @@ export function RevertDialog({ title, restoreAt, onAnswer }: { title: string; /*
 }
 
 /** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, and its plan as written. */
-function Overview({ bridge, entry, act, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; reverted?: boolean }) {
+function Overview({ bridge, entry, act, reverted, checks }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; reverted?: boolean; /** Its checks are shown here (a slice with no Evidence tab, `hasEvidenceTab`). */ checks?: boolean }) {
   const { slice, phase } = entry;
   return (
     <>
       <Waiting bridge={bridge} entry={entry} act={act} reverted={reverted} />
       {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
       {phase !== 'done' ? <SentBackList entry={entry} /> : null}
-      {/* (the plan as lists: its checks, its tasks and where it fits; the whole file one click away. It is changed by talking to Lead: "Review plan", in the bar) */}
-      {slice.hasSpec ? <PlanLists entry={entry} act={act} /> : <p className="k-empty">Its plan is not written yet.</p>}
+      {/* (the plan: the whole file one click away, then its checks where they are not on Evidence, then its tasks. It is changed by talking to Lead: "Review plan", in the bar) */}
+      {slice.hasSpec ? <PlanLists entry={entry} act={act} checks={checks} /> : <p className="k-empty">Its plan is not written yet.</p>}
     </>
   );
 }
 
 /**
- * A slice's plan as lists: its tasks, then the whole plan file, opened in Relay's viewer. Its checks are on
- * Evidence, and what it needs first and unlocks is not shown here (the owner, 2026-11-26 and 27).
+ * A slice's plan: the whole plan file first, opened in Relay's viewer (the owner, 2026-11-30: before the tasks); then,
+ * for a slice with no Evidence tab, its checks, each with how it stands; then its tasks, each ticked by the one rule
+ * (`tasksDone` in src/shared/tasks.ts). What it needs first and unlocks is not shown here (the owner, 2026-11-26 and 27).
  */
-function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
+function PlanLists({ entry, act, checks }: { entry: SliceEntry; act: SliceActions; checks?: boolean }) {
   const { slice } = entry;
   const tasks = slice.tasks ?? [];
+  const done = tasks.filter((task) => task.done).length;
   return (
     <>
-      {/* (its checks are on Evidence, with how each stands and what shows it) */}
-      {/* (its tasks are its builder's working notes: once it is done they say nothing to the owner) */}
-      {tasks.length && entry.phase !== 'done' ? (
+      <div className="rl-plist">
+        <button type="button" className="rl-pitem rl-pgo" onClick={() => act.openFile(slice.specPath)}>
+          <Icon name="file" />
+          <span>
+            The whole plan<span className="rl-sub">{slice.specFile}: its goal, its rules, what must not change and how to check</span>
+          </span>
+          <span className="rl-muted">Open ›</span>
+        </button>
+      </div>
+      {checks ? <CheckList entry={entry} /> : null}
+      {tasks.length ? (
         <>
-          <Label>Tasks</Label>
+          <Label end={done ? `${done} of ${tasks.length} done` : undefined}>Tasks</Label>
           <div className="rl-plist">
             {tasks.map((task, index) => (
               <div key={index} className="rl-pitem">
@@ -620,14 +642,42 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
           </div>
         </>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * A slice's checks on its Overview (a slice of the new core, which has no Evidence tab): what each asks and, from the
+ * moment it is built, how it stands, by the one rule (`checkStandingOf`, counted by `checksCounted`), with who
+ * approved it on its hover. Nothing else is said of a check here: what was found is on its Steps.
+ */
+function CheckList({ entry }: { entry: SliceEntry }) {
+  const { slice } = entry;
+  const checks = slice.checks ?? [];
+  if (!checks.length) {
+    return null;
+  }
+  const standings = checks.map((check, index) => checkStandingOf(slice, check, index, (slice.evidence ?? []).filter((item) => item.checkId === check.id)));
+  const counted = checksCounted(slice, standings);
+  return (
+    <>
+      <div className="k-label">
+        <span>Checks</span>
+        <b className={counted.all ? 'rl-ok-text' : ''}>{counted.text}</b>
+      </div>
       <div className="rl-plist">
-        <button type="button" className="rl-pitem rl-pgo" onClick={() => act.openFile(slice.specPath)}>
-          <Icon name="file" />
-          <span>
-            The whole plan<span className="rl-sub">{slice.specFile}: its goal, its rules, what must not change and how to check</span>
-          </span>
-          <span className="rl-muted">Open ›</span>
-        </button>
+        {checks.map((check, index) => {
+          const standing = standings[index];
+          return (
+            <div key={check.id} className="rl-pitem" title={standing.by}>
+              <StatusDot tone={!counted.built || standing.tone === 'quiet' ? 'open' : standing.tone} />
+              <span>
+                <Inline text={check.text} />
+              </span>
+              {counted.built ? <span className={`k-chip k-chip-${standing.tone}`}>{standing.word}</span> : null}
+            </div>
+          );
+        })}
       </div>
     </>
   );
@@ -1497,7 +1547,7 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
 }
 
 /** The slice page: where it is, its title and its one line, and its tabs. */
-export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given, entries = [], onSlice }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void }) {
+export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now: given, entries = [], onSlice, coreProject }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void; /** Its project is on the new core (`plan.core.on`): a slice of it not built yet has no Evidence tab either. */ coreProject?: boolean }) {
   const now = useClock(given);
   const { slice, milestone, phase } = entry;
   const links = linksOf(entry, entries);
@@ -1505,6 +1555,9 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given,
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
   const stands = standingOf(entry);
   const said = slice.record?.core?.now ?? null;
+  // (its tabs; one asked for that it does not have (Evidence, for a slice of the new core) opens its Overview)
+  const tabs = sliceTabsOf(slice, coreProject);
+  const tab = tabs.some(([id]) => id === asked) ? asked : 'overview';
   // (a step of the strip clicked: the step of the timeline it opens, and how many times it was asked)
   const [focus, setFocus] = useState<{ step: SliceStep['step']; n: number } | undefined>(undefined);
   // (opening a done slice the owner has not looked at yet clears its dot on Home)
@@ -1570,13 +1623,13 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now: given,
         </>
       )}
       <div className="k-tabs" role="tablist">
-        {SLICE_TABS.map(([id, label]) => (
+        {tabs.map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => onTab(id)}>
             {label}
           </button>
         ))}
       </div>
-      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} reverted={links.some((link) => link.kind === 'revertedBy')} /> : null}
+      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} reverted={links.some((link) => link.kind === 'revertedBy')} checks={!hasEvidenceTab(slice, coreProject)} /> : null}
       {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
       {tab === 'changes' ? <ChangesTab bridge={bridge} entry={entry} act={act} /> : null}
       {/* (Steps: what happened to it, grouped by its steps, the one it is in open) */}

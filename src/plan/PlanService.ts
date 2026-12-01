@@ -17,6 +17,7 @@ import { OFFER_KEY } from '../runtime/checks/FullRuns';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
 import { SWITCHING_HOLDS, waitsForSwitch, waitsToBuild } from '../shared/core';
+import { tasksDone } from '../shared/tasks';
 import { MAIN_TARGET, type ProductService, type ProductView, type RunRecipe } from '../shared/contracts/product';
 import type { readSettings } from '../shared/settings';
 import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
@@ -477,7 +478,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
                 }),
                 evidence: record ? runtime.sliceRecords.evidence(root, slice.specPath).map((entry) => (entry.kind === 'review' && entry.result !== 'passed' ? { ...entry, text: whyNotMet(entry.text || null) } : entry)) : [],
                 revisions: record ? runtime.sliceRecords.revisions(root, slice.specPath) : [],
-                tasks: (slice.spec?.tasks ?? []).map((task, index) => ({ text: task.text, done: task.checked || ticked.has(index + 1) || (!!record && record.state === 'done') })),
+                // (each done by the one rule: ticked in the plan, by its builder as it went, or the slice finished, `isFinished`)
+                tasks: tasksDone(slice.spec?.tasks ?? [], { ticked, merged: isFinished(slice) }),
                 // (done: its card, from the engine's one reading; the product is read once for the milestone)
                 delivered: record?.state === 'done' ? runtime.delivered(root, slice.specPath, { met: (slice.spec?.acceptance ?? []).filter((item) => ruled.get(item.id)?.status === 'met').length, total: slice.spec?.acceptance.length ?? 0 }, product()) : null,
                 follows: slice.spec?.follows ?? null,

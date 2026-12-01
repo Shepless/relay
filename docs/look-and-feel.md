@@ -133,11 +133,11 @@ its tabs (the mock-up: `docs/design/mockups/slice-timeline.html`, signed off 202
 
 | Tab | What it shows |
 | --- | --- |
-| Steps | First. What happened to it, grouped by its steps: Plan · its checks; Build · how long · its tries; Test · how long · its runs, and how many failed; Check · how long · its rounds and who approved; Merging · how long · what made it long. Each step is one line; the step it is in is open, the others folded, and a click opens or folds one. Under a step, a head for each go at it ("TRY 2 · 16:37 · 11 min · sent back by Check, round 1"), then one line for each thing that happened, with its agents' initials, how long it took and when. A test run unfolds its output in place, the failing tests by name first; a verdict unfolds its plain sentence and findings; a build its files. What is under way turns and counts its time ("2 min so far"); what comes after it is said quietly ("then: added to main"). "Show every step" adds the files read and the commands run. It took the place of the Activity tab: the same events, shown once. |
-| Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written, in one panel. A plan is changed by talking to the agent in charge ("Review plan", in the bar), never by hand here. Its task and check boxes are signs, not controls; agents tick them. |
-| Evidence | Each check the plan lists, how it stands and what shows it. The owner's own review is asked above it when the slice waits for them. |
+| Overview | First (the owner, 2026-11-30). What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then its plan: the whole plan file in one row first, then (a slice of the new core) its checks, each with how it stands and "N of M checked", then its tasks, each ticked by the one rule (`tasksDone`), with "N of M done", also once it is merged. A plan is changed by talking to the agent in charge ("Review plan", in the bar), never by hand here. Its task and check marks are signs, not controls. |
+| Steps | Second; a slice's card in a chat opens its drawer here. What happened to it, grouped by its steps: Plan · its checks; Build · how long · its tries; Test · how long · its runs, and how many failed; Check · how long · its rounds and who approved; Merging · how long · what made it long. Each step is one line; the step it is in is open, the others folded, and a click opens or folds one. Under a step, a head for each go at it ("TRY 2 · 16:37 · 11 min · sent back by Check, round 1"), then one line for each thing that happened, with its agents' initials, how long it took and when. A test run unfolds its output in place, the failing tests by name first; a verdict unfolds its plain sentence and findings; a build its files. What is under way turns and counts its time ("2 min so far"); what comes after it is said quietly ("then: added to main"). "Show every step" adds the files read and the commands run. It took the place of the Activity tab: the same events, shown once. |
+| Evidence | A slice of the old path only (`hasEvidenceTab`): each check the plan lists, how it stands and what shows it. A slice of the new core has no Evidence tab: its proof is its reviewers' verdict and Relay's runs of the tests, both on its Steps (decided for the owner 2026-11-30). |
 | Changes | What it changed, line by line. |
-| Git | Every part is a panel: where it merges, its own copy, its work (commits and files, with lines added and removed), how it goes into the project, and what Relay did with git. Whether its tests passed is not repeated here: that is its Evidence. |
+| Git | Every part is a panel: where it merges, its own copy, its work (commits and files, with lines added and removed), how it goes into the project, and what Relay did with git. Whether its tests passed is not repeated here: that is its Steps. |
 | Knowledge | Which topics each of its agents was given. |
 
 A slice's card in a chat (`ChatCard`) has the same "Now:" line under its strip, and opens the drawer on Steps. Home's
@@ -433,8 +433,8 @@ names a `--vscode-*` colour.
   its name large, then its outcome; then a thin line of steps (Plan — Build — Test — Review — Merging — Done); then
   underlined tabs.
 - **One main button a page, in its bar.** Nothing below repeats it. There is no New chat button: the project has its one conversation, and a chat with one agent starts from that agent's page.
-- **A slice's Overview shows its plan as lists:** its checks (the first six, then "Show all"), its tasks, where it
-  fits; the whole plan file opens from its own row, in Relay's viewer.
+- **A slice's Overview shows its plan as lists:** the whole plan file first, on its own row (it opens in Relay's
+  viewer), then its checks (a slice of the new core), then its tasks.
 - **Running the product is its own section, Run** (named Product until 2026-11-29), not a card on the Project page.
 
 ### How something stands
