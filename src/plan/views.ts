@@ -18,6 +18,14 @@ export const GIT_BACKSTOP_MS = 30_000;
  */
 export const DASHBOARD_REFRESH_MS = 60_000;
 
+/**
+ * A chat's change that is only how full its agent's memory is (`runner.context`, written at each reading of its use,
+ * many times a turn): only the chat itself shows it (its memory ring). The plan, the Dashboard and the project's chat
+ * are not made again for it: the plan was made again several times a minute for it while agents worked, at its
+ * rest's limit, with no window open (tiktok, wan-editor, 2026-11-30).
+ */
+export const contextOnly = (event: { table: string; kind?: string }): boolean => event.table === 'sessions' && event.kind === 'context';
+
 export const PLAN_TABLES: readonly StoreTable[] = ['sessions', 'items', 'runs', 'tasks', 'dispatches', 'checks', 'reviews', 'loops', 'review_findings', 'worktrees', 'slices', 'milestones', 'product_runs', 'project_state', 'baselines', 'plan'];
 
 /**
@@ -41,16 +49,16 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
   // (the Dashboard's lists say what a chat asked, whether it waits and how it ended: never each step of a reply, and an
   // agent's every tool call made it again, reading every chat. Its line of what a reply is doing is made again when the
   // reply ends or asks something. The owner's morning, docs/plans/performance.md)
-  const stepOnly = (event: { table: string; op: string; kind?: string }) => written(event) || (event.table === 'items' && event.kind === 'tool_call');
+  const stepOnly = (event: { table: string; op: string; kind?: string }) => written(event) || (event.table === 'items' && event.kind === 'tool_call') || contextOnly(event);
   const defs: Record<string, ViewDef> = {
     // (a job starting or ending changes where its slice stands; a question asked in a chat is an item: of a chat's
     // items only its questions count)
     // (the tables `PlanService.get` reads, and no other: not a reply's turns, the agents' processes or usage)
-    plan: { build: host('host.plan.get'), tables: PLAN_TABLES, unless: (event) => event.table === 'items' && event.kind !== 'question', topics: ['plan', 'team'], everyMs: 250 },
+    plan: { build: host('host.plan.get'), tables: PLAN_TABLES, unless: (event) => (event.table === 'items' && event.kind !== 'question') || contextOnly(event), topics: ['plan', 'team'], everyMs: 250 },
     // (the tables `buildDashboard`, `stoppedByLimit` and the usage rows are read from, and no other)
     dashboard: { build: () => runtimeValue('dashboard.get'), tables: ['sessions', 'turns', 'items', 'runs', 'tasks', 'dispatches', 'gates', 'checks', 'reviews', 'loops', 'usage_limits'], unless: stepOnly, everyMs: 250, refreshMs: DASHBOARD_REFRESH_MS },
     // (the project's own chat: which one it is, made the first time the Project page asks)
-    projectChat: { build: host('host.project.chat'), tables: ['sessions'], topics: ['team'], everyMs: 1000 },
+    projectChat: { build: host('host.project.chat'), tables: ['sessions'], unless: contextOnly, topics: ['team'], everyMs: 1000 },
     proposals: { build: () => runtimeValue('proposals.list'), tables: ['proposals'] },
     sessions: { build: () => runtimeValue('sessions.list'), tables: ['sessions'], everyMs: 250 },
     subs: { build: host('host.subs.get'), tables: ['usage_limits', 'sessions'], topics: ['subs', 'team'], everyMs: 500 },

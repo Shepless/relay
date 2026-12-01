@@ -2,6 +2,7 @@ import { Button, IconButton } from '../Button';
 import { MemoryMeter, Select, Switch } from '../kit';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
+import { useWantModels } from '../views';
 import type { ChatStatus } from './model';
 import { Icon } from '../ui';
 import { droppedPaths } from '../links';
@@ -238,6 +239,8 @@ export function Composer(props: {
   // (the options close on a click anywhere else, or Escape: the owner, 2026-11-27)
   const who = useRef<HTMLDetailsElement>(null);
   const [whoOpen, setWhoOpen] = useState(false);
+  // (its picker opened: the models it offers are read if the last reading is old)
+  useWantModels(props.bridge, whoOpen);
   useEffect(() => {
     if (!whoOpen) {
       return;

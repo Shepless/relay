@@ -177,7 +177,9 @@ export class Updater {
 
   /** Looks for a newer release, and downloads and checks it at once when there is one. Never throws: a failure is logged. */
   check(): Promise<void> {
-    this.checking ??= this.checkNow()
+    // (what an earlier look left is cleared first, in the same look: never beside a download being written)
+    this.checking ??= this.prune()
+      .then(() => this.checkNow())
       .catch((error: unknown) => this.deps.log('update.check_failed', { error: String((error as Error)?.message ?? error).slice(0, 200) }))
       .finally(() => (this.checking = undefined));
     return this.checking;
@@ -258,18 +260,20 @@ export class Updater {
     settled();
     this.deps.log('update.ready', { version });
     this.deps.tell(this.state());
-    // (an older download this one replaces is not needed any more)
-    await this.prune(version);
+    // (one ready now: an older one that was ready is let go)
+    await this.prune();
   }
 
   /**
-   * Removes the downloads no longer needed (each is a whole Relay.app, about 260 MB): every version that is not newer
-   * than the one running (installed, or overtaken by an install from elsewhere), and, given the one now ready
-   * (`keep`), every other one too. Only folders named as a version; never update.log, the script or the lock. Nothing
-   * while an install holds the lock (its script may still be copying from one). Off the main thread's way
-   * (`fs.promises`), and never throws: a failure is logged.
+   * Removes the downloads that are no longer of use (each is a whole Relay.app, about 260 MB): every `<version>/`
+   * folder in the updates folder but the one ready to install. One that was put in place some other way (`npm run
+   * app:install`), one a newer release replaced, and one that failed part-way were otherwise kept for ever (2.1.5,
+   * 259 MB, while 2.1.7 ran). `ready` lives in memory only, and a download is always written afresh, so a fresh start
+   * downloads again whatever it needs. Run before every look (`check`) and once one is ready. Nothing is removed while
+   * an install holds the lock (the swap may be copying from one), and only folders named as a version: `update.log`,
+   * the lock and the script stay. Off the main thread's way (`fs.promises`); a failure is logged, never thrown.
    */
-  async prune(keep?: string): Promise<void> {
+  async prune(): Promise<void> {
     const folder = this.deps.folder;
     const holder = lockHolder(path.join(folder, LOCK_NAME));
     if (holder !== undefined) {
@@ -280,15 +284,17 @@ export class Updater {
     try {
       entries = await fs.promises.readdir(folder, { withFileTypes: true });
     } catch {
-      return; // (no downloads yet)
+      return; // (no updates folder yet)
     }
-    const gone = entries.filter((entry) => entry.isDirectory() && versionOf(entry.name) && entry.name !== this.ready?.version && (!newer(entry.name, this.deps.version) || (keep !== undefined && entry.name !== keep))).map((entry) => entry.name);
-    for (const name of gone) {
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !versionOf(entry.name) || entry.name === this.ready?.version) {
+        continue;
+      }
       try {
-        await fs.promises.rm(path.join(folder, name), { recursive: true, force: true });
-        this.deps.log('update.pruned', { version: name });
+        await fs.promises.rm(path.join(folder, entry.name), { recursive: true, force: true });
+        this.deps.log('update.pruned', { version: entry.name });
       } catch (error) {
-        this.deps.log('update.prune_failed', { version: name, error: String((error as Error)?.message ?? error).slice(0, 200) });
+        this.deps.log('update.prune_failed', { version: entry.name, error: String((error as Error)?.message ?? error).slice(0, 200) });
       }
     }
   }

@@ -118,7 +118,7 @@ suite('Updates from GitHub', () => {
     assert.deepEqual([asked, told.length], [2, 1]);
   });
 
-  test('downloads no longer needed are removed: every version not newer than the one running, and, once one is ready, every other; nothing else, and nothing while an install holds the lock', async () => {
+  test('downloads no longer of use are removed when asked: every version folder but the one ready, nothing else, and nothing while an install holds the lock (no download needed, so on any computer)', async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
     const app = (version: string) => (fs.mkdirSync(path.join(folder, version, 'Relay.app', 'Contents'), { recursive: true }), fs.writeFileSync(path.join(folder, version, 'Relay.app', 'Contents', 'Info.plist'), 'x'));
     ['2.1.5', '2.1.7', '2.1.8'].forEach(app);
@@ -134,14 +134,12 @@ suite('Updates from GitHub', () => {
     assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.5', '2.1.7', '2.1.8', 'installing.lock', 'notes', 'swap-app.sh', 'update.log']);
     assert.deepEqual(logged.at(-1), ['update.prune_skipped', { holder: process.pid }]);
     fs.rmSync(lock);
-    // At start: what is not newer than 2.1.7 goes; 2.1.8, downloaded and not yet installed, stays
-    await updater.prune();
-    assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.8', 'notes', 'swap-app.sh', 'update.log']);
-    assert.deepEqual(logged.slice(-2), [['update.pruned', { version: '2.1.5' }], ['update.pruned', { version: '2.1.7' }]]);
-    // Once 2.1.9 is ready, the 2.1.8 it replaces goes too
+    // 2.1.9 is ready: every other version goes (2.1.8 too, never made ready in this run: a download is always written afresh)
     app('2.1.9');
-    await updater.prune('2.1.9');
+    (updater as unknown as { ready: { version: string; app: string } }).ready = { version: '2.1.9', app: path.join(folder, '2.1.9', 'Relay.app') };
+    await updater.prune();
     assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.9', 'notes', 'swap-app.sh', 'update.log']);
+    assert.deepEqual(logged.filter(([event]) => event === 'update.pruned').map(([, facts]) => (facts as { version: string }).version).sort(), ['2.1.5', '2.1.7', '2.1.8']);
     fs.rmSync(folder, { recursive: true, force: true });
   });
 
@@ -200,5 +198,50 @@ suite('Updates from GitHub', () => {
     await new Promise((resolve) => setTimeout(resolve, 1300));
     assert.equal(fs.existsSync(path.join(folder, 'swapped')), false);
     fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  test('downloads no longer of use are removed: every version folder but the one ready, never the log or the lock, and nothing while an install holds the lock', async function () {
+    if (process.platform !== 'darwin') {
+      this.skip();
+    }
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
+    fs.mkdirSync(path.join(work, 'Relay.app', 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'Relay.app', 'Contents', 'MacOS', 'Relay'), '#!/bin/sh\n', { mode: 0o755 });
+    const zipFile = path.join(work, 'Relay-2.1.8-mac-arm64.zip');
+    execFileSync('ditto', ['-c', '-k', '--keepParent', path.join(work, 'Relay.app'), zipFile]);
+    const zip = fs.readFileSync(zipFile);
+    let latest = '2.1.7';
+    const fetch = (async (url: string) =>
+      url.endsWith('/releases/latest')
+        ? new Response(JSON.stringify({ tag_name: `v${latest}`, assets: [{ name: `Relay-${latest}-mac-arm64.zip`, url: 'https://api.github.com/zip' }, { name: `Relay-${latest}-mac-arm64.zip.sig`, url: 'https://api.github.com/sig' }] }))
+        : new Response(url.endsWith('/zip') ? zip : sign(zip))) as unknown as typeof globalThis.fetch;
+    const folder = path.join(work, 'updates');
+    const old = (version: string) => fs.mkdirSync(path.join(folder, version, 'Relay.app'), { recursive: true });
+    old('2.1.5');
+    old('2.1.6');
+    fs.mkdirSync(path.join(folder, 'notes'));
+    fs.writeFileSync(path.join(folder, 'update.log'), 'a line\n');
+    fs.writeFileSync(path.join(folder, 'swap-app.sh'), '#!/bin/sh\n');
+    // (a lock whose process is gone holds nothing)
+    fs.writeFileSync(path.join(folder, 'installing.lock'), '999999 0\n');
+    const logged: [string, unknown][] = [];
+    const updater = new Updater({ version: '2.1.7', folder, token: async () => 'token', fetch, tell: () => undefined, log: (event, facts) => void logged.push([event, facts]), key, seal: async () => undefined });
+    const left = () => fs.readdirSync(folder).sort();
+    // (a lock held by a live process: an install is under way, so nothing is touched)
+    fs.writeFileSync(path.join(folder, 'installing.lock'), `${process.pid} 0\n`);
+    await updater.check();
+    assert.deepEqual(left(), ['2.1.5', '2.1.6', 'installing.lock', 'notes', 'swap-app.sh', 'update.log']);
+    fs.writeFileSync(path.join(folder, 'installing.lock'), '999999 0\n');
+    await updater.check();
+    assert.deepEqual(left(), ['installing.lock', 'notes', 'swap-app.sh', 'update.log'], 'put in place some other way, and older than this app: let go');
+    assert.deepEqual(logged.filter(([event]) => event === 'update.pruned'), [['update.pruned', { version: '2.1.5' }], ['update.pruned', { version: '2.1.6' }]]);
+    latest = '2.1.8';
+    await updater.check();
+    assert.deepEqual([updater.state(), left()], [{ version: '2.1.8' }, ['2.1.8', 'installing.lock', 'notes', 'swap-app.sh', 'update.log']], 'the one ready to install is kept');
+    // (a newer release while one is ready: the one it replaces goes once the newer is ready)
+    old('2.1.9-part');
+    latest = '2.1.9';
+    await updater.check();
+    assert.deepEqual([updater.state(), left()], [{ version: '2.1.9' }, ['2.1.9', '2.1.9-part', 'installing.lock', 'notes', 'swap-app.sh', 'update.log']]);
   });
 });

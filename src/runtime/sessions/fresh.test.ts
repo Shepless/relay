@@ -67,6 +67,12 @@ suite('Start fresh: an agent starts again with a summary, in the same chat (the 
     const session = await open();
     await say(session, script({ context: { used: 62, size: 100 } }, { say: 'We ship v1 on port 8080.' }));
     assert.deepEqual(now(session).runner?.context, { used: 62, size: 100 });
+    // (said as only how full its memory is: the plan and the Dashboard are not made again for it, src/plan/views.ts)
+    const context: unknown[] = [];
+    const off = runtime.onChange((event) => event.table === 'sessions' && event.kind === 'context' && context.push(event));
+    await say(session, script({ context: { used: 64, size: 100 } }, { say: 'Still on port 8080.' }));
+    off();
+    assert.deepEqual(context, [{ table: 'sessions', op: 'update', id: session.id, sessionId: session.id, kind: 'context' }]);
     const old = now(session).runnerSessionId;
     const before = shown(session);
     const answer = await fresh(session);

@@ -1,4 +1,4 @@
-import { browsersIn, type FoundBrowser } from '../browser/agentBrowser';
+import { browsersIn, cwdsIn, inside, orphanBrowsersIn, type FoundBrowser } from '../browser/agentBrowser';
 import { workingFolder } from './workingFolder';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -44,8 +44,12 @@ export interface ProcessInspector {
   strays?(pid: number): { pid: number; startedAt: number }[];
   /** Signals one process, not its group. */
   killOne?(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean;
-  /** The browsers agents started under Relay's browser folder `home` (`browsersIn`), wherever they now are in the process tree. */
-  browsers?(home: string): FoundBrowser[];
+  /**
+   * The browsers agents started with their profile under Relay's browser folder `home` (`browsersIn`), wherever they
+   * now are in the process tree; and, given `copies` (Relay's copies, `<relay home>/worktrees`), those whose parent is
+   * gone that run inside it, with where they run (`orphanBrowsersIn`, `cwd`).
+   */
+  browsers?(home: string, copies?: string): FoundBrowser[];
 }
 
 function shellEscape(arg: string): string {
@@ -161,13 +165,29 @@ export class NodeProcessInspector implements ProcessInspector {
     return under.filter((child) => groupOf.get(child) !== pid).flatMap((child) => ((seen) => (seen ? [{ pid: child, startedAt: seen.startedAt }] : []))(this.inspect(child)));
   }
 
-  browsers(home: string): FoundBrowser[] {
+  browsers(home: string, copies?: string): FoundBrowser[] {
     if (process.platform === 'win32') {
       return [];
     }
-    // (-E: each command with its environment, so a browser is known by the profile root it inherited from its agent)
-    const ps = spawnSync('ps', ['-A', '-E', '-ww', '-o', 'pid=', '-o', 'lstart=', '-o', 'command='], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
-    return ps.status === 0 ? browsersIn(ps.stdout, home) : [];
+    // (no -E: macOS shows no browser's environment, and every other process's made the listing megabytes long)
+    const ps = spawnSync('ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'lstart=', '-o', 'command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+    if (ps.status !== 0) {
+      return [];
+    }
+    const found = browsersIn(ps.stdout, home);
+    const orphans = copies ? orphanBrowsersIn(ps.stdout, home) : [];
+    if (copies && orphans.length) {
+      // (where each runs, in one look, only for these: lsof says 1 when one of them has gone meanwhile, and still lists the rest)
+      const lsof = spawnSync('lsof', ['-a', '-d', 'cwd', '-Fn', '-p', orphans.map((one) => one.pid).join(',')], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+      const cwds = cwdsIn(lsof.stdout ?? '');
+      for (const one of orphans) {
+        const cwd = cwds.get(one.pid);
+        if (cwd && inside(cwd, copies)) {
+          found.push({ ...one, cwd });
+        }
+      }
+    }
+    return found;
   }
 
   killOne(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean {

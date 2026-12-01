@@ -6,6 +6,7 @@ import { About, BarActions, Chip, Panel, Select } from '../kit';
 import { Markdown } from '../Markdown';
 import type { AgentEdit, EditScope, Team } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
+import { useWantModels } from '../views';
 import { Icon } from '../ui';
 import { modelName, SOURCE_LABEL, useTeam } from './TeamTab';
 
@@ -395,6 +396,8 @@ export function AgentRead({ edit, team, values, instructions }: { edit: AgentEdi
  */
 export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edit', onChat }: { bridge: Bridge; agentName: string | undefined; scope: EditScope | undefined; /** How it opens: read, or as the form. */ start?: 'read' | 'edit'; /** "Chat with it", beside Edit while it is read: a chat with this agent alone. */ onChat?(name: string): void }) {
   const team = useTeam(bridge);
+  // (an agent's AI tool and model are picked here: the models are read if the last reading is old)
+  useWantModels(bridge);
   const [isNew, setIsNew] = useState(!agentName);
   const [editing, setEditing] = useState(start === 'edit' || !agentName);
   const [name, setName] = useState(agentName ?? '');

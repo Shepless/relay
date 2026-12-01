@@ -3,7 +3,7 @@ import type { ProcessRecord } from '../../shared/contracts/orchestration';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { Clock, RuntimeLog } from '../store/StoreCore';
 import * as fs from 'node:fs';
-import { profileRootOf, type FoundBrowser } from '../browser/agentBrowser';
+import { inside, profileRootOf, type FoundBrowser } from '../browser/agentBrowser';
 import type { ChildHandle, ProcessInspector } from './ProcessSpawner';
 
 export interface ReconcileReport {
@@ -37,7 +37,16 @@ export class ProcessRegistry {
      * Where agents' profile roots are (`<relay home>/agent-profiles`), which tell which agent started a browser; and who
      * is told of a browser that was still running after its agent ended, as it is ended.
      */
-    private readonly profiles?: { home: string; leftRunning?(found: FoundBrowser[]): void },
+    private readonly profiles?: {
+      home: string;
+      leftRunning?(found: FoundBrowser[]): void;
+      /** Relay's copies (`<relay home>/worktrees`): a browser left to launchd that runs inside one was an agent's. */
+      copies?: string;
+      /** The copy a chat works in, when it works in one and no other live chat does: its browsers there are its. */
+      copyOf?(sessionId: string): string | undefined;
+      /** Whether a folder is inside one of this project's copies (at the start, when none of its agents is running). */
+      ownCopy?(folder: string): boolean;
+    },
   ) {}
 
   /** Records a process by pid for a session. Use `track` for a child the runtime spawned itself. */
@@ -88,24 +97,27 @@ export class ProcessRegistry {
   async closeSession(sessionId: string): Promise<{ closed: number; unknown: number }> {
     const records = this.store.listProcesses({ sessionId }).filter((record) => record.state !== 'exited');
     const results = await Promise.all(records.map((record) => this.close(record)));
-    // (and every browser it started, wherever it went: one whose script ended is no longer under the agent)
-    await this.endBrowsers((owner) => owner === sessionId, sessionId);
+    // (and every browser it started, wherever it went: one whose script ended is no longer under the agent, and is
+    // known by its profile root or by running in the agent's copy)
+    const copy = this.profiles?.copyOf?.(sessionId);
+    await this.endBrowsers((browser) => browser.sessionId === sessionId || (!!copy && !!browser.cwd && inside(browser.cwd, copy)), sessionId, !!copy);
     return { closed: results.filter(Boolean).length, unknown: results.filter((closed) => !closed).length };
   }
 
   /**
-   * Ends the browsers agents started (by the profile root each was given, `profileEnv`) whose agent `whose` says, an
-   * installed Chrome as much as any other; each only while it is still the same process. Asked once the agent itself
-   * has ended, so each found was left running after it: said (`leftRunning`), so a recurrence is seen. The agent's
-   * profile root goes with it. A browser the owner opened themselves carries no profile root and is never found.
+   * Ends the browsers agents started that `whose` says are of the agents ended (`agentBrowser.ts`: by the profile root
+   * each was given, or, given `byFolder`, by running inside one of Relay's copies with its parent gone), an installed
+   * Chrome as much as any other; each only while it is still the same process. Asked once the agent itself has ended,
+   * so each found was left running after it: said (`leftRunning`), so a recurrence is seen. The agent's profile root
+   * goes with it. A browser the owner opened themselves has neither and is never found.
    */
-  async endBrowsers(whose: (sessionId: string) => boolean, sessionId?: string): Promise<number> {
+  async endBrowsers(whose: (browser: FoundBrowser) => boolean, sessionId?: string, byFolder = false): Promise<number> {
     if (!this.profiles || !this.inspector.browsers) {
       return 0;
     }
-    const found = this.inspector.browsers(this.profiles.home).filter((browser) => whose(browser.sessionId));
+    const found = this.inspector.browsers(this.profiles.home, byFolder ? this.profiles.copies : undefined).filter(whose);
     if (found.length) {
-      this.log.warn('browser.left_running', { count: found.length, sessionIds: [...new Set(found.map((browser) => browser.sessionId))].join(',') });
+      this.log.warn('browser.left_running', { count: found.length, sessionIds: [...new Set(found.flatMap((browser) => (browser.sessionId ? [browser.sessionId] : [])))].join(','), byFolder: found.filter((browser) => !browser.sessionId).length });
       this.profiles.leftRunning?.(found);
       await this.endEach(found);
     }
@@ -130,8 +142,10 @@ export class ProcessRegistry {
     const report = await this.reconcileRecords();
     // Browsers agents of the last run left behind (four ran for eight days at 20% CPU each, 2026-11-30): its agents
     // were all ended above, so theirs are too. Only this project's (another project's agents are its own Relay's)
+    // (and one left to launchd inside this project's copies: none of its agents runs now, so it was one of theirs)
     if (ownSession) {
-      await this.endBrowsers(ownSession);
+      const ownCopy = this.profiles?.ownCopy;
+      await this.endBrowsers((browser) => (browser.sessionId ? ownSession(browser.sessionId) : !!browser.cwd && !!ownCopy?.(browser.cwd)), undefined, !!ownCopy);
     }
     return report;
   }

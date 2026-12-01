@@ -30,7 +30,9 @@ import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { HowPage, ProductPage, type ProductPick } from './Product';
 import type { ProductService, ProductStep } from '../../../src/shared/contracts/product';
-import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
+import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, SHOWS_MODELS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
+import { connect } from '../bridge';
+import { webviewToHostSchema } from '../../../src/shared/contracts/webviewProtocol';
 import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, notesKey, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, hasEvidenceTab, knowledgeByAgent } from './Slices';
 import { serviceSaid, startAllOf, cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf, replyLinkSaid } from './model';
 
@@ -2340,5 +2342,21 @@ suite('Line notes on a slice’s change', () => {
     assert.equal(notesKey({ specPath, runId: 'run-1' }), notesKey({ specPath, runId: 'run-1' }));
     assert.notEqual(notesKey({ specPath, runId: 'run-1' }), notesKey({ specPath, runId: 'run-2' }));
     assert.notEqual(notesKey({ specPath, runId: null }), notesKey({ specPath, runId: 'run-1' }));
+  });
+});
+
+suite('The AI tools\' models are read only where they are shown (the owner\'s night, 2026-11-30)', () => {
+  test('only Agents and Subscriptions ask for them, never the project page that watches Subscriptions for its counts; the ask is a message of its own', () => {
+    assert.deepEqual(SHOWS_MODELS, ['agents', 'usage']);
+    assert.ok(!SHOWS_MODELS.includes('slices'));
+    const posted: unknown[] = [];
+    const bridge = connect({ postMessage: (message) => void posted.push(message), onMessage: () => undefined, getState: () => undefined, setState: () => undefined });
+    const unwatch = bridge.watchView('subs', () => undefined);
+    bridge.watchView('team', () => undefined);
+    assert.deepEqual(posted.slice(1), [{ type: 'watch', view: 'subs' }, { type: 'watch', view: 'team' }], 'watching says nothing of the models');
+    bridge.wantModels?.();
+    assert.deepEqual(posted.at(-1), { type: 'wantModels' });
+    assert.equal(webviewToHostSchema.safeParse(posted.at(-1)).success, true);
+    unwatch();
   });
 });

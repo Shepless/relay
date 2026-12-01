@@ -152,6 +152,7 @@ function doForEngine(message: EngineMessage, from: Engine): void {
       from.child.postMessage({ type: 'reader', reader: false });
     }
     tellAttended(from);
+    tellShown(from);
     chooseReader();
   } else if (message?.type === 'prefs') {
     // The app's own settings: its theme, whether it starts at log-in (the installed app only: a dev run would add Electron itself)
@@ -297,6 +298,25 @@ function tellAttended(to?: Engine): void {
     }
   }
   to?.child.postMessage({ type: 'attended', attended: now });
+}
+/**
+ * Whether a window is shown (visible, not in the Dock), whatever the agents are doing: the engines keep a window's
+ * views up to date only then (`ViewHub.setShown`). Closing the window only hides it, and a hidden window's screens
+ * were otherwise made again all night (the Run button's lsof every 10 s, git and setup). Told to an engine when it
+ * comes up, and to all when it changes.
+ */
+let shownNow: boolean | undefined;
+function tellShown(to?: Engine): void {
+  const now = BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isVisible() && !window.isMinimized());
+  if (now !== shownNow) {
+    shownNow = now;
+    for (const one of engines.values()) {
+      if (one.up && one !== to) {
+        one.child.postMessage({ type: 'shown', shown: now });
+      }
+    }
+  }
+  to?.child.postMessage({ type: 'shown', shown: now });
 }
 function shareReading(reading: { kind?: unknown; runnerKind?: unknown; name?: unknown }, from: Engine): void {
   readings.set(`${String(reading.kind)}:${String(reading.runnerKind ?? reading.name)}`, reading);
@@ -918,7 +938,10 @@ function openWindow(): BrowserWindow {
   });
   // (shown, hidden, put in the Dock or brought back: the engines are told whether anyone is looking)
   for (const change of ['show', 'hide', 'minimize', 'restore'] as const) {
-    window.on(change as 'show', () => tellAttended());
+    window.on(change as 'show', () => {
+      tellAttended();
+      tellShown();
+    });
   }
   // Closing the window hides it: Relay keeps running in the menu bar, and agents keep working (A.10)
   window.on('close', (event) => {
@@ -1083,8 +1106,6 @@ function checkForUpdates(): void {
     tell: () => tellUpdate(waiting),
     log: logUpdate,
   });
-  // (downloads of versions no longer needed are removed: one left by an install from elsewhere, or a swap that failed)
-  void updater.prune();
   // (the menu-bar menu gains "Check for updates" now that there is an updater to ask)
   makeTrayMenu();
   // (fast, without the owner asking: soon after start, every few minutes, and whenever the window comes to the front)

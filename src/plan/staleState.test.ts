@@ -32,4 +32,24 @@ suite('Nothing kept past what overtakes it (stale audit, finding 16)', () => {
     }
     assert.ok(builds >= 0);
   });
+
+  test('how full an agent\'s memory is, said many times a turn, makes neither the plan nor the Dashboard again; a chat\'s other changes do', async () => {
+    const built: string[] = [];
+    const runtime = { request: async () => (built.push('dashboard'), { ok: true, value: { n: built.length } }) } as unknown as Runtime;
+    const views = screenViews({ runtime, handler: (name) => (name === 'host.plan.get' ? async () => (built.push('plan'), { n: built.length }) : undefined) });
+    const stops = [views.watch('plan', () => undefined), views.watch('dashboard', () => undefined)];
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(built.sort(), ['dashboard', 'plan']);
+    built.length = 0;
+    for (let i = 0; i < 5; i++) {
+      views.changed({ table: 'sessions', op: 'update', kind: 'context' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.deepEqual(built, [], 'only its memory: nothing made again');
+    views.changed({ table: 'sessions', op: 'update' });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.deepEqual(built.sort(), ['dashboard', 'plan'], 'any other change of a chat: both made again');
+    stops.forEach((stop) => stop());
+    views.dispose();
+  });
 });
