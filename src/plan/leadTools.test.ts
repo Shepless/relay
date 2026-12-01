@@ -31,18 +31,20 @@ async function waitFor(what: string, check: () => boolean, ms = 30000): Promise<
 /** The project's commands, scripted by what is run: each command is answered by the first rule that matches it. */
 class Commands implements CommandRunner {
   seen: string[] = [];
+  seenCwd: string[] = [];
   rules: { when: RegExp; code: number; tail?: string }[] = [];
   /** What a command does besides answering (a product's start that listens at its address, its stop). */
   after: (command: string, code: number) => void = () => undefined;
   async run(input: Parameters<CommandRunner['run']>[0]) {
     this.seen.push(input.command);
+    this.seenCwd.push(input.cwd);
     const rule = this.rules.find((one) => one.when.test(input.command));
     this.after(input.command, rule?.code ?? 0);
     return { code: rule?.code ?? 0, timedOut: false, tail: rule?.tail ?? '' };
   }
 }
 
-const LEAD_TOOLS = ['run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_read', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove'];
+const LEAD_TOOLS = ['run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_read', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove', 'command_run'];
 const PLAN = (what: string) => `## Outcome\n\n${what} works.\n\n## Acceptance\n\n- [ ] ${what} gives the right answer (proof: tests | id: right-answer)\n\n## Tasks\n\n- [ ] Write it\n`;
 const steps = (...list: Record<string, unknown>[]) => list;
 
@@ -428,5 +430,53 @@ suite('The agent in charge\'s own tools, at work', function () {
     await runtime.sessions.settled(lead.id);
     const mine = runtime.journal.listItems(lead.id).filter((item) => item.turnId === (sent.ok ? sent.value.id : '') && (item.kind === 'reasoning' || item.kind === 'assistant_message'));
     assert.deepEqual(mine.map((item) => [item.kind, item.payload.text]), [['reasoning', thought], ['assistant_message', reply]]);
+  });
+
+  test('command_run: puts up a card for any one-off operational command, runs only on "Run it", and returns its output (or failure) to Lead', async () => {
+    await start();
+    commands.seen.length = 0;
+    commands.seenCwd.length = 0;
+    // Missing folder is refused before any card is created
+    const badDir = await call('command_run', { command: 'rm -rf old-cache', summary: 'Delete stale cache files', cwd: 'does-not-exist' });
+    assert.equal(badDir.isError, true);
+    assert.match(badDir.text, /does not exist/);
+    assert.deepEqual(commands.seen, []);
+
+    const card = () => runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question' && item.payload.state === 'open').at(-1) as Item;
+    const told = () => runtime.journal.listItems(lead.id).filter((item) => item.kind === 'user_message').map((item) => String(item.payload.text));
+
+    // Calling command_run creates a confirmation card and runs nothing yet
+    const asked = await call('command_run', { command: 'docker system prune -f', summary: 'Remove unused Docker images to free disk space.' });
+    assert.equal(asked.isError, false, asked.text);
+    assert.equal(String(card().payload.title), 'Remove unused Docker images to free disk space?\n\n`docker system prune -f`');
+    assert.deepEqual((card().payload.options as { label: string }[]).map((option) => option.label), ['Run it', "Don't run"]);
+    assert.equal(lines().at(-1), 'Lead asked you whether to run `docker system prune -f`.');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual(commands.seen, [], 'nothing runs until the owner clicks "Run it"');
+
+    // Clicking "Don't run" runs nothing and notifies Lead
+    assert.ok(runtime.sessions.answer(lead.id, card().itemId, { optionId: 'no' }).ok);
+    await waitFor('refusal notice', () => lines().at(-1) === 'Nothing was done: you chose not to run `docker system prune -f`.');
+    assert.deepEqual(commands.seen, []);
+    await waitFor('Lead told of refusal', () => told().some((text) => text.includes('The user chose "Don\'t run": nothing was done.')));
+
+    // Clicking "Run it" runs the command in the chosen folder and sends its output back to Lead
+    const sub = path.join(repo, 'data-cleanup');
+    fs.mkdirSync(sub, { recursive: true });
+    commands.rules.push({ when: /docker system prune -f/, code: 0, tail: 'Total reclaimed space: 1.4GB' });
+    assert.equal((await call('command_run', { command: 'docker system prune -f', summary: 'Reclaim unused Docker space', cwd: 'data-cleanup' })).isError, false);
+    assert.equal(String(card().payload.title), `Reclaim unused Docker space?\n\n\`docker system prune -f\`\nFolder: ${sub}`);
+    assert.ok(runtime.sessions.answer(lead.id, card().itemId, { optionId: 'yes' }).ok);
+    await waitFor('command execution', () => commands.seen.includes('docker system prune -f'));
+    assert.equal(commands.seenCwd.at(-1), sub);
+    await waitFor('success notice', () => lines().at(-1) === 'Ran `docker system prune -f`, as you said.');
+    await waitFor('output delivered to Lead', () => told().some((text) => text.includes('The user said "Run it": Ran `docker system prune -f`.') && text.includes('Total reclaimed space: 1.4GB')));
+
+    // A non-zero exit code reports a concise notice and includes the command's failure output for Lead
+    commands.rules.push({ when: /bad-repair/, code: 2, tail: 'permission denied on /var/tmp/lock' });
+    assert.equal((await call('command_run', { command: 'bad-repair --force', summary: 'Run repair script' })).isError, false);
+    assert.ok(runtime.sessions.answer(lead.id, card().itemId, { optionId: 'yes' }).ok);
+    await waitFor('failure notice', () => lines().at(-1) === 'Ran `bad-repair --force` did not finish: the command exited with code 2');
+    await waitFor('failure output delivered to Lead', () => told().some((text) => text.includes('the command exited with code 2') && text.includes('permission denied on /var/tmp/lock')));
   });
 });

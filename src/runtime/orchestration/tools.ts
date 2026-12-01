@@ -584,6 +584,18 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.removeProject(who, args)),
   }),
   tool({
+    name: 'command_run',
+    audience: 'lead',
+    description:
+      'Ask the user to run a one-off operational shell command (such as cleaning up data files, Docker maintenance, or a one-off repair script — never for code changes to the project, which still go through slice_save and slice_build). Because it can change files or system state, Relay puts up a card showing your plain-English summary and the exact command, and runs it only when the user clicks "Run it". Returns at once: end your turn; the result and output arrive as a message.',
+    input: z.object({
+      command: z.string().min(1).describe('The exact shell command to run.'),
+      summary: z.string().min(1).describe('One plain-English sentence for the user saying what this command does and why.'),
+      cwd: z.string().min(1).optional().describe('Folder to run the command in. Leave out to run in the project folder.'),
+    }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.runCommand(who, args)),
+  }),
+  tool({
     name: 'tests_run',
     audience: 'chat',
     description: 'Have Relay run the project\'s tests: on a slice\'s work in its copy as it is now (slice), or, with no slice, on the project as it is merged. Returns at once; the result arrives as a message.',
@@ -875,7 +887,7 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove', 'command_run']);
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
 const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'knowledge_status']);

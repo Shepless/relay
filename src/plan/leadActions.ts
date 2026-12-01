@@ -78,7 +78,9 @@ type Step =
   | { do: 'slice_delete'; specPath: string }
   | { do: 'milestone_delete'; id: string }
   /** The run recipe's commands allowed as the card showed them; then, when given, the product started, stopped or restarted. */
-  | { do: 'run'; start: string; stop: string; then?: 'start' | 'stop' | 'restart'; target?: string };
+  | { do: 'run'; start: string; stop: string; then?: 'start' | 'stop' | 'restart'; target?: string }
+  /** A one-off operational shell command the owner clicked "Run it" on. */
+  | { do: 'command'; command: string; cwd?: string };
 /**
  * A card an agent put up for what only the owner's click does (`what`: "remove the agents A and B from tiktok"; `did`:
  * what is true once it is done; `next`: what the agent is told to do then, when there is more). The ONE way an agent's
@@ -115,7 +117,7 @@ export function fallbacksProblem(entries: string[], runners: string[] | undefine
 
 export type LeadActions = Pick<
   RelayActions,
-  'agents' | 'saveAgent' | 'removeAgents' | 'resetAgent' | 'saveTopic' | 'writeTopicFile' | 'mergeTopics' | 'splitTopic' | 'removeTopics' | 'rules' | 'releaseRecipe' | 'chats' | 'dismissNeed' | 'aiTools' | 'setup' | 'gitTidy' | 'settleFailure' | 'removeProject' | 'moveSlice' | 'removeSlice' | 'removeMilestone'
+  'agents' | 'saveAgent' | 'removeAgents' | 'resetAgent' | 'saveTopic' | 'writeTopicFile' | 'mergeTopics' | 'splitTopic' | 'removeTopics' | 'rules' | 'releaseRecipe' | 'chats' | 'dismissNeed' | 'aiTools' | 'setup' | 'gitTidy' | 'settleFailure' | 'removeProject' | 'moveSlice' | 'removeSlice' | 'removeMilestone' | 'runCommand'
 >;
 
 /**
@@ -145,7 +147,7 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
     tell(who.sessionId, { kind: 'asked', what: made.what });
     return said(cardWaits(made.yes));
   };
-  const doStep = async (step: Step): Promise<string | null> => {
+  const doStep = async (step: Step): Promise<string | { problem: string | null; output?: string } | null> => {
     const root = rootOf();
     switch (step.do) {
       case 'agent_remove':
@@ -187,6 +189,21 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         const now = problem || step.then === 'stop' ? undefined : (await plan.runGet()).run;
         return problem ?? (now?.state === 'failed' ? `it could not be started: ${now.reason ?? 'no reason was given'}` : null);
       }
+      case 'command': {
+        const cwd = step.cwd ? nodePath.resolve(root ?? process.cwd(), step.cwd) : root;
+        if (!cwd || !fs.existsSync(cwd)) {
+          return { problem: `the folder ${step.cwd ?? '(none)'} does not exist` };
+        }
+        const ran = await runtime.commands.run({ cwd, command: step.command, timeoutMs: 120_000, tailChars: 4000 });
+        const tail = ran.tail.trim();
+        if (ran.timedOut) {
+          return { problem: 'the command timed out after 2 minutes', output: tail };
+        }
+        if (ran.code !== 0) {
+          return { problem: `the command exited with code ${ran.code ?? 'none'}`, output: tail };
+        }
+        return { problem: null, output: tail };
+      }
     }
   };
   runtime.sessions.onRuntimeAnswer((sessionId, question, answer) => {
@@ -201,15 +218,24 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         return;
       }
       const problems: string[] = [];
+      const outputs: string[] = [];
       for (const step of go.steps) {
-        const problem = await doStep(step).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
-        if (problem) {
-          problems.push(problem);
+        const result = await doStep(step).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+        if (typeof result === 'string') {
+          problems.push(result);
+        } else if (result) {
+          if (result.problem) {
+            problems.push(result.problem);
+          }
+          if (result.output) {
+            outputs.push(result.output);
+          }
         }
       }
       const problem = problems.length ? problems.join('; ') : null;
+      const outputBlock = outputs.length ? `\n\nOutput:\n\`\`\`\n${outputs.join('\n').slice(-4000)}\n\`\`\`` : '';
       tell(sessionId, { kind: 'card_done', did: go.did, problem });
-      runtime.orchestrator.tellChat(sessionId, problem ? `The user said "${go.yes}", and it did not all go through: ${problem}` : `The user said "${go.yes}": ${go.did}.${go.next ? ` ${go.next}` : ''}`);
+      runtime.orchestrator.tellChat(sessionId, problem ? `The user said "${go.yes}", and it did not all go through: ${problem}${outputBlock}` : `The user said "${go.yes}": ${go.did}.${go.next ? ` ${go.next}` : ''}${outputBlock}`);
     })().catch(() => undefined);
   });
 
@@ -973,6 +999,36 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         return refused(`it is in ${to?.id ?? input.to} now, but the old one could not be taken out of ${from.id}: ${gone}`);
       }
       return said(`${tell(who.sessionId, { kind: 'slice_moved', title: slice.title, to: to ? to.title : 'Side Requests' })} It is ${saved.specPath} now; slices of ${from.id} that needed it first no longer wait for it.`);
+    },
+
+    async runCommand(who, input) {
+      const command = input.command.trim();
+      const summary = input.summary.trim();
+      if (!command) {
+        return refused('give the command to run');
+      }
+      if (!summary) {
+        return refused('give a plain-English summary of what this command does');
+      }
+      const root = rootOf();
+      const cwd = input.cwd?.trim() ? nodePath.resolve(root ?? process.cwd(), input.cwd.trim()) : root;
+      if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
+        return refused(`the folder ${input.cwd?.trim() || '(none)'} does not exist`);
+      }
+      const cleanSummary = summary.replace(/[.!\s]+$/, '');
+      const differentFolder = !!input.cwd?.trim() && (!root || nodePath.resolve(cwd) !== nodePath.resolve(root));
+      const inFolder = differentFolder ? `\nFolder: ${cwd}` : '';
+      return card(
+        who,
+        {
+          steps: [{ do: 'command', command, ...(input.cwd?.trim() ? { cwd } : {}) }],
+          what: `run \`${command}\``,
+          did: `Ran \`${command}\``,
+          yes: 'Run it',
+          no: "Don't run",
+        },
+        `${cleanSummary}?\n\n\`${command}\`${inFolder}`,
+      );
     },
   };
 }

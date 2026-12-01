@@ -105,6 +105,8 @@ export interface RelayActions {
   removeProject(who: Who, input: { work: 'later' | 'merge' | 'discard'; data: 'keep' | 'delete' }): Promise<Said>;
   /** A slice that was never built, moved to another milestone. */
   moveSlice(who: Who, input: { slice: string; to: string; after?: string }): Promise<Said>;
+  /** A card: run a one-off operational shell command (never for code changes). Only the owner's click runs it. */
+  runCommand(who: Who, input: { command: string; summary: string; cwd?: string }): Promise<Said>;
 }
 
 export interface AgentInput {
