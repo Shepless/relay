@@ -11,7 +11,7 @@ import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayCha
 import * as nodePath from 'node:path';
 import type { createPlan } from './PlanService';
 import { sliceInFlight } from './switchOver';
-import { fallbacksProblem, leadActions, type LeadParts } from './leadActions';
+import { cardWaits, fallbacksProblem, leadActions, type LeadParts } from './leadActions';
 import { DEFAULTS, SETTING_LABELS, SETTING_LIMITS, type SettingKey } from '../shared/settings';
 import { THEMES } from '../shared/contracts/webviewProtocol';
 
@@ -196,9 +196,35 @@ export function agentTools(
     ].join('\n');
   };
 
+  // (the rest of what the owner does in Relay: the Agents and Knowledge pages, the rules, the AI tools, other chats…;
+  // and the ONE way an agent's action is put to the owner, a card in its chat that waits for their click)
+  const { card, ...lead } = leadActions(runtime, plan, rootOf, settings, tell, () => settings?.runners?.());
+  /**
+   * An agent's run of the product, when the recipe's commands are not allowed yet: a card that allows them, as shown,
+   * and then does `then`. Never the app's dialog. Undefined when they are allowed (it runs at once).
+   */
+  const runCard = (who: Who, recipe: { start: string; stop: string }, then: 'start' | 'stop' | 'restart' | undefined, target = MAIN_TARGET, next = then ? undefined : 'Save the run recipe again with prove now: its commands may run.'): Said | undefined => {
+    if (plan.commandsAllowed(recipe)) {
+      return undefined;
+    }
+    const project = projectName();
+    const doing = then === 'start' ? 'start it' : then === 'stop' ? 'stop it' : then === 'restart' ? 'restart it' : '';
+    return card(
+      who,
+      {
+        steps: [{ do: 'run', start: recipe.start, stop: recipe.stop, ...(then ? { then, target } : {}) }],
+        what: `let Relay run ${project} with the commands \`${recipe.start}\` and \`${recipe.stop}\`${doing ? `, and ${doing}` : ''}`,
+        did: `Relay may run ${project} with those commands${then === 'start' ? ', and it is started' : then === 'stop' ? ', and it is stopped' : then === 'restart' ? ', and it is started again' : ''}`,
+        yes: doing ? `Allow and ${doing}` : 'Allow them',
+        no: 'Not now',
+        ...(next ? { next } : {}),
+      },
+      `Run ${project} with these commands? To start it: ${recipe.start}. To stop it: ${recipe.stop}. Relay runs them for you from now on.`,
+    );
+  };
+
   return {
-    // (the rest of what the owner does in Relay: the Agents and Knowledge pages, the rules, the AI tools, other chats…)
-    ...leadActions(runtime, plan, rootOf, settings, tell, () => settings?.runners?.()),
+    ...lead,
     async item(_who, input) {
       const root = rootOf();
       if (!root) {
@@ -216,13 +242,15 @@ export function agentTools(
       const saved = await plan.saveMilestone(input, by(who));
       return saved.problem ? refused(saved.problem) : said(`${saved.added ? 'Added' : 'Saved'} the milestone ${saved.id}. It shows on the user's Roadmap now.${saved.added ? ' It has no slices yet: add them with slice_save.' : ''}`);
     },
+    // (a delete is the owner's click on a card in this chat: it waits there, and in Needs you, with no window too)
     async removeMilestone(who, input) {
-      const before = plan.get().milestones.some((candidate) => candidate.id === input.id);
-      const problem = await plan.deleteMilestone(input.id, by(who));
-      if (problem) {
-        return refused(problem);
+      const milestone = plan.get().milestones.find((candidate) => candidate.id === input.id);
+      const problem = milestone ? plan.deleteMilestoneProblem(milestone.id) : `there is no milestone "${input.id}". Milestones: ${plan.get().milestones.map((candidate) => candidate.id).join(', ') || 'none'}`;
+      if (problem || !milestone) {
+        return refused(problem ?? 'that milestone is no longer in the roadmap');
       }
-      return before && !plan.get().milestones.some((candidate) => candidate.id === input.id) ? said(`The milestone ${input.id} is deleted.`) : refused('the user did not confirm, so nothing was deleted. Do not ask again unless they tell you to.');
+      const plans = `${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'}`;
+      return card(who, { steps: [{ do: 'milestone_remove', id: milestone.id }], what: `delete the milestone "${milestone.title}"`, did: `The milestone "${milestone.title}" is deleted`, yes: 'Delete it', no: 'Keep it' }, `Delete the milestone "${milestone.title}"? Its entry in the roadmap and its ${plans} are removed. Work already merged stays in your project.`);
     },
     async saveSlice(who, input) {
       const saved = await plan.saveSlice(input, by(who));
@@ -244,11 +272,12 @@ export function agentTools(
       if (!found) {
         return noSlice(input.slice);
       }
-      const problem = await plan.deleteSlice(found.slice.specPath, by(who));
+      const problem = plan.deleteSliceProblem(found.slice.specPath);
       if (problem) {
         return refused(problem);
       }
-      return find(found.slice.specPath) ? refused('the user did not confirm, so nothing was deleted. Do not ask again unless they tell you to.') : said(`The slice ${found.slice.specPath} is deleted.`);
+      const merged = found.slice.record?.state === 'done' ? ' The work it merged stays in your project.' : '';
+      return card(who, { steps: [{ do: 'slice_remove', specPath: found.slice.specPath }], what: `delete the slice "${found.slice.title}"`, did: `The slice "${found.slice.title}" is deleted`, yes: 'Delete it', no: 'Keep it' }, `Delete the slice "${found.slice.title}"? Its plan and its line in ${found.milestone.title} are removed.${merged}`);
     },
     async build(who, input) {
       const root = rootOf();
@@ -344,7 +373,7 @@ export function agentTools(
         ].join('\n'),
       );
     },
-    async product(_who, input) {
+    async product(who, input) {
       const view = await plan.runGet();
       const titleOf = (key: string) => view.targets.find((target) => target.key === key)?.title ?? key;
       const running = view.run && view.run.state !== 'stopped' && view.run.state !== 'failed' ? view.run : null;
@@ -365,15 +394,24 @@ export function agentTools(
         const done = await plan.runRefresh(input.paths);
         return done.ok ? said(`${done.text}. Tell the user in a line.`) : refused(done.text);
       }
+      // (the recipe's commands not allowed yet: the owner allows them on a card here, and their click runs it)
       if (input.do === 'restart') {
-        const problem = await plan.runRestart();
+        const asking = view.recipe ? runCard(who, view.recipe, 'restart') : undefined;
+        if (asking) {
+          return asking;
+        }
+        const problem = await plan.runRestart(true);
         return problem ? refused(problem) : said('The product is stopped and started again. Tell the user; ask for status to see when it is up.');
       }
       if (input.do === 'stop') {
         if (!running) {
           return refused('nothing is running');
         }
-        const problem = await plan.runStop();
+        const asking = running.outside && view.recipe ? runCard(who, view.recipe, 'stop') : undefined;
+        if (asking) {
+          return asking;
+        }
+        const problem = await plan.runStop(true);
         return problem ? refused(problem) : said(`${titleOf(running.target)} is stopped.`);
       }
       if (!view.recipe) {
@@ -383,14 +421,18 @@ export function agentTools(
       if (!view.targets.some((candidate) => candidate.key === target)) {
         return refused(`"${target}" cannot be run. What can: ${view.targets.map((candidate) => candidate.key).join(', ') || 'nothing yet'}`);
       }
-      const problem = await plan.runStart(target);
+      const asking = runCard(who, view.recipe, 'start', target);
+      if (asking) {
+        return asking;
+      }
+      const problem = await plan.runStart(target, true);
       if (problem) {
         return refused(problem);
       }
       const now = (await plan.runGet()).run;
       return now && now.target === target && now.state !== 'stopped' && now.state !== 'failed'
         ? said(`${titleOf(target)} is ${now.state === 'running' ? 'running' : 'starting'}${now.url ? ` at ${now.url}` : ''}. Tell the user; ask for status to see when it is up.`)
-        : refused(now?.state === 'failed' ? `it could not be started: ${now.reason ?? 'no reason was given'}` : 'the user did not allow the commands that run it, so it was not started');
+        : refused(now?.state === 'failed' ? `it could not be started: ${now.reason ?? 'no reason was given'}` : 'it was not started');
     },
     async check(who, input) {
       const root = rootOf();
@@ -527,15 +569,21 @@ export function agentTools(
         }
         return said(`${tell(who.sessionId, { kind: 'run_recipe', fields })} The previous way is kept, to be put back. It is used the next time the product is started (product_run); tell the user.`);
       }
+      // (commands the owner has not allowed yet: a card first, and nothing changed until their click; then it is proved)
+      const running = (await plan.runGet()).run;
+      const asking = before && running?.outside && running.state !== 'stopped' && running.state !== 'failed' ? runCard(who, before, 'stop', MAIN_TARGET, 'Save the run recipe again with prove now.') : runCard(who, next, undefined);
+      if (asking) {
+        return asking;
+      }
       // Proved: stopped with the commands that started it, the new ones saved and started through the Run path. A
       // start that fails puts the previous way back (`putBackRecipe`), and that is started again
       const startedOrWhy = async (): Promise<string | null> => {
-        const problem = await plan.runStart(MAIN_TARGET);
+        const problem = await plan.runStart(MAIN_TARGET, true);
         const now = (await plan.runGet()).run;
-        return problem ?? (now && now.target === MAIN_TARGET && (now.state === 'running' || now.state === 'starting') ? null : now?.state === 'failed' ? (now.reason ?? 'it did not start') : 'the user did not allow its commands to run');
+        return problem ?? (now && now.target === MAIN_TARGET && (now.state === 'running' || now.state === 'starting') ? null : now?.state === 'failed' ? (now.reason ?? 'it did not start') : 'it did not start');
       };
       if (before) {
-        const stopped = await plan.runStop();
+        const stopped = await plan.runStop(true);
         if (stopped) {
           return refused(`the product could not be stopped first, so nothing was changed: ${stopped}`);
         }
@@ -550,7 +598,7 @@ export function agentTools(
         return said(`${tell(who.sessionId, { kind: 'run_recipe', fields, proved: 'started' })} Tell the user it is running with the new commands.`);
       }
       // (what the failed start left up is stopped with its own stop command, before the previous way is put back)
-      await plan.runStop();
+      await plan.runStop(true);
       if (!runtime.product.putBackRecipe(root)) {
         return refused(`it is saved, but the product did not start with it: ${failed}. There was no previous way to put back.`);
       }
@@ -773,7 +821,7 @@ export function agentTools(
         return refused(asked.detail ?? 'the question could not be put to the user');
       }
       tell(who.sessionId, { kind: 'restore_asked', project, at });
-      return said('The user is asked, on a card in this chat. Only their click on "Restore it" restores it; Relay backs up the data as it is first. Nothing is restored yet. End your turn: what came of it arrives as a message.');
+      return said(`${cardWaits('Restore it')} Relay backs up the data as it is first.`);
     },
     async askRelease(who, input) {
       const milestones = plan.get().milestones;
@@ -792,7 +840,7 @@ export function agentTools(
         return refused(asked.detail ?? 'the question could not be put to the user');
       }
       tell(who.sessionId, { kind: 'release_asked', what });
-      return said('The user is asked for the go, on a card in this chat. Only their click on "Release it" releases it. Nothing is released yet. End your turn: what came of it arrives as a message.');
+      return said(cardWaits('Release it'));
     },
   };
 }

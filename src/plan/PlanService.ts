@@ -52,6 +52,8 @@ export interface PlanEnv {
 /** How a project's records are named to an agent: `.relay/…` while they are in the project, their real folder otherwise. */
 /** The slice Relay offers when a project cannot be installed and tested in a fresh copy: the one slice that may build until it can. */
 export const BASELINE_FIX = 'Make the project install and pass its tests in a fresh copy';
+/** What an agent's run is told when the recipe's commands are not allowed yet: it never asks in a dialog, it puts a card up first. */
+export const RUN_NOT_ALLOWED = 'the user has not allowed Relay to run these commands yet: ask on a card (product_run puts one up)';
 const recordsShown = (root: string) => (recordsInProject(root) ? '.relay' : recordsRoot(root));
 
 /**
@@ -159,17 +161,32 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     }
     changed();
   };
-  /** The run recipe's commands the user has allowed Relay to run (asked again when they change). */
+  /**
+   * The run recipe's commands the user has allowed Relay to run (asked again when they change): the last few, so a
+   * recipe put back after a new one failed to start runs again without asking. (One, as text, before 2.1.8.)
+   */
   const RUN_ALLOWED = 'relay.run.allowed';
-  /** The recipe's commands are run only once the owner has allowed them, asked once and again when they change: for a start, and for stopping a product Relay did not start. */
-  const allowRun = async (recipe: { start: string; stop: string }): Promise<boolean> => {
+  const allowedRuns = (): string[] => ((kept) => (Array.isArray(kept) ? kept.filter((one): one is string => typeof one === 'string') : typeof kept === 'string' ? [kept] : []))(env.state.get<unknown>(RUN_ALLOWED));
+  const commandsAllowed = (recipe: { start: string; stop: string }) => allowedRuns().includes(`${recipe.start}\n${recipe.stop}`);
+  const allowCommands = (recipe: { start: string; stop: string }) => {
     const asked = `${recipe.start}\n${recipe.stop}`;
-    if (env.state.get<string>(RUN_ALLOWED) === asked) {
+    env.state.set(RUN_ALLOWED, [...allowedRuns().filter((one) => one !== asked), asked].slice(-5));
+  };
+  /**
+   * The recipe's commands are run only once the owner has allowed them, asked once and again when they change: for a
+   * start, and for stopping a product Relay did not start. Asked in the app's dialog only when the owner clicked; an
+   * agent's run (`byAgent`) is never asked in a dialog: its card in the chat is the asking (`allowCommands`).
+   */
+  const allowRun = async (recipe: { start: string; stop: string }, byAgent = false): Promise<boolean> => {
+    if (commandsAllowed(recipe)) {
       return true;
+    }
+    if (byAgent) {
+      return false;
     }
     const allowed = await env.confirm({ message: 'Run this project with these commands?', detail: `To start it:\n${recipe.start}\n\nTo stop it:\n${recipe.stop}\n\nRelay runs them for you from now on. You are asked again if they change.`, action: 'Allow' });
     if (allowed) {
-      env.state.set(RUN_ALLOWED, asked);
+      allowCommands(recipe);
     }
     return allowed;
   };
@@ -707,26 +724,33 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       const view = root ? await runtime.request('product.get', { project: root }) : undefined;
       return view?.ok ? view.value : { recipe: null, problem: null, targets: [], run: null };
     },
-    /** Starts the product from main or a milestone. The recipe's commands are run only once the user has allowed them (asked again when they change). */
-    async runStart(target: string): Promise<string | null> {
+    /** Whether the owner has allowed Relay to run these commands (an agent puts a card up before it runs them). */
+    commandsAllowed,
+    /** The owner's click on an agent's card allowed these commands, exactly as the card showed them. */
+    allowCommands,
+    /**
+     * Starts the product from main or a milestone. The recipe's commands are run only once the user has allowed them
+     * (asked again when they change); for an agent (`byAgent`) never in a dialog: not allowed yet is a problem, said.
+     */
+    async runStart(target: string, byAgent = false): Promise<string | null> {
       const root = rootOf();
       const view = root ? await runtime.request('product.get', { project: root }) : undefined;
       if (!root || !view?.ok || !view.value.recipe) {
         return view?.ok ? (view.value.problem ?? 'Relay does not know how to run this project yet.') : 'Open a project folder first.';
       }
-      if (!(await allowRun(view.value.recipe))) {
-        return null;
+      if (!(await allowRun(view.value.recipe, byAgent))) {
+        return byAgent ? RUN_NOT_ALLOWED : null;
       }
       const started = await runtime.request('product.start', { project: root, target });
       changed();
       return started.ok ? null : (started.error.issues[0] ?? 'It could not be started.');
     },
-    async runStop(): Promise<string | null> {
+    async runStop(byAgent = false): Promise<string | null> {
       const root = rootOf();
       const before = root ? await runtime.request('product.get', { project: root }) : undefined;
       // (one Relay did not start is stopped with the project's stop command: allowed first, as its start is)
-      if (before?.ok && before.value.run?.outside && before.value.recipe && !(await allowRun(before.value.recipe))) {
-        return null;
+      if (before?.ok && before.value.run?.outside && before.value.recipe && !(await allowRun(before.value.recipe, byAgent))) {
+        return byAgent ? RUN_NOT_ALLOWED : null;
       }
       const stopped = root ? await runtime.request('product.stop', { project: root }) : undefined;
       changed();
@@ -796,9 +820,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       return done.ok ? done.value.problem : 'It could not be restored.';
     },
     /** Restarts the whole product: stopped with its stop command, then started again from the project. */
-    async runRestart(): Promise<string | null> {
-      const stopped = await this.runStop();
-      return stopped ?? (await this.runStart(MAIN_TARGET));
+    async runRestart(byAgent = false): Promise<string | null> {
+      const stopped = await this.runStop(byAgent);
+      return stopped ?? (await this.runStart(MAIN_TARGET, byAgent));
     },
     /** What the last start or stop printed, beside the chat. */
     /** What starting the product printed, as text. */
@@ -938,7 +962,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
      * Deletes a slice the owner no longer wants: its line in its milestone's list and its plan file. Asked
      * once; refused while it is being built or merged. What was already merged stays in the project.
      */
-    async deleteSlice(specPath: string, by?: string, /** Asked already (Lead moving a slice it wrote that was never built): not asked again. */ asked = false): Promise<string | null> {
+    /** Why a slice cannot be deleted now, else null: asked before the Delete button's dialog and before an agent's card alike. */
+    deleteSliceProblem(specPath: string): string | null {
       const root = rootOf();
       const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
       if (!root || !found) {
@@ -949,7 +974,18 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (state === 'building' || state === 'checking' || state === 'reviewing' || state === 'awaiting' || state === 'merging' || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath)) {
         return 'It is being worked on. Stop its chat first, then delete it.';
       }
-      const sure = asked || await env.confirm({ message: `${by ? `${by} asks to delete` : 'Delete'} the slice "${found.slice.title}"${by ? '. Delete it?' : '?'}`, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}`, action: 'Delete' });
+      return null;
+    },
+    async deleteSlice(specPath: string, /** Asked already (the owner's click on an agent's card, or Lead moving a slice it wrote that was never built): never asked in a dialog. */ asked = false): Promise<string | null> {
+      const problem = this.deleteSliceProblem(specPath);
+      const root = rootOf();
+      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
+      if (problem || !root || !found) {
+        return problem ?? 'That slice is no longer in the roadmap.';
+      }
+      const state = runtime.sliceRecords.get(root, specPath)?.state;
+      // (the app's dialog only for the owner's own Delete: an agent's ask is a card in its chat, `slice_remove`)
+      const sure = asked || await env.confirm({ message: `Delete the slice "${found.slice.title}"?`, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}`, action: 'Delete' });
       if (!sure) {
         return null;
       }
@@ -981,17 +1017,25 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       return null;
     },
     /** Deletes a milestone the owner no longer wants: its entry in the roadmap, and its folder with every slice plan in it. */
-    async deleteMilestone(id: string, by?: string): Promise<string | null> {
+    /** Why a milestone cannot be deleted now, else null: asked before the Delete button's dialog and before an agent's card alike. */
+    deleteMilestoneProblem(id: string): string | null {
       const root = rootOf();
       const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
       if (!root || !milestone) {
         return 'That milestone is no longer in the roadmap.';
       }
       const busy = milestone.slices.some((slice) => ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(runtime.sliceRecords.get(root, slice.specPath)?.state ?? '') || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath));
-      if (busy) {
-        return 'One of its slices is being worked on. Stop its chat first, then delete the milestone.';
+      return busy ? 'One of its slices is being worked on. Stop its chat first, then delete the milestone.' : null;
+    },
+    async deleteMilestone(id: string, /** Asked already (the owner's click on an agent's card): never asked in a dialog. */ asked = false): Promise<string | null> {
+      const problem = this.deleteMilestoneProblem(id);
+      const root = rootOf();
+      const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
+      if (problem || !root || !milestone) {
+        return problem ?? 'That milestone is no longer in the roadmap.';
       }
-      const sure = await env.confirm({ message: `${by ? `${by} asks to delete` : 'Delete'} the milestone "${milestone.title}"${by ? '. Delete it?' : '?'}`, detail: `Its entry in the roadmap and its ${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'} are removed. Work already merged stays in your project.`, action: 'Delete' });
+      // (the app's dialog only for the owner's own Delete: an agent's ask is a card in its chat, `milestone_remove`)
+      const sure = asked || await env.confirm({ message: `Delete the milestone "${milestone.title}"?`, detail: `Its entry in the roadmap and its ${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'} are removed. Work already merged stays in your project.`, action: 'Delete' });
       if (!sure) {
         return null;
       }

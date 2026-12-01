@@ -255,7 +255,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'milestone_remove',
     audience: 'chat',
-    description: 'Delete a milestone with every slice plan in it. The user is asked to confirm first, on their screen. What was already merged stays in the project.',
+    description: 'Delete a milestone with every slice plan in it. It puts a card in this chat and waits for the user\'s click: only "Delete it" deletes it. What was already merged stays in the project.',
     input: z.object({ id: id(MILESTONE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.removeMilestone(who, args)),
   }),
@@ -277,7 +277,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'slice_remove',
     audience: 'chat',
-    description: 'Delete a slice: its plan and its line in its milestone. The user is asked to confirm first, on their screen. Refused while it is being worked on.',
+    description: 'Delete a slice: its plan and its line in its milestone. It puts a card in this chat and waits for the user\'s click: only "Delete it" deletes it. Refused while it is being worked on.',
     input: z.object({ slice: id(SLICE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.removeSlice(who, args)),
   }),
@@ -305,7 +305,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'product_run',
     audience: 'chat',
-    description: 'The running product, as the Run button has it: see what is running (status), start it (from the project as it is merged, or one of the targets status lists), stop it, restart the whole of it, or read its log. refresh brings the running product up to date now, as Relay does by itself after a merge: the recipe\'s refresh rules (run_recipe_save, refresh), all of them, or those whose "when" matches the paths given; use it rather than running a project\'s reload script yourself. One runs at a time. Tell the user when you start, stop or refresh it.',
+    description: 'The running product, as the Run button has it: see what is running (status), start it (from the project as it is merged, or one of the targets status lists), stop it, restart the whole of it, or read its log. refresh brings the running product up to date now, as Relay does by itself after a merge: the recipe\'s refresh rules (run_recipe_save, refresh), all of them, or those whose "when" matches the paths given; use it rather than running a project\'s reload script yourself. One runs at a time. Commands the user has not allowed Relay to run yet (the first time, and when they change) are put to them on a card in this chat; their click runs it. Tell the user when you start, stop or refresh it.',
     input: z.object({
       do: z.enum(['status', 'start', 'stop', 'restart', 'log', 'refresh']),
       target: z.string().min(1).optional().describe('For start: one of the targets that status lists. Left out: the user\'s own branch.'),

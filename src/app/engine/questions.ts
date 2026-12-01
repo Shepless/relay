@@ -11,6 +11,10 @@ export interface Asker {
  * goes to every window; the first answer counts, and the others' dialogs close. A window that connects later (one
  * reloaded) is asked what is still open. With no window at all, nobody can answer: it counts as cancelled at once,
  * and the log says so. Notices are only shown, never answered.
+ *
+ * Only what the owner started in a window asks here. What an agent's action needs of the owner is never a dialog: it
+ * is a card in the agent's chat (`OwnerCard` in src/plan/leadActions.ts), which waits for their click with no window,
+ * through a reload or a restart (held by src/plan/ownerDialogs.test.ts).
  */
 export class Questions {
   private next = 1;
