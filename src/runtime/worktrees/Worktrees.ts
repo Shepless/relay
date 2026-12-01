@@ -18,6 +18,7 @@ import { WORKTREE_TRANSITIONS } from '../store/transitions';
 import { recordsInProject, recordsRoot } from '../records';
 import { fitMessage, refusedBy } from '../core/commitMessage';
 import { NO_HOOKS } from '../core/folder';
+import { inside } from '../browser/agentBrowser';
 
 const COLUMNS = `id, repo_root AS repoRoot, path, branch, base_commit AS baseCommit, base_tree AS baseTree, run_id AS runId, state, step,
   created_at AS createdAt, removed_at AS removedAt, kind, target_id AS targetId`;
@@ -284,6 +285,14 @@ export class Worktrees {
 
   list(): Worktree[] {
     return this.deps.core.all<Worktree>(`SELECT ${COLUMNS} FROM worktrees ORDER BY created_at, rowid`);
+  }
+
+  /**
+   * Whether a copy is this Relay home's: made in its own folder for copies (`home`). A store copied from another home
+   * records that home's copies, which this Relay never removes (2026-12-01).
+   */
+  ours(worktree: Worktree): boolean {
+    return inside(worktree.path, this.deps.home);
   }
 
   /** The top of the git work tree a folder is in; undefined when it is not in one. */
@@ -1010,6 +1019,10 @@ export class Worktrees {
     if (worktree.state === 'removed') {
       return ok(worktree);
     }
+    if (!this.ours(worktree)) {
+      this.deps.log.warn('worktree.not_this_home', { worktreeId: id });
+      return refuse('conflict', `this copy was made by another Relay (${worktree.path}): it is that Relay's to remove`);
+    }
     if (!options.discard && (await this.hasUnmergedWork(id))) {
       return refuse('conflict', 'this worktree holds work that has not been merged; removing it would throw that work away');
     }
@@ -1049,6 +1062,11 @@ export class Worktrees {
     const { git } = this.deps;
     const worktree = this.get(id);
     if (!worktree || worktree.state === 'removed') {
+      return;
+    }
+    // (another Relay's copy, in a store copied from it: never removed here)
+    if (!this.ours(worktree)) {
+      this.deps.log.warn('worktree.not_this_home', { worktreeId: id });
       return;
     }
     await this.leaving?.(worktree.path).catch(() => undefined);

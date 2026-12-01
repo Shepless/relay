@@ -30,7 +30,7 @@ import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outco
 import { AcpAdapter } from './acp/session/AcpAdapter';
 import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
-import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
+import { homedSpawner, NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
 import { SessionManager, type AgentSettings, type NextRoute, type SessionRoute } from './sessions/SessionManager';
 import { riskOf, type RiskRules, type Tier } from './review/risk';
@@ -207,6 +207,13 @@ export interface RuntimeDeps {
    * environment, so the browsers it starts are found by it, and ended with it.
    */
   profilesHome?: string;
+  /**
+   * The Relay home this Relay is (`RELAY_HOME`, else ~/.relay; left out: read so). Every process it starts carries it
+   * (`RELAY_HOME`), every process and chat it records is marked with it, and at start it acts only on what is its own:
+   * a store copied from another home holds that home's processes, chats and copies, which this Relay never ends,
+   * continues or removes (2026-12-01).
+   */
+  relayHome?: string;
   /** Runs a project's own commands (worktree setup, the project check). */
   commands?: CommandRunner;
   /** The app-wide test slots (`TestSlots`): every run of a project's tests Relay makes itself (a build copy's, a merged result's, a baseline's) takes one. Without it they are not held back. */
@@ -371,6 +378,12 @@ export class Runtime {
   /** Relay's own folder for copies of projects (the new core's merge and update copies are made in it). */
   /** Where build copies are made (`<home>/worktrees`), when they are. */
   readonly copiesHome: string | undefined;
+  /** The Relay home this Relay is (`RuntimeDeps.relayHome`). */
+  readonly relayHome: string;
+  /** Whether this store is this home's (`ownStore`), once read. */
+  private storeOwned: boolean | undefined;
+  /** The store is another Relay home's (copied from it): nothing is carried on or started by itself, for the whole run. */
+  private othersStore = false;
   private releaseSoon: NodeJS.Timeout | undefined;
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
@@ -453,6 +466,7 @@ export class Runtime {
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
     this.quietStart = deps.quiet === true;
+    this.relayHome = nodePath.resolve(deps.relayHome ?? process.env.RELAY_HOME ?? nodePath.join(os.homedir(), '.relay'));
     this.leadAsks = (folder, text) => this.askAside(deps, folder, text);
     this.toolNameFor = (kind) => deps.toolNameFor?.(kind);
     this.riskRulesOf = (project) => deps.riskRules?.(project) ?? {};
@@ -488,7 +502,8 @@ export class Runtime {
 
     const log = watched;
     const clock = this.core.clock;
-    const spawner = deps.spawner ?? new NodeProcessSpawner();
+    // (everything Relay starts carries its home, by which it is known as this Relay's at the next start)
+    const spawner = homedSpawner(deps.spawner ?? new NodeProcessSpawner(), this.relayHome);
     this.processes = new ProcessRegistry(this.orchestration, inspector, clock, log, {
       termGraceMs: deps.timing?.termGraceMs ?? 3000,
       killGraceMs: deps.timing?.killGraceMs ?? 2000,
@@ -498,7 +513,18 @@ export class Runtime {
       // (said in Relay's health, so a recurrence is seen)
       leftRunning: (found) => this.health.note({ kind: 'agent_browser', severity: 'warning', what: 'A browser an agent started was still running after the agent ended. Relay ended it.', count: found.length, ids: [...new Set(found.flatMap((browser) => (browser.sessionId ? [browser.sessionId] : [])))] }, this.now()),
       ...(deps.worktreesHome ? { copies: deps.worktreesHome, copyOf: (sessionId: string) => this.copyOnlyOf(sessionId), ownCopy: (folder: string) => this.inOwnCopy(folder) } : {}),
-    } : undefined);
+    } : undefined, {
+      home: this.relayHome,
+      // (left running, never signalled: said in Relay's health, so the owner can see what was not ended and why)
+      strays: (found) => {
+        for (const why of ['other_home', 'unproven'] as const) {
+          const these = found.filter((stray) => stray.why === why);
+          if (these.length) {
+            this.health.note({ kind: 'stray_process', severity: 'warning', what: why === 'other_home' ? 'A process this project\'s store lists as running was started by another Relay (another RELAY_HOME). Relay left it alone.' : 'A process this project\'s store lists as running could not be shown to be this Relay\'s (it does not carry this Relay\'s home, or that cannot be read). Relay left it alone.', count: these.length, ids: these.map((stray) => String(stray.record.pid)) }, this.now());
+          }
+        }
+      },
+    });
     this.changes = new Changes(deps.git ?? new NodeGitRunner(), log, deps.recordsHome);
     this.recordsHome = deps.recordsHome;
     this.profilesHome = deps.profilesHome;
@@ -549,6 +575,8 @@ export class Runtime {
       asideFor: (session) => this.projectChats.untold(session.id),
       // (a slice's question is one question, however many cards show it: answering one answers them all)
       twinsOf: (sessionId, item) => this.sliceQuestions.twins(sessionId, item),
+      // (a chat of another Relay home's, in a store copied from it, never continues that Relay's conversation, nor starts in its copies)
+      home: { home: this.relayHome, owns: (session) => this.ownsChat(session), othersCopy: (folder) => this.inOthersCopy(folder) },
       // (Antigravity asks before it acts only when its own setting says so: read each time, and said in Health when it does not)
       keepsReadOnly: (runnerKind) => {
         if (runnerKind !== 'antigravity' || antigravityHoldsReadOnly(antigravityToolPermission(deps.antigravitySettings))) {
@@ -2660,7 +2688,8 @@ export class Runtime {
       return 0;
     }
     let made = 0;
-    for (const copy of this.worktrees.list()) {
+    // (only this home's copies: another Relay's, in a store copied from it, are never touched)
+    for (const copy of this.worktrees.list().filter((candidate) => this.worktrees?.ours(candidate))) {
       const run = copy.runId ? this.orchestration.getRun(copy.runId) : undefined;
       if (copy.state !== 'ready' || copy.kind === 'milestone' || !run || run.specPath || this.orchestration.landedAt(run.id) !== null || this.projectState.get(`broughtIn:${copy.id}`)) {
         continue;
@@ -3483,7 +3512,7 @@ export class Runtime {
     const now = this.now();
     const owned = new Set([...this.core.all<{ runId: string | null }>('SELECT run_id AS runId FROM slices').map((row) => row.runId), ...this.core.all<{ worktreeId: string | null }>('SELECT worktree_id AS worktreeId FROM milestones').map((row) => row.worktreeId)].filter((id): id is string => !!id));
     const removed: string[] = [];
-    for (const copy of this.worktrees.list().filter((candidate) => candidate.state === 'ready')) {
+    for (const copy of this.worktrees.list().filter((candidate) => candidate.state === 'ready' && this.worktrees?.ours(candidate))) {
       const run = copy.runId ? this.orchestration.getRun(copy.runId) : undefined;
       if (!run || run.state === 'active' || now - run.updatedAt < 60 * 60_000 || owned.has(run.id) || owned.has(copy.id) || this.activity.busy(run.id)) {
         continue;
@@ -3779,7 +3808,14 @@ export class Runtime {
     // copy for a screenshot) holds all of it, as it was, until the owner's first message (`liftQuiet`): its store may
     // be a copy of the owner's, whose chats name the owner's real agent conversations (2026-11-30: a quiet copy sent
     // "you were cut off" into them, and started a build). Held, not ended: nothing is marked cut off that was not
-    this.held = this.quietStart;
+    // A store copied from another Relay home (its chats, its copies and its processes are that Relay's) is held the same
+    // way, for the whole run: nothing is carried on, built, merged or released by itself here (2026-12-01)
+    this.othersStore = !this.ownStore();
+    if (this.othersStore) {
+      this.core.log.warn('runtime.store_of_another_home', { home: this.relayHome });
+      this.health.note({ kind: 'other_home_store', severity: 'warning', what: 'This project\'s store was made by another Relay (another RELAY_HOME): Relay carries on and starts nothing by itself here, and never ends, continues or removes what that Relay started.', count: 1, ids: [] }, this.now());
+    }
+    this.held = this.quietStart || this.othersStore;
     if (this.held) {
       this.core.log.info('runtime.held_quiet', {});
     } else {
@@ -3880,6 +3916,41 @@ export class Runtime {
     return shared ? undefined : folder;
   }
 
+  /**
+   * Whether this store is this Relay home's. Marked with the home that first opened it from this version on
+   * (`relay.home`); a store from before is this home's unless every copy it records was made outside this home's copies
+   * (a store copied from another home, as a throwaway Relay was given on 2026-12-01). Marked when it is this home's.
+   */
+  private ownStore(): boolean {
+    if (this.storeOwned !== undefined) {
+      return this.storeOwned;
+    }
+    const marked = this.projectState.get<string>('relay.home');
+    if (typeof marked === 'string') {
+      this.storeOwned = marked === this.relayHome;
+      return this.storeOwned;
+    }
+    const copies = this.core.all<{ path: string }>('SELECT path FROM worktrees').map((row) => row.path);
+    const home = this.copiesHome;
+    this.storeOwned = !home || !copies.length || copies.some((copy) => inside(copy, home));
+    if (this.storeOwned) {
+      this.projectState.set('relay.home', this.relayHome);
+    }
+    return this.storeOwned;
+  }
+
+  /** Whether a chat is this Relay home's: marked so as its runner started, else as its store is (`ownStore`). */
+  private ownsChat(session: Session): boolean {
+    const home = session.runner?.home;
+    return typeof home === 'string' ? home === this.relayHome : this.ownStore();
+  }
+
+  /** Whether a folder is inside a copy this store records that was made outside this home's copies: another Relay's. */
+  private inOthersCopy(folder: string): boolean {
+    const home = this.copiesHome;
+    return !!home && this.core.all<{ path: string }>('SELECT path FROM worktrees').some((row) => !inside(row.path, home) && inside(folder, row.path));
+  }
+
   /** Whether a folder is inside this project's copies: the folders its copies were made in, removed ones too. */
   private inOwnCopy(folder: string): boolean {
     const homes = new Set(this.core.all<{ path: string }>('SELECT path FROM worktrees').map((row) => nodePath.dirname(row.path)));
@@ -3917,7 +3988,8 @@ export class Runtime {
    * was ended or written in its place, so the work can still be carried on.
    */
   private async liftQuiet(): Promise<void> {
-    if (!this.held || this.stopping) {
+    // (a store of another Relay home's stays held: what it would carry on is that Relay's)
+    if (!this.held || this.stopping || this.othersStore) {
       return;
     }
     this.held = false;

@@ -108,6 +108,8 @@ export class TestWorld {
   spawner: ConstructorParameters<typeof Runtime>[0]['spawner'];
   /** Where agents' profile roots are made, when a test has one (a folder of this world's). */
   profilesHome: string | undefined;
+  /** The Relay home this world's runtime is, when a test has two (left out: the run's own, `RELAY_HOME`). */
+  relayHome: string | undefined;
 
   /** Opens a runtime on this world's database file; opening twice in a row is "a restart". Its runner is the scripted fake. */
   open(): Runtime {
@@ -117,6 +119,7 @@ export class TestWorld {
       quiet: this.quiet,
       spawner: this.spawner,
       profilesHome: this.profilesHome,
+      relayHome: this.relayHome,
       ids: this.ids,
       log: this.log,
       launchFor: (session) => {

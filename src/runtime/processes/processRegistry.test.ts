@@ -83,7 +83,7 @@ suite('Process ownership', function () {
     fake.table.set(300, { startedAt: 7000, command: 'npm exec runner --acp', obeys: true });
     fake.table.delete(400);
 
-    assert.deepEqual(await registry.reconcile(), { gone: 1, orphansKilled: 2, unknown: 0, reused: 1 });
+    assert.deepEqual(await registry.reconcile(), { gone: 1, orphansKilled: 2, unknown: 0, reused: 1, notOurs: 0 });
     assert.deepEqual(fake.signals, [[100, 'SIGTERM'], [300, 'SIGTERM']]);
     assert.deepEqual([...fake.table.keys()], [200]);
     assert.deepEqual(
@@ -92,7 +92,7 @@ suite('Process ownership', function () {
     );
     assert.deepEqual(world.warnings('process.pid_reused').map((facts) => facts.pid), [200]);
     // A second look finds nothing to do
-    assert.deepEqual(await registry.reconcile(), { gone: 0, orphansKilled: 0, unknown: 0, reused: 0 });
+    assert.deepEqual(await registry.reconcile(), { gone: 0, orphansKilled: 0, unknown: 0, reused: 0, notOurs: 0 });
   });
 
   test('a process that does not go when signalled is exit_unknown, never exited, until it is seen to be gone', async () => {
@@ -112,7 +112,7 @@ suite('Process ownership', function () {
 
     fake.table.delete(100);
     world.time = 9000;
-    assert.deepEqual(await registry.reconcile(), { gone: 1, orphansKilled: 0, unknown: 0, reused: 0 });
+    assert.deepEqual(await registry.reconcile(), { gone: 1, orphansKilled: 0, unknown: 0, reused: 0, notOurs: 0 });
     const after = runtime.orchestration.getProcess(record?.id as string);
     assert.deepEqual([after?.state, after?.closedAt], ['exited', 9000]);
   });
@@ -130,7 +130,7 @@ suite('Process ownership', function () {
     assert.equal(alive(orphan.pid), true);
 
     const second = world.open();
-    assert.deepEqual(await second.start(), { gone: 0, orphansKilled: 1, unknown: 0, reused: 1 });
+    assert.deepEqual(await second.start(), { gone: 0, orphansKilled: 1, unknown: 0, reused: 1, notOurs: 0 });
     await orphan.exited;
     assert.equal(alive(orphan.pid), false);
     assert.equal(alive(process.pid), true);

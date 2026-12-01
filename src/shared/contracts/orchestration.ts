@@ -208,6 +208,8 @@ export const processSchema = z.object({
   state: processStateSchema,
   recordedAt: z.number(),
   closedAt: z.number().nullable(),
+  /** The Relay home that started it (`RELAY_HOME`, else ~/.relay); null for one recorded before homes were (store 66). */
+  home: z.string().nullable(),
 });
 export type ProcessRecord = z.infer<typeof processSchema>;
 

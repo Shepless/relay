@@ -199,6 +199,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       recordsHome: path.join(relayDir(), 'records'),
       // (each agent's own profile root, in its environment: the browsers it starts are ended with it)
       profilesHome: path.join(relayDir(), 'agent-profiles'),
+      // (the Relay home this is: what it starts carries it, and at start it acts only on what it started itself)
+      relayHome: relayDir(),
       // The agent tools: one small Node program per session, run by this same binary as plain Node
       mcpServer: { script: path.join(options.installRoot, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
       // The packs that concern an agent: the ones every agent gets, then its own. Indexed in its

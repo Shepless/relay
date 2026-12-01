@@ -863,4 +863,13 @@ ALTER TABLE usage_limits ADD COLUMN read_at INTEGER;
 UPDATE usage_limits SET read_at = updated_at WHERE status IS NULL;
 `,
   },
+  {
+    // The Relay home that started each process (`RELAY_HOME`, else ~/.relay). A Relay started on a copy of another
+    // home's store (2026-12-01: a throwaway one on a copy of wan-editor's) read its processes table at start and ended
+    // the owner's live agents by their pids. A process is now ended at start only when its record is this home's and
+    // the live process carries this home in its environment (`ProcessRegistry.reconcile`). Records from before have none.
+    version: 66,
+    sql: '',
+    columns: [{ table: 'processes', name: 'home', type: 'TEXT' }],
+  },
 ];

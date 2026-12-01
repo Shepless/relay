@@ -15,6 +15,17 @@ export interface ReconcileReport {
   unknown: number;
   /** The pid is alive but belongs to something else now: reported, not touched. */
   reused: number;
+  /**
+   * Alive, but not provably this Relay home's: its record is another home's, or the live process does not carry this
+   * home in its environment (or it cannot be read). Never signalled: said as a stray in Relay's health.
+   */
+  notOurs: number;
+}
+
+/** A process left alone at start because it is not provably this home's, and why. */
+export interface Stray {
+  record: ProcessRecord;
+  why: 'other_home' | 'unproven';
 }
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -47,7 +58,33 @@ export class ProcessRegistry {
       /** Whether a folder is inside one of this project's copies (at the start, when none of its agents is running). */
       ownCopy?(folder: string): boolean;
     },
+    /**
+     * The Relay home this Relay is (`RELAY_HOME`, else ~/.relay), which every process it records is stamped with; and who
+     * is told of a process left alone at start because it is not provably this home's. Left out (a bare registry in a
+     * test): no home is checked.
+     */
+    private readonly own?: { home: string; strays?(found: Stray[]): void },
   ) {}
+
+  /**
+   * Why a live recorded process is not this home's to end at start, or undefined when it is: its record is another
+   * home's, or the live process does not carry this home in its environment, or that cannot be read. (A record from
+   * before homes were recorded is this home's only by what the live process carries.)
+   */
+  private notOurs(record: ProcessRecord): Stray['why'] | undefined {
+    if (!this.own) {
+      return undefined;
+    }
+    if (record.home !== null && record.home !== this.own.home) {
+      return 'other_home';
+    }
+    return this.inspector.carriesHome?.(record.pid, this.own.home) === true ? undefined : 'unproven';
+  }
+
+  /** Whether a record is this home's to signal: one it made (a registry with no home signals any). */
+  private mine(record: ProcessRecord): boolean {
+    return !this.own || record.home === this.own.home;
+  }
 
   /** Records a process by pid for a session. Use `track` for a child the runtime spawned itself. */
   record(pid: number, sessionId: string | null): ProcessRecord | undefined {
@@ -58,6 +95,7 @@ export class ProcessRegistry {
       startedAt: seen?.startedAt ?? this.clock.now(),
       commandHash: seen ? hash(seen.command) : 'unseen',
       sessionId,
+      home: this.own?.home ?? null,
     });
     if (!recorded.ok) {
       this.log.warn('process.record_refused', { pid, sessionId, reason: recorded.reason });
@@ -95,7 +133,8 @@ export class ProcessRegistry {
 
   /** Signals everything recorded for the session and waits to see it go. Returns what could not be seen to exit. */
   async closeSession(sessionId: string): Promise<{ closed: number; unknown: number }> {
-    const records = this.store.listProcesses({ sessionId }).filter((record) => record.state !== 'exited');
+    // (only what this home started: a record of another's, in a store copied from it, is never signalled)
+    const records = this.store.listProcesses({ sessionId }).filter((record) => record.state !== 'exited' && this.mine(record));
     const results = await Promise.all(records.map((record) => this.close(record)));
     // (and every browser it started, wherever it went: one whose script ended is no longer under the agent, and is
     // known by its profile root or by running in the agent's copy)
@@ -133,10 +172,13 @@ export class ProcessRegistry {
 
   /**
    * Run on activation. A recorded process that is still alive is an orphan only if its pid and its
-   * start time (to the second) both match the record; only those are killed. Anything else is reported,
-   * not touched. The command is not compared: a runner started through the user's login shell and npx
-   * renames itself as it starts (`zsh -l -c …` → `npm exec …`), and judged by its command it was taken
-   * for someone else's process and never ended, left running after every chat closed.
+   * start time (to the second) both match the record, its record is this Relay home's, and the live process carries
+   * this home in its environment (`RELAY_HOME`, given to everything Relay starts); only those are killed. Anything
+   * else is reported, not touched: a Relay started on a copy of another home's store (2026-12-01, a throwaway one on a
+   * copy of wan-editor's) ended the owner's live agents by the pids it read there. The command is not compared: a
+   * runner started through the user's login shell and npx renames itself as it starts (`zsh -l -c …` → `npm exec …`),
+   * and judged by its command it was taken for someone else's process and never ended, left running after every chat
+   * closed.
    */
   async reconcile(ownSession?: (sessionId: string) => boolean): Promise<ReconcileReport> {
     const report = await this.reconcileRecords();
@@ -151,7 +193,9 @@ export class ProcessRegistry {
   }
 
   private async reconcileRecords(): Promise<ReconcileReport> {
-    const report: ReconcileReport = { gone: 0, orphansKilled: 0, unknown: 0, reused: 0 };
+    const report: ReconcileReport = { gone: 0, orphansKilled: 0, unknown: 0, reused: 0, notOurs: 0 };
+    const strays: Stray[] = [];
+    let why: Stray['why'] | undefined;
     for (const record of this.store.listProcesses().filter((candidate) => candidate.state !== 'exited')) {
       const seen = this.inspector.inspect(record.pid);
       if (seen && (seen.startedAt !== record.startedAt)) {
@@ -162,14 +206,23 @@ export class ProcessRegistry {
       } else if (this.gone(record)) {
         this.markExited(record.id, {});
         report.gone++;
+      } else if ((why = this.notOurs(record))) {
+        // Never signalled: another home's (its record says so), or not provably this one's (the live process does not
+        // carry this home, or its environment cannot be read). Its record is left as it is, and it is said as a stray
+        this.log.warn('process.not_ours', { processId: record.id, pid: record.pid, sessionId: record.sessionId, why });
+        strays.push({ record, why });
+        report.notOurs++;
       } else if (await this.close(record)) {
         report.orphansKilled++;
       } else {
         report.unknown++;
       }
     }
-    if (report.gone + report.orphansKilled + report.unknown + report.reused > 0) {
+    if (report.gone + report.orphansKilled + report.unknown + report.reused + report.notOurs > 0) {
       this.log.info('process.reconciled', { ...report });
+    }
+    if (strays.length) {
+      this.own?.strays?.(strays);
     }
     return report;
   }

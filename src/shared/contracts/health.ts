@@ -16,6 +16,10 @@ export const HEALTH_KINDS = [
   'failed_request',
   'agent_guard',
   'agent_browser',
+  /** A process left running at start because it is not provably this Relay home's (`ProcessRegistry.reconcile`). */
+  'stray_process',
+  /** The project's store was made by another Relay home: nothing is carried on or started by itself (`Runtime.start`). */
+  'other_home_store',
 ] as const;
 
 /**

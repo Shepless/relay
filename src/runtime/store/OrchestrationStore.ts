@@ -54,7 +54,7 @@ const FINDING_COLUMNS = `id, run_id AS runId, loop_id AS loopId, reviewer_agent 
 const LOOP_COLUMNS = `id, run_id AS runId, caller_session_id AS callerSessionId, kind, title, state, round, max_rounds AS maxRounds,
   config_json AS configJson, ended_reason AS endedReason, receipt_path AS receiptPath, created_at AS createdAt, ended_at AS endedAt`;
 const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS commandHash, session_id AS sessionId, state,
-  recorded_at AS recordedAt, closed_at AS closedAt`;
+  recorded_at AS recordedAt, closed_at AS closedAt, home`;
 
 type Json = Record<string, unknown>;
 /** How adding a job's work to the project went (see `Runtime.land`). */
@@ -620,8 +620,11 @@ export class OrchestrationStore {
 
   // Processes
 
-  /** Records a child process before it is used. The same pid and start time cannot be recorded twice. */
-  recordProcess(input: { id?: string; pid: number; startedAt: number; commandHash: string; sessionId?: string | null }): Outcome<ProcessRecord> {
+  /**
+   * Records a child process before it is used, with the Relay home that started it (`home`). The same pid and start
+   * time cannot be recorded twice.
+   */
+  recordProcess(input: { id?: string; pid: number; startedAt: number; commandHash: string; sessionId?: string | null; home?: string | null }): Outcome<ProcessRecord> {
     return this.core.transaction(() => {
       const twin = this.core.get<{ id: string }>('SELECT id FROM processes WHERE pid = ? AND started_at = ?', input.pid, input.startedAt);
       if (twin) {
@@ -629,13 +632,14 @@ export class OrchestrationStore {
       }
       const id = input.id ?? this.core.ids.next();
       this.core.run(
-        `INSERT INTO processes (id, pid, started_at, command_hash, session_id, state, recorded_at) VALUES (?, ?, ?, ?, ?, 'running', ?)`,
+        `INSERT INTO processes (id, pid, started_at, command_hash, session_id, state, recorded_at, home) VALUES (?, ?, ?, ?, ?, 'running', ?, ?)`,
         id,
         input.pid,
         input.startedAt,
         input.commandHash,
         input.sessionId ?? null,
         this.core.clock.now(),
+        input.home ?? null,
       );
       this.core.emit({ table: 'processes', op: 'insert', id, sessionId: input.sessionId ?? undefined });
       return ok(this.getProcess(id) as ProcessRecord);

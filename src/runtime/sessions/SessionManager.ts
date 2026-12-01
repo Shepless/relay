@@ -114,6 +114,18 @@ export interface SessionManagerDeps {
    */
   keepsReadOnly?(runnerKind: string): boolean;
   /**
+   * The Relay home this is (`RELAY_HOME`, else ~/.relay), kept on every chat as its runner starts; and whether a chat
+   * is this home's: its AI tool's conversation is picked up again only then. A chat of another home's, in a store
+   * copied from it, starts a conversation of its own from Relay's notes: the other's is never sent to (2026-12-01).
+   * Left out: every chat is, and none is marked.
+   */
+  home?: {
+    home: string;
+    owns(session: Session): boolean;
+    /** Whether a folder is inside a copy of a project that another Relay home made: an agent is never started there. */
+    othersCopy?(folder: string): boolean;
+  };
+  /**
    * The AI tool a chat's runner is started on now (`launchFor`'s, by the same reading of its agent): it differs from
    * the chat's recorded one when its agent was moved to another tool since the chat was made. Left out: never moved.
    */
@@ -522,8 +534,21 @@ export class SessionManager {
       return failed.ok ? refuse('conflict', held.problem) : failed;
     }
     const session = held.session;
+    // (another Relay home's chat, in a store copied from it: its conversation is that Relay's, and is never continued here;
+    // and one that works in a copy that Relay made is not started at all: the copy is that Relay's)
+    if (session.cwd && this.deps.home?.othersCopy?.(session.cwd)) {
+      const problem = `This chat works in a copy of the project that another Relay made (${session.cwd}): it is not started here.`;
+      journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'runner_start_failed', text: problem } });
+      log.warn('session.other_home_copy', { sessionId: session.id });
+      const failed = journal.setSessionState(session.id, 'failed');
+      return failed.ok ? refuse('conflict', problem) : failed;
+    }
+    const foreign = !!earlier && !internal && this.deps.home?.owns(session) === false;
+    if (foreign) {
+      this.notOwnConversation(session);
+    }
     // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)
-    const earlierRunnerSessionId = held.moved || followed ? undefined : earlier;
+    const earlierRunnerSessionId = held.moved || followed || foreign ? undefined : earlier;
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
     let starting: RunnerAdapter | undefined;
     try {
@@ -544,7 +569,8 @@ export class SessionManager {
         return refuse('conflict', 'Relay is closing');
       }
       // (what the session already holds, such as where it was routed, is kept)
-      journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { ...(journal.getSession(session.id)?.runner ?? {}), capabilities: opened.capabilities, options: opened.options } });
+      // (and the Relay home that started it, so a copy of this store elsewhere never continues its conversation)
+      journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { ...(journal.getSession(session.id)?.runner ?? {}), capabilities: opened.capabilities, options: opened.options, ...(this.deps.home ? { home: this.deps.home.home } : {}) } });
       if (earlierRunnerSessionId && !opened.resumed) {
         // Said in the transcript: the agent no longer remembers what came before
         journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'context_not_restored' } });
@@ -673,6 +699,19 @@ export class SessionManager {
     journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: why } });
     log.info('session.agent_moved', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: now });
     return journal.getSession(session.id) as Session;
+  }
+
+  /**
+   * A chat of another Relay home's (its store was copied from there): its AI tool's conversation is that Relay's, so it
+   * is not picked up here. Like a move to another tool, it starts from Relay's notes of the chat, and one line says so.
+   */
+  private notOwnConversation(session: Session): void {
+    const { journal, log } = this.deps;
+    if (journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden)) {
+      this.prime(session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
+    }
+    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: `This chat was started by another Relay (${String(session.runner?.home ?? 'another Relay folder')}): ${session.agentName} starts again here from Relay's notes of it, and that Relay's conversation is left as it is.` } });
+    log.warn('session.other_home', { sessionId: session.id, agent: session.agentName });
   }
 
   /**

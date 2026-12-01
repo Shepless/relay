@@ -1,7 +1,7 @@
 import { browsersIn, cwdsIn, inside, orphanBrowsersIn, type FoundBrowser } from '../browser/agentBrowser';
 import { workingFolder } from './workingFolder';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 
 /** A child process the runtime started. */
@@ -50,6 +50,27 @@ export interface ProcessInspector {
    * gone that run inside it, with where they run (`orphanBrowsersIn`, `cwd`).
    */
   browsers?(home: string, copies?: string): FoundBrowser[];
+  /**
+   * Whether the live process carries this Relay home in its environment (`RELAY_HOME`, which every process Relay starts
+   * is given: `homedSpawner`). True when it does; false when its environment was read and names another home;
+   * undefined when that cannot be told (its environment cannot be read, or names no home): never taken for this home's.
+   */
+  carriesHome?(pid: number, home: string): boolean | undefined;
+}
+
+/**
+ * The one way Relay starts a process: given `RELAY_HOME`, the Relay home that started it, in its environment. At the
+ * next start a process is ended only when it still carries that home (`ProcessRegistry.reconcile`), so a Relay
+ * started on a copy of another home's store never ends that home's processes by their pids (2026-12-01).
+ */
+export function homedSpawner(spawner: ProcessSpawner, home: string): ProcessSpawner {
+  return { spawn: (spec) => spawner.spawn({ ...spec, env: { ...(spec.env ?? {}), RELAY_HOME: home } }) };
+}
+
+/** Whether an environment, as `KEY=value` entries, names this home: true, false (another), or undefined (none). */
+export function homeIn(entries: string[], home: string): boolean | undefined {
+  const named = entries.filter((entry) => entry.startsWith('RELAY_HOME=')).map((entry) => entry.slice('RELAY_HOME='.length));
+  return named.length ? named.at(-1) === home : undefined;
 }
 
 function shellEscape(arg: string): string {
@@ -189,6 +210,30 @@ export class NodeProcessInspector implements ProcessInspector {
       }
     }
     return found;
+  }
+
+  carriesHome(pid: number, home: string): boolean | undefined {
+    if (process.platform === 'linux') {
+      try {
+        return homeIn(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0'), home);
+      } catch {
+        return undefined;
+      }
+    }
+    if (process.platform !== 'darwin') {
+      return undefined;
+    }
+    // (-E: its command, then its environment, each `KEY=value` after a space; shown for a process of this user that is
+    // not one of the system's own. A value may hold spaces, so this home is looked for as a whole entry, followed by the
+    // end or by the next entry)
+    const ps = spawnSync('ps', ['-E', '-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+    const line = ps.status === 0 ? ps.stdout.replace(/\n+$/, '') : '';
+    if (!line.includes(' RELAY_HOME=')) {
+      return undefined;
+    }
+    const at = line.lastIndexOf(' RELAY_HOME=');
+    const rest = line.slice(at + ' RELAY_HOME='.length);
+    return rest === home || (rest.startsWith(`${home} `) && /^ [A-Za-z_][A-Za-z0-9_]*=/.test(rest.slice(home.length)));
   }
 
   killOne(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean {
