@@ -1272,14 +1272,14 @@ All commands are `npm` scripts in `package.json`.
 
 | Command | What it does |
 | --- | --- |
-| `npm run compile` | Clears `dist/` and builds the three bundles with webpack. |
+| `npm run compile` | Clears `dist/` and builds the six bundles with webpack for development, each in a Node process of its own, one after another (`scripts/package.mjs --dev`: all six in one process ran out of Node's 4 GB heap). |
 | `npm run watch` | Rebuilds as files change. |
 | `npm run lint` | ESLint over `src` and `webview/app`, with no warnings allowed. |
 | `npm run test:runtime` | Compiles the tests, then runs the engine's, the contracts' and the app's tests in plain Node. |
 | `npm test` | The full check. Its `pretest` step compiles the tests and lints, side by side and only what changed since the last run (`scripts/compile-tests.mjs`; it does not build the app: `npm run compile` and `npm run package` do). Then it runs the plain Node tests, several files at a time. `npm test -- --grep "…"` runs only the tests whose names match; `npm test -- src/…/x.test.ts` one file. |
 | `npm run test:soak` | A long run of the soak test: builds cut off by restarts at awkward moments, then checked for anything stuck, doubled or lost. |
 | `npm run inspect` | A read-only summary of a workspace's store: ids, states and counts, never content. |
-| `npm run package` | A production build. |
+| `npm run package` | A production build, a bundle at a time in the same way (`scripts/package.mjs`). |
 | `npm run release` | Runs `scripts/release.mjs`. |
 
 `scripts/runtime-test.mjs` runs the plain Node tests with mocha. They need a Node that has `node:sqlite`. It
