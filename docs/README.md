@@ -27,8 +27,11 @@ documents above and the plan moves to `history/`.
   Its click-through mock-up, the source of truth for the app's look and behaviour:
   [`design/relay-app.html`](design/relay-app.html).
 - [What Relay can take from t3code](plans/t3code-review.md): Consolidated review of `pingdotgg/t3code`, including
-  overnight safety, SQLite/update hardening, remote & Tailscale phone PWA plan, UX, workflow and performance backlog.
+  overnight safety, SQLite/update hardening, UX, workflow and performance backlog.
   Reviewed 2026-12-01.
+- [Relay Server on `homeserver`](plans/relay-server.md): Architecture and phased plan for running Relay 24/7 inside an
+  isolated KVM dev VM on `homeserver`, Mac/phone thin clients behind Cloudflare Zero Trust, and fast local Dev → Prod
+  releases via a bridge-only Docker registry and allowlisted host deployer. Proposed 2026-12-01.
 
 ## History
 

@@ -16,26 +16,22 @@ Items marked **mock-up first** add or change something visible on screen, so a m
 2. **Tell a resumed agent what was cut off, and cap crash loops** (distinguish pre-prompt failures from mid-turn cut-offs; cap auto-continuations at 3 within 5 minutes, then move to *Needs you*).
 3. **Store + app backup and trial-boot commit boundary on updates** (check disk space, copy `relay.db` + `-wal` + `-shm` before migrations, keep `Relay.app.prev` until the new version reports healthy, and offer *"Put the data back as it was before the update"* on failure).
 4. **SQLite power-cut safety on macOS APFS** (`PRAGMA checkpoint_fullfsync = ON` and `PRAGMA journal_size_limit = 67108864` in `src/runtime/store/StoreCore.ts`).
-5. **Index incremental chat catch-ups** (`CREATE INDEX items_updated ON items (session_id, updated_at, ordinal)` so `JournalStore.listItemsSince` stops scanning the whole Project chat every 50 ms).
+5. ~~**Index incremental chat catch-ups**~~ — **Done in `v2.1.11`** (`items_session_updated` index added in migration 67; add catch-up query budget test if desired).
 6. **Disk-space & host-pressure preflight circuit breaker** (check free disk space before creating slice build copies or pre-merge backups; pause new starts with a plain-English *Needs you* card instead of corrupting overnight builds).
 7. **Fold huge pastes (>400 lines) into attached files** (`pasted-1.txt` with line count; `⌘⇧V` pastes raw text).
 8. **Typing a message into a stopped or cut-off chat restarts it** (**rule change** — replaces *"press Resume, wait, then type"*; only the owner's own message starts it).
 
-### Batch 2 — Remote & phone access (Stage 1: Direct to Mac over Tailscale HTTPS)
+### Batch 2 — High-leverage UX, agent reliability & test harnesses
 
-Serve a 3-screen installable Home-Screen web app (**Needs you**, **Projects**, **Lead chat**) directly from Relay over `tailscale serve` HTTPS, with QR `#fragment` pairing, scoped permissions, Web Push notifications, and an authenticated tunnel to try the running product on phone/iPad while the Mac is awake.
+In-turn schema validation on agent reports (`report_done`, `doesNow`, `review_findings`), `#` slice/milestone tag references, `⌘F` / `⌘K` search across chats and slices, *"Send now"* on queued messages, pictures/files in question answers, quote-reply, *"Ask aside"* (`/btw`), self-contained HTML mock-up cards + Mermaid diagrams, token usage per slice, safe `main` sync around `.relay/`, PR CI/conflict watch, start-a-new-project flow, warm-cache handovers, bounded chat windowing, and recorded ACP provider replay fixtures + prompt evals.
 
-### Batch 3 — High-leverage UX, agent reliability & test harnesses
+### Parked — Remote access & 24/7 Linux home-server core architecture
 
-In-turn schema validation on agent reports (`report_done`, `doesNow`, `review_findings`), `#` slice/milestone tag references, `⌘F` / `⌘K` search across chats and slices, *"Send now"* on queued messages, pictures/files in question answers, self-contained HTML mock-up cards + Mermaid diagrams, local Apple Speech dictation, *"Ask aside"*, and recorded ACP provider replay fixtures + prompt evals.
-
-### Batch 4 — Home-server store-and-forward inbox (Stage 2 remote)
-
-Tiny daemon on the always-on Linux home server that mirrors `ViewHub` snapshots, sends Web Push alerts, and holds queued answers/messages with idempotency receipts while the Mac's lid is closed.
+> **Parked (owner decision, 2026-12-01):** Rather than building Mac-direct Tailscale remote access first, explore a cleaner core/client architecture where Relay's core runs 24/7 on the Linux home server and both the Mac and phone connect as clients, with dev/build execution still happening on the Mac (or split cleanly between Mac and server). Needs its own dedicated architecture discussion before committing to an approach.
 
 ---
 
-## 1. Remote access and companion apps
+## 1. Remote access and companion apps (Parked — needs core-on-Linux architecture design)
 
 ### What NOT to lift from t3code
 
@@ -104,21 +100,13 @@ Relay's renderer (`webview/app`) already talks to its engine over a single messa
    - **What you get:** An urgent queued note (*"stop, wrong table"*) can be steered straight into the running reply alongside its attachments, beside *Edit* and *Cancel*.
    - **t3code:** `QueuedRunsControl.tsx`.
 
-7. **`⌘[` and mouse Back button mean Back** (Effort: S)
-   - **What you get:** Moving into and out of slices and chats matches standard macOS navigation, calling the same Back action as the page bar's arrow.
-   - **t3code:** `HistorySwipeNavigation.tsx`.
-
-8. **Local voice dictation seeded with project vocabulary** (Effort: M · **mock-up first**)
-   - **What you get:** Speak direction or product feedback into the draft box using on-device Apple Speech on macOS (and on-device speech on mobile over Tailscale HTTPS)—zero cloud audio, nothing sent until you press Send. Seed custom vocabulary from the project's name, milestone tags, slice titles and knowledge topics.
-   - **t3code:** `native/apple-speech`, `docs/user/voice-input.md`.
-
-9. **"Ask aside" (`/btw` ephemeral question without polluting Lead's permanent chat)** (Effort: S–M · **mock-up first**)
+7. **"Ask aside" (`/btw` ephemeral question without polluting Lead's permanent chat)** (Effort: S–M · **mock-up first**)
    - **What you get:** Ask a quick side question against Lead's current context without adding turns to the permanent Project conversation or pushing Lead's memory bar toward an 80% *Start fresh* reset.
    - **t3code:** `/side` and `/btw` side chats (`docs/user/composer.md`).
 
-10. **Self-contained visual mock-up cards (`html_render`) and Mermaid diagrams** (Effort: M)
-    - **What you get:** Architecture/flow diagrams rendered lazily in theme colours (with source folded underneath) in replies, plans and Knowledge—plus self-contained HTML mock-up snapshots (with local images inlined so they survive worktree cleanup) building on Relay's existing sealed `pageServer.ts` for *"mock-up first"* sign-offs.
-    - **t3code:** `MarkdownMermaidCodeBlock.tsx`, `apps/server/src/htmlRender`, `docs/user/html-renders.md`.
+8. **Self-contained visual mock-up cards (`html_render`) and Mermaid diagrams** (Effort: M)
+   - **What you get:** Architecture/flow diagrams rendered lazily in theme colours (with source folded underneath) in replies, plans and Knowledge—plus self-contained HTML mock-up snapshots (with local images inlined so they survive worktree cleanup) building on Relay's existing sealed `pageServer.ts` for *"mock-up first"* sign-offs.
+   - **t3code:** `MarkdownMermaidCodeBlock.tsx`, `apps/server/src/htmlRender`, `docs/user/html-renders.md`.
 
 ---
 
@@ -176,9 +164,7 @@ Relay's renderer (`webview/app`) already talks to its engine over a single messa
    - **What changes:** Add `PRAGMA checkpoint_fullfsync = ON` (required on macOS APFS when `synchronous = NORMAL` in WAL mode so checkpoints issue `F_FULLFSYNC`) and `PRAGMA journal_size_limit = 67108864` in `src/runtime/store/StoreCore.ts`.
    - **t3code:** `apps/server/src/persistence/Sqlite.ts`.
 
-2. **Indexed catch-up on long chats** (Effort: S)
-   - **What changes:** New migration adding `CREATE INDEX items_updated ON items (session_id, updated_at, ordinal)` for `JournalStore.listItemsSince`, plus a budget test asserting catch-up query cost does not scale with total chat length.
-   - **t3code:** `docs/internals/16_performance-regressions.md`, `TransferBudgetReport.integration.ts`.
+2. ~~**Indexed catch-up on long chats**~~ — **Done in `v2.1.11`** (`items_session_updated` index added in migration 67; optional follow-up: add catch-up transfer budget test).
 
 3. **Bounded chat window & O(1) stream frame work** (Effort: S, then M)
    - **What changes:** Step 1 (S): sort transcript exchanges once rather than re-sorting on every streamed chunk. Step 2 (M): open huge chats on the newest ~150 exchanges and page older history on demand (allowing gaps when jumping far back via search).
@@ -188,13 +174,9 @@ Relay's renderer (`webview/app`) already talks to its engine over a single messa
    - **What changes:** Retain the last 4–5 visited chats in renderer memory and catch up via `afterUpdatedAt` on return; keep cold opens anchored at the newest message (preserving scroll only across in-session tab switches). **Prerequisite from t3code:** audit `ChatView.tsx` and `Composer.tsx` for mixed-lifetime `useCallback` closures so V8's shared render context does not pin old multi-MB transcripts in heap.
    - **t3code:** `threadRetention.ts`, `docs/internals/10_web-ui.md` (*"Handlers in large components"*).
 
-5. **Faster cold launch by caching login-shell environment** (Effort: S)
-   - **What changes:** Cache the resolved shell environment on disk and refresh asynchronously after launch (~0.75 s faster from Dock). **Must copy t3code's hygiene (`apps/server/src/os-jank.ts`):** cache only `PATH`, `__MISE_DIFF`, `JAVA_HOME`, and strip stale `FNM_MULTISHELL_PATH` entries (never caching API keys or tokens, and preventing `mise` infinite shim loops).
-   - **t3code:** `DesktopShellEnvironment.ts`, `apps/server/src/os-jank.ts`.
+5. ~~**Faster cold launch by caching login-shell environment**~~ — **Done in `v2.1.11`** (`src/app/main/shellEnv.ts`; optional follow-up: tighten cached keys to `PATH`/`__MISE_DIFF`/`JAVA_HOME` & strip stale `FNM_MULTISHELL_PATH` per t3code's `os-jank.ts`).
 
-6. **Non-blocking `#` file search and async git bookkeeping** (Effort: S–M)
-   - **What changes:** Keep workspace file indexing and record-saving off the engine's main turn loop, guarded by an event-loop stall test.
-   - **t3code:** `WorkspaceSearchIndex.ts`, `NonBlockingSpawner.ts`.
+6. ~~**Non-blocking `#` file search and async git bookkeeping**~~ — **Done in `v2.1.11`** (`windowRequests.ts` async cached `searchFiles` with linear subsequence matching, and async `RecordsCommitter` in `records.ts`).
 
 7. **Zero-repaint working indicator** (Effort: S)
    - **What changes:** Drive spinning/working indicators on the compositor only (no continuous main-thread repaints during multi-hour builds), verified with before/after CPU measurements.
@@ -253,3 +235,4 @@ Relay's renderer (`webview/app`) already talks to its engine over a single messa
 - **Reopening chats scrolled up on cold open:** Conflicts with Relay's one permanent Project chat, where opening at the latest state is almost always what the owner wants.
 - **Deferred `tool_search` indirection for agents:** Hides what tools agents have and wastes an extra round-trip; trimming verbose tool descriptions + a byte budget test solves context size cleanly.
 - **Silent automatic rollback after failed updates:** Would discard work without telling the owner; Relay snapshots first and offers an explicit button instead.
+- **Local voice dictation & `⌘[` / mouse Back navigation:** Dropped per owner preference (not interested in voice control or browser-style back shortcuts).
