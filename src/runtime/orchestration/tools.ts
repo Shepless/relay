@@ -887,14 +887,19 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove', 'command_run']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'product_services', 'product_backup', 'relay_health', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove', 'command_run']);
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
-const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'knowledge_status']);
+const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'product_services', 'product_backup', 'relay_health', 'tests_run', 'knowledge_status']);
 /** Of those, the ones an agent that plans but never edits (the Lead) still uses in its chats: they act through Relay, not on the files. */
 const ROADMAP_KEEPING = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'tests_run', 'knowledge_status']);
-/** A call to one of them that only reads: what is running and its log, the knowledge topics as they stand. */
-const relayReads = (name: string, args: Record<string, unknown>): boolean => (name === 'product_run' && (args.do === 'status' || args.do === 'log')) || (name === 'knowledge_status' && args.refresh === undefined && !args.check);
+/** A call to one of them that only reads: what is running and its log, the knowledge topics as they stand, service lists/logs, backup list, health check. */
+const relayReads = (name: string, args: Record<string, unknown>): boolean =>
+  (name === 'product_run' && (args.do === 'status' || args.do === 'log')) ||
+  (name === 'knowledge_status' && args.refresh === undefined && !args.check) ||
+  (name === 'product_services' && (args.do === 'list' || args.do === 'log')) ||
+  (name === 'product_backup' && args.do === 'list') ||
+  (name === 'relay_health' && !args.dismiss);
 
 export async function callTool(context: ToolContext, caller: string, name: string, args: unknown): Promise<{ text: string; isError: boolean }> {
   const found = toolsFor(context, caller).find((candidate) => candidate.name === name);
@@ -917,9 +922,9 @@ export async function callTool(context: ToolContext, caller: string, name: strin
   if (!building && (name === 'review_loop_start' || (name === 'task_create' && given.role === 'build') || (name === 'run_create' && given.specPath))) {
     return { text: `Refused: here, a change to the project is a slice. Write it with slice_save (in the milestone it belongs to, or in Side Requests when none fits) and start it with slice_build: Relay builds, tests and reviews it. Helpers you start with task_create and worker_start only look and answer.`, isError: true };
   }
-  // An agent set to read only looks through Relay's own actions; it changes nothing with them. In a chat with the
-  // owner (not a helper's) it may still keep the roadmap with them: they change Relay's records, not the project's files
-  if (session && RELAY_CHANGES.has(name) && context.readOnly?.(session) && !relayReads(name, checked.value) && (session.dispatchId !== null || !ROADMAP_KEEPING.has(name))) {
+  // An agent set to read only looks through Relay's own actions; it changes nothing with them. The Lead in a chat with
+  // the owner (not a helper's, and not another read-only agent) may still keep the roadmap with them: they change Relay's records, not the project's files
+  if (session && RELAY_CHANGES.has(name) && context.readOnly?.(session) && !relayReads(name, checked.value) && (session.dispatchId !== null || !ROADMAP_KEEPING.has(name) || context.leads?.(session) !== true)) {
     return { text: `Refused: you are set to read only, so you cannot use ${name} to change anything. Tell the user what you would do; they can do it, or ask an agent that may.`, isError: true };
   }
   const reply = await found.run(context, caller, checked.value);

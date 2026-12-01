@@ -872,4 +872,16 @@ UPDATE usage_limits SET read_at = updated_at WHERE status IS NULL;
     sql: '',
     columns: [{ table: 'processes', name: 'home', type: 'TEXT' }],
   },
+  {
+    // Indexes for hot queries: open questions across chats, incremental transcript catch-up (`listItemsSince`),
+    // runs by coordinator chat, dispatches by worker chat, and worktrees by run.
+    version: 67,
+    sql: `
+CREATE INDEX IF NOT EXISTS items_open_questions ON items (session_id, created_at, ordinal) WHERE kind = 'question';
+CREATE INDEX IF NOT EXISTS items_session_updated ON items (session_id, updated_at, revision);
+CREATE INDEX IF NOT EXISTS runs_coordinator ON runs (coordinator_session_id);
+CREATE INDEX IF NOT EXISTS dispatches_session ON dispatches (session_id);
+CREATE INDEX IF NOT EXISTS worktrees_run ON worktrees (run_id);
+`,
+  },
 ];

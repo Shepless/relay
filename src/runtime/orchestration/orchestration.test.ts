@@ -385,14 +385,23 @@ suite('Orchestration', function () {
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_services', { do: 'log', name: 'db' }), { text: 'services: log db', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_backup', { do: 'now' }), { text: 'backups: now', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_build', { slice: 'a.md' }), { text: 'Refused: its plan is the user\'s to agree first', isError: true });
-    // An agent set to read only changes no files; in a chat with the user it still keeps the roadmap through Relay
-    // (the Lead plans and never edits: stage 2)
+    // An agent set to read only changes no files; the Lead in a chat with the user still keeps the roadmap through Relay
+    // (the Lead plans and never edits: stage 2), while non-Lead read-only chats cannot mutate via roadmap or product tools
     const usual = runtime.tools.readOnly;
+    world.inCharge = 'Lead';
     runtime.tools.readOnly = () => true;
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }), { text: 'Marked.', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_run', { do: 'status' }), { text: 'Refused: not in this test', isError: true });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'roadmap_item', { slice: 'a.md' }), { text: 'Slice: a.md\nStands: Failed', isError: false });
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_services', { do: 'log', name: 'db' }), { text: 'services: log db', isError: false });
+    assert.match((await callTool(runtime.tools, lead.id, 'product_services', { do: 'restart', services: ['db'] })).text, /^Refused: you are set to read only/);
+    assert.match((await callTool(runtime.tools, lead.id, 'product_backup', { do: 'now' })).text, /^Refused: you are set to read only/);
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_backup', { do: 'list' }), { text: 'backups: list', isError: false });
+    assert.match((await callTool(runtime.tools, lead.id, 'relay_health', { dismiss: true })).text, /^Refused: you are set to read only/);
+    const nonLead = await open('Critic');
+    assert.match((await callTool(runtime.tools, nonLead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' })).text, /^Refused: you are set to read only/);
     runtime.tools.readOnly = usual;
+    world.inCharge = undefined;
     assert.equal(asked.length, 2);
     // A reason is asked for, and an agent given a task by another cannot change the roadmap
     assert.match((await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'ok' })).text, /^Refused: the arguments are not valid/);

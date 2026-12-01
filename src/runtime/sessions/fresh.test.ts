@@ -234,4 +234,20 @@ suite('Start fresh: an agent starts again with a summary, in the same chat (the 
     const other = await open('Coder');
     assert.deepEqual(JSON.parse((await callTool(runtime.tools, other.id, 'chat_history', { search: 'port' })).text).messages, []);
   });
+
+  test('stopping during startFresh aborts the hand-over cleanly without restarting or unholding queued turns', async () => {
+    world.agents = { Lead: { onMail: [{ wait: 2000 }, { say: NOTE }] } };
+    const session = await open();
+    await say(session, script({ say: 'Hello.' }));
+    const oldRunnerSession = now(session).runnerSessionId;
+    const starting = runtime.sessions.startFresh(session.id);
+    await waitFor('hand-over turn running', () => now(session).state === 'working');
+    // Stop while the hidden hand-over turn is running
+    const stopped = await runtime.sessions.stop(session.id);
+    assert.equal(stopped.ok, true);
+    const freshResult = await starting;
+    assert.equal(freshResult.ok, false);
+    assert.equal(now(session).runnerSessionId, oldRunnerSession, 'session was not restarted');
+    assert.equal(items(session).some((item) => item.payload.noticeKind === 'fresh_start'), false);
+  });
 });

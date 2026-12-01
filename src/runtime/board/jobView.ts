@@ -1,10 +1,10 @@
 import { nodeSays } from './says';
 import type { JobEdge, JobNode, JobView } from '../../shared/contracts/jobView';
-import type { Item, Session } from '../../shared/contracts/journal';
+import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import type { Check, Dispatch, Review, Task } from '../../shared/contracts/orchestration';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
-import { activityOf, stateOf } from './dashboard';
+import { activityOf, nowItems, stateOf } from './dashboard';
 
 const firstLine = (text: unknown, max = 90): string => {
   const line = String(text ?? '').split('\n').find((candidate) => candidate.trim()) ?? '';
@@ -70,8 +70,14 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
   const reviews = store.listReviews(runId);
   const loops = store.listLoops(runId);
   const lead = journal.getSession(run.coordinatorSessionId);
-  const itemsOf = new Map<string, Item[]>();
-  const items = (sessionId: string) => itemsOf.get(sessionId) ?? (itemsOf.set(sessionId, journal.listItems(sessionId)), itemsOf.get(sessionId) as Item[]);
+  const questionsOf = new Map<string, Item[]>();
+  const openQuestions = (sessionId: string) => questionsOf.get(sessionId) ?? (questionsOf.set(sessionId, journal.openQuestions(sessionId)), questionsOf.get(sessionId) as Item[]);
+  const toolCallsOf = new Map<string, Item[]>();
+  const toolCalls = (sessionId: string) => toolCallsOf.get(sessionId) ?? (toolCallsOf.set(sessionId, journal.listOfKind(sessionId, 'tool_call')), toolCallsOf.get(sessionId) as Item[]);
+  const summariesOf = new Map<string, Item[]>();
+  const summaries = (sessionId: string) => summariesOf.get(sessionId) ?? (summariesOf.set(sessionId, journal.listOfKind(sessionId, 'summary')), summariesOf.get(sessionId) as Item[]);
+  const turnsOf = new Map<string, Turn[]>();
+  const turns = (sessionId: string) => turnsOf.get(sessionId) ?? (turnsOf.set(sessionId, journal.listTurns(sessionId)), turnsOf.get(sessionId) as Turn[]);
   const reviewOf = new Map(reviews.filter((review) => review.dispatchId).map((review) => [review.dispatchId as string, review]));
   const loopOf = (taskId: string) => loops.find((loop) => ((loop.config as { tasks?: string[] }).tasks ?? []).includes(taskId));
   // (a session given follow-up tasks is one chat: only its latest go is "live")
@@ -88,7 +94,7 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
   const said = (at: number, text: string, nodeId: string | null, tone: Tone = 'idle') => timeline.push({ at, text, nodeId, tone });
 
   const leadName = lead?.agentName ?? 'Lead';
-  const leadState = lead ? stateOf(lead, undefined, items(lead.id).filter((item) => item.kind === 'question' && item.payload.state === 'open').length) : 'idle';
+  const leadState = lead ? stateOf(lead, undefined, openQuestions(lead.id).length) : 'idle';
   const leadWhy = whyOf(lead);
   nodes.push({
     id: 'lead',
@@ -104,7 +110,7 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
     sessionId: lead?.id ?? null,
     startedAt: run.createdAt,
     endedAt: run.endedAt,
-    activity: lead ? activityOf(lead, journal.listTurns(lead.id), items(lead.id)).activity : '',
+    activity: lead ? activityOf(lead, turns(lead.id), nowItems(journal, lead.id, turns(lead.id))).activity : '',
     detail: { task: run.objective, ...leadWhy, tools: [], files: [], result: null, tests: null, problem: null },
   });
   said(run.createdAt, `${leadName} took charge of the job`, 'lead');
@@ -113,13 +119,13 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
     const task = taskOf.get(dispatch.taskId) as Task;
     const session = dispatch.sessionId ? journal.getSession(dispatch.sessionId) : undefined;
     const live = !!session && latestOfSession.get(session.id) === dispatch.id;
-    const state = live && session ? stateOf(session, dispatch, items(session.id).filter((item) => item.kind === 'question' && item.payload.state === 'open').length) : dispatch.state === 'succeeded' ? 'done' : dispatch.state === 'failed' ? 'failed' : dispatch.state === 'abandoned' ? 'cut_off' : dispatch.state === 'stopped' || dispatch.state === 'stopping' ? 'stopped' : 'working';
+    const state = live && session ? stateOf(session, dispatch, openQuestions(session.id).length) : dispatch.state === 'succeeded' ? 'done' : dispatch.state === 'failed' ? 'failed' : dispatch.state === 'abandoned' ? 'cut_off' : dispatch.state === 'stopped' || dispatch.state === 'stopping' ? 'stopped' : 'working';
     const review = reviewOf.get(dispatch.id);
     const reported = task.result?.dispatchId === dispatch.id ? task.result : undefined;
     const verdict = review?.verdict ?? (reported?.verdict === 'approved' || reported?.verdict === 'changes_needed' ? (reported.verdict as Review['verdict']) : undefined);
     // (how it stands is said one way, here and on its line in the chat: says.ts)
     const { word, tone } = nodeSays(state, verdict, task.role, dispatch.attempt);
-    const summary = session ? items(session.id).filter((item) => item.kind === 'summary' && item.createdAt >= dispatch.createdAt && (dispatch.endedAt === null || item.createdAt <= dispatch.endedAt + 5000)).at(-1) : undefined;
+    const summary = session ? summaries(session.id).filter((item) => item.createdAt >= dispatch.createdAt && (dispatch.endedAt === null || item.createdAt <= dispatch.endedAt + 5000)).at(-1) : undefined;
     return {
       id: `d:${dispatch.id}`,
       kind: 'agent',
@@ -134,11 +140,11 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
       sessionId: dispatch.sessionId,
       startedAt: dispatch.createdAt,
       endedAt: dispatch.endedAt,
-      activity: live && session && (state === 'working' || state === 'starting' || state === 'waiting') ? activityOf(session, journal.listTurns(session.id), items(session.id)).activity : '',
+      activity: live && session && (state === 'working' || state === 'starting' || state === 'waiting') ? activityOf(session, turns(session.id), nowItems(journal, session.id, turns(session.id))).activity : '',
       detail: {
         task: task.spec || task.title,
         ...whyOf(session),
-        ...(session ? didIn(items(session.id), dispatch.createdAt, dispatch.endedAt, session.cwd) : { tools: [], files: [] }),
+        ...(session ? didIn(toolCalls(session.id), dispatch.createdAt, dispatch.endedAt, session.cwd) : { tools: [], files: [] }),
         result: typeof summary?.payload.text === 'string' ? summary.payload.text : typeof reported?.summary === 'string' ? reported.summary : null,
         tests: null,
         problem: dispatch.lastError,

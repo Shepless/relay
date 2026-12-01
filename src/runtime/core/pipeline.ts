@@ -76,7 +76,7 @@ export interface PipelineDeps {
   riskRules?(project: string): RiskRules;
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
   /** What an agent runs on next when it is out of allowance (the existing routing). */
-  fallbackFor?(session: Session): SessionRoute | undefined;
+  fallbackFor?(session: Session, tried?: { runner: string; model?: string }[]): (SessionRoute & { from?: { runner: string; model?: string } }) | undefined;
   /** How often every unfinished slice is looked at again as a safety net, how long an agent may sit idle on its step, how long before something blocked is tried again. */
   timing?: { tickMs?: number; staleMs?: number; retryMs?: number; /** How long an agent's question to Lead may go unanswered, with Lead's chat at rest, before Relay answers in its place. */ answerMs?: number; /** How long an agent may be in the middle of a reply with nothing written in its chat before Relay stops the reply and gives the step again. */ silentMs?: number };
 }
@@ -123,6 +123,10 @@ export class Pipeline {
   private readonly askedSince = new Map<string, number>();
   /** For an agent in the middle of a reply: what was newest in its chat when it was last looked at, and since when that has not changed (this run of Relay only). */
   private readonly quietSince = new Map<string, { mark: string; since: number }>();
+  /** Routes already tried per step/round (`sliceId:build` or `sliceId:review:round:key`) so exhausted fallbacks do not ping-pong. */
+  private readonly triedRoutes = new Map<string, { runner: string; model?: string }[]>();
+  /** Specific turn id created for each `replan:asked` event (`sliceId:seq`), so `replanning()` tracks that turn rather than any later turn. */
+  private readonly replanTurns = new Map<string, string>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private stopListening: (() => void)[] = [];
   private stopped = true;
@@ -280,6 +284,7 @@ export class Pipeline {
     const named = input.reviewers.map((reviewer) => reviewer.agent);
     // (the commit of main its copy starts from, when its copy is there already: the merge says what was merged since)
     const base = run.worktreeId ? this.deps.worktrees?.get(run.worktreeId)?.baseCommit : undefined;
+    this.clearTriedFor(record.id);
     this.log.add(record.id, 'begun', { runId: run.id, title: input.title, builder: input.builder, spec: input.spec, specPath: input.specPath, lanes: input.lanes ?? [], reviewers: named, ...(base ? { base } : {}) }, run.id);
     this.log.add(record.id, 'state', { to: 'building', why: 'build' }, run.id);
     this.deps.log.info('pipeline.begun', { sliceId: record.id, runId: run.id });
@@ -342,6 +347,14 @@ export class Pipeline {
     this.pokeRun(runId);
   }
 
+  /** Whether any unfinished pipeline slice is currently held for usage waiting on `sessionId`. */
+  waitingForUsage(sessionId: string): boolean {
+    return this.log.unfinished().some((sliceId) => {
+      const held = heldOf(this.log.of(sliceId));
+      return held?.kind === 'usage' && held.sessionId === sessionId;
+    });
+  }
+
   /**
    * Usage is back for a chat a limit stopped (its limit started again, or the owner said "Carry on now"): a slice
    * that waits for it carries on, by its step being given again in that chat. True when a slice was waiting on it:
@@ -352,6 +365,7 @@ export class Pipeline {
     for (const sliceId of this.log.unfinished()) {
       const held = heldOf(this.log.of(sliceId));
       if (held?.kind === 'usage' && held.sessionId === sessionId) {
+        this.clearTriedFor(sliceId);
         this.log.add(sliceId, 'released', { why: USAGE_BACK }, this.deps.slice(sliceId)?.runId);
         this.deps.sync();
         this.poke(sliceId, 0);
@@ -359,6 +373,55 @@ export class Pipeline {
       }
     }
     return carried;
+  }
+
+  /** Clears tracked fallback routes for a slice when a fresh go/usage window starts or the slice settles. */
+  private clearTriedFor(sliceId: string): void {
+    const prefix = `${sliceId}:`;
+    for (const key of [...this.triedRoutes.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.triedRoutes.delete(key);
+      }
+    }
+  }
+
+  /** Clears stale `runner.limited` flags on all helper sessions recorded for a slice once it settles. */
+  private clearSliceLimits(events: readonly LogEvent[]): void {
+    const seen = new Set<string>();
+    for (const event of events) {
+      const sid = event.kind === 'agent_ended' ? event.data.sessionId : event.kind === 'held' ? event.data.sessionId : undefined;
+      if (sid && !seen.has(sid)) {
+        seen.add(sid);
+        this.deps.sessions.clearLimited(sid);
+      }
+    }
+  }
+
+  /**
+   * Picks the next unused fallback route for a step/round without ping-ponging back to already-tried `(runner, model)` pairs.
+   * When `commit` is true, records both the exhausted current route and the chosen route in `triedRoutes`.
+   */
+  private pickFallback(scopeKey: string, session: Session, commit: boolean): SessionRoute | undefined {
+    const tried = [...(this.triedRoutes.get(scopeKey) ?? [])];
+    const has = (list: { runner: string; model?: string }[], entry: { runner: string; model?: string }) =>
+      list.some((item) => item.runner === entry.runner && item.model === entry.model);
+    const next = this.deps.fallbackFor?.(session, tried);
+    if (!next) {
+      return undefined;
+    }
+    const { from, ...route } = next;
+    const current = from ?? ((session.runner?.route as { runner?: string; model?: string } | undefined)?.runner ? { runner: (session.runner?.route as { runner: string; model?: string }).runner, model: (session.runner?.route as { runner: string; model?: string }).model } : undefined);
+    if (has(tried, { runner: route.runner, model: route.model })) {
+      return undefined;
+    }
+    if (commit) {
+      if (current && !has(tried, current)) {
+        tried.push(current);
+      }
+      tried.push({ runner: route.runner, model: route.model });
+      this.triedRoutes.set(scopeKey, tried);
+    }
+    return route;
   }
 
   /**
@@ -442,6 +505,8 @@ export class Pipeline {
     if (!begun || state === 'planned' || state === 'merged' || state === 'released' || heldOf(events)?.kind === 'stopped') {
       return undefined;
     }
+    this.clearTriedFor(sliceId);
+    this.clearSliceLimits(events);
     this.log.add(sliceId, 'held', { kind: 'stopped', text: 'Stopped by you; its work is kept.', will: 'Build it again to carry on from that work.', tried: [] }, begun.data.runId);
     this.deps.sync();
     return { runId: begun.data.runId };
@@ -483,6 +548,7 @@ export class Pipeline {
       return false;
     }
     const approved = approvedOf(events) ? events.filter((event): event is LogEvent<'approved'> => event.kind === 'approved').at(-1) : undefined;
+    this.clearTriedFor(sliceId);
     this.log.add(sliceId, 'retried', { by: 'owner', why }, begun.data.runId);
     // (its check stands: tried again, it goes on from the merge, not through its check a second time)
     if (approved) {
@@ -625,7 +691,7 @@ export class Pipeline {
       const given = since.filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.taskId === last.data.taskId).at(-1);
       const why = (given?.data.reason ?? reason) as BuildReason;
       if (last.data.ok) {
-        return this.measure(at, why, given?.data.stamp);
+        return this.measure(at, why, given?.data.stamp, given?.data.syncHead);
       }
       return this.builderDidNotFinish(at, why, last);
     }
@@ -674,7 +740,7 @@ export class Pipeline {
   }
 
   /** The copy measured against where it started (the build itself), or against where this fix began. Changed: on to the tests. */
-  private async measure(at: At, reason: BuildReason, stamp: string | undefined): Promise<boolean> {
+  private async measure(at: At, reason: BuildReason, stamp: string | undefined, syncHead?: string): Promise<boolean> {
     const { worktrees, changes } = this.deps;
     let files: { path: string; added: number; removed: number }[] = [];
     const whole = reason === 'build' || reason === 'nochange' || reason === 'replanned';
@@ -691,7 +757,7 @@ export class Pipeline {
     // left, main part of its branch), never taken from what it said. Not settled: the one question
     if (reason === 'clash' && at.copy && worktrees) {
       const named = await this.clashFiles(at);
-      if (!(await worktrees.settled(at.copy.id))) {
+      if (!(await worktrees.settled(at.copy.id, syncHead))) {
         // (left unsettled, the merge in its copy is undone: brought in again and asked once more, then the one question)
         if (goOf(at.events).filter((event) => event.kind === 'agent_started' && event.data.reason === 'clash').length < 2) {
           this.add(at, 'note', { text: `${at.begun.data.builder} left the clash unsettled: Relay brings main into its copy again and asks once more` });
@@ -740,13 +806,15 @@ export class Pipeline {
       return this.holdForBaseline(at, 'Its copy of the project could not be made ready to build in.');
     }
     const session = ended.data.sessionId ? journal.getSession(ended.data.sessionId) : undefined;
+    const triedKey = `${at.sliceId}:build`;
     if (why === 'out_of_usage') {
       // Usage is back since: the step is given again in the chat that has the work so far
       if (at.events.some((event) => event.kind === 'released' && event.seq > ended.seq)) {
+        this.triedRoutes.delete(triedKey);
         return this.startBuilder(at, reason);
       }
       // Nothing else for it to run on: it waits for usage, and is not failed (the limit is one thing in "Needs you")
-      if (!(session && this.deps.fallbackFor?.(session))) {
+      if (!(session && this.pickFallback(triedKey, session, false))) {
         return this.holdForUsage(at, at.begun.data.builder, ended.data.sessionId);
       }
     }
@@ -755,7 +823,10 @@ export class Pipeline {
       return this.askOwner(at, `Relay could not keep an agent running to build "${at.begun.data.title}": it started ${at.begun.data.builder} ${restarts} times and each time it ended before it finished. Try it again, or stop it?`, [`Started ${at.begun.data.builder} ${restarts} times; the last one ended because ${plain(why)}.`]);
     }
     // Out of allowance, or failed once already: on what the agent runs on next, when it has something
-    const route = session && (why === 'out_of_usage' || restarts > 1) ? this.deps.fallbackFor?.(session) : undefined;
+    const route = session && (why === 'out_of_usage' || restarts > 1) ? this.pickFallback(triedKey, session, true) : undefined;
+    if (route && session) {
+      this.deps.sessions.clearLimited(session.id);
+    }
     return this.startBuilder(at, reason, { route, fresh: !!route || why === 'out_of_usage' });
   }
 
@@ -800,6 +871,8 @@ export class Pipeline {
       return 'it is being merged now';
     }
     const runId = begun.data.runId;
+    this.clearTriedFor(sliceId);
+    this.clearSliceLimits(events);
     this.closeQuestion(runId, sliceId, 'planned');
     this.log.add(sliceId, 'state', { to: 'planned', why: by }, runId);
     this.deps.log.info('pipeline.put_back', { sliceId, runId, by });
@@ -858,8 +931,9 @@ export class Pipeline {
     const adopted = this.adopt(at, step);
     const brief = this.buildBrief(at, reason, reason === 'clash' ? await this.clashFiles(at) : []);
     const stamp = at.copy ? await changes.snapshot(at.copy.path, { runId: run.id }) : undefined;
+    const syncHead = reason === 'clash' && at.copy ? (await this.deps.git.run(at.copy.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).stdout.trim() || undefined : undefined;
     if (adopted) {
-      this.add(at, 'agent_started', { role: 'build', step, taskId: adopted.id, agent: begun.data.builder, reason, stamp, brief: adopted.spec });
+      this.add(at, 'agent_started', { role: 'build', step, taskId: adopted.id, agent: begun.data.builder, reason, stamp, brief: adopted.spec, ...(syncHead ? { syncHead } : {}) });
       return true;
     }
     // The same chat, which has the work so far, unless it is out of allowance or its folder is gone
@@ -872,7 +946,7 @@ export class Pipeline {
       return this.holdToRetry(at, `Relay could not start ${begun.data.builder} on it yet (${started.detail ?? 'no reason given'}).`);
     }
     this.at('builder_started', at.sliceId);
-    this.add(at, 'agent_started', { role: 'build', step, taskId: started.value.taskId, agent: begun.data.builder, reason, stamp, brief });
+    this.add(at, 'agent_started', { role: 'build', step, taskId: started.value.taskId, agent: begun.data.builder, reason, stamp, brief, ...(syncHead ? { syncHead } : {}) });
     return false;
   }
 
@@ -1076,7 +1150,10 @@ export class Pipeline {
         return false;
       }
       this.askedSince.delete(taskId);
-      if (busy || waiting || !mine.length) {
+      const session = journal.getSession(dispatch.sessionId);
+      const live = sessions.isLive(dispatch.sessionId);
+      const goneBeforeTurn = !mine.length && (!live || session?.state === 'failed');
+      if (busy || waiting || (!mine.length && !goneBeforeTurn)) {
         this.idleSince.delete(taskId);
         return false;
       }
@@ -1095,7 +1172,7 @@ export class Pipeline {
         lastTurn?.state === 'failed'
           ? { state: 'failed' as const, stopReason: lastTurn.stopReason ?? 'runner_error', error: typeof failedError === 'string' ? failedError : '' }
           : { state: 'ended' as const, stopReason: lastTurn?.stopReason ?? 'end_turn' };
-      const why = cutOffByUsage(limitEnd, said) ? 'out_of_usage' : sessions.isLive(dispatch.sessionId) ? 'no_reply' : 'gone';
+      const why = cutOffByUsage(limitEnd, said) ? 'out_of_usage' : live && session?.state !== 'failed' ? 'no_reply' : 'gone';
       orchestrator.giveUp(dispatch.id, why);
       return true;
     }
@@ -1118,15 +1195,32 @@ export class Pipeline {
   private async replanning(at: At, asked: LogEvent<'replan'>): Promise<boolean> {
     const { journal, sessions } = this.deps;
     const lead = at.run.coordinatorSessionId;
+    const replanKey = `${at.sliceId}:${asked.seq}`;
     const unavailable = () => {
+      this.replanTurns.delete(replanKey);
       this.add(at, 'replan', { step: 'unavailable', why: asked.data.why });
       return this.askOwner(at, `"${at.begun.data.title}" could not be finished as it is planned (${asked.data.why}), and Relay could not reach Lead to re-plan it. Try it again, or stop it?`, [capital(asked.data.why) + '.', 'Tried to have Lead re-plan it: its chat could not be reached.']);
     };
-    if (!journal.getSession(lead)) {
+    const leadSession = journal.getSession(lead);
+    if (!leadSession) {
       return unavailable();
     }
-    const since = journal.listTurns(lead).slice(asked.data.turns ?? 0);
-    if (!since.length) {
+    const lastReleased = goOf(at.events).filter((event) => event.kind === 'released' && event.seq > asked.seq).at(-1);
+    const sinceAt = lastReleased ? lastReleased.at : asked.at;
+    const marker = `The slice "${at.begun.data.title}" (${at.begun.data.specPath}) cannot be finished as it is planned:`;
+    const turns = journal.listTurns(lead);
+    const trackedId = asked.data.turnId ?? this.replanTurns.get(replanKey);
+    let turn = trackedId ? turns.find((candidate) => candidate.id === trackedId) : undefined;
+    if (!turn) {
+      turn = turns
+        .slice(asked.data.turns ?? 0)
+        .filter((candidate) => candidate.source === 'system' && candidate.createdAt >= sinceAt)
+        .find((candidate) => journal.listTurnItems(candidate.id).some((item) => item.kind === 'user_message' && typeof item.payload.text === 'string' && item.payload.text.startsWith(marker)));
+      if (turn) {
+        this.replanTurns.set(replanKey, turn.id);
+      }
+    }
+    if (!turn) {
       if (!sessions.isLive(lead)) {
         const resumed = await sessions.resume(lead).catch(() => undefined);
         if (!resumed?.ok) {
@@ -1140,7 +1234,7 @@ export class Pipeline {
         source: 'system',
         from: 'Relay',
         text: [
-          `The slice "${at.begun.data.title}" (${at.begun.data.specPath}) cannot be finished as it is planned: ${asked.data.why}.`,
+          `${marker} ${asked.data.why}.`,
           points.length ? `What its reviewers still ask for:\n${points.map((point) => `- ${point.agent}: ${point.text}`).join('\n')}` : '',
           // (its tests failing: what failed, found in the whole output, for Lead to look at)
           ((failing) => (failing && failing.data.exit !== 0 && !failing.data.none && failing.data.tail ? `What fails:\n\n${failing.data.tail.slice(-6000)}` : ''))(planOf(at.events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1)),
@@ -1150,11 +1244,46 @@ export class Pipeline {
           .filter(Boolean)
           .join('\n\n'),
       });
-      return sent.ok ? false : unavailable();
-    }
-    if (since.some((turn) => turn.state === 'queued' || turn.state === 'running')) {
+      if (!sent.ok) {
+        return unavailable();
+      }
+      this.replanTurns.set(replanKey, sent.value.id);
+      // Unhold Lead's queue if a previous stop or restart left it held so the replan turn actually runs
+      sessions.continueQueue(lead);
       return false;
     }
+    if (turn.state === 'queued' || turn.state === 'running') {
+      if (turn.state === 'queued') {
+        if (!sessions.isLive(lead)) {
+          const resumed = await sessions.resume(lead).catch(() => undefined);
+          if (!resumed?.ok) {
+            return this.stopped ? false : unavailable();
+          }
+        }
+        sessions.continueQueue(lead);
+      }
+      return false;
+    }
+    const items = journal.listTurnItems(turn.id);
+    const said = items.filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('');
+    const failedError = items.find((item) => item.kind === 'notice' && item.payload.noticeKind === 'turn_failed')?.payload.text;
+    const limitEnd =
+      turn.state === 'failed'
+        ? { state: 'failed' as const, stopReason: turn.stopReason ?? 'runner_error', error: typeof failedError === 'string' ? failedError : '' }
+        : { state: 'ended' as const, stopReason: turn.stopReason ?? 'end_turn' };
+    if (cutOffByUsage(limitEnd, said)) {
+      this.replanTurns.delete(replanKey);
+      const followUp = turns.find((candidate) => candidate.ordinal > turn.ordinal && (candidate.state === 'queued' || candidate.state === 'running'));
+      if (followUp) {
+        this.replanTurns.set(replanKey, followUp.id);
+        return false;
+      }
+      return this.holdForUsage(at, leadSession.agentName, lead);
+    }
+    if (turn.state !== 'ended') {
+      return unavailable();
+    }
+    this.replanTurns.delete(replanKey);
     await sessions.settled(lead);
     this.at('replanned', at.sliceId);
     this.add(at, 'replan', { step: 'done', why: asked.data.why });
@@ -1348,10 +1477,14 @@ export class Pipeline {
         continue;
       }
       const every = now.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review' && event.data.round === round && event.data.key === key && event.seq > opened);
+      const triedKey = `${at.sliceId}:review:${round}:${key}`;
       // Cut off by a usage limit with nothing else to run on: it waits for usage, and is asked afresh when that is back
       const cut = every.at(-1)?.data.why === 'out_of_usage' ? every.at(-1) : undefined;
       const cutChat = cut?.data.sessionId ? this.deps.journal.getSession(cut.data.sessionId) : undefined;
-      if (cut && !now.some((event) => event.kind === 'released' && event.seq > cut.seq) && !(cutChat && this.deps.fallbackFor?.(cutChat))) {
+      if (cut && now.some((event) => event.kind === 'released' && event.seq > cut.seq)) {
+        this.triedRoutes.delete(triedKey);
+      }
+      if (cut && !now.some((event) => event.kind === 'released' && event.seq > cut.seq) && !(cutChat && this.pickFallback(triedKey, cutChat, false))) {
         return this.holdForUsage({ ...at, events: now }, seat.agent, cut.data.sessionId);
       }
       const waited = sinceUsage(now)[0]?.seq ?? 0;
@@ -1369,6 +1502,10 @@ export class Pipeline {
       if (ask !== 'none') {
         moved = this.startReviewer({ ...at, events: now }, seat, round, ask, check.data.tier as Tier, ended.at(-1)) || moved;
         continue;
+      }
+      // If every attempt was cut off by a usage limit, never silently auto-approve: hold for usage instead.
+      if (ended.length > 0 && ended.every((event) => event.data.why === 'out_of_usage')) {
+        return this.holdForUsage({ ...at, events: now }, seat.agent, ended.at(-1)?.data.sessionId);
       }
       // If every attempt failed to start, never silently auto-approve or claim "said neither yes nor no": surface the real start failure.
       if (ended.length > 0 && ended.every((event) => event.data.why === 'runner_start_failed')) {
@@ -1493,7 +1630,11 @@ export class Pipeline {
     const earlier = round > 1 ? events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review' && event.data.key === key && event.data.ok && !!event.data.sessionId).at(-1)?.data.sessionId : undefined;
     const reuse = ask === 'verdict' ? lastChat?.id : ask === 'review' ? earlier : undefined;
     const usable = reuse && ((chat) => chat && (!chat.cwd || fs.existsSync(chat.cwd)))(journal.getSession(reuse)) ? reuse : undefined;
-    const rawRoute = ask === 'fallback' && lastChat ? this.deps.fallbackFor?.(lastChat) : undefined;
+    const triedKey = `${at.sliceId}:review:${round}:${key}`;
+    const rawRoute = ask === 'fallback' && lastChat ? this.pickFallback(triedKey, lastChat, true) : undefined;
+    if (ask === 'fallback' && lastChat) {
+      this.deps.sessions.clearLimited(lastChat.id);
+    }
     const route =
       rawRoute && before?.data.why !== 'out_of_usage'
         ? {
@@ -1643,6 +1784,8 @@ export class Pipeline {
     // In the project: said once, with the commit Relay recorded for it
     const now = this.deps.slice(at.sliceId);
     const nothing = !now?.mergeCommit;
+    this.clearTriedFor(at.sliceId);
+    this.clearSliceLimits(this.log.of(at.sliceId));
     this.add(at, 'merge', nothing ? { step: 'nothing' } : { step: 'merged', commit: now?.mergeCommit ?? undefined, into: now?.mergedInto ?? undefined });
     this.add(at, 'state', { to: 'merged' });
     this.deps.log.info('pipeline.merged', { sliceId: at.sliceId, runId: run.id });

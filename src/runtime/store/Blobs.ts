@@ -212,9 +212,8 @@ export class Blobs {
     return fs.existsSync(this.pathOf(hash));
   }
 
-  /** Writes the pieces now, each one durably, before the row that names them is written. One already there costs nothing. */
+  /** Writes the pieces atomically before the row that names them is written (matching SQLite synchronous=NORMAL). One already there costs nothing. */
   writeSync(pieces: readonly Piece[]): void {
-    let made = false;
     for (const piece of pieces) {
       const target = this.pathOf(piece.ref[BLOB_KEY]);
       if (fs.existsSync(target)) {
@@ -226,15 +225,10 @@ export class Blobs {
       const fd = fs.openSync(temp, 'w');
       try {
         fs.writeSync(fd, piece.bytes);
-        fs.fsyncSync(fd);
       } finally {
         fs.closeSync(fd);
       }
       fs.renameSync(temp, target);
-      made = true;
-    }
-    if (made) {
-      this.syncDir();
     }
   }
 

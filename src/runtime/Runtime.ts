@@ -90,7 +90,8 @@ import { GitActivity } from './git/GitActivity';
 import type { Session } from '../shared/contracts/journal';
 import { recordPath, recordsRoot } from './records';
 import type { LimitStop } from '../shared/contracts/dashboard';
-import { stoppedByLimit } from './usage/stopped';
+import { limitStanding } from '../shared/limits';
+import { limitedOf, stoppedByLimit } from './usage/stopped';
 import { Releases } from './release/Releases';
 import { PullRequests, type Exec } from './release/PullRequests';
 import { remoteOf, type ReleaseRecipe } from './release/recipe';
@@ -343,12 +344,51 @@ export class Runtime {
    * by their titles: while there is one, the new core is not turned off (its merge and its folder rule are the pipeline's).
    */
   coreInFlight(project: string): string[] {
-    const records = new Map(this.sliceRecords.list(project).map((record) => [record.id, record]));
+    const key = realPath(project);
+    const records = new Set(
+      this.core
+        .all<{ id: string; project: string }>('SELECT id, project FROM slices WHERE run_id IS NOT NULL')
+        .filter((row) => realPath(row.project) === key)
+        .map((row) => row.id),
+    );
     return this.pipeline.log
       .unfinished()
       .filter((sliceId) => records.has(sliceId))
       .map((sliceId) => this.pipeline.log.of(sliceId).filter((event) => event.kind === 'begun').at(-1))
       .map((begun) => (begun?.kind === 'begun' ? begun.data.title : 'A slice'));
+  }
+
+  /**
+   * Why turning the new core on or off for a project cannot be done right now, or undefined when it can:
+   * the one SSOT rule for every caller (Settings toggle and agent tool), checking both in-flight pipeline slices
+   * and active old-core runs against the canonicalized project path.
+   */
+  newCoreToggleProblem(project: string, targetOn: boolean): string | undefined {
+    const key = realPath(project);
+    const sameProject = (candidate: string | null | undefined): boolean => !!candidate && realPath(candidate) === key;
+    if (!targetOn) {
+      const busy = this.coreInFlight(project);
+      if (busy.length) {
+        return `${busy.length === 1 ? `"${busy[0]}" is` : `${busy.length} slices are`} being built on the new core. Turn it off once ${busy.length === 1 ? 'it is' : 'they are'} merged, or stopped and put back to Planned.`;
+      }
+    }
+    const active = this.orchestration.listRuns().filter((run) => {
+      if (run.state !== 'active' || this.pipeline.ownsRun(run.id)) {
+        return false;
+      }
+      const root = (run.worktreeId ? this.worktrees?.get(run.worktreeId)?.repoRoot : undefined) ?? this.journal.getSession(run.coordinatorSessionId)?.cwd;
+      return sameProject(root);
+    });
+    if (active.length) {
+      return `${active.length === 1 ? 'A job is' : `${active.length} jobs are`} running on this project. Turn the new core ${targetOn ? 'on' : 'off'} once ${active.length === 1 ? 'it has' : 'they have'} finished or been stopped.`;
+    }
+    if (targetOn) {
+      const busy = this.coreInFlight(project);
+      if (busy.length) {
+        return `${busy.length === 1 ? `"${busy[0]}" is` : `${busy.length} slices are`} still in flight on the new core.`;
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -556,7 +596,14 @@ export class Runtime {
       routeTo: deps.routeTo,
       launchKindFor: deps.launchKindFor,
       // (the next chat for this agent should see the limit, so it starts on a fallback)
-      onUsageLimit: (session) => void this.request('usage.refresh', { runnerKind: session.runnerKind }),
+      onUsageLimit: (session) => {
+        const resetsAt = this.reachedResetAt(session.runnerKind);
+        if (resetsAt) {
+          this.rememberLimitReset(session.runnerKind, resetsAt);
+        }
+        void this.request('usage.refresh', { runnerKind: session.runnerKind });
+      },
+      resetsAtFor: (runnerKind) => this.reachedResetAt(runnerKind),
       onHeadsUp: (input) => this.headsUpListeners.forEach((listener) => listener(input)),
       permissions: deps.permissions,
       continueAfterRestart: deps.continueAfterRestart !== false,
@@ -657,7 +704,7 @@ export class Runtime {
     });
 
     this.consents = new Consents(this.core, () => deps.permissions?.() !== 'ask');
-    this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login');
+    this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login', inspector);
     this.copiesHome = deps.worktreesHome;
     this.newCore = new NewCore({
       core: this.core,
@@ -1095,7 +1142,14 @@ export class Runtime {
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
       riskRules: deps.riskRules,
       requiredReviewersFor: deps.requiredReviewersFor,
-      fallbackFor: (session) => deps.nextRouteFor?.(session),
+      fallbackFor: (session, tried) => {
+        const next = deps.nextRouteFor?.(session, tried);
+        if (!next || next.room === false) {
+          return undefined;
+        }
+        const { sameTool: _same, room: _room, ...route } = next;
+        return route;
+      },
       timing: deps.timing?.pipeline,
       testSlots: deps.testSlots,
       nameOf: (runId) => this.sliceName(runId),
@@ -1414,7 +1468,8 @@ export class Runtime {
       // (each says whether it holds anything to see: the chat list leaves out one that does not)
       'sessions.list': () => {
         const own = new Set(this.projectChats.all());
-        return journal.listSessions().map((session) => ({ ...session, shows: journal.lastShown(session.id) !== null, ...(own.has(session.id) ? { project: true } : {}) }));
+        const shown = journal.shownSessionIds();
+        return journal.listSessions().map((session) => ({ ...session, shows: shown.has(session.id), ...(own.has(session.id) ? { project: true } : {}) }));
       },
       'project.chat': (params) => this.projectChats.ensure(params.cwd, params.agentName),
       'agent.chat': (params) => {
@@ -3053,7 +3108,7 @@ export class Runtime {
             return { ok: false, output: checked.tail, command: checked.check.command };
           }
           if (checked.kind === 'refused') {
-            return { ok: false, output: 'The tests were not allowed to run on the merged result.' };
+            return { ok: false, recipe: 'The tests were not allowed to run on the merged result.' };
           }
           return { ok: true };
         },
@@ -3201,7 +3256,7 @@ export class Runtime {
           return { ok: false, output: checked.tail, command: checked.check.command };
         }
         if (checked.kind === 'refused') {
-          return { ok: false, output: 'The tests were not allowed to run on the merged result.' };
+          return { ok: false, recipe: 'The tests were not allowed to run on the merged result.' };
         }
         return { ok: true };
       },
@@ -3383,9 +3438,61 @@ export class Runtime {
     return { state: 'added', files: result.files, text: '', commit: result.commit.slice(0, 7), into };
   }
 
+  private reachedResetAt(runnerKind: string): number | null {
+    const now = this.core.clock.now();
+    const reached = this.usage.list().filter((row) => row.runnerKind === runnerKind && limitStanding(row, now) === 'reached');
+    const resets = reached.map((row) => row.resetsAt ?? 0);
+    return reached.length && resets.every((at) => at > 0) ? Math.max(...resets) : null;
+  }
+
+  private rememberLimitReset(runnerKind: string, resetsAt: number): void {
+    this.limitsSeen.set(runnerKind, resetsAt);
+    this.projectState.set(`limitResetsAt:${runnerKind}`, resetsAt);
+  }
+
+  private savedLimitReset(runnerKind: string, sessionIds: readonly string[]): number | undefined {
+    const inMem = this.limitsSeen.get(runnerKind);
+    const inState = this.projectState.get<number>(`limitResetsAt:${runnerKind}`);
+    const onSessions = sessionIds
+      .map((id) => this.journal.getSession(id))
+      .map((session) => (session ? limitedOf(session)?.resetsAt : undefined))
+      .filter((at): at is number => typeof at === 'number' && at > 0);
+    const candidates = [inMem, typeof inState === 'number' && inState > 0 ? inState : undefined, ...onSessions].filter((at): at is number => typeof at === 'number' && at > 0);
+    return candidates.length ? Math.max(...candidates) : undefined;
+  }
+
   /** The usage limits that have stopped work, as they stand now: the one rule, `stoppedByLimit`. */
   limitStops(): LimitStop[] {
-    return stoppedByLimit(this.journal, this.usage.list(), this.core.clock.now(), (kind) => this.toolNameFor(kind) ?? kind);
+    return stoppedByLimit(
+      this.journal,
+      this.usage.list(),
+      this.core.clock.now(),
+      (kind) => this.toolNameFor(kind) ?? kind,
+      (session) => {
+        if (session.dispatchId === null) {
+          return true;
+        }
+        // Keep helper sessions that an unfinished pipeline slice is actively held for usage on
+        if (this.pipeline.waitingForUsage(session.id)) {
+          return true;
+        }
+        const dispatch = this.orchestration.getDispatch(session.dispatchId);
+        if (!dispatch) {
+          return false;
+        }
+        if (dispatch.state === 'succeeded' || dispatch.state === 'failed' || dispatch.state === 'stopped' || dispatch.state === 'abandoned') {
+          return false;
+        }
+        const task = this.orchestration.getTask(dispatch.taskId);
+        const run = task ? this.orchestration.getRun(task.runId) : undefined;
+        if (!run || run.state !== 'active') {
+          return false;
+        }
+        // Exclude superseded helper dispatches when a newer dispatch exists for the same task
+        const latest = this.orchestration.listDispatches(dispatch.taskId).at(-1);
+        return latest?.id === dispatch.id;
+      },
+    );
   }
 
   /**
@@ -3417,6 +3524,7 @@ export class Runtime {
         }
       }
       this.limitsSeen.delete(stop.runnerKind);
+      this.projectState.set(`limitResetsAt:${stop.runnerKind}`, undefined);
     }
     if (carried) {
       this.core.log.info('usage.carried_on', { chats: carried });
@@ -3435,9 +3543,9 @@ export class Runtime {
     }
     const now = this.core.clock.now();
     for (const stop of this.limitStops()) {
-      if (stop.resetsAt) {
-        this.limitsSeen.set(stop.runnerKind, stop.resetsAt);
-      } else if ((this.limitsSeen.get(stop.runnerKind) ?? Infinity) <= now) {
+      if (stop.resetsAt && stop.resetsAt > now) {
+        this.rememberLimitReset(stop.runnerKind, stop.resetsAt);
+      } else if ((this.savedLimitReset(stop.runnerKind, stop.sessions) ?? Infinity) <= now) {
         await this.carryOnAfterLimit(stop.runnerKind);
       }
     }
@@ -3564,6 +3672,7 @@ export class Runtime {
    * (`reclaimSpace`: nothing written for `storeQuietMs` and no chat at work). Each start; a move cut short carries on.
    */
   async tidyPayloads(): Promise<{ moved: number; swept: number; reclaimed: 'incremental' | 'vacuumed' | 'none' | 'stopped' }> {
+    this.orchestration.pruneExitedProcesses(this.core.clock.now() - 7 * 24 * 60 * 60_000);
     const blobs = this.journal.blobs;
     if (!blobs) {
       return { moved: 0, swept: 0, reclaimed: 'none' };
@@ -3609,10 +3718,16 @@ export class Runtime {
 
   /** Whether a chat, or any agent it handed work to, is still working. */
   chatBusy(sessionId: string): boolean {
-    const sessions = this.journal.listSessions();
-    const byId = new Map(sessions.map((session) => [session.id, session]));
-    const under = (id: string | null | undefined, depth = 0): boolean => !!id && depth < 12 && (id === sessionId || under(byId.get(id)?.parentSessionId, depth + 1));
-    return sessions.some((session) => (session.state === 'working' || session.state === 'starting') && under(session.id));
+    const row = this.core.get<{ busy: number }>(
+      `WITH RECURSIVE tree(id, depth) AS (
+         SELECT id, 0 FROM sessions WHERE id = ? AND internal = 0
+         UNION ALL
+         SELECT s.id, t.depth + 1 FROM sessions s JOIN tree t ON s.parent_session_id = t.id WHERE t.depth < 12 AND s.internal = 0
+       )
+       SELECT 1 AS busy FROM sessions WHERE id IN (SELECT id FROM tree) AND state IN ('working', 'starting') LIMIT 1`,
+      sessionId,
+    );
+    return !!row;
   }
 
   /** Who each kind of AI tool says is signed in, when it has said. */
@@ -3887,8 +4002,17 @@ export class Runtime {
     if (!this.held) {
       this.newCore.start();
     }
-    // (a run Relay last said was running is looked at again: it may have been stopped while Relay was closed)
-    void this.product.lookAgainAll().catch(() => undefined);
+    // (prune old exited process rows so the table stays bounded across long-lived stores)
+    this.orchestration.pruneExitedProcesses(this.core.clock.now() - 7 * 24 * 60 * 60_000);
+    // (every project with a run record or run recipe is looked at again: it may have been started or stopped while Relay was closed)
+    const knownProjects = [
+      ...new Set([
+        ...this.openProjects(),
+        ...this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project),
+        ...this.planRows.projects(),
+      ]),
+    ];
+    void this.product.lookAgainAll(knownProjects).catch(() => undefined);
     // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
     const time = () => {
       if (this.startsNothing) {
@@ -3900,17 +4024,21 @@ export class Runtime {
     };
     this.fullRunTimer = setInterval(time, 10 * 60_000);
     this.fullRunTimer.unref?.();
-    // A milestone whose last slice is merged has its release prepared: looked at when a slice moves, and now
+    // A milestone whose last slice is merged has its release prepared: looked at when a slice or plan moves, and now
     const releases = (this.releaseAll = () => {
       if (this.held) {
         return;
       }
-      for (const { project } of this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices')) {
+      const projects = new Set<string>([
+        ...this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project),
+        ...this.planRows.projects(),
+      ]);
+      for (const project of projects) {
         void this.releases.sync(project).catch(() => undefined);
       }
     });
     this.core.onChange((event) => {
-      if (event.table === 'slices' && !this.stopping) {
+      if ((event.table === 'slices' || event.table === 'plan') && !this.stopping) {
         clearTimeout(this.releaseSoon);
         this.releaseSoon = setTimeout(releases, 400);
         this.releaseSoon.unref?.();
@@ -4218,6 +4346,7 @@ export class Runtime {
     this.reviewLoop.stopDriving();
     this.workflows.cancelWaiting();
     this.checks.cancelWaiting();
+    this.commands.abortAll?.();
     await this.sessions.freezeAll();
     // (what the procedures were in the middle of gets a moment to notice and step back)
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -4279,4 +4408,13 @@ export function commitLineOf(reply: string): string | undefined {
     .map((line) => line.trim().replace(/^```\w*$/, '').replace(/^[`"']+|[`"']+$/g, '').trim())
     .filter(Boolean);
   return lines.at(-1);
+}
+
+/** Canonicalized path for comparing project folders across symlinks (e.g. /var vs /private/var on macOS). */
+function realPath(folder: string): string {
+  try {
+    return fs.realpathSync(folder);
+  } catch {
+    return nodePath.resolve(folder);
+  }
 }

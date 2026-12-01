@@ -256,4 +256,32 @@ suite('Usage, sign-in and what a job costs', function () {
     assert.equal((await callTool(runtime.tools, lead.id, 'knowledge_get', { pack: 'nope' })).isError, true);
     assert.deepEqual(await runtime.request('run.measures', { runId: 'nope' }), { ok: false, error: { code: 'not_found', issues: [] } });
   });
+
+  test('note(runnerKind, [], { full: true }) prunes existing rows and persisted resetsAt auto-resumes across restart', async () => {
+    runtime = await world.start();
+    const resetsAt = world.time + 60_000;
+    runtime.usage.note('generic', [{ label: '5-hour', usedPercent: 100, resetsAt }], { full: true });
+    assert.equal(runtime.usage.list().length, 1);
+    // Empty full reading prunes existing rows for that runner
+    runtime.usage.note('generic', [], { full: true });
+    assert.deepEqual(runtime.usage.list(), []);
+
+    // Re-seed reached limit, hit usage limit on a chat, restart past resetsAt after usage_limits cleared
+    runtime.usage.note('generic', [{ label: '5-hour', usedPercent: 100, resetsAt }], { full: true });
+    const session = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    value(runtime.sessions.send(session.id, { source: 'user', text: JSON.stringify({ steps: [{ say: "You've hit your limit" }] }) }));
+    await runtime.sessions.settled(session.id);
+    const limited = runtime.journal.getSession(session.id)?.runner?.limited as { turnId: string; resetsAt?: number } | undefined;
+    assert.equal(limited?.resetsAt, resetsAt, 'resetsAt persisted on session.runner.limited');
+
+    // Simulate restart after resetsAt has passed and usage_limits has been cleared
+    await runtime.shutdown();
+    world.time = resetsAt + 5_000;
+    runtime = await world.start();
+    runtime.usage.note('generic', [], { full: true });
+    assert.equal(runtime.limitStops().length, 1);
+    await runtime.carryOnWhenLimitsReset();
+    await runtime.sessions.settled(session.id);
+    assert.equal(runtime.limitStops().length, 0, 'auto-resumed across restart using persisted resetsAt');
+  });
 });

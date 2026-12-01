@@ -151,21 +151,24 @@ export class ProcessRegistry {
    * goes with it. A browser the owner opened themselves has neither and is never found.
    */
   async endBrowsers(whose: (browser: FoundBrowser) => boolean, sessionId?: string, byFolder = false): Promise<number> {
-    if (!this.profiles || !this.inspector.browsers) {
+    if (!this.profiles || (!this.inspector.browsersAsync && !this.inspector.browsers)) {
       return 0;
     }
-    const found = this.inspector.browsers(this.profiles.home, byFolder ? this.profiles.copies : undefined).filter(whose);
+    const profileDir = sessionId ? profileRootOf(this.profiles.home, sessionId) : undefined;
+    if (profileDir && !byFolder && !fs.existsSync(profileDir)) {
+      return 0;
+    }
+    const all = this.inspector.browsersAsync
+      ? await this.inspector.browsersAsync(this.profiles.home, byFolder ? this.profiles.copies : undefined)
+      : (this.inspector.browsers?.(this.profiles.home, byFolder ? this.profiles.copies : undefined) ?? []);
+    const found = all.filter(whose);
     if (found.length) {
       this.log.warn('browser.left_running', { count: found.length, sessionIds: [...new Set(found.flatMap((browser) => (browser.sessionId ? [browser.sessionId] : [])))].join(','), byFolder: found.filter((browser) => !browser.sessionId).length });
       this.profiles.leftRunning?.(found);
       await this.endEach(found);
     }
-    if (sessionId) {
-      try {
-        fs.rmSync(profileRootOf(this.profiles.home, sessionId), { recursive: true, force: true });
-      } catch {
-        // (a browser still writing there: removed with the next one)
-      }
+    if (profileDir) {
+      await fs.promises.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
     }
     return found.length;
   }
@@ -243,7 +246,7 @@ export class ProcessRegistry {
   private async close(record: ProcessRecord): Promise<boolean> {
     // What it started that left its group (Antigravity's headless browser ran for 8 days at 20% CPU each, 2026-11-30):
     // found while its parent is still there, and ended with the group
-    const strays = this.inspector.strays?.(record.pid) ?? [];
+    const strays = this.inspector.straysAsync ? await this.inspector.straysAsync(record.pid) : (this.inspector.strays?.(record.pid) ?? []);
     const closed = await this.closeGroup(record);
     await this.closeStrays(strays, record);
     return closed;

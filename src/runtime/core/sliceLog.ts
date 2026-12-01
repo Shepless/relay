@@ -66,7 +66,7 @@ export interface LogData {
   /** It entered a state. `from: 'merge'`: it gave way at the merge (its merged result failed twice, or a clash needs its builder), and is back in its own copy. */
   state: { to: CoreState; why?: string; from?: 'merge' };
   /** An agent was given a step of it. `step` names the step so that it is found again, never given twice. */
-  agent_started: { role: AgentRole; step: string; taskId: string; agent: string; reason?: BuildReason | MergeReason; round?: number; key?: string; ask?: 'review' | 'verdict' | 'fallback'; stamp?: string; brief?: string };
+  agent_started: { role: AgentRole; step: string; taskId: string; agent: string; reason?: BuildReason | MergeReason; round?: number; key?: string; ask?: 'review' | 'verdict' | 'fallback'; stamp?: string; brief?: string; /** For `reason: 'clash'`: the commit SHA `Worktrees.sync(..., { keep: true })` merged, so `settled()` checks that commit. */ syncHead?: string };
   /** Its turn ended (ok), or it never finished (not ok, with why). */
   agent_ended: { role: AgentRole; step: string; taskId: string; agent: string; ok: boolean; why?: string; sessionId?: string; round?: number; key?: string; /** For a step of the merge: the first sentence of what the agent said (a repair's cause and what it did). */ said?: string };
   /** The copy measured against where it started, or against where this fix began. */
@@ -115,7 +115,7 @@ export interface LogData {
   /** It is tried again from where it is: by the owner's word, or by Relay. Its tries start from nothing. */
   retried: { by: 'owner' | 'relay'; why: string };
   /** Lead was asked to re-plan it, and that is done (or could not be asked). */
-  replan: { step: 'asked' | 'done' | 'unavailable'; why: string; turns?: number };
+  replan: { step: 'asked' | 'done' | 'unavailable'; why: string; turns?: number; turnId?: string };
   /** What it does now, in one sentence: its builder's, or the plan's. */
   does_now: { text: string; from: 'builder' | 'asked' | 'plan' };
   /** Something said about it from outside the pipeline. */

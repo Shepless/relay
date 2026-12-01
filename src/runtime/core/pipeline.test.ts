@@ -321,11 +321,12 @@ suite('The new core: the slice pipeline', function () {
     const view = (await runtime.request('slices.list', { project: repo })) as { ok: true; value: { core?: { state: string; proof: string } }[] };
     assert.equal(view.value[0].core?.state, 'merged');
     assert.match(view.value[0].core?.proof ?? '', /^tests passed · Small check: Critic approved · merged as [0-9a-f]{7}$/);
-    // Where it is, as its chip and steps read it, comes from the same event list as how its checks stand, even while its
-    // record still says it was being checked (written again a moment later): done, nothing under way, its checks approved
+    // Where it is, as every reader (`get`, `list`, `byId`, `view`) sees it, comes from the same event list even if the
+    // raw slices.state column still lags behind: done, nothing under way, its checks approved
     runtime['core'].run("UPDATE slices SET state = 'reviewing' WHERE id = ?", slice?.id ?? '');
+    const rawState = runtime['core'].get<{ state: string }>('SELECT state FROM slices WHERE id = ?', slice?.id ?? '')?.state;
     const lagging = runtime.sliceRecords.view(record() as NonNullable<ReturnType<typeof record>>);
-    assert.deepEqual([record()?.state, lagging.state, lagging.live, lagging.progress, lagging.core?.review.stage, lagging.detail], ['reviewing', 'done', null, null, 'approved', `merged into ${slice?.mergedInto ?? 'your branch'} as ${slice?.mergeCommit}`]);
+    assert.deepEqual([rawState, record()?.state, lagging.state, lagging.live, lagging.progress, lagging.core?.review.stage, lagging.detail], ['reviewing', 'done', 'done', null, null, 'approved', `merged into ${slice?.mergedInto ?? 'your branch'} as ${slice?.mergeCommit}`]);
     runtime['core'].run("UPDATE slices SET state = 'done' WHERE id = ?", slice?.id ?? '');
     const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
     assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged', 'Merged', 'Merged', 'Merged']);
@@ -1109,5 +1110,21 @@ suite('The new core: the slice pipeline', function () {
       .filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'route')
       .map((item) => String(item.payload.text ?? ''));
     assert.equal(routeNotices.some((text) => /ran out of usage/i.test(text)), false, JSON.stringify(routeNotices));
+  });
+
+  test('fallbackFor ignores room: false and checking() holds for usage instead of silently auto-approving when reviewer attempts all hit usage limits', async () => {
+    world.agents.Critic.onDispatch = steps({ fail: "Internal error: You've hit your weekly limit" });
+    world.nextRouteFor = () => ({ runner: 'Other Tool', runnerKind: 'generic', model: 'exhausted-model', why: 'exhausted', tag: 'exhausted', sameTool: false, room: false, from: { runner: 'Claude Code', model: 'opus' } });
+    await startOn();
+    await build();
+    await waitFor('slice held for usage', () => heldOf(events())?.kind === 'usage');
+    assert.equal(events().some((event) => event.kind === 'verdict' && event.data.assumed), false, 'never auto-approves on out_of_usage');
+    // newCoreToggleProblem blocks turning new core off while a pipeline slice is in flight
+    assert.ok(runtime.newCoreToggleProblem(repo, false), 'blocks disabling new core while slice is in flight');
+    // And putBack sets slices.state to planned
+    const sid = record()?.id as string;
+    assert.equal(await runtime.pipeline.putBack(sid), null);
+    assert.equal(runtime.newCoreToggleProblem(repo, false), undefined, 'allows disabling once put back to planned');
+    assert.equal(runtime.sliceRecords.byId(sid)?.state as string, 'planned');
   });
 });

@@ -140,6 +140,18 @@ export class UsageService {
    */
   note(runnerKind: string, limits: UsageLimit[], from: { full: boolean; shared?: boolean }): void {
     if (!limits.length) {
+      if (!from.full) {
+        return;
+      }
+      if (!from.shared) {
+        this.deps.noted?.(runnerKind, limits, true);
+      }
+      const { core } = this.deps;
+      const changed = core.run('DELETE FROM usage_limits WHERE runner_kind = ?', runnerKind);
+      if (changed.changes > 0) {
+        core.emit({ table: 'usage_limits', op: 'update', id: runnerKind });
+        this.deps.log.info('usage.pruned', { limits: `${runnerKind}: all cleared` });
+      }
       return;
     }
     if (!from.shared) {
@@ -210,7 +222,10 @@ export class UsageService {
 
   private async read(runnerKind: string): Promise<void> {
     if (runnerKind === 'codex') {
-      this.note('codex', (await (this.deps.readCodex ?? readCodexRateLimits)()) ?? [], { full: true });
+      const limits = await (this.deps.readCodex ?? readCodexRateLimits)();
+      if (limits) {
+        this.note('codex', limits, { full: true });
+      }
     } else if (runnerKind === 'antigravity') {
       const command = this.deps.commandFor?.('antigravity');
       if (!command) {
@@ -234,7 +249,9 @@ export class UsageService {
       const scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'relay-usage-'));
       try {
         const answer = await this.deps.askRunner('claude', '/usage', scratch);
-        this.note('claude', answer ? parseUsageMarkdown(answer) : [], { full: true });
+        if (answer !== undefined) {
+          this.note('claude', parseUsageMarkdown(answer), { full: true });
+        }
       } finally {
         await fs.promises.rm(scratch, { recursive: true, force: true });
       }

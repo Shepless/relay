@@ -586,8 +586,8 @@ export class OrchestrationStore {
 
   listLoops(runId?: string): Loop[] {
     return this.core
-      .all<{ id: string }>(`SELECT id FROM loops WHERE (?1 IS NULL OR run_id = ?1) ORDER BY created_at, rowid`, runId ?? null)
-      .map((row) => this.getLoop(row.id) as Loop);
+      .all<Omit<Loop, 'config'> & { configJson: string }>(`SELECT ${LOOP_COLUMNS} FROM loops WHERE (?1 IS NULL OR run_id = ?1) ORDER BY created_at, rowid`, runId ?? null)
+      .map(({ configJson, ...rest }) => ({ ...rest, config: JSON.parse(configJson) as Json }));
   }
 
   setLoopRound(id: string, round: number): void {
@@ -668,6 +668,11 @@ export class OrchestrationStore {
       set: to === 'exited' ? { closed_at: this.core.clock.now() } : {},
       event: (process) => ({ id: process.id, sessionId: process.sessionId ?? undefined }),
     });
+  }
+
+  /** Removes exited process rows recorded or closed before `beforeMs`. */
+  pruneExitedProcesses(beforeMs: number): number {
+    return this.core.run(`DELETE FROM processes WHERE state = 'exited' AND COALESCE(closed_at, recorded_at) < ?`, beforeMs).changes;
   }
 
   // Suggestions for the project's knowledge

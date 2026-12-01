@@ -93,6 +93,7 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
       worktrees: () => undefined,
       milestones: () => undefined as never,
       slices: () => undefined as never,
+      backupsOf: () => path.join(tmp, 'backups'),
       portOwner: async (port) => ports[port],
       ask: async (_project, text) => (asked.push(text), lead),
       timing: { servicesMs: 60, answerMs: 40 },
@@ -371,6 +372,23 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
     assert.equal(failed.run?.state, 'failed');
     assert.deepEqual(runs.recipe(project).recipe, before);
     assert.equal(failed.run?.start?.note, 'The new start command did not start it, so Relay put the one before back. Start it again to run it as it was.');
+  });
+
+  test('restoring the 10th (oldest) backup does not prune it during the pre-restore backup', async () => {
+    const dataFile = path.join(project, 'data.txt');
+    recipe({ start: 'true', stop: 'true', content: ['data.txt'] });
+    const ids: string[] = [];
+    for (let i = 1; i <= 10; i++) {
+      fs.writeFileSync(dataFile, `version-${i}`);
+      const problem = await runs.backup(project, `backup ${i}`, (id) => ids.push(id));
+      assert.equal(problem, null);
+    }
+    assert.equal(runs.backups(project).length, 10);
+    const oldest = ids[0];
+    fs.writeFileSync(dataFile, 'corrupted');
+    const problem = await runs.restore(project, oldest);
+    assert.equal(problem, null);
+    assert.equal(fs.readFileSync(dataFile, 'utf8'), 'version-1');
   });
 });
 

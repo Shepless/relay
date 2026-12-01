@@ -608,6 +608,34 @@ suite('Worktrees', function () {
     assert.equal(fs.readFileSync(path.join(repo, 'notes.txt'), 'utf8'), '1\nthe job and the project\n3\n');
   });
 
+  test('settled() checks ancestry against the commit sync() merged even when main advances concurrently', async () => {
+    write('notes.txt', '1\n2\n3\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'notes');
+    world.agents.Coder.onDispatch = [{ write: { path: 'notes.txt', text: '1\nthe job\n3\n' } }, { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['notes.txt'] } } }];
+    const lead = await open('Lead');
+    const job = startRun(lead, 'Notes');
+    await done(job.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(job.runId)?.worktreeId as string) as NonNullable<ReturnType<Worktrees['get']>>;
+    value(await trees().commit(copy.id, 'Notes: the job'));
+    // Commit C1 clashes on notes.txt
+    write('notes.txt', '1\nthe project\n3\n');
+    git(repo, 'commit', '-q', '-am', 'C1');
+    const syncedHead = git(repo, 'rev-parse', 'HEAD').trim();
+    assert.deepEqual(value(await trees().sync(copy.id, { keep: true })), { updated: false, clash: ['notes.txt'] });
+    // Another slice advances main to C2 concurrently while the builder resolves C1
+    write('other.txt', 'from another slice\n');
+    git(repo, 'add', 'other.txt');
+    git(repo, 'commit', '-q', '-m', 'C2');
+    // Builder resolves notes.txt and commits the merge itself (clearing MERGE_HEAD)
+    fs.writeFileSync(path.join(copy.path, 'notes.txt'), '1\nboth\n3\n');
+    git(copy.path, 'add', 'notes.txt');
+    git(copy.path, 'commit', '-q', '--no-edit');
+    // settled() succeeds against syncedHead (C1) rather than failing against moving live HEAD (C2)
+    assert.equal(await trees().settled(copy.id, syncedHead), true);
+  });
+
   test('"current" works in the coordinator\'s folder; a folder outside git is worked in place, with a warning', async () => {
     const lead = await open('Lead');
     const here = startRun(lead, 'In place', 'current');

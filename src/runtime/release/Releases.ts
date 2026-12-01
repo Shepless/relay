@@ -221,6 +221,17 @@ export class Releases {
     });
   }
 
+  /** Forgets a milestone's release when the milestone itself is removed. */
+  forget(project: string, milestone: string): void {
+    const record = this.get(project, milestone);
+    if (!record) {
+      return;
+    }
+    this.deps.core.run('DELETE FROM releases WHERE project = ? AND milestone = ?', project, milestone);
+    this.deps.core.emit({ table: 'milestones', op: 'update', id: record.id });
+    this.deps.log.info('release.forgotten', { milestone });
+  }
+
   /** A release ready or failed on a milestone that is not complete as it stands: it no longer waits, and goes. */
   private dropWaiting(record: ReleaseRecord | undefined): void {
     if (record?.state === 'ready' || record?.state === 'failed') {

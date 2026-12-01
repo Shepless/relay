@@ -130,20 +130,20 @@ export class GitActivity {
     if (!repoRoot) {
       return { repoRoot: null, branch: null, leftovers: [], actions: [] };
     }
-    await this.tidy(repoRoot);
+    const { remainingStashes, remainingCopies } = await this.tidyWithRemaining(repoRoot);
     const branch = await this.deps.git.run(repoRoot, ['symbolic-ref', '-q', '--short', 'HEAD']);
     const changed = (await this.deps.git.run(repoRoot, ['status', '--porcelain'])).stdout.split('\n').filter((line) => line.length > 3).length;
     const copies = this.deps.worktrees()?.list().filter((copy) => copy.state === 'ready' && copy.repoRoot === repoRoot).length ?? 0;
-    return { repoRoot, branch: branch.code === 0 ? branch.stdout.trim() : null, changed, copies, leftovers: await this.leftovers(repoRoot), actions: this.list(repoRoot) };
+    return { repoRoot, branch: branch.code === 0 ? branch.stdout.trim() : null, changed, copies, leftovers: await this.leftovers(repoRoot, { stashes: remainingStashes, copies: remainingCopies }), actions: this.list(repoRoot) };
   }
 
   /** What Relay left behind in this project: stashes of the user's changes, and copies of finished jobs. */
-  async leftovers(repoRoot: string): Promise<GitLeftover[]> {
+  async leftovers(repoRoot: string, prefetched?: { stashes: Awaited<ReturnType<GitActivity['stashes']>>; copies: Awaited<ReturnType<GitActivity['idleCopies']>> }): Promise<GitLeftover[]> {
     const out: GitLeftover[] = [];
-    for (const stash of await this.stashes(repoRoot)) {
+    for (const stash of prefetched?.stashes ?? (await this.stashes(repoRoot))) {
       out.push({ kind: 'stash', id: stash.sha, at: stash.at, title: `Your changes to ${plural(stash.files.length, 'file')}, in git's stash`, text: stash.differs.length ? `${plural(stash.differs.length, 'file')} differ from yours now` : 'The same as your files now', files: stash.files, differs: stash.differs });
     }
-    for (const copy of await this.idleCopies(repoRoot)) {
+    for (const copy of prefetched?.copies ?? (await this.idleCopies(repoRoot))) {
       // Said so that it can be judged without opening anything: what the job was, how it ended, and the files its work is in
       const info = copy.runId ? this.deps.runInfo?.(copy.runId) : undefined;
       const state = copy.runId ? this.deps.runState(copy.runId) : undefined;
@@ -171,22 +171,32 @@ export class GitActivity {
    * user's files hold now, and a finished job's copy with nothing in it. Returns how many went.
    */
   async tidy(repoRoot: string): Promise<number> {
+    return (await this.tidyWithRemaining(repoRoot)).gone;
+  }
+
+  private async tidyWithRemaining(repoRoot: string): Promise<{ gone: number; remainingStashes: Awaited<ReturnType<GitActivity['stashes']>>; remainingCopies: Awaited<ReturnType<GitActivity['idleCopies']>> }> {
     let gone = 0;
+    const remainingStashes: Awaited<ReturnType<GitActivity['stashes']>> = [];
     for (const stash of await this.stashes(repoRoot)) {
       if (!stash.differs.length && (await this.drop(repoRoot, stash.sha, true)) === null) {
         gone++;
+      } else {
+        remainingStashes.push(stash);
       }
     }
     const worktrees = this.deps.worktrees();
-    for (const copy of (await this.idleCopies(repoRoot)).filter((candidate) => candidate.empty)) {
-      if (worktrees && (await worktrees.remove(copy.id, { byItself: true })).ok) {
+    const remainingCopies: Awaited<ReturnType<GitActivity['idleCopies']>> = [];
+    for (const copy of await this.idleCopies(repoRoot)) {
+      if (copy.empty && worktrees && (await worktrees.remove(copy.id, { byItself: true })).ok) {
         gone++;
+      } else {
+        remainingCopies.push(copy);
       }
     }
     if (gone) {
       this.deps.log.info('git.tidied', { removed: gone });
     }
-    return gone;
+    return { gone, remainingStashes, remainingCopies };
   }
 
   /**

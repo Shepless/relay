@@ -143,7 +143,28 @@ suite('What an agent may do', () => {
       'cat < ; rm -rf y',
       'cat <| rm -rf y',
       'cat <',
+      // git global config/hook/path overrides and diff/log/show output flags
+      'git -c core.fsmonitor=sh status',
+      'git -cuser.name=x status',
+      'git --config-env=core.pager=PAGER log',
+      'git --exec-path=/tmp/evil status',
+      'git --git-dir=/tmp/evil status',
+      'git -C /repo -c core.pager=sh diff',
+      'git diff --output=/tmp/pwn',
+      'git diff --output /tmp/pwn',
+      'git log -o /tmp/pwn',
+      'git show --output=/tmp/pwn',
+      // sqlite3 dot-commands and -cmd/-init flags
+      'sqlite3 -readonly data/app.db ".shell rm -rf /"',
+      'sqlite3 -readonly data/app.db ".system id"',
+      'sqlite3 -readonly data/app.db ".output /tmp/pwn"',
+      'sqlite3 -readonly data/app.db "SELECT 1;\n.once /tmp/pwn"',
+      'sqlite3 -readonly -cmd ".shell id" data/app.db "SELECT 1"',
+      'sqlite3 -readonly -init /tmp/evil.sql data/app.db "SELECT 1"',
+      'sqlite3 -readonly .shell id',
     ];
+    assert.equal(readsOnly('sqlite3 -readonly ./app.db "SELECT 1"'), true);
+    assert.equal(readsOnly('sqlite3 -readonly .relay/store.sqlite "SELECT 1"'), true);
     assert.deepEqual(reads.filter((line) => !readsOnly(line)), []);
     assert.deepEqual(writes.filter((line) => readsOnly(line)), []);
   });

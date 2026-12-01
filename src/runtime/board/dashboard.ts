@@ -4,7 +4,7 @@ import { stepTitle } from '../../shared/steps';
 import { chatTitle } from '../../shared/title';
 import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode, WorkState } from '../../shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
-import type { Dispatch, Loop, Task } from '../../shared/contracts/orchestration';
+import type { Check, Dispatch, Loop, Review, Task } from '../../shared/contracts/orchestration';
 import type { UsageRow } from '../../shared/contracts/usage';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
@@ -183,25 +183,52 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     return current.id;
   };
   const sessions = only ? every.filter((session) => only.has(session.id)) : every.filter((session) => !skipped.has(rootOf(session)));
-  const runs = only ? store.listRuns().filter((run) => only.has(run.coordinatorSessionId)) : store.listRuns();
   const byId = new Map(sessions.map((session) => [session.id, session]));
+  const runs = store.listRuns().filter((run) => byId.has(run.coordinatorSessionId));
   // Who helps whom: every attempt of every job, under the chat in charge of that job
   const helpers = new Map<string, { dispatch: Dispatch; task: Task }[]>();
   const tasksOfRun = new Map<string, Task[]>();
+  const dispatchesOfRun = new Map<string, Dispatch[]>();
   for (const run of runs) {
     const tasks = store.listTasks(run.id);
     tasksOfRun.set(run.id, tasks);
-    for (const dispatch of store.listRunDispatches(run.id)) {
-      const task = tasks.find((candidate) => candidate.id === dispatch.taskId);
+    const taskById = new Map(tasks.map((task) => [task.id, task]));
+    const runDispatches = store.listRunDispatches(run.id);
+    dispatchesOfRun.set(run.id, runDispatches);
+    for (const dispatch of runDispatches) {
+      const task = taskById.get(dispatch.taskId);
       if (task && dispatch.sessionId) {
-        helpers.set(run.coordinatorSessionId, [...(helpers.get(run.coordinatorSessionId) ?? []), { dispatch, task }]);
+        const list = helpers.get(run.coordinatorSessionId);
+        if (list) {
+          list.push({ dispatch, task });
+        } else {
+          helpers.set(run.coordinatorSessionId, [{ dispatch, task }]);
+        }
       }
     }
   }
+  const checksCache = new Map<string, Check[]>();
+  const checksOf = (runId: string) => {
+    let list = checksCache.get(runId);
+    if (!list) {
+      list = store.listChecks(runId);
+      checksCache.set(runId, list);
+    }
+    return list;
+  };
+  const reviewsListCache = new Map<string, Review[]>();
+  const reviewsListOf = (runId: string) => {
+    let list = reviewsListCache.get(runId);
+    if (!list) {
+      list = store.listReviews(runId);
+      reviewsListCache.set(runId, list);
+    }
+    return list;
+  };
   const reviews = new Map<string, Map<string, 'approved' | 'changes_needed' | 'failed'>>();
   const reviewsOf = (runId: string) => {
     if (!reviews.has(runId)) {
-      reviews.set(runId, new Map(store.listReviews(runId).filter((review) => review.dispatchId).map((review) => [review.dispatchId as string, review.verdict])));
+      reviews.set(runId, new Map(reviewsListOf(runId).filter((review) => review.dispatchId).map((review) => [review.dispatchId as string, review.verdict])));
     }
     return reviews.get(runId) as Map<string, 'approved' | 'changes_needed' | 'failed'>;
   };
@@ -362,7 +389,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         slice: mineRuns.some((run) => !!run.specPath),
         active: anyActive(root),
         root,
-        loops: mineRuns.flatMap((run) => store.listLoops(run.id).map((loop) => loopStory(loop, store, tasksOfRun.get(run.id) ?? []))),
+        loops: mineRuns.flatMap((run) => store.listLoops(run.id).map((loop) => loopStory(loop, store, tasksOfRun.get(run.id) ?? [], { dispatches: dispatchesOfRun.get(run.id), checks: checksOf(run.id), reviews: reviewsListOf(run.id) }))),
         updatedAt: Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt)),
         startedAt: root.startedAt ?? session.createdAt,
         endedAt: anyActive(root) ? null : Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt)),
@@ -385,14 +412,14 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
 const VERDICT: Record<string, string> = { approved: 'approved', changes_needed: 'asked for changes', failed: 'gave no answer' };
 
 /** A build, check and review told try by try, from the rows it left: attempts, tests, and what each reviewer said. */
-export function loopStory(loop: Loop, store: OrchestrationStore, tasks: Task[]): LoopStory {
+export function loopStory(loop: Loop, store: OrchestrationStore, tasks: Task[], prefetched?: { dispatches?: Dispatch[]; checks?: Check[]; reviews?: Review[] }): LoopStory {
   const config = loop.config as { tasks?: string[]; builder?: string };
   const mine = new Set(config.tasks ?? []);
-  const dispatches = store.listRunDispatches(loop.runId).filter((dispatch) => mine.has(dispatch.taskId));
+  const dispatches = (prefetched?.dispatches ?? store.listRunDispatches(loop.runId)).filter((dispatch) => mine.has(dispatch.taskId));
   const builds = dispatches.filter((dispatch) => tasks.find((task) => task.id === dispatch.taskId)?.role === 'build');
   // One check per try at most: a try's tests either fail (next try) or pass (on to review)
-  const checks = store.listChecks(loop.runId).filter((check) => check.startedAt >= loop.createdAt && (loop.endedAt === null || check.startedAt <= loop.endedAt));
-  const reviews = store.listReviews(loop.runId).filter((review) => review.createdAt >= loop.createdAt && (loop.endedAt === null || review.createdAt <= loop.endedAt));
+  const checks = (prefetched?.checks ?? store.listChecks(loop.runId)).filter((check) => check.startedAt >= loop.createdAt && (loop.endedAt === null || check.startedAt <= loop.endedAt));
+  const reviews = (prefetched?.reviews ?? store.listReviews(loop.runId)).filter((review) => review.createdAt >= loop.createdAt && (loop.endedAt === null || review.createdAt <= loop.endedAt));
   const lines: LoopStory['lines'] = [];
   for (let attempt = 1; attempt <= loop.round; attempt++) {
     const build = builds[attempt - 1];

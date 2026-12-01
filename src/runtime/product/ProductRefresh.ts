@@ -1,12 +1,11 @@
 import * as fs from 'node:fs';
-import * as http from 'node:http';
 import * as path from 'node:path';
 import type { ProductStart, ProductRefresh as Refresh, RefreshRule, RunRecipe } from '../../shared/contracts/product';
 import { MAIN_TARGET } from '../../shared/contracts/product';
 import { andList, REFRESH_WAITS_LINE, refreshDid, refreshLine, refreshingLine, refusedAsBusy, reloadsByItself, rulesMatching } from '../../shared/refresh';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { RuntimeLog } from '../store/StoreCore';
-import { NO_HAND_WORK, type ProductRuns } from './ProductRuns';
+import { httpAnswers, NO_HAND_WORK, type ProductRuns } from './ProductRuns';
 
 /** How long a refresh command may take. */
 const REFRESH_MS = 10 * 60_000;
@@ -59,22 +58,6 @@ export const REFRESH_ASK = [
   'For each part that does not reload by itself, one rule: "when", the paths from the project folder whose change it must pick up, as globs ("backend/scripts/*.py", "physics/**"); then either "run", a command run in the project folder that reloads it (a script the project already has), or "restart", the Docker Compose services to restart (["physics"]), or "restart": "all" when only stopping and starting the whole product will do; and "what", a few plain words for the owner ("reloaded the Blender daemons"). Rules run in order, once after each merge, only while the product runs.',
   'When everything reloads by itself, save "refresh": [] so Relay knows nothing is needed. Then tell me in a line or two what you set.',
 ].join('\n\n');
-
-/** Whether something answers at an address: any HTTP answer, within 2 s. */
-function httpAnswers(url: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const request = http.get(url, { timeout: 2000 }, (response) => {
-        response.resume();
-        resolve(true);
-      });
-      request.on('timeout', () => (request.destroy(), resolve(false)));
-      request.on('error', () => resolve(false));
-    } catch {
-      resolve(false);
-    }
-  });
-}
 
 /**
  * Brings the owner's RUNNING product up to date by itself after a merge changes files (docs/plans/relay-core.md,
@@ -200,15 +183,17 @@ export class ProductRefresh {
     if (!merges.length || !recipe) {
       return;
     }
+    // Look at the product as it stands now before deciding whether it failed or is running (e.g. started outside Relay since a failed start)
+    const stood = await product.standing(project);
+    const last = product.view(project).run;
     // A start that failed is about the code it ran on: a merge since is started again on, the same way, unless it
     // changed nothing the failure involved (then the box stays, saying it is from before)
-    const last = product.view(project).run;
     if (last?.state === 'failed' && last.target === MAIN_TARGET && last.start?.failure) {
       await this.afterFailedStart(project, merges, recipe, last.start);
       return;
     }
     // Never a product that is not running: there is nothing to bring up to date, its next start runs the new code
-    const up = (await product.standing(project)).up && product.view(project).run?.state === 'running';
+    const up = stood.up && last?.state === 'running';
     if (!up) {
       log.info('product.refresh_skipped', { why: 'not_running' });
       return;

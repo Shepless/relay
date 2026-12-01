@@ -416,6 +416,19 @@ export class JournalStore {
     );
   }
 
+  /** The sessions that hold at least one item the owner can see, in one query (replaces per-session `lastShown`). */
+  shownSessionIds(): Set<string> {
+    return new Set(
+      this.core
+        .all<{ sessionId: string }>(
+          `SELECT DISTINCT session_id AS sessionId FROM items
+           WHERE hidden = 0 AND kind IN ('user_message', 'assistant_message', 'reasoning', 'tool_call', 'edits', 'question')
+             AND NOT (kind = 'question' AND json_extract(payload_json, '$.automatic') = 1)`,
+        )
+        .map((row) => row.sessionId),
+    );
+  }
+
   /** The session's queued turns, oldest first. */
   queuedTurns(sessionId: string): Turn[] {
     return this.core.all<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'queued' ORDER BY ordinal`, sessionId);
@@ -477,6 +490,11 @@ export class JournalStore {
 
   openQuestions(sessionId: string): Item[] {
     return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND kind = 'question' AND json_extract(payload_json, '$.state') = 'open' ORDER BY ordinal`, sessionId).map(toItem);
+  }
+
+  /** Every item of one kind in a chat, in transcript order (uses `items_kind`). */
+  listOfKind(sessionId: string, kind: ItemKind): Item[] {
+    return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND kind = ? ORDER BY ordinal`, sessionId, kind).map(toItem);
   }
 
   /** The first item of a kind in a chat (what the owner first asked). */

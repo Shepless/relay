@@ -774,6 +774,7 @@ export class NewCore {
     await removeTree(copy).catch(() => undefined);
     await this.deps.git.run(project, ['worktree', 'prune']);
     this.ports.delete(copy);
+    this.deps.changes.forget(copy);
   }
 
   /** One recipe, run in a fresh copy of the project's main commit: installed, then tested. */
@@ -1022,14 +1023,26 @@ export class NewCore {
     const key = real(project);
     const spare = this.deps.home ? this.sparePath(key) : '';
     const recipe = this.recipeOf(key);
-    // (one being made is not waited for: a build never waits on a spare)
+    // (one being made or already being taken is not waited for: a build never waits on a spare)
     if (!spare || !recipe || this.sparing.has(key) || !fs.existsSync(path.join(spare, '.git')) || fs.existsSync(target)) {
       return false;
     }
     const { git } = this.deps;
-    const moved = await git.run(key, ['worktree', 'move', spare, target]);
-    if (moved.code !== 0) {
-      return false;
+    let release!: () => void;
+    const taking = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.sparing.set(key, taking);
+    try {
+      const moved = await git.run(key, ['worktree', 'move', spare, target]);
+      if (moved.code !== 0) {
+        return false;
+      }
+    } finally {
+      if (this.sparing.get(key) === taking) {
+        this.sparing.delete(key);
+      }
+      release();
     }
     const out = await git.run(target, [...NO_HOOKS, 'checkout', '-q', '-b', branch, start], { timeoutMs: 10 * 60_000 });
     if (out.code !== 0) {

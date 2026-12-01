@@ -1084,8 +1084,41 @@ export class Orchestrator {
     if (!WAKES.has(message.type) || store.getMessage(message.id)?.deliveredAt) {
       return;
     }
+    const failDispatch = (reason: string) => {
+      if (message.type !== 'dispatch' || sessions.closing) {
+        return;
+      }
+      const dispatchId = typeof message.payload?.dispatchId === 'string' ? message.payload.dispatchId : undefined;
+      const taskId = typeof message.payload?.taskId === 'string' ? message.payload.taskId : undefined;
+      const dispatch = dispatchId ? store.getDispatch(dispatchId) : undefined;
+      const task = taskId ? store.getTask(taskId) : undefined;
+      if (!dispatch || !task || dispatch.state !== 'ready') {
+        return;
+      }
+      store.setDispatchState(dispatch.id, 'failed', { lastError: reason });
+      if (task.state === 'dispatched' || task.state === 'blocked') {
+        store.setTaskState(task.id, 'failed', { result: { reason, dispatchId: dispatch.id } });
+      }
+      this.deps.log.warn('dispatch.not_delivered', { dispatchId: dispatch.id, taskId: task.id, sessionId: message.to, reason });
+      if (this.notify(task.id, { kind: 'ended', reason })) {
+        return;
+      }
+      const run = store.getRun(task.runId);
+      if (run) {
+        this.send({
+          runId: run.id,
+          from: 'relay',
+          to: run.coordinatorSessionId,
+          type: 'escalation',
+          subject: `${dispatch.agentName} could not be sent its task`,
+          body: `The runner for ${dispatch.agentName} exited before task "${task.title}" could be delivered. Start it again with worker_start, or finish the run as failed.`,
+          payload: { taskId: task.id, dispatchId: dispatch.id, reason },
+        });
+      }
+    };
     const recipient = journal.getSession(message.to);
     if (!recipient) {
+      failDispatch('runner_exited');
       return;
     }
     if (!sessions.isLive(recipient.id)) {
@@ -1093,6 +1126,7 @@ export class Orchestrator {
       // answer when the window closed (it still has its task). Closed otherwise: the mail waits for a resume.
       const waitingWorker = message.type === 'answer' && store.listRuns().some((run) => run.state === 'active' && this.activeDispatches(run.id).some((dispatch) => dispatch.state === 'ready' && dispatch.sessionId === recipient.id));
       if (!(sessions.wasRetired(recipient.id) || waitingWorker) || !(await sessions.resume(recipient.id)).ok) {
+        failDispatch('runner_exited');
         return;
       }
     }
@@ -1112,6 +1146,8 @@ export class Orchestrator {
     if (sent.ok) {
       store.markMessageDelivered(message.id);
       this.deps.log.info('mail.delivered', { messageId: message.id, to: recipient.id, turnId: sent.value.id });
+    } else {
+      failDispatch(sessions.isLive(recipient.id) ? 'dispatch_not_delivered' : 'runner_exited');
     }
   }
 

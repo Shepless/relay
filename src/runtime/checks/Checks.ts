@@ -96,11 +96,13 @@ export class Checks {
 
   /** The owner allows the project's tests from a failure's own card: it stands, as if they had answered "always". False when the project has no tests. */
   allow(project: string): boolean {
-    const command = resolveProjectCheck(project).command;
+    const command = resolveProjectCheck(project, this.recipe?.test(project)).command;
     if (!command) {
       return false;
     }
-    this.deps.consents.set(Consents.commandKey('check', project, command), `Run "${command}" to test ${path.basename(project)}`, 'allow');
+    const key = Consents.commandKey('check', project, command);
+    this.deps.consents.set(key, `Run "${command}" to test ${path.basename(project)}`, 'allow');
+    this.answered(key, true);
     return true;
   }
 

@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
+import * as https from 'node:https';
 import * as path from 'node:path';
 import { type ProductBackup, type ProductRefresh, type ProductService, MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductStart, type ProductStep, type ProductView, type RefreshRule, type RunRecipe, type RunTarget, type StartFailure } from '../../shared/contracts/product';
 import { failureWhat, hostOf, leftoversNote, recipeBackNote, stepNames } from '../../shared/runStart';
@@ -51,11 +52,14 @@ export interface ProductRunsDeps {
   state?: { get<T>(key: string): T | undefined; set(key: string, value: unknown): void };
 }
 
-/** Whether something answers at an address: any HTTP answer at all, within 2 s. */
-function httpAnswers(url: string): Promise<boolean> {
+/** Whether something answers at an address: any HTTP or HTTPS answer at all, within 2 s. */
+export function httpAnswers(url: string): Promise<boolean> {
   return new Promise((resolve) => {
     try {
-      const request = http.get(url, { timeout: 2000 }, (response) => {
+      const parsed = new URL(url);
+      const client = parsed.protocol === 'https:' ? https : http;
+      const options = parsed.protocol === 'https:' ? { timeout: 2000, rejectUnauthorized: false } : { timeout: 2000 };
+      const request = client.get(parsed, options, (response) => {
         response.resume();
         resolve(true);
       });
@@ -123,7 +127,7 @@ export class ProductRuns {
   /** The projects whose product is being started or stopped right now, by this Relay. */
   private readonly working = new Set<string>();
   /** The projects whose product was last seen up though Relay did not start it (`standing`). */
-  private readonly outside = new Set<string>();
+  private readonly outside = new Map<string, number>();
   /** The services of a start under way, as last read (every 2 s): what `services` answers while it starts. */
   private readonly live = new Map<string, ProductService[]>();
   /** Each project's Docker Compose config (its services and what each waits on), read once for its start command. */
@@ -441,9 +445,10 @@ export class ProductRuns {
     const own = this.own(project);
     const busy = own?.state === 'running' || own?.state === 'starting' || own?.state === 'stopping';
     const run: ProductRun | null = recipe && !busy && this.outside.has(project) ? { target: MAIN_TARGET, state: 'running', url: recipe.url ?? null, reason: null, copied: false, startedAt: 0, outside: true } : own;
-    // (the last refresh after a merge, while the run it was made on lasts: a start since makes it old news)
+    // (the last refresh after a merge, while the run it was made on lasts: a start since makes it old news, and an outside run with startedAt: 0 never inherits refreshes from before it was observed running)
     const refresh = this.lastRefresh(project);
-    const current = refresh && run?.state === 'running' && (refresh.at === null || refresh.at >= run.startedAt) ? refresh : undefined;
+    const since = run?.outside ? (this.outside.get(project) ?? Infinity) : (run?.startedAt ?? Infinity);
+    const current = refresh && run?.state === 'running' && (refresh.at === null || (refresh.at >= since && (!run.outside || refresh.beganAt >= since))) ? refresh : undefined;
     return { recipe, problem, targets: this.targets(project), run, backups: this.backups(project), ...(current ? { refresh: current } : {}) };
   }
 
@@ -496,7 +501,7 @@ export class ProductRuns {
     // (kept, so what is shown without looking again says the same; told when it changes, so the screens read it again)
     if (found.outside !== this.outside.has(project)) {
       if (found.outside) {
-        this.outside.add(project);
+        this.outside.set(project, this.deps.core.clock.now());
       } else {
         this.outside.delete(project);
       }
@@ -506,9 +511,15 @@ export class ProductRuns {
     return found;
   }
 
-  /** Every project whose run Relay last said was running, looked at again (`standing`): at the engine's start. */
-  async lookAgainAll(): Promise<void> {
-    for (const { project } of this.deps.core.all<{ project: string }>("SELECT project FROM product_runs WHERE state = 'running'")) {
+  /** Every project with a run record or a run recipe, looked at again (`standing`): at the engine's start. */
+  async lookAgainAll(projects: readonly string[] = []): Promise<void> {
+    const seen = new Set<string>(this.deps.core.all<{ project: string }>('SELECT project FROM product_runs').map((row) => row.project));
+    for (const project of projects) {
+      if (this.recipe(project).recipe) {
+        seen.add(project);
+      }
+    }
+    for (const project of seen) {
       await this.standing(project).catch(() => undefined);
     }
   }
@@ -874,11 +885,11 @@ export class ProductRuns {
    * Backs up the project's data (B.3a): the files its recipe lists, and what its backup command writes, into a folder
    * of their own; the last 10 are kept. A problem in a line, or null (also when there is nothing to back up).
    */
-  backup(project: string, why: string, /** Told the backup's id once it is made. */ made?: (id: string, at: number) => void): Promise<string | null> {
-    return this.guarded(project, () => this.backupNow(project, why, made));
+  backup(project: string, why: string, /** Told the backup's id once it is made. */ made?: (id: string, at: number) => void, protectId?: string): Promise<string | null> {
+    return this.guarded(project, () => this.backupNow(project, why, made, protectId));
   }
 
-  private async backupNow(project: string, why: string, made?: (id: string, at: number) => void): Promise<string | null> {
+  private async backupNow(project: string, why: string, made?: (id: string, at: number) => void, protectId?: string): Promise<string | null> {
     const { recipe } = this.recipe(project);
     const home = this.deps.backupsOf?.(project);
     if (!recipe || !home || !this.backsUp(project)) {
@@ -925,6 +936,9 @@ export class ProductRuns {
     }
     fs.writeFileSync(path.join(dir, 'backup.json'), JSON.stringify({ at, why, bytes: sizeOf(dir) }, null, 2));
     for (const old of this.backups(project).slice(BACKUPS_KEPT)) {
+      if (old.id === protectId) {
+        continue;
+      }
       fs.rmSync(path.join(home, old.id), { recursive: true, force: true });
     }
     this.deps.log.info('product.backed_up', { id });
@@ -992,7 +1006,7 @@ export class ProductRuns {
     if (!recipe || !dir || !fs.existsSync(path.join(dir, 'backup.json'))) {
       return 'That backup is not there any more.';
     }
-    const before = await this.backup(project, 'Your data as it was before a restore');
+    const before = await this.backup(project, 'Your data as it was before a restore', undefined, id);
     if (before) {
       return `${before} Nothing was restored.`;
     }

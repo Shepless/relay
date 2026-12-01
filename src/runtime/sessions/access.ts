@@ -272,10 +272,30 @@ export function readsOnly(line: string): boolean {
     const [first, ...args] = rest;
     const name = first.replace(/^.*\//, '');
     if (name === 'git') {
-      const sub = args.find((arg) => !arg.startsWith('-'));
+      let subIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (!arg.startsWith('-')) {
+          subIndex = i;
+          break;
+        }
+        // Reject global config/hook/path override flags before the subcommand
+        if (/^(-c|--config-env|--exec-path|--git-dir)(=|$)/.test(arg) || arg.startsWith('-c')) {
+          return false;
+        }
+        if (arg === '-C' || arg === '--work-tree' || arg === '--namespace' || arg === '--super-prefix') {
+          i += 1;
+        }
+      }
+      const sub = subIndex < 0 ? undefined : args[subIndex];
+      const after = subIndex < 0 ? [] : args.slice(subIndex + 1);
+      if (sub === 'diff' || sub === 'log' || sub === 'show') {
+        if (after.some((arg) => /^(-o|--output(=|$))/.test(arg))) {
+          return false;
+        }
+      }
       if (sub === 'branch' || sub === 'tag' || sub === 'remote' || sub === 'stash' || sub === 'worktree' || sub === 'config') {
         // (only as a listing: `git branch`, `git branch -a`, `git tag -l`, `git remote -v`, `git stash list`, `git config --get x`)
-        const after = args.slice(args.indexOf(sub) + 1);
         return sub === 'stash' || sub === 'worktree' ? after[0] === 'list' : sub === 'config' ? after.some((arg) => /^--(get|get-all|list|get-regexp)$|^-l$/.test(arg)) : after.every((arg) => /^-(a|r|l|v|vv|-list|-all|-verbose|-remotes|-show-current|-contains|-merged|-no-merged)$/.test(arg));
       }
       return !!sub && GIT_READS.has(sub);
@@ -285,7 +305,22 @@ export function readsOnly(line: string): boolean {
       return !!sub && (DOCKER_READS.has(sub) || (sub === 'compose' && ['ps', 'logs', 'config', 'ls', 'images', 'top'].includes(args[args.indexOf(sub) + 1] ?? '')));
     }
     if (name === 'sqlite3') {
-      return args.includes('-readonly') || args.some((arg) => /mode=ro\b/.test(arg));
+      const ro = args.includes('-readonly') || args.some((arg) => /mode=ro\b/.test(arg));
+      if (!ro) {
+        return false;
+      }
+      // Reject -cmd/-init flags and dot-commands (.shell, .system, .output, .once, etc.)
+      if (args.some((arg) => /^--?(cmd|init)(=|$)/.test(arg) || /\n\s*\./.test(arg))) {
+        return false;
+      }
+      const positional = args.filter((arg) => !arg.startsWith('-'));
+      if (positional[0] && /^\s*\.[A-Za-z]/.test(positional[0]) && !/[\\/]/.test(positional[0])) {
+        return false;
+      }
+      if (positional.slice(1).some((arg) => /^\s*\./.test(arg))) {
+        return false;
+      }
+      return true;
     }
     if (!READERS.has(name)) {
       return false;

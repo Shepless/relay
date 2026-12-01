@@ -115,13 +115,22 @@ export class SliceRecords {
     this.soon = this.timer = this.stopListening = undefined;
   }
 
+  /** Projects live `slice_log` state onto a slice record so every reader sees the same state before `sync()` runs. */
+  private project(record: SliceRecord | undefined): SliceRecord | undefined {
+    if (!record?.runId) {
+      return record;
+    }
+    const core = this.deps.ofCore?.(record);
+    return core && (core.state !== record.state || core.reason !== record.reason) ? { ...record, state: core.state, reason: core.reason } : record;
+  }
+
   /**
    * A slice's record while it stands for a build. One put back to Planned (`putBack`) has none and reads as Planned to
    * every reader, as `list` has it: its stored row (kept for its id and history) is reached only by `attach`, which takes
    * it up again, and `forget`, which deletes it (`raw`).
    */
   get(project: string, specPath: string): SliceRecord | undefined {
-    return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND spec_path = ? AND run_id IS NOT NULL`, project, norm(specPath));
+    return this.project(this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND spec_path = ? AND run_id IS NOT NULL`, project, norm(specPath)));
   }
 
   /** A slice's stored row, put back to Planned or not: for `attach` and `forget` only. */
@@ -157,7 +166,7 @@ export class SliceRecords {
 
   /** The project's slices that stand for a build: one put back to Planned (`putBack`) has none, and reads as Planned. */
   list(project: string): SliceRecord[] {
-    return this.deps.core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND run_id IS NOT NULL ORDER BY created_at, rowid`, project);
+    return this.deps.core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND run_id IS NOT NULL ORDER BY created_at, rowid`, project).map((record) => this.project(record) as SliceRecord);
   }
 
   /**
@@ -171,14 +180,14 @@ export class SliceRecords {
     }
     const { core } = this.deps;
     this.note(record, 'state', null, 'put back to Planned');
-    core.run('UPDATE slices SET run_id = NULL, state = ?, reason = NULL, marked_json = NULL, updated_at = ? WHERE id = ?', 'stopped', core.clock.now(), record.id);
+    core.run('UPDATE slices SET run_id = NULL, state = ?, reason = NULL, marked_json = NULL, updated_at = ? WHERE id = ?', 'planned', core.clock.now(), record.id);
     core.emit({ table: 'slices', op: 'update', id: record.id });
     this.deps.log.info('slice.put_back', { sliceId: record.id, runId: record.runId });
     this.deps.questionsEnd?.(record, 'the slice was put back to Planned');
   }
 
   ofRun(runId: string): SliceRecord | undefined {
-    return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId);
+    return this.project(this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId));
   }
 
   /** What happened to a slice and when, oldest first. */
@@ -385,7 +394,7 @@ export class SliceRecords {
 
   /** A slice's record, by its id. */
   byId(sliceId: string): SliceRecord | undefined {
-    return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE id = ?`, sliceId);
+    return this.project(this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE id = ?`, sliceId));
   }
 
   /** A clash between a job's work and work merged before it was settled by its builder, or could not be. */
@@ -569,7 +578,7 @@ export class SliceRecords {
 
   /** The record of the slice a job is building, if it builds one. */
   forRun(runId: string): SliceRecord | undefined {
-    return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId);
+    return this.project(this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId));
   }
 
   /** Whether the slice's job was cut off by a restart (and not picked up again). */

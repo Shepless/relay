@@ -78,6 +78,8 @@ export interface SessionManagerDeps {
   routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
   /** Told when a reply was cut off by a usage limit, so the figures can be read again at once. */
   onUsageLimit?(session: Session): void;
+  /** Current reset time (epoch ms) for a runner kind's reached usage limit, if known: persisted in `runner.limited`. */
+  resetsAtFor?(runnerKind: string): number | null;
   /** Told when a chat's agent is about to start an installed app, as its card is put in the chat (the window's toast). */
   onHeadsUp?(input: { sessionId: string; app: string; text: string }): void;
   /**
@@ -335,7 +337,7 @@ export class SessionManager {
   askUser(sessionId: string, question: { title: string; options: { id: string; label: string; description?: string }[]; questionKind?: 'choice' | 'text'; context?: Record<string, unknown> }): Outcome<Item> {
     const { journal } = this.deps;
     if (!journal.getSession(sessionId)) {
-      return refuse('not_found', `sessions ${sessionId} does not exist`);
+      return refuse('not_found', `session ${sessionId} does not exist`);
     }
     const asked = journal.upsertItem({
       sessionId,
@@ -584,6 +586,11 @@ export class SessionManager {
           await this.deps.changes.pin(session.cwd, `sessions/${session.id}`, base);
         }
       }
+      if (this.frozen) {
+        await adapter.close().catch(() => undefined);
+        await this.deps.registry.closeSession(session.id).catch(() => undefined);
+        return refuse('conflict', 'Relay is closing');
+      }
       const live: Live = {
         adapter,
         turnId: undefined,
@@ -608,6 +615,15 @@ export class SessionManager {
         this.onceLive.delete(session.id);
         await once().catch(() => undefined);
       }
+      if (this.frozen) {
+        if (this.live.get(session.id) === live) {
+          this.live.delete(session.id);
+        }
+        live.closing = true;
+        await adapter.close().catch(() => undefined);
+        await this.deps.registry.closeSession(session.id).catch(() => undefined);
+        return refuse('conflict', 'Relay is closing');
+      }
       void adapter.exited.then(() => {
         live.gone = true;
         return this.runnerExited(session.id, live);
@@ -628,12 +644,16 @@ export class SessionManager {
       this.sendWaiting(session.id, live);
       return idle;
     } catch (error) {
+      if (starting && this.live.get(session.id)?.adapter === starting) {
+        this.live.delete(session.id);
+      }
       if (this.frozen) {
         // Relay is closing (the store may already be shut): the runner is ended, and nothing more is written
         await starting?.close().catch(() => undefined);
         await this.deps.registry.closeSession(session.id).catch(() => undefined);
         return refuse('conflict', 'Relay is closing');
       }
+      await starting?.close().catch(() => undefined);
       log.warn('session.open_failed', facts);
       // A message waits for this start (the owner sent it to a closed or a new chat): what went wrong is said on
       // that turn, with what was tried, and the message is kept for when the chat is started again
@@ -825,6 +845,24 @@ export class SessionManager {
     this.recordOptions(session.id, options);
     const info = this.deps.journal.getSession(session.id)?.runner ?? {};
     this.deps.journal.setRunnerInfo(session.id, { runner: { ...info, readOnly: live.readOnly, access: live.access } });
+  }
+
+  /**
+   * Whether tightening a live chat's access requires restarting/resuming its adapter so spawn-time isolation takes effect:
+   * - Claude Code tightened into `read` needs `sessionMeta({ readOnly: true })` (`disallowedTools`) on `open`.
+   * - Antigravity tightened into `read` or `ask` needs `isolateAntigravityReadOnly` (and `holdToReadOnly` for `read`).
+   */
+  private needsAccessRestart(session: Session, live: Live, access: Access): boolean {
+    if (access === live.access) {
+      return false;
+    }
+    if (session.runnerKind === 'claude' && access === 'read') {
+      return true;
+    }
+    if (session.runnerKind === 'antigravity' && (access === 'read' || access === 'ask')) {
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -1361,7 +1399,7 @@ export class SessionManager {
     const { journal } = this.deps;
     const session = journal.getSession(sessionId);
     if (!session) {
-      return refuse('not_found', `sessions ${sessionId} does not exist`);
+      return refuse('not_found', `session ${sessionId} does not exist`);
     }
     const options = (session.runner?.options ?? []) as RunnerOption[];
     const option = options.find((candidate) => candidate.id === optionId);
@@ -1411,7 +1449,7 @@ export class SessionManager {
     const { journal } = this.deps;
     const session = journal.getSession(sessionId);
     if (!session) {
-      return refuse('not_found', `sessions ${sessionId} does not exist`);
+      return refuse('not_found', `session ${sessionId} does not exist`);
     }
     const route = this.deps.routeTo?.(session, runner, model);
     if (!route) {
@@ -1485,7 +1523,7 @@ export class SessionManager {
     const live = this.live.get(sessionId);
     if (!live) {
       const session = journal.getSession(sessionId);
-      return session ? ok(session) : refuse('not_found', `sessions ${sessionId} does not exist`);
+      return session ? ok(session) : refuse('not_found', `session ${sessionId} does not exist`);
     }
     live.closing = true;
     live.held = true;
@@ -1647,6 +1685,30 @@ export class SessionManager {
       if (!next) {
         return;
       }
+      // If access tightened on a live Claude Code (to read) or Antigravity (to read/ask) session, restart/resume the
+      // adapter cleanly before starting the turn so holdToReadOnly / isolateAntigravityReadOnly / sessionMeta apply.
+      const beforeStart = journal.getSession(sessionId);
+      if (beforeStart && !journal.isInternal(sessionId)) {
+        const nextAccess = this.accessOf(beforeStart);
+        if (this.needsAccessRestart(beforeStart, live, nextAccess)) {
+          live.closing = true;
+          await live.adapter.close().catch(() => undefined);
+          await this.deps.registry.closeSession(sessionId).catch(() => undefined);
+          if (this.frozen) {
+            return;
+          }
+          if (this.live.get(sessionId) === live) {
+            this.live.delete(sessionId);
+          }
+          journal.setSessionState(sessionId, 'stopped');
+          this.waiting.add(sessionId);
+          log.info('session.access_restarted', { sessionId, access: nextAccess });
+          const reopened = this.resume(sessionId);
+          this.track(sessionId, reopened);
+          await reopened;
+          return;
+        }
+      }
       const started = journal.setTurnState(next.id, 'running');
       if (!started.ok) {
         return;
@@ -1736,16 +1798,19 @@ export class SessionManager {
           }
         }
       }
-      this.finishTurn(sessionId, live, next, end);
+      const final = this.finishTurn(sessionId, live, next, end);
+      if (final.state === 'stopped') {
+        continue;
+      }
       // (moved to another AI tool: a new session carries the chat on, and this one's queue ends)
-      if (await this.afterUsageLimit(sessionId, live, next, end)) {
+      if (await this.afterUsageLimit(sessionId, live, next, final)) {
         return;
       }
       // (its AI tool failed inside the reply, or stopped it in silence on a step Relay refused: carried on once by itself)
-      this.carryOnAfter(sessionId, live, next, end);
+      this.carryOnAfter(sessionId, live, next, final);
       // Its memory is nearly full, and it has finished what it was saying: Relay starts it fresh by itself, before
       // anything more is sent to it (what waits is sent to the fresh one)
-      if (this.freshDue(sessionId, live, end)) {
+      if (this.freshDue(sessionId, live, final)) {
         await this.handOver(sessionId, live, 'relay');
         return;
       }
@@ -1790,7 +1855,7 @@ export class SessionManager {
     const { journal } = this.deps;
     const session = journal.getSession(sessionId);
     if (!session) {
-      return refuse('not_found', `sessions ${sessionId} does not exist`);
+      return refuse('not_found', `session ${sessionId} does not exist`);
     }
     // (a chat that was closed for sitting idle is started first: its agent still holds the conversation to hand over)
     if (!this.live.has(sessionId) && session.state === 'stopped') {
@@ -1860,8 +1925,13 @@ export class SessionManager {
       // (a card that guards something may still be open: the chat goes back to waiting on it)
       journal.setSessionState(sessionId, end.stopReason === 'runner_exited' ? 'failed' : this.openQuestions(sessionId).length ? 'needs_user' : 'idle');
     }
-    const limit = !stopped && cutOffByUsage(end, note);
-    if (stopped || end.state !== 'ended' || !note || limit) {
+    if (stopped) {
+      live.held = true;
+      log.info('session.fresh_stopped', { sessionId, by });
+      return refuse('conflict', `${agent}'s fresh start was stopped.`);
+    }
+    const limit = cutOffByUsage(end, note);
+    if (end.state !== 'ended' || !note || limit) {
       log.warn('session.fresh_note_missing', { sessionId, by, limit });
       return this.freshFromRecords(sessionId, live, by, limit);
     }
@@ -1884,6 +1954,16 @@ export class SessionManager {
     const on = route ? ` on ${route.runner}${route.model ? ` · ${route.model}` : ''}` : '';
     const text = `${session.agentName} started fresh${on} from Relay's notes of this chat.`;
     return this.restart(sessionId, live, { note: this.noteFromRecords(sessionId), from: 'records', by, route, said: { noticeKind: FRESH_KIND, agent: session.agentName, by, fromRecords: true, text } });
+  }
+
+  /** Clears any persisted `runner.limited` marker on a session (e.g. when the pipeline switches off or settles it). */
+  clearLimited(sessionId: string): void {
+    const session = this.deps.journal.getSession(sessionId);
+    if (!session?.runner?.limited) {
+      return;
+    }
+    const { limited: _limited, ...runner } = session.runner;
+    this.deps.journal.setRunnerInfo(sessionId, { runner });
   }
 
   /** Whether a chat's last reply was cut off by a usage limit with nothing else to run on (`stoppedByLimit`'s mark on it). */
@@ -2041,7 +2121,7 @@ export class SessionManager {
     const { journal, log } = this.deps;
     const items = journal.listTurnItems(turn.id);
     const reply = items.filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('');
-    if (live.stopRequested || !cutOffByUsage(end, reply)) {
+    if (end.state === 'stopped' || live.stopRequested || !cutOffByUsage(end, reply)) {
       if (end.state === 'ended') {
         this.limitTried.delete(sessionId);
       }
@@ -2058,7 +2138,15 @@ export class SessionManager {
     const was = models?.values.find((value) => value.id === models.current)?.label ?? models?.current ?? 'Its model';
     const until = /resets ([^.(\n]+?)\s*(?:\(|\.|$)/im.exec(`${end.error ?? ''}\n${reply}`)?.[1];
     const say = (text: string, moved: boolean) => journal.upsertItem({ sessionId, turnId: turn.id, kind: 'notice', payload: { noticeKind: 'usage_limit', text, ...(moved ? { moved: true } : {}) } });
-    const limited = () => journal.setRunnerInfo(sessionId, { runner: { ...(journal.getSession(sessionId)?.runner ?? {}), limited: { turnId: turn.id, at: this.deps.clock.now() } } });
+    const limited = () => {
+      const resetsAt = this.deps.resetsAtFor?.(session.runnerKind) ?? null;
+      journal.setRunnerInfo(sessionId, {
+        runner: {
+          ...(journal.getSession(sessionId)?.runner ?? {}),
+          limited: { turnId: turn.id, at: this.deps.clock.now(), ...(resetsAt && resetsAt > 0 ? { resetsAt } : {}) },
+        },
+      });
+    };
     const tried = [...(this.limitTried.get(sessionId) ?? [])];
     const asked = items.find((item) => item.kind === 'user_message');
     for (;;) {
@@ -2295,10 +2383,10 @@ export class SessionManager {
     ].join('\n');
   }
 
-  private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
+  private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): TurnEnd {
     const { journal, log } = this.deps;
     if (this.frozen) {
-      return;
+      return end;
     }
     // A stop the user asked for is a stop, whatever the runner did on its way out
     const final: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: live.steering ? 'steered' : 'user' } : end;
@@ -2344,6 +2432,7 @@ export class SessionManager {
         log.warn('turn.listener_failed', { sessionId, turnId: turn.id });
       }
     }
+    return final;
   }
 
   /** Lifts the answer's closing Requested → Done block into a summary item of its own (brief, section 11.3). */

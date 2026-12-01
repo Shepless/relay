@@ -211,6 +211,19 @@ export class Changes {
     await this.git.run(folder, ['update-ref', '-d', `refs/relay/${name}`]);
   }
 
+  /** Drops cached state and scratch index for a folder that has been removed (e.g. a deleted worktree). */
+  forget(folder: string): void {
+    this.records.delete(folder);
+    this.inside.delete(folder);
+    this.prefixes.delete(folder);
+    this.lines.delete(folder);
+    if (home) {
+      const kept = path.join(home, `${this.instance}-${createHash('sha256').update(folder).digest('hex').slice(0, 20)}`);
+      void fs.promises.rm(kept, { force: true }).catch(() => undefined);
+      void fs.promises.rm(`${kept}.lock`, { force: true }).catch(() => undefined);
+    }
+  }
+
   /** The files that differ between two snapshots, with line counts. */
   async diff(folder: string, from: string, to: string): Promise<FileChange[]> {
     if (from === to) {

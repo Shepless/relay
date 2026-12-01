@@ -63,6 +63,8 @@ export class Worktrees {
 
   /** Messages already reworded for a project's rule, so the same one is not asked for twice. */
   private readonly reworded = new Map<string, string>();
+  /** The commit SHA `sync(..., { keep: true })` merged into each worktree, so `settled()` checks that commit rather than a moving live HEAD. */
+  private readonly syncHeads = new Map<string, string>();
 
   constructor(private readonly deps: WorktreeDeps) {}
 
@@ -624,6 +626,21 @@ export class Worktrees {
     return committed.code === 0 ? ok({ committed: true }) : refuse('conflict', `the run's changes could not be committed on its branch: git said ${gitSaid(committed)}`);
   }
 
+  /** The commit SHA of the branch this worktree merges into: `mainOf` on the new core (when not targeting a milestone worktree), else live `HEAD`. */
+  private async targetHead(worktree: Worktree): Promise<string> {
+    const { git } = this.deps;
+    if (!worktree.targetId && this.core?.on(worktree.repoRoot)) {
+      const main = await this.core.mainOf(worktree.repoRoot);
+      if (main) {
+        const resolved = (await git.run(worktree.repoRoot, ['rev-parse', '-q', '--verify', `refs/heads/${main}^{commit}`])).stdout.trim();
+        if (resolved) {
+          return resolved;
+        }
+      }
+    }
+    return (await git.run(this.into(worktree), ['rev-parse', 'HEAD'])).stdout.trim();
+  }
+
   /**
    * Brings a job's branch up to date with the checkout it came from, in the job's own copy: what
    * was added to the project since the job began is merged into the job's branch. The project is
@@ -635,7 +652,7 @@ export class Worktrees {
     if (!worktree || worktree.state !== 'ready') {
       return refuse('not_found', `worktree ${id} is not ready`);
     }
-    const head = (await git.run(this.into(worktree), ['rev-parse', 'HEAD'])).stdout.trim();
+    const head = await this.targetHead(worktree);
     const behind = await git.run(this.into(worktree), ['rev-list', '--count', `${worktree.branch}..${head}`]);
     if (!head || Number(behind.stdout.trim()) === 0) {
       return ok({ updated: false, clash: [] });
@@ -650,6 +667,7 @@ export class Worktrees {
     if (merged.code !== 0) {
       const clash = (await git.run(worktree.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean);
       if (options.keep && clash.length) {
+        this.syncHeads.set(id, head);
         this.deps.log.info('worktree.sync_clash_kept', { worktreeId: id, files: clash.length });
         return ok({ updated: false, clash });
       }
@@ -672,23 +690,25 @@ export class Worktrees {
 
   /**
    * After an agent was asked to settle a clash left by `sync(…, { keep })`: true when it is settled,
-   * with what the worktree is merged into now part of its branch. Files the agent settled but did not
-   * commit are committed here. Markers still in a file, or a merge the agent gave up, mean it is not:
-   * the merge is undone and the worktree is as it was before.
+   * with the commit `sync()` merged (`expectedHead`, or `MERGE_HEAD` / stored sync head) now part of its branch.
+   * Files the agent settled but did not commit are committed here. Markers still in a file, or a merge the agent
+   * gave up, mean it is not: the merge is undone and the worktree is as it was before.
    */
-  async settled(id: string): Promise<boolean> {
+  async settled(id: string, expectedHead?: string): Promise<boolean> {
     const { git } = this.deps;
     const worktree = this.get(id);
     if (!worktree || worktree.state !== 'ready') {
       return false;
     }
-    const head = (await git.run(this.into(worktree), ['rev-parse', 'HEAD'])).stdout.trim();
+    const mergeHead = (await git.run(worktree.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).stdout.trim();
+    const head = expectedHead || mergeHead || this.syncHeads.get(id) || (await this.targetHead(worktree));
     const undo = async () => {
+      this.syncHeads.delete(id);
       await git.run(worktree.path, ['merge', '--abort']);
       this.note(worktree, 'copy', 'synced', 'A clash could not be settled; the merge was undone', { outcome: 'failed', ref: head.slice(0, 7) });
       return false;
     };
-    if ((await git.run(worktree.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0) {
+    if (mergeHead) {
       await this.stage(worktree);
       const touched = (await git.run(worktree.path, ['diff', '--cached', '--name-only', 'HEAD'])).stdout.split('\n').filter(Boolean);
       const marked = touched.filter((file) => {
@@ -701,7 +721,7 @@ export class Worktrees {
       if (marked.length) {
         return undo();
       }
-      const merging = (await git.run(worktree.path, ['rev-parse', '--short', 'MERGE_HEAD'])).stdout.trim();
+      const merging = mergeHead.slice(0, 7);
       const hookless = this.hookless(worktree.repoRoot);
       const said = hookless.length ? ok(`Merge your project's latest (${merging || head.slice(0, 7)}) into ${worktree.branch}`) : await this.messageFor(worktree.path, `Merge your project's latest (${merging || head.slice(0, 7)}) into ${worktree.branch}`);
       if (!said.ok) {
@@ -715,6 +735,7 @@ export class Worktrees {
     }
     // (given up by the agent, or never merged: what it is merged into is not part of its branch)
     if (!head || Number((await git.run(worktree.path, ['rev-list', '--count', `HEAD..${head}`])).stdout.trim()) !== 0) {
+      this.syncHeads.delete(id);
       return false;
     }
     // Whoever finished the merge (Relay above, or the agent with its own commit, which leaves no MERGE_HEAD to look
@@ -729,9 +750,11 @@ export class Worktrees {
       }
     });
     if (left.length) {
+      this.syncHeads.delete(id);
       this.note(worktree, 'copy', 'synced', `A clash was left unsettled in ${left.join(', ')}: its markers are still in the file${left.length === 1 ? '' : 's'}`, { outcome: 'failed', ref: head.slice(0, 7) });
       return false;
     }
+    this.syncHeads.delete(id);
     const base = (await git.run(worktree.path, ['rev-parse', `${head}^{tree}`])).stdout.trim();
     if (/^[0-9a-f]{40,64}$/.test(base)) {
       this.deps.core.run('UPDATE worktrees SET base_tree = ? WHERE id = ?', base, id);
@@ -1039,6 +1062,8 @@ export class Worktrees {
       await git.run(worktree.repoRoot, ['branch', '-D', worktree.branch]);
     });
     await this.deps.changes.unpin(worktree.repoRoot, `worktrees/${id}`);
+    this.deps.changes.forget(worktree.path);
+    this.syncHeads.delete(id);
     this.deps.core.run('UPDATE worktrees SET removed_at = ? WHERE id = ?', this.deps.core.clock.now(), id);
     this.move(id, 'removed');
     this.deps.log.info('worktree.removed', { worktreeId: id, discarded: !!options.discard });
@@ -1079,9 +1104,13 @@ export class Worktrees {
       }
     });
     if (kept) {
+      this.deps.changes.forget(worktree.path);
+      this.syncHeads.delete(id);
       return;
     }
     await this.deps.changes.unpin(worktree.repoRoot, `worktrees/${id}`);
+    this.deps.changes.forget(worktree.path);
+    this.syncHeads.delete(id);
     this.deps.core.run('UPDATE worktrees SET removed_at = ? WHERE id = ?', this.deps.core.clock.now(), id);
     if (worktree.state === 'ready' || worktree.state === 'failed') {
       this.move(id, 'removed');
