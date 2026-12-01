@@ -258,6 +258,39 @@ export class Updater {
     settled();
     this.deps.log('update.ready', { version });
     this.deps.tell(this.state());
+    // (an older download this one replaces is not needed any more)
+    await this.prune(version);
+  }
+
+  /**
+   * Removes the downloads no longer needed (each is a whole Relay.app, about 260 MB): every version that is not newer
+   * than the one running (installed, or overtaken by an install from elsewhere), and, given the one now ready
+   * (`keep`), every other one too. Only folders named as a version; never update.log, the script or the lock. Nothing
+   * while an install holds the lock (its script may still be copying from one). Off the main thread's way
+   * (`fs.promises`), and never throws: a failure is logged.
+   */
+  async prune(keep?: string): Promise<void> {
+    const folder = this.deps.folder;
+    const holder = lockHolder(path.join(folder, LOCK_NAME));
+    if (holder !== undefined) {
+      this.deps.log('update.prune_skipped', { holder });
+      return;
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(folder, { withFileTypes: true });
+    } catch {
+      return; // (no downloads yet)
+    }
+    const gone = entries.filter((entry) => entry.isDirectory() && versionOf(entry.name) && entry.name !== this.ready?.version && (!newer(entry.name, this.deps.version) || (keep !== undefined && entry.name !== keep))).map((entry) => entry.name);
+    for (const name of gone) {
+      try {
+        await fs.promises.rm(path.join(folder, name), { recursive: true, force: true });
+        this.deps.log('update.pruned', { version: name });
+      } catch (error) {
+        this.deps.log('update.prune_failed', { version: name, error: String((error as Error)?.message ?? error).slice(0, 200) });
+      }
+    }
   }
 
   /**

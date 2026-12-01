@@ -118,6 +118,33 @@ suite('Updates from GitHub', () => {
     assert.deepEqual([asked, told.length], [2, 1]);
   });
 
+  test('downloads no longer needed are removed: every version not newer than the one running, and, once one is ready, every other; nothing else, and nothing while an install holds the lock', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
+    const app = (version: string) => (fs.mkdirSync(path.join(folder, version, 'Relay.app', 'Contents'), { recursive: true }), fs.writeFileSync(path.join(folder, version, 'Relay.app', 'Contents', 'Info.plist'), 'x'));
+    ['2.1.5', '2.1.7', '2.1.8'].forEach(app);
+    fs.writeFileSync(path.join(folder, 'update.log'), 'a line\n');
+    fs.writeFileSync(path.join(folder, 'swap-app.sh'), '#!/bin/sh\n');
+    fs.mkdirSync(path.join(folder, 'notes'));
+    const logged: [string, unknown][] = [];
+    const updater = new Updater({ version: '2.1.7', folder, token: async () => undefined, fetch: globalThis.fetch, tell: () => undefined, log: (event, facts) => logged.push([event, facts]) });
+    // An install under way (another Relay's app:install, or a swap still copying): nothing is touched
+    const lock = path.join(folder, 'installing.lock');
+    fs.writeFileSync(lock, `${process.pid} 0\n`);
+    await updater.prune();
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.5', '2.1.7', '2.1.8', 'installing.lock', 'notes', 'swap-app.sh', 'update.log']);
+    assert.deepEqual(logged.at(-1), ['update.prune_skipped', { holder: process.pid }]);
+    fs.rmSync(lock);
+    // At start: what is not newer than 2.1.7 goes; 2.1.8, downloaded and not yet installed, stays
+    await updater.prune();
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.8', 'notes', 'swap-app.sh', 'update.log']);
+    assert.deepEqual(logged.slice(-2), [['update.pruned', { version: '2.1.5' }], ['update.pruned', { version: '2.1.7' }]]);
+    // Once 2.1.9 is ready, the 2.1.8 it replaces goes too
+    app('2.1.9');
+    await updater.prune('2.1.9');
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['2.1.9', 'notes', 'swap-app.sh', 'update.log']);
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
   test('"Don\'t quit" after "Update to" calls the install off: its swap script is stopped and its lock let go, so a later quit swaps nothing and "Update to" works again; another install holding the lock is said, never a dead button', async () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
     const folder = path.join(work, 'updates');

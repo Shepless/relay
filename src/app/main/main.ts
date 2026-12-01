@@ -1083,6 +1083,8 @@ function checkForUpdates(): void {
     tell: () => tellUpdate(waiting),
     log: logUpdate,
   });
+  // (downloads of versions no longer needed are removed: one left by an install from elsewhere, or a swap that failed)
+  void updater.prune();
   // (the menu-bar menu gains "Check for updates" now that there is an updater to ask)
   makeTrayMenu();
   // (fast, without the owner asking: soon after start, every few minutes, and whenever the window comes to the front)
