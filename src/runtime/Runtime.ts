@@ -4,7 +4,7 @@ import { TOUCHED_NOTICE, type Touch } from '../shared/touched';
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
-import { profileEnv, profileRootOf } from './browser/agentBrowser';
+import { inside, profileEnv, profileRootOf } from './browser/agentBrowser';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { sliceKnowledge } from './slices/sliceKnowledge';
 import type { RelayActions } from './orchestration/relayActions';
@@ -493,7 +493,8 @@ export class Runtime {
     }, deps.profilesHome ? {
       home: deps.profilesHome,
       // (said in Relay's health, so a recurrence is seen)
-      leftRunning: (found) => this.health.note({ kind: 'agent_browser', severity: 'warning', what: 'A browser an agent started was still running after the agent ended. Relay ended it.', count: found.length, ids: [...new Set(found.map((browser) => browser.sessionId))] }, this.now()),
+      leftRunning: (found) => this.health.note({ kind: 'agent_browser', severity: 'warning', what: 'A browser an agent started was still running after the agent ended. Relay ended it.', count: found.length, ids: [...new Set(found.flatMap((browser) => (browser.sessionId ? [browser.sessionId] : [])))] }, this.now()),
+      ...(deps.worktreesHome ? { copies: deps.worktreesHome, copyOf: (sessionId: string) => this.copyOnlyOf(sessionId), ownCopy: (folder: string) => this.inOwnCopy(folder) } : {}),
     } : undefined);
     this.changes = new Changes(deps.git ?? new NodeGitRunner(), log, deps.recordsHome);
     this.recordsHome = deps.recordsHome;
@@ -3814,6 +3815,30 @@ export class Runtime {
     this.limitTimer = setInterval(() => void this.carryOnWhenLimitsReset().catch(() => undefined), 60_000);
     this.limitTimer.unref?.();
     return report;
+  }
+
+  /**
+   * The copy of the project a chat works in (`<relay home>/worktrees/<project>/<copy>`), when it works in one and no
+   * other live chat works there: a browser left to launchd inside it is then this chat's (`ProcessRegistry.closeSession`).
+   */
+  private copyOnlyOf(sessionId: string): string | undefined {
+    const cwd = this.journal.getSession(sessionId)?.cwd;
+    if (!cwd || !this.copiesHome || !inside(cwd, this.copiesHome)) {
+      return undefined;
+    }
+    const [project, copy] = nodePath.relative(nodePath.resolve(this.copiesHome), nodePath.resolve(cwd)).split(nodePath.sep);
+    if (!project || !copy) {
+      return undefined;
+    }
+    const folder = nodePath.join(this.copiesHome, project, copy);
+    const shared = this.journal.listSessions().some((other) => other.id !== sessionId && this.sessions.isLive(other.id) && !!other.cwd && inside(other.cwd, folder));
+    return shared ? undefined : folder;
+  }
+
+  /** Whether a folder is inside this project's copies: the folders its copies were made in, removed ones too. */
+  private inOwnCopy(folder: string): boolean {
+    const homes = new Set(this.core.all<{ path: string }>('SELECT path FROM worktrees').map((row) => nodePath.dirname(row.path)));
+    return [...homes].some((home) => !!this.copiesHome && inside(home, this.copiesHome) && inside(folder, home));
   }
 
   /**

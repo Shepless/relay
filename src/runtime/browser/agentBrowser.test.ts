@@ -1,13 +1,14 @@
 import * as assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
+import { StoreCore } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 import { NodeProcessInspector, NodeProcessSpawner, type SpawnSpec } from '../processes/ProcessSpawner';
 import { headsUpSaid, installedAppOf } from '../sessions/appHeadsUp';
 import { commandOf } from '../acp/requests/PermissionRequests';
-import { browsersIn, PROFILES_VAR, profileEnv, profileRootOf } from './agentBrowser';
+import { browsersIn, cwdsIn, inside, orphanBrowsersIn, PROFILES_VAR, profileRootOf } from './agentBrowser';
 
 const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps });
 
@@ -127,67 +128,95 @@ suite('Installed apps and agents\' browsers', () => {
     }
   });
 
-  test('ending a chat ends the browsers started from its agent, and leaves alone one without its profile root; one left running is said in Relay\'s health', async function () {
-    // (macOS only: a process's environment is read with `ps -E`, which Linux's ps does not have; Relay runs on a Mac,
-    // and the release build's tests run on the Linux home server)
+  test('ending a chat ends the browsers started from its agent, by its profile root or, left to launchd, by running in its copy; one without either is left alone, and one left running is said in Relay\'s health', async function () {
+    // (macOS only: where a process runs is read with lsof, and the release build's tests run on the Linux home server)
     if (process.platform !== 'darwin') {
       this.skip();
     }
     this.timeout(20_000);
     const world = new TestWorld();
     const fakes: ChildProcess[] = [];
+    const orphans: number[] = [];
     try {
       const home = path.join(world.dir, 'relay-home', 'agent-profiles');
       world.profilesHome = home;
+      const copies = path.join(world.dir, 'worktrees');
+      const copy = path.join(copies, 'notes-97077aa1', 'slice-03-pin-notes-f709b6');
+      const left = path.join(copies, 'notes-97077aa1', 'slice-02-edit-in-place-daad20');
+      fs.mkdirSync(copy, { recursive: true });
+      fs.mkdirSync(left, { recursive: true });
       const runtime = world.open();
-      const open = async () => ((await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir })) as { ok: true; value: Session }).value;
-      const ending = await open();
+      const open = async (cwd = world.dir) => ((await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd })) as { ok: true; value: Session }).value;
+      const ending = await open(copy);
       const staying = await open();
       // Fake browsers: plain Node, named as a browser is (never a real Chrome), each waiting until it is ended
-      const fake = (argv0: string, args: string[], env: Record<string, string> = {}) => {
-        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...args], { argv0, env: { ...process.env, ...env }, stdio: 'ignore', detached: true });
+      const fake = (argv0: string, args: string[]) => {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...args], { argv0, stdio: 'ignore', detached: true });
         fakes.push(child);
-        return child;
+        return child.pid as number;
+      };
+      // (one whose script has ended: its parent is gone, so it is launchd's, and it runs where it was started)
+      const orphan = (argv0: string, args: string[], cwd: string) => {
+        const pid = Number(execFileSync(process.execPath, ['-e', `const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...${JSON.stringify(args)}], { argv0: ${JSON.stringify(argv0)}, cwd: ${JSON.stringify(cwd)}, detached: true, stdio: 'ignore' }); c.unref(); process.stdout.write(String(c.pid));`], { encoding: 'utf8' }));
+        orphans.push(pid);
+        return pid;
+      };
+      const alive = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
       };
       const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
       const byDir = fake(chrome, ['--headless', `--user-data-dir=${path.join(profileRootOf(home, ending.id), 'shots')}`]);
-      // (one whose script put its profile elsewhere: known by the profile root it inherited from the agent)
-      const byEnv = fake('/tmp/x/chrome-headless-shell', ['--headless', '--user-data-dir=/tmp/elsewhere'], profileEnv(home, ending.id));
+      // (Antigravity's: its profile outside Relay's, its script ended; a real Chrome shows no environment to ps -E)
+      const byCopy = orphan('/tmp/x/chrome-headless-shell', ['--headless', '--user-data-dir=/tmp/ch-MYOAJh'], copy);
       const others = fake(chrome, ['--headless', `--user-data-dir=${path.join(profileRootOf(home, staying.id), 'p')}`]);
-      // (the owner's own Chrome: no profile root of an agent's)
+      // (left in another copy of this project, from the last run: ended at the next start)
+      const fromBefore = orphan(chrome, ['--headless=new', '--user-data-dir=/tmp/elsewhere'], left);
+      // (the owner's own Chrome: no profile root of an agent's, and it runs in /, whatever its parent)
       const owners = fake(chrome, ['--user-data-dir=/tmp/owners-profile']);
+      const ownersAlone = orphan(chrome, ['--user-data-dir=/tmp/owners-profile-2'], '/');
       const inspector = new NodeProcessInspector();
       const deadline = Date.now() + 5000;
-      while (inspector.browsers(home).length < 3 && Date.now() < deadline) {
+      while (inspector.browsers(home, copies).length < 4 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      assert.deepEqual(inspector.browsers(home).map((browser) => [browser.pid, browser.sessionId]).sort(), [[byDir.pid, ending.id], [byEnv.pid, ending.id], [others.pid, staying.id]].sort());
+      assert.deepEqual(inspector.browsers(home, copies).map((browser) => [browser.pid, browser.sessionId ?? browser.cwd?.replace(/^\/private/, '')]).sort(), [[byDir, ending.id], [byCopy, copy.replace(/^\/private/, '')], [others, staying.id], [fromBefore, left.replace(/^\/private/, '')]].sort());
+      assert.deepEqual(inspector.browsers(home).map((browser) => browser.pid).sort(), [byDir, others].sort(), 'by where it runs only when asked');
 
       await runtime.sessions.close(ending.id);
-      const gone = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
       const until = Date.now() + 5000;
-      while (!(gone(byDir) && gone(byEnv)) && Date.now() < until) {
+      while ((alive(byDir) || alive(byCopy)) && Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      assert.ok(gone(byDir) && gone(byEnv), 'its browsers are ended with it');
-      assert.ok(!gone(others), 'another chat\'s browser is left alone');
-      assert.ok(!gone(owners), 'and so is one the owner opened');
+      assert.ok(!alive(byDir) && !alive(byCopy), 'its browsers are ended with it');
+      assert.ok(alive(others), 'another chat\'s browser is left alone');
+      assert.ok(alive(fromBefore), 'and one in another copy');
+      assert.ok(alive(owners) && alive(ownersAlone), 'and so are the ones the owner opened');
       const health = runtime.health.check(world.time);
       assert.deepEqual(health.filter((finding) => finding.kind === 'agent_browser').map((finding) => [finding.severity, finding.count]), [['warning', 2]]);
 
-      // At the next start, what an agent of this project left is ended too
+      // At the next start, what an agent of this project left is ended too: by its profile root, or in one of its copies
+      const raw = new StoreCore({ path: world.storePath });
+      raw.run(`INSERT INTO worktrees (id, repo_root, path, branch, base_commit, state, step, created_at, removed_at) VALUES ('w-2', ?, ?, 'relay/slice-02', 'abc', 'removed', 'removed', 1, 2)`, world.dir, left);
+      raw.close();
+      fs.rmSync(left, { recursive: true, force: true });
       const next = world.open();
       await next.start();
       const after = Date.now() + 5000;
-      while (!gone(others) && Date.now() < after) {
+      while ((alive(others) || alive(fromBefore)) && Date.now() < after) {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      assert.ok(gone(others), 'left from the last run: ended at the start');
-      assert.ok(!gone(owners), 'the owner\'s still left alone');
+      assert.ok(!alive(others), 'left from the last run: ended at the start');
+      assert.ok(!alive(fromBefore), 'and one left in a copy of this project\'s, removed since');
+      assert.ok(alive(owners) && alive(ownersAlone), 'the owner\'s still left alone');
     } finally {
-      for (const child of fakes) {
+      for (const pid of [...fakes.map((child) => child.pid as number), ...orphans]) {
         try {
-          process.kill(child.pid as number, 'SIGKILL');
+          process.kill(pid, 'SIGKILL');
         } catch {
           // (ended)
         }
@@ -196,22 +225,30 @@ suite('Installed apps and agents\' browsers', () => {
     }
   });
 
-  test('the browsers in a process listing are found by an agent\'s profile root, the program told apart from its arguments', () => {
+  test('the browsers in a process listing are found by an agent\'s profile root, the program told apart from its arguments; those left to launchd are looked at by where they run', () => {
     const home = '/Users/me/.relay/agent-profiles';
     const listing = [
-      `  101 Mon Nov 30 19:25:16 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=/var/folders/x/puppeteer_dev_chrome_profile-1 HOME=/Users/me ${PROFILES_VAR}=${home}/s-1 PATH=/usr/bin`,
-      `  102 Mon Nov 30 19:25:16 2026     /Users/me/Library/Caches/ms-playwright/chromium_headless_shell-1148/chrome-mac/headless_shell --headless --user-data-dir=${home}/s-2/a`,
-      `  103 Mon Nov 30 19:25:16 2026     /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer --user-data-dir=${home}/s-2/a`,
-      '  104 Mon Nov 30 08:00:00 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome HOME=/Users/me',
-      `  105 Mon Nov 30 19:25:16 2026     node vite.js ${PROFILES_VAR}=${home}/s-1`,
+      '  101     1 Mon Nov 30 19:25:16 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=/var/folders/x/puppeteer_dev_chrome_profile-1',
+      `  102   500 Mon Nov 30 19:25:16 2026     /Users/me/Library/Caches/ms-playwright/chromium_headless_shell-1148/chrome-mac/headless_shell --headless --user-data-dir=${home}/s-2/a`,
+      `  103   102 Mon Nov 30 19:25:16 2026     /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer --user-data-dir=${home}/s-2/a`,
+      '  104     1 Mon Nov 30 08:00:00 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      `  105   500 Mon Nov 30 19:25:16 2026     node vite.js --user-data-dir=${home}/s-1`,
+      '  106   500 Mon Nov 30 19:25:16 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --user-data-dir=/tmp/x',
+      `  107     1 Mon Nov 30 19:25:16 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --user-data-dir=${home}/s-3/p`,
     ].join('\n');
     assert.deepEqual(
       browsersIn(listing, home).map((found) => [found.pid, found.sessionId]),
       [
-        [101, 's-1'],
         [102, 's-2'],
+        [107, 's-3'],
       ],
-      "the owner's own Chrome (104), a helper (103) and a dev server (105) are never taken",
+      'a helper (103) and a dev server (105) are never taken',
+    );
+    assert.deepEqual(orphanBrowsersIn(listing, home).map((found) => found.pid), [101, 104], 'launchd\'s, with no profile root: where they run decides (one under a process, 106, is that process\'s)');
+    assert.deepEqual([...cwdsIn('p101\nfcwd\nn/Users/me/.relay/worktrees/notes-1/slice-03\np104\nfcwd\nn/\n')], [[101, '/Users/me/.relay/worktrees/notes-1/slice-03'], [104, '/']]);
+    assert.deepEqual(
+      [inside('/Users/me/.relay/worktrees/notes-1/slice-03/web', '/Users/me/.relay/worktrees'), inside('/', '/Users/me/.relay/worktrees'), inside('/Users/me/.relay/worktrees-old', '/Users/me/.relay/worktrees'), inside('/private/var/folders/a/b', '/var/folders/a')],
+      [true, false, false, true],
     );
   });
 });
