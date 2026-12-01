@@ -15,8 +15,48 @@ export interface ProjectEntry {
   addedAt: number;
 }
 
+/**
+ * Canonicalizes a project path through symlinks (falling back to the deepest existing ancestor so adding a
+ * not-yet-created path and re-adding it after creation produce the exact same id).
+ */
+export function canonicalProjectRoot(root: string): string {
+  const resolved = path.resolve(root);
+  const missing: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cursor);
+      return missing.length ? path.join(real, ...missing.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      missing.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+/** Writes a file atomically via a sibling temp file and rename, so concurrent readers never see partial JSON. */
+function writeAtomic(file: string, content: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // (temp file was never created or already removed)
+    }
+    throw error;
+  }
+}
+
 export function projectId(root: string): string {
-  return crypto.createHash('sha1').update(path.resolve(root)).digest('hex').slice(0, 12);
+  return crypto.createHash('sha1').update(canonicalProjectRoot(root)).digest('hex').slice(0, 12);
 }
 
 /** `~/.relay/projects/<id>/`: the project's store, log, lock, backups and records. */
@@ -37,15 +77,15 @@ export function listProjects(): ProjectEntry[] {
 
 /** Adds a project (once: adding the same folder again returns the entry it already has). */
 export function addProject(root: string, now = Date.now()): ProjectEntry {
-  const resolved = path.resolve(root);
+  const resolved = canonicalProjectRoot(root);
+  const id = projectId(resolved);
   const list = listProjects();
-  const known = list.find((entry) => entry.root === resolved);
+  const known = list.find((entry) => entry.id === id || canonicalProjectRoot(entry.root) === resolved);
   if (known) {
     return known;
   }
-  const entry: ProjectEntry = { id: projectId(resolved), root: resolved, name: path.basename(resolved), addedAt: now };
-  fs.mkdirSync(path.dirname(listPath()), { recursive: true });
-  fs.writeFileSync(listPath(), JSON.stringify([...list, entry], null, 2));
+  const entry: ProjectEntry = { id, root: resolved, name: path.basename(resolved), addedAt: now };
+  writeAtomic(listPath(), JSON.stringify([...list, entry], null, 2));
   // (a folder removed with its data kept is the same project again: its data is found by its id, the folder's)
   forgetRemoved(entry.id);
   return entry;
@@ -61,7 +101,7 @@ export function removeProject(id: string): ProjectEntry | undefined {
   if (!gone) {
     return undefined;
   }
-  fs.writeFileSync(listPath(), JSON.stringify(list.filter((entry) => entry.id !== id), null, 2));
+  writeAtomic(listPath(), JSON.stringify(list.filter((entry) => entry.id !== id), null, 2));
   return gone;
 }
 
@@ -84,8 +124,7 @@ export function removedProjects(): ProjectEntry[] {
 }
 
 function writeRemoved(list: ProjectEntry[]): void {
-  fs.mkdirSync(path.dirname(removedPath()), { recursive: true });
-  fs.writeFileSync(removedPath(), JSON.stringify(list, null, 2));
+  writeAtomic(removedPath(), JSON.stringify(list, null, 2));
 }
 
 /** A project removed with its data kept: listed to be added again. */
@@ -140,8 +179,7 @@ export function windowPlace(projects: ProjectEntry[]): WindowPlace {
 
 export function saveWindowPlace(place: WindowPlace): void {
   try {
-    fs.mkdirSync(path.dirname(placePath()), { recursive: true });
-    fs.writeFileSync(placePath(), JSON.stringify(place));
+    writeAtomic(placePath(), JSON.stringify(place));
   } catch {
     // (where the window was is a convenience: Relay opens on the first project without it)
   }

@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -88,8 +89,16 @@ export function clean(target: string): string {
  */
 export function sealedPage(page: string, rules: string): string {
   const own = page.replace(/<meta[^>]+http-equiv\s*=\s*["']?refresh[^>]*>/gi, '');
-  const opening = /<head(\s[^>]*)?>/i;
-  return opening.test(own) ? own.replace(opening, (found) => `${found}${rules}`) : `<!doctype html><html><head>${rules}</head><body>${own}</body></html>`;
+  // Skip HTML comments and raw-text elements so `<!-- <head> -->` cannot trap the injected CSP/guard.
+  const token = /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|(<head(?:[\s/][^>]*)?>)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = token.exec(own)) !== null) {
+    if (match[2]) {
+      const at = match.index + match[0].length;
+      return `${own.slice(0, at)}${rules}${own.slice(at)}`;
+    }
+  }
+  return `<!doctype html><html><head>${rules}</head><body>${own}</body></html>`;
 }
 
 const MIME: Record<string, string> = {
@@ -97,32 +106,89 @@ const MIME: Record<string, string> = {
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
 };
+const STYLE_EXT: ReadonlySet<string> = new Set(['.css']);
+const SCRIPT_EXT: ReadonlySet<string> = new Set(['.js', '.mjs']);
+const MEDIA_EXT: ReadonlySet<string> = new Set(Object.keys(MIME));
 /** A file the page uses is put inside it up to this size; a larger one is left out (the page still shows). */
 const INLINE_MAX = 8 * 1024 * 1024;
 
 /** A link to one of the page's own files (not the web, not data, not an anchor). */
 const local = (ref: string) => !!ref && !/^([a-z][\w+.-]*:|\/\/|#)/i.test(ref);
 
+/** Whether `target` stays inside `root` (exact match or descendant, never escaping via `..`). */
+export function isWithinRoot(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** Whether a reference is absolute (leading slash/backslash or Windows drive letter). */
+function isAbsoluteRef(ref: string): boolean {
+  return /^(?:[\\/]|[a-z]:)/i.test(ref) || path.isAbsolute(ref) || path.win32.isAbsolute(ref);
+}
+
+/**
+ * Reads a preview asset on disk only when its canonical real path (following symlinks) stays inside the canonical
+ * real path of `allowedRoot`. Rejects directories, symlink escapes, oversized files, and unreadable paths.
+ */
+export function readContainedAsset(allowedRoot: string): (asset: string) => Buffer | undefined {
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(allowedRoot);
+  } catch {
+    return () => undefined;
+  }
+  return (asset: string) => {
+    try {
+      const realAsset = fs.realpathSync(asset);
+      if (!isWithinRoot(realRoot, realAsset)) {
+        return undefined;
+      }
+      const stat = fs.statSync(realAsset);
+      if (!stat.isFile() || stat.size > INLINE_MAX) {
+        return undefined;
+      }
+      return fs.readFileSync(realAsset);
+    } catch {
+      return undefined;
+    }
+  };
+}
+
 /**
  * An agent's web page with its own files put inside it: stylesheets and scripts inline, pictures, fonts
  * and media as data. A page shown sealed off can load nothing from outside itself, so what it needs of
- * its own goes in with it. `read` gives a file's bytes (or nothing), from a path relative to the page.
+ * its own goes in with it. `read` gives a file's bytes (or nothing), from a path relative to the page;
+ * every resolved asset must stay inside `rootDir` (by default `dir`) and match its tag's allowed extensions.
  */
-export function inlineAssets(page: string, dir: string, read: (file: string) => Buffer | undefined): string {
-  const fetch = (ref: string, from: string) => {
-    const clean = ref.replace(/[?#].*$/, '');
-    let decoded = clean;
+export function inlineAssets(page: string, dir: string, read: (file: string) => Buffer | undefined, rootDir: string = dir): string {
+  const baseDir = path.resolve(dir);
+  const allowedRoot = path.resolve(rootDir);
+  const fetch = (ref: string, from: string, extensions: ReadonlySet<string>) => {
+    const stripped = ref.trim().replace(/[?#].*$/, '');
+    if (!stripped || stripped.includes('\0') || isAbsoluteRef(stripped)) {
+      return undefined;
+    }
+    let decoded = stripped;
     try {
-      decoded = decodeURIComponent(clean);
+      decoded = decodeURIComponent(stripped);
     } catch {
       // (kept as written)
     }
+    if (!decoded || decoded.includes('\0') || isAbsoluteRef(decoded)) {
+      return undefined;
+    }
     const file = path.resolve(from, decoded);
+    if (!isWithinRoot(allowedRoot, file)) {
+      return undefined;
+    }
+    if (!extensions.has(path.extname(file).toLowerCase())) {
+      return undefined;
+    }
     const bytes = read(file);
     return bytes && bytes.length <= INLINE_MAX ? { file, bytes } : undefined;
   };
   const dataOf = (ref: string, from: string) => {
-    const found = local(ref) ? fetch(ref, from) : undefined;
+    const found = local(ref) ? fetch(ref, from, MEDIA_EXT) : undefined;
     const mime = found && MIME[path.extname(found.file).toLowerCase()];
     return found && mime ? `data:${mime};base64,${found.bytes.toString('base64')}` : undefined;
   };
@@ -139,19 +205,19 @@ export function inlineAssets(page: string, dir: string, read: (file: string) => 
     if (!/stylesheet/i.test(rel) || !local(ref)) {
       return tag;
     }
-    const found = fetch(ref, dir);
+    const found = fetch(ref, baseDir, STYLE_EXT);
     return found ? `<style>${css(found.bytes.toString('utf8'), path.dirname(found.file)).replace(/<\/style/gi, '<\\/style')}</style>` : tag;
   });
   out = out.replace(/<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, (tag, before: string, ref: string, after: string) => {
-    const found = local(ref) ? fetch(ref, dir) : undefined;
+    const found = local(ref) ? fetch(ref, baseDir, SCRIPT_EXT) : undefined;
     const attributes = `${before} ${after}`.replace(/\s+/g, ' ').trim();
     return found ? `<script${attributes ? ` ${attributes}` : ''}>${found.bytes.toString('utf8').replace(/<\/script/gi, '<\\/script')}</script>` : tag;
   });
   out = out.replace(/(<(?:img|source|video|audio|input)\b[^>]*?\b(?:src|poster)\s*=\s*)(["'])([^"']+)\2/gi, (tag, start: string, quote: string, ref: string) => {
-    const data = dataOf(ref, dir);
+    const data = dataOf(ref, baseDir);
     return data ? `${start}${quote}${data}${quote}` : tag;
   });
-  out = out.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_tag, open: string, text: string, close: string) => `${open}${css(text, dir)}${close}`);
+  out = out.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_tag, open: string, text: string, close: string) => `${open}${css(text, baseDir)}${close}`);
   return out;
 }
 

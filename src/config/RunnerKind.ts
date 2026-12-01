@@ -20,11 +20,28 @@ export function runnerKind(name: string, reportedName?: string): RunnerKind {
   return 'other';
 }
 
-/** The provider's own CLI to sign in with (Claude Code's agent adapter signs in through `claude`). */
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The provider's own CLI to sign in with (Claude Code's agent adapter signs in through `claude`). Empty when `name` is not a configured runner or has an unsafe command. */
 export function signInCli(name: string): string {
   const config = getAgentConfigs()[name];
-  if (config?.args?.some(a => /claude-agent-acp/.test(a))) { return 'claude'; }
+  if (!config) {
+    return '';
+  }
+  if (config.args?.some(a => /claude-agent-acp/.test(a))) { return 'claude'; }
   // (Codex's adapter signs in through the `codex` CLI)
-  if (config?.args?.some(a => /codex-acp/.test(a))) { return 'codex login'; }
-  return config?.command ?? name;
+  if (config.args?.some(a => /codex-acp/.test(a))) { return 'codex login'; }
+  const command = config.command?.trim() ?? '';
+  if (!command || hasControlChars(command) || /[;&|`$<>\\'"()]/.test(command)) {
+    return '';
+  }
+  return command;
 }

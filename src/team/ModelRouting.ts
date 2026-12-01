@@ -1,4 +1,4 @@
-import type { UsageLimit } from '../core/AgentStatus';
+import type { UsageLimit } from '../shared/contracts/usage';
 import { parseName } from '../config/AgentNames';
 
 /**

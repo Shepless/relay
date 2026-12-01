@@ -46,14 +46,16 @@ ipcRenderer.on('relay-projects', (_event, value: unknown) => {
 const projectPorts = new Map<string, { port?: MessagePort; queued: unknown[]; handlers: Set<(data: unknown) => void> }>();
 ipcRenderer.on('relay-project-port', (event, id: string) => {
   const line = projectPorts.get(id);
-  const port = event.ports[0];
-  if (!line || !port) {
+  const incoming = event.ports[0];
+  if (!line || !incoming) {
+    incoming?.close();
     return;
   }
-  line.port = port;
-  port.onmessage = (message) => line.handlers.forEach((handler) => handler(message.data));
+  line.port?.close();
+  line.port = incoming;
+  incoming.onmessage = (message) => line.handlers.forEach((handler) => handler(message.data));
   for (const message of line.queued.splice(0)) {
-    port.postMessage(message);
+    incoming.postMessage(message);
   }
 });
 
@@ -135,6 +137,15 @@ contextBridge.exposeInMainWorld('relayApp', {
         },
         onMessage(handler: (data: unknown) => void) {
           mine.handlers.add(handler);
+        },
+        close() {
+          mine.port?.close();
+          mine.port = undefined;
+          mine.queued.length = 0;
+          mine.handlers.clear();
+          if (projectPorts.get(id) === mine) {
+            projectPorts.delete(id);
+          }
         },
         getState: () => null,
         setState: () => undefined,

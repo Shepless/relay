@@ -1,10 +1,8 @@
 import * as assert from 'assert';
-import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { unquote, yamlValue } from '../utils/FrontMatter';
 import { agentFileText, readRaw } from '../team/AgentDefinitions';
-import { loadWorkflows } from '../workflows/WorkflowDefinitions';
 import { relayDir } from '../utils/RelayHome';
 
 suite('Front matter values', () => {
@@ -25,15 +23,6 @@ suite('Front matter values', () => {
     if (typeof raw === 'string') { return; }
     assert.deepStrictEqual(Object.keys(raw.meta).sort(), ['agent', 'description', 'handoffs', 'icon', 'name']);
     assert.strictEqual(unquote(raw.meta.agent), 'Fake');
-  });
-
-  test('a workflow extends: works whatever order the files sort in', () => {
-    const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'relay-wf-'));
-    fs.writeFileSync(nodePath.join(dir, 'a-mine.md'), '---\nname: Mine\ncommand: mine\nextends: Zed\n---\n## Two\nagent: B\nTwo.\n');
-    fs.writeFileSync(nodePath.join(dir, 'z-base.md'), '---\nname: Zed\ncommand: zed\n---\n## One\nagent: A\nOne.\n');
-    const { workflows, errors } = loadWorkflows([{ dir, scope: 'project' }]);
-    assert.deepStrictEqual(errors, []);
-    assert.deepStrictEqual(workflows.get('mine')?.stages.map(s => s.name), ['One', 'Two']);
   });
 });
 

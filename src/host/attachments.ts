@@ -27,7 +27,11 @@ export function attach(input: { paths?: string[]; data?: { name: string; data: s
     prune(saveDir);
   }
   for (const file of input.paths ?? []) {
-    const name = path.basename(file);
+    const name = path.basename(file) || 'attachment';
+    if (!file || file.includes('\0')) {
+      out.skipped.push(`${name} (not found)`);
+      continue;
+    }
     let stat: fs.Stats;
     try {
       stat = fs.statSync(file);
@@ -35,9 +39,23 @@ export function attach(input: { paths?: string[]; data?: { name: string; data: s
       out.skipped.push(`${name} (not found)`);
       continue;
     }
+    if (!stat.isFile()) {
+      out.skipped.push(`${name} (a folder, or not a file)`);
+      continue;
+    }
+    try {
+      fs.accessSync(file, fs.constants.R_OK);
+    } catch {
+      out.skipped.push(`${name} (could not be read)`);
+      continue;
+    }
     const mimeType = PICTURES[path.extname(file).toLowerCase()];
-    if (mimeType && stat.isFile() && stat.size <= PICTURE_MAX) {
-      out.images.push({ mimeType, data: fs.readFileSync(file).toString('base64'), name });
+    if (mimeType && stat.size <= PICTURE_MAX) {
+      try {
+        out.images.push({ mimeType, data: fs.readFileSync(file).toString('base64'), name });
+      } catch {
+        out.skipped.push(`${name} (could not be read)`);
+      }
     } else {
       out.files.push({ path: file, name });
     }

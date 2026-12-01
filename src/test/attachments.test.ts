@@ -32,4 +32,13 @@ suite('Attaching files to a message', () => {
     const out = attach({ data: [{ name: 'designs', data: '' }] }, path.join(dir, 'saved'));
     assert.deepStrictEqual([out.files, out.images, out.skipped], [[], [], ['designs (a folder, or empty)']]);
   });
+
+  test('a folder or unreadable path passed in paths is skipped cleanly instead of throwing or attaching', () => {
+    const sub = path.join(dir, 'folder');
+    fs.mkdirSync(sub);
+    const out = attach({ paths: [sub, 'bad\0path.png'] }, path.join(dir, 'saved'));
+    assert.deepStrictEqual(out.files, []);
+    assert.deepStrictEqual(out.images, []);
+    assert.deepStrictEqual(out.skipped, ['folder (a folder, or not a file)', 'bad\0path.png (not found)']);
+  });
 });

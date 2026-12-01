@@ -45,6 +45,9 @@ export function vscodeHostEnv(context: vscode.ExtensionContext, openChat: (sessi
     openSettings: async (section) =>
       void (section === 'agents' ? await vscode.commands.executeCommand('workbench.action.openSettingsJson', { revealSetting: { key: 'relay.agents' } }) : await vscode.commands.executeCommand('workbench.action.openSettings', 'relay.knowledge')),
     runInTerminal(title, command) {
+      if (!command.trim()) {
+        return;
+      }
       const terminal = vscode.window.createTerminal({ name: title });
       terminal.show();
       terminal.sendText(command, false);

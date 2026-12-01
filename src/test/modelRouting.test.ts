@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import { blockingLimit, chooseRoute, describeSkip, executionRoutes, limitsFor, parseRoute, routeEntry, routeOrder, words, type Route } from '../team/ModelRouting';
-import type { UsageLimit } from '../core/AgentStatus';
+import type { UsageLimit } from '../shared/contracts/usage';
 
 const set = (...texts: string[]) => new Set(texts.flatMap(words));
 const claudeRunner = set('fable', 'Claude Fable 5.2', 'opus', 'Claude Opus 5.5', 'sonnet', 'haiku', 'anthropic');

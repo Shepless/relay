@@ -1,7 +1,7 @@
 import type { Plan } from '../shared/contracts/plan';
 import { randomBytes } from 'node:crypto';
 import { attach as attachFiles } from './attachments';
-import { PAGE_GUARD, clean, inlineAssets, sealedPage } from './previewPage';
+import { PAGE_GUARD, clean, inlineAssets, readContainedAsset, sealedPage } from './previewPage';
 import { kindOf } from './viewer';
 import { viewerFiles } from '../plan/viewerFiles';
 import { screenViews } from '../plan/views';
@@ -521,14 +521,9 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       // Nothing leaves it: no web links followed, no windows opened, no page reloading itself somewhere else
       const guard = PAGE_GUARD;
       // (its own files go in with it: a sealed frame can load nothing from outside itself)
+      const previewDir = path.dirname(file);
       const inner = sealedPage(
-        inlineAssets(page, path.dirname(file), (asset) => {
-          try {
-            return fs.statSync(asset).isFile() ? fs.readFileSync(asset) : undefined;
-          } catch {
-            return undefined;
-          }
-        }),
+        inlineAssets(page, previewDir, readContainedAsset(previewDir), previewDir),
         `${head}${guard}`,
       );
       const where = files.whereOf(file);

@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import type { UsageLimit } from '../core/AgentStatus';
+import type { UsageLimit } from '../shared/contracts/usage';
 import { describeSkip, effortAtLeast, executionRoutes, formatSessionModelLabel, isFastTierModel, modelProviderOf, planEnsembleRoutes, planRoute, Route, runWithRateLimitRetry } from '../team/ModelRouting';
 
 const free = () => undefined;

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
 import { addProject, forgetProjectData, listProjects, projectHome, projectId, rememberRemoved, removedProjects, removeProject, saveWindowPlace, windowPlace, type ProjectEntry, type WindowPlace } from '../projectList';
@@ -8,6 +8,9 @@ import { BUSY_ANSWER_MS, midStepOf, QuitWaiter, type EngineAnswer, type MidStep 
 import { UPDATE_SCHEDULE, Updater, type UpdateState } from './updater';
 import { keepOffKeychain } from './keychain';
 import { liveNeeds } from './needs';
+import { ReadingsCache, type CachedReading } from './readingsCache';
+import { relayFileCorsDecision, resolveRelayFile } from './relayFile';
+import { captureShellEnvAsync, fallbackShellEnv, readCachedShellEnv, writeCachedShellEnv } from './shellEnv';
 import { warmToClose, type WarmChat } from '../warmChats';
 import { runsAtOnce, SlotQueue } from '../../runtime/core/testSlots';
 import { parseJsonc } from '../engine/jsonc';
@@ -55,14 +58,41 @@ const testSlots = new SlotQueue(() => {
     return runsAtOnce(undefined);
   }
 });
-/** Each engine's place in that queue: a number of its own, so its runs are told apart from another engine's. */
+/** Each engine's place in that queue: a monotonic number of its own, so its runs are told apart from another engine's. */
+let nextSlotPlace = 1;
 const slotPlaces = new Map<Engine, string>();
 const slotPlace = (engine: Engine): string => {
-  if (!slotPlaces.has(engine)) {
-    slotPlaces.set(engine, `${slotPlaces.size + 1}`);
+  let place = slotPlaces.get(engine);
+  if (!place) {
+    place = `${nextSlotPlace++}`;
+    slotPlaces.set(engine, place);
   }
-  return slotPlaces.get(engine) as string;
+  return place;
 };
+
+/** Posts a message to a live engine process, returning false if it has already exited. */
+function sendToEngine(one: Engine | undefined, message: unknown): boolean {
+  if (!one || one.child.pid === undefined) {
+    return false;
+  }
+  try {
+    one.child.postMessage(message);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `text` contains any ASCII control character (`\r`, `\n`, `\0`, etc.). */
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
 /** What the window shows (a project's id, or 'all'), and the project it talks to: the one shown, or the last one. */
 let place: WindowPlace = { shown: 'all', project: null };
 const focused = (): Engine | undefined => engines.get(place.project ?? '');
@@ -82,8 +112,8 @@ const THEMES = ['original', 'graphite', 'midnight', 'carbon'];
 function startingTheme(): string {
   try {
     const home = process.env.RELAY_HOME ?? path.join(app.getPath('home'), '.relay');
-    const chosen = (JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')) as { theme?: unknown }).theme;
-    return THEMES.includes(chosen as string) ? (chosen as string) : 'original';
+    const chosen = (parseJsonc(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')) as { theme?: unknown } | null)?.theme;
+    return typeof chosen === 'string' && THEMES.includes(chosen) ? chosen : 'original';
   } catch {
     return 'original';
   }
@@ -99,10 +129,11 @@ const BACKGROUND: Record<string, string> = { original: '#181818', graphite: '#14
 protocol.registerSchemesAsPrivileged([{ scheme: 'relay-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
 
 /** The page the window loads: today's app bundle, booted on the Relay window's route. */
+const pageFilePath = () => path.join(app.getPath('userData'), 'page', 'index.html');
 function writePage(): string {
   const media = path.join(root, 'dist', 'app');
   const icons = path.join(root, 'resources', 'codicons', 'codicon.css');
-  const url = (file: string) => new URL(`file://${file}`).href;
+  const url = (file: string) => pathToFileURL(file).href;
   const open = opening ?? (firstPage && process.env.RELAY_APP_OPEN !== 'all' ? process.env.RELAY_APP_OPEN : undefined);
   opening = undefined;
   firstPage = false;
@@ -127,7 +158,7 @@ function writePage(): string {
 </body>
 </html>`;
   // (in this app's own folder: the installed Relay and a development run never share it)
-  const file = path.join(app.getPath('userData'), 'page', 'index.html');
+  const file = pageFilePath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, html);
   return file;
@@ -145,11 +176,11 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     showTitle();
     tellProjects();
     // (what the other projects already read, for this one to show at once; then who reads for all)
-    for (const reading of readings.values()) {
-      from.child.postMessage({ type: 'reading', reading });
+    for (const reading of readings.replay()) {
+      sendToEngine(from, { type: 'reading', reading });
     }
     if (reader && reader !== from) {
-      from.child.postMessage({ type: 'reader', reader: false });
+      sendToEngine(from, { type: 'reader', reader: false });
     }
     tellAttended(from);
     tellShown(from);
@@ -183,15 +214,18 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     const keys = new Map([...warm].map(([engine], n) => [String(n), engine]));
     const close = warmToClose(new Map([...warm].map(([, chats], n) => [String(n), chats])));
     for (const [key, ids] of close) {
-      keys.get(key)?.child.postMessage({ type: 'closeWarm', ids });
-      warm.set(keys.get(key) as Engine, (warm.get(keys.get(key) as Engine) ?? []).filter((chat) => !ids.includes(chat.id)));
+      const target = keys.get(key);
+      sendToEngine(target, { type: 'closeWarm', ids });
+      if (target) {
+        warm.set(target, (warm.get(target) ?? []).filter((chat) => !ids.includes(chat.id)));
+      }
     }
   } else if (message?.type === 'testSlot' && typeof message.id === 'number') {
     // The app's one limit on Relay's own test runs at once (`SlotQueue`): first asked, first served, across every project
     const asked = message as { id: number; op?: unknown; label?: unknown };
     const key = `${slotPlace(from)}:${asked.id}`;
     if (asked.op === 'take') {
-      testSlots.take(key, String(asked.label ?? 'another test run'), from.entry?.name ?? '', () => from.child.postMessage({ type: 'testSlot', id: asked.id, granted: true }), (behind) => from.child.postMessage({ type: 'testSlot', id: asked.id, behind }), slotPlace(from));
+      testSlots.take(key, String(asked.label ?? 'another test run'), from.entry?.name ?? '', () => sendToEngine(from, { type: 'testSlot', id: asked.id, granted: true }), (behind) => sendToEngine(from, { type: 'testSlot', id: asked.id, behind }), slotPlace(from));
     } else if (asked.op === 'give') {
       testSlots.give(key);
     }
@@ -248,14 +282,20 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
     const options: Electron.OpenDialogOptions = { title: 'Attach files', buttonLabel: 'Attach', properties: ['openFile', 'multiSelections'], defaultPath: typeof message.cwd === 'string' ? message.cwd : undefined };
     void (window ? dialog.showOpenDialog(window, options) : dialog.showOpenDialog(options)).then(
-      (picked) => from.child.postMessage({ type: 'mainAnswer', id, value: picked.canceled ? [] : picked.filePaths }),
-      () => from.child.postMessage({ type: 'mainAnswer', id, value: [] }),
+      (picked) => sendToEngine(from, { type: 'mainAnswer', id, value: picked.canceled ? [] : picked.filePaths }),
+      () => sendToEngine(from, { type: 'mainAnswer', id, value: [] }),
     );
   } else if (message?.type === 'terminal' && typeof message.command === 'string' && typeof message.cwd === 'string') {
     // Signing in to an AI tool: Terminal opens in the project's folder and runs the tool's own sign-in command
-    const quoted = (text: string) => text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const script = `cd '${message.cwd.replace(/'/g, "'\\''")}' && ${message.command}`;
-    execFile('osascript', ['-e', `tell application "Terminal" to do script "${quoted(script)}"`, '-e', 'tell application "Terminal" to activate'], () => undefined);
+    const cmd = message.command.trim();
+    if (cmd && path.isAbsolute(message.cwd) && !hasControlChars(cmd) && !hasControlChars(message.cwd)) {
+      const script = `cd -- '${message.cwd.replace(/'/g, "'\\''")}' && ${cmd}`;
+      execFile(
+        'osascript',
+        ['-e', 'on run {cmd}', '-e', 'tell application "Terminal" to do script cmd', '-e', 'tell application "Terminal" to activate', '-e', 'end run', '--', script],
+        () => undefined,
+      );
+    }
   }
 }
 
@@ -265,7 +305,7 @@ function doForEngine(message: EngineMessage, from: Engine): void {
  * each is kept here for an engine that starts later.
  */
 let reader: Engine | undefined;
-const readings = new Map<string, unknown>();
+const readings = new ReadingsCache();
 function chooseReader(): void {
   const first = reader?.up && [...engines.values()].includes(reader)
     ? reader
@@ -278,7 +318,7 @@ function chooseReader(): void {
   reader = first;
   for (const one of engines.values()) {
     if (one.up) {
-      one.child.postMessage({ type: 'reader', reader: one === reader });
+      sendToEngine(one, { type: 'reader', reader: one === reader });
     }
   }
 }
@@ -293,11 +333,11 @@ function tellAttended(to?: Engine): void {
     attended = now;
     for (const one of engines.values()) {
       if (one.up && one !== to) {
-        one.child.postMessage({ type: 'attended', attended: now });
+        sendToEngine(one, { type: 'attended', attended: now });
       }
     }
   }
-  to?.child.postMessage({ type: 'attended', attended: now });
+  sendToEngine(to, { type: 'attended', attended: now });
 }
 /**
  * Whether a window is shown (visible, not in the Dock), whatever the agents are doing: the engines keep a window's
@@ -312,17 +352,17 @@ function tellShown(to?: Engine): void {
     shownNow = now;
     for (const one of engines.values()) {
       if (one.up && one !== to) {
-        one.child.postMessage({ type: 'shown', shown: now });
+        sendToEngine(one, { type: 'shown', shown: now });
       }
     }
   }
-  to?.child.postMessage({ type: 'shown', shown: now });
+  sendToEngine(to, { type: 'shown', shown: now });
 }
-function shareReading(reading: { kind?: unknown; runnerKind?: unknown; name?: unknown }, from: Engine): void {
-  readings.set(`${String(reading.kind)}:${String(reading.runnerKind ?? reading.name)}`, reading);
+function shareReading(reading: CachedReading, from: Engine): void {
+  readings.record(reading);
   for (const one of engines.values()) {
     if (one !== from && one.up) {
-      one.child.postMessage({ type: 'reading', reading });
+      sendToEngine(one, { type: 'reading', reading });
     }
   }
 }
@@ -341,11 +381,29 @@ async function takeOut(one: Engine, deleteData = false, said?: string): Promise<
   // (out of the map first: its exit is not taken for a crash to restart)
   engines.delete(entry.id);
   recountNeeds();
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => (one.child.kill(), resolve()), 10_000);
-    one.child.once('exit', () => (clearTimeout(timer), resolve()));
-    one.child.postMessage({ type: 'quit' });
-  });
+  if (one.child.pid !== undefined) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        try {
+          one.child.kill();
+        } catch {
+          // (already gone)
+        }
+        resolve();
+      }, 10_000);
+      one.child.once('exit', () => (clearTimeout(timer), resolve()));
+      if (!sendToEngine(one, { type: 'quit' })) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  }
+  warm.delete(one);
+  const hadSlot = slotPlaces.get(one);
+  if (hadSlot) {
+    testSlots.drop(hadSlot);
+    slotPlaces.delete(one);
+  }
   removeProject(entry.id);
   // (Relay's data for it goes only now, with its engine gone; kept, it is listed to be added again)
   if (deleteData) {
@@ -400,7 +458,11 @@ function startEngine(entry: ProjectEntry | null, /** A folder the owner has just
   child.on('exit', (code) => {
     // (what it kept warm went with it, and the test slots it held or waited for)
     warm.delete(one);
-    testSlots.drop(slotPlace(one));
+    const hadSlot = slotPlaces.get(one);
+    if (hadSlot) {
+      testSlots.drop(hadSlot);
+      slotPlaces.delete(one);
+    }
     if (engines.get(key) !== one || quitting) {
       return;
     }
@@ -513,32 +575,35 @@ const relayHome = () => process.env.RELAY_HOME ?? path.join(app.getPath('home'),
 
 /**
  * The owner's login-shell environment. An app opened from the Dock or at log-in gets a bare PATH, without Homebrew,
- * npx or the AI tools' commands; the engine and everything it starts are given the shell's own, read once at start
- * (5 seconds at most). A run from a terminal already has it.
+ * npx or the AI tools' commands; the engine and everything it starts are given the shell's own. A fresh cache in
+ * `~/.relay/shell-env.json` loads immediately without blocking startup and refreshes asynchronously in the background.
+ * On first launch (no cache yet), it captures asynchronously with a 5-second bound. A run from a terminal already has it.
  */
 let shellEnv: Record<string, string> = {};
-function readShellEnv(): void {
+async function readShellEnv(): Promise<void> {
   if (!app.isPackaged) {
     return;
   }
-  try {
-    const shell = process.env.SHELL || '/bin/zsh';
-    // (interactive as well as login: nvm, and the AI tools' own installs, are usually set up in ~/.zshrc. Whatever the
-    // shell's setup prints comes before the marker, and is skipped)
-    const out = execFileSync(shell, ['-i', '-l', '-c', 'printf "\\n__RELAY_ENV__\\n"; env -0'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
-    const marker = out.lastIndexOf('__RELAY_ENV__\n');
-    if (marker < 0) {
-      throw new Error('no environment');
-    }
-    for (const line of out.slice(marker + '__RELAY_ENV__\n'.length).split('\0')) {
-      const at = line.indexOf('=');
-      if (at > 0 && !/^(_|SHLVL|PWD|OLDPWD|ELECTRON_RUN_AS_NODE)$/.test(line.slice(0, at))) {
-        shellEnv[line.slice(0, at)] = line.slice(at + 1);
+  const shell = process.env.SHELL || '/bin/zsh';
+  const cachePath = path.join(relayHome(), 'shell-env.json');
+  const refresh = () =>
+    captureShellEnvAsync(shell, 5000).then((fresh) => {
+      if (fresh) {
+        shellEnv = fresh;
+        writeCachedShellEnv(cachePath, shell, fresh);
       }
-    }
-  } catch {
+      return fresh;
+    });
+  const cached = readCachedShellEnv(cachePath, shell);
+  if (cached) {
+    shellEnv = cached;
+    void refresh();
+    return;
+  }
+  const captured = await refresh();
+  if (!captured) {
     // (without it: the bare PATH, plus Homebrew's usual places)
-    shellEnv = { PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'}` };
+    shellEnv = fallbackShellEnv();
   }
 }
 
@@ -568,8 +633,9 @@ async function chooseProject(): Promise<void> {
 async function addFolder(folder: string): Promise<void> {
   needsProject = false;
   // (a folder already in Relay is shown, and said to be; one new to Relay, with no data kept for it, is added from the adding screen)
-  const known = listProjects().find((one) => one.root === path.resolve(folder));
-  const fresh = !known && !fs.existsSync(projectHome(projectId(folder)));
+  const targetId = projectId(folder);
+  const known = listProjects().find((one) => one.id === targetId);
+  const fresh = !known && !fs.existsSync(projectHome(targetId));
   if (known) {
     told = { at: Date.now(), text: `${known.name} is already in Relay.` };
   }
@@ -788,12 +854,15 @@ function busyNow(): Promise<MidStep[]> {
   const asked = [...engines.values()].map((one) => {
     const project = one.entry ? path.basename(one.entry.root) : 'Relay';
     return new Promise<EngineAnswer>((resolve) => {
-      if (!one.up) {
+      if (!one.up || one.child.pid === undefined) {
         return resolve({ project, steps: [] });
       }
       const id = nextBusy++;
       busyAnswers.set(id, (agents) => resolve({ project, steps: agents === null ? null : agents.map((agent) => ({ agent, project })) }));
-      one.child.postMessage({ type: 'busy?', id });
+      if (!sendToEngine(one, { type: 'busy?', id })) {
+        busyAnswers.delete(id);
+        return resolve({ project, steps: [] });
+      }
       setTimeout(() => (busyAnswers.delete(id), resolve({ project, steps: null })), BUSY_ANSWER_MS);
     });
   });
@@ -812,18 +881,49 @@ function quitNow(): void {
     return;
   }
   quitting = true;
-  const all = [...engines.values()];
-  if (!all.length) {
+  const live = [...engines.values()].filter((one) => one.child.pid !== undefined);
+  if (!live.length) {
     return app.exit(0);
   }
-  const done = () => app.exit(0);
-  let left = all.length;
-  for (const one of all) {
-    one.child.once('exit', () => (--left === 0 ? done() : undefined));
-    one.child.postMessage({ type: 'quit' });
+  let exited = false;
+  const done = () => {
+    if (exited) {
+      return;
+    }
+    exited = true;
+    app.exit(0);
+  };
+  let left = live.length;
+  for (const one of live) {
+    let settled = false;
+    const finish = () => {
+      if (!settled) {
+        settled = true;
+        if (--left <= 0) {
+          done();
+        }
+      }
+    };
+    one.child.once('exit', finish);
+    try {
+      one.child.postMessage({ type: 'quit' });
+    } catch {
+      finish();
+    }
   }
-  // (an engine that does not stop in ten seconds is not waited for)
-  setTimeout(done, 10_000);
+  // (an engine that does not stop in ten seconds is killed and not waited for)
+  setTimeout(() => {
+    for (const one of live) {
+      if (one.child.pid !== undefined) {
+        try {
+          one.child.kill();
+        } catch {
+          // (already gone)
+        }
+      }
+    }
+    done();
+  }, 10_000);
 }
 
 /**
@@ -899,11 +999,27 @@ function openWindow(): BrowserWindow {
     trafficLightPosition: { x: 12, y: 11 },
     webPreferences: { preload: path.join(__dirname, 'app-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
+  const pageUrl = pathToFileURL(path.resolve(pageFilePath())).href;
+  // Never allow the renderer to spawn new Electron windows or navigate away from Relay's own page
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url !== pageUrl) {
+      event.preventDefault();
+    }
+  });
   // A direct line between this window and the engine, made each time the page loads (it loads again after the engine restarts)
   window.webContents.on('did-finish-load', () => {
-    const { port1, port2 } = new MessageChannelMain();
-    focused()?.child.postMessage({ type: 'port' }, [port1]);
-    window.webContents.postMessage('relay-port', null, [port2]);
+    const one = focused();
+    if (one && one.child.pid !== undefined) {
+      const { port1, port2 } = new MessageChannelMain();
+      try {
+        one.child.postMessage({ type: 'port' }, [port1]);
+        window.webContents.postMessage('relay-port', null, [port2]);
+      } catch {
+        port1.close();
+        port2.close();
+      }
+    }
     window.webContents.send('relay-title', title);
     window.webContents.send('relay-projects', projectsNow());
     window.webContents.send('relay-update', updateShown());
@@ -1000,25 +1116,33 @@ if (!app.requestSingleInstanceLock()) {
 }
 app.on('second-instance', () => (needsProject ? void chooseProject() : void showWindow()));
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   theme = startingTheme();
-  readShellEnv();
-  // (only a file named by its whole path, never a folder; read as it is now)
+  // (only files inside Relay's allowlisted roots, canonicalized via realpath; `.js`/`.mjs` only from `dist/app`)
   protocol.handle('relay-file', async (request) => {
-    const file = decodeURIComponent(new URL(request.url).pathname);
-    if (!path.isAbsolute(file) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
-      return new Response('Not found', { status: 404 });
+    const cors = relayFileCorsDecision(request.headers.get('origin'));
+    if (!cors.allow) {
+      return new Response('Forbidden', { status: 403 });
     }
-    // (the window's page is another origin: it may read what it is given here, a PDF and the PDF reader's own code)
-    const found = await net.fetch(pathToFileURL(file).href);
+    const resolved = resolveRelayFile(request.url, { appRoot: root, relayHome: relayHome(), projects: listProjects() });
+    if (!resolved.ok) {
+      return new Response(resolved.status === 400 ? 'Bad request' : resolved.status === 403 ? 'Forbidden' : 'Not found', { status: resolved.status });
+    }
+    const found = await net.fetch(pathToFileURL(resolved.file).href);
     const headers = new Headers(found.headers);
-    headers.set('Access-Control-Allow-Origin', '*');
-    if (file.endsWith('.mjs') || file.endsWith('.js')) {
+    headers.delete('access-control-allow-origin');
+    if (cors.origin) {
+      headers.set('Access-Control-Allow-Origin', cors.origin);
+      headers.set('Vary', 'Origin');
+    }
+    headers.set('X-Content-Type-Options', 'nosniff');
+    if (resolved.isScript) {
       headers.set('Content-Type', 'text/javascript');
     }
     return new Response(found.body, { status: found.status, headers });
   });
   makeAppMenu();
+  await readShellEnv();
   // Every project's engine starts, so agents work on every project at once; the window opens where it was left
   // (in development, RELAY_APP_PROJECT names the project to show, and RELAY_APP_OPEN=all shows every project)
   const named = process.env.RELAY_APP_PROJECT ? addProject(process.env.RELAY_APP_PROJECT) : undefined;
@@ -1043,12 +1167,17 @@ app.whenReady().then(() => {
   // (Home across every project: a line of its own to each project's engine)
   ipcMain.on('relay-project-port', (event, id: unknown) => {
     const one = typeof id === 'string' ? engines.get(id) : undefined;
-    if (!one) {
+    if (!one || one.child.pid === undefined) {
       return;
     }
     const { port1, port2 } = new MessageChannelMain();
-    one.child.postMessage({ type: 'port' }, [port1]);
-    event.sender.postMessage('relay-project-port', id, [port2]);
+    try {
+      one.child.postMessage({ type: 'port' }, [port1]);
+      event.sender.postMessage('relay-project-port', id, [port2]);
+    } catch {
+      port1.close();
+      port2.close();
+    }
   });
   openWindow();
   if (!process.env.RELAY_APP_SHOT) {

@@ -185,7 +185,22 @@ export class Updater {
     return this.checking;
   }
 
+  private isArmed(): boolean {
+    if (!this.armed) {
+      return false;
+    }
+    if (!alive(this.armed.pid)) {
+      this.armed = undefined;
+      return false;
+    }
+    return true;
+  }
+
   private async checkNow(): Promise<void> {
+    if (this.isArmed()) {
+      this.deps.log('update.check_skipped_armed', { version: this.armed?.version });
+      return;
+    }
     const token = await this.deps.token();
     if (!token) {
       this.deps.log('update.no_token');
@@ -256,6 +271,11 @@ export class Updater {
     }
     // (only once it is known to be Relay's own: signed for this Mac, so it can run; one that cannot be is not offered)
     await (this.deps.seal ?? sealHere)(app);
+    // (an install may have been armed while this download was under way: never overwrite the armed version)
+    if (this.isArmed()) {
+      this.deps.log('update.ready_skipped_armed', { version, armed: this.armed?.version });
+      return;
+    }
     this.ready = { version, app };
     settled();
     this.deps.log('update.ready', { version });
@@ -275,6 +295,10 @@ export class Updater {
    */
   async prune(): Promise<void> {
     const folder = this.deps.folder;
+    if (this.isArmed()) {
+      this.deps.log('update.prune_skipped', { holder: this.armed?.pid });
+      return;
+    }
     const holder = lockHolder(path.join(folder, LOCK_NAME));
     if (holder !== undefined) {
       this.deps.log('update.prune_skipped', { holder });

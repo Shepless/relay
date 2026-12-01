@@ -79,8 +79,12 @@ async function makeWayAndSwap(open) {
     // (it waits for agents to finish the step under way, then quits: see watchForUpdates in src/app/main/main.ts)
     fs.mkdirSync(path.join(HOME, 'control'), { recursive: true });
     fs.writeFileSync(path.join(HOME, 'control', 'update'), 'update\n');
+    const WAIT_TIMEOUT_S = 300;
     let waited = 0;
     while (running()) {
+      if (waited >= WAIT_TIMEOUT_S) {
+        throw new Error(`Relay did not quit within ${WAIT_TIMEOUT_S}s; leaving the installed app untouched and releasing the install lock.`);
+      }
       await sleep(1000);
       waited += 1;
       if (waited % 30 === 0) {

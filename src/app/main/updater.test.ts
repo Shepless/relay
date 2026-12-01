@@ -244,4 +244,42 @@ suite('Updates from GitHub', () => {
     await updater.check();
     assert.deepEqual([updater.state(), left()], [{ version: '2.1.9' }, ['2.1.9', '2.1.9-part', 'installing.lock', 'notes', 'swap-app.sh', 'update.log']]);
   });
+
+  test('an armed install is never overwritten by a background check while waiting to quit', async () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
+    const folder = path.join(work, 'updates');
+    fs.mkdirSync(folder, { recursive: true });
+    const script = path.join(work, 'swap.sh');
+    fs.writeFileSync(script, ['#!/bin/sh', 'lock=$4 relay=$5', '( set -C; echo "$$ 0" > "$lock" ) 2>/dev/null || exit 3', 'while kill -0 "$relay" 2>/dev/null; do sleep 1; done', 'rm -f "$lock"', ''].join('\n'));
+    const relay = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
+    let fetched = 0;
+    const told: UpdateState[] = [];
+    const logged: string[] = [];
+    const fetch = (async () => {
+      fetched += 1;
+      return new Response(JSON.stringify({ tag_name: 'v2.0.0', assets: [] }));
+    }) as unknown as typeof globalThis.fetch;
+    const updater = new Updater({
+      version: '1.0.0',
+      folder,
+      token: async () => 'token',
+      fetch,
+      tell: (state) => told.push(state),
+      log: (event) => logged.push(event),
+      swapScript: script,
+    });
+    (updater as unknown as { ready: { version: string; app: string } }).ready = { version: '1.0.1', app: path.join(folder, '1.0.1', 'Relay.app') };
+    try {
+      assert.equal(updater.install('/nowhere/Relay.app', relay.pid as number, () => undefined), true);
+      await updater.check();
+      assert.deepEqual(updater.state(), { version: '1.0.1' });
+      assert.equal(fetched, 0);
+      assert.deepEqual(told, []);
+      assert.equal(logged.includes('update.check_skipped_armed'), true);
+    } finally {
+      updater.disarm();
+      relay.kill();
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
 });
