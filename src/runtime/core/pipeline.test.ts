@@ -1064,4 +1064,50 @@ suite('The new core: the slice pipeline', function () {
     assert.deepEqual(said?.data, { text: 'You can open a file and read it line by line.', from: 'plan' });
     assert.equal(record()?.doesNow, 'You can open a file and read it line by line.');
   });
+
+  test('a reviewer whose turn fails with a usage-limit error: classified as out_of_usage, skips the verdict nudge and moves straight to its fallback', async () => {
+    const count = marker('critic-limit');
+    world.agents.Critic.onDispatch = steps(
+      { fail: "Internal error: You've hit your weekly limit · resets Dec 4 at 5pm (Europe/London)", nth: { file: count, is: [1] } },
+      { ...verdictOf('approve'), nth: { file: count, is: [2, 3] } },
+    );
+    world.nextRouteFor = () => ({ runner: 'Other Tool', runnerKind: 'generic', model: 'fallback-model', why: 'Claude Code · opus ran out of usage, so Critic carries on on Other Tool · fallback-model.', tag: 'opus ran out of usage', sameTool: false, room: true, from: { runner: 'Claude Code', model: 'opus' } });
+    await startOn();
+    await build();
+    await merged();
+    const asks = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'review');
+    assert.deepEqual(asks.map((event) => event.data.ask), ['review', 'fallback'], 'skips the verdict nudge on a usage-limit failure');
+    const ended = events().filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review');
+    assert.deepEqual(ended.map((event) => event.data.why ?? 'ended'), ['out_of_usage', 'ended']);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('a reviewer that cannot start: skips verdict, never fabricates a usage-limit fallback note, and holds even a small slice with the real start failure', async () => {
+    // Non-isolatable Antigravity (fake agent command) with always-proceed triggers holdToReadOnly runner_start_failed
+    fs.writeFileSync(path.join(world.dir, 'antigravity-settings.json'), JSON.stringify({ toolPermission: 'always-proceed' }));
+    world.settings = { Critic: { access: 'read' } };
+    world.routeFor = (agentName) => (agentName === 'Critic' ? { runner: 'Antigravity', runnerKind: 'antigravity', model: 'gemini-4-neon', why: 'Critic runs on Antigravity.', tag: 'on Antigravity' } : undefined);
+    world.nextRouteFor = (session, tried) =>
+      tried?.length
+        ? undefined
+        : { runner: 'Antigravity', runnerKind: 'antigravity', model: 'claude-opus-5-5', why: 'Antigravity · gemini-4-neon ran out of usage, so Critic carries on on Antigravity · claude-opus-5-5.', tag: 'gemini-4-neon ran out of usage', sameTool: false, room: true, from: { runner: 'Antigravity', model: 'gemini-4-neon' } };
+    await startOn();
+    await build();
+    await waitFor('slice held because reviewer could not start', () => record()?.state === 'failed');
+    const asks = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'review');
+    assert.deepEqual(asks.map((event) => event.data.ask), ['review', 'fallback'], 'never sends a verdict nudge to a chat that failed to start');
+    const held = events().find((event): event is LogEvent<'held'> => event.kind === 'held');
+    assert.ok(held, 'small slice is held instead of silently auto-approved');
+    assert.match(held.data.text, /its check could not start:/);
+    assert.match(held.data.text, /cannot be kept read-only/);
+    assert.doesNotMatch(held.data.text, /said neither yes nor no/);
+    // No reviewer session ever received a fake "ran out of usage" route notice
+    const routeNotices = runtime.journal
+      .listSessions()
+      .filter((session) => session.agentName === 'Critic')
+      .flatMap((session) => runtime.journal.listItems(session.id))
+      .filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'route')
+      .map((item) => String(item.payload.text ?? ''));
+    assert.equal(routeNotices.some((text) => /ran out of usage/i.test(text)), false, JSON.stringify(routeNotices));
+  });
 });

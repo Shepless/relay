@@ -1088,8 +1088,14 @@ export class Pipeline {
         return false;
       }
       const lastTurn = mine.at(-1);
-      const said = lastTurn ? journal.listTurnItems(lastTurn.id).filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('') : '';
-      const why = cutOffByUsage({ state: 'ended', stopReason: lastTurn?.stopReason ?? 'end_turn' }, said) ? 'out_of_usage' : sessions.isLive(dispatch.sessionId) ? 'no_reply' : 'gone';
+      const lastItems = lastTurn ? journal.listTurnItems(lastTurn.id) : [];
+      const said = lastItems.filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('');
+      const failedError = lastItems.find((item) => item.kind === 'notice' && item.payload.noticeKind === 'turn_failed')?.payload.text;
+      const limitEnd =
+        lastTurn?.state === 'failed'
+          ? { state: 'failed' as const, stopReason: lastTurn.stopReason ?? 'runner_error', error: typeof failedError === 'string' ? failedError : '' }
+          : { state: 'ended' as const, stopReason: lastTurn?.stopReason ?? 'end_turn' };
+      const why = cutOffByUsage(limitEnd, said) ? 'out_of_usage' : sessions.isLive(dispatch.sessionId) ? 'no_reply' : 'gone';
       orchestrator.giveUp(dispatch.id, why);
       return true;
     }
@@ -1350,10 +1356,33 @@ export class Pipeline {
       }
       const waited = sinceUsage(now)[0]?.seq ?? 0;
       const ended = every.filter((event) => event.seq >= waited);
-      const ask = nextAsk(ended.length);
+      const priorWhy = ended.at(-1)?.data.why;
+      const triedFallback = now.some((event) => event.kind === 'agent_started' && event.data.role === 'review' && event.data.round === round && event.data.key === key && event.seq > opened && event.seq >= waited && event.data.ask === 'fallback');
+      // If a reviewer never started or ran out of usage, do not ask that same dead/exhausted chat for a verdict:
+      // jump straight to its fallback option once, and stop if that fails too.
+      const ask =
+        ended.length > 0 && (priorWhy === 'runner_start_failed' || priorWhy === 'out_of_usage')
+          ? triedFallback
+            ? 'none'
+            : 'fallback'
+          : nextAsk(ended.length);
       if (ask !== 'none') {
         moved = this.startReviewer({ ...at, events: now }, seat, round, ask, check.data.tier as Tier, ended.at(-1)) || moved;
         continue;
+      }
+      // If every attempt failed to start, never silently auto-approve or claim "said neither yes nor no": surface the real start failure.
+      if (ended.length > 0 && ended.every((event) => event.data.why === 'runner_start_failed')) {
+        const lastSid = [...ended].reverse().find((event) => event.data.sessionId)?.data.sessionId;
+        const noticeProblem = lastSid
+          ? this.deps.journal.listItems(lastSid).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'runner_start_failed').at(-1)?.payload.text
+          : undefined;
+        const taskProblem = [...ended]
+          .reverse()
+          .map((event) => (this.deps.store.getTask(event.data.taskId)?.result as { summary?: unknown } | null)?.summary)
+          .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+        const rawDetail = typeof noticeProblem === 'string' && noticeProblem.trim() ? noticeProblem.trim() : taskProblem?.trim();
+        const detail = rawDetail || `${seat.agent}'s AI tool could not be started.`;
+        return this.askOwner(at, `"${begun.data.title}" is built and its tests pass, but its check could not start: ${detail} Try its check again, or stop it?`, [`Tried to start ${seat.agent} for its check: ${detail}`]);
       }
       // Asked three ways and no verdict: no objection for a small or normal check; a UI or risky one is held
       if (noVerdictIs(check.data.tier) === 'held') {
@@ -1464,7 +1493,15 @@ export class Pipeline {
     const earlier = round > 1 ? events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review' && event.data.key === key && event.data.ok && !!event.data.sessionId).at(-1)?.data.sessionId : undefined;
     const reuse = ask === 'verdict' ? lastChat?.id : ask === 'review' ? earlier : undefined;
     const usable = reuse && ((chat) => chat && (!chat.cwd || fs.existsSync(chat.cwd)))(journal.getSession(reuse)) ? reuse : undefined;
-    const route = ask === 'fallback' && lastChat ? this.deps.fallbackFor?.(lastChat) : undefined;
+    const rawRoute = ask === 'fallback' && lastChat ? this.deps.fallbackFor?.(lastChat) : undefined;
+    const route =
+      rawRoute && before?.data.why !== 'out_of_usage'
+        ? {
+            ...rawRoute,
+            why: `${seat.agent} carries on on ${rawRoute.runner}${rawRoute.model ? ` · ${rawRoute.model}` : ''}: ${before?.data.why === 'runner_start_failed' ? 'its earlier AI tool did not start' : 'its earlier check gave no verdict'}.`,
+            tag: before?.data.why === 'runner_start_failed' ? 'earlier AI tool did not start' : 'no verdict from earlier check',
+          }
+        : rawRoute;
     const brief = this.reviewBrief(at, seat, round, ask);
     const started = orchestrator.startTask(run, { title: `Check${seat.shard ? ` (${seat.shard})` : ''}: ${begun.data.title} (round ${round})`, spec: brief, role: 'review', agent: seat.agent, sessionId: usable, differFromSession: ask === 'fallback' && !route ? (lastChat?.id ?? builderChat) : builderChat, secondOpinion: seat.shard === SECOND_OPINION, tier, route, core: { ends: 'verdict', step } });
     if (!started.ok) {

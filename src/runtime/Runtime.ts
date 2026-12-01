@@ -58,7 +58,7 @@ import { SliceRuns } from './slices/SliceRuns';
 import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { SliceQuestions } from './slices/SliceQuestions';
-import { antigravityHoldsReadOnly, antigravityToolPermission } from './acp/dialects/antigravitySettings';
+import { antigravityHoldsReadOnly, antigravityToolPermission, canIsolateAntigravityReadOnly, ensureAntigravityReadOnlySettings, isolateAntigravityReadOnly } from './acp/dialects/antigravitySettings';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory, planTaken } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
@@ -577,9 +577,16 @@ export class Runtime {
       twinsOf: (sessionId, item) => this.sliceQuestions.twins(sessionId, item),
       // (a chat of another Relay home's, in a store copied from it, never continues that Relay's conversation, nor starts in its copies)
       home: { home: this.relayHome, owns: (session) => this.ownsChat(session), othersCopy: (folder) => this.inOthersCopy(folder) },
-      // (Antigravity asks before it acts only when its own setting says so: read each time, and said in Health when it does not)
-      keepsReadOnly: (runnerKind) => {
-        if (runnerKind !== 'antigravity' || antigravityHoldsReadOnly(antigravityToolPermission(deps.antigravitySettings))) {
+      // (Antigravity asks before it acts when isolated to Relay's own `relay-read-only` CLI dir, or when its own setting says so)
+      keepsReadOnly: (runnerKind, session) => {
+        if (runnerKind !== 'antigravity') {
+          return true;
+        }
+        const launch = session ? deps.launchFor?.(session) : undefined;
+        if (canIsolateAntigravityReadOnly(launch) && ensureAntigravityReadOnlySettings(deps.antigravitySettings)) {
+          return true;
+        }
+        if (antigravityHoldsReadOnly(antigravityToolPermission(deps.antigravitySettings))) {
           return true;
         }
         this.health.note({ kind: 'agent_guard', severity: 'warning', what: 'Antigravity is set to always proceed, so Relay cannot keep its read-only chats from writing; Lead and reviewers run elsewhere.', count: 1, ids: [] }, this.now());
@@ -604,26 +611,29 @@ export class Runtime {
         if (!launch) {
           throw new Error(`No runner is configured for ${session.agentName}.`);
         }
+        const wanted = deps.settingsFor?.(session);
+        const readOnly = (() => {
+          // (a chat asked only to look is read only in its runner's own terms as well)
+          if (this.journal.getSession(session.id)?.runner?.lookOnly) {
+            return true;
+          }
+          // (nor is one given work that changes files, whatever its agent usually may do)
+          if (this.journal.getSession(session.id)?.runner?.mayChange) {
+            return false;
+          }
+          // (nor does any chat change files in the project folder of a project on the new core)
+          if (this.newCore.looksOnly(session)) {
+            return true;
+          }
+          return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
+        })();
+        const askOnly = !readOnly && (wanted?.access === 'ask' || (wanted?.access === undefined && deps.permissions?.() === 'ask'));
+        const effectiveLaunch = session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && (readOnly || askOnly) ? isolateAntigravityReadOnly(launch, deps.antigravitySettings) : launch;
         return new AcpAdapter({
           sessionId: session.id,
-          launch: { ...launch, env: this.agentEnv(session, launch.env) },
-          nativeSubagents: launch.nativeSubagents,
-          readOnly: (() => {
-            // (a chat asked only to look is read only in its runner's own terms as well)
-            if (this.journal.getSession(session.id)?.runner?.lookOnly) {
-              return true;
-            }
-            // (nor is one given work that changes files, whatever its agent usually may do)
-            if (this.journal.getSession(session.id)?.runner?.mayChange) {
-              return false;
-            }
-            // (nor does any chat change files in the project folder of a project on the new core)
-            if (this.newCore.looksOnly(session)) {
-              return true;
-            }
-            const wanted = deps.settingsFor?.(session);
-            return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
-          })(),
+          launch: { ...effectiveLaunch, env: this.agentEnv(session, effectiveLaunch.env) },
+          nativeSubagents: effectiveLaunch.nativeSubagents,
+          readOnly,
           dialect: dialectFor(session.runnerKind),
           spawner,
           registry: this.processes,

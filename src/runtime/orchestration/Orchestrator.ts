@@ -443,6 +443,7 @@ export class Orchestrator {
     let session = reuse;
     /** Why its folder was refused, when it was (one writer at a time in a job's copy). */
     let refused: string | undefined;
+    let openDetail: string | undefined;
     try {
       if (session) {
         // (a chat being reused keeps its own settings: what was meant for opening a new one is dropped)
@@ -450,6 +451,9 @@ export class Orchestrator {
       }
       if (session && !sessions.isLive(session.id)) {
         const resumed = await sessions.resume(session.id);
+        if (!resumed.ok) {
+          openDetail = resumed.detail;
+        }
         session = resumed.ok ? resumed.value : undefined;
       } else if (!session) {
         const folder = (await this.deps.folderFor?.({ run, task, coordinator, worktree })) ?? { cwd: coordinator.cwd ?? process.cwd(), worktreeId: coordinator.worktreeId };
@@ -466,6 +470,9 @@ export class Orchestrator {
           ...{ core: undefined },
         });
         this.rivals.delete(task.id);
+        if (!opened.ok) {
+          openDetail = opened.detail;
+        }
         session = opened.ok ? opened.value : undefined;
       }
     } catch (error) {
@@ -485,8 +492,9 @@ export class Orchestrator {
         return;
       }
       const reason = refused ? 'copy_in_use' : 'runner_start_failed';
+      const detail = refused ?? openDetail;
       store.setDispatchState(dispatch.id, 'failed', { lastError: reason });
-      store.setTaskState(task.id, 'failed', { result: { reason, ...(refused ? { summary: refused } : {}) } });
+      store.setTaskState(task.id, 'failed', { result: { reason, ...(detail ? { summary: detail } : {}) } });
       if (this.notify(task.id, { kind: 'ended', reason })) {
         return;
       }
@@ -884,12 +892,27 @@ export class Orchestrator {
         }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was stopped by the user: ${task.title}`, body: 'The user stopped this worker. The task is ready again; start it again only if the user wants that.', payload: { ...about, reason: 'stopped_by_user' } });
       } else if (turn.state === 'failed' || session.state === 'failed') {
-        store.setDispatchState(dispatch.id, 'failed', { lastError: turn.stopReason ?? 'turn_failed' });
-        store.setTaskState(task.id, 'failed', { result: { reason: turn.stopReason ?? 'turn_failed', dispatchId: dispatch.id } });
-        if (this.notify(task.id, { kind: 'ended', reason: turn.stopReason ?? 'turn_failed' }) || this.coreStep(task.id)) {
+        // A turn that failed because the AI tool hit a usage limit (e.g. Claude Code's "Internal error: You've hit your
+        // weekly limit"): for a pipeline step, leave the dispatch open just like `coreTurnEnded` does for an ended
+        // usage-limit reply so SessionManager.afterUsageLimit can retry on another model on the same tool, or the
+        // pipeline can give it up as `out_of_usage` and move cleanly to its fallback tool / hold for usage.
+        const items = this.deps.journal.listTurnItems(turn.id);
+        const said = items
+          .filter((item) => item.kind === 'assistant_message')
+          .map((item) => String(item.payload.text ?? ''))
+          .join('');
+        const failedText = items.find((item) => item.kind === 'notice' && item.payload.noticeKind === 'turn_failed')?.payload.text;
+        const limitCut = turn.state === 'failed' && cutOffByUsage({ state: 'failed', stopReason: turn.stopReason ?? 'runner_error', error: typeof failedText === 'string' ? failedText : '' }, said);
+        if (limitCut && this.coreStep(task.id)) {
           return this.deliverPending(session.id);
         }
-        this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${turn.stopReason ?? 'unknown reason'}) before it reported. The task is recorded as failed.`, payload: { ...about, reason: turn.stopReason ?? 'turn_failed' } });
+        const reason = limitCut ? 'out_of_usage' : (turn.stopReason ?? 'turn_failed');
+        store.setDispatchState(dispatch.id, 'failed', { lastError: reason });
+        store.setTaskState(task.id, 'failed', { result: { reason, dispatchId: dispatch.id } });
+        if (this.notify(task.id, { kind: 'ended', reason }) || this.coreStep(task.id)) {
+          return this.deliverPending(session.id);
+        }
+        this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${reason}) before it reported. The task is recorded as failed.`, payload: { ...about, reason } });
       } else if (this.coreStep(task.id) && !this.isWaiting(session.id, dispatch)) {
         // A step of the new core's pipeline: the reply ending is the signal, and nothing depends on a report
         this.coreTurnEnded(session, turn, dispatch, task);

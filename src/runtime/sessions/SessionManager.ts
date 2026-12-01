@@ -109,10 +109,11 @@ export interface SessionManagerDeps {
   twinsOf?(sessionId: string, item: Item): { sessionId: string; item: Item }[];
   /**
    * Whether Relay can hold a chat on this AI tool to read only: it asks Relay before it writes, so a write can be
-   * refused. False for Antigravity set to "always-proceed" (read from its settings each time; `antigravitySettings.ts`).
+   * refused. For standard `agy acp`, Relay isolates read-only chats via `--cli_dir_name relay-read-only`; otherwise
+   * falls back to checking Antigravity's settings file (`antigravitySettings.ts`).
    * Left out: every tool can.
    */
-  keepsReadOnly?(runnerKind: string): boolean;
+  keepsReadOnly?(runnerKind: string, session?: Session): boolean;
   /**
    * The Relay home this is (`RELAY_HOME`, else ~/.relay), kept on every chat as its runner starts; and whether a chat
    * is this home's: its AI tool's conversation is picked up again only then. A chat of another home's, in a store
@@ -723,8 +724,8 @@ export class SessionManager {
    * read-only"). With no such option, or only one out of usage, it is not started, and the line says what to do.
    */
   private holdToReadOnly(session: Session): { session: Session; moved: boolean } | { problem: string } {
-    const holds = (kind: string) => this.deps.keepsReadOnly?.(kind) !== false;
-    if (this.accessOf(session) !== 'read' || holds(session.runnerKind)) {
+    const holds = (kind: string, candidate: Session) => this.deps.keepsReadOnly?.(kind, candidate) !== false;
+    if (this.accessOf(session) !== 'read' || holds(session.runnerKind, session)) {
       return { session, moved: false };
     }
     const { journal } = this.deps;
@@ -734,12 +735,18 @@ export class SessionManager {
     let next: NextRoute | undefined;
     for (let step = 0; step < 12; step++) {
       next = this.deps.nextRouteFor?.(session, tried);
-      if (!next || holds(next.runnerKind)) {
+      const candidate: Session | undefined = next
+        ? { ...session, runnerKind: next.runnerKind, runner: { ...(session.runner ?? {}), route: { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why: next.why, tag: next.tag } } }
+        : undefined;
+      if (!next || (candidate && holds(next.runnerKind, candidate))) {
         break;
       }
       tried.push({ runner: next.runner, model: next.model });
     }
-    if (!next || !holds(next.runnerKind)) {
+    const finalCandidate: Session | undefined = next
+      ? { ...session, runnerKind: next.runnerKind, runner: { ...(session.runner ?? {}), route: { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why: next.why, tag: next.tag } } }
+      : undefined;
+    if (!next || !finalCandidate || !holds(next.runnerKind, finalCandidate)) {
       return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only: it runs commands and changes files without asking Relay. Give ${session.agentName} an option on Claude Code or Codex (Settings › Agents), and send your message again.` };
     }
     // (every option that can be held is out of usage: not started there to be cut off at once, and moved back here again)
