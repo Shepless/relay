@@ -88,7 +88,13 @@ export class AcpAdapter implements RunnerAdapter {
 
     const client = new AcpClient(
       {
-        update: (update) => this.timeline.handle(update),
+        update: (update) => {
+          this.timeline.handle(update);
+          // (a step the runner ended while its request still waited: answered once, as refused, and its question withdrawn)
+          if (this.permissions.stepUpdate(update)) {
+            deps.log.info('question.withdrawn', { ...this.facts, reason: 'step_ended' });
+          }
+        },
         // (what the agent said before asking is written first: the question comes after it)
         permission: (params) => (this.timeline.flush(), this.permissions.request(params)),
         notification: (method, params) => {

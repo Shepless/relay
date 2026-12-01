@@ -13,13 +13,16 @@ export function commandOf(rawInput: unknown): string | undefined {
   return typeof line === 'string' && line.trim() ? line : undefined;
 }
 
+/** A step's states that say it is over: it will not wait for an answer any more. */
+const ENDED = new Set(['failed', 'completed', 'cancelled', 'canceled']);
+
 /**
  * A runner's permission requests, turned into questions for the user (brief, section 8.5). The
  * request stays open, without a dialog, until it is answered from the chat or the board, or until
- * the turn is stopped.
+ * the turn is stopped. Each is answered exactly once: the first answer goes, and any later one is refused.
  */
 export class PermissionRequests {
-  private readonly waiting = new Map<string, { optionIds: Set<string>; resolve: (response: RequestPermissionResponse) => void }>();
+  private readonly waiting = new Map<string, { optionIds: Set<string>; /** The tool's own way to say no to it, when it offers one. */ reject: string | undefined; callId: string | undefined; resolve: (response: RequestPermissionResponse) => void }>();
   private counter = 0;
 
   constructor(private readonly sink: SessionSink) {}
@@ -31,8 +34,9 @@ export class PermissionRequests {
     const toolName = (params.toolCall?._meta as { claudeCode?: { toolName?: unknown } } | null | undefined)?.claudeCode?.toolName;
     const command = commandOf(params.toolCall?.rawInput);
     const options = (params.options ?? []).map((option) => ({ id: option.optionId, label: option.name, kind: option.kind }));
+    const reject = (options.find((option) => option.kind === 'reject_once') ?? options.find((option) => option.kind?.startsWith('reject')))?.id;
     return new Promise((resolve) => {
-      this.waiting.set(questionId, { optionIds: new Set(options.map((option) => option.id)), resolve });
+      this.waiting.set(questionId, { optionIds: new Set(options.map((option) => option.id)), reject, callId, resolve });
       this.sink.question({
         questionId,
         questionKind: 'permission',
@@ -68,6 +72,27 @@ export class PermissionRequests {
       return true;
     }
     return false; // a permission request takes one of its options, not text
+  }
+
+  /**
+   * A step update from the runner. When it ends a step whose request still waits (Antigravity cancels the steps of a
+   * reply it gives up on: "expected pending tool step at index 64, got status CORTEX_STEP_STATUS_CANCELED"), the request
+   * is answered there and then with the tool's own way to say no, once, and its question withdrawn: no answer can
+   * reach that step later, from its card or from anywhere. True when one was withdrawn.
+   */
+  stepUpdate(update: unknown): boolean {
+    const step = update && typeof update === 'object' ? (update as { sessionUpdate?: unknown; toolCallId?: unknown; status?: unknown }) : {};
+    if (step.sessionUpdate !== 'tool_call_update' || typeof step.toolCallId !== 'string' || typeof step.status !== 'string' || !ENDED.has(step.status)) {
+      return false;
+    }
+    const [questionId, waiting] = [...this.waiting].find(([, entry]) => entry.callId === step.toolCallId) ?? [];
+    if (!questionId || !waiting) {
+      return false;
+    }
+    this.waiting.delete(questionId);
+    waiting.resolve({ outcome: waiting.reject ? { outcome: 'selected', optionId: waiting.reject } : { outcome: 'cancelled' } });
+    this.sink.questionCancelled(questionId);
+    return true;
   }
 
   /** The turn is over or the runner has gone: nothing waits any more. */

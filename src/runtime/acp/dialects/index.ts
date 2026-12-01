@@ -23,9 +23,10 @@ export const codexDialect: AcpDialect = {
 // 2026-11-30): with "always-proceed" it asks nothing in any mode, so a chat that may only read is not run on it. With
 // "request-review" it asks before every command and edit in "default", and Relay refuses what writes; in "plan" it
 // first asks to write its own plan file, which a read-only chat is refused, and then it stops. So read only is "default".
-// (endsTurnOnReject: every refusal Relay gave an Antigravity chat on 2026-11-30 ended its whole reply within 100 ms,
-// with nothing said after it: 22:36:39, 23:22:37 (Lead), 23:34:50 and 23:37:58; Claude Code's did not)
-export const antigravityDialect: AcpDialect = { kind: 'antigravity', modes: { read: ['default'], auto: ['auto'], ask: ['default'] }, endsTurnOnReject: true };
+// Every refusal Relay gave an Antigravity chat on 2026-11-30 ended its whole reply within 100 ms, with nothing said
+// after it (22:36:39, 23:22:37 (Lead), 23:34:50 and 23:37:58; Claude Code's did not): a reply that ends in silence on
+// a refused step is carried on once by Relay, on any tool (`SessionManager.carryOnAfter`).
+export const antigravityDialect: AcpDialect = { kind: 'antigravity', modes: { read: ['default'], auto: ['auto'], ask: ['default'] } };
 
 /** Any other runner that speaks the protocol. */
 export const genericDialect: AcpDialect = { kind: 'generic' };

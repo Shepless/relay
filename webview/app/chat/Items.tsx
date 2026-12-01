@@ -445,7 +445,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
   const send = () => typed.trim() && actions.answer(questionId, { text: typed.trim() });
   // What Relay allowed by itself was never asked of the user: no card. The step it allowed is in the chat already.
   // (What Relay refused stays, so it is seen that a read-only agent tried to change a file.)
-  if (item.payload.questionKind === 'permission' && state === 'answered' && item.payload.automatic === true) {
+  if (item.payload.questionKind === 'permission' && state === 'answered' && item.payload.automatic === true && !item.payload.refused) {
     return null;
   }
   return (
