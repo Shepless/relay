@@ -284,18 +284,21 @@ export function createUpdaterController(config, deps = {}) {
   };
 
   const inspectRunningDigest = async () => {
+    const imageId = await inspectContainerImage(config.container);
+    if (!imageId) {
+      return { imageId: null, repoDigest: null };
+    }
     try {
-      const imageId = await inspectContainerImage(config.container);
-      if (!imageId) {
-        return { imageId: null, repoDigest: null };
-      }
       const digestsRaw = await runCmd('docker', ['image', 'inspect', '--format', '{{json .RepoDigests}}', imageId], 10_000);
       const digests = JSON.parse(digestsRaw || '[]');
       const match = Array.isArray(digests) ? digests.find((d) => typeof d === 'string' && d.includes(`/${config.image}@`)) : null;
       const repoDigest = match ? match.split('@')[1] || null : null;
       return { imageId, repoDigest };
     } catch {
-      return { imageId: null, repoDigest: null };
+      // Under Docker 29+ containerd image store, rebuilding/retagging `:latest` locally can drop the
+      // old image ref from `docker image inspect` while the container is still running it. Keep
+      // `imageId` intact so `/status` accurately reports `updateAvailable: true`.
+      return { imageId, repoDigest: null };
     }
   };
 
@@ -400,12 +403,29 @@ export function createUpdaterController(config, deps = {}) {
     return false;
   };
 
-  const rollbackTo = async (previousImageId, backupPath) => {
-    if (!previousImageId) {
+  const rollbackTo = async (previousImageId, backupPath, previousDigest = null) => {
+    if (!previousImageId && !previousDigest) {
       return { rolledBack: false, healthy: false };
     }
     try {
-      await runCmd('docker', ['tag', previousImageId, config.fullImage], 15_000);
+      let tagged = false;
+      if (previousImageId) {
+        try {
+          await runCmd('docker', ['tag', previousImageId, config.fullImage], 15_000);
+          tagged = true;
+        } catch {
+          // Under containerd image store the previous untagged image may have been dropped; fall back to pulling its digest from the immutable local registry.
+        }
+      }
+      if (!tagged) {
+        const digestRef = previousDigest || (previousImageId?.startsWith('sha256:') ? previousImageId : null);
+        if (!digestRef) {
+          return { rolledBack: false, healthy: false };
+        }
+        const pinned = `${config.registry}/${config.image}@${digestRef}`;
+        await runCmd('docker', ['pull', pinned], 120_000);
+        await runCmd('docker', ['tag', pinned, config.fullImage], 15_000);
+      }
       await runCmd('docker', ['compose', '-f', config.composeFile, 'up', '-d', '--no-deps', '--pull', 'never', config.service], 60_000);
       let healthy = await waitHealthy();
       const canRestore = Boolean(backupPath || config.sqliteProjectsDir || config.rollbackHook);
@@ -462,7 +482,7 @@ export function createUpdaterController(config, deps = {}) {
       args.push(
         '--entrypoint',
         'sh',
-        targetImageId,
+        config.fullImage,
         '-c',
         `sleep 2 && docker compose -f ${q(config.composeFile)} up -d --no-deps --pull never ${q(config.selfService)}`,
       );
@@ -508,7 +528,7 @@ export function createUpdaterController(config, deps = {}) {
 
       const healthy = await waitHealthy();
       if (!healthy) {
-        const rb = await rollbackTo(before.imageId, backupPath);
+        const rb = await rollbackTo(before.imageId, backupPath, before.repoDigest);
         const msg = rb.healthy
           ? 'New image failed health check; rolled back to previous working image.'
           : rb.rolledBack
@@ -526,8 +546,8 @@ export function createUpdaterController(config, deps = {}) {
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       let rb = { rolledBack: false, healthy: false };
-      if (containerTouched && before.imageId) {
-        rb = await rollbackTo(before.imageId, backupPath);
+      if (containerTouched && (before.imageId || before.repoDigest)) {
+        rb = await rollbackTo(before.imageId, backupPath, before.repoDigest);
       }
       const message = rb.healthy ? `${reason} — rolled back cleanly to previous image.` : reason;
       lastResult = { ok: false, rolledBack: rb.rolledBack, rolledBackHealthy: rb.healthy, at: Date.now(), message };
