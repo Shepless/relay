@@ -458,9 +458,9 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       const cloudInit = fs.readFileSync(path.join(dryOut, 'cloud-init.yaml'), 'utf8');
       assert.ok(!/__[A-Z_]+__/.test(cloudInit), 'all cloud-init placeholders replaced');
       assert.match(cloudInit, /RELAY_VAPID_SUBJECT=mailto:owner@example\.com/);
-      assert.match(cloudInit, /docker-compose\.server\.yml/);
       assert.match(cloudInit, /DOCKER_GID=/);
-      assert.ok(!/docker push[^\n]*\|\|\s*true/.test(cloudInit), 'registry push failure is never silently ignored');
+      assert.match(installerSrc, /docker-compose\.server\.yml/);
+      assert.ok(!/docker push[^\n]*\|\|\s*true/.test(installerSrc), 'registry push failure is never silently ignored');
 
       const compose = fs.readFileSync(path.join(dryOut, 'registry-compose.yml'), 'utf8');
       assert.ok(!compose.includes('watchtower'), 'no Watchtower service');

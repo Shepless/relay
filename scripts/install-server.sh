@@ -412,7 +412,7 @@ if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
   fi
 
   incus start "${VM_NAME}"
-  log "Waiting for cloud-init inside ${VM_NAME} (first boot builds Relay image & starts relay-server + relay-updater)..."
+  log "Waiting for cloud-init inside ${VM_NAME} (installs Docker & prepares relay UID 1000)..."
   # Wait for Incus guest agent to respond first
   for _ in $(seq 1 60); do
     if incus exec "${VM_NAME}" -- true >/dev/null 2>&1; then
@@ -429,6 +429,30 @@ if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
 else
   log "VM ${VM_NAME} already exists; leaving intact."
 fi
+
+# 5b. Seed /home/relay/projects/relay directly from local checkout (works for private repos!), build & push image, start containers
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+if ! incus exec "${VM_NAME}" -- test -f /home/relay/projects/relay/Dockerfile; then
+  log "Seeding Relay repository into ${VM_NAME}:/home/relay/projects/relay..."
+  incus exec "${VM_NAME}" -- mkdir -p /home/relay/projects/relay
+  tar -C "${REPO_ROOT}" \
+    --exclude='./node_modules' \
+    --exclude='./out' \
+    --exclude='./release-build' \
+    --exclude='./dist' \
+    -cf - . | incus exec "${VM_NAME}" -- tar -C /home/relay/projects/relay -xf -
+  incus exec "${VM_NAME}" -- chown -R 1000:1000 /home/relay/projects/relay
+fi
+
+log "Building & pushing Relay image inside ${VM_NAME} to ${BRIDGE_IP}:5000/shepless/relay:latest..."
+incus exec "${VM_NAME}" -- bash -euo pipefail -c "
+  curl -fsS --retry 10 --retry-delay 2 'http://${BRIDGE_IP}:5000/v2/' >/dev/null
+  docker build -t '${BRIDGE_IP}:5000/shepless/relay:latest' /home/relay/projects/relay
+  docker push '${BRIDGE_IP}:5000/shepless/relay:latest'
+  cp /home/relay/projects/relay/docker-compose.server.yml /opt/relay/docker-compose.yml
+  docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml pull
+  docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml up -d
+"
 
 # Optionally copy host user's AI CLI auth state (and agy binary if installed locally) into the VM
 if [[ "${COPY_CLI_AUTH}" -eq 1 ]]; then

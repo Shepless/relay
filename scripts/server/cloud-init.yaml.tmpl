@@ -87,20 +87,11 @@ runcmd:
     chown -R relay:relay /opt/relay /home/relay
     chown root:relay /etc/relay/server.env
     chmod 0640 /etc/relay/server.env
-  # 3. Clone Relay, verify bridge registry is reachable, build multi-stage image & push, start relay-server + relay-updater
+  # 3. Prepare /opt/relay/.env with VM docker group GID & shared updater token (repo seed + image build run via install-server.sh so private repos need no token in cloud-init)
   - |
     set -euo pipefail
-    if [[ ! -d /home/relay/projects/relay/.git ]]; then
-      su - relay -c "git clone --branch __REPO_BRANCH__ --single-branch __REPO_URL__ /home/relay/projects/relay"
-    fi
-    curl -fsS --retry 10 --retry-delay 2 "http://__BRIDGE_IP__:5000/v2/" >/dev/null
-    docker build -t "__BRIDGE_IP__:5000/shepless/relay:latest" /home/relay/projects/relay
-    docker push "__BRIDGE_IP__:5000/shepless/relay:latest"
     DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
     UPDATER_TOKEN="$(sed -n 's/^RELAY_UPDATER_TOKEN=//p' /etc/relay/server.env | tail -n 1)"
     printf 'RELAY_REGISTRY=__BRIDGE_IP__:5000\nDOCKER_GID=%s\nRELAY_UPDATER_TOKEN=%s\n' "${DOCKER_GID}" "${UPDATER_TOKEN}" > /opt/relay/.env
     chown root:relay /opt/relay/.env
     chmod 0640 /opt/relay/.env
-    cp /home/relay/projects/relay/docker-compose.server.yml /opt/relay/docker-compose.yml
-    docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml pull
-    docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml up -d
