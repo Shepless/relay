@@ -7,7 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { GitRunner } from '../runtime/git/Git';
-import { dryRun, findRecipe, registryBuildPushCommand, registryRollbackCommand, runsLine } from '../runtime/release/recipe';
+import { dryRun, findRecipe, registryBuildPushCommand, runsLine } from '../runtime/release/recipe';
 import { startRelayServer } from '../server/server';
 import { buildVapidAuthHeader, createWebPushManager, encryptPushPayload, generateVapidKeys, loadOrCreateVapidKeys } from '../server/webPush';
 
@@ -34,30 +34,50 @@ function httpReq(
 suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Recipe & Minimal Installer', function () {
   this.timeout(20000);
 
-  test('reusable app-updater sidecar reports status, runs preHook, updates, and verifies rollback + DB restore when unhealthy', async () => {
+  test('reusable app-updater sidecar enforces X-Updater-Token, runs pull->stop->backup->up with 2-check soak, and restores DB on rollback', async () => {
     const repoRoot = path.resolve(__dirname, '..', '..');
     const esmImport = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
     const updaterMod = (await esmImport(pathToFileURL(path.join(repoRoot, 'scripts', 'server', 'app-updater.mjs')).href)) as {
       pickLatestSemverTag: (tags: string[]) => string | null;
       createUpdaterConfig: (env?: Record<string, string>) => Record<string, unknown>;
+      verifyUpdaterToken: (req: { headers: Record<string, string> }, expected: string) => { ok: boolean; status?: number };
+      backupRelayDatabases: (opts: Record<string, unknown>) => Promise<{ skipped: boolean; root: string | null; backupPath: string | null; count: number }>;
+      restoreRelayDatabases: (opts: Record<string, unknown>) => { restored: number; from: string | null };
       createUpdaterController: (
         cfg: Record<string, unknown>,
-        deps: { runCmd: (cmd: string, args: string[]) => Promise<string>; fetchImpl: typeof fetch },
+        deps: {
+          runCmd: (cmd: string, args: string[]) => Promise<string>;
+          fetchImpl: typeof fetch;
+          backupFn?: (opts: Record<string, unknown>) => Promise<{ skipped: boolean; root: string | null; backupPath: string | null; count: number }>;
+          restoreFn?: (opts: Record<string, unknown>) => { restored: number; from: string | null };
+        },
       ) => {
         getStatus: () => Promise<{ updateAvailable: boolean; latestTag: string | null }>;
         applyUpdate: () => Promise<{ ok: boolean; status: number; rolledBack?: boolean; rolledBackHealthy?: boolean; message: string }>;
         startUpdateAsync: () => { accepted: boolean; status: number; message: string };
         waitForActive: () => Promise<unknown> | null;
       };
+      startUpdaterServer: (
+        cfg: Record<string, unknown>,
+        deps: { runCmd: (cmd: string, args: string[]) => Promise<string>; fetchImpl: typeof fetch },
+      ) => Promise<{ port: number; close: () => Promise<void> }>;
     };
 
     assert.equal(updaterMod.pickLatestSemverTag(['latest', 'v2.1.9', 'v2.1.12', 'v2.1.11', 'beta']), 'v2.1.12');
     assert.equal(updaterMod.pickLatestSemverTag(['latest', 'dev']), null);
 
+    // Token auth helper checks
+    assert.deepEqual(updaterMod.verifyUpdaterToken({ headers: {} }, 'tok-secret').status, 401);
+    assert.deepEqual(updaterMod.verifyUpdaterToken({ headers: { 'x-updater-token': 'wrong' } }, 'tok-secret').status, 403);
+    assert.equal(updaterMod.verifyUpdaterToken({ headers: { 'x-updater-token': 'tok-secret' } }, 'tok-secret').ok, true);
+
     const cmds: string[] = [];
     let currentImageId = 'sha256:old-img-id';
     let currentDigest = 'sha256:old-digest';
-    let healthResponses: boolean[] = [true];
+    let healthResponses: { status: number; ok: boolean }[] = [{ status: 200, ok: true }];
+    let healthChecks = 0;
+    let backupCalls = 0;
+    let restoreCalls = 0;
 
     const cfg = updaterMod.createUpdaterConfig({
       UPDATER_REGISTRY: '10.99.0.1:5000',
@@ -66,10 +86,13 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       UPDATER_COMPOSE_FILE: '/opt/relay/docker-compose.yml',
       UPDATER_HEALTH_URL: 'http://127.0.0.1:4170/api/health',
       UPDATER_HEALTH_TIMEOUT_SEC: '1',
-      UPDATER_PRE_HOOK: 'echo backup-ok',
-      UPDATER_ROLLBACK_HOOK: 'echo restore-db-ok',
+      UPDATER_HEALTH_SOAK_MS: '15',
+      UPDATER_HEALTH_POLL_MS: '10',
+      UPDATER_HEALTH_CONSECUTIVE: '2',
+      UPDATER_SQLITE_PROJECTS_DIR: '/tmp/mock-projects',
+      UPDATER_TOKEN: 'tok-secret',
     });
-    cfg.healthTimeoutMs = 60;
+    cfg.healthTimeoutMs = 200;
 
     const ctrl = updaterMod.createUpdaterController(cfg, {
       runCmd: async (cmd, args) => {
@@ -84,17 +107,29 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
           currentImageId = 'sha256:new-img-id';
           currentDigest = 'sha256:new-digest';
         }
-        if (cmd === 'bash' && args.includes('echo restore-db-ok')) {
-          // Restoring the DB allows the rolled-back container to pass health
-          healthResponses = [true];
-        }
         return '';
+      },
+      backupFn: async () => {
+        backupCalls++;
+        cmds.push('backup:sqlite');
+        return { skipped: false, root: '/tmp/bak', backupPath: '/tmp/bak/20261202-000000', count: 1 };
+      },
+      restoreFn: () => {
+        restoreCalls++;
+        cmds.push('restore:sqlite');
+        // Restoring the DB allows the rolled-back container to pass the 2-check soak
+        healthResponses = [
+          { status: 200, ok: true },
+          { status: 200, ok: true },
+        ];
+        return { restored: 1, from: '/tmp/bak/20261202-000000' };
       },
       fetchImpl: (async (url: string | URL) => {
         const s = String(url);
         if (s.includes('/api/health')) {
-          const ok = healthResponses.length > 1 ? (healthResponses.shift() as boolean) : (healthResponses[0] ?? false);
-          return new Response(JSON.stringify({ ok }), { status: ok ? 200 : 500 });
+          healthChecks++;
+          const next = healthResponses.length > 1 ? (healthResponses.shift() as { status: number; ok: boolean }) : (healthResponses[0] ?? { status: 503, ok: false });
+          return new Response(JSON.stringify({ ok: next.ok }), { status: next.status });
         }
         if (s.includes('/manifests/')) {
           return new Response(null, { status: 200, headers: { 'docker-content-digest': 'sha256:new-digest' } });
@@ -107,25 +142,100 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
     assert.equal(st.updateAvailable, true);
     assert.equal(st.latestTag, 'v2.2.0');
 
-    // 1. Async 202 trigger runs update cleanly
+    // 1. Async 202 trigger runs pull -> stop -> backup -> up with 2-check stability soak (and NO daemon-wide prune)
+    healthResponses = [
+      { status: 200, ok: true },
+      { status: 503, ok: false },
+      { status: 200, ok: true },
+      { status: 200, ok: true },
+    ];
+    healthChecks = 0;
     const started = ctrl.startUpdateAsync();
     assert.equal(started.accepted, true);
     assert.equal(started.status, 202);
     await ctrl.waitForActive();
-    assert.ok(cmds.some((c) => c.startsWith('bash -euo pipefail -c echo backup-ok')), 'ran pre-update hook');
-    assert.ok(cmds.some((c) => c.includes('compose -f /opt/relay/docker-compose.yml pull relay-server')));
+    assert.equal(backupCalls, 1);
+    assert.ok(healthChecks >= 4, 'required 2 consecutive healthy checks after transient 503');
+    const pullIdx = cmds.findIndex((c) => c.includes('compose -f /opt/relay/docker-compose.yml pull relay-server'));
+    const stopIdx = cmds.findIndex((c) => c.includes('compose -f /opt/relay/docker-compose.yml stop relay-server'));
+    const bakIdx = cmds.findIndex((c) => c === 'backup:sqlite');
+    const upIdx = cmds.findIndex((c) => c.includes('compose -f /opt/relay/docker-compose.yml up -d'));
+    assert.ok(pullIdx >= 0 && stopIdx > pullIdx && bakIdx > stopIdx && upIdx > bakIdx, 'ordered pull -> stop -> backup -> up');
+    assert.ok(!cmds.some((c) => c.includes('image prune')), 'never runs daemon-wide docker image prune');
 
-    // 2. Unhealthy update → rolls back image AND runs rollbackHook DB restore when rolled-back container fails initial health
+    // 2. Unhealthy update -> rolls back image AND runs restoreRelayDatabases when rolled-back container fails initial health
     cmds.length = 0;
     currentImageId = 'sha256:good-prev-id';
     currentDigest = 'sha256:old-digest';
-    healthResponses = [false];
+    healthResponses = [{ status: 503, ok: false }];
     const failRes = await ctrl.applyUpdate();
     assert.equal(failRes.ok, false);
     assert.equal(failRes.rolledBack, true);
     assert.equal(failRes.rolledBackHealthy, true);
+    assert.equal(restoreCalls, 1);
     assert.ok(cmds.some((c) => c === 'docker tag sha256:good-prev-id 10.99.0.1:5000/shepless/relay:latest'));
-    assert.ok(cmds.some((c) => c.includes('echo restore-db-ok')), 'invoked rollback DB restore hook');
+    assert.ok(cmds.includes('restore:sqlite'), 'invoked SQLite rollback restore');
+
+    // 3. Live HTTP sidecar enforces X-Updater-Token (401/403/202)
+    const srvCfg = updaterMod.createUpdaterConfig({
+      UPDATER_HOST: '127.0.0.1',
+      UPDATER_PORT: '0',
+      UPDATER_TOKEN: 'live-secret',
+      UPDATER_HEALTH_URL: 'http://127.0.0.1:4170/api/health',
+      UPDATER_HEALTH_TIMEOUT_SEC: '1',
+      UPDATER_HEALTH_SOAK_MS: '5',
+      UPDATER_HEALTH_CONSECUTIVE: '1',
+    });
+    const updaterSrv = await updaterMod.startUpdaterServer(srvCfg, {
+      runCmd: async () => 'sha256:ok',
+      fetchImpl: (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch,
+    });
+    try {
+      const noTok = await httpReq(`http://127.0.0.1:${updaterSrv.port}/apply`, 'POST');
+      assert.equal(noTok.status, 401);
+      const badTok = await httpReq(`http://127.0.0.1:${updaterSrv.port}/apply`, 'POST', { 'X-Updater-Token': 'nope' });
+      assert.equal(badTok.status, 403);
+      const goodTok = await httpReq(`http://127.0.0.1:${updaterSrv.port}/apply`, 'POST', { 'X-Updater-Token': 'live-secret' });
+      assert.equal(goodTok.status, 202);
+    } finally {
+      await updaterSrv.close();
+    }
+
+    // 4. Real filesystem backupRelayDatabases + restoreRelayDatabases (fallback + WAL/SHM cleanup)
+    const tmpBak = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-upd-bak-'));
+    try {
+      const projectsDir = path.join(tmpBak, 'projects');
+      const p1Dir = path.join(projectsDir, 'proj1');
+      fs.mkdirSync(p1Dir, { recursive: true });
+      fs.writeFileSync(path.join(p1Dir, 'relay.db'), 'v1-db-bytes');
+      const fallbackDir = path.join(tmpBak, 'fallback');
+      const bakRes = await updaterMod.backupRelayDatabases({
+        projectsDir,
+        backupDir: path.join(tmpBak, 'unwritable-file-target'),
+        fallbackDir,
+        runCmd: async (_cmd: string, args: string[]) => {
+          const m = /\.backup '(.+)'$/.exec(args[2] ?? '');
+          if (m) {
+            fs.copyFileSync(args[0], m[1]);
+          }
+          return '';
+        },
+      });
+      assert.equal(bakRes.skipped, false);
+      assert.equal(bakRes.count, 1);
+
+      // Mutate DB and leave stale WAL/SHM, then restore
+      fs.writeFileSync(path.join(p1Dir, 'relay.db'), 'corrupt-v2-bytes');
+      fs.writeFileSync(path.join(p1Dir, 'relay.db-wal'), 'stale-wal');
+      fs.writeFileSync(path.join(p1Dir, 'relay.db-shm'), 'stale-shm');
+      const rest = updaterMod.restoreRelayDatabases({ projectsDir, backupPath: bakRes.backupPath });
+      assert.equal(rest.restored, 1);
+      assert.equal(fs.readFileSync(path.join(p1Dir, 'relay.db'), 'utf8'), 'v1-db-bytes');
+      assert.equal(fs.existsSync(path.join(p1Dir, 'relay.db-wal')), false);
+      assert.equal(fs.existsSync(path.join(p1Dir, 'relay.db-shm')), false);
+    } finally {
+      fs.rmSync(tmpBak, { recursive: true, force: true });
+    }
   });
 
   test('VAPID Web Push generates keys, encrypts aes128gcm payloads, sends, and prunes 410 subscriptions', async () => {
@@ -173,12 +283,14 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
     fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '2.1.11' }));
 
     let applyCalls = 0;
+    let seenUpdaterToken = '';
     const srv = await startRelayServer({
       host: '127.0.0.1',
       port: 0,
       installRoot: tmp,
       relayHome,
       updaterUrl: 'http://127.0.0.1:4179',
+      updaterToken: 'shared-upd-token',
       spawnEngines: false,
       fetchImpl: (async (url: string | URL, init?: RequestInit) => {
         const s = String(url);
@@ -187,6 +299,8 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
         }
         if (s.endsWith('/apply') && init?.method === 'POST') {
           applyCalls++;
+          const h = (init.headers ?? {}) as Record<string, string>;
+          seenUpdaterToken = h['X-Updater-Token'] ?? h['x-updater-token'] ?? '';
           return new Response(JSON.stringify({ ok: true, accepted: true, message: 'Update started.' }), { status: 202 });
         }
         return new Response(null, { status: 404 });
@@ -202,7 +316,7 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
 
       const boot = await httpReq(`http://127.0.0.1:${srv.port}/all?open=settings`);
       assert.equal(boot.status, 200);
-      assert.match(boot.body, /"open":"settings"/);
+      assert.match(boot.body, /&quot;open&quot;:&quot;settings&quot;/);
 
       const st = await httpReq(`http://127.0.0.1:${srv.port}/api/server/status`);
       const stJson = JSON.parse(st.body) as { updateAvailable: boolean; latestTag: string };
@@ -215,6 +329,7 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       const ok = await httpReq(`http://127.0.0.1:${srv.port}/api/server/update`, 'POST', { 'X-Relay-Action': '1' });
       assert.equal(ok.status, 202);
       assert.equal(applyCalls, 1);
+      assert.equal(seenUpdaterToken, 'shared-upd-token');
 
       const pushKey = await httpReq(`http://127.0.0.1:${srv.port}/api/push/key`);
       assert.equal(pushKey.status, 200);
@@ -225,7 +340,63 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
     }
   });
 
-  test('registry release recipe auto-discovers Dockerfile when RELAY_REGISTRY is set and builds exact docker push/rollback commands', async () => {
+  test('/api/health returns 503 { ok: false } when spawned project engines are not ready and 200 { ok: true } once ready', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-health-'));
+    const relayHome = path.join(tmp, 'home');
+    const projRoot = path.join(tmp, 'proj-h');
+    fs.mkdirSync(relayHome, { recursive: true });
+    fs.mkdirSync(projRoot, { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '2.1.11' }));
+
+    const delayedEngine = path.join(tmp, 'delayed-engine.js');
+    fs.writeFileSync(
+      delayedEngine,
+      [
+        'process.on("message", (msg) => {',
+        '  if (msg && msg.type === "quit") process.exit(0);',
+        '});',
+        'setTimeout(() => process.send && process.send({ type: "engine", state: "ready" }), 250);',
+      ].join('\n'),
+    );
+
+    const srv = await startRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      installRoot: tmp,
+      engineEntry: delayedEngine,
+      relayHome,
+      spawnEngines: true,
+      log: () => undefined,
+    });
+    try {
+      // 0 projects -> healthy 200
+      const zero = await httpReq(`http://127.0.0.1:${srv.port}/api/health`);
+      assert.equal(zero.status, 200);
+      assert.equal((JSON.parse(zero.body) as { ok: boolean }).ok, true);
+
+      // Register a project -> engine not ready yet -> 503 { ok: false }
+      const added = srv.addProjectFolder(projRoot);
+      assert.equal(added.ok, true);
+      const starting = await httpReq(`http://127.0.0.1:${srv.port}/api/health`);
+      assert.equal(starting.status, 503);
+      assert.equal((JSON.parse(starting.body) as { ok: boolean }).ok, false);
+
+      // Wait for engine to report ready -> 200 { ok: true }
+      const deadline = Date.now() + 4000;
+      let status = 503;
+      while (status !== 200 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+        const res = await httpReq(`http://127.0.0.1:${srv.port}/api/health`);
+        status = res.status;
+      }
+      assert.equal(status, 200);
+    } finally {
+      await srv.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('registry release recipe auto-discovers Dockerfile when RELAY_REGISTRY is set and builds exact docker push commands', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-reg-recipe-'));
     const git: GitRunner = { run: async () => ({ code: 0, stdout: '', stderr: '' }) };
     const prevReg = process.env.RELAY_REGISTRY;
@@ -246,12 +417,12 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       assert.ok(proved.proven.some((p) => p.includes('Dockerfile is in the project')));
 
       const pushCmd = registryBuildPushCommand(found.recipe, 'v1.4.0');
-      assert.match(pushCmd, /docker build -f 'Dockerfile' -t '10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0' -t '10\.99\.0\.1:5000\/shepless\/iptv:latest' \./);
+      assert.match(
+        pushCmd,
+        /docker build -f 'Dockerfile' --build-arg 'RELAY_VERSION=v1\.4\.0' -t '10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0' -t '10\.99\.0\.1:5000\/shepless\/iptv:latest' \./,
+      );
       assert.match(pushCmd, /docker push '10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0'/);
       assert.match(pushCmd, /docker push '10\.99\.0\.1:5000\/shepless\/iptv:latest'/);
-
-      const rbCmd = registryRollbackCommand(found.recipe, 'v1.3.9');
-      assert.match(rbCmd, /docker tag '10\.99\.0\.1:5000\/shepless\/iptv:v1\.3\.9' '10\.99\.0\.1:5000\/shepless\/iptv:latest'/);
     } finally {
       if (prevReg === undefined) {
         delete process.env.RELAY_REGISTRY;

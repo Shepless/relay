@@ -4,10 +4,12 @@ set -euo pipefail
 # Zero-touch installer for 24/7 Relay Server on a Linux host (Ubuntu + KVM + ZFS).
 #
 # What it creates (all idempotent, zero changes to existing /opt/* prod stacks):
-#   1. Isolated Incus network bridge `relaybr0` (10.99.0.1/24)
-#   2. ZFS dataset `dvr/relay-cold` (if pool exists) for backups, archives & registry storage
+#   1. Isolated Incus network bridge `relaybr0` (10.99.0.1/24) + persistent INPUT/DOCKER-USER firewall rules
+#      (WAN egress + 10.99.0.1:5000 + DHCP/DNS only; blocks host SSH, host services, Docker ports & LAN RFC1918)
+#   2. ZFS dataset `dvr/relay-cold` (if pool exists) with `relay-backups/` (pre-chowned 1000:1000) & `registry/`
+#      (ONLY `relay-backups/` is shared into the VM; raw registry storage is never exposed to the VM)
 #   3. Bridge-only local Docker registry (10.99.0.1:5000 & 127.0.0.1:5000) at /opt/relay-registry/compose.yml
-#      (zero Watchtower, zero host updater daemon — every app owns its own "Update available" button)
+#      managed by relay-registry.service ordered After=incus.service docker.service
 #   4. Ubuntu 24.04 KVM VM `relay-dev` (6 vCPU low priority, 24 GiB RAM, 80 GiB NVMe, static 10.99.0.10)
 #      provisioned via cloud-init running `relay-server` + `relay-updater` sidecar in Docker
 #
@@ -111,6 +113,10 @@ log() {
   printf '[relay-install] %s\n' "$*"
 }
 
+warn() {
+  printf '[relay-install] WARN: %s\n' "$*" >&2
+}
+
 die() {
   printf '[relay-install] ERROR: %s\n' "$*" >&2
   exit 1
@@ -126,8 +132,19 @@ if [[ -z "${CF_TEAM_DOMAIN}" || -z "${CF_AUDIENCE}" ]]; then
   fi
 fi
 
-# Discover an SSH public key from the invoking user (fallback to placeholder in dry-run)
-CALLER_HOME="$(eval echo "~${SUDO_USER:-$USER}")"
+# Resolve invoking user's home directory without eval
+CALLER_USER="${SUDO_USER:-${USER:-root}}"
+CALLER_HOME=""
+if command -v getent >/dev/null 2>&1; then
+  CALLER_HOME="$(getent passwd "${CALLER_USER}" 2>/dev/null | cut -d: -f6 || true)"
+elif [[ "$(uname -s)" == "Darwin" ]] && command -v dscl >/dev/null 2>&1; then
+  CALLER_HOME="$(dscl . -read "/Users/${CALLER_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
+fi
+if [[ -z "${CALLER_HOME}" ]]; then
+  CALLER_HOME="${HOME:-/root}"
+fi
+
+# Discover an SSH public key from the invoking user (omit ssh_authorized_keys if absent; never inject a placeholder key)
 SSH_PUBKEY=""
 for cand in "${CALLER_HOME}/.ssh/id_ed25519.pub" "${CALLER_HOME}/.ssh/id_rsa.pub" "${CALLER_HOME}/.ssh/authorized_keys"; do
   if [[ -f "${cand}" ]]; then
@@ -137,8 +154,14 @@ for cand in "${CALLER_HOME}/.ssh/id_ed25519.pub" "${CALLER_HOME}/.ssh/id_rsa.pub
     fi
   fi
 done
-if [[ -z "${SSH_PUBKEY}" ]]; then
-  SSH_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyReplaceMe relay-setup"
+if [[ -n "${SSH_PUBKEY}" ]]; then
+  SSH_AUTHORIZED_KEYS_BLOCK="    ssh_authorized_keys:
+      - \"${SSH_PUBKEY}\""
+else
+  if [[ "${DRY_RUN}" -eq 0 ]]; then
+    warn "No SSH public key found under ${CALLER_HOME}/.ssh; omitting ssh_authorized_keys (use 'incus exec ${VM_NAME} -- bash' for shell access)."
+  fi
+  SSH_AUTHORIZED_KEYS_BLOCK="    # No host SSH public key found; omitted ssh_authorized_keys."
 fi
 
 WORK_DIR="${DRY_RUN_OUT:-$(mktemp -d)}"
@@ -160,11 +183,12 @@ elif [[ -n "${CF_TEAM_DOMAIN}" ]]; then
 else
   VAPID_SUBJECT="https://relay.example.com"
 fi
+
 render_cloud_init() {
   local out="$1"
+  local tmp="${out}.tmp"
   sed \
     -e "s|__VM_NAME__|$(escape_sed "${VM_NAME}")|g" \
-    -e "s|__SSH_PUBKEY__|$(escape_sed "${SSH_PUBKEY}")|g" \
     -e "s|__BRIDGE_IP__|$(escape_sed "${BRIDGE_IP}")|g" \
     -e "s|__SERVER_PORT__|$(escape_sed "${SERVER_PORT}")|g" \
     -e "s|__CF_TEAM_DOMAIN__|$(escape_sed "${CF_TEAM_DOMAIN}")|g" \
@@ -175,7 +199,12 @@ render_cloud_init() {
     -e "s|__ALLOW_INSECURE__|$(escape_sed "${ALLOW_INSECURE}")|g" \
     -e "s|__REPO_URL__|$(escape_sed "${REPO_URL}")|g" \
     -e "s|__REPO_BRANCH__|$(escape_sed "${REPO_BRANCH}")|g" \
-    "${SERVER_ASSETS}/cloud-init.yaml.tmpl" > "${out}"
+    "${SERVER_ASSETS}/cloud-init.yaml.tmpl" > "${tmp}"
+  SSH_BLOCK="${SSH_AUTHORIZED_KEYS_BLOCK}" awk '
+    $0 == "__SSH_AUTHORIZED_KEYS_BLOCK__" { print ENVIRON["SSH_BLOCK"]; next }
+    { print }
+  ' "${tmp}" > "${out}"
+  rm -f "${tmp}"
 }
 render_cloud_init "${CLOUD_INIT_FILE}"
 cp "${SERVER_ASSETS}/registry-compose.yml" "${WORK_DIR}/registry-compose.yml"
@@ -185,10 +214,10 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   log "  - ${CLOUD_INIT_FILE}"
   log "  - ${WORK_DIR}/registry-compose.yml"
   log "Planned host steps:"
-  log "  1. Verify /dev/kvm & install Incus if missing"
-  log "  2. Create bridge ${BRIDGE_NAME} (${BRIDGE_CIDR})"
-  log "  3. Create ZFS dataset ${ZFS_DATASET} (USE_ZFS=${USE_ZFS})"
-  log "  4. Deploy bridge-only registry:2 (${BRIDGE_IP}:5000 & 127.0.0.1:5000) at /opt/relay-registry/compose.yml"
+  log "  1. Verify /dev/kvm & install Incus + QEMU + OVMF + virtiofsd + jq + iptables if missing"
+  log "  2. Create bridge ${BRIDGE_NAME} (${BRIDGE_CIDR}) & install persistent INPUT/DOCKER-USER firewall isolation"
+  log "  3. Create ZFS dataset ${ZFS_DATASET} (USE_ZFS=${USE_ZFS}) with 1000:1000 relay-backups/ (registry/ stays host-only)"
+  log "  4. Deploy bridge-only registry:2 (${BRIDGE_IP}:5000 & 127.0.0.1:5000) via relay-registry.service (After=incus.service)"
   log "  5. Configure host Docker daemon insecure-registries [${BRIDGE_IP}:5000, 127.0.0.1:5000]"
   log "  6. Launch KVM VM ${VM_NAME} (${VM_CPUS} vCPU prio=${VM_CPU_PRIORITY}, ${VM_MEMORY} RAM, ${VM_DISK} disk, IP ${VM_IP})"
   exit 0
@@ -205,16 +234,25 @@ if [[ ! -e /dev/kvm ]]; then
   die "/dev/kvm not found. Enable hardware virtualization (SVM/VT-x) in BIOS."
 fi
 
-# 1. Install Incus + jq if needed
+# 1. Install Incus + KVM/UEFI/virtiofsd dependencies (check every package individually even if incus is pre-installed)
+NEED_INCUS_INIT=0
 if ! command -v incus >/dev/null 2>&1; then
-  log "Installing Incus & QEMU/KVM support..."
-  apt-get update
-  apt-get install -y incus incus-client qemu-system-x86 jq
-  systemctl enable --now incus.socket incus.service
-  incus admin init --minimal
+  NEED_INCUS_INIT=1
 fi
-if ! command -v jq >/dev/null 2>&1; then
-  apt-get update && apt-get install -y jq
+MISSING_PKGS=()
+for pkg in incus incus-client qemu-system-x86 ovmf virtiofsd jq iptables; do
+  if ! dpkg -s "${pkg}" >/dev/null 2>&1; then
+    MISSING_PKGS+=("${pkg}")
+  fi
+done
+if [[ "${#MISSING_PKGS[@]}" -gt 0 ]]; then
+  log "Installing required host packages: ${MISSING_PKGS[*]}..."
+  apt-get update
+  apt-get install -y "${MISSING_PKGS[@]}"
+fi
+systemctl enable --now incus.socket incus.service
+if [[ "${NEED_INCUS_INIT}" -eq 1 ]]; then
+  incus admin init --minimal
 fi
 
 # 2. Create isolated bridge network relaybr0 (10.99.0.1/24)
@@ -228,6 +266,79 @@ else
   log "Incus bridge ${BRIDGE_NAME} already exists; keeping."
 fi
 
+# 2b. Persistent host firewall rules for relaybr0:
+#     - Works alongside host Docker's FORWARD DROP policy by inserting dedicated chains at top of DOCKER-USER & INPUT
+#     - Allows ONLY WAN egress, 10.99.0.1:5000 (registry), DHCP/DNS, and host/cloudflared -> VM :SERVER_PORT
+#     - Drops all VM -> host SSH/services, host Docker -p ports (except :5000), and RFC1918/LAN/argus traffic
+log "Installing persistent firewall isolation for ${BRIDGE_NAME}..."
+cat > /usr/local/sbin/relay-firewall.sh <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+BRIDGE="${BRIDGE_NAME}"
+BRIDGE_IP="${BRIDGE_IP}"
+VM_IP="${VM_IP}"
+SERVER_PORT="${SERVER_PORT}"
+
+# Ensure DOCKER-USER exists even before dockerd starts
+iptables -N DOCKER-USER 2>/dev/null || true
+
+# 1. INPUT chain (VM -> host): allow ESTABLISHED/RELATED, DHCP, DNS, and registry :5000 only; DROP all else
+iptables -N RELAY_BR_INPUT 2>/dev/null || true
+iptables -F RELAY_BR_INPUT
+iptables -A RELAY_BR_INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A RELAY_BR_INPUT -p udp --dport 67:68 -j ACCEPT
+iptables -A RELAY_BR_INPUT -p udp --dport 53 -j ACCEPT
+iptables -A RELAY_BR_INPUT -p tcp --dport 53 -j ACCEPT
+iptables -A RELAY_BR_INPUT -d "\${BRIDGE_IP}" -p tcp --dport 5000 -j ACCEPT
+iptables -A RELAY_BR_INPUT -j DROP
+if ! iptables -C INPUT -i "\${BRIDGE}" -j RELAY_BR_INPUT 2>/dev/null; then
+  iptables -I INPUT 1 -i "\${BRIDGE}" -j RELAY_BR_INPUT
+fi
+
+# 2. DOCKER-USER inbound from VM (VM -> forwarded): allow return traffic & DNAT'd registry :5000, drop RFC1918/link-local, allow WAN
+iptables -N RELAY_BR_IN_FWD 2>/dev/null || true
+iptables -F RELAY_BR_IN_FWD
+iptables -A RELAY_BR_IN_FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A RELAY_BR_IN_FWD -p tcp --dport 5000 -m conntrack --ctstate NEW --ctorigdst "\${BRIDGE_IP}" --ctorigdstport 5000 -j ACCEPT
+iptables -A RELAY_BR_IN_FWD -d 10.0.0.0/8 -j DROP
+iptables -A RELAY_BR_IN_FWD -d 172.16.0.0/12 -j DROP
+iptables -A RELAY_BR_IN_FWD -d 192.168.0.0/16 -j DROP
+iptables -A RELAY_BR_IN_FWD -d 169.254.0.0/16 -j DROP
+iptables -A RELAY_BR_IN_FWD -j ACCEPT
+if ! iptables -C DOCKER-USER -i "\${BRIDGE}" -j RELAY_BR_IN_FWD 2>/dev/null; then
+  iptables -I DOCKER-USER 1 -i "\${BRIDGE}" -j RELAY_BR_IN_FWD
+fi
+
+# 3. DOCKER-USER outbound to VM (WAN return packets & host-Docker cloudflared -> VM :SERVER_PORT)
+iptables -N RELAY_BR_OUT_FWD 2>/dev/null || true
+iptables -F RELAY_BR_OUT_FWD
+iptables -A RELAY_BR_OUT_FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A RELAY_BR_OUT_FWD -d "\${VM_IP}" -p tcp --dport "\${SERVER_PORT}" -j ACCEPT
+iptables -A RELAY_BR_OUT_FWD -j RETURN
+if ! iptables -C DOCKER-USER -o "\${BRIDGE}" -j RELAY_BR_OUT_FWD 2>/dev/null; then
+  iptables -I DOCKER-USER 1 -o "\${BRIDGE}" -j RELAY_BR_OUT_FWD
+fi
+EOF
+chmod 0755 /usr/local/sbin/relay-firewall.sh
+
+cat > /etc/systemd/system/relay-firewall.service <<EOF
+[Unit]
+Description=Relay VM bridge (${BRIDGE_NAME}) INPUT and DOCKER-USER firewall isolation
+After=docker.service incus.service network-online.target
+Wants=docker.service incus.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/relay-firewall.sh
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now relay-firewall.service
+
 # 3. Create ZFS cold dataset (dvr/relay-cold) if pool is present
 COLD_MOUNT=""
 if [[ "${USE_ZFS}" -eq 1 ]] && command -v zfs >/dev/null 2>&1 && zpool list "${ZFS_POOL}" >/dev/null 2>&1; then
@@ -239,9 +350,12 @@ if [[ "${USE_ZFS}" -eq 1 ]] && command -v zfs >/dev/null 2>&1 && zpool list "${Z
   fi
   COLD_MOUNT="$(zfs get -H -o value mountpoint "${ZFS_DATASET}")"
   mkdir -p "${COLD_MOUNT}/relay-backups" "${COLD_MOUNT}/registry"
+  # Pre-chown ONLY relay-backups to VM/container UID:GID 1000:1000; registry/ remains root-only on host.
+  chown 1000:1000 "${COLD_MOUNT}/relay-backups"
+  chmod 0750 "${COLD_MOUNT}/relay-backups"
 fi
 
-# 4. Deploy bridge-only local registry at /opt/relay-registry/ BEFORE VM boot so initial push succeeds
+# 4. Deploy bridge-only local registry at /opt/relay-registry/ ordered After=incus.service so 10.99.0.1 exists on reboot
 REG_DIR="/opt/relay-registry"
 mkdir -p "${REG_DIR}"
 cp "${SERVER_ASSETS}/registry-compose.yml" "${REG_DIR}/compose.yml"
@@ -252,8 +366,28 @@ cat > "${REG_DIR}/.env" <<EOF
 RELAY_BRIDGE_IP=${BRIDGE_IP}
 RELAY_REGISTRY_DATA=${REG_DATA}
 EOF
-log "Starting bridge-only registry:2 (${BRIDGE_IP}:5000 & 127.0.0.1:5000)..."
-(cd "${REG_DIR}" && docker compose up -d)
+
+DOCKER_BIN="$(command -v docker || echo /usr/bin/docker)"
+cat > /etc/systemd/system/relay-registry.service <<EOF
+[Unit]
+Description=Relay bridge-only local Docker registry (${BRIDGE_IP}:5000 & 127.0.0.1:5000)
+After=docker.service incus.service relay-firewall.service network-online.target
+Wants=docker.service incus.service relay-firewall.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=${REG_DIR}
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 30); do ip -4 addr show dev ${BRIDGE_NAME} 2>/dev/null | grep -q "${BRIDGE_IP}/" && exit 0; sleep 1; done; exit 1'
+ExecStart=${DOCKER_BIN} compose -f ${REG_DIR}/compose.yml up -d
+ExecStop=${DOCKER_BIN} compose -f ${REG_DIR}/compose.yml stop
+
+[Install]
+WantedBy=multi-user.target
+EOF
+log "Starting bridge-only registry:2 (${BRIDGE_IP}:5000 & 127.0.0.1:5000) via relay-registry.service..."
+systemctl daemon-reload
+systemctl enable --now relay-registry.service
 
 # 5. Launch KVM VM relay-dev if not already present
 if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
@@ -272,8 +406,9 @@ if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
 
   incus config set "${VM_NAME}" cloud-init.user-data="$(cat "${CLOUD_INIT_FILE}")"
 
-  if [[ -n "${COLD_MOUNT}" && -d "${COLD_MOUNT}" ]]; then
-    incus config device add "${VM_NAME}" cold disk source="${COLD_MOUNT}" path=/mnt/cold
+  # Share ONLY relay-backups/ into the VM (NEVER the parent COLD_MOUNT containing host registry/ blobs)
+  if [[ -n "${COLD_MOUNT}" && -d "${COLD_MOUNT}/relay-backups" ]]; then
+    incus config device add "${VM_NAME}" cold-backups disk source="${COLD_MOUNT}/relay-backups" path=/mnt/cold/relay-backups
   fi
 
   incus start "${VM_NAME}"
@@ -304,10 +439,28 @@ if [[ "${COPY_CLI_AUTH}" -eq 1 ]]; then
       incus exec "${VM_NAME}" -- chown -R 1000:1000 "/home/relay/${item}"
     fi
   done
-  if AGY_BIN="$(command -v agy 2>/dev/null || true)" && [[ -n "${AGY_BIN}" && -f "${AGY_BIN}" ]]; then
+  # Under sudo, secure_path omits caller-local bins — search caller's user bins explicitly and resolve symlinks.
+  AGY_BIN=""
+  for cand in \
+    "${CALLER_HOME}/.local/bin/agy" \
+    "${CALLER_HOME}/.npm-global/bin/agy" \
+    "/usr/local/bin/agy" \
+    "$(PATH="${CALLER_HOME}/.local/bin:${CALLER_HOME}/.npm-global/bin:${PATH}" command -v agy 2>/dev/null || true)"; do
+    if [[ -n "${cand}" && -e "${cand}" ]]; then
+      AGY_BIN="$(readlink -f "${cand}" 2>/dev/null || printf '%s' "${cand}")"
+      if [[ -f "${AGY_BIN}" ]]; then
+        break
+      fi
+      AGY_BIN=""
+    fi
+  done
+  if [[ -n "${AGY_BIN}" ]]; then
+    log "Copying agy binary (${AGY_BIN}) into ${VM_NAME}..."
     incus file push "${AGY_BIN}" "${VM_NAME}/home/relay/.local/bin/agy"
     incus exec "${VM_NAME}" -- chown 1000:1000 /home/relay/.local/bin/agy
     incus exec "${VM_NAME}" -- chmod 0755 /home/relay/.local/bin/agy
+  else
+    warn "agy binary not found under ${CALLER_HOME}/.local/bin, ~/.npm-global/bin, or PATH; skipping agy copy."
   fi
 fi
 
@@ -345,9 +498,10 @@ cat <<EOF
  Relay Server setup complete!
 ====================================================================
  VM:           ${VM_NAME} (${VM_IP}, ${VM_CPUS} vCPU low-prio, ${VM_MEMORY} RAM, ${VM_DISK} disk)
- Registry:     ${BRIDGE_IP}:5000 & 127.0.0.1:5000 (bridge-only, zero Watchtower)
- Cold ZFS:     ${COLD_MOUNT:-none}
- Self-Update:  App-owned (relay-updater sidecar on 127.0.0.1:4179 inside VM)
+ Firewall:     relay-firewall.service (${BRIDGE_NAME} -> WAN + ${BRIDGE_IP}:5000 + DHCP/DNS only)
+ Registry:     ${BRIDGE_IP}:5000 & 127.0.0.1:5000 (relay-registry.service, delete disabled)
+ Cold Backups: ${COLD_MOUNT:+${COLD_MOUNT}/relay-backups -> /mnt/cold/relay-backups (host registry/ isolated)}
+ Self-Update:  App-owned (relay-updater sidecar on 127.0.0.1:4179 inside VM, token-authenticated)
 
  Next step — add 2 public hostnames in your Cloudflare Tunnel dashboard:
    1. relay.<yourdomain>   -> http://${VM_IP}:${SERVER_PORT}

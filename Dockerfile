@@ -1,5 +1,6 @@
 # Multi-stage Relay Server image (runs inside the isolated relay-dev KVM VM as non-root `relay` UID 1000).
-# Stage 1 builds fresh dist/ bundles cleanly without downloading Electron (~120 MB saved).
+# Stage 1 builds only the 4 server-runtime webpack bundles cleanly without downloading Electron (~120 MB saved)
+# and strips any source maps before copying into the runtime image.
 # Stage 2 keeps Node 22 + Python 3 + git + gh + Docker CLI + AI CLIs in a cached base layer.
 
 FROM node:22-bookworm AS builder
@@ -8,11 +9,15 @@ ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY tsconfig.json webpack.config.js ./
-COPY scripts/package.mjs ./scripts/package.mjs
 COPY src ./src
 COPY webview ./webview
 COPY resources ./resources
-RUN npm run -s package
+RUN set -e; \
+    for cfg in app app-engine relay-server mcp; do \
+      NODE_OPTIONS="--max-old-space-size=4096" \
+        npx webpack --mode production --devtool false --config-name "$cfg"; \
+    done; \
+    find dist -name '*.map' -delete
 
 FROM node:22-bookworm AS runtime
 
@@ -60,6 +65,12 @@ COPY --from=builder /build/dist ./dist
 COPY --from=builder /build/resources ./resources
 COPY scripts/server/app-updater.mjs ./scripts/server/app-updater.mjs
 
+# Stamp release version into /app/package.json so readVersion() and /sw.js cache version track self-releases.
+ARG RELAY_VERSION=""
+RUN if [ -n "$RELAY_VERSION" ]; then \
+      node -e 'const fs = require("fs"); const v = process.argv[1].replace(/^v/, "").trim(); if (!v) process.exit(0); const p = JSON.parse(fs.readFileSync("/app/package.json", "utf8")); p.version = v; fs.writeFileSync("/app/package.json", JSON.stringify(p, null, 2) + "\n");' "$RELAY_VERSION"; \
+    fi
+
 ENV NODE_ENV=production \
     NPM_CONFIG_YES=true \
     HOME=/home/relay \
@@ -69,7 +80,7 @@ USER relay
 
 EXPOSE 4170
 
-HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 \
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
   CMD curl -fsS http://127.0.0.1:4170/api/health || exit 1
 
 CMD ["node", "/app/dist/relay-server.js"]

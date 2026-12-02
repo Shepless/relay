@@ -2242,6 +2242,7 @@ body:has(.rl-toast) .k-notices {
 .k-proj-narrow .k-conv {
   flex: none;
   height: 70vh;
+  height: 70dvh;
 }
 .k-proj-narrow .k-side {
   width: auto;

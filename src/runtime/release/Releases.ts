@@ -7,7 +7,7 @@ import type { RoadmapMilestone } from '../slices/Milestones';
 import type { ProjectState } from '../store/ProjectState';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import { releaseNotes, noteGroup, type NoteSlice } from './notes';
-import { dryRun, findRecipe, nextVersion, placeOf, registryBuildPushCommand, remoteOf, runsLine, tagStands, versionTags, type DryRun, type ReleaseRecipe, type SavedRecipe } from './recipe';
+import { dryRun, findRecipe, nextVersion, placeOf, registryBuildCommand, registryPushCommand, remoteOf, runsLine, tagStands, versionTags, type DryRun, type ReleaseRecipe, type SavedRecipe } from './recipe';
 
 /** Why a release cut off by Relay closing is failed. */
 export const CLOSED_WHILE_RELEASING = 'Relay was closed while it was releasing.';
@@ -333,7 +333,8 @@ export class Releases {
         }
         if (remote) {
           const branch = firstLine((await git.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout);
-          for (const ref of [branch, `refs/tags/${version}`]) {
+          const refs = branch && branch !== 'HEAD' ? [branch, `refs/tags/${version}`] : [`refs/tags/${version}`];
+          for (const ref of refs) {
             const pushed = await git.run(project, ['push', remote, ref], { timeoutMs: 120_000 });
             if (pushed.code !== 0) {
               return failed(`git push ${remote} ${ref}\n${pushed.stderr}`, `The tag ${version} was made here. The push to ${where} did not happen.`);
@@ -344,36 +345,57 @@ export class Releases {
       }
       if (saved.kind === 'registry') {
         const version = record.version ?? (await nextVersion(git, project, false));
+        const releaseEnv = { RELAY_RELEASE_NOTES: record.notes, RELAY_RELEASE_TITLE: record.title, RELAY_RELEASE_VERSION: version };
+
+        // 1. Build Docker image FIRST (with --build-arg RELAY_VERSION) before creating or pushing any git tag,
+        // so failed builds leave git untouched and retries after fix commits tag & publish the fixed tree.
+        const buildRan = await this.deps.commands.run({
+          cwd: project,
+          command: registryBuildCommand(saved, version),
+          timeoutMs: RELEASE_MS,
+          tailChars: 6000,
+          env: releaseEnv,
+        });
+        if (buildRan.code !== 0) {
+          return failed(
+            buildRan.timedOut ? `${buildRan.tail}\n(stopped after 30 minutes)` : buildRan.tail || `Docker build exited with code ${buildRan.code ?? 'none'}.`,
+            null,
+          );
+        }
+
+        // 2. Tag and push git backup only after Docker build succeeds.
         const stands = await tagStands(git, project, version, remote);
         if (!stands.here) {
           const tagged = await git.run(project, ['tag', '-a', version, '-m', record.notes]);
           if (tagged.code !== 0) {
-            return failed(`git tag ${version}\n${tagged.stderr}`, null);
+            return failed(`git tag ${version}\n${tagged.stderr}`, `Built ${saved.registry}/${saved.image}:${version} locally, but creating git tag ${version} failed.`);
           }
         }
         if (remote && !stands.there) {
           const branch = firstLine((await git.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout);
-          for (const ref of [branch, `refs/tags/${version}`]) {
+          const refs = branch && branch !== 'HEAD' ? [branch, `refs/tags/${version}`] : [`refs/tags/${version}`];
+          for (const ref of refs) {
             const pushed = await git.run(project, ['push', remote, ref], { timeoutMs: 120_000 });
             if (pushed.code !== 0) {
-              return failed(`git push ${remote} ${ref}\n${pushed.stderr}`, `The tag ${version} was made here. The push to ${where} did not happen.`);
+              return failed(`git push ${remote} ${ref}\n${pushed.stderr}`, `Built ${saved.registry}/${saved.image}:${version} locally and created tag ${version}. The push to ${where} did not happen.`);
             }
           }
         }
-        const cmd = registryBuildPushCommand(saved, version);
-        const ran = await this.deps.commands.run({
+
+        // 3. Push the already-built versioned & :latest tags to the local registry.
+        const pushRan = await this.deps.commands.run({
           cwd: project,
-          command: cmd,
+          command: registryPushCommand(saved, version),
           timeoutMs: RELEASE_MS,
           tailChars: 6000,
-          env: { RELAY_RELEASE_NOTES: record.notes, RELAY_RELEASE_TITLE: record.title, RELAY_RELEASE_VERSION: version },
+          env: releaseEnv,
         });
-        if (ran.code === 0) {
+        if (pushRan.code === 0) {
           return released(version, null);
         }
-        const already = `The git tag ${version} is ${remote ? `pushed to ${where}` : 'made here'}, but building/pushing ${saved.registry}/${saved.image}:${version} failed.`;
+        const already = `The git tag ${version} is ${remote ? `pushed to ${where}` : 'made here'}, and the image was built locally, but pushing ${saved.registry}/${saved.image}:${version} to the registry failed.`;
         record = this.set(record, { version });
-        return failed(ran.timedOut ? `${ran.tail}\n(stopped after 30 minutes)` : ran.tail || `Docker build/push exited with code ${ran.code ?? 'none'}.`, already);
+        return failed(pushRan.timedOut ? `${pushRan.tail}\n(stopped after 30 minutes)` : pushRan.tail || `Docker push exited with code ${pushRan.code ?? 'none'}.`, already);
       }
       // A command of the project's own. One that already made its tag in an earlier try is not run a second time
       if (before.state === 'failed') {

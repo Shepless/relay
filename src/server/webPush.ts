@@ -10,7 +10,42 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import * as fs from 'node:fs';
+import { isIP } from 'node:net';
 import * as path from 'node:path';
+
+/** RFC 8291 max plaintext bytes for a 4096-byte aes128gcm record (4096 - 86B header - 1B pad delimiter - 16B GCM tag). */
+const MAX_PLAINTEXT_BYTES = 3993;
+const MAX_SUBSCRIPTIONS = 25;
+
+/** Rejects non-https, credentialed, IP-literal, loopback, or local/internal push endpoints (SSRF guard). */
+function isAllowedPushEndpoint(raw: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host || isIP(host) !== 0 || !host.includes('.')) {
+    return false;
+  }
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home') ||
+    host.endsWith('.home.arpa') ||
+    host.endsWith('.localdomain')
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Zero-dependency Web Push (RFC 8291 aes128gcm + RFC 8292 VAPID ES256) using Node's built-in `node:crypto`.
@@ -122,6 +157,9 @@ export function encryptPushPayload(
   const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0', 'utf8'), 12));
 
   const data = Buffer.isBuffer(plaintext) ? plaintext : Buffer.from(plaintext, 'utf8');
+  if (data.length > MAX_PLAINTEXT_BYTES) {
+    throw new Error(`Push payload exceeds maximum ${MAX_PLAINTEXT_BYTES} bytes.`);
+  }
   const padded = Buffer.concat([data, Buffer.from([0x02])]);
   const cipher = createCipheriv('aes-128-gcm', cek, nonce);
   const encrypted = Buffer.concat([cipher.update(padded), cipher.final(), cipher.getAuthTag()]);
@@ -167,23 +205,43 @@ export function createWebPushManager(
 
   const writeSubs = (subs: PushSubscriptionRecord[]): void => {
     fs.mkdirSync(relayHome, { recursive: true });
-    fs.writeFileSync(subsFile, `${JSON.stringify(subs, null, 2)}\n`, { mode: 0o600 });
+    const tmp = `${subsFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmp, `${JSON.stringify(subs, null, 2)}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, subsFile);
+    } catch (err) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // ignore cleanup failure
+      }
+      throw err;
+    }
   };
 
   return {
     publicKey: keys.publicKey,
     list: readSubs,
     subscribe(sub: PushSubscriptionRecord) {
-      if (!sub || typeof sub.endpoint !== 'string' || !/^https:\/\//i.test(sub.endpoint)) {
-        return { ok: false, error: 'Push subscription must have an https:// endpoint.' };
+      if (!sub || typeof sub.endpoint !== 'string' || !isAllowedPushEndpoint(sub.endpoint)) {
+        return { ok: false, error: 'Push subscription must have a public https:// endpoint.' };
       }
       if (!sub.keys || typeof sub.keys.p256dh !== 'string' || typeof sub.keys.auth !== 'string') {
         return { ok: false, error: 'Push subscription is missing p256dh/auth keys.' };
       }
+      const uaPub = fromBase64Url(sub.keys.p256dh);
+      const authSecret = fromBase64Url(sub.keys.auth);
+      if (uaPub.length !== 65 || uaPub[0] !== 0x04) {
+        return { ok: false, error: 'Invalid subscriber p256dh public key.' };
+      }
+      if (authSecret.length !== 16) {
+        return { ok: false, error: 'Invalid subscriber auth secret.' };
+      }
       const existing = readSubs().filter((s) => s.endpoint !== sub.endpoint);
       existing.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, createdAt: Date.now() });
-      writeSubs(existing);
-      return { ok: true, count: existing.length };
+      const capped = existing.length > MAX_SUBSCRIPTIONS ? existing.slice(-MAX_SUBSCRIPTIONS) : existing;
+      writeSubs(capped);
+      return { ok: true, count: capped.length };
     },
     unsubscribe(endpoint: string) {
       const prev = readSubs();
@@ -199,7 +257,20 @@ export function createWebPushManager(
       if (!subs.length) {
         return { sent: 0, removed: 0, failed: 0 };
       }
-      const json = JSON.stringify(payload);
+      let safePayload: PushPayload = payload;
+      let json = JSON.stringify(safePayload);
+      if (Buffer.byteLength(json, 'utf8') > MAX_PLAINTEXT_BYTES) {
+        let bodyText = payload.body ?? '';
+        while (bodyText.length > 0 && Buffer.byteLength(json, 'utf8') > MAX_PLAINTEXT_BYTES) {
+          bodyText = bodyText.slice(0, Math.max(0, bodyText.length - 64));
+          safePayload = { ...payload, body: bodyText ? `${bodyText}…` : '' };
+          json = JSON.stringify(safePayload);
+        }
+        if (Buffer.byteLength(json, 'utf8') > MAX_PLAINTEXT_BYTES) {
+          safePayload = { title: (payload.title || 'Relay').slice(0, 120), body: '', url: payload.url?.slice(0, 200), tag: payload.tag?.slice(0, 80) };
+          json = JSON.stringify(safePayload);
+        }
+      }
       let sent = 0;
       let failed = 0;
       const stale = new Set<string>();

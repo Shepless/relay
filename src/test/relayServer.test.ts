@@ -204,7 +204,7 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
     const now = 1_800_000_000;
     const verifier = createCfAccessVerifier({
       teamDomain: 'shep.cloudflareaccess.com',
-      audience: 'aud-relay-123',
+      audience: 'aud-relay-123, aud-preview-456',
       allowedEmails: ['owner@example.com'],
       nowSec: () => now,
       fetchJwks: async () => {
@@ -215,14 +215,20 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
 
     const baseClaims = { iss: 'https://shep.cloudflareaccess.com', aud: ['aud-relay-123'], exp: now + 3600, nbf: now - 10, email: 'owner@example.com', sub: 'user-1' };
     const valid = signJwt({ alg: 'RS256', kid: 'key-1' }, baseClaims, priv1);
+    const validPreviewAud = signJwt({ alg: 'RS256', kid: 'key-1' }, { ...baseClaims, aud: ['aud-preview-456'] }, priv1);
 
-    // Valid via header and via CF_Authorization cookie
+    // Valid via header, multi-AUD, and multiple CF_Authorization cookies (second valid after shadowed first)
     assert.deepEqual(await verifier.verifyRequest({ headers: { 'cf-access-jwt-assertion': valid } } as unknown as http.IncomingMessage), {
       ok: true,
       email: 'owner@example.com',
       subject: 'user-1',
     });
-    assert.equal((await verifier.verifyRequest({ headers: { cookie: `other=1; CF_Authorization=${encodeURIComponent(valid)}` } } as unknown as http.IncomingMessage)).ok, true);
+    assert.equal((await verifier.verifyToken(validPreviewAud)).ok, true, 'accepts second comma-separated AUD');
+    assert.equal(
+      (await verifier.verifyRequest({ headers: { cookie: `CF_Authorization=stale.bad.tok; other=1; CF_Authorization=${encodeURIComponent(valid)}` } } as unknown as http.IncomingMessage)).ok,
+      true,
+      'checks all CF_Authorization cookies',
+    );
     assert.equal(fetches, 1, 'JWKS cached across checks');
 
     // Invalid cases: missing, malformed cookie, expired, wrong audience, wrong email, tampered
@@ -254,7 +260,7 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
     let seenHeaders: http.IncomingHttpHeaders = {};
     const upstream = http.createServer((req, res) => {
       seenHeaders = req.headers;
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Set-Cookie': 'evil=1; Path=/' });
       res.end(`upstream:${req.url}`);
     });
     await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
@@ -275,6 +281,7 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       });
       assert.equal(res.status, 200);
       assert.equal(res.body, 'upstream:/hello?a=1');
+      assert.equal(res.headers['set-cookie'], undefined, 'strips upstream Set-Cookie');
       assert.equal(seenHeaders['cf-access-jwt-assertion'], undefined);
       assert.equal(seenHeaders['cf-access-client-secret'], undefined);
       assert.equal(seenHeaders.cookie, 'app_session=keepme');
@@ -327,22 +334,71 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
         const unauth = await httpGet(`http://127.0.0.1:${srv.port}/`);
         assert.equal(unauth.status, 401);
 
-        // Authenticated / serves SPA boot page (with credentialed manifest link), /manifest.json, and /app/app.js
+        // Authenticated / serves SPA boot page (with strict CSP & credentialed manifest link), /manifest.json, and /app/app.js
         const page = await httpGet(`http://127.0.0.1:${srv.port}/`, { 'x-ok': '1' });
         assert.equal(page.status, 200);
         assert.match(page.body, /data-relay-web="1"/);
         assert.match(page.body, /crossorigin="use-credentials"/);
-        assert.match(page.body, /\/app\/app\.js/);
+        assert.match(page.body, /\/app\/app\.js\?v=2\.1\.11/);
+        assert.match(String(page.headers['content-security-policy'] ?? ''), /frame-ancestors 'none'/);
 
         const manifest = await httpGet(`http://127.0.0.1:${srv.port}/manifest.json`, { 'x-ok': '1' });
         assert.equal(manifest.status, 200);
-        const manifestJson = JSON.parse(manifest.body) as { display: string; icons: { sizes: string }[] };
+        const manifestJson = JSON.parse(manifest.body) as { display: string; icons: { sizes: string; purpose: string }[] };
         assert.equal(manifestJson.display, 'standalone');
         assert.deepEqual(manifestJson.icons.map((i) => i.sizes), ['192x192', '512x512']);
+        assert.deepEqual(manifestJson.icons.map((i) => i.purpose), ['any', 'any']);
 
         const js = await httpGet(`http://127.0.0.1:${srv.port}/app/app.js`, { 'x-ok': '1' });
         assert.equal(js.status, 200);
         assert.equal(js.body, 'console.log("relay");');
+        assert.equal(js.headers['cache-control'], 'no-cache');
+
+        const jsVersioned = await httpGet(`http://127.0.0.1:${srv.port}/app/app.js?v=2.1.11`, { 'x-ok': '1' });
+        assert.equal(jsVersioned.status, 200);
+        assert.match(String(jsVersioned.headers['cache-control'] ?? ''), /immutable/);
+
+        // /api/file/* serves files with strict sandbox CSP (and Content-Disposition: attachment for .html)
+        const htmlFile = path.join(tmp, 'dist', 'app', 'mockup.html');
+        fs.writeFileSync(htmlFile, '<html><body><script>alert(1)</script></body></html>');
+        const servedHtml = await httpGet(`http://127.0.0.1:${srv.port}/api/file${htmlFile}`, { 'x-ok': '1' });
+        assert.equal(servedHtml.status, 200);
+        assert.match(String(servedHtml.headers['content-security-policy'] ?? ''), /^sandbox;/);
+        assert.equal(servedHtml.headers['content-disposition'], 'attachment');
+
+        // /api/page/<port>/* enforces GET, 48-hex PageServer token, and blocks self port
+        const postPage = await new Promise<{ status: number }>((resolve, reject) => {
+          const req = http.request(
+            `http://127.0.0.1:${srv.port}/api/page/9999/${'a'.repeat(48)}/`,
+            { method: 'POST', headers: { 'x-ok': '1' } },
+            (res) => {
+              res.resume();
+              res.on('end', () => resolve({ status: res.statusCode ?? 0 }));
+            },
+          );
+          req.on('error', reject);
+          req.end();
+        });
+        assert.equal(postPage.status, 405, 'rejects non-GET on /api/page');
+        const badTokenPage = await httpGet(`http://127.0.0.1:${srv.port}/api/page/4179/apply`, { 'x-ok': '1' });
+        assert.equal(badTokenPage.status, 403, 'rejects non-48-hex token on /api/page');
+        const selfPortPage = await httpGet(`http://127.0.0.1:${srv.port}/api/page/${srv.port}/${'b'.repeat(48)}/`, { 'x-ok': '1' });
+        assert.equal(selfPortPage.status, 403, 'rejects proxying to relay-server own port');
+
+        // Valid GET /api/page/<port>/<48-hex>/ reaches a loopback PageServer target
+        const pageBackend = http.createServer((req, res) => {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(`ok:${req.url}`);
+        });
+        await new Promise<void>((resolve) => pageBackend.listen(0, '127.0.0.1', () => resolve()));
+        const pageBackendPort = (pageBackend.address() as net.AddressInfo).port;
+        try {
+          const validPage = await httpGet(`http://127.0.0.1:${srv.port}/api/page/${pageBackendPort}/${'c'.repeat(48)}/`, { 'x-ok': '1' });
+          assert.equal(validPage.status, 200);
+          assert.equal(validPage.body, `ok:/${'c'.repeat(48)}/`);
+        } finally {
+          await new Promise<void>((resolve) => pageBackend.close(() => resolve()));
+        }
 
         // Traversal & arbitrary file read blocked
         const trav = await httpGet(`http://127.0.0.1:${srv.port}/app/%2e%2e/%2e%2e/package.json`, { 'x-ok': '1' });

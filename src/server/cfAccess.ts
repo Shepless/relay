@@ -9,8 +9,8 @@ import type { IncomingMessage } from 'node:http';
 export interface CfAccessConfig {
   /** Cloudflare Zero Trust team domain, e.g. `myteam.cloudflareaccess.com` (or full `https://...` URL). */
   teamDomain: string;
-  /** Cloudflare Access Application Audience (AUD) tag. */
-  audience: string;
+  /** Cloudflare Access Application Audience (AUD) tag(s) — single string, comma-separated list, or array. */
+  audience: string | string[];
   /** Optional lower-cased email allowlist (extra defense-in-depth beyond Cloudflare Access policy). */
   allowedEmails?: string[];
   /** Override JWKS fetcher for unit tests. */
@@ -40,14 +40,24 @@ function decodeBase64Url(segment: string): Buffer {
   return Buffer.from(padded, 'base64');
 }
 
-/** Extracts `Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie from an HTTP/WS request. */
-export function extractAccessToken(req: IncomingMessage): string | null {
+/** Extracts all candidate `Cf-Access-Jwt-Assertion` header and `CF_Authorization` cookie tokens in priority order. */
+export function extractAccessTokens(req: IncomingMessage): string[] {
+  const tokens: string[] = [];
+  const push = (val: string) => {
+    const trimmed = val.trim();
+    if (trimmed && !tokens.includes(trimmed)) {
+      tokens.push(trimmed);
+    }
+  };
   const header = req.headers['cf-access-jwt-assertion'];
-  if (typeof header === 'string' && header.trim()) {
-    return header.trim();
-  }
-  if (Array.isArray(header) && header[0]?.trim()) {
-    return header[0].trim();
+  if (typeof header === 'string') {
+    push(header);
+  } else if (Array.isArray(header)) {
+    for (const entry of header) {
+      if (typeof entry === 'string') {
+        push(entry);
+      }
+    }
   }
   const cookieHeader = req.headers.cookie;
   if (typeof cookieHeader === 'string') {
@@ -61,15 +71,20 @@ export function extractAccessToken(req: IncomingMessage): string | null {
         const value = part.slice(eq + 1).trim();
         if (value) {
           try {
-            return decodeURIComponent(value);
+            push(decodeURIComponent(value));
           } catch {
-            return value;
+            push(value);
           }
         }
       }
     }
   }
-  return null;
+  return tokens;
+}
+
+/** Extracts the first `Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie from an HTTP/WS request. */
+export function extractAccessToken(req: IncomingMessage): string | null {
+  return extractAccessTokens(req)[0] ?? null;
 }
 
 /** True when `host` is a loopback bind address (`127.0.0.1`, `localhost`, `::1`). */
@@ -82,6 +97,11 @@ export function isLoopbackHost(host: string): boolean {
 export function createCfAccessVerifier(config: CfAccessConfig): AccessVerifier {
   const origin = normalizeOrigin(config.teamDomain);
   const certsUrl = `${origin}/cdn-cgi/access/certs`;
+  const audiences = new Set(
+    (Array.isArray(config.audience) ? config.audience : config.audience.split(','))
+      .map((a) => a.trim())
+      .filter(Boolean),
+  );
   const allowed = config.allowedEmails?.length ? new Set(config.allowedEmails.map((e) => e.trim().toLowerCase())) : null;
   const nowSec = config.nowSec ?? (() => Math.floor(Date.now() / 1000));
   const fetcher =
@@ -115,22 +135,36 @@ export function createCfAccessVerifier(config: CfAccessConfig): AccessVerifier {
       lastForceFetchAt = now;
     }
     inFlight = (async () => {
-      const body = await fetcher(certsUrl);
-      const next = new Map<string, KeyObject>();
-      for (const jwk of body.keys ?? []) {
-        if (!jwk || typeof jwk !== 'object') {
-          continue;
+      try {
+        const body = await fetcher(certsUrl);
+        const next = new Map<string, KeyObject>();
+        for (const jwk of body.keys ?? []) {
+          if (!jwk || typeof jwk !== 'object') {
+            continue;
+          }
+          try {
+            const keyObj = createPublicKey({ key: jwk, format: 'jwk' });
+            next.set(jwk.kid ?? '*', keyObj);
+          } catch {
+            // (skip unparseable JWK entries)
+          }
         }
-        try {
-          const keyObj = createPublicKey({ key: jwk, format: 'jwk' });
-          next.set(jwk.kid ?? '*', keyObj);
-        } catch {
-          // (skip unparseable JWK entries)
+        if (next.size > 0) {
+          cachedKeys = next;
+          fetchedAt = Date.now();
+          return next;
         }
+        if (cachedKeys.size > 0) {
+          return cachedKeys;
+        }
+        return next;
+      } catch (err) {
+        // Stale-JWKS fallback on transient upstream fetch errors so active sessions aren't logged out
+        if (cachedKeys.size > 0) {
+          return cachedKeys;
+        }
+        throw err;
       }
-      cachedKeys = next;
-      fetchedAt = Date.now();
-      return next;
     })().finally(() => {
       inFlight = null;
     });
@@ -188,7 +222,7 @@ export function createCfAccessVerifier(config: CfAccessConfig): AccessVerifier {
       return { ok: false, status: 403, reason: 'Cloudflare Access issuer mismatch.' };
     }
     const aud = Array.isArray(payload.aud) ? payload.aud : typeof payload.aud === 'string' ? [payload.aud] : [];
-    if (!aud.includes(config.audience)) {
+    if (!aud.some((a) => audiences.has(a))) {
       return { ok: false, status: 403, reason: 'Cloudflare Access audience mismatch.' };
     }
     const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : null;
@@ -201,11 +235,19 @@ export function createCfAccessVerifier(config: CfAccessConfig): AccessVerifier {
   return {
     verifyToken,
     async verifyRequest(req: IncomingMessage): Promise<AccessResult> {
-      const token = extractAccessToken(req);
-      if (!token) {
+      const tokens = extractAccessTokens(req);
+      if (!tokens.length) {
         return { ok: false, status: 401, reason: 'Missing Cloudflare Access token.' };
       }
-      return verifyToken(token);
+      let lastFailure: AccessResult = { ok: false, status: 401, reason: 'Missing Cloudflare Access token.' };
+      for (const token of tokens) {
+        const result = await verifyToken(token);
+        if (result.ok) {
+          return result;
+        }
+        lastFailure = result;
+      }
+      return lastFailure;
     },
   };
 }

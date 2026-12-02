@@ -64,6 +64,7 @@ function openLink(bridge: Bridge, href: string, from: string, sessionId: string 
 /** The page for one file, drawn from what was read: its bar, a note on where it is, and the file as what it is. */
 export function ViewerPage({ file, src, line, pdfWorker, onAct, onLink }: { file: ViewerFile; src: string; line?: number; pdfWorker?: string; onAct(action: Act): void; onLink(href: string): void }) {
   const folder = src.replace(/\/[^/?]*(\?.*)?$/, '');
+  const isWeb = typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
   return (
     <div className={`viewer viewer-${file.kind}`}>
       <header className="viewer-bar">
@@ -78,7 +79,7 @@ export function ViewerPage({ file, src, line, pdfWorker, onAct, onLink }: { file
             <Icon name="diff" /> Show changes
           </Button>
         ) : null}
-        {file.kind !== 'missing' ? (
+        {file.kind !== 'missing' && !isWeb ? (
           <>
             <Button title="Open its source in an editor, to change it" onClick={() => onAct(file.kind === 'other' ? 'open' : 'edit')}>
               <Icon name={file.kind === 'other' ? 'link-external' : 'edit'} /> {file.kind === 'other' ? 'Open in VS Code' : 'Edit'}
@@ -88,15 +89,15 @@ export function ViewerPage({ file, src, line, pdfWorker, onAct, onLink }: { file
         ) : null}
       </header>
       {file.where ? <div className="viewer-where">{file.where}</div> : null}
-      {file.cut ? <div className="viewer-where">This file is large: the first 2 MB are shown. Edit opens all of it.</div> : null}
-      <div className="viewer-body">{body(file, src, folder, line, pdfWorker, onAct, onLink)}</div>
+      {file.cut ? <div className="viewer-where">This file is large: the first 2 MB are shown.{isWeb ? '' : ' Edit opens all of it.'}</div> : null}
+      <div className="viewer-body">{body(file, src, folder, line, pdfWorker, onAct, onLink, isWeb)}</div>
     </div>
   );
 }
 
 const ICON: Record<ViewerFile['kind'], string> = { markdown: 'markdown', html: 'globe', image: 'file-media', pdf: 'file-pdf', text: 'file-code', csv: 'table', json: 'json', video: 'device-camera-video', audio: 'unmute', other: 'file-binary', missing: 'warning' };
 
-function body(file: ViewerFile, src: string, folder: string, line: number | undefined, pdfWorker: string | undefined, onAct: (action: Act) => void, onLink: (href: string) => void) {
+function body(file: ViewerFile, src: string, folder: string, line: number | undefined, pdfWorker: string | undefined, onAct: (action: Act) => void, onLink: (href: string) => void, isWeb: boolean) {
   switch (file.kind) {
     case 'markdown':
       return (
@@ -147,9 +148,11 @@ function body(file: ViewerFile, src: string, folder: string, line: number | unde
           <div>
             <b>{file.name}</b>
             <p>{size(file.size)}. Relay does not show this kind of file itself.</p>
-            <Button variant="primary" onClick={() => onAct('open')}>
-              <Icon name="link-external" /> Open in VS Code
-            </Button>
+            {!isWeb ? (
+              <Button variant="primary" onClick={() => onAct('open')}>
+                <Icon name="link-external" /> Open in VS Code
+              </Button>
+            ) : null}
           </div>
         </div>
       );

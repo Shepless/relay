@@ -116,7 +116,9 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       return;
     }
     if (!answer.ok) {
-      setMissing(true);
+      if (answer.error.code === 'not_found') {
+        setMissing(true);
+      }
       return;
     }
     // (put onto what is held now, which may be newer than when this was asked; a whole reading still keeps the

@@ -10,8 +10,30 @@ import type { Duplex } from 'node:stream';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
-const MAX_WRITE_BUFFER_BYTES = 8 * 1024 * 1024;
+const MAX_WRITE_BUFFER_BYTES = 24 * 1024 * 1024;
 const HEARTBEAT_MS = 25_000;
+
+/** RFC 6455 section 7.4.1 valid wire close codes (excludes 1004, 1005, 1006, 1015, <1000, >=5000). */
+function isValidWireCloseCode(code: number): boolean {
+  return (
+    (code >= 1000 && code <= 1003) ||
+    (code >= 1007 && code <= 1011) ||
+    (code >= 3000 && code <= 4999)
+  );
+}
+
+/** Slices a UTF-8 string to at most `maxBytes` bytes without splitting a multi-byte codepoint. */
+function truncateUtf8Bytes(text: string, maxBytes: number): Buffer {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) {
+    return buf;
+  }
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end--;
+  }
+  return buf.subarray(0, end);
+}
 
 export interface WsConnection {
   send(text: string): void;
@@ -116,7 +138,7 @@ export function upgradeWebSocket(
   const writeRaw = (frame: Buffer) => {
     if (!isClosed && socket.writable) {
       if (socket.writableLength > MAX_WRITE_BUFFER_BYTES) {
-        // Stalled slow client exceeding 8 MiB send buffer: disconnect cleanly so server memory stays bounded
+        // Stalled slow client exceeding 24 MiB send buffer: disconnect cleanly so server memory stays bounded
         socket.destroy();
         finish(1008);
         return;
@@ -134,13 +156,14 @@ export function upgradeWebSocket(
     if (isClosed) {
       return;
     }
-    const reasonBuf = Buffer.from(reason, 'utf8').subarray(0, 123);
+    const wireCode = isValidWireCloseCode(code) ? code : 1000;
+    const reasonBuf = truncateUtf8Bytes(reason, 123);
     const payload = Buffer.alloc(2 + reasonBuf.length);
-    payload.writeUInt16BE(code, 0);
+    payload.writeUInt16BE(wireCode, 0);
     reasonBuf.copy(payload, 2);
     writeRaw(encodeFrame(0x8, payload));
     socket.end();
-    finish(code);
+    finish(wireCode);
   };
 
   const fail = (code: number, reason: string) => {
@@ -199,7 +222,8 @@ export function upgradeWebSocket(
       for (let i = 0; i < length; i++) {
         payload[i] = buffer[offset + i] ^ mask[i & 3];
       }
-      buffer = buffer.subarray(offset + length);
+      const nextOffset = offset + length;
+      buffer = nextOffset >= buffer.length ? Buffer.alloc(0) : buffer.subarray(nextOffset);
       alive = true;
 
       // Control frames (close, ping, pong)
@@ -208,8 +232,18 @@ export function upgradeWebSocket(
           return fail(1002, 'Invalid control frame');
         }
         if (opcode === 0x8) {
-          const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1000;
-          close(code);
+          if (payload.length === 1) {
+            return fail(1002, 'Invalid close frame');
+          }
+          if (payload.length >= 2) {
+            const code = payload.readUInt16BE(0);
+            if (!isValidWireCloseCode(code)) {
+              return fail(1002, 'Invalid close code');
+            }
+            close(code);
+            return;
+          }
+          close(1000);
           return;
         }
         if (opcode === 0x9) {

@@ -3834,9 +3834,8 @@ button.composer-file {
   grid-template-columns: 86px 330px minmax(0, 1fr);
 }
 .rl.rl-narrow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
 }
 .rl code {
   font-family: var(--code-font);
@@ -3899,6 +3898,7 @@ button.composer-file {
   font-size: inherit;
 }
 .rl-rail.rl-rail-row {
+  flex: none;
   flex-direction: row;
   border-right: 0;
   border-bottom: 1px solid var(--line);
@@ -3979,6 +3979,7 @@ button.composer-file {
   }
 }
 .rl-nhead {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3997,6 +3998,8 @@ button.composer-file {
   overflow-y: auto;
 }
 .rl-narrow .rl-list {
+  flex: 1 1 0;
+  min-height: 0;
   border-right: 0;
   padding: 12px;
 }
@@ -4126,6 +4129,8 @@ body.vscode-high-contrast .rl-ico {
   position: relative;
 }
 .rl-narrow .rl-centre {
+  flex: 1 1 0;
+  min-height: 0;
   padding: 12px 14px;
 }
 

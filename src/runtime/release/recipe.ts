@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { GitRunner } from '../git/Git';
+import { recordsRoot } from '../records';
 
 /**
  * How a project is released (docs/plans/relay-core.md, rule 7): by a command of its own, by a tag that is pushed
@@ -40,12 +41,62 @@ const readText = (file: string): string | undefined => {
 const firstLine = (text: string) => text.trim().split('\n')[0] ?? '';
 
 /** The project's package.json, when it has one that can be read. */
-function manifest(project: string): { version?: unknown; scripts?: Record<string, unknown> } | undefined {
+function manifest(project: string): { name?: unknown; version?: unknown; scripts?: Record<string, unknown>; relay?: Record<string, unknown> } | undefined {
   try {
-    return JSON.parse(readText(path.join(project, 'package.json')) ?? '') as { version?: unknown; scripts?: Record<string, unknown> };
+    return JSON.parse(readText(path.join(project, 'package.json')) ?? '') as {
+      name?: unknown;
+      version?: unknown;
+      scripts?: Record<string, unknown>;
+      relay?: Record<string, unknown>;
+    };
   } catch {
     return undefined;
   }
+}
+
+interface RegistryOverride {
+  registry?: string;
+  image: string;
+  dockerfile?: string;
+  from: string;
+}
+
+/** Optional per-project registry override in `.relay/release.json` or `package.json` (`relay.registry`). */
+function registryOverride(project: string): RegistryOverride | undefined {
+  const parseObj = (raw: unknown, from: string): RegistryOverride | undefined => {
+    if (!raw || typeof raw !== 'object') {
+      return undefined;
+    }
+    const obj = raw as Record<string, unknown>;
+    const image = typeof obj.image === 'string' ? obj.image.trim().replace(/^\/+|\/+$/g, '') : '';
+    if (!image) {
+      return undefined;
+    }
+    const registry = typeof obj.registry === 'string' ? obj.registry.trim().replace(/\/+$/, '') : undefined;
+    const dockerfile = typeof obj.dockerfile === 'string' && obj.dockerfile.trim() ? obj.dockerfile.trim() : undefined;
+    return { image, ...(registry ? { registry } : {}), ...(dockerfile ? { dockerfile } : {}), from };
+  };
+  for (const file of new Set([path.join(recordsRoot(project), 'release.json'), path.join(project, '.relay', 'release.json')])) {
+    try {
+      const fileRaw = readText(file);
+      if (fileRaw) {
+        const parsed = parseObj(JSON.parse(fileRaw), '.relay/release.json');
+        if (parsed) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore malformed optional override
+    }
+  }
+  const pkgRelay = manifest(project)?.relay;
+  if (pkgRelay && typeof pkgRelay === 'object') {
+    const parsed = parseObj(pkgRelay.registry, 'package.json (relay.registry)');
+    if (parsed) {
+      return parsed;
+    }
+  }
+  return undefined;
 }
 
 /** The project's version tags (`v1.2.3`), newest version first. */
@@ -74,35 +125,44 @@ function slugOfProject(project: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'app';
 }
 
-/** Builds the shell command to publish `<registry>/<image>:<version>` and `:latest` from a project folder. */
-export function registryBuildPushCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, version: string): string {
+/** Builds the shell command to build `<registry>/<image>:<version>` and `:latest` with `RELAY_VERSION` stamped. */
+export function registryBuildCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, version: string): string {
   const df = recipe.dockerfile || 'Dockerfile';
   const base = `${recipe.registry.replace(/\/+$/, '')}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  return `docker build -f ${q(df)} -t ${q(`${base}:${version}`)} -t ${q(`${base}:latest`)} . && docker push ${q(`${base}:${version}`)} && docker push ${q(`${base}:latest`)}`;
+  return `docker build -f ${q(df)} --build-arg ${q(`RELAY_VERSION=${version}`)} -t ${q(`${base}:${version}`)} -t ${q(`${base}:latest`)} .`;
 }
 
-/** Builds the 1-second command to point `:latest` back at a previous immutable `<targetTag>` in the registry. */
-export function registryRollbackCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, targetTag: string): string {
+/** Builds the shell command to push `<registry>/<image>:<version>` and `:latest` after build + git tag succeed. */
+export function registryPushCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, version: string): string {
   const base = `${recipe.registry.replace(/\/+$/, '')}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  return `docker pull ${q(`${base}:${targetTag}`)} && docker tag ${q(`${base}:${targetTag}`)} ${q(`${base}:latest`)} && docker push ${q(`${base}:latest`)}`;
+  return `docker push ${q(`${base}:${version}`)} && docker push ${q(`${base}:latest`)}`;
+}
+
+/** Builds the combined build+push command for `<registry>/<image>:<version>` and `:latest`. */
+export function registryBuildPushCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, version: string): string {
+  return `${registryBuildCommand(recipe, version)} && ${registryPushCommand(recipe, version)}`;
 }
 
 /**
- * How the project looks to be released, found without asking anyone and without any AI: in server mode with
- * `RELAY_REGISTRY` set and a `Dockerfile`, local registry publish; else its own release script (package.json's
- * `release`, a release script, a Makefile target), else the tags its history already has.
+ * How the project looks to be released, found without asking anyone and without any AI:
+ * 1. Explicit per-project registry config (`.relay/release.json` or `package.json` `relay.registry`),
+ * 2. Its own explicit release script (`package.json` `scripts.release`, `scripts/release.sh`, `Makefile` `release:`),
+ * 3. In server mode with `RELAY_REGISTRY` set and a `Dockerfile`, local registry publish,
+ * 4. The version tags its history already has.
  */
 export async function findRecipe(git: GitRunner, project: string): Promise<{ recipe: ReleaseRecipe; why: string } | undefined> {
   const envRegistry = process.env.RELAY_REGISTRY?.trim();
-  if (envRegistry && fs.existsSync(path.join(project, 'Dockerfile'))) {
-    const ns = process.env.RELAY_REGISTRY_NAMESPACE?.trim() || 'shepless';
-    const image = `${ns}/${slugOfProject(project)}`;
-    return {
-      recipe: { kind: 'registry', registry: envRegistry, image, dockerfile: 'Dockerfile' },
-      why: `it has a Dockerfile and local registry ${envRegistry} is configured`,
-    };
+  const override = registryOverride(project);
+  if (override) {
+    const reg = override.registry || envRegistry;
+    if (reg) {
+      return {
+        recipe: { kind: 'registry', registry: reg, image: override.image, dockerfile: override.dockerfile || 'Dockerfile' },
+        why: `${override.from} configures registry image ${override.image}`,
+      };
+    }
   }
   if (typeof manifest(project)?.scripts?.release === 'string') {
     return { recipe: { kind: 'command', command: 'npm run release' }, why: 'its package.json has a script called release' };
@@ -114,6 +174,14 @@ export async function findRecipe(git: GitRunner, project: string): Promise<{ rec
   }
   if (/^release:/m.test(readText(path.join(project, 'Makefile')) ?? '')) {
     return { recipe: { kind: 'command', command: 'make release' }, why: 'its Makefile has a target called release' };
+  }
+  if (envRegistry && fs.existsSync(path.join(project, 'Dockerfile'))) {
+    const ns = process.env.RELAY_REGISTRY_NAMESPACE?.trim() || 'shepless';
+    const image = `${ns}/${slugOfProject(project)}`;
+    return {
+      recipe: { kind: 'registry', registry: envRegistry, image, dockerfile: 'Dockerfile' },
+      why: `it has a Dockerfile and local registry ${envRegistry} is configured`,
+    };
   }
   const tags = await versionTags(git, project);
   if (tags.length) {
@@ -165,8 +233,8 @@ export async function runsLine(git: GitRunner, project: string, recipe: ReleaseR
   if (recipe.kind === 'registry') {
     const target = `${recipe.registry}/${recipe.image}:${version ?? 'latest'}`;
     return place
-      ? `Tags ${version ?? 'the version'}, pushes git backup to ${place}, and publishes ${target} (+ :latest).`
-      : `Tags ${version ?? 'the version'} here and publishes ${target} (+ :latest).`;
+      ? `Builds ${target} (+ :latest), tags ${version ?? 'the version'}, pushes git backup to ${place}, and publishes the image.`
+      : `Builds ${target} (+ :latest), tags ${version ?? 'the version'} here, and publishes the image.`;
   }
   return 'This project is not released.';
 }

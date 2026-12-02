@@ -463,7 +463,7 @@ export class SessionManager {
    * Starts a stopped, failed or interrupted session's runner again, continuing the runner's own
    * session when the runner can. Never called without the user (brief, section 8.3).
    */
-  async resume(sessionId: string): Promise<Outcome<Session>> {
+  async resume(sessionId: string, options?: { preserveAutoContinues?: boolean }): Promise<Outcome<Session>> {
     // (asked again while it is still being started, as after a restart when it was both cut off mid-reply
     // and in charge of running work: the second asker waits for the same start instead of tripping over it)
     const opening = this.resuming.get(sessionId);
@@ -477,8 +477,8 @@ export class SessionManager {
     if (!moved.ok) {
       return moved;
     }
-    // Manual resume clears any previous restart crash-loop history cleanly
-    if (moved.value.runner && Array.isArray((moved.value.runner as Record<string, unknown>).autoContinues)) {
+    // Manual resume clears any previous restart crash-loop history cleanly; automatic restart recovery preserves it
+    if (!options?.preserveAutoContinues && moved.value.runner && Array.isArray((moved.value.runner as Record<string, unknown>).autoContinues)) {
       const cleaned = { ...(moved.value.runner as Record<string, unknown>) };
       delete cleaned.autoContinues;
       this.deps.journal.setRunnerInfo(sessionId, { runner: cleaned });

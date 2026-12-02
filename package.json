@@ -292,6 +292,11 @@
       }
     }
   },
+  "relay": {
+    "registry": {
+      "image": "shepless/relay"
+    }
+  },
   "scripts": {
     "vscode:prepublish": "npm run package",
     "compile": "node scripts/package.mjs --dev",

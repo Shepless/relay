@@ -236,18 +236,20 @@ export function Composer(props: {
     }
     const sent = now && props.onInterrupt ? props.onInterrupt(text, images, files) : props.onSend(text, images, files);
     // Refused (the agent could not be reached, or could not be interrupted): nothing typed is lost
-    void Promise.resolve(sent).then((ok) => {
-      if (ok === false) {
-        // (anything typed or attached since is kept too: the refused message goes back in front of it)
-        setValue((current) => {
-          const merged = current.trim() ? `${kept.value}\n${current}` : kept.value;
-          flushDraft(merged);
-          return merged;
-        });
-        setImages((current) => [...kept.images, ...current]);
-        setFiles((current) => [...kept.files, ...current.filter((file) => !kept.files.some((other) => other.path === file.path))]);
-      }
-    });
+    void Promise.resolve(sent)
+      .catch(() => false)
+      .then((ok) => {
+        if (ok === false) {
+          // (anything typed or attached since is kept too: the refused message goes back in front of it)
+          setValue((current) => {
+            const merged = current.trim() ? `${kept.value}\n${current}` : kept.value;
+            flushDraft(merged);
+            return merged;
+          });
+          setImages((current) => [...kept.images, ...current]);
+          setFiles((current) => [...kept.files, ...current.filter((file) => !kept.files.some((other) => other.path === file.path))]);
+        }
+      });
     setValue('');
     setImages([]);
     attached.clear();
@@ -278,6 +280,11 @@ export function Composer(props: {
       return;
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      // On touch/mobile keyboards (pointer: coarse), bare Enter inserts a newline; tap Send or press ⌘/Ctrl+Enter to send
+      const coarsePointer = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+      if (coarsePointer && !event.metaKey && !event.ctrlKey) {
+        return;
+      }
       event.preventDefault();
       // (Enter sends, or queues while the agent works; ⌘ or Ctrl and Enter gives it the message now)
       send(status.busy && (event.metaKey || event.ctrlKey));
@@ -553,6 +560,15 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
   // (the pictures on the message now, counted between renders as more are added)
   const imagesNow = useRef(pictures);
   imagesNow.current = pictures;
+  const pasteSeq = useRef(0);
+  const filePicker = useRef<HTMLInputElement | null>(null);
+  useEffect(
+    () => () => {
+      filePicker.current?.remove();
+      filePicker.current = null;
+    },
+    [],
+  );
   const count = () => filesNow.current.length + imagesNow.current;
   const take = (answer: { ok: true; value: { images: { mimeType: string; data: string }[]; files: Attachment[]; skipped: string[] } } | { ok: false }, successNote?: string) => {
     setReading((busy) => Math.max(0, busy - 1));
@@ -576,7 +592,39 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
     setReading((busy) => busy + 1);
     void bridge.host('host.attach', params).then((answer) => take(answer, successNote), () => take({ ok: false }));
   };
-  const pick = () => ask({ pick: true });
+  const pick = () => {
+    if (typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1') {
+      filePicker.current?.remove();
+      const el = document.createElement('input');
+      el.type = 'file';
+      el.multiple = true;
+      el.style.display = 'none';
+      const cleanup = () => {
+        el.remove();
+        if (filePicker.current === el) {
+          filePicker.current = null;
+        }
+      };
+      el.onchange = () => {
+        const chosen = Array.from(el.files ?? []).slice(0, MAX_ATTACHED);
+        cleanup();
+        if (!chosen.length) {
+          return;
+        }
+        setReading((busy) => busy + 1);
+        void Promise.all(chosen.map((file) => readBase64(file).then((data) => ({ name: file.name || 'attachment', data })))).then((data) => {
+          setReading((busy) => Math.max(0, busy - 1));
+          ask({ data });
+        });
+      };
+      el.addEventListener('cancel', cleanup);
+      document.body.appendChild(el);
+      filePicker.current = el;
+      el.click();
+      return;
+    }
+    ask({ pick: true });
+  };
   /** Files in a drag: from VS Code's file list (where they are) or from elsewhere (their contents). Plain text is not ours to take. */
   const hasFiles = (types: readonly string[]) => types.includes('Files') || types.includes('application/vnd.code.uri-list');
   const onDrop = (event: DragEvent<HTMLElement>) => {
@@ -643,10 +691,11 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
       setNote(`Not attached: pasted text (a message can carry ${MAX_ATTACHED} at most).`);
       return;
     }
-    let n = 1;
+    let n = pasteSeq.current + 1;
     while (filesNow.current.some((other) => other.name === `pasted-${n}.txt`)) {
       n++;
     }
+    pasteSeq.current = n;
     const name = `pasted-${n}.txt`;
     const foldedMsg = `Folded ${check.lines} pasted lines into ${name} (⌘⇧V pastes inline).`;
     setNote(foldedMsg);
@@ -663,6 +712,7 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
     busy: reading > 0,
     /** After a message is sent: nothing attached, nothing to say. */
     clear: () => {
+      pasteSeq.current = 0;
       setFiles([]);
       setNote(undefined);
     },

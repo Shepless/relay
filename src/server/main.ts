@@ -8,12 +8,13 @@ import { startRelayServer } from './server';
  *   RELAY_SERVER_HOST           Bind host (default `127.0.0.1`)
  *   RELAY_SERVER_PORT           Bind port (default `4170`)
  *   RELAY_CF_TEAM_DOMAIN        Cloudflare Zero Trust team domain (required for non-loopback binds)
- *   RELAY_CF_AUDIENCE           Cloudflare Access application AUD tag
+ *   RELAY_CF_AUDIENCE           Cloudflare Access application AUD tag(s) (comma-separated)
  *   RELAY_CF_ALLOWED_EMAILS     Optional comma-separated email allowlist
  *   RELAY_PREVIEW_HOST          Optional hostname routed to the active project's dev product preview
  *   RELAY_SERVER_ALLOW_INSECURE Set `1` to allow unauthenticated non-loopback bind (not recommended)
  *   RELAY_HOME                  Optional Relay home directory override
  *   RELAY_UPDATER_URL           Optional URL of co-located `relay-updater` sidecar (e.g. `http://127.0.0.1:4179`)
+ *   RELAY_UPDATER_TOKEN         Optional shared secret sent as `X-Updater-Token` on `POST /apply`
  */
 
 async function main(): Promise<void> {
@@ -42,10 +43,16 @@ async function main(): Promise<void> {
     allowInsecureBind: process.env.RELAY_SERVER_ALLOW_INSECURE === '1',
     relayHome: process.env.RELAY_HOME,
     updaterUrl: process.env.RELAY_UPDATER_URL,
+    updaterToken: process.env.RELAY_UPDATER_TOKEN,
     vapidSubject: process.env.RELAY_VAPID_SUBJECT,
   });
 
+  let shuttingDown = false;
   const shutdown = (signal: string) => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
     console.log(`[relay-server] received ${signal}, shutting down…`);
     void running.close().finally(() => process.exit(0));
   };

@@ -127,7 +127,16 @@ export function resolveParentPort(): ParentPort | undefined {
   }
   if (typeof process.send === 'function') {
     return createNodeIpcParentPort({
-      send: (message) => process.send?.(message) ?? false,
+      send: (message) => {
+        if (!process.connected) {
+          return false;
+        }
+        try {
+          return process.send?.(message) ?? false;
+        } catch {
+          return false;
+        }
+      },
       on: (event, listener) => void process.on(event, listener),
     });
   }

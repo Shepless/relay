@@ -1,6 +1,7 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
+import * as tls from 'node:tls';
 import type { Duplex } from 'node:stream';
 
 /**
@@ -102,7 +103,10 @@ export function proxyPreviewHttp(req: http.IncomingMessage, res: http.ServerResp
       ...(upstream.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
     },
     (proxyRes) => {
-      res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+      const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+      // Never forward upstream Set-Cookie headers onto Relay or preview origins
+      delete outHeaders['set-cookie'];
+      res.writeHead(proxyRes.statusCode ?? 502, outHeaders);
       proxyRes.pipe(res);
     },
   );
@@ -121,13 +125,15 @@ export function proxyPreviewHttp(req: http.IncomingMessage, res: http.ServerResp
 export function proxyPreviewUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer, target: PreviewTarget | null, forwardPath: string): void {
   const upstream = target ? parseLoopbackTarget(target.url) : null;
   if (!upstream) {
-    socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    if (!socket.destroyed && socket.writable) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    }
     socket.destroy();
     return;
   }
   const port = Number(upstream.port) || (upstream.protocol === 'https:' ? 443 : 80);
   const host = upstream.hostname === 'localhost' ? '127.0.0.1' : upstream.hostname.replace(/^\[|\]$/g, '');
-  const upstreamSocket = net.connect(port, host, () => {
+  const onConnect = () => {
     const lines = [`${req.method ?? 'GET'} ${forwardPath} HTTP/1.1`];
     for (let i = 0; i < req.rawHeaders.length; i += 2) {
       const k = req.rawHeaders[i];
@@ -152,9 +158,15 @@ export function proxyPreviewUpgrade(req: http.IncomingMessage, socket: Duplex, h
     }
     upstreamSocket.pipe(socket);
     socket.pipe(upstreamSocket);
-  });
+  };
+  const upstreamSocket: Duplex =
+    upstream.protocol === 'https:'
+      ? tls.connect({ port, host, rejectUnauthorized: false, servername: upstream.hostname }, onConnect)
+      : net.connect(port, host, onConnect);
   upstreamSocket.on('error', () => {
-    socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+    if (!socket.destroyed && socket.writable) {
+      socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+    }
     socket.destroy();
   });
   socket.on('error', () => upstreamSocket.destroy());

@@ -3,15 +3,21 @@
 hostname: __VM_NAME__
 manage_etc_hosts: true
 
+# Ubuntu 24.04 cloud images pre-create `ubuntu` at UID/GID 1000.
+# Remove it in bootcmd (before cc_users_groups) and reserve GID 1000 for `relay` so
+# host-shared /mnt/cold/relay-backups and container UID/GID 1000 match 1:1.
+bootcmd:
+  - [sh, -c, "if id ubuntu >/dev/null 2>&1; then userdel -f -r ubuntu || true; fi; if getent group ubuntu >/dev/null 2>&1; then groupdel ubuntu || true; fi; groupadd -f -g 1000 relay"]
+
 users:
   - name: relay
     gecos: Relay Server Operator
     uid: "1000"
-    groups: [sudo, docker]
+    primary_group: relay
+    groups: [sudo]
     shell: /bin/bash
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
-    ssh_authorized_keys:
-      - "__SSH_PUBKEY__"
+__SSH_AUTHORIZED_KEYS_BLOCK__
 
 package_update: true
 package_upgrade: false
@@ -22,6 +28,7 @@ packages:
   - git
   - gnupg
   - jq
+  - openssl
 
 write_files:
   - path: /etc/docker/daemon.json
@@ -51,8 +58,9 @@ write_files:
       RELAY_SERVER_ALLOW_INSECURE=__ALLOW_INSECURE__
 
 runcmd:
-  # 1. Install Docker CE + Compose plugin inside the isolated VM
+  # 1. Install Docker CE + Compose plugin inside the isolated VM, then add `relay` to `docker` group
   - |
+    set -euo pipefail
     if ! command -v docker >/dev/null 2>&1; then
       install -m 0755 -d /etc/apt/keyrings
       curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
@@ -61,15 +69,20 @@ runcmd:
       apt-get update
       apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     fi
-    usermod -aG docker relay || true
+    usermod -aG docker relay
     systemctl enable --now docker
     systemctl restart docker
-  # 2. Prepare persistent /home/relay & /opt/relay directories (UID 1000 matches container `relay` user 1:1)
+  # 2. Generate per-VM shared updater token and prepare persistent directories (UID/GID 1000)
   - |
-    mkdir -p /opt/relay /home/relay/projects /home/relay/.relay /home/relay/.local/bin /home/relay/.npm-global/bin
-    if [[ -d /mnt/cold ]]; then
-      mkdir -p /mnt/cold/relay-backups
-      chown -R relay:relay /mnt/cold/relay-backups
+    set -euo pipefail
+    if ! grep -q '^RELAY_UPDATER_TOKEN=.\+' /etc/relay/server.env 2>/dev/null; then
+      UPDATER_TOKEN="$(openssl rand -hex 32)"
+      sed -i '/^RELAY_UPDATER_TOKEN=/d' /etc/relay/server.env
+      printf 'RELAY_UPDATER_TOKEN=%s\n' "${UPDATER_TOKEN}" >> /etc/relay/server.env
+    fi
+    mkdir -p /opt/relay /home/relay/projects /home/relay/.relay /home/relay/.relay/backups /home/relay/.local/bin /home/relay/.npm-global/bin
+    if [[ -d /mnt/cold/relay-backups ]]; then
+      chown -R relay:relay /mnt/cold/relay-backups || true
     fi
     chown -R relay:relay /opt/relay /home/relay
     chown root:relay /etc/relay/server.env
@@ -84,7 +97,10 @@ runcmd:
     docker build -t "__BRIDGE_IP__:5000/shepless/relay:latest" /home/relay/projects/relay
     docker push "__BRIDGE_IP__:5000/shepless/relay:latest"
     DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
-    printf 'RELAY_REGISTRY=__BRIDGE_IP__:5000\nDOCKER_GID=%s\n' "${DOCKER_GID}" > /opt/relay/.env
+    UPDATER_TOKEN="$(sed -n 's/^RELAY_UPDATER_TOKEN=//p' /etc/relay/server.env | tail -n 1)"
+    printf 'RELAY_REGISTRY=__BRIDGE_IP__:5000\nDOCKER_GID=%s\nRELAY_UPDATER_TOKEN=%s\n' "${DOCKER_GID}" "${UPDATER_TOKEN}" > /opt/relay/.env
+    chown root:relay /opt/relay/.env
+    chmod 0640 /opt/relay/.env
     cp /home/relay/projects/relay/docker-compose.server.yml /opt/relay/docker-compose.yml
     docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml pull
     docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml up -d

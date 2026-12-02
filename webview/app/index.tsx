@@ -28,7 +28,7 @@ if (container) {
   if (!checked.ok) {
     root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
   } else {
-    installWebClient({ projectId: checked.value.projectId, everyProject: checked.value.everyProject === true });
+    installWebClient({ projectId: checked.value.projectId, everyProject: checked.value.everyProject === true, version: checked.value.version });
     const bridge = connect();
     const { route, sessionId, runId, popped, agentName, scope, topicName, file, src, line, pdfWorker, version } = checked.value;
     // A failure anywhere on this screen is noted in Relay's log, with no content (see failures.tsx). The

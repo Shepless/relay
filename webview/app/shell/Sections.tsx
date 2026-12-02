@@ -1,7 +1,7 @@
 import { Markdown } from '../Markdown';
 import { useClock } from '../ui';
 import { milestoneProgress, milestoneStanding } from '../../../src/shared/needs';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { readySaid } from '../../../src/shared/core';
 import type { CoreView } from '../../../src/shared/contracts/core';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
@@ -26,7 +26,7 @@ import { liveStates, modelName } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
 import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs } from '../kit';
-import { getWebPushState, subscribeWebPush, unsubscribeWebPush } from '../webClient';
+import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
 import { Feedback, useFeedback } from '../feedback';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
@@ -223,20 +223,7 @@ export function ReadyRow({ core, now, onDo }: { core: CoreView | undefined; now:
 }
 
 /** Settings: what is left to set up in this project and what Relay noticed about itself, and what the owner has allowed. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
-interface ServerStatusData {
-  version: string;
-  hostname?: string;
-  uptimeSec: number;
-  enginesUp: number;
-  projects: number;
-  freeDiskBytes: number | null;
-  updateAvailable?: boolean;
-  latestTag?: string | null;
-  updateInProgress?: boolean;
-  updater?: { lastResult?: { ok?: boolean; message?: string; rolledBack?: boolean } | null } | null;
-}
-
-function formatServerSummary(status: ServerStatusData): string {
+function formatServerSummary(status: ServerStatusData, lastResult?: { ok?: boolean; message?: string; rolledBack?: boolean } | null): string {
   const parts: string[] = [`v${status.version}`];
   if (status.hostname) {
     parts.push(status.hostname);
@@ -250,91 +237,135 @@ function formatServerSummary(status: ServerStatusData): string {
   }
   if (status.updateAvailable) {
     parts.push(status.latestTag ? `Update available (${status.latestTag})` : 'Update available');
-  } else if (status.updater?.lastResult && status.updater.lastResult.ok === false && status.updater.lastResult.message) {
-    parts.push(`Last update: ${status.updater.lastResult.message}`);
+  } else {
+    const lr = lastResult ?? status.updater?.lastResult;
+    if (lr && lr.ok === false && lr.message) {
+      parts.push(`Last update: ${lr.message}`);
+    }
   }
   return parts.join(' · ');
 }
 
 function ServerStatusRow() {
-  const [status, setStatus] = useState<ServerStatusData | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | undefined>();
+  const ctrl = webUpdateController();
+  const [snap, setSnap] = useState<WebServerUpdateSnapshot>(() => ctrl?.status() ?? { status: null, checking: false, updating: false, lastResult: null });
   const [pushState, setPushState] = useState<{ supported: boolean; subscribed: boolean } | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
   const [pushNote, setPushNote] = useState<string | undefined>();
+  const mounted = useRef(true);
 
-  const load = () => {
-    void fetch('/api/server/status', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: ServerStatusData | null) => {
-        if (data) {
-          setStatus(data);
-        }
-      })
-      .catch(() => undefined);
-    void getWebPushState().then((s) => setPushState({ supported: s.supported, subscribed: s.subscribed }));
+  useEffect(() => {
+    mounted.current = true;
+    const off = ctrl?.onStatus((next) => {
+      if (mounted.current) {
+        setSnap(next);
+      }
+    });
+    if (ctrl) {
+      setSnap(ctrl.status());
+      void ctrl.check();
+    }
+    void getWebPushState().then((s) => {
+      if (mounted.current) {
+        setPushState({ supported: s.supported, subscribed: s.subscribed });
+      }
+    });
+    return () => {
+      mounted.current = false;
+      off?.();
+    };
+  }, [ctrl]);
+
+  const checkNow = () => {
+    void ctrl?.check();
+    void getWebPushState().then((s) => {
+      if (mounted.current) {
+        setPushState({ supported: s.supported, subscribed: s.subscribed });
+      }
+    });
   };
 
-  useEffect(load, []);
-
   const applyUpdate = () => {
-    setBusy(true);
-    setNote('Backing up relay.db and applying update…');
-    void fetch('/api/server/update', { method: 'POST', headers: { 'X-Relay-Action': '1' } })
-      .then(async (res) => {
-        const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
-        setNote(body.message || (res.ok ? 'Update started — reconnecting…' : 'Update failed.'));
-      })
-      .catch(() => setNote('Server restarting — reconnecting automatically…'))
-      .finally(() => {
-        setBusy(false);
-        setTimeout(load, 4000);
-      });
+    void ctrl?.install();
   };
 
   const togglePush = () => {
-    if (!pushState) {
+    if (!pushState || pushBusy) {
       return;
     }
+    setPushBusy(true);
     setPushNote(undefined);
     if (pushState.subscribed) {
-      void unsubscribeWebPush().then((res) => {
-        setPushState((prev) => (prev ? { ...prev, subscribed: !res.ok } : prev));
-        setPushNote(res.ok ? 'Push notifications disabled on this device.' : res.message);
-      });
+      void unsubscribeWebPush()
+        .then((res) => {
+          if (!mounted.current) {
+            return;
+          }
+          setPushState((prev) => (prev ? { ...prev, subscribed: !res.ok } : prev));
+          setPushNote(res.ok ? (res.message ?? 'Push notifications disabled on this device.') : res.message);
+        })
+        .catch((err) => {
+          if (mounted.current) {
+            setPushNote(err instanceof Error ? err.message : 'Could not disable push notifications.');
+          }
+        })
+        .finally(() => {
+          if (mounted.current) {
+            setPushBusy(false);
+          }
+        });
     } else {
-      void subscribeWebPush().then((res) => {
-        setPushState((prev) => (prev ? { ...prev, subscribed: res.ok } : prev));
-        setPushNote(res.ok ? 'Push notifications enabled on this device.' : res.message);
-      });
+      void subscribeWebPush()
+        .then((res) => {
+          if (!mounted.current) {
+            return;
+          }
+          setPushState((prev) => (prev ? { ...prev, subscribed: res.ok } : prev));
+          setPushNote(res.ok ? 'Push notifications enabled on this device.' : res.message);
+        })
+        .catch((err) => {
+          if (mounted.current) {
+            setPushNote(err instanceof Error ? err.message : 'Could not enable push notifications.');
+          }
+        })
+        .finally(() => {
+          if (mounted.current) {
+            setPushBusy(false);
+          }
+        });
     }
   };
 
-  if (!status) {
+  const status = snap.status;
+  if (!status && !pushState?.supported) {
     return null;
   }
-  const help = note ? `${formatServerSummary(status)} — ${note}` : formatServerSummary(status);
+  const summary = status ? formatServerSummary(status, snap.lastResult) : undefined;
+  const help = summary ? (snap.note ? `${summary} — ${snap.note}` : summary) : undefined;
+  const busy = snap.updating || snap.checking;
   return (
     <>
-      <Setting name="Relay server" help={help}>
-        <div className="k-line">
-          {status.updateAvailable ? (
-            <Button variant="primary" disabled={busy || status.updateInProgress} onClick={applyUpdate}>
-              {status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
+      {status ? (
+        <Setting name="Relay server" help={help}>
+          <div className="k-line">
+            {status.updateAvailable ? (
+              <Button variant="primary" disabled={snap.updating} onClick={applyUpdate}>
+                {snap.updating ? 'Updating…' : status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
+              </Button>
+            ) : null}
+            <Button variant="link" disabled={busy} onClick={checkNow}>
+              {snap.checking ? 'Checking…' : 'Check for updates'}
             </Button>
-          ) : null}
-          <Button variant="link" disabled={busy} onClick={load}>
-            Check for updates
-          </Button>
-        </div>
-      </Setting>
+          </div>
+        </Setting>
+      ) : null}
       {pushState?.supported ? (
         <Setting
           name="Push notifications (this device)"
           help={pushNote ?? (pushState.subscribed ? 'Enabled on this device for questions, approvals, and finished releases.' : 'Receive Needs-you alerts on this phone or browser.')}
         >
-          <Button variant={pushState.subscribed ? 'secondary' : 'primary'} onClick={togglePush}>
-            {pushState.subscribed ? 'Disable on this device' : 'Enable on this device'}
+          <Button variant={pushState.subscribed ? 'secondary' : 'primary'} disabled={pushBusy} onClick={togglePush}>
+            {pushBusy ? (pushState.subscribed ? 'Disabling…' : 'Enabling…') : pushState.subscribed ? 'Disable on this device' : 'Enable on this device'}
           </Button>
         </Setting>
       ) : null}
@@ -455,7 +486,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
       {tab === 'general' && theme !== null ? (
         // (the approved design: each setting one row, its name and help on the left and its control on the right)
         <div className="rl-narrowcol">
-          {theme === undefined && !appPrefs ? (
+          {!(typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1') && theme === undefined && !appPrefs ? (
             <p className="k-empty">Reading…</p>
           ) : (
             <Settings>
@@ -931,13 +962,14 @@ export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile,
   const name = file.split(/[\\/]/).pop() ?? file;
   const folder = folderOf(file, cwd ?? null);
   const act = (action: 'edit' | 'open' | 'reveal' | 'browser') => (setMenu(false), void bridge.host('host.viewer.act', { file, action, ...(sessionId ? { sessionId } : {}) }));
+  const isWeb = typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
   const page = !!found?.page || /\.html?$/i.test(name);
   const picture = /\.(png|jpe?g|gif|webp|svg|pdf)$/i.test(name);
   const offered: ({ label: string; run(): void } | null)[] = [
     page ? { label: 'Open in your browser', run: () => act('browser') } : null,
-    picture ? { label: 'Open in Preview', run: () => act('open') } : null,
-    { label: 'Open in VS Code', run: () => act('edit') },
-    { label: 'Show in Finder', run: () => act('reveal') },
+    !isWeb && picture ? { label: 'Open in Preview', run: () => act('open') } : null,
+    !isWeb ? { label: 'Open in VS Code', run: () => act('edit') } : null,
+    !isWeb ? { label: 'Show in Finder', run: () => act('reveal') } : null,
   ];
   const items = offered.filter((item): item is { label: string; run(): void } => !!item);
   return (
@@ -963,7 +995,7 @@ export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile,
                     {item.label}
                   </button>
                 ))}
-                <hr />
+                {items.length ? <hr /> : null}
                 <button type="button" role="menuitem" onClick={() => (setMenu(false), void navigator.clipboard?.writeText(file))}>
                   Copy its path
                 </button>

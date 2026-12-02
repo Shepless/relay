@@ -92,6 +92,18 @@ export function connect(line?: RelayAppApi): Bridge {
   const sliceListeners = new Set<(specPath: string) => void>();
   const sayListeners = new Set<(text: string) => void>();
   const settledListeners = new Set<(id: number) => void>();
+  /** Sessions currently read or shown over this bridge, so a WebSocket reconnect refreshes their transcripts. */
+  const knownSessions = new Set<string>();
+  const rememberSession = (sessionId: string) => {
+    knownSessions.delete(sessionId);
+    knownSessions.add(sessionId);
+    if (knownSessions.size > 20) {
+      const oldest = knownSessions.values().next().value;
+      if (oldest) {
+        knownSessions.delete(oldest);
+      }
+    }
+  };
   let closed = false;
   /** Each view watched: the copy here, its version, and who shows it. */
   const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; shown?(value: unknown): boolean; done?: boolean }[] }>();
@@ -170,6 +182,25 @@ export function connect(line?: RelayAppApi): Bridge {
       }
       return;
     }
+    if (raw.type === 'reconnected') {
+      // Transport reconnected after sleep/drop: nudge open chats, workers, queries & viewers to re-read missed updates
+      const events: ChangeEvent[] = [
+        { table: 'dispatches', op: 'update', id: 'reconnect' },
+        { table: 'runs', op: 'update', id: 'reconnect' },
+        { table: 'product_runs', op: 'update', id: 'reconnect' },
+        ...[...knownSessions].map((sid): ChangeEvent => ({ table: 'sessions', op: 'update', id: sid, sessionId: sid })),
+      ];
+      for (const listener of [...listeners]) {
+        listener(events);
+      }
+      for (const listener of [...refreshListeners]) {
+        listener();
+      }
+      for (const entry of [...topicListeners]) {
+        entry.listener();
+      }
+      return;
+    }
     // Checked like any other message that crosses a boundary
     const message = validate(hostToWebviewSchema, data);
     if (!message.ok) {
@@ -237,6 +268,12 @@ export function connect(line?: RelayAppApi): Bridge {
       if (closed) {
         reject(new Error('Bridge closed'));
         return;
+      }
+      if ((name === 'session.transcript' || name === 'session.get' || name === 'session.work' || name === 'session.workers') && params && typeof params === 'object') {
+        const sid = (params as { sessionId?: unknown }).sessionId;
+        if (typeof sid === 'string' && sid) {
+          rememberSession(sid);
+        }
       }
       const id = next++;
       waiting.set(id, { resolve, reject });
@@ -368,6 +405,7 @@ export function connect(line?: RelayAppApi): Bridge {
       post({ type: 'failed', ...facts });
     },
     showing(sessionId) {
+      rememberSession(sessionId);
       vscode.setState({ sessionId });
       post({ type: 'session', sessionId });
     },

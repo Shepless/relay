@@ -201,6 +201,21 @@ const pickFiles = (cwd: string | undefined) =>
     parent.postMessage({ type: 'pickFiles', id, cwd });
   });
 
+let shuttingDown = false;
+const shutdownAndExit = () => {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  // (asked to quit while still starting: the start is let finish, so what it carried on is frozen properly too)
+  void starting.then(() => quit()).finally(() => process.exit(0));
+};
+
+// If the parent server process dies unexpectedly under Node IPC, exit cleanly and release the project lock
+if (typeof process.send === 'function') {
+  process.on('disconnect', () => shutdownAndExit());
+}
+
 parent?.on('message', (event) => {
   const message = event.data as { type?: string };
   if (message?.type === 'port' && event.ports[0]) {
@@ -248,8 +263,7 @@ parent?.on('message', (event) => {
   } else if (message?.type === 'reading') {
     takeReading((event.data as { reading: SharedReading }).reading);
   } else if (message?.type === 'quit') {
-    // (asked to quit while still starting: the start is let finish, so what it carried on is frozen properly too)
-    void starting.then(() => quit()).finally(() => process.exit(0));
+    shutdownAndExit();
   }
 });
 

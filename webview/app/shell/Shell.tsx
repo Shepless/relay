@@ -310,8 +310,8 @@ function useUpdate(): UpdateShown | null {
   return update;
 }
 
-/** Running in the Relay app, not inside VS Code (src/app/main/preload.ts gives the window `relayApp`). */
-const IN_APP = typeof window !== 'undefined' && 'relayApp' in window;
+/** Running in the Relay app (Electron or web), not inside VS Code (`relayApp` may be installed after module load). */
+const inApp = () => typeof window !== 'undefined' && 'relayApp' in window;
 
 interface RootProps {
   bridge: Bridge;
@@ -360,6 +360,7 @@ const UNFOLDED = {
 function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootProps) {
   // Every project together (A.12): Home across them, with the sections that are not one project's (agents, AI tools)
   const every = everyProject === true;
+  const isInApp = inApp();
   const update = useUpdate();
   const [place, setPlace] = useState<Place>(() => (every && !opensAt ? START : placeOf(opensAt)));
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -410,7 +411,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const adding = useView<HostResult<'host.adding.get'>>(bridge, every ? 'none' : 'adding');
   const [leftAdding, setLeftAdding] = useState(false);
   const addingAct = useCallback((action: AddingAction, input?: { start?: string; stop?: string; url?: string; command?: string }) => bridge.host('host.adding.act', { action, ...input }).then((answer) => (feedback.tell(answer), answer)), [bridge]);
-  const setup = useSetup(bridge, place.section === 'settings' || !IN_APP);
+  const setup = useSetup(bridge, place.section === 'settings' || !isInApp);
   const currentProjectRow = projects?.projects.find((row) => row.id === projectId);
   const projectRoot = setup.setup?.root ?? currentProjectRow?.root;
   /** The project this window shows, by its name or folder's name (for the app's sidebar). */
@@ -930,7 +931,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     </>
   ) : null;
   // (the Relay app has no right column (owner, 2026-11-26): what it held is under the page, as on a narrow window)
-  const beside = !!sideColumn && width >= SIDE_PX && !IN_APP;
+  const beside = !!sideColumn && width >= SIDE_PX && !isInApp;
 
   // The Roadmap and the Board are drawn on the whole middle; what is picked on them slides over their right, and
   // what is opened from that (a chat, a file) takes the middle, with Back to them
@@ -1013,7 +1014,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // (each place that can say something; the toast shows the first it has not already let go)
   const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
   const setFull = (full: boolean) => void bridge.host('host.window.full', { full }).then((answer) => feedback.tell(answer));
-  const commands = useMemo(() => commandsOf({ entries: every ? [] : entries, chats: every ? [] : chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow, inApp: IN_APP, sections: every ? EVERY_PROJECT : undefined }), [every, entries, chats, narrow]);
+  const commands = useMemo(() => commandsOf({ entries: every ? [] : entries, chats: every ? [] : chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow, inApp: isInApp, sections: every ? EVERY_PROJECT : undefined }), [every, entries, chats, narrow, isInApp]);
   const sectionButtons = (
     <>
       {(every ? SECTIONS.filter(([id]) => EVERY_PROJECT.includes(id)) : SECTIONS).map(([id, label]) => (
@@ -1133,7 +1134,11 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             <b>Relay</b>
           )}
           <span className="k-grow" />
-          {update && !update.waiting ? (
+          {update?.waiting ? (
+            <span className="rl-ver rl-update-wait" role="status">
+              {update.waiting}
+            </span>
+          ) : update ? (
             <Button variant="primary" onClick={() => updateApi()?.install()}>
               Update {update.version}
             </Button>
@@ -1142,7 +1147,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             <Button variant="link" onClick={() => setMobileMenu((open) => !open)} title="All sections (Run, Board, Git, Agents, Knowledge, Settings)">
               {mobileMenu ? 'Close' : 'More'}
             </Button>
-          ) : !IN_APP ? (
+          ) : !isInApp ? (
             <Button onClick={() => setFull(true)} title="Fill the window with Relay">
               Open full view
             </Button>
@@ -1207,7 +1212,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         {/* (in the app, the sidebar begins with the project it shows, and switches to another or to every project) */}
         {projects?.projects.length ? (
           <ProjectSwitch now={projects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} onRemove={openRemoving} onAddAgain={(root) => projectsApi()?.addAgain?.(root)} />
-        ) : IN_APP && projectName ? (
+        ) : isInApp && projectName ? (
           <div className="rl-project" title={projectRoot ?? projectName}>
             <span className="rl-av" aria-hidden="true">
               {initialsOf(projectName)}
@@ -1222,10 +1227,14 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         {update?.waiting ? (
           <span className="rl-ver rl-update-wait" role="status">
             {update.waiting}
-            {' · '}
-            <button type="button" className="rl-update" title="Quit now and update: agents stop where they are and carry on after the restart." onClick={() => updateApi()?.now?.()}>
-              Update now
-            </button>
+            {updateApi()?.now ? (
+              <>
+                {' · '}
+                <button type="button" className="rl-update" title="Quit now and update: agents stop where they are and carry on after the restart." onClick={() => updateApi()?.now?.()}>
+                  Update now
+                </button>
+              </>
+            ) : null}
           </span>
         ) : update ? (
           <button type="button" className="rl-ver rl-update" title={`Relay ${update.version} is ready. Relay waits for its agents to finish the step they are on, restarts, and they carry on.`} onClick={() => updateApi()?.install()}>
@@ -1233,7 +1242,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           </button>
         ) : version ? (
           <span className="rl-ver" title={`Relay ${version}`}>
-            {IN_APP ? `Relay ${version}` : `v${version}`}
+            {isInApp ? `Relay ${version}` : `v${version}`}
           </span>
         ) : null}
       </nav>

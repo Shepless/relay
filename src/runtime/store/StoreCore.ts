@@ -106,11 +106,18 @@ export function listStoreBackups(storePath: string): StoreBackup[] {
 }
 
 /**
- * Copies `storePath` (+ `-wal` and `-shm` when present) before applying pending schema migrations.
+ * Creates a self-contained SQLite snapshot via `VACUUM INTO` before applying pending schema migrations.
  * Keeps the last `STORE_BACKUPS_KEPT` version boundaries and never overwrites an existing backup for the
  * same `fromVersion -> toVersion` boundary (so a retry after a failed upgrade preserves the clean snapshot).
  */
-export function backupStoreBeforeMigration(storePath: string, fromVersion: number, toVersion: number, clock: Clock, log: RuntimeLog): StoreBackup | null {
+export function backupStoreBeforeMigration(
+  storePath: string,
+  fromVersion: number,
+  toVersion: number,
+  clock: Clock,
+  log: RuntimeLog,
+  openDb?: DatabaseSync,
+): StoreBackup | null {
   if (!storePath || storePath === ':memory:' || fromVersion <= 0 || fromVersion >= toVersion || !fs.existsSync(storePath)) {
     return null;
   }
@@ -127,9 +134,9 @@ export function backupStoreBeforeMigration(storePath: string, fromVersion: numbe
     }
   }
   const base = path.basename(storePath);
-  const candidates = [base, `${base}-wal`, `${base}-shm`].filter((name) => fs.existsSync(path.join(path.dirname(storePath), name)));
-  const totalBytes = candidates.reduce((sum, name) => sum + fileSize(path.join(path.dirname(storePath), name)), 0);
-  const disk = checkDiskSpace(path.dirname(storePath), totalBytes * 2 + MIN_MIGRATION_OVERHEAD_BYTES, 'migration');
+  const dir = path.dirname(storePath);
+  const totalBytes = fileSize(storePath) + fileSize(path.join(dir, `${base}-wal`));
+  const disk = checkDiskSpace(dir, totalBytes * 2 + MIN_MIGRATION_OVERHEAD_BYTES, 'migration');
   if (!disk.ok) {
     log.warn('store.backup_skipped_low_disk', { fromVersion, toVersion, freeBytes: disk.freeBytes, minBytes: disk.minBytes });
     throw new Error(disk.message);
@@ -138,18 +145,30 @@ export function backupStoreBeforeMigration(storePath: string, fromVersion: numbe
   const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
   fs.mkdirSync(temp, { recursive: true });
   try {
-    for (const name of candidates) {
-      fs.copyFileSync(path.join(path.dirname(storePath), name), path.join(temp, name));
+    const destDb = path.join(temp, base);
+    const vacuumSql = `VACUUM INTO '${destDb.replace(/'/g, "''")}'`;
+    if (openDb) {
+      openDb.exec(vacuumSql);
+    } else {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const sqlite = require('node:sqlite') as typeof import('node:sqlite');
+      const ro = new sqlite.DatabaseSync(storePath, { readOnly: true });
+      try {
+        ro.exec(vacuumSql);
+      } finally {
+        ro.close();
+      }
     }
     const at = clock.now();
-    const record: StoreBackup = { id, dir: target, fromVersion, toVersion, at, files: candidates };
-    fs.writeFileSync(path.join(temp, 'meta.json'), JSON.stringify({ fromVersion, toVersion, at, files: candidates }, null, 2));
+    const files = [base];
+    const record: StoreBackup = { id, dir: target, fromVersion, toVersion, at, files };
+    fs.writeFileSync(path.join(temp, 'meta.json'), JSON.stringify({ fromVersion, toVersion, at, files }, null, 2));
     fs.rmSync(target, { recursive: true, force: true });
     fs.renameSync(temp, target);
     for (const old of listStoreBackups(storePath).slice(STORE_BACKUPS_KEPT)) {
       fs.rmSync(old.dir, { recursive: true, force: true });
     }
-    log.info('store.backed_up', { fromVersion, toVersion, bytes: totalBytes });
+    log.info('store.backed_up', { fromVersion, toVersion, bytes: fileSize(path.join(target, base)) });
     return record;
   } catch (error) {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -159,7 +178,7 @@ export function backupStoreBeforeMigration(storePath: string, fromVersion: numbe
 
 /**
  * Restores `storePath` from a pre-migration backup directory. The caller must close any open `StoreCore`
- * on `storePath` first. Copies the current store aside into `before-restore-<ts>` before replacing it.
+ * on `storePath` first. Never copies or restores `-shm` files, and prunes old `before-restore-*` directories.
  */
 export function restoreStoreBackup(storePath: string, backupDir: string): void {
   const base = path.basename(storePath);
@@ -168,23 +187,40 @@ export function restoreStoreBackup(storePath: string, backupDir: string): void {
     throw new Error('That database backup is missing its store file.');
   }
   const storeDir = path.dirname(storePath);
-  const safety = path.join(backupsDirOf(storePath), `before-restore-${Date.now()}`);
+  const root = backupsDirOf(storePath);
+  const safety = path.join(root, `before-restore-${Date.now()}`);
   fs.mkdirSync(safety, { recursive: true });
-  for (const name of [base, `${base}-wal`, `${base}-shm`]) {
+  for (const name of [base, `${base}-wal`]) {
     const live = path.join(storeDir, name);
     if (fs.existsSync(live)) {
       fs.copyFileSync(live, path.join(safety, name));
     }
   }
-  for (const name of [base, `${base}-wal`, `${base}-shm`]) {
-    const src = path.join(backupDir, name);
-    const dst = path.join(storeDir, name);
-    if (fs.existsSync(src)) {
-      fs.copyFileSync(src, dst);
-    } else if (name !== base && fs.existsSync(dst)) {
-      fs.rmSync(dst, { force: true });
+  // Prune older `before-restore-*` snapshots (keep newest 2)
+  try {
+    const priorSafety = fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.startsWith('before-restore-'))
+      .map((e) => e.name)
+      .sort()
+      .reverse();
+    for (const stale of priorSafety.slice(2)) {
+      fs.rmSync(path.join(root, stale), { recursive: true, force: true });
     }
+  } catch {
+    // ignore cleanup failures
   }
+  fs.copyFileSync(sourceDb, storePath);
+  const backupWal = path.join(backupDir, `${base}-wal`);
+  const liveWal = path.join(storeDir, `${base}-wal`);
+  const liveShm = path.join(storeDir, `${base}-shm`);
+  if (fs.existsSync(backupWal)) {
+    fs.copyFileSync(backupWal, liveWal);
+  } else {
+    fs.rmSync(liveWal, { force: true });
+  }
+  // Never restore `-shm` (SQLite regenerates it cleanly on open)
+  fs.rmSync(liveShm, { force: true });
 }
 
 /**
@@ -240,13 +276,7 @@ export class StoreCore {
       throw new StoreTooNewError(found, known);
     }
     if (found > 0 && found < known) {
-      // (flush WAL frames cleanly before copying so the pre-migration snapshot is self-contained)
-      try {
-        this.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
-      } catch {
-        // (wal + shm are copied alongside the db file regardless)
-      }
-      backupStoreBeforeMigration(storePath, found, known, this.clock, this.log);
+      backupStoreBeforeMigration(storePath, found, known, this.clock, this.log, this.db);
     }
     for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
       if (migration.version <= found) {
