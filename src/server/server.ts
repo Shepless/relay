@@ -1,4 +1,4 @@
-import { fork, type ChildProcess } from 'node:child_process';
+import { execFile, fork, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -17,6 +17,7 @@ import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
 import { relayDir } from '../utils/RelayHome';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
 import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp, proxyPreviewUpgrade, type PreviewTarget } from './previewProxy';
+import { readReleaseState, rollbackSymlink, type ReleaseState } from './selfUpdate';
 import { upgradeWebSocket, type WsConnection } from './ws';
 
 export interface RelayServerOptions {
@@ -42,6 +43,14 @@ export interface RelayServerOptions {
   allowInsecureBind?: boolean;
   /** Optional RELAY_HOME override passed to forked engines. */
   relayHome?: string;
+  /** Optional managed install root (e.g. `/opt/relay`) for self-update & rollback status/actions. */
+  installBase?: string;
+  /** Optional git repo root (e.g. `/home/relay/projects/relay`) used by self-update. */
+  repoDir?: string;
+  /** Optional hook executed on `POST /api/server/update` (defaults to spawning `<installBase>/scripts/relay-update.sh`). */
+  onUpdate?: () => Promise<{ ok: boolean; message: string }>;
+  /** Optional hook executed on `POST /api/server/rollback` (defaults to rolling back `<installBase>/prev` + restart). */
+  onRollback?: () => Promise<{ ok: boolean; message: string }>;
   /** When false, engines are not spawned (useful for pure HTTP/WS unit tests). */
   spawnEngines?: boolean;
   /** Optional logger. */
@@ -234,6 +243,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   let currentTheme: Theme = readStartingTheme();
   let activePreviewProjectId: string | null = listProjects()[0]?.id ?? null;
   let closing = false;
+  let updateInProgress = false;
   let nextPortSeq = 1;
   let nextClientSeq = 1;
 
@@ -627,6 +637,66 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     loadAvg: os.loadavg(),
   });
 
+  const serverStatus = () => {
+    const release: ReleaseState | null = options.installBase ? readReleaseState(options.installBase) : null;
+    const updateScript = options.installBase ? path.join(options.installBase, 'scripts', 'relay-update.sh') : '';
+    const canUpdate = Boolean(options.onUpdate || (release?.managed && options.repoDir && fs.existsSync(updateScript)));
+    const canRollback = Boolean(options.onRollback || (release?.managed && release.prev));
+    return {
+      ...health(),
+      hostname: os.hostname(),
+      release,
+      updateInProgress,
+      canUpdate,
+      canRollback,
+    };
+  };
+
+  const runServerUpdate = async (): Promise<{ ok: boolean; message: string }> => {
+    if (options.onUpdate) {
+      return options.onUpdate();
+    }
+    if (!options.installBase || !options.repoDir) {
+      return { ok: false, message: 'Server self-update is not configured (RELAY_INSTALL_BASE / RELAY_REPO_DIR unset).' };
+    }
+    const script = path.join(options.installBase, 'scripts', 'relay-update.sh');
+    if (!fs.existsSync(script)) {
+      return { ok: false, message: `Missing update script at ${script}.` };
+    }
+    return new Promise((resolve) => {
+      execFile('bash', [script, '--repo', options.repoDir!, '--base', options.installBase!], { timeout: 180_000 }, (err, stdout, stderr) => {
+        if (err) {
+          resolve({ ok: false, message: (stderr || stdout || err.message).trim().slice(-400) });
+          return;
+        }
+        resolve({ ok: true, message: stdout.trim().split('\n').pop() || 'Update started.' });
+      });
+    });
+  };
+
+  const runServerRollback = async (): Promise<{ ok: boolean; message: string }> => {
+    if (options.onRollback) {
+      return options.onRollback();
+    }
+    if (!options.installBase) {
+      return { ok: false, message: 'Server rollback is not configured (RELAY_INSTALL_BASE unset).' };
+    }
+    const script = path.join(options.installBase, 'scripts', 'relay-rollback.sh');
+    if (fs.existsSync(script)) {
+      return new Promise((resolve) => {
+        execFile('bash', [script], { timeout: 60_000, env: { ...process.env, RELAY_INSTALL_BASE: options.installBase } }, (err, stdout, stderr) => {
+          if (err) {
+            resolve({ ok: false, message: (stderr || stdout || err.message).trim().slice(-400) });
+            return;
+          }
+          resolve({ ok: true, message: stdout.trim().split('\n').pop() || 'Rolled back to previous release.' });
+        });
+      });
+    }
+    const swapped = rollbackSymlink(options.installBase);
+    return swapped.ok ? { ok: true, message: `Restored ${swapped.restored}. Restart service to apply.` } : { ok: false, message: swapped.error };
+  };
+
   const serveStaticFile = (res: http.ServerResponse, filePath: string) => {
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -688,6 +758,34 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       if (url.pathname === '/api/health') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify(health()));
+        return;
+      }
+
+      if (url.pathname === '/api/server/status' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(serverStatus()));
+        return;
+      }
+
+      if ((url.pathname === '/api/server/update' || url.pathname === '/api/server/rollback') && req.method === 'POST') {
+        if (req.headers['x-relay-action'] !== '1') {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, message: 'Missing X-Relay-Action header.' }));
+          return;
+        }
+        if (updateInProgress) {
+          res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, message: 'A server update or rollback is already in progress.' }));
+          return;
+        }
+        updateInProgress = true;
+        try {
+          const result = url.pathname === '/api/server/update' ? await runServerUpdate() : await runServerRollback();
+          res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(result));
+        } finally {
+          updateInProgress = false;
+        }
         return;
       }
 

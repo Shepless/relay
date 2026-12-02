@@ -222,6 +222,95 @@ export function ReadyRow({ core, now, onDo }: { core: CoreView | undefined; now:
 }
 
 /** Settings: what is left to set up in this project and what Relay noticed about itself, and what the owner has allowed. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
+interface ServerStatusData {
+  version: string;
+  hostname?: string;
+  uptimeSec: number;
+  enginesUp: number;
+  projects: number;
+  freeDiskBytes: number | null;
+  release?: { managed: boolean; current: string | null; prev: string | null } | null;
+  updateInProgress?: boolean;
+  canUpdate?: boolean;
+  canRollback?: boolean;
+}
+
+function formatServerSummary(status: ServerStatusData): string {
+  const parts: string[] = [`v${status.version}`];
+  if (status.hostname) {
+    parts.push(status.hostname);
+  }
+  const mins = Math.floor(status.uptimeSec / 60);
+  const hrs = Math.floor(mins / 60);
+  parts.push(hrs > 0 ? `up ${hrs}h ${mins % 60}m` : `up ${mins}m`);
+  parts.push(`${status.enginesUp}/${status.projects} engines`);
+  if (typeof status.freeDiskBytes === 'number' && Number.isFinite(status.freeDiskBytes)) {
+    parts.push(`${(status.freeDiskBytes / 1024 ** 3).toFixed(1)} GB free`);
+  }
+  if (status.release?.current) {
+    parts.push(`release ${status.release.current}`);
+  }
+  return parts.join(' · ');
+}
+
+function ServerStatusRow() {
+  const [status, setStatus] = useState<ServerStatusData | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | undefined>();
+
+  const load = () => {
+    void fetch('/api/server/status', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: ServerStatusData | null) => {
+        if (data) {
+          setStatus(data);
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  useEffect(load, []);
+
+  const act = (kind: 'update' | 'rollback') => {
+    setBusy(true);
+    setNote(kind === 'update' ? 'Building and updating Relay…' : 'Rolling back to previous release…');
+    void fetch(`/api/server/${kind}`, { method: 'POST', headers: { 'X-Relay-Action': '1' } })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+        setNote(body.message || (res.ok ? 'Done.' : 'Request failed.'));
+      })
+      .catch(() => setNote('Server is restarting — reconnecting automatically…'))
+      .finally(() => {
+        setBusy(false);
+        setTimeout(load, 2500);
+      });
+  };
+
+  if (!status) {
+    return null;
+  }
+  const help = note ? `${formatServerSummary(status)} — ${note}` : formatServerSummary(status);
+  return (
+    <Setting name="Relay server" help={help}>
+      <div className="k-line">
+        {status.canUpdate ? (
+          <Button variant="primary" disabled={busy || status.updateInProgress} onClick={() => act('update')}>
+            Update now
+          </Button>
+        ) : null}
+        {status.canRollback ? (
+          <Button disabled={busy || status.updateInProgress} onClick={() => act('rollback')}>
+            Roll back
+          </Button>
+        ) : null}
+        <Button variant="link" disabled={busy} onClick={load}>
+          Refresh
+        </Button>
+      </div>
+    </Setting>
+  );
+}
+
 export function SettingsSection({ bridge, setup, health, core, now: given, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
   const now = useClock(given);
   const feedback = useFeedback();
@@ -336,7 +425,9 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
             <p className="k-empty">Reading…</p>
           ) : (
             <Settings>
-              {appPrefs ? (
+              {typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1' ? (
+                <ServerStatusRow />
+              ) : appPrefs ? (
                 <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
                   <Switch label="Start at log-in" on={appPrefs.startAtLogin} onChange={(on) => void choosePref('startAtLogin', on)} />
                 </Setting>

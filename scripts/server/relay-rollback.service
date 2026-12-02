@@ -1,0 +1,8 @@
+[Unit]
+Description=Relay Automatic Rollback to Previous Release
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/relay/scripts/relay-rollback.sh

@@ -13,6 +13,8 @@ import { startRelayServer } from './server';
  *   RELAY_PREVIEW_HOST          Optional hostname routed to the active project's dev product preview
  *   RELAY_SERVER_ALLOW_INSECURE Set `1` to allow unauthenticated non-loopback bind (not recommended)
  *   RELAY_HOME                  Optional Relay home directory override
+ *   RELAY_INSTALL_BASE          Optional managed install root (e.g. `/opt/relay`) for self-update & rollback
+ *   RELAY_REPO_DIR              Optional local git checkout (e.g. `/home/relay/projects/relay`) for self-update
  */
 
 async function main(): Promise<void> {
@@ -40,6 +42,8 @@ async function main(): Promise<void> {
     previewHost: process.env.RELAY_PREVIEW_HOST,
     allowInsecureBind: process.env.RELAY_SERVER_ALLOW_INSECURE === '1',
     relayHome: process.env.RELAY_HOME,
+    installBase: process.env.RELAY_INSTALL_BASE,
+    repoDir: process.env.RELAY_REPO_DIR,
   });
 
   const shutdown = (signal: string) => {

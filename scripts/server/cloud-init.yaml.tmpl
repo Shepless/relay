@@ -1,0 +1,112 @@
+#cloud-config
+# Provisioned automatically by scripts/install-server.sh inside the relay-dev KVM VM.
+hostname: __VM_NAME__
+manage_etc_hosts: true
+
+users:
+  - name: relay
+    gecos: Relay Server Operator
+    groups: [sudo, docker]
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    ssh_authorized_keys:
+      - "__SSH_PUBKEY__"
+
+package_update: true
+package_upgrade: false
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - jq
+  - build-essential
+  - sqlite3
+  - unzip
+
+write_files:
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {
+        "insecure-registries": ["__BRIDGE_IP__:5000"],
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "25m",
+          "max-file": "3"
+        }
+      }
+
+  - path: /etc/relay/server.env
+    permissions: "0640"
+    content: |
+      RELAY_SERVER_HOST=0.0.0.0
+      RELAY_SERVER_PORT=__SERVER_PORT__
+      RELAY_HOME=/home/relay/.relay
+      RELAY_INSTALL_BASE=/opt/relay
+      RELAY_REPO_DIR=/home/relay/projects/relay
+      RELAY_REGISTRY=__BRIDGE_IP__:5000
+      RELAY_CF_TEAM_DOMAIN=__CF_TEAM_DOMAIN__
+      RELAY_CF_AUDIENCE=__CF_AUDIENCE__
+      RELAY_CF_ALLOWED_EMAILS=__CF_ALLOWED_EMAILS__
+      RELAY_PREVIEW_HOST=__PREVIEW_HOST__
+      RELAY_SERVER_ALLOW_INSECURE=__ALLOW_INSECURE__
+
+runcmd:
+  # 1. Install Node.js 22 LTS
+  - |
+    if ! command -v node >/dev/null 2>&1 || [[ "$(node -v)" != v22.* ]]; then
+      curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+      apt-get install -y nodejs
+    fi
+  # 2. Install Docker CE + Compose plugin inside the isolated VM
+  - |
+    if ! command -v docker >/dev/null 2>&1; then
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+      apt-get update
+      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    fi
+    usermod -aG docker relay || true
+    systemctl enable --now docker
+    systemctl restart docker
+  # 3. Install GitHub CLI (gh)
+  - |
+    if ! command -v gh >/dev/null 2>&1; then
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
+      chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
+      apt-get update && apt-get install -y gh
+    fi
+  # 4. Prepare directories & cold ZFS backup link (if /mnt/cold is attached)
+  - |
+    mkdir -p /opt/relay/releases /opt/relay/scripts /home/relay/projects /home/relay/.relay
+    if [[ -d /mnt/cold ]]; then
+      mkdir -p /mnt/cold/relay-backups
+      ln -sfn /mnt/cold/relay-backups /opt/relay/backups
+      chown -R relay:relay /mnt/cold/relay-backups
+    else
+      mkdir -p /opt/relay/backups
+    fi
+    chown -R relay:relay /opt/relay /home/relay
+    chown root:relay /etc/relay/server.env
+    chmod 0640 /etc/relay/server.env
+  # 5. Clone Relay, install systemd units, build initial release, and start service
+  - |
+    if [[ ! -d /home/relay/projects/relay/.git ]]; then
+      su - relay -c "git clone --branch __REPO_BRANCH__ --single-branch __REPO_URL__ /home/relay/projects/relay"
+    fi
+    cp /home/relay/projects/relay/scripts/server/wait-health.sh /opt/relay/scripts/
+    cp /home/relay/projects/relay/scripts/server/relay-update.sh /opt/relay/scripts/
+    cp /home/relay/projects/relay/scripts/server/relay-rollback.sh /opt/relay/scripts/
+    chmod 0755 /opt/relay/scripts/*.sh
+    cp /home/relay/projects/relay/scripts/server/relay-server.service /etc/systemd/system/relay-server.service
+    cp /home/relay/projects/relay/scripts/server/relay-rollback.service /etc/systemd/system/relay-rollback.service
+    systemctl daemon-reload
+    su - relay -c "cd /home/relay/projects/relay && npm ci --no-audit --no-fund"
+    RELAY_SKIP_SYSTEMCTL=1 /opt/relay/scripts/relay-update.sh --repo /home/relay/projects/relay --base /opt/relay --relay-home /home/relay/.relay
+    systemctl enable --now relay-server.service
