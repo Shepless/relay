@@ -1332,7 +1332,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       'Content-Type': MIME[ext] ?? 'application/octet-stream',
       'X-Content-Type-Options': 'nosniff',
       'Accept-Ranges': 'bytes',
-      'Cache-Control': opts?.cacheControl ?? (ext === '.html' || ext === '.htm' ? 'no-store' : 'public, max-age=300'),
+      'Cache-Control': opts?.cacheControl ?? (ext === '.html' || ext === '.htm' ? 'no-store' : 'private, max-age=300'),
       ...(opts?.extraHeaders ?? {}),
     };
 
@@ -1688,7 +1688,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       }
 
       if (url.pathname === '/manifest.json') {
-        res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
+        res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'private, max-age=300' });
         res.end(
           JSON.stringify({
             name: 'Relay',
@@ -1750,7 +1750,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         }
         const versioned = url.searchParams.get('v') === assetTag;
         serveStaticFile(req, res, target, {
-          cacheControl: versioned ? 'public, max-age=31536000, immutable' : 'no-cache',
+          cacheControl: versioned ? 'private, max-age=31536000, immutable' : 'no-cache',
         });
         return;
       }
