@@ -435,6 +435,88 @@ suite('Adding an existing project', function () {
     assert.deepEqual(snapshot(repo, true), before);
   });
 
+  test('deployment compose files, unreadable compose configs, blank test/run clears, and multiline CI blocks are handled cleanly', async () => {
+    // 1. docker-compose.server.yml / docker-compose.prod.yml are not treated as local dev run recipes
+    assert.equal(
+      runOf({
+        compose: [
+          { file: 'docker-compose.server.yml', name: null, services: ['relay-server'], ports: [], secrets: [], data: null },
+          { file: 'docker-compose.prod.yml', name: null, services: ['web'], ports: [], secrets: [], data: null },
+        ],
+        make: [],
+        makeNotes: [],
+      }).state,
+      'needs',
+    );
+
+    // 2. Multiline CI YAML block scalars (run: |, run: |-, run: >-) never leak literal "|" or ">" as commands
+    fs.rmSync(path.join(repo, 'Makefile'));
+    fs.rmSync(path.join(repo, 'docker-compose.yml'));
+    write(
+      'docker-compose.yml',
+      'services:\n  app:\n    image: node:22\n    env_file:\n      - /etc/relay/server.env\n',
+    );
+    write(
+      '.github/workflows/ci.yml',
+      'name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: |\n          git config --global user.name "CI"\n          npm test\n      - run: >-\n          echo done\n',
+    );
+    git('add', '-A');
+    git('commit', '-q', '-m', 'unreadable compose and multiline ci');
+
+    // Simulate `docker compose config -q` failing because /etc/relay/server.env does not exist
+    commands.answer = (command) =>
+      command.includes('config -q')
+        ? { code: 1, tail: 'env file /etc/relay/server.env not found: stat /etc/relay/server.env: no such file or directory' }
+        : { code: 0 };
+
+    const { host } = await start();
+    await host.begin();
+    const view = host.get() as AddingView;
+    assert.equal(view.stage, 'found');
+    assert.equal(view.run?.state, 'needs', 'an unreadable compose file is downgraded to needs during look, never falsely marked found');
+    assert.deepEqual(view.look.ci, [{ file: '.github/workflows/ci.yml', name: 'CI', runs: ['npm ci'] }]);
+
+    // 3. Clearing test-save with blank string sets check-command: none (matching the UI help text)
+    assert.deepEqual(await host.act('test-save', { command: '' }), { problem: null });
+    assert.equal(host.get()?.look.test?.command, null);
+    assert.match(fs.readFileSync(path.join(records, 'rules.md'), 'utf8'), /^check-command: none$/m);
+
+    // 4. Setting a valid run command and then clearing it with run-save resets cleanly to needs
+    assert.deepEqual(await host.act('run-save', { start: 'npm start', stop: 'npm stop', url: '' }), { problem: null });
+    assert.equal(host.get()?.run?.state, 'found');
+    assert.deepEqual(await host.act('run-save', { start: '', stop: '', url: '' }), { problem: null });
+    assert.equal(host.get()?.run?.state, 'needs');
+
+    // 5. Clicking Add succeeds cleanly without blowing up on docker-compose.yml
+    assert.deepEqual(await host.act('add'), { problem: null });
+    await waitFor('adding to finish after downgrading unreadable compose', () => host.get()?.stage === 'done');
+  });
+
+  test('resume self-heals a stale persisted invalid run recipe in found stage', async () => {
+    fs.rmSync(path.join(repo, 'Makefile'));
+    commands.answer = (command) =>
+      command.includes('config -q')
+        ? { code: 1, tail: 'env file /etc/relay/server.env not found' }
+        : { code: 0 };
+    const { host } = await start();
+    await host.begin();
+    // Simulate a legacy persisted view from before the fix that stored docker-compose.server.yml as found
+    const current = host.get() as AddingView;
+    const stale: AddingView = {
+      ...current,
+      stage: 'found',
+      run: { state: 'found', start: 'docker compose -f docker-compose.server.yml up -d', stop: 'docker compose -f docker-compose.server.yml down', url: '', why: null, by: 'files', changed: false },
+    };
+    const stateMap = new Map<string, unknown>([['relay.adding', stale]]);
+    const planEnv = env(repo);
+    planEnv.state = { get: (k) => stateMap.get(k) as never, set: (k, v) => void stateMap.set(k, v) };
+    const plan = createPlan(planEnv, runtime, () => undefined);
+    const resumed = addingHost({ env: planEnv, runtime, plan, tell: () => undefined, removeProject: () => undefined, tools: () => ['Claude Code'], team: () => team, buildTopic: async () => undefined });
+    await resumed.resume();
+    assert.equal(resumed.get()?.run?.state, 'needs', 'resume downgrades stale unreadable compose recipe to needs');
+    assert.deepEqual(await resumed.act('add'), { problem: null });
+  });
+
   test('the next step on Done: "Start the first slice" when the first milestone has slices, else "Plan with Lead"; a roadmap with no milestone, a roadmap', () => {
     const slice = { specPath: '.relay/milestones/m1/01-pin.md', title: 'Pin the account' };
     assert.deepEqual(nextStepOf([{ id: 'm1', title: 'Safety fixes', tag: 'M1', status: 'active', slices: [slice] }]), { kind: 'slice', label: 'Start the first slice', hint: 'Relay builds M1 Safety fixes’s first slice, Pin the account.', specPath: slice.specPath });

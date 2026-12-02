@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { planDocument } from '../host/projectSetup';
 import type { GitRunner } from '../runtime/git/Git';
 import { copiesNeeded, installsOf, parts, testFromFiles } from '../runtime/core/recipe';
+import { isLocalDevCompose } from '../shared/adding';
 import { LOOK_ROWS, type Look, type LookRow, type LookRowId, type PlanFile, type RunDraft } from '../shared/contracts/adding';
 
 /**
@@ -188,7 +189,7 @@ function runFiles(root: string): Pick<Look, 'compose' | 'make' | 'makeNotes' | '
   const compose = list(root)
     .filter((entry) => entry.isFile() && COMPOSE_NAMES.test(entry.name))
     .map((entry) => entry.name)
-    .sort((a, b) => Number(/\.(test|ci|override)\./.test(a)) - Number(/\.(test|ci|override)\./.test(b)) || a.length - b.length || a.localeCompare(b))
+    .sort((a, b) => Number(!isLocalDevCompose(a)) - Number(!isLocalDevCompose(b)) || a.length - b.length || a.localeCompare(b))
     .map((name) => composeOf(name, read(path.join(root, name))));
   const make = makeOf(['Makefile', 'makefile', 'GNUmakefile'].map((name) => read(path.join(root, name))).find(Boolean) ?? '');
   const scripts: Look['scripts'] = [];
@@ -229,7 +230,7 @@ function testOf(root: string, compose: Look['compose']): Look['test'] {
  */
 export function runOf(look: Pick<Look, 'compose' | 'make' | 'makeNotes'>): RunDraft {
   const has = (name: string) => look.make.some((target) => target.name === name);
-  const main = look.compose.find((one) => !/\.(test|ci)\./.test(one.file));
+  const main = look.compose.find((one) => isLocalDevCompose(one.file));
   const front = main?.ports.find((port) => /front|web|ui|client|app/i.test(port.service)) ?? main?.ports[0];
   const url = front ? `http://localhost:${front.port}` : '';
   const up = ['dev', 'up', 'start', 'run', 'serve'].find(has);
@@ -303,7 +304,9 @@ function ciOf(root: string): Look['ci'] {
   return files.map((file) => {
     const text = read(path.join(root, file));
     const name = /^name:\s*["']?(.+?)["']?\s*$/m.exec(text)?.[1] ?? null;
-    const runs = [...text.matchAll(/^\s*(?:-\s*)?run:\s*(?!\|)(.+)$/gm)].map((found) => found[1].trim().replace(/^["']|["']$/g, '')).filter((command) => command && command.length < 120);
+    const runs = [...text.matchAll(/^\s*(?:-\s*)?run:[ \t]+(.+)$/gm)]
+      .map((found) => found[1].trim().replace(/^["']|["']$/g, '').trim())
+      .filter((command) => command && !/^[|>][-+]?\d*(?:\s*#.*)?$/.test(command) && command.length < 120);
     return { file, name, runs: [...new Set(runs)].slice(0, 6) };
   });
 }

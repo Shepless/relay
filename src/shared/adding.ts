@@ -30,8 +30,11 @@ const and = (items: string[]) => (items.length <= 1 ? (items[0] ?? '') : `${item
 const host = (url: string) => url.replace(/^\w+:\/\//, '').replace(/\/$/, '');
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1).replace(/\.$/, '');
 
-/** The compose file the product runs from (not its tests'). */
-const mainCompose = (look: Partial<Look>) => look.compose?.find((one) => !/\.(test|ci)\./.test(one.file));
+/** Whether a compose file is for running the project locally (not tests, CI, override, or production/server deploy). */
+export const isLocalDevCompose = (file: string): boolean => !/\.(test|ci|prod|production|deploy|staging|server|release|override)\./i.test(file);
+
+/** The compose file the product runs from (not its tests' or deployment's). */
+const mainCompose = (look: Partial<Look>) => look.compose?.find((one) => isLocalDevCompose(one.file));
 
 /** What a `make` target does, in the owner's words: its help text, else what its name says. */
 function targetSaid(look: Partial<Look>, name: string, role: 'start' | 'stop' | 'other'): string {
@@ -82,7 +85,7 @@ export function foundOf(view: Pick<AddingView, 'look' | 'run' | 'plan' | 'name'>
   }
   // How it's tested
   if (look.test) {
-    const ci = look.ci?.flatMap((one) => one.runs).slice(0, 2) ?? [];
+    const ci = [...new Set(look.ci?.flatMap((one) => one.runs) ?? [])].slice(0, 2);
     const runs = ci.length ? ` Its CI runs ${ci.map(code).join(', then ')}.` : '';
     items.push(
       look.test.command

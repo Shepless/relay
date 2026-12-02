@@ -159,13 +159,11 @@ export class ProductRuns {
   }
 
   /**
-   * Saves how the project's product runs, after checking it: THE one way a recipe is changed, by the owner on Run ›
-   * How it runs, and by Lead (`run_recipe_save`). Each command is checked without running it: one that runs Docker
-   * Compose with `docker compose config -q`, under the command's own `-f` and `-p`; any other must name only files that
-   * are in the project. What is typed is checked first (`recipeProblem`: a start and a stop of one line each, a web address). The recipe it replaces is kept (`run.previous.json`), so it
-   * can be put back (`putBackRecipe`). Refused: why, in one line, and which field it is about.
+   * Validates a run recipe without writing it: THE single source of truth used by `saveRecipe` and project-adding
+   * discovery (`src/plan/adding.ts`). Each command is checked without running it (`docker compose config -q` for
+   * Compose commands; file existence for other commands).
    */
-  async saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh' }> {
+  async checkRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh'; recipe?: RunRecipe }> {
     const parsed = runRecipeSchema.safeParse(given);
     if (!parsed.success) {
       const field = parsed.error.issues[0]?.path[0];
@@ -191,6 +189,21 @@ export class ProductRuns {
     if (refresh) {
       return { problem: refresh, field: 'refresh' };
     }
+    return { problem: null, recipe };
+  }
+
+  /**
+   * Saves how the project's product runs, after checking it: THE one way a recipe is changed, by the owner on Run ›
+   * How it runs, and by Lead (`run_recipe_save`). Each command is checked without running it (`checkRecipe`).
+   * The recipe it replaces is kept (`run.previous.json`), so it can be put back (`putBackRecipe`). Refused: why, in
+   * one line, and which field it is about.
+   */
+  async saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh' }> {
+    const checked = await this.checkRecipe(project, given);
+    if (checked.problem || !checked.recipe) {
+      return { problem: checked.problem ?? 'That is not a recipe Relay can use.', ...(checked.field ? { field: checked.field } : {}) };
+    }
+    const recipe = checked.recipe;
     const before = this.recipe(project).recipe;
     // (the names of the old start's steps belong to its parts: kept only while the start command is the same)
     const saved: RunRecipe = before && before.start !== recipe.start && recipe.steps === before.steps ? { ...recipe, steps: undefined } : recipe;

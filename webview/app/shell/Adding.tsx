@@ -72,6 +72,7 @@ function Found({ view, act }: { view: AddingView; act: AddingAct }) {
   const [draft, setDraft] = useState({ start: view.run?.start ?? '', stop: view.run?.stop ?? '', url: view.run?.url ?? '' });
   const [editingTest, setEditingTest] = useState(false);
   const [testDraft, setTestDraft] = useState(view.look.test?.command ?? '');
+  const [submitting, setSubmitting] = useState<'add' | 'cancel' | null>(null);
   const items = foundOf(view);
   const run = view.run;
   const edit = () => (setDraft({ start: run?.start ?? '', stop: run?.stop ?? '', url: run?.url ?? '' }), setEditing(true));
@@ -82,10 +83,27 @@ function Found({ view, act }: { view: AddingView; act: AddingAct }) {
       setEditing(false);
     }
   };
+  const clearRun = async () => {
+    const answer = (await act('run-save', { start: '', stop: '', url: '' })) as { ok?: boolean; value?: { problem: string | null } } | undefined;
+    if (!answer || (answer.ok !== false && !answer.value?.problem)) {
+      setEditing(false);
+    }
+  };
   const saveTest = async () => {
     const answer = (await act('test-save', { command: testDraft.trim() })) as { ok?: boolean; value?: { problem: string | null } } | undefined;
     if (!answer || (answer.ok !== false && !answer.value?.problem)) {
       setEditingTest(false);
+    }
+  };
+  const submit = async (kind: 'add' | 'cancel') => {
+    if (submitting) {
+      return;
+    }
+    setSubmitting(kind);
+    try {
+      await act(kind);
+    } finally {
+      setSubmitting(null);
     }
   };
   const file = view.look.docs?.plan?.file;
@@ -93,11 +111,11 @@ function Found({ view, act }: { view: AddingView; act: AddingAct }) {
     <>
       <PageTitle after={<span className="rl-muted">{countsSaid(items)}</span>}>Here’s what I found</PageTitle>
       <ActionBar>
-        <Button variant="quiet" title={CANCEL_TITLE(view.name)} onClick={() => act('cancel')}>
-          Cancel
+        <Button variant="quiet" disabled={submitting !== null} title={CANCEL_TITLE(view.name)} onClick={() => void submit('cancel')}>
+          {submitting === 'cancel' ? 'Cancelling…' : 'Cancel'}
         </Button>
-        <Button variant="primary" title="Adds it as checked here, then checks it can be built" onClick={() => act('add')}>
-          {`Add ${view.name}`}
+        <Button variant="primary" disabled={submitting !== null} title="Adds it as checked here, then checks it can be built" onClick={() => void submit('add')}>
+          {submitting === 'add' ? `Adding ${view.name}…` : `Add ${view.name}`}
         </Button>
       </ActionBar>
       <p className="run-intro">
@@ -155,6 +173,11 @@ function Found({ view, act }: { view: AddingView; act: AddingAct }) {
                     <Button variant="primary" size="sm" onClick={save}>
                       Save
                     </Button>
+                    {run?.start || run?.stop ? (
+                      <Button variant="quiet" size="sm" onClick={clearRun}>
+                        Skip for now
+                      </Button>
+                    ) : null}
                     <Button variant="quiet" size="sm" onClick={() => setEditing(false)}>
                       Cancel
                     </Button>

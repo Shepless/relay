@@ -71,15 +71,33 @@ export function addingHost(parts: AddingParts) {
 
   // ---- Step 2: the look ----------------------------------------------------------------------------
 
+  /**
+   * Validates an auto-discovered or Lead-guessed run recipe through the SAME `checkRecipe` rule that `add()` uses
+   * via `saveRecipe`. An unreadable recipe (e.g. a compose file missing a host-only `env_file`) is downgraded to
+   * `needs` instead of falsely marked `found` and blowing up when the owner clicks Add.
+   */
+  const validateDraft = async (draft: Look extends never ? never : NonNullable<AddingView['run']>): Promise<NonNullable<AddingView['run']>> => {
+    if (draft.state === 'needs') {
+      return draft;
+    }
+    const checked = await runtime.product.checkRecipe(root(), { start: draft.start, stop: draft.stop, ...(draft.url ? { url: draft.url } : {}) });
+    if (checked.problem) {
+      parts.log?.info('adding.run_rejected', { start: draft.start, problem: checked.problem });
+      return { state: 'needs', start: '', stop: '', url: draft.url, why: null, by: 'files', changed: false };
+    }
+    return draft;
+  };
+
   let looking: Promise<void> | undefined;
   /** Relay looks at the folder, row by row, then (only when its files do not settle how it starts) asks Lead. */
   const look = (): Promise<void> => {
     looking ??= (async () => {
       const found = await lookAt(root(), { git: parts.git ?? new NodeGitRunner(), tools, team, report: (rows, partial) => void change({ rows, look: partial }) });
-      let run = runOf(found);
+      let run = await validateDraft(runOf(found));
       if (run.state === 'needs') {
         const reply = await runtime.askLead(root(), runAsk()).catch(() => undefined);
-        run = (reply ? runFoundIn(reply, run.url) : undefined) ?? run;
+        const guessed = reply ? runFoundIn(reply, run.url) : undefined;
+        run = guessed ? await validateDraft(guessed) : run;
       }
       if (get()?.stage === 'looking') {
         change({ look: found, run, stage: 'found', knowledge: { topics: found.docs.topics.map((topic) => topic.name), done: 0 } });
@@ -103,6 +121,12 @@ export function addingHost(parts: AddingParts) {
     const view = get();
     if (view?.stage === 'looking') {
       await look();
+    } else if (view?.stage === 'found' && view.run && view.run.state !== 'needs' && view.run.by !== 'owner') {
+      // Re-validate any persisted auto-discovered/guessed run recipe after restart so stale guesses never block Add
+      const verified = await validateDraft(view.run);
+      if (verified !== view.run) {
+        change({ run: verified });
+      }
     } else if (view && (view.stage === 'proving' || view.stage === 'done') && view.knowledge.done < view.knowledge.topics.length) {
       void buildKnowledge();
     }
@@ -268,31 +292,33 @@ export function addingHost(parts: AddingParts) {
     if (action === 'run-ok' && view.run) {
       change({ run: { ...view.run, state: 'found', by: 'owner', changed: false, why: null } });
     } else if (action === 'run-save') {
-      // (saved through THE check and save of a recipe, the Run page's recipe edit's: into Relay's records, never the folder)
+      // Validated through THE single checkRecipe rule; saved into run.json when the owner clicks Add
       const next = { start: (input.start ?? '').trim(), stop: (input.stop ?? '').trim(), url: (input.url ?? '').trim() };
+      if (!next.start && !next.stop && !next.url) {
+        change({ run: { state: 'needs', start: '', stop: '', url: '', why: null, by: 'files', changed: false } });
+        return { problem: null };
+      }
       const quick = runRecipeProblem(next);
       if (quick) {
         return { problem: quick };
       }
-      const saved = await runtime.product.saveRecipe(root(), { start: next.start, stop: next.stop, ...(next.url ? { url: next.url } : {}) });
-      if (saved.problem) {
-        return { problem: saved.problem };
+      const checked = await runtime.product.checkRecipe(root(), { start: next.start, stop: next.stop, ...(next.url ? { url: next.url } : {}) });
+      if (checked.problem) {
+        return { problem: checked.problem };
       }
       const changed = !view.run || next.start !== view.run.start || next.stop !== view.run.stop || next.url !== view.run.url;
       change({ run: { ...next, state: 'found', by: 'owner', changed: changed || !!view.run?.changed, why: null } });
     } else if (action === 'test-save') {
       const cmd = (input.command ?? '').trim();
-      if (!cmd) {
-        return { problem: 'Give the command that runs the project’s tests.' };
-      }
       if (/[\r\n]/.test(cmd)) {
         return { problem: 'The test command must be one line.' };
       }
       const rules = path.join(recordsRoot(root()), 'rules.md');
       fs.mkdirSync(path.dirname(rules), { recursive: true });
-      fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', cmd));
+      const effective = cmd || 'none';
+      fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', effective));
       const prev = view.look.test ?? { command: null, from: 'rules' as const, compose: null, config: [] };
-      change({ look: { ...view.look, test: { ...prev, command: /^none$/i.test(cmd) ? null : cmd, from: 'rules' } } });
+      change({ look: { ...view.look, test: { ...prev, command: /^none$/i.test(effective) ? null : effective, from: 'rules' } } });
     } else if (action === 'plan-in' || action === 'plan-out') {
       change({ plan: action === 'plan-in' ? 'in' : 'out' });
     } else if (action === 'add') {
