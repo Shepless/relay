@@ -12,7 +12,7 @@ bootcmd:
 users:
   - name: relay
     gecos: Relay Server Operator
-    uid: "1000"
+    uid: 1000
     primary_group: relay
     groups: [sudo]
     shell: /bin/bash
@@ -57,41 +57,49 @@ write_files:
       RELAY_VAPID_SUBJECT=__VAPID_SUBJECT__
       RELAY_SERVER_ALLOW_INSECURE=__ALLOW_INSECURE__
 
+  - path: /usr/local/sbin/relay-vm-bootstrap.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      # 1. Install Docker CE + Compose plugin inside the isolated VM, then add `relay` to `docker` group
+      if ! command -v docker >/dev/null 2>&1; then
+        install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+        chmod a+r /etc/apt/keyrings/docker.asc
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+        apt-get -o DPkg::Lock::Timeout=120 update
+        apt-get -o DPkg::Lock::Timeout=120 install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      fi
+      usermod -aG docker relay
+      systemctl enable --now docker
+      systemctl restart docker
+      for _ in $(seq 1 30); do
+        [[ -S /var/run/docker.sock ]] && break
+        sleep 1
+      done
+
+      # 2. Generate per-VM shared updater token and prepare persistent directories (UID/GID 1000)
+      if ! grep -q '^RELAY_UPDATER_TOKEN=.\+' /etc/relay/server.env 2>/dev/null; then
+        UPDATER_TOKEN="$(openssl rand -hex 32)"
+        sed -i '/^RELAY_UPDATER_TOKEN=/d' /etc/relay/server.env
+        printf 'RELAY_UPDATER_TOKEN=%s\n' "${UPDATER_TOKEN}" >> /etc/relay/server.env
+      fi
+      mkdir -p /opt/relay /home/relay/projects /home/relay/.relay /home/relay/.relay/backups /home/relay/.local/bin /home/relay/.npm-global/bin
+      if [[ -d /mnt/cold/relay-backups ]]; then
+        chown -R relay:relay /mnt/cold/relay-backups || true
+      fi
+      chown -R relay:relay /opt/relay /home/relay
+      chown root:relay /etc/relay/server.env
+      chmod 0640 /etc/relay/server.env
+
+      # 3. Prepare /opt/relay/.env with VM docker group GID & shared updater token
+      DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
+      UPDATER_TOKEN="$(sed -n 's/^RELAY_UPDATER_TOKEN=//p' /etc/relay/server.env | tail -n 1)"
+      printf 'RELAY_REGISTRY=__BRIDGE_IP__:5000\nDOCKER_GID=%s\nRELAY_UPDATER_TOKEN=%s\n' "${DOCKER_GID}" "${UPDATER_TOKEN}" > /opt/relay/.env
+      chown root:relay /opt/relay/.env
+      chmod 0640 /opt/relay/.env
+
 runcmd:
-  # 1. Install Docker CE + Compose plugin inside the isolated VM, then add `relay` to `docker` group
-  - |
-    set -euo pipefail
-    if ! command -v docker >/dev/null 2>&1; then
-      install -m 0755 -d /etc/apt/keyrings
-      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-      chmod a+r /etc/apt/keyrings/docker.asc
-      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
-      apt-get update
-      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-    fi
-    usermod -aG docker relay
-    systemctl enable --now docker
-    systemctl restart docker
-  # 2. Generate per-VM shared updater token and prepare persistent directories (UID/GID 1000)
-  - |
-    set -euo pipefail
-    if ! grep -q '^RELAY_UPDATER_TOKEN=.\+' /etc/relay/server.env 2>/dev/null; then
-      UPDATER_TOKEN="$(openssl rand -hex 32)"
-      sed -i '/^RELAY_UPDATER_TOKEN=/d' /etc/relay/server.env
-      printf 'RELAY_UPDATER_TOKEN=%s\n' "${UPDATER_TOKEN}" >> /etc/relay/server.env
-    fi
-    mkdir -p /opt/relay /home/relay/projects /home/relay/.relay /home/relay/.relay/backups /home/relay/.local/bin /home/relay/.npm-global/bin
-    if [[ -d /mnt/cold/relay-backups ]]; then
-      chown -R relay:relay /mnt/cold/relay-backups || true
-    fi
-    chown -R relay:relay /opt/relay /home/relay
-    chown root:relay /etc/relay/server.env
-    chmod 0640 /etc/relay/server.env
-  # 3. Prepare /opt/relay/.env with VM docker group GID & shared updater token (repo seed + image build run via install-server.sh so private repos need no token in cloud-init)
-  - |
-    set -euo pipefail
-    DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
-    UPDATER_TOKEN="$(sed -n 's/^RELAY_UPDATER_TOKEN=//p' /etc/relay/server.env | tail -n 1)"
-    printf 'RELAY_REGISTRY=__BRIDGE_IP__:5000\nDOCKER_GID=%s\nRELAY_UPDATER_TOKEN=%s\n' "${DOCKER_GID}" "${UPDATER_TOKEN}" > /opt/relay/.env
-    chown root:relay /opt/relay/.env
-    chmod 0640 /opt/relay/.env
+  - ["/usr/local/sbin/relay-vm-bootstrap.sh"]

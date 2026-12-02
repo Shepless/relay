@@ -401,8 +401,8 @@ if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
     -d root,size="${VM_DISK}" \
     --network "${BRIDGE_NAME}"
 
-  incus config device override "${VM_NAME}" eth0 ipv4.address="${VM_IP}" || \
-    incus config device set "${VM_NAME}" eth0 ipv4.address="${VM_IP}"
+  incus config device set "${VM_NAME}" eth0 ipv4.address="${VM_IP}" 2>/dev/null || \
+    incus config device override "${VM_NAME}" eth0 ipv4.address="${VM_IP}"
 
   incus config set "${VM_NAME}" cloud-init.user-data="$(cat "${CLOUD_INIT_FILE}")"
 
@@ -424,7 +424,8 @@ if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
   incus exec "${VM_NAME}" -- cloud-init status --wait || ci_rc=$?
   if [[ "${ci_rc}" -ne 0 ]]; then
     incus exec "${VM_NAME}" -- cloud-init status --long || true
-    die "cloud-init failed inside ${VM_NAME} (exit ${ci_rc}). Inspect /var/log/cloud-init-output.log inside the VM."
+    incus exec "${VM_NAME}" -- tail -n 60 /var/log/cloud-init-output.log || true
+    die "cloud-init failed inside ${VM_NAME} (exit ${ci_rc})."
   fi
 else
   log "VM ${VM_NAME} already exists; leaving intact."
