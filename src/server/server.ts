@@ -1279,7 +1279,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     }
     return {
       ...health(),
-      assetTag,
       hostname: os.hostname(),
       updater,
       updateAvailable: Boolean(updater?.updateAvailable),

@@ -360,12 +360,6 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
         assert.match(assetMatch[1], /^2\.1\.11-[0-9a-f]{8}$/);
         assert.match(page.body, new RegExp(`assetTag&quot;:&quot;${assetMatch[1]}&quot;`));
 
-        const statusRes = await httpGet(`http://127.0.0.1:${srv.port}/api/server/status`, { 'x-ok': '1' });
-        assert.equal(statusRes.status, 200);
-        const statusJson = JSON.parse(statusRes.body) as { version: string; assetTag?: string };
-        assert.equal(statusJson.version, '2.1.11');
-        assert.equal(statusJson.assetTag, assetMatch[1], '/api/server/status assetTag must match boot page assetTag');
-
         const jsStale = await httpGet(`http://127.0.0.1:${srv.port}/app/app.js?v=2.1.11`, { 'x-ok': '1' });
         assert.equal(jsStale.status, 200);
         assert.equal(jsStale.headers['cache-control'], 'no-cache');
@@ -589,9 +583,8 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
 
       const hello = received.find((m) => m.ch === 'shell' && m.type === 'hello') as { version?: string; assetTag?: string } | undefined;
       assert.ok(hello && typeof hello.assetTag === 'string', 'WS hello carries assetTag');
-      const statusCheck = await httpGet(`http://127.0.0.1:${srv.port}/api/server/status`);
-      const statusCheckJson = JSON.parse(statusCheck.body) as { version: string; assetTag?: string };
-      assert.equal(hello.assetTag, statusCheckJson.assetTag, 'WS hello assetTag matches /api/server/status assetTag');
+      const bootRes = await httpGet(`http://127.0.0.1:${srv.port}/p/${encodeURIComponent(projId)}`);
+      assert.match(bootRes.body, new RegExp(`assetTag&quot;:&quot;${hello.assetTag}&quot;`), 'WS hello assetTag matches boot page assetTag');
 
       sock.end();
     } finally {

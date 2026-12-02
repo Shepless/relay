@@ -34,7 +34,6 @@ export function tagSendRequest(message: unknown, nextId: () => string): unknown 
 /** Server status payload returned by `GET /api/server/status`. */
 export interface ServerStatusData {
   version: string;
-  assetTag?: string;
   hostname?: string;
   uptimeSec: number;
   enginesUp: number;
@@ -413,14 +412,6 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         if (!data) {
           return null;
         }
-        const incomingTag = data.assetTag || data.version;
-        if (knownVersion && incomingTag && incomingTag !== knownVersion) {
-          triggerReload('Relay updated · reloading…', incomingTag);
-          return data;
-        }
-        if (!knownVersion && incomingTag) {
-          knownVersion = incomingTag;
-        }
         serverStatus = data;
         if (data.updater?.lastResult !== undefined) {
           updateLastResult = data.updater.lastResult ?? null;
@@ -432,13 +423,8 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
           scheduleUpdatePoll(4000);
         } else {
           clearUpdatePoll();
-          const succeeded = updateTriggered && data.updater?.lastResult?.ok === true;
           updateBusy = false;
           updateTriggered = false;
-          if (succeeded) {
-            triggerReload('Relay updated · reloading…');
-            return data;
-          }
           if (data.updater?.lastResult?.ok === false && data.updater.lastResult.message) {
             updateNote = data.updater.lastResult.message;
           } else if (!data.updateAvailable) {
