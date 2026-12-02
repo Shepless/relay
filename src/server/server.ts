@@ -1,5 +1,5 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -117,6 +117,25 @@ function readVersion(installRoot: string): string {
     return pkg.version ?? '0.0.0';
   } catch {
     return '0.0.0';
+  }
+}
+
+/** Content-hashed cache tag (`<version>-<8-char-sha256>`) so every rebuilt bundle busts `immutable` browser & SW caches automatically. */
+function computeAssetTag(installRoot: string, version: string): string {
+  try {
+    const hash = createHash('sha256');
+    let hashedAny = false;
+    for (const rel of ['app.js', 'app.css']) {
+      const p = path.join(installRoot, 'dist', 'app', rel);
+      if (fs.existsSync(p)) {
+        hash.update(rel);
+        hash.update(fs.readFileSync(p));
+        hashedAny = true;
+      }
+    }
+    return hashedAny ? `${version}-${hash.digest('hex').slice(0, 8)}` : version;
+  } catch {
+    return version;
   }
 }
 
@@ -274,7 +293,7 @@ class RecentRequestIds {
   }
 }
 
-function renderBootPage(opts: { version: string; theme: Theme; projectId?: string; everyProject?: boolean; open?: string }): string {
+function renderBootPage(opts: { version: string; assetTag?: string; theme: Theme; projectId?: string; everyProject?: boolean; open?: string }): string {
   const boot = escapeHtmlAttr(
     JSON.stringify({
       route: 'cockpit',
@@ -285,7 +304,7 @@ function renderBootPage(opts: { version: string; theme: Theme; projectId?: strin
       ...(opts.open ? { open: opts.open } : {}),
     }),
   );
-  const v = encodeURIComponent(opts.version);
+  const v = encodeURIComponent(opts.assetTag ?? opts.version);
   return [
     '<!doctype html>',
     `<html lang="en" data-relay-theme="${escapeHtmlAttr(opts.theme)}" data-relay-web="1">`,
@@ -462,6 +481,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const installRoot = path.resolve(options.installRoot);
   const engineEntry = options.engineEntry ?? path.join(installRoot, 'dist', 'app-engine.js');
   const version = readVersion(installRoot);
+  const assetTag = computeAssetTag(installRoot, version);
   const previewHost = options.previewHost?.trim().toLowerCase() || '';
   const spawnEngines = options.spawnEngines !== false;
   const serverLogRing: string[] = [];
@@ -1610,7 +1630,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           'Cache-Control': 'no-cache',
           'Service-Worker-Allowed': '/',
         });
-        res.end(renderServiceWorker(version));
+        res.end(renderServiceWorker(assetTag));
         return;
       }
 
@@ -1728,7 +1748,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           res.end('Forbidden');
           return;
         }
-        const versioned = url.searchParams.get('v') === version;
+        const versioned = url.searchParams.get('v') === assetTag;
         serveStaticFile(req, res, target, {
           cacheControl: versioned ? 'public, max-age=31536000, immutable' : 'no-cache',
         });
@@ -1775,7 +1795,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           'Referrer-Policy': 'no-referrer',
           'Content-Security-Policy': BOOT_PAGE_CSP,
         });
-        res.end(renderBootPage({ version, theme: currentTheme, projectId: projectIdChosen, everyProject, open: openSection }));
+        res.end(renderBootPage({ version, assetTag, theme: currentTheme, projectId: projectIdChosen, everyProject, open: openSection }));
         return;
       }
 
@@ -1864,7 +1884,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       if (initialMainTarget) {
         attachClientMain(client, initialMainTarget);
       }
-      ws.sendJson({ ch: 'shell', type: 'hello', version });
+      ws.sendJson({ ch: 'shell', type: 'hello', version: assetTag });
       ws.sendJson({ ch: 'shell', type: 'theme', theme: currentTheme });
       ws.sendJson({ ch: 'projects', value: projectsSnapshot(client.shown) });
       for (const eng of engines.values()) {
