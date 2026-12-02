@@ -121,9 +121,10 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
   // An agent's web page is shown live in the window, from a server on this computer only (see pageServer.ts)
   const pages = new PageServer();
   env.onDispose(() => pages.dispose());
-  /** How the window loads a file it shows: through the app's own file address (src/app/main/main.ts). */
-  const address = (file: string) => `relay-file://local${pathToFileURL(file).pathname}`;
-  const pdfWorker = address(path.join(env.installRoot, 'dist', 'app', 'pdf.worker.min.mjs'));
+  /** How the window loads a file it shows: through the app's own file address (Electron `relay-file://` or `relay-server` `/api/file/`). */
+  const serverMode = process.env.RELAY_SERVER_MODE === '1';
+  const address = (file: string) => (serverMode ? `/api/file${pathToFileURL(file).pathname}` : `relay-file://local${pathToFileURL(file).pathname}`);
+  const pdfWorker = serverMode ? '/app/pdf.worker.min.mjs' : address(path.join(env.installRoot, 'dist', 'app', 'pdf.worker.min.mjs'));
   /** What a chat changed in a file, read in Relay's viewer: the file as it was when the chat began, against it now. */
   const openDiff = async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
     const at = files.insideChat(sessionId, target);

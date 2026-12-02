@@ -20,6 +20,7 @@ import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { EarlierChats, FileModal } from '../shell/Sections';
 import { memoryPercent } from '../kit';
+import { reconnectDelayMs, tagSendRequest } from '../webClient';
 import { DECK_START, Deck, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, type DeckState } from './Deck';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -1312,5 +1313,25 @@ suite('A deck kept while the owner looks elsewhere', () => {
     assert.equal(deckKeptKey(['q1', 'q2', 'q3']), deckKeptKey(['q3', 'q1', 'q2']));
     assert.notEqual(deckKeptKey(['q1', 'q2', 'q3']), deckKeptKey(['q1', 'q2']));
     assert.notEqual(deckKeptKey(['q1', 'q2']), deckKeptKey(['q1', 'q4']));
+  });
+});
+
+suite('Web client reconnect & request idempotency helpers', () => {
+  test('computes bounded exponential reconnect backoff and tags session.send with clientRequestId', () => {
+    assert.equal(reconnectDelayMs(0, 0), 500);
+    assert.equal(reconnectDelayMs(0, 1), 625);
+    assert.equal(reconnectDelayMs(1, 0), 1000);
+    assert.equal(reconnectDelayMs(10, 0), 10_000);
+    assert.equal(reconnectDelayMs(10, 1), 12_500);
+
+    const req = { type: 'request', id: 7, name: 'session.send', params: { sessionId: 's1', text: 'hi' } };
+    const tagged = tagSendRequest(req, () => 'req-42') as { params: { clientRequestId?: string } };
+    assert.equal(tagged.params.clientRequestId, 'req-42');
+    // Existing clientRequestId is preserved
+    const again = tagSendRequest(tagged, () => 'req-99') as { params: { clientRequestId?: string } };
+    assert.equal(again.params.clientRequestId, 'req-42');
+    // Non-session.send messages untouched
+    const other = { type: 'watch', view: 'plan' };
+    assert.strictEqual(tagSendRequest(other, () => 'req-1'), other);
   });
 });

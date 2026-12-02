@@ -5607,3 +5607,19 @@ button.k-tl-who:hover {
 .k-tl-live > summary.k-tl-line {
   color: var(--k-fg);
 }
+/* Web-mode reconnect indicator pill: shown floating at the top while reconnecting to relay-server */
+.k-conn-pill {
+  position: fixed;
+  top: var(--k-s-3);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
+  padding: var(--k-s-1) var(--k-s-3);
+  border-radius: var(--k-r-pill);
+  background: var(--k-raised);
+  border: 1px solid color-mix(in srgb, var(--k-needs) 55%, var(--k-line));
+  color: var(--k-fg);
+  font-size: var(--k-t-sm);
+  font-weight: 500;
+  pointer-events: none;
+}

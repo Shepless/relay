@@ -36,6 +36,7 @@ import { logTo } from './log';
 import { watchReadings } from './readings';
 import { EngineTestSlots } from './testSlots';
 import { addingHost, addingRequests } from '../../plan/adding';
+import { resolveParentPort, type MessagePortLike } from './parentTransport';
 
 /**
  * Relay's engine as its own process (docs/plans/relay-app.md, A.1 and A.2): started by the app's main process as
@@ -47,18 +48,7 @@ import { addingHost, addingRequests } from '../../plan/adding';
  * first in projects.json.
  */
 
-interface ParentPort {
-  on(event: 'message', listener: (event: { data: unknown; ports: MessagePortLike[] }) => void): void;
-  postMessage(message: unknown): void;
-}
-interface MessagePortLike {
-  on(event: 'message', listener: (event: { data: unknown }) => void): void;
-  on(event: 'close', listener: () => void): void;
-  postMessage(message: unknown): void;
-  start(): void;
-}
-
-const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
+const parent = resolveParentPort();
 
 /**
  * Whether the project's records move out of it into Relay's own folder (A.4b): on (owner, 2026-11-26), unless

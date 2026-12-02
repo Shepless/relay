@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { appBootSchema } from '../../src/shared/contracts/appBoot';
 import { validate } from '../../src/shared/validate';
 import { connect } from './bridge';
+import { installWebClient } from './webClient';
 import { DialogHost } from './dialogs';
 import { pressTiming } from './kit/Button';
 import { RunView } from './board/RunView';
@@ -27,6 +28,7 @@ if (container) {
   if (!checked.ok) {
     root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
   } else {
+    installWebClient({ projectId: checked.value.projectId, everyProject: checked.value.everyProject === true });
     const bridge = connect();
     const { route, sessionId, runId, popped, agentName, scope, topicName, file, src, line, pdfWorker, version } = checked.value;
     // A failure anywhere on this screen is noted in Relay's log, with no content (see failures.tsx). The

@@ -380,3 +380,7 @@
   max-width: 860px;
   align-self: center;
 }
+/* Web mode (relay-server): no 34px macOS Electron titlebar */
+:root[data-relay-web="1"] .k-slide {
+  top: 0;
+}

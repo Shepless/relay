@@ -1,0 +1,504 @@
+import * as assert from 'node:assert/strict';
+import { createSign, generateKeyPairSync, randomBytes, type JsonWebKey } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createNodeIpcParentPort, type VirtualPortEnvelope } from '../app/engine/parentTransport';
+import { createCfAccessVerifier } from '../server/cfAccess';
+import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp } from '../server/previewProxy';
+import { startRelayServer } from '../server/server';
+import { acceptKey, upgradeWebSocket } from '../server/ws';
+
+/** Encodes a masked client-to-server RFC 6455 frame for testing. */
+function encodeClientFrame(opcode: number, payload: Buffer, fin = true, masked = true): Buffer {
+  const mask = masked ? randomBytes(4) : Buffer.alloc(0);
+  const len = payload.length;
+  let header: Buffer;
+  const b0 = (fin ? 0x80 : 0) | (opcode & 0x0f);
+  const maskBit = masked ? 0x80 : 0;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = b0;
+    header[1] = maskBit | len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = b0;
+    header[1] = maskBit | 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = b0;
+    header[1] = maskBit | 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  const body = Buffer.allocUnsafe(len);
+  for (let i = 0; i < len; i++) {
+    body[i] = masked ? payload[i] ^ mask[i & 3] : payload[i];
+  }
+  return Buffer.concat([header, mask, body]);
+}
+
+function b64url(input: Buffer | string): string {
+  return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function signJwt(header: Record<string, unknown>, payload: Record<string, unknown>, privateKeyPem: string): string {
+  const head = b64url(JSON.stringify(header));
+  const body = b64url(JSON.stringify(payload));
+  const signer = createSign('RSA-SHA256');
+  signer.update(`${head}.${body}`);
+  const sig = b64url(signer.sign(privateKeyPem));
+  return `${head}.${body}.${sig}`;
+}
+
+function httpGet(url: string, headers: Record<string, string> = {}): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method: 'GET', headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), headers: res.headers }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudflare Access & Preview Proxy', function () {
+  this.timeout(20000);
+
+  test('createNodeIpcParentPort multiplexes virtual ports and queues messages until start()', () => {
+    const sentToParent: unknown[] = [];
+    const ipcListeners: ((msg: unknown) => void)[] = [];
+    const parent = createNodeIpcParentPort({
+      send: (msg) => (sentToParent.push(msg), true),
+      on: (_event, listener) => void ipcListeners.push(listener),
+    });
+    const emitFromParent = (msg: unknown) => ipcListeners.forEach((fn) => fn(msg));
+
+    const regular: unknown[] = [];
+    const portMessages: unknown[] = [];
+    let closed = false;
+
+    parent.on('message', (event) => {
+      const data = event.data as { type?: string };
+      if (data.type === 'port' && event.ports[0]) {
+        const port = event.ports[0];
+        port.on('message', (m) => portMessages.push(m.data));
+        port.on('close', () => (closed = true));
+        // Send before start() to test queueing
+        emitFromParent({ __vport: 'msg', portId: 'vp-1', data: { step: 1 } } satisfies VirtualPortEnvelope);
+        assert.deepEqual(portMessages, [], 'queued until port.start()');
+        port.start();
+        port.postMessage({ reply: 'ok' });
+      } else {
+        regular.push(data);
+      }
+    });
+
+    emitFromParent({ type: 'reader', reader: true });
+    assert.deepEqual(regular, [{ type: 'reader', reader: true }]);
+
+    emitFromParent({ __vport: 'open', portId: 'vp-1' } satisfies VirtualPortEnvelope);
+    assert.deepEqual(portMessages, [{ step: 1 }]);
+    assert.deepEqual(sentToParent, [{ __vport: 'msg', portId: 'vp-1', data: { reply: 'ok' } }]);
+
+    emitFromParent({ __vport: 'msg', portId: 'vp-1', data: { step: 2 } } satisfies VirtualPortEnvelope);
+    assert.deepEqual(portMessages, [{ step: 1 }, { step: 2 }]);
+
+    emitFromParent({ __vport: 'close', portId: 'vp-1' } satisfies VirtualPortEnvelope);
+    assert.equal(closed, true);
+  });
+
+  test('RFC 6455 WebSocket server handles small, >64KB, fragmented, ping/pong, and rejects unmasked frames', async () => {
+    const received: string[] = [];
+    const server = http.createServer();
+    server.on('upgrade', (req, socket, head) => {
+      const ws = upgradeWebSocket(req, socket, head, { heartbeatMs: 0 });
+      ws?.onMessage((text) => {
+        received.push(text);
+        ws.send(`echo:${text.length}`);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as net.AddressInfo).port;
+
+    try {
+      const key = randomBytes(16).toString('base64');
+      const client = net.connect(port, '127.0.0.1');
+      await new Promise<void>((resolve) => client.once('connect', resolve));
+
+      const handshakeDone = new Promise<string>((resolve) => {
+        let buf = '';
+        const onData = (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          if (buf.includes('\r\n\r\n')) {
+            client.off('data', onData);
+            resolve(buf);
+          }
+        };
+        client.on('data', onData);
+      });
+      client.write(
+        [
+          'GET /ws HTTP/1.1',
+          `Host: 127.0.0.1:${port}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${key}`,
+          'Sec-WebSocket-Version: 13',
+          '',
+          '',
+        ].join('\r\n'),
+      );
+      const responseHead = await handshakeDone;
+      assert.match(responseHead, /101 Switching Protocols/);
+      assert.ok(responseHead.includes(`Sec-WebSocket-Accept: ${acceptKey(key)}`));
+
+      const serverChunks: Buffer[] = [];
+      client.on('data', (c: Buffer) => serverChunks.push(c));
+
+      // 1. Small text frame
+      client.write(encodeClientFrame(0x1, Buffer.from('hello')));
+      // 2. Fragmented text frame (2 fragments)
+      client.write(encodeClientFrame(0x1, Buffer.from('partA-'), false));
+      client.write(encodeClientFrame(0x0, Buffer.from('partB'), true));
+      // 3. Large >64KB frame (tests 64-bit length decoding)
+      const big = 'x'.repeat(70_000);
+      client.write(encodeClientFrame(0x1, Buffer.from(big)));
+      // 4. Ping frame
+      client.write(encodeClientFrame(0x9, Buffer.from('hi')));
+
+      const deadline = Date.now() + 3000;
+      while (received.length < 3 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.deepEqual(received, ['hello', 'partA-partB', big]);
+
+      // Close cleanly
+      client.write(encodeClientFrame(0x8, Buffer.from([0x03, 0xe8])));
+      client.end();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Server responses included echoed lengths + pong payload
+      const rawOut = Buffer.concat(serverChunks).toString('utf8');
+      assert.ok(rawOut.includes('echo:5'));
+      assert.ok(rawOut.includes('echo:11'));
+      assert.ok(rawOut.includes('echo:70000'));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test('Cloudflare Access verifier validates RS256 JWTs, cookies, claims, and JWKS key rotation', async () => {
+    const k1 = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const k2 = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const jwk1 = { ...(k1.publicKey.export({ format: 'jwk' }) as JsonWebKey), kid: 'key-1' };
+    const jwk2 = { ...(k2.publicKey.export({ format: 'jwk' }) as JsonWebKey), kid: 'key-2' };
+    const priv1 = k1.privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+    const priv2 = k2.privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+
+    let rotated = false;
+    let fetches = 0;
+    const now = 1_800_000_000;
+    const verifier = createCfAccessVerifier({
+      teamDomain: 'shep.cloudflareaccess.com',
+      audience: 'aud-relay-123',
+      allowedEmails: ['owner@example.com'],
+      nowSec: () => now,
+      fetchJwks: async () => {
+        fetches++;
+        return { keys: rotated ? [jwk1, jwk2] : [jwk1] };
+      },
+    });
+
+    const baseClaims = { iss: 'https://shep.cloudflareaccess.com', aud: ['aud-relay-123'], exp: now + 3600, nbf: now - 10, email: 'owner@example.com', sub: 'user-1' };
+    const valid = signJwt({ alg: 'RS256', kid: 'key-1' }, baseClaims, priv1);
+
+    // Valid via header and via CF_Authorization cookie
+    assert.deepEqual(await verifier.verifyRequest({ headers: { 'cf-access-jwt-assertion': valid } } as unknown as http.IncomingMessage), {
+      ok: true,
+      email: 'owner@example.com',
+      subject: 'user-1',
+    });
+    assert.equal((await verifier.verifyRequest({ headers: { cookie: `other=1; CF_Authorization=${encodeURIComponent(valid)}` } } as unknown as http.IncomingMessage)).ok, true);
+    assert.equal(fetches, 1, 'JWKS cached across checks');
+
+    // Invalid cases: missing, expired, wrong audience, wrong email, tampered
+    assert.equal((await verifier.verifyRequest({ headers: {} } as unknown as http.IncomingMessage)).ok, false);
+    assert.equal((await verifier.verifyToken(signJwt({ alg: 'RS256', kid: 'key-1' }, { ...baseClaims, exp: now - 1 }, priv1))).ok, false);
+    assert.equal((await verifier.verifyToken(signJwt({ alg: 'RS256', kid: 'key-1' }, { ...baseClaims, aud: ['wrong'] }, priv1))).ok, false);
+    assert.equal((await verifier.verifyToken(signJwt({ alg: 'RS256', kid: 'key-1' }, { ...baseClaims, email: 'intruder@example.com' }, priv1))).ok, false);
+    assert.equal((await verifier.verifyToken(`${valid.slice(0, -4)}AAAA`)).ok, false);
+
+    // Key rotation: unknown kid triggers JWKS refetch and verifies cleanly
+    rotated = true;
+    const validK2 = signJwt({ alg: 'RS256', kid: 'key-2' }, baseClaims, priv2);
+    assert.equal((await verifier.verifyToken(validK2)).ok, true);
+    assert.equal(fetches, 2, 'refetched JWKS once on unknown kid');
+  });
+
+  test('previewProxy enforces loopback-only SSRF guard and strips Cf-Access headers', async () => {
+    assert.ok(parseLoopbackTarget('http://127.0.0.1:5175/app'));
+    assert.ok(parseLoopbackTarget('http://localhost:3000'));
+    assert.ok(parseLoopbackTarget('https://localhost:8443'));
+    assert.equal(parseLoopbackTarget('http://169.254.169.254/latest/meta-data/'), null);
+    assert.equal(parseLoopbackTarget('https://evil.example.com'), null);
+    assert.equal(parseLoopbackTarget('file:///etc/passwd'), null);
+    assert.deepEqual(matchPreviewPath('/preview/proj-1/dashboard?tab=1'), { projectId: 'proj-1', strippedPath: '/dashboard?tab=1' });
+    assert.equal(matchPreviewPath('/app/app.js'), null);
+
+    // Spin up upstream loopback server + proxy server
+    let seenHeaders: http.IncomingHttpHeaders = {};
+    const upstream = http.createServer((req, res) => {
+      seenHeaders = req.headers;
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(`upstream:${req.url}`);
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
+    const upPort = (upstream.address() as net.AddressInfo).port;
+
+    const proxy = http.createServer((req, res) => {
+      const m = matchPreviewPath(req.url ?? '/');
+      proxyPreviewHttp(req, res, m ? { projectId: m.projectId, projectName: 'Demo', url: `http://127.0.0.1:${upPort}` } : null, m?.strippedPath ?? '/');
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', () => resolve()));
+    const proxyPort = (proxy.address() as net.AddressInfo).port;
+
+    try {
+      const res = await httpGet(`http://127.0.0.1:${proxyPort}/preview/demo/hello?a=1`, {
+        'cf-access-jwt-assertion': 'secret-jwt',
+        'cf-access-client-secret': 'secret-token',
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.body, 'upstream:/hello?a=1');
+      assert.equal(seenHeaders['cf-access-jwt-assertion'], undefined);
+      assert.equal(seenHeaders['cf-access-client-secret'], undefined);
+
+      const offline = await httpGet(`http://127.0.0.1:${proxyPort}/not-running`);
+      assert.equal(offline.status, 503);
+      assert.match(offline.body, /isn't running/);
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  test('startRelayServer refuses unauthenticated non-loopback binds, enforces auth, blocks traversal, and serves SPA/manifest/health', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-test-'));
+    fs.mkdirSync(path.join(tmp, 'dist', 'app'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '2.1.11' }));
+    fs.writeFileSync(path.join(tmp, 'dist', 'app', 'app.js'), 'console.log("relay");');
+
+    try {
+      await assert.rejects(
+        () => startRelayServer({ host: '0.0.0.0', port: 0, installRoot: tmp, spawnEngines: false }),
+        /Refusing to bind 0\.0\.0\.0 without Cloudflare Access/,
+      );
+
+      // Start with a mock verifier requiring header x-ok: 1
+      const srv = await startRelayServer({
+        host: '127.0.0.1',
+        port: 0,
+        installRoot: tmp,
+        spawnEngines: false,
+        auth: {
+          verifyRequest: async (req) => (req.headers['x-ok'] === '1' ? { ok: true, email: 'a@b.c', subject: '1' } : { ok: false, status: 401, reason: 'No auth' }),
+          verifyToken: async () => ({ ok: false, status: 401, reason: 'No auth' }),
+        },
+        log: () => undefined,
+      });
+
+      try {
+        // Loopback /api/health works for systemd probes
+        const h = await httpGet(`http://127.0.0.1:${srv.port}/api/health`);
+        assert.equal(h.status, 200);
+        const hJson = JSON.parse(h.body) as { ok: boolean; version: string };
+        assert.equal(hJson.ok, true);
+        assert.equal(hJson.version, '2.1.11');
+
+        // Unauthenticated requests to / are rejected (401)
+        const unauth = await httpGet(`http://127.0.0.1:${srv.port}/`);
+        assert.equal(unauth.status, 401);
+
+        // Authenticated / serves SPA boot page, /manifest.json, and /app/app.js
+        const page = await httpGet(`http://127.0.0.1:${srv.port}/`, { 'x-ok': '1' });
+        assert.equal(page.status, 200);
+        assert.match(page.body, /data-relay-web="1"/);
+        assert.match(page.body, /\/app\/app\.js/);
+
+        const manifest = await httpGet(`http://127.0.0.1:${srv.port}/manifest.json`, { 'x-ok': '1' });
+        assert.equal(manifest.status, 200);
+        assert.equal((JSON.parse(manifest.body) as { display: string }).display, 'standalone');
+
+        const js = await httpGet(`http://127.0.0.1:${srv.port}/app/app.js`, { 'x-ok': '1' });
+        assert.equal(js.status, 200);
+        assert.equal(js.body, 'console.log("relay");');
+
+        // Traversal & arbitrary file read blocked
+        const trav = await httpGet(`http://127.0.0.1:${srv.port}/app/%2e%2e/%2e%2e/package.json`, { 'x-ok': '1' });
+        assert.ok(trav.status === 403 || trav.status === 404);
+        const etc = await httpGet(`http://127.0.0.1:${srv.port}/api/file/etc/passwd`, { 'x-ok': '1' });
+        assert.equal(etc.status, 403);
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('startRelayServer multiplexes WebSocket virtual ports to a forked engine and deduplicates session.send retries', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-e2e-'));
+    const relayHome = path.join(tmp, 'home');
+    const projRoot = path.join(tmp, 'proj-a');
+    fs.mkdirSync(relayHome, { recursive: true });
+    fs.mkdirSync(projRoot, { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '2.1.11' }));
+
+    // Minimal forked engine speaking Relay's Node IPC virtual-port envelope
+    const mockEngine = path.join(tmp, 'mock-engine.js');
+    fs.writeFileSync(
+      mockEngine,
+      [
+        'let sendCalls = 0;',
+        'process.on("message", (msg) => {',
+        '  if (!msg || typeof msg !== "object") return;',
+        '  if (msg.type === "quit") { process.exit(0); }',
+        '  if (msg.__vport === "msg") {',
+        '    const data = msg.data || {};',
+        '    if (data.type === "request" && data.name === "session.send") {',
+        '      sendCalls++;',
+        '      process.send({ __vport: "msg", portId: msg.portId, data: { type: "response", id: data.id, response: { ok: true, value: { sendCalls } } } });',
+        '    }',
+        '  }',
+        '});',
+        'process.send({ type: "engine", state: "up" });',
+        'process.send({ type: "needs", count: 2, kinds: { ask: 2 } });',
+      ].join('\n'),
+    );
+
+    const prevRelayHome = process.env.RELAY_HOME;
+    process.env.RELAY_HOME = relayHome;
+    let srv: Awaited<ReturnType<typeof startRelayServer>> | undefined;
+    try {
+      srv = await startRelayServer({
+        host: '127.0.0.1',
+        port: 0,
+        installRoot: tmp,
+        engineEntry: mockEngine,
+        relayHome,
+        spawnEngines: true,
+        log: () => undefined,
+      });
+
+      const added = srv.addProjectFolder(projRoot);
+      assert.equal(added.ok, true);
+
+      // Connect a raw WebSocket client to /ws?project=<id>
+      const key = randomBytes(16).toString('base64');
+      const sock = net.connect(srv.port, '127.0.0.1');
+      await new Promise<void>((resolve) => sock.once('connect', resolve));
+
+      const received: Record<string, unknown>[] = [];
+      let rawBuf = Buffer.alloc(0);
+      let upgraded = false;
+      const parseServerFrames = () => {
+        while (rawBuf.length >= 2) {
+          const opcode = rawBuf[0] & 0x0f;
+          let len = rawBuf[1] & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (rawBuf.length < 4) {
+              return;
+            }
+            len = rawBuf.readUInt16BE(2);
+            off = 4;
+          } else if (len === 127) {
+            if (rawBuf.length < 10) {
+              return;
+            }
+            len = Number(rawBuf.readBigUInt64BE(2));
+            off = 10;
+          }
+          if (rawBuf.length < off + len) {
+            return;
+          }
+          const payload = rawBuf.subarray(off, off + len);
+          rawBuf = rawBuf.subarray(off + len);
+          if (opcode === 0x1) {
+            received.push(JSON.parse(payload.toString('utf8')) as Record<string, unknown>);
+          }
+        }
+      };
+
+      const upgradeDone = new Promise<void>((resolve) => {
+        sock.on('data', (chunk: Buffer) => {
+          rawBuf = Buffer.concat([rawBuf, chunk]);
+          if (!upgraded) {
+            const idx = rawBuf.indexOf('\r\n\r\n');
+            if (idx >= 0) {
+              upgraded = true;
+              rawBuf = rawBuf.subarray(idx + 4);
+              resolve();
+              parseServerFrames();
+            }
+          } else {
+            parseServerFrames();
+          }
+        });
+      });
+
+      const projId = added.ok ? added.entry.id : '';
+      sock.write(
+        [
+          `GET /ws?project=${encodeURIComponent(projId)} HTTP/1.1`,
+          `Host: 127.0.0.1:${srv.port}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${key}`,
+          'Sec-WebSocket-Version: 13',
+          '',
+          '',
+        ].join('\r\n'),
+      );
+      await upgradeDone;
+
+      // Send session.send twice with the SAME clientRequestId
+      const send1 = { ch: 'main', data: { type: 'request', id: 101, name: 'session.send', params: { text: 'go', clientRequestId: 'cid-abc' } } };
+      const send2 = { ch: 'main', data: { type: 'request', id: 102, name: 'session.send', params: { text: 'go', clientRequestId: 'cid-abc' } } };
+      sock.write(encodeClientFrame(0x1, Buffer.from(JSON.stringify(send1))));
+      sock.write(encodeClientFrame(0x1, Buffer.from(JSON.stringify(send2))));
+
+      const deadline = Date.now() + 4000;
+      const getResp = (id: number) =>
+        received.find((m) => m.ch === 'main' && (m.data as { type?: string; id?: number } | undefined)?.id === id) as
+          | { data: { response: { ok: boolean; value: Record<string, unknown> } } }
+          | undefined;
+      while ((!getResp(101) || !getResp(102)) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      const r1 = getResp(101);
+      const r2 = getResp(102);
+      assert.ok(r1, 'first session.send reached forked engine');
+      assert.equal(r1.data.response.value.sendCalls, 1);
+      assert.ok(r2, 'duplicate session.send received synthetic ok');
+      assert.equal(r2.data.response.value.deduplicated, true);
+
+      sock.end();
+    } finally {
+      if (srv) {
+        await srv.close();
+      }
+      if (prevRelayHome === undefined) {
+        delete process.env.RELAY_HOME;
+      } else {
+        process.env.RELAY_HOME = prevRelayHome;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

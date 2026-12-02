@@ -309,7 +309,9 @@
     "app:dev": "npm run -s compile && env -u ELECTRON_RUN_AS_NODE RELAY_HOME=${RELAY_HOME:-$HOME/.relay-dev} \"$(node scripts/dev-app.mjs)\" \"$(node scripts/dev-run.mjs)\"",
     "app:start": "env -u ELECTRON_RUN_AS_NODE \"$(node scripts/dev-app.mjs)\" dist/app-main.js",
     "app:build": "npm run -s package && electron-builder --mac --arm64 --dir && codesign --force --deep --sign - release-build/mac-arm64/Relay.app",
-    "app:install": "node scripts/install-app.mjs"
+    "app:install": "node scripts/install-app.mjs",
+    "server:dev": "npm run -s compile && RELAY_HOME=${RELAY_HOME:-$HOME/.relay-server-dev} node dist/relay-server.js",
+    "server:start": "node dist/relay-server.js"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.21.1",
