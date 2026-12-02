@@ -550,11 +550,11 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       showBanner(null);
       // Refresh server status immediately on open/reconnect (detects completed updates & clears stale progress)
       void pollServerUpdate();
-      // Re-subscribe active views on reconnect so screens catch up cleanly
-      if (reconnecting) {
-        for (const view of mainWatched) {
-          sendRaw({ ch: 'main', data: { type: 'watch', view } });
-        }
+      // Subscribe active views on EVERY open (initial connect AND reconnect): `enqueue()`
+      // intentionally skips `watch` frames so `mainWatched` / `port.watched` is the single
+      // source of truth whenever views are registered while the socket is still connecting.
+      for (const view of mainWatched) {
+        sendRaw({ ch: 'main', data: { type: 'watch', view } });
       }
       for (const msg of mainQueued.splice(0)) {
         if (!sendRaw({ ch: 'main', data: msg })) {
@@ -563,10 +563,8 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       }
       for (const [projectId, port] of extraPorts) {
         sendRaw({ ch: 'port:open', projectId });
-        if (reconnecting) {
-          for (const view of port.watched) {
-            sendRaw({ ch: 'port:msg', projectId, data: { type: 'watch', view } });
-          }
+        for (const view of port.watched) {
+          sendRaw({ ch: 'port:msg', projectId, data: { type: 'watch', view } });
         }
         for (const msg of port.queued.splice(0)) {
           if (!sendRaw({ ch: 'port:msg', projectId, data: msg })) {
