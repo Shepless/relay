@@ -27,6 +27,8 @@ export const appBootSchema = z.looseObject({
   pdfWorker: z.string().optional(),
   /** Relay's own version, shown small at the foot of the rail. */
   version: z.string().optional(),
+  /** Content-hashed build tag for web-shell cache busting & reload detection. */
+  assetTag: z.string().optional(),
   /** Where Relay opens, for checking a screen without clicking (RELAY_APP_OPEN in development): "product" or "product/how". */
   open: z.string().max(400).optional(),
   /** The Relay app: the project the window shows (its id), and whether it shows every project together (A.12). */

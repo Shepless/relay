@@ -122,7 +122,7 @@ type InFlightEntry = {
 };
 
 /** Installs `window.relayApp` over WebSocket when running inside `relay-server`'s web shell. */
-export function installWebClient(boot?: { projectId?: string; everyProject?: boolean; version?: string }): boolean {
+export function installWebClient(boot?: { projectId?: string; everyProject?: boolean; version?: string; assetTag?: string }): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return false;
   }
@@ -136,7 +136,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
 
   let ws: WebSocket | null = null;
   let connectedOnce = false;
-  let knownVersion = boot?.version ?? null;
+  let knownVersion = boot?.assetTag ?? boot?.version ?? null;
   let reloading = false;
   let attempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -605,13 +605,16 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         projectsValue = parsed.value;
         projectHandlers.forEach((handler) => handler(parsed.value));
       } else if (parsed.ch === 'shell') {
-        if (parsed.type === 'hello' && typeof parsed.version === 'string') {
-          if (knownVersion && parsed.version !== knownVersion) {
-            triggerReload('Relay updated · reloading…');
-            return;
-          }
-          if (!knownVersion) {
-            knownVersion = parsed.version;
+        if (parsed.type === 'hello') {
+          const incomingTag = typeof parsed.assetTag === 'string' ? parsed.assetTag : typeof parsed.version === 'string' ? parsed.version : null;
+          if (incomingTag) {
+            if (knownVersion && incomingTag !== knownVersion) {
+              triggerReload('Relay updated · reloading…');
+              return;
+            }
+            if (!knownVersion) {
+              knownVersion = incomingTag;
+            }
           }
         } else if (parsed.type === 'navigate' && typeof parsed.url === 'string' && parsed.url.startsWith('/') && !parsed.url.startsWith('//')) {
           location.assign(parsed.url);

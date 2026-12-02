@@ -358,6 +358,7 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
         const assetMatch = /\/app\/app\.js\?v=([^"]+)/.exec(page.body);
         assert.ok(assetMatch, 'boot page includes content-hashed asset tag');
         assert.match(assetMatch[1], /^2\.1\.11-[0-9a-f]{8}$/);
+        assert.match(page.body, new RegExp(`assetTag&quot;:&quot;${assetMatch[1]}&quot;`));
 
         const jsStale = await httpGet(`http://127.0.0.1:${srv.port}/app/app.js?v=2.1.11`, { 'x-ok': '1' });
         assert.equal(jsStale.status, 200);

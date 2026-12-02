@@ -294,17 +294,19 @@ class RecentRequestIds {
 }
 
 function renderBootPage(opts: { version: string; assetTag?: string; theme: Theme; projectId?: string; everyProject?: boolean; open?: string }): string {
+  const tag = opts.assetTag ?? opts.version;
   const boot = escapeHtmlAttr(
     JSON.stringify({
       route: 'cockpit',
       popped: true,
       version: opts.version,
+      assetTag: tag,
       ...(opts.projectId ? { projectId: opts.projectId } : {}),
       ...(opts.everyProject ? { everyProject: true } : {}),
       ...(opts.open ? { open: opts.open } : {}),
     }),
   );
-  const v = encodeURIComponent(opts.assetTag ?? opts.version);
+  const v = encodeURIComponent(tag);
   return [
     '<!doctype html>',
     `<html lang="en" data-relay-theme="${escapeHtmlAttr(opts.theme)}" data-relay-web="1">`,
@@ -1884,7 +1886,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       if (initialMainTarget) {
         attachClientMain(client, initialMainTarget);
       }
-      ws.sendJson({ ch: 'shell', type: 'hello', version: assetTag });
+      ws.sendJson({ ch: 'shell', type: 'hello', version, assetTag });
       ws.sendJson({ ch: 'shell', type: 'theme', theme: currentTheme });
       ws.sendJson({ ch: 'projects', value: projectsSnapshot(client.shown) });
       for (const eng of engines.values()) {
