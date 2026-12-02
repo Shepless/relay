@@ -244,7 +244,22 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
         return undefined;
       }
       if (file && kindOf(file) === 'html') {
-        return { file: shown, src: '', pdfWorker: '', external: false, page: await pages.urlFor(file) };
+        const rawPage = await pages.urlFor(file);
+        const page =
+          process.env.RELAY_SERVER_MODE === '1' && rawPage
+            ? (() => {
+                try {
+                  const u = new URL(rawPage);
+                  if ((u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.port) {
+                    return `/api/page/${u.port}${u.pathname}${u.search}`;
+                  }
+                } catch {
+                  // fall back to rawPage
+                }
+                return rawPage;
+              })()
+            : rawPage;
+        return { file: shown, src: '', pdfWorker: '', external: false, page };
       }
       return { file: shown, src: address(shown), pdfWorker, external: false };
     },

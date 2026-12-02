@@ -42,6 +42,7 @@ async function main(): Promise<void> {
     allowInsecureBind: process.env.RELAY_SERVER_ALLOW_INSECURE === '1',
     relayHome: process.env.RELAY_HOME,
     updaterUrl: process.env.RELAY_UPDATER_URL,
+    vapidSubject: process.env.RELAY_VAPID_SUBJECT,
   });
 
   const shutdown = (signal: string) => {

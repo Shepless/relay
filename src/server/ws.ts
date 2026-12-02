@@ -10,6 +10,7 @@ import type { Duplex } from 'node:stream';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+const MAX_WRITE_BUFFER_BYTES = 8 * 1024 * 1024;
 const HEARTBEAT_MS = 25_000;
 
 export interface WsConnection {
@@ -77,10 +78,21 @@ export function upgradeWebSocket(
 
   let isClosed = false;
   let alive = true;
+  let pendingChunks: Buffer[] = [];
+  let pendingBytes = 0;
   let buffer: Buffer = Buffer.alloc(0);
   let fragOpcode: number | null = null;
   let fragChunks: Buffer[] = [];
   let fragBytes = 0;
+
+  const coalesce = () => {
+    if (!pendingChunks.length) {
+      return;
+    }
+    buffer = buffer.length ? Buffer.concat([buffer, ...pendingChunks], buffer.length + pendingBytes) : pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
+    pendingChunks = [];
+    pendingBytes = 0;
+  };
 
   const finish = (code: number) => {
     if (isClosed) {
@@ -103,6 +115,12 @@ export function upgradeWebSocket(
 
   const writeRaw = (frame: Buffer) => {
     if (!isClosed && socket.writable) {
+      if (socket.writableLength > MAX_WRITE_BUFFER_BYTES) {
+        // Stalled slow client exceeding 8 MiB send buffer: disconnect cleanly so server memory stays bounded
+        socket.destroy();
+        finish(1008);
+        return;
+      }
       try {
         socket.write(frame);
       } catch {
@@ -131,6 +149,7 @@ export function upgradeWebSocket(
   };
 
   const drain = () => {
+    coalesce();
     while (!isClosed && buffer.length >= 2) {
       const b0 = buffer[0];
       const b1 = buffer[1];
@@ -251,7 +270,12 @@ export function upgradeWebSocket(
     if (isClosed) {
       return;
     }
-    buffer = buffer.length ? Buffer.concat([buffer, chunk]) : Buffer.from(chunk);
+    if (buffer.length + pendingBytes + chunk.length > maxBytes + 64) {
+      fail(1009, 'Message too large');
+      return;
+    }
+    pendingChunks.push(chunk);
+    pendingBytes += chunk.length;
     drain();
   });
   socket.on('close', () => finish(1006));

@@ -8,7 +8,6 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { GitRunner } from '../runtime/git/Git';
 import { dryRun, findRecipe, registryBuildPushCommand, registryRollbackCommand, runsLine } from '../runtime/release/recipe';
-import { checkRegistryUpdate, pickLatestSemverTag } from '../server/registryCheck';
 import { startRelayServer } from '../server/server';
 import { buildVapidAuthHeader, createWebPushManager, encryptPushPayload, generateVapidKeys, loadOrCreateVapidKeys } from '../server/webPush';
 
@@ -35,55 +34,30 @@ function httpReq(
 suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Recipe & Minimal Installer', function () {
   this.timeout(20000);
 
-  test('checkRegistryUpdate detects new image digests and picks highest semver tag', async () => {
-    assert.equal(pickLatestSemverTag(['latest', 'v2.1.9', 'v2.1.12', 'v2.1.11', 'beta']), 'v2.1.12');
-    assert.equal(pickLatestSemverTag(['latest', 'dev']), null);
-
-    const mockFetch = (async (url: string | URL) => {
-      const s = String(url);
-      if (s.includes('/manifests/')) {
-        return new Response(null, { status: 200, headers: { 'docker-content-digest': 'sha256:newdigest' } });
-      }
-      return new Response(JSON.stringify({ name: 'shepless/relay', tags: ['latest', 'v2.1.11', 'v2.1.12'] }), { status: 200 });
-    }) as typeof fetch;
-
-    const status = await checkRegistryUpdate({
-      registry: '10.99.0.1:5000',
-      image: 'shepless/relay',
-      runningDigest: 'sha256:olddigest',
-      fetchImpl: mockFetch,
-    });
-    assert.equal(status.updateAvailable, true);
-    assert.equal(status.latestDigest, 'sha256:newdigest');
-    assert.equal(status.latestTag, 'v2.1.12');
-
-    const upToDate = await checkRegistryUpdate({
-      registry: '10.99.0.1:5000',
-      image: 'shepless/relay',
-      runningDigest: 'sha256:newdigest',
-      fetchImpl: mockFetch,
-    });
-    assert.equal(upToDate.updateAvailable, false);
-  });
-
-  test('reusable app-updater sidecar reports status, runs preHook, updates, and auto-rolls back when unhealthy', async () => {
+  test('reusable app-updater sidecar reports status, runs preHook, updates, and verifies rollback + DB restore when unhealthy', async () => {
     const repoRoot = path.resolve(__dirname, '..', '..');
     const esmImport = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
     const updaterMod = (await esmImport(pathToFileURL(path.join(repoRoot, 'scripts', 'server', 'app-updater.mjs')).href)) as {
+      pickLatestSemverTag: (tags: string[]) => string | null;
       createUpdaterConfig: (env?: Record<string, string>) => Record<string, unknown>;
       createUpdaterController: (
         cfg: Record<string, unknown>,
         deps: { runCmd: (cmd: string, args: string[]) => Promise<string>; fetchImpl: typeof fetch },
       ) => {
         getStatus: () => Promise<{ updateAvailable: boolean; latestTag: string | null }>;
-        applyUpdate: () => Promise<{ ok: boolean; status: number; rolledBack?: boolean; message: string }>;
+        applyUpdate: () => Promise<{ ok: boolean; status: number; rolledBack?: boolean; rolledBackHealthy?: boolean; message: string }>;
+        startUpdateAsync: () => { accepted: boolean; status: number; message: string };
+        waitForActive: () => Promise<unknown> | null;
       };
     };
+
+    assert.equal(updaterMod.pickLatestSemverTag(['latest', 'v2.1.9', 'v2.1.12', 'v2.1.11', 'beta']), 'v2.1.12');
+    assert.equal(updaterMod.pickLatestSemverTag(['latest', 'dev']), null);
 
     const cmds: string[] = [];
     let currentImageId = 'sha256:old-img-id';
     let currentDigest = 'sha256:old-digest';
-    let healthPasses = true;
+    let healthResponses: boolean[] = [true];
 
     const cfg = updaterMod.createUpdaterConfig({
       UPDATER_REGISTRY: '10.99.0.1:5000',
@@ -93,9 +67,9 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       UPDATER_HEALTH_URL: 'http://127.0.0.1:4170/api/health',
       UPDATER_HEALTH_TIMEOUT_SEC: '1',
       UPDATER_PRE_HOOK: 'echo backup-ok',
+      UPDATER_ROLLBACK_HOOK: 'echo restore-db-ok',
     });
-    // Speed up health timeout in test
-    cfg.healthTimeoutMs = 80;
+    cfg.healthTimeoutMs = 60;
 
     const ctrl = updaterMod.createUpdaterController(cfg, {
       runCmd: async (cmd, args) => {
@@ -110,12 +84,17 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
           currentImageId = 'sha256:new-img-id';
           currentDigest = 'sha256:new-digest';
         }
+        if (cmd === 'bash' && args.includes('echo restore-db-ok')) {
+          // Restoring the DB allows the rolled-back container to pass health
+          healthResponses = [true];
+        }
         return '';
       },
       fetchImpl: (async (url: string | URL) => {
         const s = String(url);
         if (s.includes('/api/health')) {
-          return new Response(JSON.stringify({ ok: healthPasses }), { status: healthPasses ? 200 : 500 });
+          const ok = healthResponses.length > 1 ? (healthResponses.shift() as boolean) : (healthResponses[0] ?? false);
+          return new Response(JSON.stringify({ ok }), { status: ok ? 200 : 500 });
         }
         if (s.includes('/manifests/')) {
           return new Response(null, { status: 200, headers: { 'docker-content-digest': 'sha256:new-digest' } });
@@ -128,22 +107,25 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
     assert.equal(st.updateAvailable, true);
     assert.equal(st.latestTag, 'v2.2.0');
 
-    // 1. Healthy update
-    const okRes = await ctrl.applyUpdate();
-    assert.equal(okRes.ok, true);
+    // 1. Async 202 trigger runs update cleanly
+    const started = ctrl.startUpdateAsync();
+    assert.equal(started.accepted, true);
+    assert.equal(started.status, 202);
+    await ctrl.waitForActive();
     assert.ok(cmds.some((c) => c.startsWith('bash -euo pipefail -c echo backup-ok')), 'ran pre-update hook');
     assert.ok(cmds.some((c) => c.includes('compose -f /opt/relay/docker-compose.yml pull relay-server')));
 
-    // 2. Unhealthy update → automatically tags previous image back and restarts
+    // 2. Unhealthy update → rolls back image AND runs rollbackHook DB restore when rolled-back container fails initial health
     cmds.length = 0;
     currentImageId = 'sha256:good-prev-id';
     currentDigest = 'sha256:old-digest';
-    healthPasses = false;
+    healthResponses = [false];
     const failRes = await ctrl.applyUpdate();
     assert.equal(failRes.ok, false);
     assert.equal(failRes.rolledBack, true);
+    assert.equal(failRes.rolledBackHealthy, true);
     assert.ok(cmds.some((c) => c === 'docker tag sha256:good-prev-id 10.99.0.1:5000/shepless/relay:latest'));
-    assert.ok(cmds.some((c) => c.includes('--pull never relay-server')));
+    assert.ok(cmds.some((c) => c.includes('echo restore-db-ok')), 'invoked rollback DB restore hook');
   });
 
   test('VAPID Web Push generates keys, encrypts aes128gcm payloads, sends, and prunes 410 subscriptions', async () => {
@@ -160,19 +142,12 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       const uaPub = clientEcdh.generateKeys().toString('base64url');
       const authSecret = randomBytes(16).toString('base64url');
       const encrypted = encryptPushPayload(JSON.stringify({ title: 'Relay', body: 'Question ready' }), uaPub, authSecret);
-      // RFC 8291 header: 16 salt + 4 rs(4096) + 1 idlen(65) + 65 asPub = 86 bytes + ciphertext + 16 tag
       assert.ok(encrypted.length > 102);
       assert.equal(encrypted.readUInt32BE(16), 4096);
       assert.equal(encrypted[20], 65);
 
-      // End-to-end manager: 1 succeeds (201), 1 returns 410 Gone and gets pruned
-      const sentTo: string[] = [];
       const mgr = createWebPushManager(tmp, {
-        fetchImpl: (async (url: string | URL) => {
-          const s = String(url);
-          sentTo.push(s);
-          return new Response(null, { status: s.includes('gone') ? 410 : 201 });
-        }) as typeof fetch,
+        fetchImpl: (async (url: string | URL) => new Response(null, { status: String(url).includes('gone') ? 410 : 201 })) as typeof fetch,
       });
       assert.equal(mgr.subscribe({ endpoint: 'https://push.example.com/ok', keys: { p256dh: uaPub, auth: authSecret } }).ok, true);
       assert.equal(mgr.subscribe({ endpoint: 'https://push.example.com/gone', keys: { p256dh: uaPub, auth: authSecret } }).ok, true);
@@ -183,14 +158,13 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       assert.equal(mgr.list().length, 1);
       assert.equal(mgr.list()[0].endpoint, 'https://push.example.com/ok');
 
-      // Also verify generateVapidKeys produces unique keypairs
       assert.notEqual(generateVapidKeys().publicKey, k1.publicKey);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  test('server exposes /sw.js, /api/push/*, /api/server/status & proxies POST /api/server/update to sidecar', async () => {
+  test('server exposes versioned network-first /sw.js, /api/push/*, /api/server/status & proxies POST /api/server/update', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-p3-'));
     const relayHome = path.join(tmp, 'home');
     fs.mkdirSync(path.join(tmp, 'dist', 'app'), { recursive: true });
@@ -213,7 +187,7 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
         }
         if (s.endsWith('/apply') && init?.method === 'POST') {
           applyCalls++;
-          return new Response(JSON.stringify({ ok: true, message: 'Updated and healthy.' }), { status: 200 });
+          return new Response(JSON.stringify({ ok: true, accepted: true, message: 'Update started.' }), { status: 202 });
         }
         return new Response(null, { status: 404 });
       }) as typeof fetch,
@@ -223,6 +197,7 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
     try {
       const sw = await httpReq(`http://127.0.0.1:${srv.port}/sw.js`);
       assert.equal(sw.status, 200);
+      assert.match(sw.body, /relay-shell-2\.1\.11/);
       assert.match(sw.body, /addEventListener\('push'/);
 
       const boot = await httpReq(`http://127.0.0.1:${srv.port}/all?open=settings`);
@@ -238,7 +213,7 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       assert.equal(denied.status, 403);
 
       const ok = await httpReq(`http://127.0.0.1:${srv.port}/api/server/update`, 'POST', { 'X-Relay-Action': '1' });
-      assert.equal(ok.status, 200);
+      assert.equal(ok.status, 202);
       assert.equal(applyCalls, 1);
 
       const pushKey = await httpReq(`http://127.0.0.1:${srv.port}/api/push/key`);
@@ -287,10 +262,12 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
     }
   });
 
-  test('minimal install-server.sh passes syntax check, strips Watchtower, and renders valid cloud-init & registry-compose', () => {
+  test('minimal install-server.sh passes syntax check, sets boot.autostart, strips Watchtower, and renders valid cloud-init & registry-compose', () => {
     const repoRoot = path.resolve(__dirname, '..', '..');
     const installer = path.join(repoRoot, 'scripts', 'install-server.sh');
     execFileSync('bash', ['-n', installer]);
+    const installerSrc = fs.readFileSync(installer, 'utf8');
+    assert.match(installerSrc, /boot\.autostart=true/);
 
     const dryOut = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-inst-dry-'));
     try {
@@ -309,8 +286,10 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       ]);
       const cloudInit = fs.readFileSync(path.join(dryOut, 'cloud-init.yaml'), 'utf8');
       assert.ok(!/__[A-Z_]+__/.test(cloudInit), 'all cloud-init placeholders replaced');
+      assert.match(cloudInit, /RELAY_VAPID_SUBJECT=mailto:owner@example\.com/);
       assert.match(cloudInit, /docker-compose\.server\.yml/);
-      assert.match(cloudInit, /"insecure-registries": \["10\.99\.0\.1:5000"\]/);
+      assert.match(cloudInit, /DOCKER_GID=/);
+      assert.ok(!/docker push[^\n]*\|\|\s*true/.test(cloudInit), 'registry push failure is never silently ignored');
 
       const compose = fs.readFileSync(path.join(dryOut, 'registry-compose.yml'), 'utf8');
       assert.ok(!compose.includes('watchtower'), 'no Watchtower service');

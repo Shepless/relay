@@ -6,6 +6,7 @@ manage_etc_hosts: true
 users:
   - name: relay
     gecos: Relay Server Operator
+    uid: "1000"
     groups: [sudo, docker]
     shell: /bin/bash
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
@@ -46,6 +47,7 @@ write_files:
       RELAY_CF_AUDIENCE=__CF_AUDIENCE__
       RELAY_CF_ALLOWED_EMAILS=__CF_ALLOWED_EMAILS__
       RELAY_PREVIEW_HOST=__PREVIEW_HOST__
+      RELAY_VAPID_SUBJECT=__VAPID_SUBJECT__
       RELAY_SERVER_ALLOW_INSECURE=__ALLOW_INSECURE__
 
 runcmd:
@@ -62,13 +64,7 @@ runcmd:
     usermod -aG docker relay || true
     systemctl enable --now docker
     systemctl restart docker
-  # 2. Install Node 22 on VM host only for initial bootstrap build
-  - |
-    if ! command -v node >/dev/null 2>&1 || [[ "$(node -v)" != v22.* ]]; then
-      curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-      apt-get install -y nodejs
-    fi
-  # 3. Prepare persistent /home/relay & /opt/relay directories
+  # 2. Prepare persistent /home/relay & /opt/relay directories (UID 1000 matches container `relay` user 1:1)
   - |
     mkdir -p /opt/relay /home/relay/projects /home/relay/.relay /home/relay/.local/bin /home/relay/.npm-global/bin
     if [[ -d /mnt/cold ]]; then
@@ -78,13 +74,17 @@ runcmd:
     chown -R relay:relay /opt/relay /home/relay
     chown root:relay /etc/relay/server.env
     chmod 0640 /etc/relay/server.env
-  # 4. Clone Relay, build & push initial image to local registry, and start relay-server + relay-updater
+  # 3. Clone Relay, verify bridge registry is reachable, build multi-stage image & push, start relay-server + relay-updater
   - |
+    set -euo pipefail
     if [[ ! -d /home/relay/projects/relay/.git ]]; then
       su - relay -c "git clone --branch __REPO_BRANCH__ --single-branch __REPO_URL__ /home/relay/projects/relay"
     fi
-    su - relay -c "cd /home/relay/projects/relay && npm ci --no-audit --no-fund && npm run -s package"
+    curl -fsS --retry 10 --retry-delay 2 "http://__BRIDGE_IP__:5000/v2/" >/dev/null
     docker build -t "__BRIDGE_IP__:5000/shepless/relay:latest" /home/relay/projects/relay
-    docker push "__BRIDGE_IP__:5000/shepless/relay:latest" || true
+    docker push "__BRIDGE_IP__:5000/shepless/relay:latest"
+    DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
+    printf 'RELAY_REGISTRY=__BRIDGE_IP__:5000\nDOCKER_GID=%s\n' "${DOCKER_GID}" > /opt/relay/.env
     cp /home/relay/projects/relay/docker-compose.server.yml /opt/relay/docker-compose.yml
-    RELAY_REGISTRY="__BRIDGE_IP__:5000" docker compose -f /opt/relay/docker-compose.yml up -d
+    docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml pull
+    docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml up -d

@@ -444,6 +444,9 @@ async function main(): Promise<void> {
   const readings = watchReadings({ reader: () => reader, working: () => runtime.working(), readUsage: () => void runtime.readUsage(), readModels: () => void subs.readModels(), modelsReadAt: () => runtime.offeredAt() });
   env.onDispose(() => readings.stop());
   readNow = () => readings.madeReader();
+  if (reader) {
+    readings.madeReader();
+  }
   attend = (on) => readings.attend(on);
   wantModels = () => readings.modelsWanted();
   // Idle chats are closed to free their AI tools' memory, looked at every minute (runtime/sessions/idle.ts: which).

@@ -1,0 +1,8 @@
+.git
+node_modules
+out
+release-build
+.vscode-test
+*.vsix
+*.log
+docs/kit/gallery.html

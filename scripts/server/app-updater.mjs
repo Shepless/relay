@@ -5,19 +5,8 @@
  *
  * Never updates behind your back: only checks the local registry for new digests, and
  * applies an update ONLY when the app calls `POST /apply` after the owner clicks "Update".
- *
- * Environment variables:
- *   UPDATER_HOST               Bind host (default `127.0.0.1`)
- *   UPDATER_PORT               Bind port (default `4179`)
- *   UPDATER_REGISTRY           Local registry host:port (default `10.99.0.1:5000`)
- *   UPDATER_IMAGE              Repository name without registry prefix (e.g. `shepless/relay`)
- *   UPDATER_TAG                Tag to track (default `latest`)
- *   UPDATER_COMPOSE_FILE       Path to docker-compose file (default `/opt/relay/docker-compose.yml`)
- *   UPDATER_SERVICE            Compose service name to update (default `relay-server`)
- *   UPDATER_CONTAINER          Optional explicit container name (defaults to `UPDATER_SERVICE`)
- *   UPDATER_HEALTH_URL         Optional HTTP health endpoint returning 200 (falls back to Docker HEALTHCHECK)
- *   UPDATER_HEALTH_TIMEOUT_SEC Seconds to wait for healthy status before auto-rollback (default `30`)
- *   UPDATER_PRE_HOOK           Optional shell command run BEFORE pulling (e.g. backup DB / drain live-runner)
+ * `POST /apply` responds 202 Accepted immediately and runs asynchronously so replacing
+ * the caller container never drops the HTTP response; clients read `lastResult` via `GET /status`.
  */
 
 import { execFile } from 'node:child_process';
@@ -33,7 +22,7 @@ const MANIFEST_ACCEPT = [
   'application/vnd.docker.distribution.manifest.v2+json',
 ].join(', ');
 
-function pickLatestSemverTag(tags) {
+export function pickLatestSemverTag(tags) {
   const parsed = [];
   for (const tag of tags) {
     const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(tag).trim());
@@ -63,6 +52,7 @@ export function createUpdaterConfig(env = process.env) {
     healthUrl: env.UPDATER_HEALTH_URL || '',
     healthTimeoutMs: Math.max(5, Number(env.UPDATER_HEALTH_TIMEOUT_SEC || 30)) * 1000,
     preHook: env.UPDATER_PRE_HOOK || '',
+    rollbackHook: env.UPDATER_ROLLBACK_HOOK || '',
   };
 }
 
@@ -77,6 +67,7 @@ export function createUpdaterController(config, deps = {}) {
 
   let busy = false;
   let lastResult = null;
+  let activePromise = null;
 
   const inspectRunningDigest = async () => {
     try {
@@ -148,7 +139,11 @@ export function createUpdaterController(config, deps = {}) {
         }
       } else {
         try {
-          const status = await runCmd('docker', ['inspect', '--format', '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', config.container], 5000);
+          const status = await runCmd(
+            'docker',
+            ['inspect', '--format', '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', config.container],
+            5000,
+          );
           if (status === 'healthy' || status === 'running') {
             return true;
           }
@@ -161,50 +156,85 @@ export function createUpdaterController(config, deps = {}) {
     return false;
   };
 
+  const rollbackTo = async (previousImageId) => {
+    if (!previousImageId) {
+      return { rolledBack: false, healthy: false };
+    }
+    try {
+      await runCmd('docker', ['tag', previousImageId, config.fullImage], 15_000);
+      await runCmd('docker', ['compose', '-f', config.composeFile, 'up', '-d', '--no-deps', '--pull', 'never', config.service], 60_000);
+      let healthy = await waitHealthy();
+      if (!healthy && config.rollbackHook) {
+        // Restore pre-update DB snapshot (e.g. if failed release bumped SQLite schema user_version) and retry start
+        await runCmd('docker', ['compose', '-f', config.composeFile, 'stop', config.service], 30_000).catch(() => undefined);
+        await runCmd('bash', ['-euo', 'pipefail', '-c', config.rollbackHook], 60_000);
+        await runCmd('docker', ['compose', '-f', config.composeFile, 'up', '-d', '--no-deps', '--pull', 'never', config.service], 60_000);
+        healthy = await waitHealthy();
+      }
+      return { rolledBack: true, healthy };
+    } catch {
+      return { rolledBack: false, healthy: false };
+    }
+  };
+
   const applyUpdate = async () => {
     if (busy) {
       return { ok: false, status: 409, message: 'An update is already in progress.' };
     }
     busy = true;
+    let before = { imageId: null, repoDigest: null };
+    let containerTouched = false;
     try {
-      const before = await inspectRunningDigest();
+      before = await inspectRunningDigest();
       if (config.preHook) {
         await runCmd('bash', ['-euo', 'pipefail', '-c', config.preHook], 60_000);
       }
       await runCmd('docker', ['compose', '-f', config.composeFile, 'pull', config.service], 180_000);
+      containerTouched = true;
       await runCmd('docker', ['compose', '-f', config.composeFile, 'up', '-d', '--no-deps', config.service], 60_000);
 
       const healthy = await waitHealthy();
       if (!healthy) {
-        let rolledBack = false;
-        if (before.imageId) {
-          try {
-            await runCmd('docker', ['tag', before.imageId, config.fullImage], 15_000);
-            await runCmd('docker', ['compose', '-f', config.composeFile, 'up', '-d', '--no-deps', '--pull', 'never', config.service], 60_000);
-            rolledBack = true;
-          } catch {
-            rolledBack = false;
-          }
-        }
-        lastResult = { ok: false, rolledBack, at: Date.now(), message: 'New container failed health check; rolled back to previous image.' };
-        return { ok: false, status: 500, rolledBack, message: lastResult.message };
+        const rb = await rollbackTo(before.imageId);
+        const msg = rb.healthy
+          ? 'New image failed health check; rolled back to previous working image.'
+          : rb.rolledBack
+            ? 'New image failed health check; rollback attempted but container did not report healthy.'
+            : 'New image failed health check and no previous image was available for rollback.';
+        lastResult = { ok: false, rolledBack: rb.rolledBack, rolledBackHealthy: rb.healthy, at: Date.now(), message: msg };
+        return { ok: false, status: 500, rolledBack: rb.rolledBack, rolledBackHealthy: rb.healthy, message: msg };
       }
 
-      // Clean up dangling old layers silently
       await runCmd('docker', ['image', 'prune', '-f'], 30_000).catch(() => undefined);
       const after = await inspectRunningDigest();
       lastResult = { ok: true, rolledBack: false, at: Date.now(), digest: after.repoDigest, message: 'Updated and healthy.' };
       return { ok: true, status: 200, digest: after.repoDigest, message: 'Updated and healthy.' };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      lastResult = { ok: false, rolledBack: false, at: Date.now(), message };
-      return { ok: false, status: 500, message };
+      const reason = err instanceof Error ? err.message : String(err);
+      let rb = { rolledBack: false, healthy: false };
+      if (containerTouched && before.imageId) {
+        rb = await rollbackTo(before.imageId);
+      }
+      const message = rb.healthy ? `${reason} — rolled back cleanly to previous image.` : reason;
+      lastResult = { ok: false, rolledBack: rb.rolledBack, rolledBackHealthy: rb.healthy, at: Date.now(), message };
+      return { ok: false, status: 500, rolledBack: rb.rolledBack, rolledBackHealthy: rb.healthy, message };
     } finally {
       busy = false;
     }
   };
 
-  return { getStatus, applyUpdate };
+  /** Starts update asynchronously (for HTTP callers about to be restarted by compose). */
+  const startUpdateAsync = () => {
+    if (busy) {
+      return { accepted: false, status: 409, message: 'An update is already in progress.' };
+    }
+    activePromise = applyUpdate().finally(() => {
+      activePromise = null;
+    });
+    return { accepted: true, status: 202, message: 'Update started. The service will restart shortly.' };
+  };
+
+  return { getStatus, applyUpdate, startUpdateAsync, waitForActive: () => activePromise };
 }
 
 export function startUpdaterServer(config = createUpdaterConfig(), deps = {}) {
@@ -219,9 +249,16 @@ export function startUpdaterServer(config = createUpdaterConfig(), deps = {}) {
         return;
       }
       if (url.pathname === '/apply' && req.method === 'POST') {
-        const result = await ctrl.applyUpdate();
-        res.writeHead(result.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(result));
+        const sync = url.searchParams.get('sync') === '1';
+        if (sync) {
+          const result = await ctrl.applyUpdate();
+          res.writeHead(result.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(result));
+        } else {
+          const started = ctrl.startUpdateAsync();
+          res.writeHead(started.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: started.accepted, ...started }));
+        }
         return;
       }
       res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -243,7 +280,6 @@ export function startUpdaterServer(config = createUpdaterConfig(), deps = {}) {
   });
 }
 
-// Direct CLI execution
 if (import.meta.url === `file://${process.argv[1]}`) {
   const cfg = createUpdaterConfig();
   void startUpdaterServer(cfg).then(({ host, port }) => {

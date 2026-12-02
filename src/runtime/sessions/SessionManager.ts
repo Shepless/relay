@@ -477,6 +477,12 @@ export class SessionManager {
     if (!moved.ok) {
       return moved;
     }
+    // Manual resume clears any previous restart crash-loop history cleanly
+    if (moved.value.runner && Array.isArray((moved.value.runner as Record<string, unknown>).autoContinues)) {
+      const cleaned = { ...(moved.value.runner as Record<string, unknown>) };
+      delete cleaned.autoContinues;
+      this.deps.journal.setRunnerInfo(sessionId, { runner: cleaned });
+    }
     const started = this.start(moved.value, moved.value.runnerSessionId ?? undefined);
     this.resuming.set(sessionId, started);
     void started.finally(() => this.resuming.get(sessionId) === started && this.resuming.delete(sessionId));

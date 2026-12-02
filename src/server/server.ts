@@ -12,7 +12,6 @@ import { type VirtualPortEnvelope, isVirtualPortEnvelope } from '../app/engine/p
 import { freeDiskBytes } from '../runtime/core/diskGuard';
 import { runsAtOnce, SlotQueue } from '../runtime/core/testSlots';
 import { warmToClose, type WarmChat } from '../app/warmChats';
-import { recordsRoot } from '../runtime/records';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
 import { relayDir } from '../utils/RelayHome';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
@@ -45,6 +44,8 @@ export interface RelayServerOptions {
   relayHome?: string;
   /** Optional URL of the co-located `relay-updater` sidecar (e.g. `http://127.0.0.1:4179`). */
   updaterUrl?: string;
+  /** Optional VAPID `sub` contact URL/email for Web Push (e.g. `mailto:you@example.com` or `https://relay.example.com`). */
+  vapidSubject?: string;
   /** Optional custom fetch implementation (for tests). */
   fetchImpl?: typeof fetch;
   /** When false, engines are not spawned (useful for pure HTTP/WS unit tests). */
@@ -106,20 +107,20 @@ function readVersion(installRoot: string): string {
   }
 }
 
-function readStartingTheme(): Theme {
+function readStartingTheme(homeDir: string): Theme {
   try {
-    const raw = parseJsonc(fs.readFileSync(path.join(relayDir(), 'settings.json'), 'utf8')) as { 'relay.theme'?: unknown } | undefined;
-    const theme = raw?.['relay.theme'];
+    const raw = parseJsonc(fs.readFileSync(path.join(homeDir, 'settings.json'), 'utf8')) as { theme?: unknown; 'relay.theme'?: unknown } | undefined;
+    const theme = raw?.theme ?? raw?.['relay.theme'];
     return typeof theme === 'string' && (THEMES as readonly string[]).includes(theme) ? (theme as Theme) : 'original';
   } catch {
     return 'original';
   }
 }
 
-/** Reads the project's declared dev product URL from its `run.json` recipe (if any). */
-function readProjectPreviewUrl(projectRoot: string): string | null {
+/** Reads the project's declared dev product URL from `<relayHome>/projects/<id>/records/run.json`. */
+function readProjectPreviewUrl(entryId: string, homeDir: string): string | null {
   try {
-    const file = path.join(recordsRoot(projectRoot), 'run.json');
+    const file = path.join(homeDir, 'projects', entryId, 'records', 'run.json');
     if (!fs.existsSync(file)) {
       return null;
     }
@@ -214,9 +215,9 @@ function renderBootPage(opts: { version: string; theme: Theme; projectId?: strin
     '<meta name="apple-mobile-web-app-capable" content="yes">',
     '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">',
     '<title>Relay</title>',
-    '<link rel="manifest" href="/manifest.json">',
-    '<link rel="icon" type="image/png" href="/resources/icon.png">',
-    '<link rel="apple-touch-icon" href="/resources/icon.png">',
+    '<link rel="manifest" href="/manifest.json" crossorigin="use-credentials">',
+    '<link rel="icon" type="image/png" href="/resources/icon-192.png">',
+    '<link rel="apple-touch-icon" href="/resources/icon-192.png">',
     '<link rel="stylesheet" href="/resources/codicons/codicon.css">',
     '<link rel="stylesheet" href="/app/app.css">',
     '</head>',
@@ -228,30 +229,34 @@ function renderBootPage(opts: { version: string; theme: Theme; projectId?: strin
   ].join('\n');
 }
 
-const SERVICE_WORKER_JS = `
-const CACHE = 'relay-shell-v1';
+function renderServiceWorker(version: string): string {
+  const cacheName = `relay-shell-${version.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
+  return `
+const CACHE = '${cacheName}';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/manifest.json', '/resources/icon.png']).catch(() => undefined)));
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/resources/icon-192.png', '/resources/icon-512.png']).catch(() => undefined)));
 });
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+  );
 });
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // Network-first for /app/* so Relay updates load immediately when online, falling back to cache offline
   if (url.pathname.startsWith('/app/') || url.pathname.startsWith('/resources/')) {
     event.respondWith(
-      caches.open(CACHE).then(async (cache) => {
-        const cached = await cache.match(req);
-        const fetched = fetch(req).then((res) => {
-          if (res.ok) cache.put(req, res.clone());
-          return res;
-        }).catch(() => cached);
-        return cached || fetched;
-      })
+      fetch(req).then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          event.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => undefined));
+        }
+        return res;
+      }).catch(() => caches.match(req))
     );
   }
 });
@@ -265,8 +270,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title || 'Relay', {
       body: data.body || '',
-      icon: '/resources/icon.png',
-      badge: '/resources/icon.png',
+      icon: '/resources/icon-192.png',
+      badge: '/resources/icon-192.png',
       tag: data.tag || 'relay-needs',
       data: { url: data.url || '/' },
     })
@@ -288,6 +293,7 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 `.trim();
+}
 
 function readJsonBody(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
@@ -366,7 +372,8 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   }
 
   const startedAt = Date.now();
-  let currentTheme: Theme = readStartingTheme();
+  const homeDir = options.relayHome ?? relayDir();
+  let currentTheme: Theme = readStartingTheme(homeDir);
   let activePreviewProjectId: string | null = listProjects()[0]?.id ?? null;
   let closing = false;
   let updateInProgress = false;
@@ -497,7 +504,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       return;
     }
     const msg = raw as Record<string, unknown>;
-    if (msg.type === 'engine' && msg.state === 'up') {
+    if (msg.type === 'engine' && msg.state === 'ready') {
       engine.up = true;
       engine.problem = null;
       pickReader();
@@ -592,6 +599,13 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       safeSendEngine(engine, { type: 'quit' });
       engines.delete(engine.entry.id);
       broadcastProjects();
+    } else if (msg.type === 'browser' && typeof msg.path === 'string' && path.isAbsolute(msg.path)) {
+      const fileUrl = `/api/file${msg.path.startsWith('/') ? '' : '/'}${msg.path.split('/').map(encodeURIComponent).join('/')}`;
+      for (const client of clients) {
+        if (!client.ws.closed && client.mainProjectId === engine.entry.id) {
+          client.ws.sendJson({ ch: 'shell', type: 'openUrl', url: fileUrl });
+        }
+      }
     } else if (msg.type === 'notify' && typeof msg.title === 'string') {
       const title = msg.title;
       const body = typeof msg.body === 'string' ? msg.body : '';
@@ -602,10 +616,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         tag: key ? `relay:${engine.entry.id}:${key}` : `relay:${engine.entry.id}`,
         url: `/p/${encodeURIComponent(engine.entry.id)}`,
       });
-    } else if (msg.type === 'locked') {
-      engine.up = false;
-      engine.problem = 'This project is already open in another Relay instance.';
-      broadcastProjects();
     }
   };
 
@@ -624,7 +634,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     const engine: ManagedEngine = {
       entry,
       child,
-      up: true,
+      up: false,
       needs: existing?.needs ?? null,
       kinds: existing?.kinds ?? {},
       working: 0,
@@ -702,11 +712,10 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       }, 500);
     });
 
-    // Replay cached readings to the newly started engine
+    // Replay cached readings to the newly started engine (reader is picked once engine reports `ready`)
     for (const reading of readings.replay()) {
       safeSendEngine(engine, { type: 'reading', reading });
     }
-    pickReader();
     safeSendEngine(engine, { type: 'shown', shown: clients.size > 0 });
     broadcastAttended();
     return engine;
@@ -764,7 +773,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     if (!entry) {
       return null;
     }
-    const url = readProjectPreviewUrl(entry.root);
+    const url = readProjectPreviewUrl(entry.id, homeDir);
     if (!url) {
       return null;
     }
@@ -789,8 +798,12 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
   const doFetch = options.fetchImpl ?? fetch;
   const updaterBase = options.updaterUrl?.trim().replace(/\/+$/, '') || '';
-  const pushHome = options.relayHome ?? relayDir();
-  const webPush = createWebPushManager(pushHome, { fetchImpl: doFetch });
+  const vapidSubject =
+    options.vapidSubject?.trim() ||
+    (options.cfAllowedEmails?.[0] ? `mailto:${options.cfAllowedEmails[0]}` : undefined) ||
+    (options.cfTeamDomain ? `https://${options.cfTeamDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}` : undefined) ||
+    'https://relay.example.com';
+  const webPush = createWebPushManager(homeDir, { subject: vapidSubject, fetchImpl: doFetch });
 
   const serverStatus = async () => {
     let updater: Record<string, unknown> | null = null;
@@ -939,8 +952,18 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           'Cache-Control': 'no-cache',
           'Service-Worker-Allowed': '/',
         });
-        res.end(SERVICE_WORKER_JS);
+        res.end(renderServiceWorker(version));
         return;
+      }
+
+      // Loopback HTML mock-up proxy (`/api/page/<port>/<token>/...` for `host.viewer.inRelay` iframes)
+      const pageMatch = /^\/api\/page\/(\d{4,5})(\/.*)?$/.exec(url.pathname);
+      if (pageMatch) {
+        const portNum = Number(pageMatch[1]);
+        if (portNum >= 1024 && portNum <= 65535) {
+          proxyPreviewHttp(req, res, { projectId: 'page', projectName: 'Preview', url: `http://127.0.0.1:${portNum}` }, `${pageMatch[2] || '/'}${url.search}`);
+          return;
+        }
       }
 
       if (url.pathname === '/api/push/key' && req.method === 'GET') {
@@ -983,7 +1006,10 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
             display: 'standalone',
             background_color: '#12131a',
             theme_color: '#12131a',
-            icons: [{ src: '/resources/icon.png', sizes: '512x512', type: 'image/png' }],
+            icons: [
+              { src: '/resources/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+              { src: '/resources/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+            ],
           }),
         );
         return;
@@ -1097,6 +1123,23 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
+      }
+
+      // CSWSH guard: if browser sends an Origin header, it must match our Host
+      const originHeader = req.headers.origin;
+      if (typeof originHeader === 'string' && originHeader.trim()) {
+        let originHost = '';
+        try {
+          originHost = new URL(originHeader).host.toLowerCase();
+        } catch {
+          originHost = '';
+        }
+        const expectedHost = String(req.headers.host ?? '').toLowerCase();
+        if (!originHost || originHost !== expectedHost) {
+          socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
       }
 
       const ws = upgradeWebSocket(req, socket, head);

@@ -361,7 +361,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // Every project together (A.12): Home across them, with the sections that are not one project's (agents, AI tools)
   const every = everyProject === true;
   const update = useUpdate();
-  const [place, setPlace] = useState<Place>(() => (every ? START : placeOf(opensAt)));
+  const [place, setPlace] = useState<Place>(() => (every && !opensAt ? START : placeOf(opensAt)));
+  const [mobileMenu, setMobileMenu] = useState(false);
   const projects = useProjects();
   // Removing a project (B): the drawer, for this project or one picked from the project menu's "…"
   const [removing, setRemoving] = useState<string | null>(null);
@@ -1114,7 +1115,13 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   if (narrow) {
     const isMobileWeb = width < 600 && typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
     const showCentre = !hasList || place.opened;
-    const mobileTab: 'needs' | 'chat' | 'roadmap' = every ? 'needs' : place.section === 'slices' ? 'chat' : 'roadmap';
+    const mobileTab: 'needs' | 'chat' | 'roadmap' | null = every
+      ? 'needs'
+      : place.section === 'slices'
+        ? 'chat'
+        : place.section === 'roadmap'
+          ? 'roadmap'
+          : null;
     const firstProjectId = projects?.projects[0]?.id;
     const totalNeeds = projects?.projects.reduce((sum, p) => sum + (p.needs ?? 0), 0) || counts.slices || 0;
     return (
@@ -1132,8 +1139,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             </Button>
           ) : null}
           {isMobileWeb ? (
-            <Button variant="link" onClick={() => setPlace((current) => go.section(current, 'settings'))} title="Settings">
-              Settings
+            <Button variant="link" onClick={() => setMobileMenu((open) => !open)} title="All sections (Run, Board, Git, Agents, Knowledge, Settings)">
+              {mobileMenu ? 'Close' : 'More'}
             </Button>
           ) : !IN_APP ? (
             <Button onClick={() => setFull(true)} title="Fill the window with Relay">
@@ -1141,8 +1148,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             </Button>
           ) : null}
         </div>
-        {!isMobileWeb ? (
-          <nav className="rl-rail rl-rail-row" aria-label="Relay sections">
+        {!isMobileWeb || mobileMenu ? (
+          <nav className="rl-rail rl-rail-row" aria-label="Relay sections" onClick={() => isMobileWeb && setMobileMenu(false)}>
             {sectionButtons}
             <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
           </nav>
@@ -1165,7 +1172,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
               type="button"
               className="k-mobile-tab"
               aria-current={mobileTab === 'needs' ? 'page' : undefined}
-              onClick={() => switchTo('all')}
+              onClick={() => (setMobileMenu(false), switchTo('all'))}
             >
               <span>
                 Needs you{totalNeeds ? <span className="k-mobile-tab-badge"> {totalNeeds}</span> : null}
@@ -1175,7 +1182,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
               type="button"
               className="k-mobile-tab"
               aria-current={mobileTab === 'chat' ? 'page' : undefined}
-              onClick={() => (every && firstProjectId ? switchTo(firstProjectId) : setPlace((current) => go.section(current, 'slices')))}
+              onClick={() => (setMobileMenu(false), every && firstProjectId ? switchTo(firstProjectId) : setPlace((current) => go.section(current, 'slices')))}
             >
               <span>Lead chat</span>
             </button>
@@ -1183,7 +1190,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
               type="button"
               className="k-mobile-tab"
               aria-current={mobileTab === 'roadmap' ? 'page' : undefined}
-              onClick={() => (every && firstProjectId ? switchTo(firstProjectId) : setPlace((current) => go.section(current, 'roadmap')))}
+              onClick={() => (setMobileMenu(false), every && firstProjectId ? switchTo(firstProjectId, 'roadmap') : setPlace((current) => go.section(current, 'roadmap')))}
             >
               <span>Roadmap</span>
             </button>

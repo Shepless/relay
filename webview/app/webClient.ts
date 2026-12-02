@@ -113,9 +113,40 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     return `${proto}//${location.host}/ws${proj ? `?project=${encodeURIComponent(proj)}` : ''}`;
   };
 
+  let consecutiveFailures = 0;
+  let checkingAuth = false;
+  const checkAuthExpired = () => {
+    if (checkingAuth) {
+      return;
+    }
+    checkingAuth = true;
+    void fetch('/api/health', { cache: 'no-store', redirect: 'manual' })
+      .then((res) => {
+        if (res.status === 401 || res.status === 403 || res.type === 'opaqueredirect') {
+          showBanner('Session expired · reloading to sign in…');
+          location.reload();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        checkingAuth = false;
+      });
+  };
+
+  const clearPongTimer = () => {
+    if (pongTimer !== null) {
+      clearTimeout(pongTimer);
+      pongTimer = null;
+    }
+  };
+
   const scheduleReconnect = () => {
     if (reconnectTimer !== null) {
       return;
+    }
+    consecutiveFailures++;
+    if (consecutiveFailures >= 2 && navigator.onLine !== false) {
+      checkAuthExpired();
     }
     const delay = reconnectDelayMs(attempt++);
     if (connectedOnce) {
@@ -131,6 +162,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
       return;
     }
+    clearPongTimer();
     const socket = new WebSocket(wsUrl());
     ws = socket;
 
@@ -138,6 +170,8 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       const reconnecting = connectedOnce;
       connectedOnce = true;
       attempt = 0;
+      consecutiveFailures = 0;
+      clearPongTimer();
       showBanner(null);
       // Re-subscribe active views on reconnect so screens catch up cleanly
       if (reconnecting) {
@@ -186,7 +220,10 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         if (parsed.type === 'theme' && typeof parsed.theme === 'string') {
           document.documentElement.dataset.relayTheme = parsed.theme;
         } else if (parsed.type === 'openUrl' && typeof parsed.url === 'string') {
-          window.open(parsed.url, '_blank', 'noopener');
+          const opened = window.open(parsed.url, '_blank', 'noopener');
+          if (!opened) {
+            mainHandlers.forEach((handler) => handler({ type: 'say', text: `Open preview: ${parsed.url}` }));
+          }
         } else if (parsed.type === 'say' && typeof parsed.text === 'string') {
           mainHandlers.forEach((handler) => handler({ type: 'say', text: parsed.text }));
         } else if (parsed.type === 'resubscribe') {
@@ -209,6 +246,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     };
 
     socket.onclose = () => {
+      clearPongTimer();
       if (ws === socket) {
         ws = null;
       }
@@ -413,10 +451,24 @@ function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/** Subscribes this browser/iPhone PWA to `relay-server` Web Push notifications (called when user enables Notifications). */
+/** Checks whether Web Push is supported & currently subscribed on this browser/device. */
+export async function getWebPushState(): Promise<{ supported: boolean; subscribed: boolean; permission: NotificationPermission | 'unsupported' }> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    return { supported: false, subscribed: false, permission: 'unsupported' };
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    return { supported: true, subscribed: Boolean(sub), permission: Notification.permission };
+  } catch {
+    return { supported: true, subscribed: false, permission: Notification.permission };
+  }
+}
+
+/** Subscribes this browser/device PWA to `relay-server` Web Push notifications. */
 export async function subscribeWebPush(): Promise<{ ok: boolean; message?: string }> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-    return { ok: false, message: 'Web Push is not supported in this browser (on iPhone, add Relay to Home Screen first).' };
+    return { ok: false, message: 'Web Push is not supported in this browser (install Relay as an app or enable browser notifications).' };
   }
   const perm = await Notification.requestPermission();
   if (perm !== 'granted') {
@@ -444,4 +496,27 @@ export async function subscribeWebPush(): Promise<{ ok: boolean; message?: strin
     body: JSON.stringify(sub.toJSON()),
   });
   return save.ok ? { ok: true } : { ok: false, message: 'Could not save push subscription.' };
+}
+
+/** Unsubscribes this browser/device from `relay-server` Web Push notifications. */
+export async function unsubscribeWebPush(): Promise<{ ok: boolean; message?: string }> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return { ok: true };
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      const endpoint = sub.endpoint;
+      await sub.unsubscribe();
+      await fetch('/api/push/unsubscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+        body: JSON.stringify({ endpoint }),
+      });
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : 'Could not unsubscribe.' };
+  }
 }

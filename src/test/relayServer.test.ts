@@ -7,7 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createNodeIpcParentPort, type VirtualPortEnvelope } from '../app/engine/parentTransport';
 import { createCfAccessVerifier } from '../server/cfAccess';
-import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp } from '../server/previewProxy';
+import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp, stripSensitiveCookies } from '../server/previewProxy';
 import { startRelayServer } from '../server/server';
 import { acceptKey, upgradeWebSocket } from '../server/ws';
 
@@ -271,11 +271,14 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       const res = await httpGet(`http://127.0.0.1:${proxyPort}/preview/demo/hello?a=1`, {
         'cf-access-jwt-assertion': 'secret-jwt',
         'cf-access-client-secret': 'secret-token',
+        cookie: 'CF_Authorization=secret-cookie; app_session=keepme; CF_AppSession=also-strip',
       });
       assert.equal(res.status, 200);
       assert.equal(res.body, 'upstream:/hello?a=1');
       assert.equal(seenHeaders['cf-access-jwt-assertion'], undefined);
       assert.equal(seenHeaders['cf-access-client-secret'], undefined);
+      assert.equal(seenHeaders.cookie, 'app_session=keepme');
+      assert.equal(stripSensitiveCookies('CF_Authorization=only'), undefined);
 
       const offline = await httpGet(`http://127.0.0.1:${proxyPort}/not-running`);
       assert.equal(offline.status, 503);
@@ -324,15 +327,18 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
         const unauth = await httpGet(`http://127.0.0.1:${srv.port}/`);
         assert.equal(unauth.status, 401);
 
-        // Authenticated / serves SPA boot page, /manifest.json, and /app/app.js
+        // Authenticated / serves SPA boot page (with credentialed manifest link), /manifest.json, and /app/app.js
         const page = await httpGet(`http://127.0.0.1:${srv.port}/`, { 'x-ok': '1' });
         assert.equal(page.status, 200);
         assert.match(page.body, /data-relay-web="1"/);
+        assert.match(page.body, /crossorigin="use-credentials"/);
         assert.match(page.body, /\/app\/app\.js/);
 
         const manifest = await httpGet(`http://127.0.0.1:${srv.port}/manifest.json`, { 'x-ok': '1' });
         assert.equal(manifest.status, 200);
-        assert.equal((JSON.parse(manifest.body) as { display: string }).display, 'standalone');
+        const manifestJson = JSON.parse(manifest.body) as { display: string; icons: { sizes: string }[] };
+        assert.equal(manifestJson.display, 'standalone');
+        assert.deepEqual(manifestJson.icons.map((i) => i.sizes), ['192x192', '512x512']);
 
         const js = await httpGet(`http://127.0.0.1:${srv.port}/app/app.js`, { 'x-ok': '1' });
         assert.equal(js.status, 200);
@@ -376,7 +382,7 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
         '    }',
         '  }',
         '});',
-        'process.send({ type: "engine", state: "up" });',
+        'process.send({ type: "engine", state: "ready" });',
         'process.send({ type: "needs", count: 2, kinds: { ask: 2 } });',
       ].join('\n'),
     );
@@ -397,6 +403,26 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
 
       const added = srv.addProjectFolder(projRoot);
       assert.equal(added.ok, true);
+
+      // CSWSH guard: mismatched Origin must be rejected with 403
+      const badSock = net.connect(srv.port, '127.0.0.1');
+      await new Promise<void>((resolve) => badSock.once('connect', resolve));
+      const badResp = new Promise<string>((resolve) => badSock.once('data', (d: Buffer) => resolve(d.toString('utf8'))));
+      badSock.write(
+        [
+          'GET /ws HTTP/1.1',
+          `Host: 127.0.0.1:${srv.port}`,
+          'Origin: https://evil.example.com',
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}`,
+          'Sec-WebSocket-Version: 13',
+          '',
+          '',
+        ].join('\r\n'),
+      );
+      assert.match(await badResp, /403 Forbidden/);
+      badSock.destroy();
 
       // Connect a raw WebSocket client to /ws?project=<id>
       const key = randomBytes(16).toString('base64');

@@ -26,7 +26,7 @@ import { liveStates, modelName } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
 import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs } from '../kit';
-import { subscribeWebPush } from '../webClient';
+import { getWebPushState, subscribeWebPush, unsubscribeWebPush } from '../webClient';
 import { Feedback, useFeedback } from '../feedback';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
@@ -233,6 +233,7 @@ interface ServerStatusData {
   updateAvailable?: boolean;
   latestTag?: string | null;
   updateInProgress?: boolean;
+  updater?: { lastResult?: { ok?: boolean; message?: string; rolledBack?: boolean } | null } | null;
 }
 
 function formatServerSummary(status: ServerStatusData): string {
@@ -249,6 +250,8 @@ function formatServerSummary(status: ServerStatusData): string {
   }
   if (status.updateAvailable) {
     parts.push(status.latestTag ? `Update available (${status.latestTag})` : 'Update available');
+  } else if (status.updater?.lastResult && status.updater.lastResult.ok === false && status.updater.lastResult.message) {
+    parts.push(`Last update: ${status.updater.lastResult.message}`);
   }
   return parts.join(' · ');
 }
@@ -257,6 +260,8 @@ function ServerStatusRow() {
   const [status, setStatus] = useState<ServerStatusData | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | undefined>();
+  const [pushState, setPushState] = useState<{ supported: boolean; subscribed: boolean } | null>(null);
+  const [pushNote, setPushNote] = useState<string | undefined>();
 
   const load = () => {
     void fetch('/api/server/status', { cache: 'no-store' })
@@ -267,6 +272,7 @@ function ServerStatusRow() {
         }
       })
       .catch(() => undefined);
+    void getWebPushState().then((s) => setPushState({ supported: s.supported, subscribed: s.subscribed }));
   };
 
   useEffect(load, []);
@@ -277,13 +283,31 @@ function ServerStatusRow() {
     void fetch('/api/server/update', { method: 'POST', headers: { 'X-Relay-Action': '1' } })
       .then(async (res) => {
         const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
-        setNote(body.message || (res.ok ? 'Updated.' : 'Update failed.'));
+        setNote(body.message || (res.ok ? 'Update started — reconnecting…' : 'Update failed.'));
       })
       .catch(() => setNote('Server restarting — reconnecting automatically…'))
       .finally(() => {
         setBusy(false);
-        setTimeout(load, 3000);
+        setTimeout(load, 4000);
       });
+  };
+
+  const togglePush = () => {
+    if (!pushState) {
+      return;
+    }
+    setPushNote(undefined);
+    if (pushState.subscribed) {
+      void unsubscribeWebPush().then((res) => {
+        setPushState((prev) => (prev ? { ...prev, subscribed: !res.ok } : prev));
+        setPushNote(res.ok ? 'Push notifications disabled on this device.' : res.message);
+      });
+    } else {
+      void subscribeWebPush().then((res) => {
+        setPushState((prev) => (prev ? { ...prev, subscribed: res.ok } : prev));
+        setPushNote(res.ok ? 'Push notifications enabled on this device.' : res.message);
+      });
+    }
   };
 
   if (!status) {
@@ -291,18 +315,30 @@ function ServerStatusRow() {
   }
   const help = note ? `${formatServerSummary(status)} — ${note}` : formatServerSummary(status);
   return (
-    <Setting name="Relay server" help={help}>
-      <div className="k-line">
-        {status.updateAvailable ? (
-          <Button variant="primary" disabled={busy || status.updateInProgress} onClick={applyUpdate}>
-            {status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
+    <>
+      <Setting name="Relay server" help={help}>
+        <div className="k-line">
+          {status.updateAvailable ? (
+            <Button variant="primary" disabled={busy || status.updateInProgress} onClick={applyUpdate}>
+              {status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
+            </Button>
+          ) : null}
+          <Button variant="link" disabled={busy} onClick={load}>
+            Check for updates
           </Button>
-        ) : null}
-        <Button variant="link" disabled={busy} onClick={load}>
-          Check for updates
-        </Button>
-      </div>
-    </Setting>
+        </div>
+      </Setting>
+      {pushState?.supported ? (
+        <Setting
+          name="Push notifications (this device)"
+          help={pushNote ?? (pushState.subscribed ? 'Enabled on this device for questions, approvals, and finished releases.' : 'Receive Needs-you alerts on this phone or browser.')}
+        >
+          <Button variant={pushState.subscribed ? 'secondary' : 'primary'} onClick={togglePush}>
+            {pushState.subscribed ? 'Disable on this device' : 'Enable on this device'}
+          </Button>
+        </Setting>
+      ) : null}
+    </>
   );
 }
 
@@ -340,23 +376,10 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
   }, [bridge]);
   const readPrefs = () => void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
   // (the new core is turned on or off only once the owner has agreed to what it does, in a dialog: the switch shows what was really set)
-  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => {
-    if (key === 'newCore') {
-      void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs()));
-      return;
-    }
-    setAppPrefs((now) => (now ? { ...now, [key]: on } : now));
-    void bridge.host('host.app.set', { [key]: on });
-    if (key === 'notify' && on && typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1') {
-      void subscribeWebPush().then((res) => {
-        if (!res.ok && res.message) {
-          feedback.fail(res.message);
-        } else if (res.ok) {
-          feedback.done('Push notifications enabled for this device.');
-        }
-      });
-    }
-  };
+  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) =>
+    key === 'newCore'
+      ? void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs()))
+      : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
   const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
   const tab: SettingsTab = chosenTab ?? (theme === null ? 'approvals' : 'general');

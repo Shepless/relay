@@ -1,8 +1,8 @@
 # Relay Server + Relay Updater sidecar inside the isolated relay-dev KVM VM.
-# Identical self-update pattern to Argus and every future app:
-# - relay-server polls relay-updater (/status) -> shows "Update available" in UI
-# - ONLY when you click Update, relay-updater backs up relay.db, pulls :latest,
-#   restarts relay-server, verifies /api/health, and auto-rolls back on failure.
+# - Runs as non-root `relay` (UID 1000) matching /home/relay 1:1 with VM docker GID attached.
+# - relay-server polls relay-updater (/status) -> shows "Update to vX.Y.Z" in UI when a new image hits :5000.
+# - ONLY when you click Update, relay-updater takes WAL-safe sqlite3 backups, pulls :latest,
+#   restarts relay-server, verifies /api/health, and auto-rolls back (including DB restore if needed) on failure.
 
 services:
   relay-server:
@@ -10,6 +10,8 @@ services:
     container_name: relay-server
     restart: unless-stopped
     network_mode: host
+    group_add:
+      - "${DOCKER_GID:-999}"
     env_file:
       - /etc/relay/server.env
     environment:
@@ -25,6 +27,8 @@ services:
     container_name: relay-updater
     restart: unless-stopped
     network_mode: host
+    group_add:
+      - "${DOCKER_GID:-999}"
     command: ["node", "/app/scripts/server/app-updater.mjs"]
     environment:
       UPDATER_HOST: "127.0.0.1"
@@ -38,18 +42,36 @@ services:
       UPDATER_HEALTH_URL: "http://127.0.0.1:4170/api/health"
       UPDATER_HEALTH_TIMEOUT_SEC: "30"
       UPDATER_PRE_HOOK: >-
+        root=/mnt/cold/relay-backups;
+        mkdir -p "$$root" 2>/dev/null || root=/home/relay/.relay/backups;
         stamp=$$(date -u +%Y%m%d-%H%M%S);
-        dest=/mnt/cold/relay-backups/$$stamp;
-        mkdir -p "$$dest" 2>/dev/null || dest=/home/relay/.relay/backups/$$stamp;
+        dest="$$root/$$stamp";
         mkdir -p "$$dest";
         for db in /home/relay/.relay/projects/*/relay.db; do
           [ -f "$$db" ] || continue;
           pid=$$(basename "$$(dirname "$$db")");
           mkdir -p "$$dest/$$pid";
-          cp -a "$$(dirname "$$db")"/relay.db* "$$dest/$$pid/" 2>/dev/null || true;
-        done
+          sqlite3 "$$db" ".timeout 5000" ".backup '$$dest/$$pid/relay.db'";
+        done;
+        ln -sfn "$$dest" "$$root/latest";
+        ls -1dt "$$root"/20* 2>/dev/null | tail -n +11 | xargs -r rm -rf
+      UPDATER_ROLLBACK_HOOK: >-
+        root=/mnt/cold/relay-backups;
+        [ -L "$$root/latest" ] || root=/home/relay/.relay/backups;
+        if [ -d "$$root/latest" ]; then
+          for bak in "$$root/latest"/*/relay.db; do
+            [ -f "$$bak" ] || continue;
+            pid=$$(basename "$$(dirname "$$bak")");
+            target="/home/relay/.relay/projects/$$pid/relay.db";
+            if [ -d "$$(dirname "$$target")" ]; then
+              rm -f "$$target-wal" "$$target-shm";
+              cp -f "$$bak" "$$target";
+            fi;
+          done;
+        fi
     volumes:
       - /opt/relay:/opt/relay:ro
+      - /etc/relay/server.env:/etc/relay/server.env:ro
       - /home/relay:/home/relay
       - /var/run/docker.sock:/var/run/docker.sock
       - /mnt/cold:/mnt/cold

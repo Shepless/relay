@@ -96,27 +96,45 @@ export function createCfAccessVerifier(config: CfAccessConfig): AccessVerifier {
 
   let cachedKeys = new Map<string, KeyObject>();
   let fetchedAt = 0;
+  let lastForceFetchAt = 0;
+  let inFlight: Promise<Map<string, KeyObject>> | null = null;
+  const FORCE_REFETCH_COOLDOWN_MS = 30_000;
 
   const loadKeys = async (force: boolean): Promise<Map<string, KeyObject>> => {
-    if (!force && cachedKeys.size > 0 && Date.now() - fetchedAt < JWKS_TTL_MS) {
+    const now = Date.now();
+    if (!force && cachedKeys.size > 0 && now - fetchedAt < JWKS_TTL_MS) {
       return cachedKeys;
     }
-    const body = await fetcher(certsUrl);
-    const next = new Map<string, KeyObject>();
-    for (const jwk of body.keys ?? []) {
-      if (!jwk || typeof jwk !== 'object') {
-        continue;
-      }
-      try {
-        const keyObj = createPublicKey({ key: jwk, format: 'jwk' });
-        next.set(jwk.kid ?? '*', keyObj);
-      } catch {
-        // (skip unparseable JWK entries)
-      }
+    if (force && cachedKeys.size > 0 && now - lastForceFetchAt < FORCE_REFETCH_COOLDOWN_MS) {
+      return cachedKeys;
     }
-    cachedKeys = next;
-    fetchedAt = Date.now();
-    return next;
+    if (inFlight) {
+      return inFlight;
+    }
+    if (force) {
+      lastForceFetchAt = now;
+    }
+    inFlight = (async () => {
+      const body = await fetcher(certsUrl);
+      const next = new Map<string, KeyObject>();
+      for (const jwk of body.keys ?? []) {
+        if (!jwk || typeof jwk !== 'object') {
+          continue;
+        }
+        try {
+          const keyObj = createPublicKey({ key: jwk, format: 'jwk' });
+          next.set(jwk.kid ?? '*', keyObj);
+        } catch {
+          // (skip unparseable JWK entries)
+        }
+      }
+      cachedKeys = next;
+      fetchedAt = Date.now();
+      return next;
+    })().finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
   };
 
   const verifyToken = async (token: string): Promise<AccessResult> => {

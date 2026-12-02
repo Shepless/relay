@@ -84,7 +84,7 @@ export function loadOrCreateVapidKeys(relayHome: string): VapidKeyPair {
 export function buildVapidAuthHeader(
   endpoint: string,
   keys: VapidKeyPair,
-  subject = 'mailto:relay@localhost',
+  subject = 'https://relay.example.com',
   nowSec = Math.floor(Date.now() / 1000),
 ): string {
   const aud = new URL(endpoint).origin;
@@ -150,7 +150,7 @@ export function createWebPushManager(
 ): WebPushManager {
   const keys = loadOrCreateVapidKeys(relayHome);
   const subsFile = path.join(relayHome, 'push-subscriptions.json');
-  const subject = options?.subject ?? 'mailto:relay@localhost';
+  const subject = options?.subject ?? 'https://relay.example.com';
   const doFetch = options?.fetchImpl ?? fetch;
 
   const readSubs = (): PushSubscriptionRecord[] => {

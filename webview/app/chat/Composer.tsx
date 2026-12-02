@@ -513,8 +513,19 @@ export function shouldFoldPaste(text: string): { fold: boolean; lines: number } 
   if (!text) {
     return { fold: false, lines: 0 };
   }
-  const lines = text.split(/\r\n|\r|\n/).length;
-  return { fold: lines > PASTE_FOLD_LINES || text.length > PASTE_FOLD_CHARS, lines };
+  let lines = 1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 10) {
+      lines++;
+    } else if (c === 13) {
+      lines++;
+      if (text.charCodeAt(i + 1) === 10) {
+        i++;
+      }
+    }
+  }
+  return { fold: text.length > PASTE_FOLD_CHARS || lines > PASTE_FOLD_LINES, lines };
 }
 
 function utf8Base64(text: string): string {
@@ -543,7 +554,7 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
   const imagesNow = useRef(pictures);
   imagesNow.current = pictures;
   const count = () => filesNow.current.length + imagesNow.current;
-  const take = (answer: { ok: true; value: { images: { mimeType: string; data: string }[]; files: Attachment[]; skipped: string[] } } | { ok: false }) => {
+  const take = (answer: { ok: true; value: { images: { mimeType: string; data: string }[]; files: Attachment[]; skipped: string[] } } | { ok: false }, successNote?: string) => {
     setReading((busy) => Math.max(0, busy - 1));
     if (!answer.ok) {
       setNote('Those files could not be attached.');
@@ -559,11 +570,11 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
     addImages((current) => [...current, ...images.map(({ mimeType, data }) => ({ mimeType, data }))]);
     setFiles((current) => [...current, ...newFiles.slice(0, fileRoom)]);
     const skipped = [...answer.value.skipped, ...(over.length ? [`${over.join(', ')} (a message can carry ${MAX_ATTACHED} at most)`] : [])];
-    setNote(skipped.length ? `Not attached: ${skipped.join(', ')}.` : undefined);
+    setNote(skipped.length ? `Not attached: ${skipped.join(', ')}.` : successNote);
   };
-  const ask = (params: { pick?: boolean; paths?: string[]; data?: { name: string; data: string }[] }) => {
+  const ask = (params: { pick?: boolean; paths?: string[]; data?: { name: string; data: string }[] }, successNote?: string) => {
     setReading((busy) => busy + 1);
-    void bridge.host('host.attach', params).then(take, () => take({ ok: false }));
+    void bridge.host('host.attach', params).then((answer) => take(answer, successNote), () => take({ ok: false }));
   };
   const pick = () => ask({ pick: true });
   /** Files in a drag: from VS Code's file list (where they are) or from elsewhere (their contents). Plain text is not ours to take. */
@@ -637,8 +648,9 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
       n++;
     }
     const name = `pasted-${n}.txt`;
-    ask({ data: [{ name, data: utf8Base64(text) }] });
-    setNote(`Folded ${check.lines} pasted lines into ${name} (⌘⇧V pastes inline).`);
+    const foldedMsg = `Folded ${check.lines} pasted lines into ${name} (⌘⇧V pastes inline).`;
+    setNote(foldedMsg);
+    ask({ data: [{ name, data: utf8Base64(text) }] }, foldedMsg);
   };
   return {
     files,

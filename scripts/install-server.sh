@@ -151,6 +151,15 @@ escape_sed() {
   printf '%s' "$1" | sed -e 's/[\/&|]/\\&/g'
 }
 
+CLOUD_INIT_FILE="${WORK_DIR}/cloud-init.yaml"
+VAPID_SUBJECT=""
+if [[ -n "${CF_ALLOWED_EMAILS}" ]]; then
+  VAPID_SUBJECT="mailto:${CF_ALLOWED_EMAILS%%,*}"
+elif [[ -n "${CF_TEAM_DOMAIN}" ]]; then
+  VAPID_SUBJECT="https://${CF_TEAM_DOMAIN#https://}"
+else
+  VAPID_SUBJECT="https://relay.example.com"
+fi
 render_cloud_init() {
   local out="$1"
   sed \
@@ -162,13 +171,12 @@ render_cloud_init() {
     -e "s|__CF_AUDIENCE__|$(escape_sed "${CF_AUDIENCE}")|g" \
     -e "s|__CF_ALLOWED_EMAILS__|$(escape_sed "${CF_ALLOWED_EMAILS}")|g" \
     -e "s|__PREVIEW_HOST__|$(escape_sed "${PREVIEW_HOST}")|g" \
+    -e "s|__VAPID_SUBJECT__|$(escape_sed "${VAPID_SUBJECT}")|g" \
     -e "s|__ALLOW_INSECURE__|$(escape_sed "${ALLOW_INSECURE}")|g" \
     -e "s|__REPO_URL__|$(escape_sed "${REPO_URL}")|g" \
     -e "s|__REPO_BRANCH__|$(escape_sed "${REPO_BRANCH}")|g" \
     "${SERVER_ASSETS}/cloud-init.yaml.tmpl" > "${out}"
 }
-
-CLOUD_INIT_FILE="${WORK_DIR}/cloud-init.yaml"
 render_cloud_init "${CLOUD_INIT_FILE}"
 cp "${SERVER_ASSETS}/registry-compose.yml" "${WORK_DIR}/registry-compose.yml"
 
@@ -251,6 +259,7 @@ log "Starting bridge-only registry:2 (${BRIDGE_IP}:5000 & 127.0.0.1:5000)..."
 if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
   log "Provisioning KVM VM ${VM_NAME} (${VM_CPUS} vCPU low-prio, ${VM_MEMORY} RAM, ${VM_DISK} disk, IP ${VM_IP})..."
   incus init images:ubuntu/24.04/cloud "${VM_NAME}" --vm \
+    -c boot.autostart=true \
     -c limits.cpu="${VM_CPUS}" \
     -c limits.cpu.priority="${VM_CPU_PRIORITY}" \
     -c limits.memory="${VM_MEMORY}" \
@@ -269,25 +278,37 @@ if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
 
   incus start "${VM_NAME}"
   log "Waiting for cloud-init inside ${VM_NAME} (first boot builds Relay image & starts relay-server + relay-updater)..."
-  for _ in $(seq 1 180); do
-    if incus exec "${VM_NAME}" -- cloud-init status --wait >/dev/null 2>&1; then
+  # Wait for Incus guest agent to respond first
+  for _ in $(seq 1 60); do
+    if incus exec "${VM_NAME}" -- true >/dev/null 2>&1; then
       break
     fi
-    sleep 5
+    sleep 2
   done
+  ci_rc=0
+  incus exec "${VM_NAME}" -- cloud-init status --wait || ci_rc=$?
+  if [[ "${ci_rc}" -ne 0 ]]; then
+    incus exec "${VM_NAME}" -- cloud-init status --long || true
+    die "cloud-init failed inside ${VM_NAME} (exit ${ci_rc}). Inspect /var/log/cloud-init-output.log inside the VM."
+  fi
 else
   log "VM ${VM_NAME} already exists; leaving intact."
 fi
 
-# Optionally copy host user's AI CLI auth directories into the VM
+# Optionally copy host user's AI CLI auth state (and agy binary if installed locally) into the VM
 if [[ "${COPY_CLI_AUTH}" -eq 1 ]]; then
   log "Copying AI CLI auth state from ${CALLER_HOME} into ${VM_NAME}..."
-  for dir in .claude .codex .gemini; do
-    if [[ -d "${CALLER_HOME}/${dir}" ]]; then
-      tar -C "${CALLER_HOME}" -cf - "${dir}" | incus exec "${VM_NAME}" -- tar -C /home/relay -xf -
-      incus exec "${VM_NAME}" -- chown -R relay:relay "/home/relay/${dir}"
+  for item in .claude .claude.json .codex .gemini; do
+    if [[ -e "${CALLER_HOME}/${item}" ]]; then
+      tar -C "${CALLER_HOME}" -cf - "${item}" | incus exec "${VM_NAME}" -- tar -C /home/relay -xf -
+      incus exec "${VM_NAME}" -- chown -R 1000:1000 "/home/relay/${item}"
     fi
   done
+  if AGY_BIN="$(command -v agy 2>/dev/null || true)" && [[ -n "${AGY_BIN}" && -f "${AGY_BIN}" ]]; then
+    incus file push "${AGY_BIN}" "${VM_NAME}/home/relay/.local/bin/agy"
+    incus exec "${VM_NAME}" -- chown 1000:1000 /home/relay/.local/bin/agy
+    incus exec "${VM_NAME}" -- chmod 0755 /home/relay/.local/bin/agy
+  fi
 fi
 
 # 6. Allow host Docker (for prod pulls) to pull from bridge-only 10.99.0.1:5000 & 127.0.0.1:5000

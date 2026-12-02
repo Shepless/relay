@@ -46,6 +46,24 @@ function offlineHtml(projectName: string, reason: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safe(projectName)} — Not running</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#12131a;color:#e8eaf0;font:15px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;padding:24px}.card{max-width:440px;padding:24px;border-radius:12px;background:#1a1c26;border:1px solid #2b2f40}h1{margin:0 0 8px;font-size:18px}p{margin:0;color:#a7aec0}</style></head><body><div class="card"><h1>${safe(projectName)} isn't running</h1><p>${safe(reason)}</p></div></body></html>`;
 }
 
+/** Removes Cloudflare Access session cookies (`CF_Authorization`, `CF_AppSession`) so previewed dev apps never receive them. */
+export function stripSensitiveCookies(cookieHeader: string | undefined): string | undefined {
+  if (!cookieHeader) {
+    return undefined;
+  }
+  const kept = cookieHeader
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => {
+      if (!part) {
+        return false;
+      }
+      const name = part.split('=')[0]?.trim().toLowerCase() ?? '';
+      return name !== 'cf_authorization' && name !== 'cf_appsession';
+    });
+  return kept.length ? kept.join('; ') : undefined;
+}
+
 /** Proxies an HTTP request to a validated loopback product URL. */
 export function proxyPreviewHttp(req: http.IncomingMessage, res: http.ServerResponse, target: PreviewTarget | null, forwardPath: string): void {
   if (!target) {
@@ -65,6 +83,12 @@ export function proxyPreviewHttp(req: http.IncomingMessage, res: http.ServerResp
   delete headers['cf-access-jwt-assertion'];
   delete headers['cf-access-client-id'];
   delete headers['cf-access-client-secret'];
+  const cleanCookie = stripSensitiveCookies(typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined);
+  if (cleanCookie) {
+    headers.cookie = cleanCookie;
+  } else {
+    delete headers.cookie;
+  }
 
   const port = Number(upstream.port) || (upstream.protocol === 'https:' ? 443 : 80);
   const client = upstream.protocol === 'https:' ? https : http;
@@ -110,6 +134,13 @@ export function proxyPreviewUpgrade(req: http.IncomingMessage, socket: Duplex, h
       const v = req.rawHeaders[i + 1];
       const lower = k.toLowerCase();
       if (lower === 'host' || lower === 'cf-access-jwt-assertion' || lower === 'cf-access-client-id' || lower === 'cf-access-client-secret') {
+        continue;
+      }
+      if (lower === 'cookie') {
+        const cleanCookie = stripSensitiveCookies(v);
+        if (cleanCookie) {
+          lines.push(`${k}: ${cleanCookie}`);
+        }
         continue;
       }
       lines.push(`${k}: ${v}`);
