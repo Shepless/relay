@@ -26,6 +26,7 @@ import { liveStates, modelName } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
 import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs } from '../kit';
+import { subscribeWebPush } from '../webClient';
 import { Feedback, useFeedback } from '../feedback';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
@@ -229,10 +230,9 @@ interface ServerStatusData {
   enginesUp: number;
   projects: number;
   freeDiskBytes: number | null;
-  release?: { managed: boolean; current: string | null; prev: string | null } | null;
+  updateAvailable?: boolean;
+  latestTag?: string | null;
   updateInProgress?: boolean;
-  canUpdate?: boolean;
-  canRollback?: boolean;
 }
 
 function formatServerSummary(status: ServerStatusData): string {
@@ -247,8 +247,8 @@ function formatServerSummary(status: ServerStatusData): string {
   if (typeof status.freeDiskBytes === 'number' && Number.isFinite(status.freeDiskBytes)) {
     parts.push(`${(status.freeDiskBytes / 1024 ** 3).toFixed(1)} GB free`);
   }
-  if (status.release?.current) {
-    parts.push(`release ${status.release.current}`);
+  if (status.updateAvailable) {
+    parts.push(status.latestTag ? `Update available (${status.latestTag})` : 'Update available');
   }
   return parts.join(' · ');
 }
@@ -271,18 +271,18 @@ function ServerStatusRow() {
 
   useEffect(load, []);
 
-  const act = (kind: 'update' | 'rollback') => {
+  const applyUpdate = () => {
     setBusy(true);
-    setNote(kind === 'update' ? 'Building and updating Relay…' : 'Rolling back to previous release…');
-    void fetch(`/api/server/${kind}`, { method: 'POST', headers: { 'X-Relay-Action': '1' } })
+    setNote('Backing up relay.db and applying update…');
+    void fetch('/api/server/update', { method: 'POST', headers: { 'X-Relay-Action': '1' } })
       .then(async (res) => {
         const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
-        setNote(body.message || (res.ok ? 'Done.' : 'Request failed.'));
+        setNote(body.message || (res.ok ? 'Updated.' : 'Update failed.'));
       })
-      .catch(() => setNote('Server is restarting — reconnecting automatically…'))
+      .catch(() => setNote('Server restarting — reconnecting automatically…'))
       .finally(() => {
         setBusy(false);
-        setTimeout(load, 2500);
+        setTimeout(load, 3000);
       });
   };
 
@@ -293,18 +293,13 @@ function ServerStatusRow() {
   return (
     <Setting name="Relay server" help={help}>
       <div className="k-line">
-        {status.canUpdate ? (
-          <Button variant="primary" disabled={busy || status.updateInProgress} onClick={() => act('update')}>
-            Update now
-          </Button>
-        ) : null}
-        {status.canRollback ? (
-          <Button disabled={busy || status.updateInProgress} onClick={() => act('rollback')}>
-            Roll back
+        {status.updateAvailable ? (
+          <Button variant="primary" disabled={busy || status.updateInProgress} onClick={applyUpdate}>
+            {status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
           </Button>
         ) : null}
         <Button variant="link" disabled={busy} onClick={load}>
-          Refresh
+          Check for updates
         </Button>
       </div>
     </Setting>
@@ -345,7 +340,23 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
   }, [bridge]);
   const readPrefs = () => void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
   // (the new core is turned on or off only once the owner has agreed to what it does, in a dialog: the switch shows what was really set)
-  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => (key === 'newCore' ? void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs())) : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on })));
+  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => {
+    if (key === 'newCore') {
+      void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs()));
+      return;
+    }
+    setAppPrefs((now) => (now ? { ...now, [key]: on } : now));
+    void bridge.host('host.app.set', { [key]: on });
+    if (key === 'notify' && on && typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1') {
+      void subscribeWebPush().then((res) => {
+        if (!res.ok && res.message) {
+          feedback.fail(res.message);
+        } else if (res.ok) {
+          feedback.done('Push notifications enabled for this device.');
+        }
+      });
+    }
+  };
   const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
   const tab: SettingsTab = chosenTab ?? (theme === null ? 'approvals' : 'general');

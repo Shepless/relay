@@ -1,11 +1,7 @@
-# Bridge-only local Docker registry + opt-in Watchtower for Relay-managed prod apps.
-# Installed on the homeserver HOST at /opt/relay-registry/compose.yml by scripts/install-server.sh.
+# Bridge-only local Docker registry on the homeserver HOST (/opt/relay-registry/compose.yml).
 #
-# Security & prod isolation guarantees:
-# - Registry binds ONLY to 10.99.0.1:5000 (VM bridge) and 127.0.0.1:5000 (host prod pulls) — never 0.0.0.0.
-# - Watchtower runs with WATCHTOWER_LABEL_ENABLE=true: it ONLY updates containers explicitly labeled
-#   `com.centurylinklabs.watchtower.enable=true` (paired with `relay.autoupdate=true`).
-#   Existing stacks like argus-trading are 100% untouched.
+# Bound ONLY to 10.99.0.1:5000 (Dev VM pushes) and 127.0.0.1:5000 (host apps check & pull).
+# Zero Watchtower, zero host deploy daemon — every app owns its own "Update available" button.
 
 services:
   registry:
@@ -19,17 +15,3 @@ services:
       REGISTRY_STORAGE_DELETE_ENABLED: "true"
     volumes:
       - "${RELAY_REGISTRY_DATA:-/var/lib/relay-registry}:/var/lib/registry"
-
-  watchtower:
-    image: containrrr/watchtower:latest
-    container_name: relay-watchtower
-    restart: unless-stopped
-    environment:
-      WATCHTOWER_LABEL_ENABLE: "true"
-      WATCHTOWER_POLL_INTERVAL: "30"
-      WATCHTOWER_CLEANUP: "true"
-      WATCHTOWER_ROLLING_RESTART: "true"
-      WATCHTOWER_INCLUDE_STOPPED: "false"
-      WATCHTOWER_NOTIFICATIONS_LEVEL: "info"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock

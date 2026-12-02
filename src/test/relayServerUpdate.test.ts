@@ -1,254 +1,301 @@
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createECDH, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { setDiskFreeOverrideForTests } from '../runtime/core/diskGuard';
-import {
-  applyLocalUpdate,
-  backupAllProjectStores,
-  pruneOldReleases,
-  readReleaseState,
-  rollbackSymlink,
-  stageRelease,
-  switchCurrentSymlink,
-} from '../server/selfUpdate';
+import { pathToFileURL } from 'node:url';
+import type { GitRunner } from '../runtime/git/Git';
+import { dryRun, findRecipe, registryBuildPushCommand, registryRollbackCommand, runsLine } from '../runtime/release/recipe';
+import { checkRegistryUpdate, pickLatestSemverTag } from '../server/registryCheck';
 import { startRelayServer } from '../server/server';
-
-function makeFakeBundle(dir: string, version: string): void {
-  fs.mkdirSync(path.join(dir, 'dist', 'app'), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'resources'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version }));
-  fs.writeFileSync(path.join(dir, 'dist', 'relay-server.js'), 'if (process.argv.includes("--check")) { console.log("ok"); process.exit(0); }\n');
-  fs.writeFileSync(path.join(dir, 'dist', 'app', 'app.js'), 'console.log("ok");');
-}
+import { buildVapidAuthHeader, createWebPushManager, encryptPushPayload, generateVapidKeys, loadOrCreateVapidKeys } from '../server/webPush';
 
 function httpReq(
   url: string,
   method: 'GET' | 'POST' = 'GET',
   headers: Record<string, string> = {},
-): Promise<{ status: number; body: string }> {
+  body?: string,
+): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
   return new Promise((resolve, reject) => {
     const req = http.request(url, { method, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), headers: res.headers }));
     });
     req.on('error', reject);
+    if (body) {
+      req.write(body);
+    }
     req.end();
   });
 }
 
-suite('Phase 2 — Local Self-Updater, Rollback, Server Status API & Installer Dry-Run', function () {
+suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Recipe & Minimal Installer', function () {
   this.timeout(20000);
 
-  teardown(() => {
-    setDiskFreeOverrideForTests(null);
+  test('checkRegistryUpdate detects new image digests and picks highest semver tag', async () => {
+    assert.equal(pickLatestSemverTag(['latest', 'v2.1.9', 'v2.1.12', 'v2.1.11', 'beta']), 'v2.1.12');
+    assert.equal(pickLatestSemverTag(['latest', 'dev']), null);
+
+    const mockFetch = (async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('/manifests/')) {
+        return new Response(null, { status: 200, headers: { 'docker-content-digest': 'sha256:newdigest' } });
+      }
+      return new Response(JSON.stringify({ name: 'shepless/relay', tags: ['latest', 'v2.1.11', 'v2.1.12'] }), { status: 200 });
+    }) as typeof fetch;
+
+    const status = await checkRegistryUpdate({
+      registry: '10.99.0.1:5000',
+      image: 'shepless/relay',
+      runningDigest: 'sha256:olddigest',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(status.updateAvailable, true);
+    assert.equal(status.latestDigest, 'sha256:newdigest');
+    assert.equal(status.latestTag, 'v2.1.12');
+
+    const upToDate = await checkRegistryUpdate({
+      registry: '10.99.0.1:5000',
+      image: 'shepless/relay',
+      runningDigest: 'sha256:newdigest',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(upToDate.updateAvailable, false);
   });
 
-  test('stageRelease, switchCurrentSymlink, rollbackSymlink, and pruneOldReleases maintain atomic symlinks', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-upd-sym-'));
-    const src1 = path.join(tmp, 'src1');
-    const src2 = path.join(tmp, 'src2');
-    const src3 = path.join(tmp, 'src3');
-    const base = path.join(tmp, 'opt');
-    makeFakeBundle(src1, '2.1.11');
-    makeFakeBundle(src2, '2.1.12');
-    makeFakeBundle(src3, '2.1.13');
+  test('reusable app-updater sidecar reports status, runs preHook, updates, and auto-rolls back when unhealthy', async () => {
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const esmImport = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
+    const updaterMod = (await esmImport(pathToFileURL(path.join(repoRoot, 'scripts', 'server', 'app-updater.mjs')).href)) as {
+      createUpdaterConfig: (env?: Record<string, string>) => Record<string, unknown>;
+      createUpdaterController: (
+        cfg: Record<string, unknown>,
+        deps: { runCmd: (cmd: string, args: string[]) => Promise<string>; fetchImpl: typeof fetch },
+      ) => {
+        getStatus: () => Promise<{ updateAvailable: boolean; latestTag: string | null }>;
+        applyUpdate: () => Promise<{ ok: boolean; status: number; rolledBack?: boolean; message: string }>;
+      };
+    };
 
+    const cmds: string[] = [];
+    let currentImageId = 'sha256:old-img-id';
+    let currentDigest = 'sha256:old-digest';
+    let healthPasses = true;
+
+    const cfg = updaterMod.createUpdaterConfig({
+      UPDATER_REGISTRY: '10.99.0.1:5000',
+      UPDATER_IMAGE: 'shepless/relay',
+      UPDATER_SERVICE: 'relay-server',
+      UPDATER_COMPOSE_FILE: '/opt/relay/docker-compose.yml',
+      UPDATER_HEALTH_URL: 'http://127.0.0.1:4170/api/health',
+      UPDATER_HEALTH_TIMEOUT_SEC: '1',
+      UPDATER_PRE_HOOK: 'echo backup-ok',
+    });
+    // Speed up health timeout in test
+    cfg.healthTimeoutMs = 80;
+
+    const ctrl = updaterMod.createUpdaterController(cfg, {
+      runCmd: async (cmd, args) => {
+        cmds.push(`${cmd} ${args.join(' ')}`);
+        if (cmd === 'docker' && args[0] === 'inspect') {
+          return currentImageId;
+        }
+        if (cmd === 'docker' && args[0] === 'image' && args[1] === 'inspect') {
+          return JSON.stringify([`10.99.0.1:5000/shepless/relay@${currentDigest}`]);
+        }
+        if (cmd === 'docker' && args[0] === 'compose' && args.includes('pull')) {
+          currentImageId = 'sha256:new-img-id';
+          currentDigest = 'sha256:new-digest';
+        }
+        return '';
+      },
+      fetchImpl: (async (url: string | URL) => {
+        const s = String(url);
+        if (s.includes('/api/health')) {
+          return new Response(JSON.stringify({ ok: healthPasses }), { status: healthPasses ? 200 : 500 });
+        }
+        if (s.includes('/manifests/')) {
+          return new Response(null, { status: 200, headers: { 'docker-content-digest': 'sha256:new-digest' } });
+        }
+        return new Response(JSON.stringify({ tags: ['latest', 'v2.2.0'] }), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const st = await ctrl.getStatus();
+    assert.equal(st.updateAvailable, true);
+    assert.equal(st.latestTag, 'v2.2.0');
+
+    // 1. Healthy update
+    const okRes = await ctrl.applyUpdate();
+    assert.equal(okRes.ok, true);
+    assert.ok(cmds.some((c) => c.startsWith('bash -euo pipefail -c echo backup-ok')), 'ran pre-update hook');
+    assert.ok(cmds.some((c) => c.includes('compose -f /opt/relay/docker-compose.yml pull relay-server')));
+
+    // 2. Unhealthy update → automatically tags previous image back and restarts
+    cmds.length = 0;
+    currentImageId = 'sha256:good-prev-id';
+    currentDigest = 'sha256:old-digest';
+    healthPasses = false;
+    const failRes = await ctrl.applyUpdate();
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.rolledBack, true);
+    assert.ok(cmds.some((c) => c === 'docker tag sha256:good-prev-id 10.99.0.1:5000/shepless/relay:latest'));
+    assert.ok(cmds.some((c) => c.includes('--pull never relay-server')));
+  });
+
+  test('VAPID Web Push generates keys, encrypts aes128gcm payloads, sends, and prunes 410 subscriptions', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-push-test-'));
     try {
-      assert.equal(readReleaseState(base).managed, false);
+      const k1 = loadOrCreateVapidKeys(tmp);
+      const k2 = loadOrCreateVapidKeys(tmp);
+      assert.deepEqual(k1, k2, 'VAPID keys persisted across loads');
 
-      const r1 = stageRelease(src1, base, '20261202-01-aaa');
-      switchCurrentSymlink(base, r1);
-      let state = readReleaseState(base);
-      assert.equal(state.managed, true);
-      assert.equal(state.current, '20261202-01-aaa');
-      assert.equal(state.prev, null);
-      assert.equal(state.version, '2.1.11');
+      const auth = buildVapidAuthHeader('https://push.example.com/sub/1', k1, 'mailto:owner@example.com', 1_800_000_000);
+      assert.match(auth, /^vapid t=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+, k=[A-Za-z0-9_-]+$/);
 
-      const r2 = stageRelease(src2, base, '20261202-02-bbb');
-      switchCurrentSymlink(base, r2);
-      state = readReleaseState(base);
-      assert.equal(state.current, '20261202-02-bbb');
-      assert.equal(state.prev, '20261202-01-aaa');
-      assert.equal(state.version, '2.1.12');
+      const clientEcdh = createECDH('prime256v1');
+      const uaPub = clientEcdh.generateKeys().toString('base64url');
+      const authSecret = randomBytes(16).toString('base64url');
+      const encrypted = encryptPushPayload(JSON.stringify({ title: 'Relay', body: 'Question ready' }), uaPub, authSecret);
+      // RFC 8291 header: 16 salt + 4 rs(4096) + 1 idlen(65) + 65 asPub = 86 bytes + ciphertext + 16 tag
+      assert.ok(encrypted.length > 102);
+      assert.equal(encrypted.readUInt32BE(16), 4096);
+      assert.equal(encrypted[20], 65);
 
-      const r3 = stageRelease(src3, base, '20261202-03-ccc');
-      switchCurrentSymlink(base, r3);
-      state = readReleaseState(base);
-      assert.equal(state.current, '20261202-03-ccc');
-      assert.equal(state.prev, '20261202-02-bbb');
+      // End-to-end manager: 1 succeeds (201), 1 returns 410 Gone and gets pruned
+      const sentTo: string[] = [];
+      const mgr = createWebPushManager(tmp, {
+        fetchImpl: (async (url: string | URL) => {
+          const s = String(url);
+          sentTo.push(s);
+          return new Response(null, { status: s.includes('gone') ? 410 : 201 });
+        }) as typeof fetch,
+      });
+      assert.equal(mgr.subscribe({ endpoint: 'https://push.example.com/ok', keys: { p256dh: uaPub, auth: authSecret } }).ok, true);
+      assert.equal(mgr.subscribe({ endpoint: 'https://push.example.com/gone', keys: { p256dh: uaPub, auth: authSecret } }).ok, true);
+      assert.equal(mgr.list().length, 2);
 
-      // Prune down to 1 — must STILL protect current & prev
-      const pruned = pruneOldReleases(base, 1);
-      assert.deepEqual(pruned, ['20261202-01-aaa']);
-      assert.ok(fs.existsSync(r2));
-      assert.ok(fs.existsSync(r3));
+      const res = await mgr.sendAll({ title: 'Needs you', body: 'Approve slice' });
+      assert.deepEqual(res, { sent: 1, removed: 1, failed: 0 });
+      assert.equal(mgr.list().length, 1);
+      assert.equal(mgr.list()[0].endpoint, 'https://push.example.com/ok');
 
-      // Roll back restores r2
-      const rolled = rollbackSymlink(base);
-      assert.deepEqual(rolled, { ok: true, restored: '20261202-02-bbb' });
-      assert.equal(readReleaseState(base).current, '20261202-02-bbb');
+      // Also verify generateVapidKeys produces unique keypairs
+      assert.notEqual(generateVapidKeys().publicKey, k1.publicKey);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  test('backupAllProjectStores backs up every project relay.db and respects low-disk guard', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-upd-bak-'));
+  test('server exposes /sw.js, /api/push/*, /api/server/status & proxies POST /api/server/update to sidecar', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-p3-'));
     const relayHome = path.join(tmp, 'home');
-    const backups = path.join(tmp, 'backups');
-    fs.mkdirSync(path.join(relayHome, 'projects', 'proj-a'), { recursive: true });
-    fs.mkdirSync(path.join(relayHome, 'projects', 'proj-b'), { recursive: true });
-    fs.writeFileSync(path.join(relayHome, 'projects', 'proj-a', 'relay.db'), 'db-a');
-    fs.writeFileSync(path.join(relayHome, 'projects', 'proj-a', 'relay.db-wal'), 'wal-a');
-    fs.writeFileSync(path.join(relayHome, 'projects', 'proj-b', 'relay.db'), 'db-b');
+    fs.mkdirSync(path.join(tmp, 'dist', 'app'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'resources'), { recursive: true });
+    fs.mkdirSync(relayHome, { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '2.1.11' }));
 
-    try {
-      const summary = backupAllProjectStores(relayHome, backups, 2);
-      assert.deepEqual(summary.projectsBackedUp.sort(), ['proj-a', 'proj-b']);
-      assert.equal(fs.readFileSync(path.join(summary.backupDir, 'proj-a', 'relay.db'), 'utf8'), 'db-a');
-      assert.equal(fs.readFileSync(path.join(summary.backupDir, 'proj-a', 'relay.db-wal'), 'utf8'), 'wal-a');
-
-      // Low disk blocks backups safely
-      setDiskFreeOverrideForTests(1024);
-      assert.throws(() => backupAllProjectStores(relayHome, backups, 2), /Low disk space/);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  test('applyLocalUpdate gates on --check, updates cleanly, and auto-rolls back when health check fails', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-upd-flow-'));
-    const base = path.join(tmp, 'opt');
-    const relayHome = path.join(tmp, 'home');
-    const srcV1 = path.join(tmp, 'v1');
-    const srcV2 = path.join(tmp, 'v2');
-    const srcBad = path.join(tmp, 'v3-bad');
-    fs.mkdirSync(path.join(relayHome, 'projects', 'demo'), { recursive: true });
-    fs.writeFileSync(path.join(relayHome, 'projects', 'demo', 'relay.db'), 'sqlite');
-    makeFakeBundle(srcV1, '2.1.11');
-    makeFakeBundle(srcV2, '2.1.12');
-    makeFakeBundle(srcBad, '2.1.13');
-
-    try {
-      let restarts = 0;
-      const r1 = await applyLocalUpdate({
-        sourceDir: srcV1,
-        baseDir: base,
-        relayHome,
-        releaseId: 'rel-1',
-        restartService: async () => void restarts++,
-        probeHealth: async () => true,
-      });
-      assert.equal(r1.ok, true);
-      assert.equal(readReleaseState(base).current, 'rel-1');
-      assert.equal(restarts, 1);
-
-      // Smoke check fails → symlink untouched, staged dir removed
-      const rFailCheck = await applyLocalUpdate({
-        sourceDir: srcBad,
-        baseDir: base,
-        relayHome,
-        releaseId: 'rel-bad-check',
-        runCheck: async () => ({ ok: false, error: 'syntax boom' }),
-        restartService: async () => void restarts++,
-        probeHealth: async () => true,
-      });
-      assert.equal(rFailCheck.ok, false);
-      assert.match(rFailCheck.error ?? '', /syntax boom/);
-      assert.equal(readReleaseState(base).current, 'rel-1');
-      assert.equal(fs.existsSync(path.join(base, 'releases', 'rel-bad-check')), false);
-      assert.equal(restarts, 1);
-
-      // Health check fails after restart → automatically rolls back current -> rel-1 and restarts again
-      const rFailHealth = await applyLocalUpdate({
-        sourceDir: srcV2,
-        baseDir: base,
-        relayHome,
-        releaseId: 'rel-2-unhealthy',
-        healthTimeoutMs: 60,
-        healthIntervalMs: 20,
-        restartService: async () => void restarts++,
-        probeHealth: async () => false,
-      });
-      assert.equal(rFailHealth.ok, false);
-      assert.equal(rFailHealth.rolledBack, true);
-      assert.equal(readReleaseState(base).current, 'rel-1');
-      assert.equal(restarts, 3, 'restarted once for rel-2 and once for rollback to rel-1');
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  test('server HTTP endpoints expose /api/server/status and guard POST /api/server/update & /rollback', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-p2-'));
-    const base = path.join(tmp, 'opt');
-    const src = path.join(tmp, 'src');
-    makeFakeBundle(src, '2.1.11');
-    const r1 = stageRelease(src, base, 'rel-a');
-    const r2 = stageRelease(src, base, 'rel-b');
-    switchCurrentSymlink(base, r1);
-    switchCurrentSymlink(base, r2);
-
-    let updateCalls = 0;
-    let rollbackCalls = 0;
+    let applyCalls = 0;
     const srv = await startRelayServer({
       host: '127.0.0.1',
       port: 0,
-      installRoot: src,
-      installBase: base,
+      installRoot: tmp,
+      relayHome,
+      updaterUrl: 'http://127.0.0.1:4179',
       spawnEngines: false,
-      onUpdate: async () => ({ ok: true, message: `updated-${++updateCalls}` }),
-      onRollback: async () => ({ ok: true, message: `rolled-${++rollbackCalls}` }),
+      fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+        const s = String(url);
+        if (s.endsWith('/status')) {
+          return new Response(JSON.stringify({ ok: true, updateAvailable: true, latestTag: 'v2.2.0', busy: false }), { status: 200 });
+        }
+        if (s.endsWith('/apply') && init?.method === 'POST') {
+          applyCalls++;
+          return new Response(JSON.stringify({ ok: true, message: 'Updated and healthy.' }), { status: 200 });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch,
       log: () => undefined,
     });
 
     try {
-      const st = await httpReq(`http://127.0.0.1:${srv.port}/api/server/status`);
-      assert.equal(st.status, 200);
-      const parsed = JSON.parse(st.body) as { version: string; canUpdate: boolean; canRollback: boolean; release: { current: string; prev: string } };
-      assert.equal(parsed.version, '2.1.11');
-      assert.equal(parsed.canUpdate, true);
-      assert.equal(parsed.canRollback, true);
-      assert.equal(parsed.release.current, 'rel-b');
-      assert.equal(parsed.release.prev, 'rel-a');
+      const sw = await httpReq(`http://127.0.0.1:${srv.port}/sw.js`);
+      assert.equal(sw.status, 200);
+      assert.match(sw.body, /addEventListener\('push'/);
 
-      // CSRF guard: missing X-Relay-Action header → 403
+      const boot = await httpReq(`http://127.0.0.1:${srv.port}/all?open=settings`);
+      assert.equal(boot.status, 200);
+      assert.match(boot.body, /"open":"settings"/);
+
+      const st = await httpReq(`http://127.0.0.1:${srv.port}/api/server/status`);
+      const stJson = JSON.parse(st.body) as { updateAvailable: boolean; latestTag: string };
+      assert.equal(stJson.updateAvailable, true);
+      assert.equal(stJson.latestTag, 'v2.2.0');
+
       const denied = await httpReq(`http://127.0.0.1:${srv.port}/api/server/update`, 'POST');
       assert.equal(denied.status, 403);
 
-      const upd = await httpReq(`http://127.0.0.1:${srv.port}/api/server/update`, 'POST', { 'X-Relay-Action': '1' });
-      assert.equal(upd.status, 200);
-      assert.equal((JSON.parse(upd.body) as { message: string }).message, 'updated-1');
+      const ok = await httpReq(`http://127.0.0.1:${srv.port}/api/server/update`, 'POST', { 'X-Relay-Action': '1' });
+      assert.equal(ok.status, 200);
+      assert.equal(applyCalls, 1);
 
-      const rb = await httpReq(`http://127.0.0.1:${srv.port}/api/server/rollback`, 'POST', { 'X-Relay-Action': '1' });
-      assert.equal(rb.status, 200);
-      assert.equal((JSON.parse(rb.body) as { message: string }).message, 'rolled-1');
+      const pushKey = await httpReq(`http://127.0.0.1:${srv.port}/api/push/key`);
+      assert.equal(pushKey.status, 200);
+      assert.ok((JSON.parse(pushKey.body) as { publicKey: string }).publicKey.length > 40);
     } finally {
       await srv.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  test('installer & server bash scripts pass syntax checks and --dry-run renders complete configs', () => {
-    const repoRoot = path.resolve(__dirname, '..', '..');
-    const scripts = [
-      path.join(repoRoot, 'scripts', 'install-server.sh'),
-      path.join(repoRoot, 'scripts', 'server', 'wait-health.sh'),
-      path.join(repoRoot, 'scripts', 'server', 'relay-update.sh'),
-      path.join(repoRoot, 'scripts', 'server', 'relay-rollback.sh'),
-    ];
-    for (const s of scripts) {
-      execFileSync('bash', ['-n', s]);
+  test('registry release recipe auto-discovers Dockerfile when RELAY_REGISTRY is set and builds exact docker push/rollback commands', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-reg-recipe-'));
+    const git: GitRunner = { run: async () => ({ code: 0, stdout: '', stderr: '' }) };
+    const prevReg = process.env.RELAY_REGISTRY;
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ name: '@shepless/iptv', version: '1.4.0' }));
+    fs.writeFileSync(path.join(tmp, 'Dockerfile'), 'FROM node:22-slim\n');
+
+    try {
+      process.env.RELAY_REGISTRY = '10.99.0.1:5000';
+      const found = await findRecipe(git, tmp);
+      assert.ok(found);
+      assert.equal(found.recipe.kind, 'registry');
+      assert.deepEqual(found.recipe, { kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/iptv', dockerfile: 'Dockerfile' });
+
+      const line = await runsLine(git, tmp, found.recipe, 'v1.4.0');
+      assert.match(line, /10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0/);
+
+      const proved = await dryRun(git, tmp, found.recipe, 'v1.4.0');
+      assert.ok(proved.proven.some((p) => p.includes('Dockerfile is in the project')));
+
+      const pushCmd = registryBuildPushCommand(found.recipe, 'v1.4.0');
+      assert.match(pushCmd, /docker build -f 'Dockerfile' -t '10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0' -t '10\.99\.0\.1:5000\/shepless\/iptv:latest' \./);
+      assert.match(pushCmd, /docker push '10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0'/);
+      assert.match(pushCmd, /docker push '10\.99\.0\.1:5000\/shepless\/iptv:latest'/);
+
+      const rbCmd = registryRollbackCommand(found.recipe, 'v1.3.9');
+      assert.match(rbCmd, /docker tag '10\.99\.0\.1:5000\/shepless\/iptv:v1\.3\.9' '10\.99\.0\.1:5000\/shepless\/iptv:latest'/);
+    } finally {
+      if (prevReg === undefined) {
+        delete process.env.RELAY_REGISTRY;
+      } else {
+        process.env.RELAY_REGISTRY = prevReg;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  test('minimal install-server.sh passes syntax check, strips Watchtower, and renders valid cloud-init & registry-compose', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const installer = path.join(repoRoot, 'scripts', 'install-server.sh');
+    execFileSync('bash', ['-n', installer]);
 
     const dryOut = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-inst-dry-'));
     try {
       execFileSync('bash', [
-        scripts[0],
+        installer,
         '--cf-team-domain',
         'shep.cloudflareaccess.com',
         '--cf-audience',
@@ -262,13 +309,13 @@ suite('Phase 2 — Local Self-Updater, Rollback, Server Status API & Installer D
       ]);
       const cloudInit = fs.readFileSync(path.join(dryOut, 'cloud-init.yaml'), 'utf8');
       assert.ok(!/__[A-Z_]+__/.test(cloudInit), 'all cloud-init placeholders replaced');
-      assert.match(cloudInit, /RELAY_CF_TEAM_DOMAIN=shep\.cloudflareaccess\.com/);
-      assert.match(cloudInit, /RELAY_PREVIEW_HOST=preview\.example\.com/);
+      assert.match(cloudInit, /docker-compose\.server\.yml/);
       assert.match(cloudInit, /"insecure-registries": \["10\.99\.0\.1:5000"\]/);
 
       const compose = fs.readFileSync(path.join(dryOut, 'registry-compose.yml'), 'utf8');
-      assert.match(compose, /WATCHTOWER_LABEL_ENABLE: "true"/);
+      assert.ok(!compose.includes('watchtower'), 'no Watchtower service');
       assert.match(compose, /10\.99\.0\.1}:5000:5000/);
+      assert.match(compose, /127\.0\.0\.1:5000:5000/);
     } finally {
       fs.rmSync(dryOut, { recursive: true, force: true });
     }

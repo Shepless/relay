@@ -189,6 +189,21 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
           window.open(parsed.url, '_blank', 'noopener');
         } else if (parsed.type === 'say' && typeof parsed.text === 'string') {
           mainHandlers.forEach((handler) => handler({ type: 'say', text: parsed.text }));
+        } else if (parsed.type === 'resubscribe') {
+          const pid = typeof parsed.projectId === 'string' ? parsed.projectId : null;
+          if (!pid || pid === boot?.projectId) {
+            for (const view of mainWatched) {
+              sendRaw({ ch: 'main', data: { type: 'watch', view } });
+            }
+          }
+          if (pid) {
+            const extra = extraPorts.get(pid);
+            if (extra) {
+              for (const view of extra.watched) {
+                sendRaw({ ch: 'port:msg', projectId: pid, data: { type: 'watch', view } });
+              }
+            }
+          }
         }
       }
     };
@@ -239,14 +254,76 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
   document.addEventListener('visibilitychange', probeOnWake);
   window.addEventListener('online', probeOnWake);
 
+  // Register PWA service worker for offline shell caching & Web Push notifications
+  if ('serviceWorker' in navigator) {
+    void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
+  }
+
+  // Poll `/api/server/status` for available Relay image updates (lights up Relay's built-in footer Update button)
+  type WebUpdateShown = { version: string; waiting?: string };
+  let updateState: WebUpdateShown | null = null;
+  const updateHandlers = new Set<(value: unknown) => void>();
+  const setUpdateState = (next: WebUpdateShown | null) => {
+    const same = updateState?.version === next?.version && updateState?.waiting === next?.waiting;
+    if (same) {
+      return;
+    }
+    updateState = next;
+    updateHandlers.forEach((h) => h(next));
+  };
+  const pollServerUpdate = () => {
+    void fetch('/api/server/status', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { updateAvailable?: boolean; latestTag?: string | null; updateInProgress?: boolean } | null) => {
+        if (!data) {
+          return;
+        }
+        if (data.updateInProgress) {
+          setUpdateState({ version: data.latestTag || 'latest', waiting: 'Updating Relay…' });
+        } else if (data.updateAvailable) {
+          setUpdateState({ version: data.latestTag || 'latest' });
+        } else {
+          setUpdateState(null);
+        }
+      })
+      .catch(() => undefined);
+  };
+  pollServerUpdate();
+  setInterval(pollServerUpdate, 5 * 60_000);
+
+  const installServerUpdate = () => {
+    setUpdateState({ version: updateState?.version || 'latest', waiting: 'Updating Relay…' });
+    void fetch('/api/server/update', { method: 'POST', headers: { 'X-Relay-Action': '1' } })
+      .then(async (res) => {
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { message?: string };
+          mainHandlers.forEach((h) => h({ type: 'say', text: body.message || 'Relay update failed.' }));
+          pollServerUpdate();
+        }
+      })
+      .catch(() => undefined);
+  };
+
   openSocket();
+
+  const MAX_OFFLINE_QUEUE = 50;
+  const enqueue = (queue: unknown[], message: unknown) => {
+    // Watch frames are already replayed automatically from `watched` sets on reconnect
+    if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'watch') {
+      return;
+    }
+    if (queue.length >= MAX_OFFLINE_QUEUE) {
+      queue.shift();
+    }
+    queue.push(message);
+  };
 
   win.relayApp = {
     postMessage(message: unknown) {
       const tagged = tagSendRequest(message, () => `${sessionToken}-${sendSeq++}`);
       trackWatch(mainWatched, tagged);
       if (!sendRaw({ ch: 'main', data: tagged })) {
-        mainQueued.push(tagged);
+        enqueue(mainQueued, tagged);
       }
     },
     onMessage(handler: (data: unknown) => void) {
@@ -259,8 +336,8 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         return () => projectHandlers.delete(handler);
       },
       switchTo(to: string, open?: string) {
-        const hash = open ? `#${encodeURIComponent(open)}` : '';
-        location.assign(to === 'all' ? `/all${hash}` : `/p/${encodeURIComponent(to)}${hash}`);
+        const query = open ? `?open=${encodeURIComponent(open)}` : '';
+        location.assign(to === 'all' ? `/all${query}` : `/p/${encodeURIComponent(to)}${query}`);
       },
       add() {
         const folder = window.prompt('Enter the absolute path of the project folder on the server (e.g. /home/relay/projects/myapp):');
@@ -284,7 +361,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
             const tagged = tagSendRequest(message, () => `${sessionToken}-${sendSeq++}`);
             trackWatch(mine.watched, tagged);
             if (!sendRaw({ ch: 'port:msg', projectId: id, data: tagged })) {
-              mine.queued.push(tagged);
+              enqueue(mine.queued, tagged);
             }
           },
           onMessage(handler: (data: unknown) => void) {
@@ -304,6 +381,15 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         };
       },
     },
+    update: {
+      get: () => updateState,
+      on(handler: (value: unknown) => void) {
+        updateHandlers.add(handler);
+        return () => updateHandlers.delete(handler);
+      },
+      install: installServerUpdate,
+      now: installServerUpdate,
+    },
     getState: () => state,
     setState(next: unknown) {
       state = next;
@@ -315,4 +401,47 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     },
   };
   return true;
+}
+
+function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
+  const padded = base64Url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (base64Url.length % 4)) % 4);
+  const raw = atob(padded);
+  const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i++) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/** Subscribes this browser/iPhone PWA to `relay-server` Web Push notifications (called when user enables Notifications). */
+export async function subscribeWebPush(): Promise<{ ok: boolean; message?: string }> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    return { ok: false, message: 'Web Push is not supported in this browser (on iPhone, add Relay to Home Screen first).' };
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') {
+    return { ok: false, message: 'Notification permission was not granted.' };
+  }
+  const keyRes = await fetch('/api/push/key', { cache: 'no-store' });
+  if (!keyRes.ok) {
+    return { ok: false, message: 'Could not read server push key.' };
+  }
+  const { publicKey } = (await keyRes.json()) as { publicKey?: string };
+  if (!publicKey) {
+    return { ok: false, message: 'Server push key is missing.' };
+  }
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: base64UrlToUint8Array(publicKey),
+    });
+  }
+  const save = await fetch('/api/push/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+    body: JSON.stringify(sub.toJSON()),
+  });
+  return save.ok ? { ok: true } : { ok: false, message: 'Could not save push subscription.' };
 }

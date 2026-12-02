@@ -216,7 +216,11 @@ export function upgradeWebSocket(
           fragChunks = [];
           fragBytes = 0;
           for (const listener of [...messageListeners]) {
-            listener(text);
+            try {
+              listener(text);
+            } catch {
+              // (listener error must not wedge frame draining)
+            }
           }
         }
       } else if (opcode === 0x1) {
@@ -226,7 +230,11 @@ export function upgradeWebSocket(
         if (fin) {
           const text = payload.toString('utf8');
           for (const listener of [...messageListeners]) {
-            listener(text);
+            try {
+              listener(text);
+            } catch {
+              // (listener error must not wedge frame draining)
+            }
           }
         } else {
           fragOpcode = opcode;

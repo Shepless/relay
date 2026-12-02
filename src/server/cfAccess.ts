@@ -60,7 +60,11 @@ export function extractAccessToken(req: IncomingMessage): string | null {
       if (name === 'CF_Authorization') {
         const value = part.slice(eq + 1).trim();
         if (value) {
-          return decodeURIComponent(value);
+          try {
+            return decodeURIComponent(value);
+          } catch {
+            return value;
+          }
         }
       }
     }

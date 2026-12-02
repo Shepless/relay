@@ -1,4 +1,4 @@
-import { execFile, fork, type ChildProcess } from 'node:child_process';
+import { fork, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -17,7 +17,7 @@ import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
 import { relayDir } from '../utils/RelayHome';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
 import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp, proxyPreviewUpgrade, type PreviewTarget } from './previewProxy';
-import { readReleaseState, rollbackSymlink, type ReleaseState } from './selfUpdate';
+import { createWebPushManager, type PushSubscriptionRecord } from './webPush';
 import { upgradeWebSocket, type WsConnection } from './ws';
 
 export interface RelayServerOptions {
@@ -43,14 +43,10 @@ export interface RelayServerOptions {
   allowInsecureBind?: boolean;
   /** Optional RELAY_HOME override passed to forked engines. */
   relayHome?: string;
-  /** Optional managed install root (e.g. `/opt/relay`) for self-update & rollback status/actions. */
-  installBase?: string;
-  /** Optional git repo root (e.g. `/home/relay/projects/relay`) used by self-update. */
-  repoDir?: string;
-  /** Optional hook executed on `POST /api/server/update` (defaults to spawning `<installBase>/scripts/relay-update.sh`). */
-  onUpdate?: () => Promise<{ ok: boolean; message: string }>;
-  /** Optional hook executed on `POST /api/server/rollback` (defaults to rolling back `<installBase>/prev` + restart). */
-  onRollback?: () => Promise<{ ok: boolean; message: string }>;
+  /** Optional URL of the co-located `relay-updater` sidecar (e.g. `http://127.0.0.1:4179`). */
+  updaterUrl?: string;
+  /** Optional custom fetch implementation (for tests). */
+  fetchImpl?: typeof fetch;
   /** When false, engines are not spawned (useful for pure HTTP/WS unit tests). */
   spawnEngines?: boolean;
   /** Optional logger. */
@@ -134,36 +130,79 @@ function readProjectPreviewUrl(projectRoot: string): string | null {
   }
 }
 
-/** Deduplicates retried `session.send` mutations across flaky mobile reconnects (last 200 clientRequestIds). */
+/** Deduplicates retried `session.send` mutations across flaky mobile reconnects, replaying the real response. */
 class RecentRequestIds {
-  private readonly seen = new Set<string>();
+  private readonly entries = new Map<string, { resolved: boolean; response?: unknown; waiters: ((resp: unknown) => void)[] }>();
+  private readonly inflightByEngineReq = new Map<string, string>();
   private readonly order: string[] = [];
   constructor(private readonly cap = 200) {}
-  has(id: string): boolean {
-    return this.seen.has(id);
-  }
-  add(id: string): void {
-    if (this.seen.has(id)) {
-      return;
+
+  /** Checks if `clientReqId` was already seen; if so, replays its real response once available. */
+  dedupe(clientReqId: string, reqId: number | undefined, reply: (msg: unknown) => void): boolean {
+    const existing = this.entries.get(clientReqId);
+    if (!existing) {
+      return false;
     }
-    this.seen.add(id);
-    this.order.push(id);
+    if (typeof reqId === 'number') {
+      if (existing.resolved) {
+        reply({ type: 'response', id: reqId, response: existing.response });
+      } else {
+        existing.waiters.push((response) => reply({ type: 'response', id: reqId, response }));
+      }
+    }
+    return true;
+  }
+
+  /** Tracks a newly forwarded `session.send` request so its response can be cached for retries. */
+  track(clientReqId: string, portId: string, reqId: number | undefined): void {
+    this.entries.set(clientReqId, { resolved: false, waiters: [] });
+    if (typeof reqId === 'number') {
+      this.inflightByEngineReq.set(`${portId}:${reqId}`, clientReqId);
+    }
+    this.order.push(clientReqId);
     while (this.order.length > this.cap) {
       const oldest = this.order.shift();
       if (oldest) {
-        this.seen.delete(oldest);
+        this.entries.delete(oldest);
       }
+    }
+  }
+
+  /** Records the real engine response for a tracked `session.send` and notifies any queued duplicates. */
+  recordResponse(portId: string, data: unknown): void {
+    if (!data || typeof data !== 'object' || (data as { type?: unknown }).type !== 'response') {
+      return;
+    }
+    const id = (data as { id?: unknown }).id;
+    if (typeof id !== 'number') {
+      return;
+    }
+    const key = `${portId}:${id}`;
+    const clientReqId = this.inflightByEngineReq.get(key);
+    if (!clientReqId) {
+      return;
+    }
+    this.inflightByEngineReq.delete(key);
+    const entry = this.entries.get(clientReqId);
+    if (!entry) {
+      return;
+    }
+    entry.resolved = true;
+    entry.response = (data as { response?: unknown }).response;
+    for (const waiter of entry.waiters.splice(0)) {
+      waiter(entry.response);
     }
   }
 }
 
-function renderBootPage(opts: { version: string; theme: Theme; projectId?: string; everyProject?: boolean }): string {
+function renderBootPage(opts: { version: string; theme: Theme; projectId?: string; everyProject?: boolean; open?: string }): string {
   const boot = JSON.stringify({
     route: 'cockpit',
     popped: true,
     version: opts.version,
     ...(opts.projectId ? { projectId: opts.projectId } : {}),
     ...(opts.everyProject ? { everyProject: true } : {}),
+    ...(opts.open ? { open: opts.open } : {}),
   }).replace(/'/g, '&#39;');
   return [
     '<!doctype html>',
@@ -187,6 +226,93 @@ function renderBootPage(opts: { version: string; theme: Theme; projectId?: strin
     '</body>',
     '</html>',
   ].join('\n');
+}
+
+const SERVICE_WORKER_JS = `
+const CACHE = 'relay-shell-v1';
+self.addEventListener('install', (event) => {
+  self.skipWaiting();
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/manifest.json', '/resources/icon.png']).catch(() => undefined)));
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/app/') || url.pathname.startsWith('/resources/')) {
+    event.respondWith(
+      caches.open(CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        const fetched = fetch(req).then((res) => {
+          if (res.ok) cache.put(req, res.clone());
+          return res;
+        }).catch(() => cached);
+        return cached || fetched;
+      })
+    );
+  }
+});
+self.addEventListener('push', (event) => {
+  let data = { title: 'Relay', body: 'Something needs your attention.', url: '/' };
+  try {
+    if (event.data) data = { ...data, ...event.data.json() };
+  } catch {
+    if (event.data) data.body = event.data.text();
+  }
+  event.waitUntil(
+    self.registration.showNotification(data.title || 'Relay', {
+      body: data.body || '',
+      icon: '/resources/icon.png',
+      badge: '/resources/icon.png',
+      tag: data.tag || 'relay-needs',
+      data: { url: data.url || '/' },
+    })
+  );
+});
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if ('focus' in client) {
+          client.navigate(target).catch(() => undefined);
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow(target);
+    })
+  );
+});
+`.trim();
+
+function readJsonBody(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total <= maxBytes) {
+        chunks.push(chunk);
+      }
+    });
+    req.on('end', () => {
+      if (total > maxBytes) {
+        resolve(null);
+        return;
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+        resolve(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null);
+      } catch {
+        resolve(null);
+      }
+    });
+    req.on('error', () => resolve(null));
+  });
 }
 
 function isInside(parentDir: string, candidate: string): boolean {
@@ -362,6 +488,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const handleEngineMessage = (engine: ManagedEngine, raw: unknown) => {
     if (isVirtualPortEnvelope(raw)) {
       if (raw.__vport === 'msg') {
+        recentSendIds.recordResponse(raw.portId, raw.data);
         engine.ports.get(raw.portId)?.(raw.data);
       }
       return;
@@ -465,6 +592,16 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       safeSendEngine(engine, { type: 'quit' });
       engines.delete(engine.entry.id);
       broadcastProjects();
+    } else if (msg.type === 'notify' && typeof msg.title === 'string') {
+      const title = msg.title;
+      const body = typeof msg.body === 'string' ? msg.body : '';
+      const key = typeof msg.key === 'string' ? msg.key : undefined;
+      void webPush.sendAll({
+        title,
+        body,
+        tag: key ? `relay:${engine.entry.id}:${key}` : `relay:${engine.entry.id}`,
+        url: `/p/${encodeURIComponent(engine.entry.id)}`,
+      });
     } else if (msg.type === 'locked') {
       engine.up = false;
       engine.problem = 'This project is already open in another Relay instance.';
@@ -534,14 +671,30 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       engine.restartTimer = setTimeout(() => {
         if (!closing && engines.get(entry.id) === engine) {
           const restarted = startEngine(entry);
-          // Re-attach any clients watching this engine
+          // Re-attach any clients watching this engine and ask them to re-subscribe active views
           for (const client of clients) {
+            let reattached = false;
             if (client.mainProjectId === entry.id) {
               client.mainPortId = openVirtualPort(restarted, (data) => {
                 if (!client.ws.closed) {
                   client.ws.sendJson({ ch: 'main', data });
                 }
               });
+              reattached = true;
+            }
+            if (client.extraPorts.has(entry.id)) {
+              const pid = openVirtualPort(restarted, (data) => {
+                if (!client.ws.closed) {
+                  client.ws.sendJson({ ch: 'port', projectId: entry.id, data });
+                }
+              });
+              if (pid) {
+                client.extraPorts.set(entry.id, pid);
+                reattached = true;
+              }
+            }
+            if (reattached && !client.ws.closed) {
+              client.ws.sendJson({ ch: 'shell', type: 'resubscribe', projectId: entry.id });
             }
           }
           broadcastProjects();
@@ -595,13 +748,10 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       const req = data as { id?: number; params?: { clientRequestId?: unknown } };
       const clientReqId = typeof req.params?.clientRequestId === 'string' ? req.params.clientRequestId.trim() : '';
       if (clientReqId) {
-        if (recentSendIds.has(clientReqId)) {
-          if (typeof req.id === 'number') {
-            replyOnDuplicate({ type: 'response', id: req.id, response: { ok: true, value: { deduplicated: true } } });
-          }
+        if (recentSendIds.dedupe(clientReqId, req.id, replyOnDuplicate)) {
           return;
         }
-        recentSendIds.add(clientReqId);
+        recentSendIds.track(clientReqId, portId, req.id);
       }
     }
     safeSendEngine(engine, { __vport: 'msg', portId, data } satisfies VirtualPortEnvelope);
@@ -637,64 +787,49 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     loadAvg: os.loadavg(),
   });
 
-  const serverStatus = () => {
-    const release: ReleaseState | null = options.installBase ? readReleaseState(options.installBase) : null;
-    const updateScript = options.installBase ? path.join(options.installBase, 'scripts', 'relay-update.sh') : '';
-    const canUpdate = Boolean(options.onUpdate || (release?.managed && options.repoDir && fs.existsSync(updateScript)));
-    const canRollback = Boolean(options.onRollback || (release?.managed && release.prev));
+  const doFetch = options.fetchImpl ?? fetch;
+  const updaterBase = options.updaterUrl?.trim().replace(/\/+$/, '') || '';
+  const pushHome = options.relayHome ?? relayDir();
+  const webPush = createWebPushManager(pushHome, { fetchImpl: doFetch });
+
+  const serverStatus = async () => {
+    let updater: Record<string, unknown> | null = null;
+    if (updaterBase) {
+      try {
+        const res = await doFetch(`${updaterBase}/status`, { signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          updater = (await res.json()) as Record<string, unknown>;
+        }
+      } catch {
+        updater = { ok: false, updateAvailable: false, error: 'Updater sidecar unreachable' };
+      }
+    }
     return {
       ...health(),
       hostname: os.hostname(),
-      release,
-      updateInProgress,
-      canUpdate,
-      canRollback,
+      updater,
+      updateAvailable: Boolean(updater?.updateAvailable),
+      latestTag: typeof updater?.latestTag === 'string' ? updater.latestTag : null,
+      updateInProgress: updateInProgress || Boolean(updater?.busy),
     };
   };
 
-  const runServerUpdate = async (): Promise<{ ok: boolean; message: string }> => {
-    if (options.onUpdate) {
-      return options.onUpdate();
+  const triggerUpdaterApply = async (): Promise<{ ok: boolean; status: number; message: string; rolledBack?: boolean }> => {
+    if (!updaterBase) {
+      return { ok: false, status: 400, message: 'Relay updater sidecar is not configured (RELAY_UPDATER_URL unset).' };
     }
-    if (!options.installBase || !options.repoDir) {
-      return { ok: false, message: 'Server self-update is not configured (RELAY_INSTALL_BASE / RELAY_REPO_DIR unset).' };
+    try {
+      const res = await doFetch(`${updaterBase}/apply`, { method: 'POST', signal: AbortSignal.timeout(180_000) });
+      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; rolledBack?: boolean };
+      return {
+        ok: Boolean(body.ok ?? res.ok),
+        status: res.status,
+        message: body.message || (res.ok ? 'Update applied.' : 'Update failed.'),
+        ...(typeof body.rolledBack === 'boolean' ? { rolledBack: body.rolledBack } : {}),
+      };
+    } catch (err) {
+      return { ok: false, status: 502, message: err instanceof Error ? err.message : String(err) };
     }
-    const script = path.join(options.installBase, 'scripts', 'relay-update.sh');
-    if (!fs.existsSync(script)) {
-      return { ok: false, message: `Missing update script at ${script}.` };
-    }
-    return new Promise((resolve) => {
-      execFile('bash', [script, '--repo', options.repoDir!, '--base', options.installBase!], { timeout: 180_000 }, (err, stdout, stderr) => {
-        if (err) {
-          resolve({ ok: false, message: (stderr || stdout || err.message).trim().slice(-400) });
-          return;
-        }
-        resolve({ ok: true, message: stdout.trim().split('\n').pop() || 'Update started.' });
-      });
-    });
-  };
-
-  const runServerRollback = async (): Promise<{ ok: boolean; message: string }> => {
-    if (options.onRollback) {
-      return options.onRollback();
-    }
-    if (!options.installBase) {
-      return { ok: false, message: 'Server rollback is not configured (RELAY_INSTALL_BASE unset).' };
-    }
-    const script = path.join(options.installBase, 'scripts', 'relay-rollback.sh');
-    if (fs.existsSync(script)) {
-      return new Promise((resolve) => {
-        execFile('bash', [script], { timeout: 60_000, env: { ...process.env, RELAY_INSTALL_BASE: options.installBase } }, (err, stdout, stderr) => {
-          if (err) {
-            resolve({ ok: false, message: (stderr || stdout || err.message).trim().slice(-400) });
-            return;
-          }
-          resolve({ ok: true, message: stdout.trim().split('\n').pop() || 'Rolled back to previous release.' });
-        });
-      });
-    }
-    const swapped = rollbackSymlink(options.installBase);
-    return swapped.ok ? { ok: true, message: `Restored ${swapped.restored}. Restart service to apply.` } : { ok: false, message: swapped.error };
   };
 
   const serveStaticFile = (res: http.ServerResponse, filePath: string) => {
@@ -709,7 +844,16 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
     });
-    fs.createReadStream(filePath).pipe(res);
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Read error');
+      } else {
+        res.destroy();
+      }
+    });
+    stream.pipe(res);
   };
 
   const isPreviewRequest = (req: http.IncomingMessage): { target: PreviewTarget | null; forwardPath: string } | null => {
@@ -763,11 +907,11 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
       if (url.pathname === '/api/server/status' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(serverStatus()));
+        res.end(JSON.stringify(await serverStatus()));
         return;
       }
 
-      if ((url.pathname === '/api/server/update' || url.pathname === '/api/server/rollback') && req.method === 'POST') {
+      if (url.pathname === '/api/server/update' && req.method === 'POST') {
         if (req.headers['x-relay-action'] !== '1') {
           res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify({ ok: false, message: 'Missing X-Relay-Action header.' }));
@@ -775,16 +919,56 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         }
         if (updateInProgress) {
           res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({ ok: false, message: 'A server update or rollback is already in progress.' }));
+          res.end(JSON.stringify({ ok: false, message: 'An update is already in progress.' }));
           return;
         }
         updateInProgress = true;
         try {
-          const result = url.pathname === '/api/server/update' ? await runServerUpdate() : await runServerRollback();
-          res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          const result = await triggerUpdaterApply();
+          res.writeHead(result.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify(result));
         } finally {
           updateInProgress = false;
+        }
+        return;
+      }
+
+      if (url.pathname === '/sw.js' && req.method === 'GET') {
+        res.writeHead(200, {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'Service-Worker-Allowed': '/',
+        });
+        res.end(SERVICE_WORKER_JS);
+        return;
+      }
+
+      if (url.pathname === '/api/push/key' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, publicKey: webPush.publicKey }));
+        return;
+      }
+
+      if ((url.pathname === '/api/push/subscribe' || url.pathname === '/api/push/unsubscribe') && req.method === 'POST') {
+        if (req.headers['x-relay-action'] !== '1') {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, message: 'Missing X-Relay-Action header.' }));
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!body) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, message: 'Invalid JSON body.' }));
+          return;
+        }
+        if (url.pathname === '/api/push/subscribe') {
+          const result = webPush.subscribe(body as unknown as PushSubscriptionRecord);
+          res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(result));
+        } else {
+          const removed = typeof body.endpoint === 'string' ? webPush.unsubscribe(body.endpoint) : false;
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, removed }));
         }
         return;
       }
@@ -823,7 +1007,15 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
       if (url.pathname.startsWith('/app/')) {
         const appDir = path.join(installRoot, 'dist', 'app');
-        const target = path.resolve(appDir, url.pathname.slice('/app/'.length));
+        let relPath: string;
+        try {
+          relPath = decodeURIComponent(url.pathname.slice('/app/'.length));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Bad request');
+          return;
+        }
+        const target = path.resolve(appDir, relPath);
         if (!isInside(appDir, target)) {
           res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Forbidden');
@@ -835,7 +1027,15 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
       if (url.pathname.startsWith('/resources/')) {
         const resDir = path.join(installRoot, 'resources');
-        const target = path.resolve(resDir, url.pathname.slice('/resources/'.length));
+        let relPath: string;
+        try {
+          relPath = decodeURIComponent(url.pathname.slice('/resources/'.length));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Bad request');
+          return;
+        }
+        const target = path.resolve(resDir, relPath);
         if (!isInside(resDir, target)) {
           res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Forbidden');
@@ -849,14 +1049,20 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       if (url.pathname === '/' || url.pathname === '/all' || url.pathname.startsWith('/p/')) {
         const listed = listProjects();
         const everyProject = url.pathname === '/all' || listed.length === 0;
-        const requestedId = url.pathname.startsWith('/p/') ? decodeURIComponent(url.pathname.slice(3).split('/')[0] ?? '') : undefined;
+        let requestedId: string | undefined;
+        try {
+          requestedId = url.pathname.startsWith('/p/') ? decodeURIComponent(url.pathname.slice(3).split('/')[0] ?? '') : undefined;
+        } catch {
+          requestedId = undefined;
+        }
         const projectIdChosen = everyProject ? undefined : listed.find((p) => p.id === requestedId)?.id ?? listed[0]?.id;
+        const openSection = url.searchParams.get('open') || undefined;
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
         });
-        res.end(renderBootPage({ version, theme: currentTheme, projectId: projectIdChosen, everyProject }));
+        res.end(renderBootPage({ version, theme: currentTheme, projectId: projectIdChosen, everyProject, open: openSection }));
         return;
       }
 

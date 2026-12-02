@@ -1112,7 +1112,11 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   );
 
   if (narrow) {
+    const isMobileWeb = width < 600 && typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
     const showCentre = !hasList || place.opened;
+    const mobileTab: 'needs' | 'chat' | 'roadmap' = every ? 'needs' : place.section === 'slices' ? 'chat' : 'roadmap';
+    const firstProjectId = projects?.projects[0]?.id;
+    const totalNeeds = projects?.projects.reduce((sum, p) => sum + (p.needs ?? 0), 0) || counts.slices || 0;
     return (
       <div className="rl rl-narrow">
         <div className="rl-nhead">
@@ -1122,16 +1126,27 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             <b>Relay</b>
           )}
           <span className="k-grow" />
-          {!IN_APP ? (
+          {update && !update.waiting ? (
+            <Button variant="primary" onClick={() => updateApi()?.install()}>
+              Update {update.version}
+            </Button>
+          ) : null}
+          {isMobileWeb ? (
+            <Button variant="link" onClick={() => setPlace((current) => go.section(current, 'settings'))} title="Settings">
+              Settings
+            </Button>
+          ) : !IN_APP ? (
             <Button onClick={() => setFull(true)} title="Fill the window with Relay">
               Open full view
             </Button>
           ) : null}
         </div>
-        <nav className="rl-rail rl-rail-row" aria-label="Relay sections">
-          {sectionButtons}
-          <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
-        </nav>
+        {!isMobileWeb ? (
+          <nav className="rl-rail rl-rail-row" aria-label="Relay sections">
+            {sectionButtons}
+            <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
+          </nav>
+        ) : null}
         {showCentre ? (
           <main className={centreClass}>
             {centre}
@@ -1144,6 +1159,36 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             {toast}
           </section>
         )}
+        {isMobileWeb ? (
+          <nav className="k-mobile-tabs" aria-label="Relay mobile navigation">
+            <button
+              type="button"
+              className="k-mobile-tab"
+              aria-current={mobileTab === 'needs' ? 'page' : undefined}
+              onClick={() => switchTo('all')}
+            >
+              <span>
+                Needs you{totalNeeds ? <span className="k-mobile-tab-badge"> {totalNeeds}</span> : null}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="k-mobile-tab"
+              aria-current={mobileTab === 'chat' ? 'page' : undefined}
+              onClick={() => (every && firstProjectId ? switchTo(firstProjectId) : setPlace((current) => go.section(current, 'slices')))}
+            >
+              <span>Lead chat</span>
+            </button>
+            <button
+              type="button"
+              className="k-mobile-tab"
+              aria-current={mobileTab === 'roadmap' ? 'page' : undefined}
+              onClick={() => (every && firstProjectId ? switchTo(firstProjectId) : setPlace((current) => go.section(current, 'roadmap')))}
+            >
+              <span>Roadmap</span>
+            </button>
+          </nav>
+        ) : null}
         {bar}
         {overlays}
       </div>

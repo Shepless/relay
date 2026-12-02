@@ -149,7 +149,7 @@ export function screenRequests(parts: ScreenParts) {
   const setRelease = async (project: string, action: string): Promise<{ problem: string | null; said?: string }> => {
     const found = await runtime.request('release.recipe', { project });
     const suggestion = found.ok ? found.value.suggestion : null;
-    let recipe: { kind: 'command'; command: string } | { kind: 'tag' } | { kind: 'none' } | undefined;
+    let recipe: NonNullable<typeof suggestion>['recipe'] | undefined;
     let from = 'you said so';
     if (action === 'releaseFound' && suggestion) {
       recipe = suggestion.recipe;
@@ -173,7 +173,13 @@ export function screenRequests(parts: ScreenParts) {
       return { problem: 'How it is released could not be saved.' };
     }
     tell('plan');
-    return { problem: null, said: recipe.kind === 'none' ? 'Relay will not offer to release this project. It can be changed in Settings, under Approvals.' : `${recipe.kind === 'command' ? `Relay releases it with \`${recipe.command}\`.` : 'Relay releases it by tagging the version and pushing.'} ${dryRunSaid(saved.value.proved)} Nothing was published.`.replace(/\s+/g, ' ') };
+    const how =
+      recipe.kind === 'command'
+        ? `Relay releases it with \`${recipe.command}\`.`
+        : recipe.kind === 'registry'
+          ? `Relay tags the version and publishes \`${recipe.registry}/${recipe.image}\`.`
+          : 'Relay releases it by tagging the version and pushing.';
+    return { problem: null, said: recipe.kind === 'none' ? 'Relay will not offer to release this project. It can be changed in Settings, under Approvals.' : `${how} ${dryRunSaid(saved.value.proved)} Nothing was published.`.replace(/\s+/g, ' ') };
   };
   const suggested = async (project: string, currentPlan: Plan): Promise<Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>> => {
     const { items } = await setupOf(project);
@@ -183,10 +189,17 @@ export function screenRequests(parts: ScreenParts) {
     if (recipe.ok && !recipe.value.saved && currentPlan.milestones.some((milestone) => milestone.id !== SIDE_REQUESTS.id && milestone.slices.length > 0 && milestoneProgress(milestone).done === milestone.slices.length)) {
       const found = recipe.value.suggestion;
       const name = path.basename(project);
+      const foundLabel = found
+        ? found.recipe.kind === 'command'
+          ? `Use \`${found.recipe.command}\``
+          : found.recipe.kind === 'registry'
+            ? `Publish to \`${found.recipe.registry}/${found.recipe.image}\``
+            : 'Tag the version and push'
+        : 'Tag the version and push';
       out.set(RELEASE_NOTE, {
         text: found ? `How is ${name} released? Relay looked: ${found.why}.` : `How is ${name} released? Relay found no release script and no version tags in it.`,
         actions: [
-          ...(found ? [{ id: 'releaseFound', label: found.recipe.kind === 'command' ? `Use \`${found.recipe.command}\`` : 'Tag the version and push' }] : [{ id: 'releaseTag', label: 'Tag the version and push' }]),
+          ...(found ? [{ id: 'releaseFound', label: foundLabel }] : [{ id: 'releaseTag', label: 'Tag the version and push' }]),
           { id: 'releaseOther', label: 'Something else…' },
           { id: 'releaseNone', label: 'This project is not released' },
         ],

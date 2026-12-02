@@ -651,7 +651,14 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       if (!saved.ok) {
         return refused('how it is released could not be saved');
       }
-      const how = recipe.kind === 'none' ? 'it is not released' : recipe.kind === 'tag' ? 'by tagging the version and pushing' : `with \`${recipe.command}\``;
+      const how =
+        recipe.kind === 'none'
+          ? 'it is not released'
+          : recipe.kind === 'tag'
+            ? 'by tagging the version and pushing'
+            : recipe.kind === 'registry'
+              ? `by tagging and publishing to \`${recipe.registry}/${recipe.image}\``
+              : `with \`${recipe.command}\``;
       return said(`${tell(who.sessionId, { kind: 'release_recipe', how })} ${dryRunSaid(saved.value.proved)} Nothing was published.`);
     },
 

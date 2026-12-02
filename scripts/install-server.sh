@@ -6,10 +6,10 @@ set -euo pipefail
 # What it creates (all idempotent, zero changes to existing /opt/* prod stacks):
 #   1. Isolated Incus network bridge `relaybr0` (10.99.0.1/24)
 #   2. ZFS dataset `dvr/relay-cold` (if pool exists) for backups, archives & registry storage
-#   3. Ubuntu 24.04 KVM VM `relay-dev` (6 vCPU low priority, 24 GiB RAM, 80 GiB NVMe, static 10.99.0.10)
-#      provisioned end-to-end via cloud-init (Docker CE, Node 22, gh, Relay server + systemd rollback)
-#   4. Bridge-only local Docker registry (10.99.0.1:5000 & 127.0.0.1:5000) + opt-in Watchtower
-#      at /opt/relay-registry/compose.yml (only touches containers labeled watchtower.enable=true)
+#   3. Bridge-only local Docker registry (10.99.0.1:5000 & 127.0.0.1:5000) at /opt/relay-registry/compose.yml
+#      (zero Watchtower, zero host updater daemon — every app owns its own "Update available" button)
+#   4. Ubuntu 24.04 KVM VM `relay-dev` (6 vCPU low priority, 24 GiB RAM, 80 GiB NVMe, static 10.99.0.10)
+#      provisioned via cloud-init running `relay-server` + `relay-updater` sidecar in Docker
 #
 # Usage:
 #   sudo ./scripts/install-server.sh \
@@ -180,9 +180,9 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   log "  1. Verify /dev/kvm & install Incus if missing"
   log "  2. Create bridge ${BRIDGE_NAME} (${BRIDGE_CIDR})"
   log "  3. Create ZFS dataset ${ZFS_DATASET} (USE_ZFS=${USE_ZFS})"
-  log "  4. Launch KVM VM ${VM_NAME} (${VM_CPUS} vCPU prio=${VM_CPU_PRIORITY}, ${VM_MEMORY} RAM, ${VM_DISK} disk, IP ${VM_IP})"
+  log "  4. Deploy bridge-only registry:2 (${BRIDGE_IP}:5000 & 127.0.0.1:5000) at /opt/relay-registry/compose.yml"
   log "  5. Configure host Docker daemon insecure-registries [${BRIDGE_IP}:5000, 127.0.0.1:5000]"
-  log "  6. Deploy bridge-only registry:2 + opt-in Watchtower at /opt/relay-registry/compose.yml"
+  log "  6. Launch KVM VM ${VM_NAME} (${VM_CPUS} vCPU prio=${VM_CPU_PRIORITY}, ${VM_MEMORY} RAM, ${VM_DISK} disk, IP ${VM_IP})"
   exit 0
 fi
 
@@ -233,7 +233,21 @@ if [[ "${USE_ZFS}" -eq 1 ]] && command -v zfs >/dev/null 2>&1 && zpool list "${Z
   mkdir -p "${COLD_MOUNT}/relay-backups" "${COLD_MOUNT}/registry"
 fi
 
-# 4. Launch KVM VM relay-dev if not already present
+# 4. Deploy bridge-only local registry at /opt/relay-registry/ BEFORE VM boot so initial push succeeds
+REG_DIR="/opt/relay-registry"
+mkdir -p "${REG_DIR}"
+cp "${SERVER_ASSETS}/registry-compose.yml" "${REG_DIR}/compose.yml"
+REG_DATA="${COLD_MOUNT:+${COLD_MOUNT}/registry}"
+REG_DATA="${REG_DATA:-/var/lib/relay-registry}"
+mkdir -p "${REG_DATA}"
+cat > "${REG_DIR}/.env" <<EOF
+RELAY_BRIDGE_IP=${BRIDGE_IP}
+RELAY_REGISTRY_DATA=${REG_DATA}
+EOF
+log "Starting bridge-only registry:2 (${BRIDGE_IP}:5000 & 127.0.0.1:5000)..."
+(cd "${REG_DIR}" && docker compose up -d)
+
+# 5. Launch KVM VM relay-dev if not already present
 if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
   log "Provisioning KVM VM ${VM_NAME} (${VM_CPUS} vCPU low-prio, ${VM_MEMORY} RAM, ${VM_DISK} disk, IP ${VM_IP})..."
   incus init images:ubuntu/24.04/cloud "${VM_NAME}" --vm \
@@ -254,7 +268,7 @@ if ! incus info "${VM_NAME}" >/dev/null 2>&1; then
   fi
 
   incus start "${VM_NAME}"
-  log "Waiting for cloud-init inside ${VM_NAME} (first boot installs Docker, Node 22 & Relay)..."
+  log "Waiting for cloud-init inside ${VM_NAME} (first boot builds Relay image & starts relay-server + relay-updater)..."
   for _ in $(seq 1 180); do
     if incus exec "${VM_NAME}" -- cloud-init status --wait >/dev/null 2>&1; then
       break
@@ -276,7 +290,7 @@ if [[ "${COPY_CLI_AUTH}" -eq 1 ]]; then
   done
 fi
 
-# 5. Allow host Docker (for prod pulls) to pull from bridge-only 10.99.0.1:5000 & 127.0.0.1:5000
+# 6. Allow host Docker (for prod pulls) to pull from bridge-only 10.99.0.1:5000 & 127.0.0.1:5000
 HOST_DAEMON_JSON="/etc/docker/daemon.json"
 if command -v docker >/dev/null 2>&1; then
   log "Ensuring host Docker allows local bridge registry (${BRIDGE_IP}:5000, 127.0.0.1:5000)..."
@@ -291,31 +305,17 @@ if command -v docker >/dev/null 2>&1; then
   ' "${HOST_DAEMON_JSON}")"
   if [[ "${UPDATED_JSON}" != "$(cat "${HOST_DAEMON_JSON}")" ]]; then
     printf '%s\n' "${UPDATED_JSON}" > "${HOST_DAEMON_JSON}"
-    log "NOTE: Updated ${HOST_DAEMON_JSON}. Reload Docker when convenient (`sudo systemctl reload docker` or restart during a quiet window) — existing prod containers were NOT restarted automatically."
+    log "NOTE: Updated ${HOST_DAEMON_JSON}. Reload Docker when convenient (sudo systemctl reload docker) — existing prod containers were NOT restarted."
   fi
 fi
 
-# 6. Deploy bridge-only local registry + opt-in Watchtower at /opt/relay-registry/
-REG_DIR="/opt/relay-registry"
-mkdir -p "${REG_DIR}"
-cp "${SERVER_ASSETS}/registry-compose.yml" "${REG_DIR}/compose.yml"
-REG_DATA="${COLD_MOUNT:+${COLD_MOUNT}/registry}"
-REG_DATA="${REG_DATA:-/var/lib/relay-registry}"
-mkdir -p "${REG_DATA}"
-cat > "${REG_DIR}/.env" <<EOF
-RELAY_BRIDGE_IP=${BRIDGE_IP}
-RELAY_REGISTRY_DATA=${REG_DATA}
-EOF
-log "Starting bridge-only registry:2 (${BRIDGE_IP}:5000) + opt-in Watchtower..."
-(cd "${REG_DIR}" && docker compose up -d)
-
 # 7. Verify relay-server health inside the VM
-log "Checking Relay Server health at http://${VM_IP}:${SERVER_PORT}/api/health ..."
-if curl -fsS --max-time 5 "http://${VM_IP}:${SERVER_PORT}/api/health" >/dev/null 2>&1; then
+log "Checking Relay Server container health inside ${VM_NAME}..."
+if incus exec "${VM_NAME}" -- curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT}/api/health" >/dev/null 2>&1; then
   log "Relay Server is UP and healthy!"
 else
   log "Relay Server is still finishing first-boot build — check progress with:"
-  log "  incus exec ${VM_NAME} -- journalctl -u relay-server -f"
+  log "  incus exec ${VM_NAME} -- docker compose -f /opt/relay/docker-compose.yml logs -f"
 fi
 
 cat <<EOF
@@ -324,9 +324,9 @@ cat <<EOF
  Relay Server setup complete!
 ====================================================================
  VM:           ${VM_NAME} (${VM_IP}, ${VM_CPUS} vCPU low-prio, ${VM_MEMORY} RAM, ${VM_DISK} disk)
- Registry:     ${BRIDGE_IP}:5000 (bridge-only, zero internet exposure)
- Watchtower:   opt-in only (com.centurylinklabs.watchtower.enable=true)
+ Registry:     ${BRIDGE_IP}:5000 & 127.0.0.1:5000 (bridge-only, zero Watchtower)
  Cold ZFS:     ${COLD_MOUNT:-none}
+ Self-Update:  App-owned (relay-updater sidecar on 127.0.0.1:4179 inside VM)
 
  Next step — add 2 public hostnames in your Cloudflare Tunnel dashboard:
    1. relay.<yourdomain>   -> http://${VM_IP}:${SERVER_PORT}
@@ -334,8 +334,7 @@ cat <<EOF
  Protect both with your existing Cloudflare Zero Trust email/PIN policy.
 
  Useful commands:
-   incus exec ${VM_NAME} -- systemctl status relay-server
-   incus exec ${VM_NAME} -- sudo /opt/relay/scripts/relay-update.sh
-   incus exec ${VM_NAME} -- sudo /opt/relay/scripts/relay-rollback.sh
+   incus exec ${VM_NAME} -- docker compose -f /opt/relay/docker-compose.yml ps
+   incus exec ${VM_NAME} -- docker compose -f /opt/relay/docker-compose.yml logs -f
 ====================================================================
 EOF

@@ -4,9 +4,13 @@ import type { GitRunner } from '../git/Git';
 
 /**
  * How a project is released (docs/plans/relay-core.md, rule 7): by a command of its own, by a tag that is pushed
- * with its branch, or not at all. Kept once for each project, with the rest of what Relay holds about it.
+ * with its branch, by publishing a Docker image to a local registry (+ git tag backup), or not at all.
  */
-export type ReleaseRecipe = { kind: 'command'; command: string } | { kind: 'tag' } | { kind: 'none' };
+export type ReleaseRecipe =
+  | { kind: 'command'; command: string }
+  | { kind: 'tag' }
+  | { kind: 'registry'; registry: string; image: string; dockerfile?: string }
+  | { kind: 'none' };
 
 /** What a dry run of a recipe proved without publishing anything, what it could not prove, and what is wrong. */
 export interface DryRun {
@@ -64,12 +68,42 @@ export async function placeOf(git: GitRunner, project: string, remote: string): 
   return !host ? 'its remote' : host === 'github.com' ? 'GitHub' : host === 'gitlab.com' ? 'GitLab' : host === 'bitbucket.org' ? 'Bitbucket' : host;
 }
 
+function slugOfProject(project: string): string {
+  const pkgName = manifest(project) as { name?: unknown } | undefined;
+  const raw = typeof pkgName?.name === 'string' && pkgName.name.trim() ? pkgName.name.split('/').pop() ?? '' : path.basename(project);
+  return raw.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'app';
+}
+
+/** Builds the shell command to publish `<registry>/<image>:<version>` and `:latest` from a project folder. */
+export function registryBuildPushCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, version: string): string {
+  const df = recipe.dockerfile || 'Dockerfile';
+  const base = `${recipe.registry.replace(/\/+$/, '')}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
+  const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+  return `docker build -f ${q(df)} -t ${q(`${base}:${version}`)} -t ${q(`${base}:latest`)} . && docker push ${q(`${base}:${version}`)} && docker push ${q(`${base}:latest`)}`;
+}
+
+/** Builds the 1-second command to point `:latest` back at a previous immutable `<targetTag>` in the registry. */
+export function registryRollbackCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, targetTag: string): string {
+  const base = `${recipe.registry.replace(/\/+$/, '')}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
+  const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+  return `docker pull ${q(`${base}:${targetTag}`)} && docker tag ${q(`${base}:${targetTag}`)} ${q(`${base}:latest`)} && docker push ${q(`${base}:latest`)}`;
+}
+
 /**
- * How the project looks to be released, found without asking anyone and without any AI: its own release script
- * (package.json's `release`, a release script, a Makefile target), else the tags its history already has. Nothing
- * found: undefined, and the owner is asked.
+ * How the project looks to be released, found without asking anyone and without any AI: in server mode with
+ * `RELAY_REGISTRY` set and a `Dockerfile`, local registry publish; else its own release script (package.json's
+ * `release`, a release script, a Makefile target), else the tags its history already has.
  */
 export async function findRecipe(git: GitRunner, project: string): Promise<{ recipe: ReleaseRecipe; why: string } | undefined> {
+  const envRegistry = process.env.RELAY_REGISTRY?.trim();
+  if (envRegistry && fs.existsSync(path.join(project, 'Dockerfile'))) {
+    const ns = process.env.RELAY_REGISTRY_NAMESPACE?.trim() || 'shepless';
+    const image = `${ns}/${slugOfProject(project)}`;
+    return {
+      recipe: { kind: 'registry', registry: envRegistry, image, dockerfile: 'Dockerfile' },
+      why: `it has a Dockerfile and local registry ${envRegistry} is configured`,
+    };
+  }
   if (typeof manifest(project)?.scripts?.release === 'string') {
     return { recipe: { kind: 'command', command: 'npm run release' }, why: 'its package.json has a script called release' };
   }
@@ -128,6 +162,12 @@ export async function runsLine(git: GitRunner, project: string, recipe: ReleaseR
     const branch = firstLine((await git.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout) || 'the branch';
     return place ? `Tags ${version ?? 'the version'} and pushes ${branch} and the tag to ${place}.` : `Tags ${version ?? 'the version'} here. This project has no remote, so nothing is pushed.`;
   }
+  if (recipe.kind === 'registry') {
+    const target = `${recipe.registry}/${recipe.image}:${version ?? 'latest'}`;
+    return place
+      ? `Tags ${version ?? 'the version'}, pushes git backup to ${place}, and publishes ${target} (+ :latest).`
+      : `Tags ${version ?? 'the version'} here and publishes ${target} (+ :latest).`;
+  }
   return 'This project is not released.';
 }
 
@@ -173,9 +213,28 @@ export async function dryRun(git: GitRunner, project: string, recipe: ReleaseRec
     }
     out.unproven.push('What the command does, and whether it publishes, is not known until it runs.');
   }
+  if (recipe.kind === 'registry') {
+    const df = recipe.dockerfile || 'Dockerfile';
+    if (fs.existsSync(path.join(project, df))) {
+      out.proven.push(`${df} is in the project.`);
+    } else {
+      out.problems.push(`${df} is missing from the project.`);
+    }
+    const base = /^https?:\/\//i.test(recipe.registry) ? recipe.registry.replace(/\/+$/, '') : `http://${recipe.registry.replace(/\/+$/, '')}`;
+    try {
+      const res = await fetch(`${base}/v2/`, { signal: AbortSignal.timeout(3000) });
+      if (res.ok || res.status === 401) {
+        out.proven.push(`Registry ${recipe.registry} can be reached.`);
+      } else {
+        out.problems.push(`Registry ${recipe.registry} answered HTTP ${res.status}.`);
+      }
+    } catch {
+      out.unproven.push(`Registry ${recipe.registry} could not be reached right now.`);
+    }
+  }
   const remote = await remoteOf(git, project);
   if (!remote) {
-    out.unproven.push(recipe.kind === 'tag' ? 'The project has no remote: the tag is made here, and nothing is pushed.' : 'The project has no remote to check.');
+    out.unproven.push(recipe.kind === 'tag' || recipe.kind === 'registry' ? 'The project has no remote: the tag is made here, and nothing is pushed.' : 'The project has no remote to check.');
   } else {
     const place = await placeOf(git, project, remote);
     // (asked for its refs: 0, or 2 when it has none yet, both mean it answered)
@@ -186,7 +245,7 @@ export async function dryRun(git: GitRunner, project: string, recipe: ReleaseRec
       out.problems.push(`${place === 'its remote' ? 'Its remote' : place} could not be reached${firstLine(reached.stderr) ? `: ${firstLine(reached.stderr).slice(0, 200)}` : ' in 15 seconds.'}`);
     }
   }
-  if (recipe.kind === 'tag' && version) {
+  if ((recipe.kind === 'tag' || recipe.kind === 'registry') && version) {
     const tag = await tagStands(git, project, version, remote);
     if (tag.here || tag.there) {
       out.problems.push(`The tag ${version} is already ${tag.here && tag.there ? 'here and on the remote' : tag.here ? 'here' : 'on the remote'}.`);

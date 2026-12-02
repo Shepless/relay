@@ -7,7 +7,7 @@ import type { RoadmapMilestone } from '../slices/Milestones';
 import type { ProjectState } from '../store/ProjectState';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import { releaseNotes, noteGroup, type NoteSlice } from './notes';
-import { dryRun, findRecipe, nextVersion, remoteOf, placeOf, runsLine, tagStands, versionTags, type DryRun, type ReleaseRecipe, type SavedRecipe } from './recipe';
+import { dryRun, findRecipe, nextVersion, placeOf, registryBuildPushCommand, remoteOf, runsLine, tagStands, versionTags, type DryRun, type ReleaseRecipe, type SavedRecipe } from './recipe';
 
 /** Why a release cut off by Relay closing is failed. */
 export const CLOSED_WHILE_RELEASING = 'Relay was closed while it was releasing.';
@@ -118,7 +118,7 @@ export class Releases {
    * drops what was ready: such a project never shows a release.
    */
   async saveRecipe(project: string, recipe: ReleaseRecipe, from: string): Promise<DryRun> {
-    const version = recipe.kind === 'tag' ? await nextVersion(this.deps.git, project, false) : null;
+    const version = recipe.kind === 'tag' || recipe.kind === 'registry' ? await nextVersion(this.deps.git, project, false) : null;
     const proved = await dryRun(this.deps.git, project, recipe, version);
     this.deps.state.set(RECIPE_KEY(project), { recipe, from, savedAt: this.deps.core.clock.now(), proved } satisfies SavedRecipe);
     this.deps.log.info('release.recipe_saved', { kind: recipe.kind, problems: proved.problems.length });
@@ -202,7 +202,7 @@ export class Releases {
         const inIt = record?.state === 'released' ? fresh : holds;
         const notes = inIt.map((specPath) => this.deps.slice(project, specPath) as NoteSlice);
         const title = `${tags.get(milestone.key) ?? milestone.key} · ${milestone.title}`;
-        const version = recipe.kind === 'tag' ? await nextVersion(this.deps.git, project, notes.some((slice) => noteGroup(slice) === 'New')) : null;
+        const version = recipe.kind === 'tag' || recipe.kind === 'registry' ? await nextVersion(this.deps.git, project, notes.some((slice) => noteGroup(slice) === 'New')) : null;
         const made = { title, version, notes: releaseNotes(title, notes), runs: await runsLine(this.deps.git, project, recipe, version) };
         const { core } = this.deps;
         const now = core.clock.now();
@@ -341,6 +341,39 @@ export class Releases {
           }
         }
         return released(version, already);
+      }
+      if (saved.kind === 'registry') {
+        const version = record.version ?? (await nextVersion(git, project, false));
+        const stands = await tagStands(git, project, version, remote);
+        if (!stands.here) {
+          const tagged = await git.run(project, ['tag', '-a', version, '-m', record.notes]);
+          if (tagged.code !== 0) {
+            return failed(`git tag ${version}\n${tagged.stderr}`, null);
+          }
+        }
+        if (remote && !stands.there) {
+          const branch = firstLine((await git.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout);
+          for (const ref of [branch, `refs/tags/${version}`]) {
+            const pushed = await git.run(project, ['push', remote, ref], { timeoutMs: 120_000 });
+            if (pushed.code !== 0) {
+              return failed(`git push ${remote} ${ref}\n${pushed.stderr}`, `The tag ${version} was made here. The push to ${where} did not happen.`);
+            }
+          }
+        }
+        const cmd = registryBuildPushCommand(saved, version);
+        const ran = await this.deps.commands.run({
+          cwd: project,
+          command: cmd,
+          timeoutMs: RELEASE_MS,
+          tailChars: 6000,
+          env: { RELAY_RELEASE_NOTES: record.notes, RELAY_RELEASE_TITLE: record.title, RELAY_RELEASE_VERSION: version },
+        });
+        if (ran.code === 0) {
+          return released(version, null);
+        }
+        const already = `The git tag ${version} is ${remote ? `pushed to ${where}` : 'made here'}, but building/pushing ${saved.registry}/${saved.image}:${version} failed.`;
+        record = this.set(record, { version });
+        return failed(ran.timedOut ? `${ran.tail}\n(stopped after 30 minutes)` : ran.tail || `Docker build/push exited with code ${ran.code ?? 'none'}.`, already);
       }
       // A command of the project's own. One that already made its tag in an earlier try is not run a second time
       if (before.state === 'failed') {

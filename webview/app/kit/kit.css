@@ -5623,3 +5623,44 @@ button.k-tl-who:hover {
   font-weight: 500;
   pointer-events: none;
 }
+/* Mobile PWA bottom 3-tab navigation bar (<600px in web mode): thumb-friendly 44px+ targets + iOS safe area */
+.k-mobile-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--k-s-1);
+  padding: var(--k-s-1) var(--k-s-2) max(var(--k-s-2), env(safe-area-inset-bottom));
+  border-top: 1px solid var(--k-line);
+  background: var(--k-head);
+  flex: none;
+}
+.k-mobile-tab {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--k-s-1);
+  min-height: 44px;
+  padding: var(--k-s-1) var(--k-s-2);
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: transparent;
+  color: var(--k-muted);
+  font-size: var(--k-t-xs);
+  font-weight: 500;
+}
+.k-mobile-tab[aria-current='page'] {
+  color: var(--k-fg);
+  background: var(--k-sel);
+}
+.k-mobile-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  padding: 0 var(--k-s-1);
+  border-radius: var(--k-r-pill);
+  background: var(--k-needs);
+  color: var(--k-on-accent);
+  font-size: var(--k-t-initial);
+  font-weight: 600;
+}

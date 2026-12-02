@@ -98,7 +98,15 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
       return {
         byItself: deps.settings?.releaseByItself?.() ?? false,
         pullRequests: deps.settings?.pullRequests?.() ?? false,
-        recipe: !saved ? null : saved.recipe.kind === 'command' ? saved.recipe.command : saved.recipe.kind === 'tag' ? 'Tag and push' : 'Not released',
+        recipe: !saved
+          ? null
+          : saved.recipe.kind === 'command'
+            ? saved.recipe.command
+            : saved.recipe.kind === 'tag'
+              ? 'Tag and push'
+              : saved.recipe.kind === 'registry'
+                ? `Publish to ${saved.recipe.registry}/${saved.recipe.image}`
+                : 'Not released',
         proved: saved ? dryRunSaid(saved.proved) : '',
       };
     },

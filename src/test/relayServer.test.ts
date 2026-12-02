@@ -225,8 +225,9 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
     assert.equal((await verifier.verifyRequest({ headers: { cookie: `other=1; CF_Authorization=${encodeURIComponent(valid)}` } } as unknown as http.IncomingMessage)).ok, true);
     assert.equal(fetches, 1, 'JWKS cached across checks');
 
-    // Invalid cases: missing, expired, wrong audience, wrong email, tampered
+    // Invalid cases: missing, malformed cookie, expired, wrong audience, wrong email, tampered
     assert.equal((await verifier.verifyRequest({ headers: {} } as unknown as http.IncomingMessage)).ok, false);
+    assert.equal((await verifier.verifyRequest({ headers: { cookie: 'CF_Authorization=%E0%A4%A' } } as unknown as http.IncomingMessage)).ok, false);
     assert.equal((await verifier.verifyToken(signJwt({ alg: 'RS256', kid: 'key-1' }, { ...baseClaims, exp: now - 1 }, priv1))).ok, false);
     assert.equal((await verifier.verifyToken(signJwt({ alg: 'RS256', kid: 'key-1' }, { ...baseClaims, aud: ['wrong'] }, priv1))).ok, false);
     assert.equal((await verifier.verifyToken(signJwt({ alg: 'RS256', kid: 'key-1' }, { ...baseClaims, email: 'intruder@example.com' }, priv1))).ok, false);
@@ -485,8 +486,8 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       const r2 = getResp(102);
       assert.ok(r1, 'first session.send reached forked engine');
       assert.equal(r1.data.response.value.sendCalls, 1);
-      assert.ok(r2, 'duplicate session.send received synthetic ok');
-      assert.equal(r2.data.response.value.deduplicated, true);
+      assert.ok(r2, 'duplicate session.send replayed cached real response');
+      assert.equal(r2.data.response.value.sendCalls, 1);
 
       sock.end();
     } finally {

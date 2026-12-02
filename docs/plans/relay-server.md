@@ -62,23 +62,23 @@ flowchart LR
   - Serves `dist/app/` (the exact existing Relay UI) + PWA `manifest.json` + service worker (`sw.js`) + VAPID Web Push for *Needs you*.
   - Routes `preview.yourdomain.com` (same `:4170` port!) straight to the active project's running dev port inside the VM so **Open running product** works identically on Mac and iPhone.
   - Exposes **Settings › Server** (VM CPU/RAM/NVMe usage, 1-click **Update Relay**, 1-click **Restart**).
-- **Zero-drama Relay self-update (~25 seconds, no GitHub Releases):**
-  1. Checks free disk space; copies every project's `relay.db` (+ `-wal`/`-shm`) to `/mnt/relay-cold/store-backups/<version>/`.
-  2. Builds `dist/` in a staging dir, verifies `node dist/relay-server.js --check`, swaps `current` → new build (keeping `prev`), and restarts `systemd`.
-  3. If `relay-server` fails to become healthy within 15 s (`sd_notify` / health check), `systemd` triggers `OnFailure=relay-rollback.service` automatically, flipping `current` back to `prev` and restarting.
-  4. Mac and phone pick up the new UI immediately on reload.
+- **Relay self-update (same app-owned sidecar pattern as Argus, no GitHub Releases):**
+  1. Finish a Relay milestone → Relay tags & pushes git backup to GitHub (~1 s) and builds/pushes `10.99.0.1:5000/shepless/relay:<tag>` + `:latest` (~10 s with cached base layer).
+  2. `relay-server` queries its co-located `relay-updater` sidecar (`127.0.0.1:4179/status`) and lights up the built-in **Update to vX.Y.Z** button in Relay's UI.
+  3. ONLY when you click **Update**, `relay-updater` backs up every `relay.db` to `/mnt/cold/relay-backups/`, records the current image ID, pulls `:latest`, restarts `relay-server`, verifies `/api/health` for 30 s, and auto-reverts to the saved image ID if unhealthy.
+  4. Mac and phone reconnect automatically in ~1 s and load the new UI.
 
-### 3. Pull-Based Local Releases for All Apps (No GitHub Releases / Actions)
-- **Host side (zero custom code):**
-  - `registry:2` running on `10.99.0.1:5000` (bridge-only; never reachable from LAN or internet).
-  - Standard **Watchtower** container watching **only** prod containers labeled `relay.autoupdate=true` (polling `127.0.0.1:5000` every 30 s, cleaning up old images).
-  - Existing **`argus-updater`** stays untouched until you choose to point its registry URL at `127.0.0.1:5000` (keeping Argus's trading-safe drain/rollback logic 100% intact, just 10× faster locally!).
-- **What happens when you click "Release" in Relay:**
+### 3. Unified Local Releases for All Apps (Auto-Publish → App-Owned "Update Available")
+No GitHub Releases, no GitHub Actions, no Watchtower, and no host deploy daemon:
+- **Host side (zero custom daemons):**
+  - One 12-line `registry:2` container bound **only** to `10.99.0.1:5000` (VM pushes) and `127.0.0.1:5000` (host pulls) — unreachable from LAN or internet.
+  - Existing **`argus-updater`** keeps 100% of its custom live-runner drain/rollback logic (just point its registry at `127.0.0.1:5000` when ready).
+  - Any other app (`iptv`, `docker-manager`, future apps) drops in the reusable `scripts/server/app-updater.mjs` sidecar (check digest → show **"Update available"** → user clicks **Update** → optional pre-hook → pull + healthcheck + auto-rollback).
+- **What happens when a milestone finishes in Relay (`kind: 'registry'` recipe):**
   1. Pushes the git commit + version tag to GitHub (~1 s off-box backup, no Actions).
   2. Builds the Docker image(s) inside the VM and pushes `10.99.0.1:5000/shepless/<app>:<tag>` and `:latest` over the local VM bridge (~5–20 s, zero internet upload).
-  3. Prod pulls the new image automatically within ~30 s and rolls over cleanly.
-  4. **Rollback** is just re-tagging the previous immutable `<tag>` as `:latest` and pushing to the local registry (~1 s)!
-- **Security win:** The Dev VM has **write-only image push access to `10.99.0.1:5000`** — zero SSH, zero Docker socket, zero deploy webhook, zero ability to touch prod containers or secrets directly.
+  3. Live production is NOT restarted behind your back — the app detects the new digest and shows **Update available** until you press Update.
+- **Security win:** The Dev VM has **write-only image push access to `10.99.0.1:5000`** — zero SSH, zero host Docker socket, zero deploy webhook, zero ability to touch prod containers or secrets directly.
 
 ### 4. Thin Clients (Mac & Phone — Same Codebase, Zero Updates)
 - **WebSocket `Bridge` (`webview/app/bridge.ts`):** Reconnects automatically with jittered backoff, probes socket on device wake, keeps last cached views readable offline with a quiet *"Reconnecting…"* banner, and attaches `clientRequestId` on `session.send`.
