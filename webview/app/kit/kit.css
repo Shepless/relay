@@ -2042,6 +2042,9 @@ body:has(.rl-toast) .k-notices {
   right: 0;
   bottom: 0;
   width: min(820px, 92vw);
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--r-bg);
@@ -4837,9 +4840,10 @@ button.k-tl-who:hover {
 .k-slide-foot {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--k-s-2);
-  padding: var(--k-s-3) var(--k-s-5);
+  padding: var(--k-s-3) var(--k-s-5) max(var(--k-s-3), env(safe-area-inset-bottom));
   border-top: 1px solid var(--k-line);
   background: var(--r-bg);
 }
@@ -4854,7 +4858,8 @@ button.k-tl-who:hover {
 .rm {
   display: flex;
   flex-direction: column;
-  gap: var(--k-s-5);
+  gap: var(--k-s-4);
+  padding-bottom: var(--k-s-3);
   max-width: 76ch;
 }
 .rm-part {

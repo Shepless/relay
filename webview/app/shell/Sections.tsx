@@ -1,7 +1,7 @@
 import { Markdown } from '../Markdown';
 import { useClock } from '../ui';
 import { milestoneProgress, milestoneStanding } from '../../../src/shared/needs';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { readySaid } from '../../../src/shared/core';
 import type { CoreView } from '../../../src/shared/contracts/core';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
@@ -373,7 +373,100 @@ function ServerStatusRow() {
   );
 }
 
-export function SettingsSection({ bridge, setup, health, core, now: given, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
+function ServerLogsTab({ projectId }: { projectId?: string }) {
+  const [source, setSource] = useState<'server' | 'project'>('server');
+  const [lines, setLines] = useState<string[]>([]);
+  const [label, setLabel] = useState<string>('relay-server');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [live, setLive] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const preRef = useRef<HTMLPreElement>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const qs = new URLSearchParams({ source, lines: '250' });
+      if (source === 'project' && projectId) {
+        qs.set('projectId', projectId);
+      }
+      const res = await fetch(`/api/logs?${qs.toString()}`, { cache: 'no-store' });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; lines?: string[]; projectName?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error || `Failed to load logs (HTTP ${res.status})`);
+        return;
+      }
+      setError(null);
+      setLines(Array.isArray(data.lines) ? data.lines : []);
+      setLabel(source === 'server' ? 'relay-server' : `${data.projectName ?? 'project'} · relay.log`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reach server.');
+    } finally {
+      setLoading(false);
+    }
+  }, [source, projectId]);
+
+  useEffect(() => {
+    setLoading(true);
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!live) {
+      return;
+    }
+    const id = setInterval(() => void load(), 3000);
+    return () => clearInterval(id);
+  }, [live, load]);
+
+  useEffect(() => {
+    if (preRef.current) {
+      preRef.current.scrollTop = preRef.current.scrollHeight;
+    }
+  }, [lines]);
+
+  const copy = () => {
+    const text = lines.join('\n');
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      });
+    }
+  };
+
+  return (
+    <div className="k-stack rl-logs-wrap">
+      <div className="k-line rl-logs-bar">
+        <div className="k-seg" role="group" aria-label="Log source">
+          <button type="button" className="k-seg-b" aria-pressed={source === 'server'} onClick={() => setSource('server')}>
+            Server
+          </button>
+          <button type="button" className="k-seg-b" aria-pressed={source === 'project'} onClick={() => setSource('project')}>
+            Project engine
+          </button>
+        </div>
+        <span className="rl-muted" style={{ fontSize: 'var(--k-t-xs)' }}>
+          {label} ({lines.length} lines)
+        </span>
+        <span className="k-grow" />
+        <label className="k-line" style={{ gap: 6, fontSize: 'var(--k-t-sm)' }}>
+          <Switch label="Live" on={live} onChange={setLive} />
+          <span>Live</span>
+        </label>
+        <Button onClick={() => void load()}>Refresh</Button>
+        <Button disabled={!lines.length} onClick={copy}>
+          {copied ? 'Copied' : 'Copy'}
+        </Button>
+      </div>
+      {error ? <p className="k-box k-box-bad">{error}</p> : null}
+      <pre ref={preRef} className="rl-srv-logs">
+        {loading && !lines.length ? 'Loading logs…' : lines.length ? lines.join('\n') : 'No log lines yet.'}
+      </pre>
+    </div>
+  );
+}
+
+export function SettingsSection({ bridge, setup, health, core, now: given, projectId, initialTab, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Active project id (used by the web Server Logs viewer). */ projectId?: string; /** Optional tab to open initially (e.g. 'logs'). */ initialTab?: SettingsTab; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
   const now = useClock(given);
   const feedback = useFeedback();
   // How work leaves Relay, for this project: release by itself, pull requests in place of merging, and how it is released
@@ -412,7 +505,13 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
       ? void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs()))
       : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
   const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
-  const [chosenTab, setTab] = useState<SettingsTab | undefined>();
+  const isWeb = typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
+  const [chosenTab, setTab] = useState<SettingsTab | undefined>(initialTab);
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab]);
   const tab: SettingsTab = chosenTab ?? (theme === null ? 'approvals' : 'general');
   // What the tables are made from: read when its tab is opened, and again as things change
   const data = useView<{ answers: RuntimeResult<'answers.list'> }>(bridge, 'settingsTables');
@@ -477,7 +576,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
         </div>
       ) : null}
       <div className="k-tabs" role="tablist">
-        {SETTINGS_TABS.filter(([id]) => id !== 'general' || theme !== null).map(([id, label]) => (
+        {SETTINGS_TABS.filter(([id]) => (id !== 'general' || theme !== null) && (id !== 'logs' || isWeb)).map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
             {label}
           </button>
@@ -533,6 +632,8 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
           )}
           <Feedback said={feedback.said} />
         </div>
+      ) : tab === 'logs' && isWeb ? (
+        <ServerLogsTab projectId={projectId} />
       ) : tab === 'tests' ? (
         <TestsTab bridge={bridge} now={Date.now()} />
       ) : tab === 'approvals' ? (
@@ -587,8 +688,8 @@ export function SettingsSection({ bridge, setup, health, core, now: given, onSet
   );
 }
 
-type SettingsTab = 'general' | 'approvals' | 'tests';
-const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['tests', 'Tests']];
+export type SettingsTab = 'general' | 'approvals' | 'tests' | 'logs';
+const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['tests', 'Tests'], ['logs', 'Logs']];
 /** The budgets the owner can choose for the full test run, in minutes. */
 const BUDGETS = [1, 2, 3, 5, 10];
 /** "1 min 40 s", "45 s", "3 min": how long a run took. */

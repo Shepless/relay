@@ -1,10 +1,11 @@
-import { fork, type ChildProcess } from 'node:child_process';
+import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Duplex } from 'node:stream';
+import { promisify } from 'node:util';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { addProject, forgetProjectData, listProjects, projectHome, projectId, rememberRemoved, removedProjects, removeProject, type ProjectEntry } from '../app/projectList';
 import { ReadingsCache } from '../app/main/readingsCache';
@@ -17,8 +18,13 @@ import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
 import { relayDir } from '../utils/RelayHome';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
 import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp, proxyPreviewUpgrade, type PreviewTarget } from './previewProxy';
+import { browseProjectsDir, createJailedFolder, parseGitHubCloneTarget, readTailLines, resolveProjectsRoot } from './projectsFs';
 import { createWebPushManager, type PushSubscriptionRecord } from './webPush';
 import { upgradeWebSocket, type WsConnection } from './ws';
+
+const execFileAsync = promisify(execFile);
+const GLOBAL_ENGINE_ID = '__global__';
+const SERVER_LOG_CAP = 500;
 
 export interface RelayServerOptions {
   /** Bind host (default `127.0.0.1`). Non-loopback binds require Cloudflare Access auth unless `allowInsecureBind` is set. */
@@ -43,6 +49,8 @@ export interface RelayServerOptions {
   allowInsecureBind?: boolean;
   /** Optional RELAY_HOME override passed to forked engines. */
   relayHome?: string;
+  /** Optional root directory for the Add Project folder browser and GitHub clones (defaults to `~/Development`). */
+  projectsRoot?: string;
   /** Optional URL of the co-located `relay-updater` sidecar (e.g. `http://127.0.0.1:4179`). */
   updaterUrl?: string;
   /** Optional shared secret sent as `X-Updater-Token` on `POST ${updaterUrl}/apply`. */
@@ -58,9 +66,11 @@ export interface RelayServerOptions {
 }
 
 interface ManagedEngine {
-  entry: ProjectEntry;
+  key: string;
+  entry: ProjectEntry | null;
   child: ChildProcess;
   up: boolean;
+  startingPhase: string | null;
   needs: number | null;
   kinds: Record<string, number>;
   working: number;
@@ -454,7 +464,17 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const version = readVersion(installRoot);
   const previewHost = options.previewHost?.trim().toLowerCase() || '';
   const spawnEngines = options.spawnEngines !== false;
-  const log = options.log ?? ((level, message, facts) => console[level === 'warn' ? 'warn' : 'log'](`[relay-server] ${message}`, facts ? JSON.stringify(facts) : ''));
+  const serverLogRing: string[] = [];
+  const rawLog = options.log ?? ((level, message, facts) => console[level === 'warn' ? 'warn' : 'log'](`[relay-server] ${message}`, facts ? JSON.stringify(facts) : ''));
+  const log = (level: 'info' | 'warn', message: string, facts?: Record<string, unknown>) => {
+    const line = `${new Date().toISOString()} [${level}] ${message}${facts ? ` ${JSON.stringify(facts)}` : ''}`;
+    serverLogRing.push(line);
+    if (serverLogRing.length > SERVER_LOG_CAP) {
+      serverLogRing.splice(0, serverLogRing.length - SERVER_LOG_CAP);
+    }
+    rawLog(level, message, facts);
+  };
+  const projectsRoot = () => resolveProjectsRoot(options.projectsRoot);
 
   // Auth setup: refuse unauthenticated non-loopback binds unless explicitly overridden
   let auth: AccessVerifier;
@@ -568,6 +588,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         name: entry.name,
         root: entry.root,
         up: eng?.up ?? false,
+        startingPhase: eng && !eng.up ? eng.startingPhase : null,
         needs: eng?.needs ?? null,
         kinds: eng?.kinds ?? {},
         working: eng?.working ?? 0,
@@ -592,10 +613,10 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   };
 
   const pickReader = () => {
-    if (readerEngine && engines.get(readerEngine.entry.id) === readerEngine && readerEngine.up) {
+    if (readerEngine && engines.get(readerEngine.key) === readerEngine && readerEngine.up) {
       return;
     }
-    readerEngine = [...engines.values()].find((one) => one.up);
+    readerEngine = [...engines.values()].find((one) => one.up && one.entry !== null) ?? [...engines.values()].find((one) => one.up);
     for (const one of engines.values()) {
       safeSendEngine(one, { type: 'reader', reader: one === readerEngine });
     }
@@ -645,19 +666,19 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   };
 
   const findFallbackEngineId = (): string | null => {
-    const upEngine = [...engines.values()].find((one) => one.up);
-    if (upEngine) {
-      return upEngine.entry.id;
+    const upProject = [...engines.values()].find((one) => one.up && one.entry !== null);
+    if (upProject) {
+      return upProject.key;
     }
-    const firstEngine = engines.values().next().value as ManagedEngine | undefined;
-    return firstEngine?.entry.id ?? null;
+    const anyProject = [...engines.values()].find((one) => one.entry !== null);
+    if (anyProject) {
+      return anyProject.key;
+    }
+    const globalEng = engines.get(GLOBAL_ENGINE_ID);
+    return globalEng?.key ?? null;
   };
 
-  const takeOutEngine = async (engine: ManagedEngine, deleteData: boolean, said?: string): Promise<void> => {
-    if (engines.get(engine.entry.id) !== engine) {
-      return;
-    }
-    engines.delete(engine.entry.id);
+  const stopEngineChild = async (engine: ManagedEngine): Promise<void> => {
     if (engine.restartTimer) {
       clearTimeout(engine.restartTimer);
     }
@@ -666,26 +687,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     if (readerEngine === engine) {
       readerEngine = undefined;
     }
-    if (activePreviewProjectId === engine.entry.id) {
-      activePreviewProjectId = withRelayHome(() => listProjects()).find((p) => p.id !== engine.entry.id)?.id ?? null;
-    }
-    const fallbackId = findFallbackEngineId();
-    for (const client of clients) {
-      if (client.extraPorts.has(engine.entry.id)) {
-        client.extraPorts.delete(engine.entry.id);
-      }
-      if (client.mainProjectId === engine.entry.id) {
-        client.mainPortId = null;
-        client.mainProjectId = null;
-        if (client.shown === engine.entry.id) {
-          client.shown = fallbackId ?? 'all';
-        }
-        if (fallbackId) {
-          attachClientMain(client, fallbackId);
-        }
-      }
-    }
-    // Wait for the engine child to finish shutting down and close SQLite before deleting project data
     if (engine.child.pid !== undefined && engine.child.exitCode === null && engine.child.signalCode === null) {
       await new Promise<void>((resolve) => {
         let settled = false;
@@ -717,16 +718,57 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       testSlots.drop(place);
       slotHolders.delete(engine);
     }
+  };
+
+  const takeOutEngine = async (engine: ManagedEngine, deleteData: boolean, said?: string): Promise<void> => {
+    if (!engine.entry || engines.get(engine.key) !== engine) {
+      return;
+    }
+    const removedEntry = engine.entry;
+    engines.delete(engine.key);
+    if (activePreviewProjectId === removedEntry.id) {
+      activePreviewProjectId = withRelayHome(() => listProjects()).find((p) => p.id !== removedEntry.id)?.id ?? null;
+    }
+    const fallbackId = findFallbackEngineId();
+    for (const client of clients) {
+      if (client.extraPorts.has(removedEntry.id)) {
+        client.extraPorts.delete(removedEntry.id);
+      }
+      if (client.mainProjectId === removedEntry.id) {
+        client.mainPortId = null;
+        client.mainProjectId = null;
+        if (client.shown === removedEntry.id) {
+          client.shown = fallbackId && fallbackId !== GLOBAL_ENGINE_ID ? fallbackId : 'all';
+        }
+        if (fallbackId) {
+          attachClientMain(client, fallbackId);
+        }
+      }
+    }
+    // Wait for the engine child to finish shutting down and close SQLite before deleting project data
+    await stopEngineChild(engine);
     withRelayHome(() => {
-      removeProject(engine.entry.id);
+      removeProject(removedEntry.id);
       if (deleteData) {
-        forgetProjectData(engine.entry.id);
+        forgetProjectData(removedEntry.id);
       } else {
-        rememberRemoved(engine.entry);
+        rememberRemoved(removedEntry);
       }
     });
     if (said) {
       lastSaid = { at: Date.now(), text: said };
+    }
+    // If that was the last project, spin up the lightweight global-only engine so Subscriptions stays live
+    if (spawnEngines && withRelayHome(() => listProjects()).length === 0 && !closing) {
+      startEngine(null);
+      for (const client of clients) {
+        if (!client.mainPortId) {
+          attachClientMain(client, GLOBAL_ENGINE_ID);
+          if (!client.ws.closed) {
+            client.ws.sendJson({ ch: 'shell', type: 'resubscribe' });
+          }
+        }
+      }
     }
     pickReader();
     broadcastProjects();
@@ -744,14 +786,20 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       return;
     }
     const msg = raw as Record<string, unknown>;
-    if (msg.type === 'engine' && msg.state === 'ready') {
+    const engineName = engine.entry?.name ?? 'global';
+    if (msg.type === 'engine' && msg.state === 'starting' && typeof msg.phase === 'string') {
+      engine.startingPhase = msg.phase;
+      broadcastProjects();
+    } else if (msg.type === 'engine' && msg.state === 'ready') {
       engine.up = true;
+      engine.startingPhase = null;
       engine.problem = null;
       pickReader();
       broadcastProjects();
       broadcastAttended();
     } else if (msg.type === 'engine' && (msg.state === 'locked' || msg.state === 'failed')) {
       engine.up = false;
+      engine.startingPhase = null;
       engine.problem =
         msg.state === 'locked'
           ? `Another Relay (process ${String(msg.heldBy ?? '?')}) has this project open. Quit that one first.`
@@ -761,6 +809,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       engine.needs = msg.count;
       engine.kinds = msg.kinds && typeof msg.kinds === 'object' ? (msg.kinds as Record<string, number>) : {};
       engine.up = true;
+      engine.startingPhase = null;
       engine.problem = null;
       broadcastProjects();
     } else if (msg.type === 'working' && typeof msg.count === 'number') {
@@ -787,11 +836,11 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       slotHolders.set(engine, place);
       const key = `${place}:${id}`;
       if (msg.op === 'take') {
-        const label = typeof msg.label === 'string' ? msg.label : engine.entry.name;
+        const label = typeof msg.label === 'string' ? msg.label : engineName;
         testSlots.take(
           key,
           label,
-          engine.entry.name,
+          engineName,
           () => safeSendEngine(engine, { type: 'testSlot', id, granted: true }),
           (behind) => safeSendEngine(engine, { type: 'testSlot', id, behind }),
           place,
@@ -809,14 +858,17 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     } else if (msg.type === 'openExternal' && typeof msg.url === 'string') {
       // Rewrite loopback dev product URLs to the preview proxy so Mac & Phone open them seamlessly
       const parsed = parseLoopbackTarget(msg.url);
-      const url = parsed
-        ? previewHost
-          ? `https://${previewHost}${parsed.pathname}${parsed.search}`
-          : `/preview/${encodeURIComponent(engine.entry.id)}${parsed.pathname}${parsed.search}`
-        : msg.url;
-      activePreviewProjectId = engine.entry.id;
+      const url =
+        parsed && engine.entry
+          ? previewHost
+            ? `https://${previewHost}${parsed.pathname}${parsed.search}`
+            : `/preview/${encodeURIComponent(engine.entry.id)}${parsed.pathname}${parsed.search}`
+          : msg.url;
+      if (engine.entry) {
+        activePreviewProjectId = engine.entry.id;
+      }
       for (const client of clients) {
-        if (!client.ws.closed && client.mainProjectId === engine.entry.id) {
+        if (!client.ws.closed && client.mainProjectId === engine.key) {
           client.ws.sendJson({ ch: 'shell', type: 'openUrl', url });
         }
       }
@@ -830,7 +882,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     } else if (msg.type === 'browser' && typeof msg.path === 'string' && path.isAbsolute(msg.path)) {
       const fileUrl = `/api/file${msg.path.startsWith('/') ? '' : '/'}${msg.path.split('/').map(encodeURIComponent).join('/')}`;
       for (const client of clients) {
-        if (!client.ws.closed && client.mainProjectId === engine.entry.id) {
+        if (!client.ws.closed && client.mainProjectId === engine.key) {
           client.ws.sendJson({ ch: 'shell', type: 'openUrl', url: fileUrl });
         }
       }
@@ -838,45 +890,55 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       const title = msg.title;
       const body = typeof msg.body === 'string' ? msg.body : '';
       const key = typeof msg.key === 'string' ? msg.key : undefined;
-      let notifyUrl = `/p/${encodeURIComponent(engine.entry.id)}`;
+      let notifyUrl = engine.entry ? `/p/${encodeURIComponent(engine.entry.id)}` : '/';
       const open = msg.open && typeof msg.open === 'object' ? (msg.open as { kind?: unknown; sessionId?: unknown; specPath?: unknown }) : undefined;
-      if (open?.kind === 'chat' && typeof open.sessionId === 'string' && open.sessionId) {
+      if (engine.entry && open?.kind === 'chat' && typeof open.sessionId === 'string' && open.sessionId) {
         notifyUrl += `?open=${encodeURIComponent(`chat/${open.sessionId}`)}`;
-      } else if (open?.kind === 'slice' && typeof open.specPath === 'string' && open.specPath) {
+      } else if (engine.entry && open?.kind === 'slice' && typeof open.specPath === 'string' && open.specPath) {
         notifyUrl += `?open=${encodeURIComponent(`slice/overview/${open.specPath}`)}`;
       }
       void webPush.sendAll({
         title,
         body,
-        tag: key ? `relay:${engine.entry.id}:${key}` : `relay:${engine.entry.id}`,
+        tag: key ? `relay:${engine.key}:${key}` : `relay:${engine.key}`,
         url: notifyUrl,
       });
     }
   };
 
-  const startEngine = (entry: ProjectEntry, adding = false): ManagedEngine => {
-    const existing = engines.get(entry.id);
+  const startEngine = (entry: ProjectEntry | null, adding = false): ManagedEngine => {
+    const engineKey = entry ? entry.id : GLOBAL_ENGINE_ID;
+    const engineLabel = entry ? entry.name : 'global';
+    const existing = engines.get(engineKey);
     if (existing && existing.child.connected && !existing.child.killed) {
       return existing;
     }
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      RELAY_APP_PROJECT: entry.root,
       RELAY_APP_VERSION: version,
       RELAY_APP_RESOURCES: installRoot,
       RELAY_SERVER_MODE: '1',
       ...(options.relayHome ? { RELAY_HOME: options.relayHome } : {}),
     };
-    if (adding) {
+    if (entry) {
+      env.RELAY_APP_PROJECT = entry.root;
+      delete env.RELAY_APP_GLOBAL_ONLY;
+    } else {
+      delete env.RELAY_APP_PROJECT;
+      env.RELAY_APP_GLOBAL_ONLY = '1';
+    }
+    if (adding && entry) {
       env.RELAY_APP_ADDING = '1';
     } else {
       delete env.RELAY_APP_ADDING;
     }
     const child = fork(engineEntry, [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     const engine: ManagedEngine = {
+      key: engineKey,
       entry,
       child,
       up: false,
+      startingPhase: entry ? 'Starting project engine…' : 'Starting global AI tools…',
       needs: existing?.needs ?? null,
       kinds: existing?.kinds ?? {},
       working: 0,
@@ -884,19 +946,19 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       crashes: existing?.crashes ?? [],
       ports: new Map(),
     };
-    engines.set(entry.id, engine);
+    engines.set(engineKey, engine);
 
     child.on('message', (data) => handleEngineMessage(engine, data));
     child.stdout?.on('data', (chunk: Buffer) => {
       const text = chunk.toString('utf8').trim();
       if (text) {
-        log('info', `engine[${entry.name}] stdout: ${text.slice(0, 300)}`);
+        log('info', `engine[${engineLabel}] stdout: ${text.slice(0, 300)}`);
       }
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       const text = chunk.toString('utf8').trim();
       if (text) {
-        log('warn', `engine[${entry.name}] stderr: ${text.slice(0, 300)}`);
+        log('warn', `engine[${engineLabel}] stderr: ${text.slice(0, 300)}`);
       }
     });
     child.on('exit', (code, signal) => {
@@ -909,12 +971,13 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       recentSendIds.clearPorts(engine.ports.keys());
       engine.ports.clear();
       engine.up = false;
+      engine.startingPhase = null;
       engine.working = 0;
       if (readerEngine === engine) {
         readerEngine = undefined;
         pickReader();
       }
-      if (closing || engines.get(entry.id) !== engine) {
+      if (closing || engines.get(engineKey) !== engine) {
         return;
       }
       const now = Date.now();
@@ -922,18 +985,18 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       engine.crashes.push(now);
       if (engine.crashes.length > 3) {
         engine.problem = `The engine stopped repeatedly (exit ${code ?? signal ?? 'unknown'}).`;
-        log('warn', 'engine crash-looped', { project: entry.name, code, signal });
+        log('warn', 'engine crash-looped', { project: engineLabel, code, signal });
         broadcastProjects();
         return;
       }
-      log('warn', 'engine exited; restarting in 500ms', { project: entry.name, code, signal });
+      log('warn', 'engine exited; restarting in 500ms', { project: engineLabel, code, signal });
       engine.restartTimer = setTimeout(() => {
-        if (!closing && engines.get(entry.id) === engine) {
+        if (!closing && engines.get(engineKey) === engine) {
           const restarted = startEngine(entry);
           // Re-attach any clients watching this engine and ask them to re-subscribe active views
           for (const client of clients) {
             let reattached = false;
-            if (client.mainProjectId === entry.id) {
+            if (client.mainProjectId === engineKey) {
               client.mainPortId = openVirtualPort(restarted, (data) => {
                 if (!client.ws.closed) {
                   client.ws.sendJson({ ch: 'main', data });
@@ -941,7 +1004,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
               });
               reattached = true;
             }
-            if (client.extraPorts.has(entry.id)) {
+            if (entry && client.extraPorts.has(entry.id)) {
               const pid = openVirtualPort(restarted, (data) => {
                 if (!client.ws.closed) {
                   client.ws.sendJson({ ch: 'port', projectId: entry.id, data });
@@ -953,7 +1016,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
               }
             }
             if (reattached && !client.ws.closed) {
-              client.ws.sendJson({ ch: 'shell', type: 'resubscribe', projectId: entry.id });
+              client.ws.sendJson({ ch: 'shell', type: 'resubscribe', ...(entry ? { projectId: entry.id } : {}) });
             }
           }
           broadcastProjects();
@@ -971,8 +1034,13 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   };
 
   if (spawnEngines) {
-    for (const entry of withRelayHome(() => listProjects())) {
-      startEngine(entry);
+    const initialListed = withRelayHome(() => listProjects());
+    if (initialListed.length > 0) {
+      for (const entry of initialListed) {
+        startEngine(entry);
+      }
+    } else {
+      startEngine(null);
     }
   }
 
@@ -989,9 +1057,11 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     if (!engine) {
       return;
     }
-    const listed = withRelayHome(() => listProjects());
-    if (!activePreviewProjectId || !listed.some((p) => p.id === activePreviewProjectId)) {
-      activePreviewProjectId = projectIdTarget;
+    if (projectIdTarget !== GLOBAL_ENGINE_ID) {
+      const listed = withRelayHome(() => listProjects());
+      if (!activePreviewProjectId || !listed.some((p) => p.id === activePreviewProjectId)) {
+        activePreviewProjectId = projectIdTarget;
+      }
     }
     client.mainPortId = openVirtualPort(engine, (data) => {
       if (!client.ws.closed) {
@@ -1404,6 +1474,114 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         return;
       }
 
+      if (url.pathname === '/api/logs' && req.method === 'GET') {
+        const source = url.searchParams.get('source') === 'project' ? 'project' : 'server';
+        const requestedLines = Number(url.searchParams.get('lines') ?? '200');
+        const limit = Number.isFinite(requestedLines) ? Math.max(10, Math.min(500, Math.floor(requestedLines))) : 200;
+        if (source === 'server') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: true, source: 'server', lines: serverLogRing.slice(-limit) }));
+          return;
+        }
+        const pid = (url.searchParams.get('projectId') ?? '').trim();
+        const listed = withRelayHome(() => listProjects());
+        const target = pid ? listed.find((p) => p.id === pid) : listed[0];
+        const logFile = target
+          ? path.join(withRelayHome(() => projectHome(target.id)), 'relay.log')
+          : path.join(homeDir, 'global', 'relay.log');
+        const lines = readTailLines(logFile, limit);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, source: 'project', projectId: target?.id ?? null, projectName: target?.name ?? 'global', lines }));
+        return;
+      }
+
+      if (url.pathname === '/api/projects/browse' && req.method === 'GET') {
+        const rel = url.searchParams.get('path') ?? '';
+        const addedRoots = new Set(withRelayHome(() => listProjects()).map((p) => p.root));
+        const browsed = browseProjectsDir(projectsRoot(), rel, addedRoots);
+        if (!browsed.ok) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: browsed.error }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, ...browsed.result }));
+        return;
+      }
+
+      if (url.pathname === '/api/projects/mkdir' && req.method === 'POST') {
+        if (req.headers['x-relay-action'] !== '1') {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: 'Missing X-Relay-Action header.' }));
+          return;
+        }
+        const body = await readJsonBody(req);
+        const parentRel = typeof body?.parentRel === 'string' ? body.parentRel : '';
+        const name = typeof body?.name === 'string' ? body.name : '';
+        const created = createJailedFolder(projectsRoot(), parentRel, name);
+        if (!created.ok) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: created.error }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, fullPath: created.fullPath, relPath: created.relPath }));
+        return;
+      }
+
+      if (url.pathname === '/api/projects/clone' && req.method === 'POST') {
+        if (req.headers['x-relay-action'] !== '1') {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: 'Missing X-Relay-Action header.' }));
+          return;
+        }
+        const body = await readJsonBody(req);
+        const repoInput = typeof body?.url === 'string' ? body.url : '';
+        const folderName = typeof body?.folderName === 'string' ? body.folderName : '';
+        const parsedTarget = parseGitHubCloneTarget(repoInput, folderName);
+        if (!parsedTarget.ok) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: parsedTarget.error }));
+          return;
+        }
+        const rootDir = projectsRoot();
+        const targetDir = path.join(rootDir, parsedTarget.folderName);
+        if (fs.existsSync(targetDir)) {
+          res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: `Folder "${parsedTarget.folderName}" already exists in Development. Pick another name or add it from Browse.` }));
+          return;
+        }
+        log('info', 'cloning GitHub repository', { url: parsedTarget.cloneUrl, target: targetDir });
+        try {
+          await execFileAsync('git', ['clone', '--', parsedTarget.cloneUrl, targetDir], {
+            timeout: 180_000,
+            maxBuffer: 8 * 1024 * 1024,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+          });
+        } catch (err) {
+          try {
+            fs.rmSync(targetDir, { recursive: true, force: true });
+          } catch {
+            // ignore cleanup error
+          }
+          const stderr = typeof (err as { stderr?: unknown })?.stderr === 'string' ? (err as { stderr: string }).stderr.trim() : '';
+          const msg = stderr || (err instanceof Error ? err.message : 'git clone failed.');
+          log('warn', 'git clone failed', { url: parsedTarget.cloneUrl, message: msg.slice(0, 300) });
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: msg.slice(0, 400) }));
+          return;
+        }
+        const added = addProjectFolder(targetDir);
+        if (!added.ok) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: added.problem }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, project: added.entry, url: `/p/${encodeURIComponent(added.entry.id)}` }));
+        return;
+      }
+
       if (url.pathname === '/api/server/update' && req.method === 'POST') {
         if (req.headers['x-relay-action'] !== '1') {
           res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -1805,9 +1983,14 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     if (spawnEngines) {
       startEngine(entry, fresh);
       for (const client of clients) {
-        if (!client.mainPortId) {
+        if (!client.mainPortId || client.mainProjectId === GLOBAL_ENGINE_ID) {
           attachClientMain(client, entry.id);
         }
+      }
+      const globalEng = engines.get(GLOBAL_ENGINE_ID);
+      if (globalEng) {
+        engines.delete(GLOBAL_ENGINE_ID);
+        void stopEngineChild(globalEng);
       }
     }
     if (!activePreviewProjectId) {

@@ -9,6 +9,7 @@ import { createNodeIpcParentPort, type VirtualPortEnvelope } from '../app/engine
 import { createCfAccessVerifier } from '../server/cfAccess';
 import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp, stripSensitiveCookies } from '../server/previewProxy';
 import { startRelayServer } from '../server/server';
+import { parseGitHubCloneTarget } from '../server/projectsFs';
 import { acceptKey, upgradeWebSocket } from '../server/ws';
 
 /** Encodes a masked client-to-server RFC 6455 frame for testing. */
@@ -615,6 +616,118 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       if (homeAdded.ok) {
         assert.equal(homeAdded.entry.root, path.resolve(os.homedir()));
       }
+    } finally {
+      if (srv) {
+        await srv.close();
+      }
+      if (prevRelayHome === undefined) {
+        delete process.env.RELAY_HOME;
+      } else {
+        process.env.RELAY_HOME = prevRelayHome;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('parseGitHubCloneTarget validates GitHub URLs and rejects traversal or non-GitHub targets', () => {
+    const https = parseGitHubCloneTarget('https://github.com/Shepless/relay');
+    assert.equal(https.ok, true);
+    if (https.ok) {
+      assert.equal(https.cloneUrl, 'https://github.com/Shepless/relay.git');
+      assert.equal(https.folderName, 'relay');
+    }
+
+    const ssh = parseGitHubCloneTarget('git@github.com:Shepless/argus.git', 'argus-dev');
+    assert.equal(ssh.ok, true);
+    if (ssh.ok) {
+      assert.equal(ssh.cloneUrl, 'https://github.com/Shepless/argus.git');
+      assert.equal(ssh.folderName, 'argus-dev');
+    }
+
+    const short = parseGitHubCloneTarget('Shepless/iptv');
+    assert.equal(short.ok, true);
+    if (short.ok) {
+      assert.equal(short.cloneUrl, 'https://github.com/Shepless/iptv.git');
+      assert.equal(short.folderName, 'iptv');
+    }
+
+    assert.equal(parseGitHubCloneTarget('https://evil.example.com/a/b').ok, false);
+    assert.equal(parseGitHubCloneTarget('file:///etc/passwd').ok, false);
+    assert.equal(parseGitHubCloneTarget('--upload-pack=sh').ok, false);
+    assert.equal(parseGitHubCloneTarget('Shepless/relay', '../escape').ok, false);
+    assert.equal(parseGitHubCloneTarget('Shepless/relay', '-bad').ok, false);
+  });
+
+  test('/api/projects/browse, /api/projects/mkdir, and /api/logs enforce Development jail and CSRF header', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-browse-'));
+    const relayHome = path.join(tmp, 'home');
+    const devRoot = path.join(tmp, 'Development');
+    const outsideDir = path.join(tmp, 'outside');
+    const gitProj = path.join(devRoot, 'demo-app');
+    fs.mkdirSync(relayHome, { recursive: true });
+    fs.mkdirSync(path.join(gitProj, '.git'), { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(devRoot, 'escape-link'));
+
+    const prevRelayHome = process.env.RELAY_HOME;
+    process.env.RELAY_HOME = relayHome;
+    let srv: Awaited<ReturnType<typeof startRelayServer>> | undefined;
+    try {
+      srv = await startRelayServer({
+        host: '127.0.0.1',
+        port: 0,
+        installRoot: tmp,
+        relayHome,
+        projectsRoot: devRoot,
+        spawnEngines: false,
+        log: () => undefined,
+      });
+
+      const base = `http://127.0.0.1:${srv.port}`;
+
+      // Browse root lists demo-app (git) and hides symlink escaping outside Development
+      const b1 = (await (await fetch(`${base}/api/projects/browse`)).json()) as {
+        ok: boolean;
+        entries: { name: string; isGit: boolean; added: boolean }[];
+      };
+      assert.equal(b1.ok, true);
+      assert.deepEqual(
+        b1.entries.map((e) => ({ name: e.name, isGit: e.isGit, added: e.added })),
+        [{ name: 'demo-app', isGit: true, added: false }],
+      );
+
+      // Traversal & symlink escape attempts are rejected with 400
+      assert.equal((await fetch(`${base}/api/projects/browse?path=..`)).status, 400);
+      assert.equal((await fetch(`${base}/api/projects/browse?path=/etc`)).status, 400);
+      assert.equal((await fetch(`${base}/api/projects/browse?path=escape-link`)).status, 400);
+
+      // mkdir requires X-Relay-Action: 1 and blocks traversal
+      const noHdr = await fetch(`${base}/api/projects/mkdir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'fresh' }),
+      });
+      assert.equal(noHdr.status, 403);
+
+      const mkOk = await fetch(`${base}/api/projects/mkdir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+        body: JSON.stringify({ name: 'fresh-app' }),
+      });
+      assert.equal(mkOk.status, 200);
+      assert.equal(fs.existsSync(path.join(devRoot, 'fresh-app')), true);
+
+      const mkBad = await fetch(`${base}/api/projects/mkdir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+        body: JSON.stringify({ name: '../nope' }),
+      });
+      assert.equal(mkBad.status, 400);
+
+      // /api/logs returns server ring buffer lines
+      const logsRes = (await (await fetch(`${base}/api/logs?source=server&lines=50`)).json()) as { ok: boolean; lines: string[] };
+      assert.equal(logsRes.ok, true);
+      assert.ok(logsRes.lines.some((l) => l.includes('listening')));
     } finally {
       if (srv) {
         await srv.close();

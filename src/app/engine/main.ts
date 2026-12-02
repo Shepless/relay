@@ -37,6 +37,7 @@ import { watchReadings } from './readings';
 import { EngineTestSlots } from './testSlots';
 import { addingHost, addingRequests } from '../../plan/adding';
 import { resolveParentPort, type MessagePortLike } from './parentTransport';
+import { relayDir } from '../../utils/RelayHome';
 
 /**
  * Relay's engine as its own process (docs/plans/relay-app.md, A.1 and A.2): started by the app's main process as
@@ -267,9 +268,128 @@ parent?.on('message', (event) => {
   }
 });
 
+const reportPhase = (phase: string) => parent?.postMessage({ type: 'engine', state: 'starting', phase });
+
+async function startGlobalOnlyEngine(): Promise<void> {
+  const globalHome = path.join(relayDir(), 'global');
+  fs.mkdirSync(globalHome, { recursive: true });
+  const projectLog = logTo(path.join(globalHome, 'relay.log'));
+  log = projectLog;
+  reportPhase('Opening global settings…');
+  const settings = new SettingsFiles(path.join(globalHome, 'settings.json'), () => projectLog.info('app.settings_changed'));
+  settings.watch();
+  const themeNow = (): Theme => ((THEMES as readonly unknown[]).includes(settings.value('theme')) ? (settings.value('theme') as Theme) : 'original');
+  const prefsNow = () => ({ theme: themeNow(), startAtLogin: settings.value('startAtLogin') !== false, notify: settings.value('notify') !== false });
+  const installRoot = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
+  const appSetting = (key: string) => settings.value(key);
+  useWorkspace({ folders: () => [], setting: appSetting, onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
+  installBuiltins(installRoot);
+
+  reportPhase('Starting AI tool runtime…');
+  const runtime: Runtime = new Runtime({
+    ...runtimeDeps(
+      {
+        storePath: path.join(globalHome, 'relay.db'),
+        log: projectLog,
+        version: process.env.RELAY_APP_VERSION ?? '0.0.0',
+        installRoot,
+        settings: readSettings((key) => appSetting(key)),
+        quiet: process.env.RELAY_NO_PROBE === '1',
+      },
+      () => runtime,
+    ),
+    ...(parent ? { testSlots } : {}),
+  });
+  runtime.shareReading = (reading) => parent?.postMessage({ type: 'reading', reading });
+  takeReading = (reading) => runtime.takeReading(reading);
+  await runtime.start();
+
+  const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
+  const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
+  const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
+  const env = engineHostEnv('', runtime, settings, out, questions, globalHome, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
+  const subs = subscriptionsHost(env, runtime, () => tell('subs'));
+  const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
+  const readings = watchReadings({
+    reader: () => reader,
+    working: () => 0,
+    readUsage: () => void runtime.readUsage(),
+    readModels: () => void subs.readModels(),
+    modelsReadAt: () => runtime.offeredAt(),
+  });
+  env.onDispose(() => readings.stop());
+  readNow = () => readings.madeReader();
+  if (reader) {
+    readings.madeReader();
+  }
+  attend = (on) => readings.attend(on);
+  wantModels = () => readings.modelsWanted();
+
+  screenHandlers = {
+    'host.theme.get': async () => ({ theme: themeNow() }),
+    'host.theme.set': async ({ theme }: { theme: Theme }) => {
+      settings.write('theme', theme);
+      return {};
+    },
+    'host.app.get': async () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }),
+    'host.app.set': async ({ startAtLogin, notify }: { startAtLogin?: boolean; notify?: boolean }) => {
+      if (typeof startAtLogin === 'boolean') {
+        settings.write('startAtLogin', startAtLogin);
+      }
+      if (typeof notify === 'boolean') {
+        settings.write('notify', notify);
+      }
+      return { problem: null };
+    },
+    'host.window.get': async () => ({ show: null, showFile: null }),
+    'host.window.full': async () => ({ problem: null }),
+    'host.subs.get': async () => subs.get(),
+    'host.subs.add': async () => ({ problem: await subs.add() }),
+    'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
+    'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
+    'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
+    'host.subs.edit': async () => (await subs.edit(), {}),
+    'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),
+    'host.team.get': async () => team.get(),
+    'host.team.read': async ({ name, scope }: { name: string; scope: Parameters<typeof team.read>[1] }) => team.read(name, scope),
+    'host.team.save': async (save: Parameters<typeof team.save>[0]) => team.save(save),
+    'host.team.remove': async ({ name, scope }: { name: string; scope: Parameters<typeof team.remove>[1] }) => team.remove(name, scope),
+    'host.team.reset': async ({ name }: { name: string }) => team.reset(name),
+  };
+
+  const prefs = () => JSON.stringify(prefsNow());
+  let told = prefs();
+  parent?.postMessage({ type: 'prefs', ...prefsNow() });
+  settings.onChange(() => {
+    if (prefs() !== told) {
+      told = prefs();
+      parent?.postMessage({ type: 'prefs', ...prefsNow() });
+    }
+  });
+
+  views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
+  views.setShown(windowShown);
+  runtime.onChange((event) => views?.changed(event));
+
+  quit = async () => {
+    questions.cancelAll();
+    views?.dispose();
+    env.dispose();
+    settings.close();
+    await runtime.shutdown();
+    projectLog.close();
+  };
+  ready(runtime);
+  parent?.postMessage({ type: 'engine', state: 'ready', global: true });
+}
+
 async function main(): Promise<void> {
-  const entry = pickProject();
+  const entry = process.env.RELAY_APP_GLOBAL_ONLY === '1' ? undefined : pickProject();
   if (!entry) {
+    if (process.env.RELAY_APP_GLOBAL_ONLY === '1') {
+      await startGlobalOnlyEngine();
+      return;
+    }
     parent?.postMessage({ type: 'engine', state: 'no_project' });
     return;
   }
@@ -282,6 +402,7 @@ async function main(): Promise<void> {
   const home = projectHome(entry.id);
   const projectLog = logTo(path.join(home, 'relay.log'));
   log = projectLog;
+  reportPhase('Preparing project records…');
   const imported = importVsCodeSettings();
   if (imported) {
     projectLog.info('app.settings_imported', { keys: imported.length });
@@ -319,6 +440,7 @@ async function main(): Promise<void> {
   }
   const settings = new SettingsFiles(path.join(recordsDir, 'settings.json'), () => projectLog.info('app.settings_changed'));
   settings.watch();
+  reportPhase('Opening project store…');
   const store = prepareStore(entry);
   if (store.copiedFrom) {
     projectLog.info('app.store_copied', { from: store.copiedFrom });
@@ -378,6 +500,7 @@ async function main(): Promise<void> {
   if (back.restored.length || back.problems.length) {
     projectLog.info('app.kept_restored', back);
   }
+  reportPhase('Starting runtime & services…');
   await runtime.start();
   // The new core (docs/plans/relay-core.md): on for a project added to Relay from now on, off for one Relay already
   // had, until the owner says otherwise in Settings › General. Said once; never changed here after
@@ -416,6 +539,7 @@ async function main(): Promise<void> {
   // (an agent about to start an installed app: the same words as its card in the chat, as a toast in the window)
   runtime.onHeadsUp(({ text }) => toWindows({ type: 'say', text }));
   const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
+  reportPhase('Loading project plan & repository…');
   const plan = createPlan(env, runtime, () => tell('plan'), projectLog);
   // The plan of a project on the new core is kept in Relay's store: brought over once, here or when the new core is
   // turned on, and only when the store reads exactly as its files do (`PlanStore.move`)

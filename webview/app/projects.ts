@@ -11,6 +11,8 @@ export interface ProjectRow {
   name: string;
   root: string;
   up: boolean;
+  /** Live startup/onboarding phase while `up` is false (e.g. "Starting runtime…"). */
+  startingPhase?: string | null;
   /** How many things need the owner in it; null until its engine has said. */
   needs: number | null;
   /** Of which kinds (src/shared/needs.ts, NeedKind). */
@@ -33,6 +35,8 @@ interface ProjectsApi {
   on(handler: (value: unknown) => void): () => void;
   switchTo(to: string, open?: string): void;
   add(): void;
+  /** Adds a specific folder path directly (used by the web Add Project modal). */
+  addFolder?(folder: string): void;
   /** Adds a removed project's folder again: its kept data is found by the folder. */
   addAgain?(root: string): void;
   line(id: string): RelayAppApi;

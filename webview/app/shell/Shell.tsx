@@ -26,9 +26,9 @@ import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { ClockProvider, useClock } from '../ui';
-import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
+import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding, type SettingsTab } from './Sections';
 import { NeedPage, Num, SLICE_TABS, SliceCard, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
-import { PaneBar, SlideOver, openDetail, type DetailTarget } from '../kit';
+import { PaneBar, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
 import { RoadmapMap } from './Roadmap';
 import { Board, type BoardOutcome } from './Board';
 import { homeActions } from './Home';
@@ -42,6 +42,7 @@ import { AllHome } from './AllHome';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
 import { RemoveDrawer } from './Remove';
+import { AddProjectModal } from './AddProjectModal';
 import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
 import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, tagOf, worksOn, type SliceEntry } from './model';
 import type { ReplyLink } from '../../../src/shared/touched';
@@ -410,6 +411,18 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // waits on the owner, proves it (until they leave that page) or shows what failed (`addingShown`)
   const adding = useView<HostResult<'host.adding.get'>>(bridge, every ? 'none' : 'adding');
   const [leftAdding, setLeftAdding] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
+  const isWeb = typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
+  useEffect(() => {
+    const onOpenAdd = () => setAddModalOpen(true);
+    window.addEventListener('relay:open-add-project', onOpenAdd);
+    return () => window.removeEventListener('relay:open-add-project', onOpenAdd);
+  }, []);
+  const openServerLogs = useCallback(() => {
+    setSettingsTab('logs');
+    setPlace((current) => go.section(current, 'settings'));
+  }, []);
   const addingAct = useCallback((action: AddingAction, input?: { start?: string; stop?: string; url?: string; command?: string }) => bridge.host('host.adding.act', { action, ...input }).then((answer) => (feedback.tell(answer), answer)), [bridge]);
   const setup = useSetup(bridge, place.section === 'settings' || !isInApp);
   const currentProjectRow = projects?.projects.find((row) => row.id === projectId);
@@ -771,7 +784,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} />;
       }
       if (place.section === 'settings') {
-        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} onRemove={projectId ? () => openRemoving(projectId) : undefined}
+        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} projectId={projectId} initialTab={settingsTab} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} onRemove={projectId ? () => openRemoving(projectId) : undefined}
         />;
       }
       const nothing: Partial<Record<Section, string>> = {
@@ -942,7 +955,31 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   ) : every && place.section === 'slices' ? (
     <AllHome rows={projects?.projects ?? []} feedback={feedback} onOpen={(id, at) => switchTo(id, at)} onAdd={() => projectsApi()?.add()} />
   ) : !plan.plan ? (
-    <p className="rl-muted rl-mid">Loading…</p>
+    currentProjectRow && (!currentProjectRow.up || currentProjectRow.problem) ? (
+      <div className="rl-starting">
+        {currentProjectRow.problem ? (
+          <>
+            <b>{projectName ?? 'Project'} could not start</b>
+            <p className="rl-muted">{currentProjectRow.problem}</p>
+          </>
+        ) : (
+          <>
+            <div className="k-line">
+              <Spinner label="Starting" />
+              <b>Setting up {projectName ?? 'project'}…</b>
+            </div>
+            <p className="rl-muted">{currentProjectRow.startingPhase || 'Starting project engine…'}</p>
+          </>
+        )}
+        {isWeb ? (
+          <Button variant="link" onClick={openServerLogs}>
+            View server logs
+          </Button>
+        ) : null}
+      </div>
+    ) : (
+      <p className="rl-muted rl-mid">Loading…</p>
+    )
   ) : place.section === 'slices' ? (
     <ProjectPage
       project={{ id: projectId ?? projectName ?? 'project', name: projectName ?? 'Your project', root: projectRoot ?? undefined }}
@@ -1057,6 +1094,19 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           onSlice={(specPath) => (setFileOpen(null), open({ kind: 'slice', specPath, tab: 'steps' }))}
           onClose={() => setFileOpen(null)}
           onFile={(path, from) => setFileOpen({ path, ...from, at: Date.now() })}
+        />
+      ) : null}
+      {addModalOpen ? (
+        <AddProjectModal
+          onClose={() => setAddModalOpen(false)}
+          onSelectFolder={(fullPath) => {
+            setAddModalOpen(false);
+            projectsApi()?.addFolder?.(fullPath);
+          }}
+          onCloned={(url) => {
+            setAddModalOpen(false);
+            location.assign(url);
+          }}
         />
       ) : null}
     </>

@@ -375,7 +375,7 @@
   box-shadow: var(--r-lift), var(--r-hi);
 }
 /* (the page's content reads as a column, centred in the floating page; its bar spans it; a chat, a file or a map fill it) */
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre:not(.rl-centre-fill) > :not(.k-pagebar) {
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre:not(.rl-centre-fill) > :not(.k-pagebar):not(.k-slide) {
   width: 100%;
   max-width: 860px;
   align-self: center;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { sizeSaid, type RemovalView, type RemoveData, type RemoveWork } from '../../../src/shared/removal';
 import type { Bridge } from '../bridge';
@@ -68,7 +68,15 @@ export function RemoveChoices({ view, problem, onClose, onGo, initial }: { view:
   const [data, setData] = useState<RemoveData>(initial?.data ?? 'keep');
   const [typed, setTyped] = useState(initial?.typed ?? '');
   const [busy, setBusy] = useState(false);
+  const typeBox = useRef<HTMLDivElement>(null);
+  const typeInput = useRef<HTMLInputElement>(null);
   const del = data === 'delete';
+  useEffect(() => {
+    if (del) {
+      typeBox.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      typeInput.current?.focus({ preventScroll: true });
+    }
+  }, [del]);
   const built = view.unfinished.filter((one) => one.kind === 'built').map((one) => one.where);
   const all = view.unfinished.map((one) => one.where);
   const rest = view.unfinished.filter((one) => one.kind !== 'built').map((one) => one.where);
@@ -153,11 +161,11 @@ export function RemoveChoices({ view, problem, onClose, onGo, initial }: { view:
                 <Choice on={del} onPick={() => pickData('delete')} title="Delete Relay’s data too" says={`Cannot be undone. The plan, the chats and the history are gone for good. With the build copies, ${sizeSaid(sizes.total)} is freed.`} />
               </div>
               {del ? (
-                <div className="rm-type">
+                <div className="rm-type" ref={typeBox}>
                   <label htmlFor="rm-type">
                     Type <b>{view.name}</b> to delete Relay’s data for it
                   </label>
-                  <input className="k-input" id="rm-type" type="text" autoComplete="off" spellCheck={false} placeholder={view.name} value={typed} onChange={(event) => setTyped(event.target.value)} />
+                  <input ref={typeInput} className="k-input" id="rm-type" type="text" autoComplete="off" spellCheck={false} placeholder={view.name} value={typed} onChange={(event) => setTyped(event.target.value)} />
                 </div>
               ) : null}
             </div>

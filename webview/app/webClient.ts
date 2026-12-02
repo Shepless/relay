@@ -739,7 +739,9 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         location.assign(to === 'all' ? `/all${query}` : `/p/${encodeURIComponent(to)}${query}`);
       },
       add() {
-        const folder = window.prompt('Enter the project folder path on the server (e.g. ~/Development/relay or /home/relay/Development/relay):');
+        window.dispatchEvent(new CustomEvent('relay:open-add-project'));
+      },
+      addFolder(folder: string) {
         if (folder && folder.trim()) {
           sendRaw({ ch: 'projects:add', folder: folder.trim() });
         }
