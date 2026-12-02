@@ -107,3 +107,9 @@ flowchart LR
    - `<600 px` 3-tab mobile shell + PWA manifest/service worker + iOS Web Push.
    - `'registry'` release recipe in `src/runtime/release/` (git backup push + local Docker build & push to `10.99.0.1:5000` + 1-click tag rollback).
    - Pilot with `iptv` or `docker-manager` first; keep `argus` untouched until proven rock-solid.
+
+---
+
+## Future Ideas (Parked)
+
+- **Dual-Mode Client (`Local` ↔ `Remote`) + LAN Auto-Discovery:** Allow `Relay.app` to switch between self-contained local mode and remote server mode via a unified transport adapter in Settings, discover local Relay servers over Bonjour/mDNS (`_relay._tcp`), and provide an explicit atomic project handover flow (`Move to Server` / `Move to Mac` — git + `relay.db` snapshot) without two-way SQLite sync. Parked until the core 24/7 remote server is live and proven.
