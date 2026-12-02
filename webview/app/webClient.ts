@@ -34,6 +34,7 @@ export function tagSendRequest(message: unknown, nextId: () => string): unknown 
 /** Server status payload returned by `GET /api/server/status`. */
 export interface ServerStatusData {
   version: string;
+  assetTag?: string;
   hostname?: string;
   uptimeSec: number;
   enginesUp: number;
@@ -185,9 +186,22 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     banner.textContent = text;
   };
 
-  const triggerReload = (bannerText: string) => {
+  const RELOAD_GUARD_KEY = 'relay.web.lastReload';
+  const triggerReload = (bannerText: string, reasonKey?: string) => {
     if (reloading) {
       return;
+    }
+    try {
+      const prevRaw = sessionStorage.getItem(RELOAD_GUARD_KEY);
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw) as { key?: string; at?: number };
+        if (typeof prev.at === 'number' && Date.now() - prev.at < 8_000 && (!reasonKey || prev.key === reasonKey)) {
+          return;
+        }
+      }
+      sessionStorage.setItem(RELOAD_GUARD_KEY, JSON.stringify({ key: reasonKey ?? bannerText, at: Date.now() }));
+    } catch {
+      // sessionStorage unavailable
     }
     reloading = true;
     showBanner(bannerText);
@@ -399,12 +413,13 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         if (!data) {
           return null;
         }
-        if (knownVersion && data.version && data.version !== knownVersion) {
-          triggerReload('Relay updated · reloading…');
+        const incomingTag = data.assetTag || data.version;
+        if (knownVersion && incomingTag && incomingTag !== knownVersion) {
+          triggerReload('Relay updated · reloading…', incomingTag);
           return data;
         }
-        if (!knownVersion && data.version) {
-          knownVersion = data.version;
+        if (!knownVersion && incomingTag) {
+          knownVersion = incomingTag;
         }
         serverStatus = data;
         if (data.updater?.lastResult !== undefined) {
@@ -609,7 +624,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
           const incomingTag = typeof parsed.assetTag === 'string' ? parsed.assetTag : typeof parsed.version === 'string' ? parsed.version : null;
           if (incomingTag) {
             if (knownVersion && incomingTag !== knownVersion) {
-              triggerReload('Relay updated · reloading…');
+              triggerReload('Relay updated · reloading…', incomingTag);
               return;
             }
             if (!knownVersion) {
