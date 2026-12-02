@@ -20,7 +20,7 @@ import { watchGit } from './gitWatch';
 import type { ViewHub } from '../../runtime/views/ViewHub';
 import { healthHost, slowPress, slowRequest } from '../../plan/health';
 import { knowledgeHost } from '../../plan/knowledge';
-import { screenRequests } from '../../plan/screenRequests';
+import { globalScreenHandlers, screenRequests } from '../../plan/screenRequests';
 import { subscriptionsHost } from '../../plan/subscriptions';
 import { teamHost } from '../../plan/team';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
@@ -343,18 +343,7 @@ async function startGlobalOnlyEngine(): Promise<void> {
     },
     'host.window.get': async () => ({ show: null, showFile: null }),
     'host.window.full': async () => ({ problem: null }),
-    'host.subs.get': async () => subs.get(),
-    'host.subs.add': async () => ({ problem: await subs.add() }),
-    'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
-    'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
-    'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
-    'host.subs.edit': async () => (await subs.edit(), {}),
-    'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),
-    'host.team.get': async () => team.get(),
-    'host.team.read': async ({ name, scope }: { name: string; scope: Parameters<typeof team.read>[1] }) => team.read(name, scope),
-    'host.team.save': async (save: Parameters<typeof team.save>[0]) => team.save(save),
-    'host.team.remove': async ({ name, scope }: { name: string; scope: Parameters<typeof team.remove>[1] }) => team.remove(name, scope),
-    'host.team.reset': async ({ name }: { name: string }) => team.reset(name),
+    ...globalScreenHandlers({ env, subs, team }),
   };
 
   const prefs = () => JSON.stringify(prefsNow());

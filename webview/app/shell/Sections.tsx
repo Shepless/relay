@@ -27,6 +27,7 @@ import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
 import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs } from '../kit';
 import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
+import { hostCapabilities } from '../hostCapabilities';
 import { Feedback, useFeedback } from '../feedback';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
@@ -505,7 +506,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
       ? void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs()))
       : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
   const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
-  const isWeb = typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
+  const caps = hostCapabilities();
   const [chosenTab, setTab] = useState<SettingsTab | undefined>(initialTab);
   useEffect(() => {
     if (initialTab) {
@@ -576,7 +577,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
         </div>
       ) : null}
       <div className="k-tabs" role="tablist">
-        {SETTINGS_TABS.filter(([id]) => (id !== 'general' || theme !== null) && (id !== 'logs' || isWeb)).map(([id, label]) => (
+        {SETTINGS_TABS.filter(([id]) => (id !== 'general' || theme !== null) && (id !== 'logs' || caps.hasServerLogs)).map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
             {label}
           </button>
@@ -585,11 +586,11 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
       {tab === 'general' && theme !== null ? (
         // (the approved design: each setting one row, its name and help on the left and its control on the right)
         <div className="rl-narrowcol">
-          {!(typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1') && theme === undefined && !appPrefs ? (
+          {!caps.hasServerStatus && theme === undefined && !appPrefs ? (
             <p className="k-empty">Reading…</p>
           ) : (
             <Settings>
-              {typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1' ? (
+              {caps.hasServerStatus ? (
                 <ServerStatusRow />
               ) : appPrefs ? (
                 <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
@@ -632,7 +633,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
           )}
           <Feedback said={feedback.said} />
         </div>
-      ) : tab === 'logs' && isWeb ? (
+      ) : tab === 'logs' && caps.hasServerLogs ? (
         <ServerLogsTab projectId={projectId} />
       ) : tab === 'tests' ? (
         <TestsTab bridge={bridge} now={Date.now()} />
@@ -1063,7 +1064,7 @@ export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile,
   const name = file.split(/[\\/]/).pop() ?? file;
   const folder = folderOf(file, cwd ?? null);
   const act = (action: 'edit' | 'open' | 'reveal' | 'browser') => (setMenu(false), void bridge.host('host.viewer.act', { file, action, ...(sessionId ? { sessionId } : {}) }));
-  const isWeb = typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
+  const isWeb = hostCapabilities().isWeb;
   const page = !!found?.page || /\.html?$/i.test(name);
   const picture = /\.(png|jpe?g|gif|webp|svg|pdf)$/i.test(name);
   const offered: ({ label: string; run(): void } | null)[] = [

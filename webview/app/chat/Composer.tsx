@@ -7,6 +7,7 @@ import type { ChatStatus } from './model';
 import { Icon } from '../ui';
 import { droppedPaths } from '../links';
 import { useRecall } from './recall';
+import { hostCapabilities } from '../hostCapabilities';
 
 /** The choices kept in reach beside the message box, with the icon that says what each is. */
 
@@ -593,7 +594,7 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
     void bridge.host('host.attach', params).then((answer) => take(answer, successNote), () => take({ ok: false }));
   };
   const pick = () => {
-    if (typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1') {
+    if (hostCapabilities().usesBrowserFileUpload) {
       filePicker.current?.remove();
       const el = document.createElement('input');
       el.type = 'file';

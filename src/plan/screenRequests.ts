@@ -51,6 +51,40 @@ const BASELINE_NOTE = 'baseline:';
 /** The project-set-up things a note of `syncNotes` can be about: the first part of its id. */
 const SETUP_IDS: readonly string[] = setupItemSchema.shape.id.options;
 
+/** Global AI-subscription and agent-team handlers shared by both per-project engines and global-only server mode. */
+export function globalScreenHandlers({
+  env,
+  subs,
+  team,
+}: {
+  env: Pick<HostEnv, 'openToEdit'>;
+  subs: ReturnType<typeof subscriptionsHost>;
+  team: ReturnType<typeof teamHost>;
+}) {
+  return {
+    'host.subs.get': async () => subs.get(),
+    'host.subs.add': async () => ({ problem: await subs.add() }),
+    'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
+    'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
+    'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
+    'host.subs.edit': async () => (await subs.edit(), {}),
+    'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),
+    'host.team.get': async () => team.get(),
+    'host.team.read': async ({ name, scope }: { name: string; scope: EditScope }) => team.read(name, scope),
+    'host.team.save': async (save: AgentSave) => team.save(save),
+    'host.team.remove': async ({ name, scope }: { name: string; scope: EditScope }) => team.remove(name, scope),
+    'host.team.reset': async ({ name }: { name: string }) => team.reset(name),
+    'host.team.openFile': async ({ name, scope }: { name: string; scope: EditScope }) => {
+      const file = team.fileOf(name, scope);
+      if (file) {
+        // ("Edit the file": the one way into an agent's source)
+        await env.openToEdit(file);
+      }
+      return {};
+    },
+  };
+}
+
 /**
  * Whether a note is one `syncNotes` owns, and so may settle: a set-up note, the tests, release and baseline notes.
  * Every other note (the "What Relay did" note of adding a project, a line said once) is settled by whoever posted it.
@@ -375,26 +409,7 @@ export function screenRequests(parts: ScreenParts) {
     'host.knowledge.create': async () => ({ name: await knowledge.create() }),
     'host.knowledge.everyone': async ({ name, on }: { name: string; on: boolean }) => (knowledge.everyone(name, on), {}),
     'host.knowledge.open': async ({ name }: { name: string }) => (await knowledge.open(name), {}),
-    'host.subs.get': async () => subs.get(),
-    'host.subs.add': async () => ({ problem: await subs.add() }),
-    'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
-    'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
-    'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
-    'host.subs.edit': async () => (await subs.edit(), {}),
-    'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),
-    'host.team.get': async () => team.get(),
-    'host.team.read': async ({ name, scope }: { name: string; scope: EditScope }) => team.read(name, scope),
-    'host.team.save': async (save: AgentSave) => team.save(save),
-    'host.team.remove': async ({ name, scope }: { name: string; scope: EditScope }) => team.remove(name, scope),
-    'host.team.reset': async ({ name }: { name: string }) => team.reset(name),
-    'host.team.openFile': async ({ name, scope }: { name: string; scope: EditScope }) => {
-      const file = team.fileOf(name, scope);
-      if (file) {
-        // ("Edit the file": the one way into an agent's source)
-        await env.openToEdit(file);
-      }
-      return {};
-    },
+    ...globalScreenHandlers({ env, subs, team }),
     'host.health.get': async () => health.get(),
     'host.health.look': async () => health.look(),
     'host.health.copy': async () => (await health.copy(), {}),

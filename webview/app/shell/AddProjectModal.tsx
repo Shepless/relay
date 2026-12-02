@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, IconButton, Spinner } from '../kit';
+import { Button, Chip, IconButton, Spinner } from '../kit';
 
 interface BrowseEntry {
   name: string;
@@ -239,17 +239,17 @@ export function AddProjectModal({
         ) : (
           <div className="k-stack rl-addm-body">
             <div className="rl-addm-crumb">
-              <button type="button" className="rl-addm-crumb-btn" disabled={!rel || browseLoading} onClick={() => void loadDir('')}>
+              <Button variant="link" disabled={!rel || browseLoading} onClick={() => void loadDir('')}>
                 ~/Development
-              </button>
+              </Button>
               {crumbs.map((seg, i) => {
                 const target = crumbs.slice(0, i + 1).join('/');
                 return (
                   <span key={target} className="rl-addm-crumb-seg">
                     <span aria-hidden="true">/</span>
-                    <button type="button" className="rl-addm-crumb-btn" disabled={i === crumbs.length - 1 || browseLoading} onClick={() => void loadDir(target)}>
+                    <Button variant="link" disabled={i === crumbs.length - 1 || browseLoading} onClick={() => void loadDir(target)}>
                       {seg}
-                    </button>
+                    </Button>
                   </span>
                 );
               })}
@@ -294,8 +294,8 @@ export function AddProjectModal({
                   <div key={entry.relPath} className="rl-addm-row">
                     <button type="button" className="rl-addm-dir" onClick={() => void loadDir(entry.relPath)}>
                       <span className="rl-addm-name">{entry.name}</span>
-                      {entry.isGit ? <span className="rl-addm-badge">git</span> : null}
-                      {entry.added ? <span className="rl-addm-badge rl-addm-badge-on">Added</span> : null}
+                      {entry.isGit ? <Chip>git</Chip> : null}
+                      {entry.added ? <Chip tone="done">Added</Chip> : null}
                     </button>
                     <Button variant={entry.added ? 'secondary' : 'primary'} onClick={() => onSelectFolder(entry.fullPath)}>
                       {entry.added ? 'Open' : 'Add'}

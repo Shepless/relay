@@ -1,13 +1,27 @@
 /**
- * Browser WebSocket transport for `relay-server` (Phase 1): installs `window.relayApp` when Relay
- * is loaded in a regular browser or Home-Screen PWA (no Electron preload, no VS Code webview API).
- *
- * Uses one resilient WebSocket with exponential jittered backoff, wake-from-sleep ping probes,
- * automatic `watch` view re-subscription on reconnect, `clientRequestId` tagging + retry on
- * `session.send`, consolidated server update controller, and Web Push helpers.
+ * Browser WebSocket transport & host adapter for `relay-server`:
+ * - Installs `window.relayApp` over a single resilient WebSocket with exponential jittered backoff,
+ *   wake-from-sleep ping probes, automatic `watch` flushing on initial open & reconnect, and
+ *   `clientRequestId` tagging + retry on `session.send`.
+ * - Delegates server status/updates to `web/serverUpdater.ts` and Web Push to `web/webPushClient.ts`.
+ * - Owns bundle-update reload detection in ONE place (`shell:hello` comparing `assetTag`).
  */
 
+import { hostCapabilities } from './hostCapabilities';
+import {
+  createServerUpdateController,
+  type ServerStatusData,
+  type WebServerUpdateSnapshot,
+  type WebUpdateController,
+  type WebUpdateShown,
+} from './web/serverUpdater';
+import { getWebPushState, subscribeWebPush, unsubscribeWebPush } from './web/webPushClient';
+
+export type { ServerStatusData, WebServerUpdateSnapshot, WebUpdateController, WebUpdateShown };
+export { getWebPushState, subscribeWebPush, unsubscribeWebPush };
+
 const STATE_KEY = 'relay.web.state';
+const RELOAD_GUARD_KEY = 'relay.web.lastReload';
 
 /** Pure helper computing jittered exponential reconnect delay (500ms .. 10s). */
 export function reconnectDelayMs(attempt: number, random = Math.random()): number {
@@ -29,45 +43,6 @@ export function tagSendRequest(message: unknown, nextId: () => string): unknown 
     }
   }
   return message;
-}
-
-/** Server status payload returned by `GET /api/server/status`. */
-export interface ServerStatusData {
-  version: string;
-  hostname?: string;
-  uptimeSec: number;
-  enginesUp: number;
-  projects: number;
-  freeDiskBytes: number | null;
-  updateAvailable?: boolean;
-  latestTag?: string | null;
-  updateInProgress?: boolean;
-  updater?: { lastResult?: { ok?: boolean; message?: string; rolledBack?: boolean } | null } | null;
-}
-
-/** Minimal update indicator shared with Electron's `Shell.tsx` footer/header bar. */
-export interface WebUpdateShown {
-  version: string;
-  waiting?: string;
-}
-
-/** Full server status & update state consumed by `Settings › Relay server`. */
-export interface WebServerUpdateSnapshot {
-  status: ServerStatusData | null;
-  checking: boolean;
-  updating: boolean;
-  note?: string;
-  lastResult: { ok?: boolean; message?: string; rolledBack?: boolean } | null;
-}
-
-/** Consolidated server update controller exposed on `window.relayApp.update`. */
-export interface WebUpdateController {
-  get(): WebUpdateShown | null;
-  on(handler: (value: WebUpdateShown | null) => void): () => void;
-  install(): Promise<{ ok: boolean; message?: string }>;
-  check(): Promise<ServerStatusData | null>;
-  status(): WebServerUpdateSnapshot;
-  onStatus(handler: (snap: WebServerUpdateSnapshot) => void): () => void;
 }
 
 const RETRYABLE_READ_REQUESTS = new Set([
@@ -127,10 +102,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     return false;
   }
   const win = window as unknown as { relayApp?: unknown; acquireVsCodeApi?: unknown };
-  if (win.relayApp || typeof win.acquireVsCodeApi === 'function') {
-    return false;
-  }
-  if (document.documentElement.dataset.relayWeb !== '1') {
+  if (win.relayApp || typeof win.acquireVsCodeApi === 'function' || !hostCapabilities().isWeb) {
     return false;
   }
 
@@ -151,6 +123,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
 
   let projectsValue: unknown = null;
   const projectHandlers = new Set<(value: unknown) => void>();
+  const addRequestHandlers = new Set<() => void>();
   const extraPorts = new Map<
     string,
     {
@@ -163,7 +136,8 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
 
   let state: unknown = (() => {
     try {
-      return JSON.parse(localStorage.getItem(STATE_KEY) ?? 'null');
+      const raw = localStorage.getItem(STATE_KEY);
+      return raw ? JSON.parse(raw) : null;
     } catch {
       return null;
     }
@@ -185,7 +159,6 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     banner.textContent = text;
   };
 
-  const RELOAD_GUARD_KEY = 'relay.web.lastReload';
   const triggerReload = (bannerText: string, reasonKey?: string) => {
     if (reloading) {
       return;
@@ -259,7 +232,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
 
   const MAX_OFFLINE_QUEUE = 50;
   const enqueue = (queue: unknown[], message: unknown) => {
-    // Watch frames are already replayed automatically from `watched` sets on reconnect
+    // Watch frames are flushed authoritatively from `watched` sets on every socket open
     if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'watch') {
       return;
     }
@@ -350,139 +323,9 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     }
   };
 
-  // Consolidated server status & self-update controller (shared by Shell footer/header + Settings › Relay server)
-  let updateState: WebUpdateShown | null = null;
-  let serverStatus: ServerStatusData | null = null;
-  let updateChecking = false;
-  let updateBusy = false;
-  let updateTriggered = false;
-  let updateNote: string | undefined;
-  let updateLastResult: { ok?: boolean; message?: string; rolledBack?: boolean } | null = null;
-  let updatePollTimer: ReturnType<typeof setTimeout> | null = null;
-  let activeCheck: Promise<ServerStatusData | null> | null = null;
-  const updateHandlers = new Set<(value: WebUpdateShown | null) => void>();
-  const statusHandlers = new Set<(snap: WebServerUpdateSnapshot) => void>();
-
-  const snapshotOf = (): WebServerUpdateSnapshot => ({
-    status: serverStatus,
-    checking: updateChecking,
-    updating: updateBusy || Boolean(serverStatus?.updateInProgress),
-    note: updateNote,
-    lastResult: updateLastResult,
+  const updateController = createServerUpdateController((text) => {
+    mainHandlers.forEach((h) => h({ type: 'say', text }));
   });
-
-  const notifyStatus = () => {
-    const snap = snapshotOf();
-    statusHandlers.forEach((h) => h(snap));
-  };
-
-  const setUpdateState = (next: WebUpdateShown | null) => {
-    const same = updateState?.version === next?.version && updateState?.waiting === next?.waiting;
-    if (same) {
-      return;
-    }
-    updateState = next;
-    updateHandlers.forEach((h) => h(next));
-  };
-
-  const clearUpdatePoll = () => {
-    if (updatePollTimer !== null) {
-      clearTimeout(updatePollTimer);
-      updatePollTimer = null;
-    }
-  };
-
-  const scheduleUpdatePoll = (delayMs: number) => {
-    clearUpdatePoll();
-    updatePollTimer = setTimeout(() => {
-      updatePollTimer = null;
-      void pollServerUpdate();
-    }, delayMs);
-  };
-
-  const pollServerUpdate = (): Promise<ServerStatusData | null> => {
-    if (activeCheck) {
-      return activeCheck;
-    }
-    updateChecking = true;
-    notifyStatus();
-    activeCheck = fetch('/api/server/status', { cache: 'no-store' })
-      .then((res) => (res.ok ? (res.json() as Promise<ServerStatusData>) : null))
-      .then((data) => {
-        if (!data) {
-          return null;
-        }
-        serverStatus = data;
-        if (data.updater?.lastResult !== undefined) {
-          updateLastResult = data.updater.lastResult ?? null;
-        }
-        if (data.updateInProgress) {
-          updateBusy = true;
-          updateTriggered = true;
-          setUpdateState({ version: data.latestTag || 'latest', waiting: 'Updating Relay…' });
-          scheduleUpdatePoll(4000);
-        } else {
-          clearUpdatePoll();
-          updateBusy = false;
-          updateTriggered = false;
-          if (data.updater?.lastResult?.ok === false && data.updater.lastResult.message) {
-            updateNote = data.updater.lastResult.message;
-          } else if (!data.updateAvailable) {
-            updateNote = undefined;
-          }
-          setUpdateState(data.updateAvailable ? { version: data.latestTag || 'latest' } : null);
-        }
-        return data;
-      })
-      .catch(() => {
-        if (updateTriggered) {
-          // Server is likely mid-restart: keep checking until it returns
-          scheduleUpdatePoll(3000);
-        }
-        return null;
-      })
-      .finally(() => {
-        activeCheck = null;
-        updateChecking = false;
-        notifyStatus();
-      });
-    return activeCheck;
-  };
-
-  const installServerUpdate = async (): Promise<{ ok: boolean; message?: string }> => {
-    if (updateBusy || serverStatus?.updateInProgress) {
-      return { ok: false, message: 'An update is already in progress.' };
-    }
-    updateBusy = true;
-    updateTriggered = true;
-    updateNote = 'Backing up relay.db and applying update…';
-    setUpdateState({ version: serverStatus?.latestTag || updateState?.version || 'latest', waiting: 'Updating Relay…' });
-    notifyStatus();
-    try {
-      const res = await fetch('/api/server/update', { method: 'POST', headers: { 'X-Relay-Action': '1' } });
-      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; rolledBack?: boolean };
-      if (!res.ok) {
-        const message = body.message || 'Relay update failed.';
-        updateBusy = false;
-        updateTriggered = false;
-        updateLastResult = { ok: false, message, ...(typeof body.rolledBack === 'boolean' ? { rolledBack: body.rolledBack } : {}) };
-        updateNote = message;
-        mainHandlers.forEach((h) => h({ type: 'say', text: message }));
-        notifyStatus();
-        void pollServerUpdate();
-        return { ok: false, message };
-      }
-      updateNote = body.message || 'Update started — reconnecting…';
-      notifyStatus();
-      scheduleUpdatePoll(3000);
-      return { ok: true, message: updateNote };
-    } catch {
-      updateNote = 'Server restarting — reconnecting automatically…';
-      notifyStatus();
-      scheduleUpdatePoll(3000);
-      return { ok: true, message: updateNote };
-    }
-  };
 
   const wsUrl = () => {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -549,11 +392,8 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       consecutiveFailures = 0;
       clearPongTimer();
       showBanner(null);
-      // Refresh server status immediately on open/reconnect (detects completed updates & clears stale progress)
-      void pollServerUpdate();
-      // Subscribe active views on EVERY open (initial connect AND reconnect): `enqueue()`
-      // intentionally skips `watch` frames so `mainWatched` / `port.watched` is the single
-      // source of truth whenever views are registered while the socket is still connecting.
+      void updateController.check();
+      // Subscribe active views on EVERY open (initial connect AND reconnect)
       for (const view of mainWatched) {
         sendRaw({ ch: 'main', data: { type: 'watch', view } });
       }
@@ -573,7 +413,6 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
           }
         }
       }
-      // Notify bridges to re-read open transcripts / non-view queries after wake or reconnect
       if (reconnecting) {
         mainHandlers.forEach((handler) => handler({ type: 'reconnected' }));
         for (const port of extraPorts.values()) {
@@ -582,7 +421,11 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       }
     };
 
+    let navigating = false;
     socket.onmessage = (event) => {
+      if (navigating) {
+        return;
+      }
       let parsed: Record<string, unknown>;
       try {
         parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
@@ -618,7 +461,9 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
             }
           }
         } else if (parsed.type === 'navigate' && typeof parsed.url === 'string' && parsed.url.startsWith('/') && !parsed.url.startsWith('//')) {
+          navigating = true;
           location.assign(parsed.url);
+          return;
         } else if (parsed.type === 'theme' && typeof parsed.theme === 'string') {
           document.documentElement.dataset.relayTheme = parsed.theme;
         } else if (parsed.type === 'openUrl' && typeof parsed.url === 'string') {
@@ -665,12 +510,11 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       try {
         socket.close();
       } catch {
-        // (close event triggers reconnect)
+        // close event triggers reconnect
       }
     };
   };
 
-  // Probe existing socket on device/tab wake (mobile OS offline flags frequently lie)
   const probeOnWake = () => {
     if (document.visibilityState === 'hidden') {
       return;
@@ -693,37 +537,21 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       try {
         ws?.close();
       } catch {
-        // (triggers reconnect)
+        // triggers reconnect
       }
     }, 4000);
   };
   document.addEventListener('visibilitychange', probeOnWake);
   window.addEventListener('online', probeOnWake);
 
-  // Register PWA service worker for offline shell caching & Web Push notifications
   if ('serviceWorker' in navigator) {
     void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
   }
 
-  void pollServerUpdate();
-  setInterval(() => void pollServerUpdate(), 5 * 60_000);
+  void updateController.check();
+  setInterval(() => void updateController.check(), 5 * 60_000);
 
   openSocket();
-
-  const updateController: WebUpdateController = {
-    get: () => updateState,
-    on(handler: (value: WebUpdateShown | null) => void) {
-      updateHandlers.add(handler);
-      return () => updateHandlers.delete(handler);
-    },
-    install: installServerUpdate,
-    check: pollServerUpdate,
-    status: snapshotOf,
-    onStatus(handler: (snap: WebServerUpdateSnapshot) => void) {
-      statusHandlers.add(handler);
-      return () => statusHandlers.delete(handler);
-    },
-  };
 
   win.relayApp = {
     postMessage(message: unknown) {
@@ -743,7 +571,11 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         location.assign(to === 'all' ? `/all${query}` : `/p/${encodeURIComponent(to)}${query}`);
       },
       add() {
-        window.dispatchEvent(new CustomEvent('relay:open-add-project'));
+        addRequestHandlers.forEach((fn) => fn());
+      },
+      onAddRequested(handler: () => void) {
+        addRequestHandlers.add(handler);
+        return () => addRequestHandlers.delete(handler);
       },
       addFolder(folder: string) {
         if (folder && folder.trim()) {
@@ -795,7 +627,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       try {
         localStorage.setItem(STATE_KEY, JSON.stringify(next));
       } catch {
-        // (optional persistence)
+        // optional persistence
       }
     },
   };
@@ -812,146 +644,4 @@ export function webUpdateController(): WebUpdateController | undefined {
     return api as WebUpdateController;
   }
   return undefined;
-}
-
-function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
-  const padded = base64Url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (base64Url.length % 4)) % 4);
-  const raw = atob(padded);
-  const bytes = new Uint8Array(new ArrayBuffer(raw.length));
-  for (let i = 0; i < raw.length; i++) {
-    bytes[i] = raw.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function sameBytes(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
-  if (!a || a.byteLength !== b.byteLength) {
-    return false;
-  }
-  const view = new Uint8Array(a);
-  for (let i = 0; i < view.length; i++) {
-    if (view[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function serviceWorkerReady(timeoutMs = 5000): Promise<ServiceWorkerRegistration> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Service worker is not ready yet. Reload and try again.')), timeoutMs);
-    navigator.serviceWorker.ready.then(
-      (reg) => {
-        clearTimeout(timer);
-        resolve(reg);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      },
-    );
-  });
-}
-
-/** Checks whether Web Push is supported & currently subscribed on this browser/device (verifying VAPID key match). */
-export async function getWebPushState(): Promise<{ supported: boolean; subscribed: boolean; permission: NotificationPermission | 'unsupported' }> {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-    return { supported: false, subscribed: false, permission: 'unsupported' };
-  }
-  try {
-    const reg = await serviceWorkerReady(5000);
-    const sub = await reg.pushManager.getSubscription();
-    if (!sub) {
-      return { supported: true, subscribed: false, permission: Notification.permission };
-    }
-    try {
-      const keyRes = await fetch('/api/push/key', { cache: 'no-store' });
-      if (keyRes.ok) {
-        const { publicKey } = (await keyRes.json()) as { publicKey?: string };
-        if (publicKey && sub.options?.applicationServerKey && !sameBytes(sub.options.applicationServerKey, base64UrlToUint8Array(publicKey))) {
-          return { supported: true, subscribed: false, permission: Notification.permission };
-        }
-      }
-    } catch {
-      // Offline or transient error: fall back to local subscription presence
-    }
-    return { supported: true, subscribed: true, permission: Notification.permission };
-  } catch {
-    return { supported: true, subscribed: false, permission: Notification.permission };
-  }
-}
-
-/** Subscribes this browser/device PWA to `relay-server` Web Push notifications. */
-export async function subscribeWebPush(): Promise<{ ok: boolean; message?: string }> {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-    return { ok: false, message: 'Web Push is not supported in this browser (install Relay as an app or enable browser notifications).' };
-  }
-  try {
-    const perm = await Notification.requestPermission();
-    if (perm !== 'granted') {
-      return { ok: false, message: 'Notification permission was not granted.' };
-    }
-    const keyRes = await fetch('/api/push/key', { cache: 'no-store' });
-    if (!keyRes.ok) {
-      return { ok: false, message: 'Could not read server push key.' };
-    }
-    const { publicKey } = (await keyRes.json()) as { publicKey?: string };
-    if (!publicKey) {
-      return { ok: false, message: 'Server push key is missing.' };
-    }
-    const appKey = base64UrlToUint8Array(publicKey);
-    const reg = await serviceWorkerReady(5000);
-    let sub = await reg.pushManager.getSubscription();
-    if (sub && sub.options?.applicationServerKey && !sameBytes(sub.options.applicationServerKey, appKey)) {
-      // Server VAPID key rotated: drop stale browser subscription and re-subscribe with current key
-      await sub.unsubscribe().catch(() => undefined);
-      sub = null;
-    }
-    if (!sub) {
-      sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: appKey,
-      });
-    }
-    const save = await fetch('/api/push/subscribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
-      body: JSON.stringify(sub.toJSON()),
-    });
-    if (!save.ok) {
-      const body = (await save.json().catch(() => ({}))) as { message?: string };
-      return { ok: false, message: body.message || 'Could not save push subscription.' };
-    }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : 'Could not enable push notifications.' };
-  }
-}
-
-/** Unsubscribes this browser/device from `relay-server` Web Push notifications. */
-export async function unsubscribeWebPush(): Promise<{ ok: boolean; message?: string }> {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-    return { ok: true };
-  }
-  try {
-    const reg = await serviceWorkerReady(5000);
-    const sub = await reg.pushManager.getSubscription();
-    if (sub) {
-      const endpoint = sub.endpoint;
-      await sub.unsubscribe();
-      try {
-        await fetch('/api/push/unsubscribe', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
-          body: JSON.stringify({ endpoint }),
-        });
-      } catch {
-        // Local browser subscription is already removed; server will prune dead endpoint automatically
-        return { ok: true, message: 'Push notifications disabled on this device.' };
-      }
-    }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : 'Could not unsubscribe.' };
-  }
 }

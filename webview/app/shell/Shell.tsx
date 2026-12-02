@@ -43,6 +43,7 @@ import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
 import { RemoveDrawer } from './Remove';
 import { AddProjectModal } from './AddProjectModal';
+import { hostCapabilities } from '../hostCapabilities';
 import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
 import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, tagOf, worksOn, type SliceEntry } from './model';
 import type { ReplyLink } from '../../../src/shared/touched';
@@ -413,12 +414,14 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const [leftAdding, setLeftAdding] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
-  const isWeb = typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
+  const caps = hostCapabilities();
+  useEffect(() => projectsApi()?.onAddRequested?.(() => setAddModalOpen(true)), []);
   useEffect(() => {
-    const onOpenAdd = () => setAddModalOpen(true);
-    window.addEventListener('relay:open-add-project', onOpenAdd);
-    return () => window.removeEventListener('relay:open-add-project', onOpenAdd);
-  }, []);
+    // Close the Remove drawer automatically if the targeted project disappears from the live project list
+    if (removing && projects && !projects.projects.some((row) => row.id === removing)) {
+      setRemoving(null);
+    }
+  }, [removing, projects]);
   const openServerLogs = useCallback(() => {
     setSettingsTab('logs');
     setPlace((current) => go.section(current, 'settings'));
@@ -971,7 +974,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             <p className="rl-muted">{currentProjectRow.startingPhase || 'Starting project engine…'}</p>
           </>
         )}
-        {isWeb ? (
+        {caps.hasServerLogs ? (
           <Button variant="link" onClick={openServerLogs}>
             View server logs
           </Button>
@@ -1164,7 +1167,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   );
 
   if (narrow) {
-    const isMobileWeb = width < 600 && typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
+    const isMobileWeb = width < 600 && caps.hasMobileNav;
     const showCentre = !hasList || place.opened;
     const mobileTab: 'needs' | 'chat' | 'roadmap' | null = every
       ? 'needs'

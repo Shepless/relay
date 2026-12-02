@@ -35,6 +35,8 @@ interface ProjectsApi {
   on(handler: (value: unknown) => void): () => void;
   switchTo(to: string, open?: string): void;
   add(): void;
+  /** Subscribes to web-mode Add Project modal open requests (replaces ad-hoc DOM events). */
+  onAddRequested?(handler: () => void): () => void;
   /** Adds a specific folder path directly (used by the web Add Project modal). */
   addFolder?(folder: string): void;
   /** Adds a removed project's folder again: its kept data is found by the folder. */

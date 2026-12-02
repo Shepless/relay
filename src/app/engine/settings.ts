@@ -1,11 +1,12 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { applyEdits, modify, parseTree, type ParseError } from 'jsonc-parser';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULTS, PROJECT_KEYS, readSettings, type SettingKey } from '../../shared/settings';
 import { relayDir } from '../../utils/RelayHome';
-import { parseJsonc } from './jsonc';
+import { parseJsonc, withSetting } from './jsonc';
+
+export { withSetting };
 
 /**
  * Relay's own settings (docs/plans/relay-app.md, A.4): `~/.relay/settings.json` for everything, and the
@@ -29,22 +30,6 @@ function writeAtomic(file: string, text: string): void {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, file);
-}
-
-/**
- * A settings file's text with one setting changed, everything else (other settings, comments, layout) kept as it is.
- * A file with a mistake in it is never written over: it says where the mistake is, so nothing the owner wrote is lost.
- */
-export function withSetting(text: string, key: string, value: unknown): string {
-  const errors: ParseError[] = [];
-  const parsed = parseTree(text || '{}', errors, { allowTrailingComma: true });
-  if (errors.length || (parsed && parsed.type !== 'object')) {
-    const at = errors[0] ? text.slice(0, errors[0].offset).split('\n').length : 1;
-    throw new Error(`Relay's settings file has a mistake on line ${at}, so it was not changed. Fix that line, then try again.`);
-  }
-  const edits = modify(text || '{}', [key], value, { formattingOptions: { insertSpaces: true, tabSize: 2 } });
-  const out = applyEdits(text || '{}', edits);
-  return out.endsWith('\n') ? out : `${out}\n`;
 }
 
 export class SettingsFiles {

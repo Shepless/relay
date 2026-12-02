@@ -1,5 +1,6 @@
 import { Button, IconButton } from '../Button';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { hostCapabilities } from '../hostCapabilities';
 import { fileLink, isWebLink } from '../links';
 import type { ViewerFile } from '../../../src/shared/contracts/viewer';
 import type { Bridge } from '../bridge';
@@ -64,7 +65,7 @@ function openLink(bridge: Bridge, href: string, from: string, sessionId: string 
 /** The page for one file, drawn from what was read: its bar, a note on where it is, and the file as what it is. */
 export function ViewerPage({ file, src, line, pdfWorker, onAct, onLink }: { file: ViewerFile; src: string; line?: number; pdfWorker?: string; onAct(action: Act): void; onLink(href: string): void }) {
   const folder = src.replace(/\/[^/?]*(\?.*)?$/, '');
-  const isWeb = typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1';
+  const isWeb = hostCapabilities().isWeb;
   return (
     <div className={`viewer viewer-${file.kind}`}>
       <header className="viewer-bar">

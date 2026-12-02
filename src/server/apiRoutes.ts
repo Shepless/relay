@@ -1,0 +1,190 @@
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as path from 'node:path';
+import { promisify } from 'node:util';
+import type { ProjectEntry } from '../app/projectList';
+import { readJsonBody, writeJson } from './httpAssets';
+import { browseProjectsDir, createJailedFolder, parseGitHubCloneTarget, readTailLines } from './projectsFs';
+import type { PushSubscriptionRecord, WebPushManager } from './webPush';
+
+const execFileAsync = promisify(execFile);
+
+export interface ApiRoutesContext {
+  homeDir: string;
+  projectsRoot(): string;
+  listProjects(): ProjectEntry[];
+  projectHome(id: string): string;
+  health(): Record<string, unknown>;
+  serverStatus(): Promise<Record<string, unknown>>;
+  triggerUpdaterApply(): Promise<{ ok: boolean; status: number; message: string; rolledBack?: boolean }>;
+  isUpdateInProgress(): boolean;
+  setUpdateInProgress(busy: boolean): void;
+  addProjectFolder(folder: string): { ok: true; entry: ProjectEntry } | { ok: false; problem: string };
+  getServerLogs(limit: number): string[];
+  webPush: WebPushManager;
+  log(level: 'info' | 'warn', message: string, facts?: Record<string, unknown>): void;
+}
+
+/** Handles all `/api/*` JSON routes (except `/api/file/*` & `/api/page/*`). Returns `true` if handled. */
+export async function handleApiRoute(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  url: URL,
+  ctx: ApiRoutesContext,
+): Promise<boolean> {
+  if (url.pathname === '/api/health') {
+    const snapshot = ctx.health();
+    writeJson(res, snapshot.ok ? 200 : 503, snapshot);
+    return true;
+  }
+
+  if (url.pathname === '/api/server/status' && req.method === 'GET') {
+    writeJson(res, 200, await ctx.serverStatus());
+    return true;
+  }
+
+  if (url.pathname === '/api/logs' && req.method === 'GET') {
+    const source = url.searchParams.get('source') === 'project' ? 'project' : 'server';
+    const requestedLines = Number(url.searchParams.get('lines') ?? '200');
+    const limit = Number.isFinite(requestedLines) ? Math.max(10, Math.min(500, Math.floor(requestedLines))) : 200;
+    if (source === 'server') {
+      writeJson(res, 200, { ok: true, source: 'server', lines: ctx.getServerLogs(limit) });
+      return true;
+    }
+    const pid = (url.searchParams.get('projectId') ?? '').trim();
+    const listed = ctx.listProjects();
+    const target = pid ? listed.find((p) => p.id === pid) : listed[0];
+    const logFile = target
+      ? path.join(ctx.projectHome(target.id), 'relay.log')
+      : path.join(ctx.homeDir, 'global', 'relay.log');
+    const lines = readTailLines(logFile, limit);
+    writeJson(res, 200, { ok: true, source: 'project', projectId: target?.id ?? null, projectName: target?.name ?? 'global', lines });
+    return true;
+  }
+
+  if (url.pathname === '/api/projects/browse' && req.method === 'GET') {
+    const rel = url.searchParams.get('path') ?? '';
+    const addedRoots = new Set(ctx.listProjects().map((p) => p.root));
+    const browsed = browseProjectsDir(ctx.projectsRoot(), rel, addedRoots);
+    if (!browsed.ok) {
+      writeJson(res, 400, { ok: false, error: browsed.error });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, ...browsed.result });
+    return true;
+  }
+
+  if (url.pathname === '/api/projects/mkdir' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const parentRel = typeof body?.parentRel === 'string' ? body.parentRel : '';
+    const name = typeof body?.name === 'string' ? body.name : '';
+    const created = createJailedFolder(ctx.projectsRoot(), parentRel, name);
+    if (!created.ok) {
+      writeJson(res, 400, { ok: false, error: created.error });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, fullPath: created.fullPath, relPath: created.relPath });
+    return true;
+  }
+
+  if (url.pathname === '/api/projects/clone' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const repoInput = typeof body?.url === 'string' ? body.url : '';
+    const folderName = typeof body?.folderName === 'string' ? body.folderName : '';
+    const parsedTarget = parseGitHubCloneTarget(repoInput, folderName);
+    if (!parsedTarget.ok) {
+      writeJson(res, 400, { ok: false, error: parsedTarget.error });
+      return true;
+    }
+    const rootDir = ctx.projectsRoot();
+    const targetDir = path.join(rootDir, parsedTarget.folderName);
+    if (fs.existsSync(targetDir)) {
+      writeJson(res, 409, {
+        ok: false,
+        error: `Folder "${parsedTarget.folderName}" already exists in Development. Pick another name or add it from Browse.`,
+      });
+      return true;
+    }
+    ctx.log('info', 'cloning GitHub repository', { url: parsedTarget.cloneUrl, target: targetDir });
+    try {
+      await execFileAsync('git', ['clone', '--', parsedTarget.cloneUrl, targetDir], {
+        timeout: 180_000,
+        maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      });
+    } catch (err) {
+      try {
+        fs.rmSync(targetDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+      const stderr = typeof (err as { stderr?: unknown })?.stderr === 'string' ? (err as { stderr: string }).stderr.trim() : '';
+      const msg = stderr || (err instanceof Error ? err.message : 'git clone failed.');
+      ctx.log('warn', 'git clone failed', { url: parsedTarget.cloneUrl, message: msg.slice(0, 300) });
+      writeJson(res, 500, { ok: false, error: msg.slice(0, 400) });
+      return true;
+    }
+    const added = ctx.addProjectFolder(targetDir);
+    if (!added.ok) {
+      writeJson(res, 400, { ok: false, error: added.problem });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, project: added.entry, url: `/p/${encodeURIComponent(added.entry.id)}` });
+    return true;
+  }
+
+  if (url.pathname === '/api/server/update' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, message: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    if (ctx.isUpdateInProgress()) {
+      writeJson(res, 409, { ok: false, message: 'An update is already in progress.' });
+      return true;
+    }
+    ctx.setUpdateInProgress(true);
+    try {
+      const result = await ctx.triggerUpdaterApply();
+      writeJson(res, result.status, result);
+    } finally {
+      ctx.setUpdateInProgress(false);
+    }
+    return true;
+  }
+
+  if (url.pathname === '/api/push/key' && req.method === 'GET') {
+    writeJson(res, 200, { ok: true, publicKey: ctx.webPush.publicKey });
+    return true;
+  }
+
+  if ((url.pathname === '/api/push/subscribe' || url.pathname === '/api/push/unsubscribe') && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, message: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    if (!body) {
+      writeJson(res, 400, { ok: false, message: 'Invalid JSON body.' });
+      return true;
+    }
+    if (url.pathname === '/api/push/subscribe') {
+      const result = ctx.webPush.subscribe(body as unknown as PushSubscriptionRecord);
+      writeJson(res, result.ok ? 200 : 400, result);
+    } else {
+      const removed = typeof body.endpoint === 'string' ? ctx.webPush.unsubscribe(body.endpoint) : false;
+      writeJson(res, 200, { ok: true, removed });
+    }
+    return true;
+  }
+
+  return false;
+}

@@ -5983,7 +5983,7 @@ body.vscode-high-contrast .gg-l1 {
   background: var(--r-rail, var(--r-bg));
   color: var(--k-fg);
   font-family: var(--k-mono);
-  font-size: 12px;
+  font-size: var(--k-t-xs);
   line-height: 1.5;
   max-height: min(62vh, 560px);
   overflow: auto;
@@ -6011,7 +6011,7 @@ body.vscode-high-contrast .gg-l1 {
   padding: 18px 20px;
   background: var(--r-bg);
   border: 1px solid var(--k-line-strong);
-  border-radius: 12px;
+  border-radius: var(--k-r-lg);
   box-shadow: 0 24px 60px color-mix(in srgb, var(--r-shadow, #000) 55%, transparent);
   overflow: hidden;
 }
@@ -6053,16 +6053,6 @@ body.vscode-high-contrast .gg-l1 {
   align-items: center;
   gap: 4px;
 }
-.rl-addm-crumb-btn {
-  padding: 2px 6px;
-  border-radius: 5px;
-  font-family: var(--k-mono);
-  font-size: 12px;
-  color: var(--k-fg);
-}
-.rl-addm-crumb-btn:not(:disabled):hover {
-  background: var(--r-hover);
-}
 .rl-addm-list {
   flex: 1;
   min-height: 160px;
@@ -6089,28 +6079,17 @@ body.vscode-high-contrast .gg-l1 {
   gap: 8px;
   text-align: left;
   padding: 4px 6px;
-  border-radius: 6px;
+  border-radius: var(--k-r-sm);
 }
 .rl-addm-dir:hover {
   background: var(--r-hover);
 }
 .rl-addm-name {
   font-family: var(--k-mono);
-  font-size: 13px;
+  font-size: var(--k-t-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.rl-addm-badge {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--k-line-strong);
-  color: var(--k-muted);
-}
-.rl-addm-badge-on {
-  border-color: color-mix(in srgb, var(--k-done) 45%, var(--k-line));
-  color: var(--k-done);
 }
 .rl-addm-foot {
   display: flex;
