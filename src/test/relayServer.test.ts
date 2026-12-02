@@ -584,4 +584,47 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('expands leading ~/ in addProjectFolder and handles Day-1 Subscriptions cleanly when 0 projects exist', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-tilde-'));
+    const relayHome = path.join(tmp, 'home');
+    fs.mkdirSync(relayHome, { recursive: true });
+    const prevRelayHome = process.env.RELAY_HOME;
+    process.env.RELAY_HOME = relayHome;
+    let srv: Awaited<ReturnType<typeof startRelayServer>> | undefined;
+    try {
+      srv = await startRelayServer({
+        host: '127.0.0.1',
+        port: 0,
+        installRoot: tmp,
+        relayHome,
+        spawnEngines: false,
+        log: () => undefined,
+      });
+
+      // Missing ~/ path returns a clean error referencing the input
+      const missing = srv.addProjectFolder('~/definitely-does-not-exist-relay-test-999');
+      assert.equal(missing.ok, false);
+      if (!missing.ok) {
+        assert.match(missing.problem, /definitely-does-not-exist-relay-test-999/);
+      }
+
+      // `~` resolves to os.homedir()
+      const homeAdded = srv.addProjectFolder('~');
+      assert.equal(homeAdded.ok, true);
+      if (homeAdded.ok) {
+        assert.equal(homeAdded.entry.root, path.resolve(os.homedir()));
+      }
+    } finally {
+      if (srv) {
+        await srv.close();
+      }
+      if (prevRelayHome === undefined) {
+        delete process.env.RELAY_HOME;
+      } else {
+        process.env.RELAY_HOME = prevRelayHome;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

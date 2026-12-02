@@ -1002,7 +1002,18 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
   /** Direct server-side fallback for `ch: 'main'` when 0 projects are registered (Day-1 onboarding & Settings). */
   const handleNoEngineMain = (ws: WsConnection, data: unknown) => {
-    if (!data || typeof data !== 'object' || (data as { type?: unknown }).type !== 'request') {
+    if (!data || typeof data !== 'object') {
+      return;
+    }
+    const msgType = (data as { type?: unknown }).type;
+    if (msgType === 'watch') {
+      const view = (data as { view?: unknown }).view;
+      if (view === 'subs' && !ws.closed) {
+        ws.sendJson({ ch: 'main', data: { type: 'view', view: 'subs', version: 1, value: [] } });
+      }
+      return;
+    }
+    if (msgType !== 'request') {
       return;
     }
     const req = data as { id?: unknown; name?: unknown; params?: Record<string, unknown> };
@@ -1063,7 +1074,15 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       send({ ok: true, value: { problem: null } });
       return;
     }
-    send({ ok: false, error: { code: 'not_found', issues: ['No project engine attached.'] } });
+    if (req.name === 'host.subs.get') {
+      send({ ok: true, value: [] });
+      return;
+    }
+    if (req.name === 'host.subs.add') {
+      send({ ok: true, value: { problem: 'Add a project on Home first (e.g. ~/Development/relay), then add your AI subscriptions.' } });
+      return;
+    }
+    send({ ok: false, error: { code: 'not_found', issues: ['Add a project on Home first (e.g. ~/Development/relay).'] } });
   };
 
   const forwardWithDedupe = (engine: ManagedEngine | undefined, portId: string | null, data: unknown, replyOnDuplicate: (response: unknown) => void) => {
@@ -1773,9 +1792,11 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   });
 
   const addProjectFolder = (folder: string): { ok: true; entry: ProjectEntry } | { ok: false; problem: string } => {
-    const clean = folder.trim();
+    const raw = folder.trim();
+    const expanded = raw === '~' ? os.homedir() : raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw;
+    const clean = expanded && path.isAbsolute(expanded) ? path.resolve(expanded) : expanded;
     if (!clean || !path.isAbsolute(clean) || !fs.existsSync(clean) || !fs.statSync(clean).isDirectory()) {
-      return { ok: false, problem: `That folder does not exist: ${clean || '(empty)'}` };
+      return { ok: false, problem: `That folder does not exist: ${raw || '(empty)'}` };
     }
     const existingId = projectId(clean);
     const known = withRelayHome(() => listProjects()).find((one) => one.id === existingId);
