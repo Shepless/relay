@@ -376,6 +376,16 @@ export class EngineSupervisor {
     });
   }
 
+  async stopProjectEngine(id: string): Promise<boolean> {
+    const existing = this.engines.get(id);
+    if (!existing) {
+      return false;
+    }
+    this.engines.delete(id);
+    await this.stopEngineChild(existing);
+    return true;
+  }
+
   async restartProjectEngine(id: string): Promise<{ ok: boolean; message: string }> {
     const listed = this.opts.withRelayHome(() => listProjects());
     const entry = listed.find((one) => one.id === id);

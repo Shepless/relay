@@ -41,6 +41,8 @@ interface ProjectsApi {
   addFolder?(folder: string): void;
   /** Adds a removed project's folder again: its kept data is found by the folder. */
   addAgain?(root: string): void;
+  /** Moves a local Electron project atomically to a remote Relay Server. */
+  moveToServer?(id: string): Promise<{ ok: boolean; canceled?: boolean; removedLocal?: boolean; serverProjectUrl?: string; message: string }>;
   line(id: string): RelayAppApi;
 }
 

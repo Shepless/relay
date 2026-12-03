@@ -24,6 +24,7 @@ export interface ApiRoutesContext {
   triggerUpdaterRestart(): Promise<{ ok: boolean; status: number; message: string }>;
   triggerUpdaterBackup(): Promise<{ ok: boolean; status: number; message: string }>;
   pruneDockerBuildCache(): Promise<{ ok: boolean; reclaimed?: string; message: string }>;
+  stopProjectEngine(id: string): Promise<boolean>;
   restartProjectEngine(id: string): Promise<{ ok: boolean; message: string }>;
   previewStatus(): { previewHost: string | null; activeProjectId: string | null; projects: { id: string; name: string; url: string }[] };
   selectActivePreview(id: string): { ok: boolean; activeProjectId: string | null; message: string };
@@ -160,20 +161,36 @@ export async function handleApiRoute(
       writeJson(res, 400, { ok: false, error: 'Invalid project handover bundle.' });
       return true;
     }
+    let stoppedExistingId: string | null = null;
     const imported = await importProjectHandover({
       bundle,
       projectsRoot: ctx.projectsRoot(),
       folderName: typeof body?.folderName === 'string' ? body.folderName : undefined,
       resolveProjectHome: (dir) => ctx.projectHome(ctx.projectIdFor(dir)),
+      beforeWriteDb: async (dir) => {
+        const pid = ctx.projectIdFor(dir);
+        if (await ctx.stopProjectEngine(pid)) {
+          stoppedExistingId = pid;
+        }
+      },
     });
     if (!imported.ok) {
+      if (stoppedExistingId) {
+        await ctx.restartProjectEngine(stoppedExistingId).catch(() => undefined);
+      }
       writeJson(res, 400, { ok: false, error: imported.error });
       return true;
     }
     const added = ctx.addProjectFolder(imported.targetDir);
     if (!added.ok) {
+      if (stoppedExistingId) {
+        await ctx.restartProjectEngine(stoppedExistingId).catch(() => undefined);
+      }
       writeJson(res, 400, { ok: false, error: added.problem });
       return true;
+    }
+    if (stoppedExistingId) {
+      await ctx.restartProjectEngine(added.entry.id).catch(() => undefined);
     }
     writeJson(res, 200, { ok: true, project: added.entry, url: `/p/${encodeURIComponent(added.entry.id)}` });
     return true;

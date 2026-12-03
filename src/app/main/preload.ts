@@ -118,6 +118,10 @@ contextBridge.exposeInMainWorld('relayApp', {
     add() {
       ipcRenderer.send('relay-add-project');
     },
+    /** Moves a local Mac project (git + SQLite DB + records + optional .env) to a remote Relay Server. */
+    moveToServer(id: string) {
+      return ipcRenderer.invoke('relay-move-to-server', id) as Promise<{ ok: boolean; canceled?: boolean; removedLocal?: boolean; serverProjectUrl?: string; message: string }>;
+    },
     /** A line to one project's engine, as `relayApp` is to the project shown (messages out, messages in). */
     line(id: string) {
       let line = projectPorts.get(id);

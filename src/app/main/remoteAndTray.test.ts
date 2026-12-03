@@ -1,9 +1,11 @@
 import * as assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { buildMdnsQueryPacket, buildMdnsResponsePacket, parseMdnsResponsePacket } from '../../server/mdns';
-import { exportProjectHandover, importProjectHandover } from '../../server/handover';
+import { detectHandoverEnvFiles, exportProjectHandover, importProjectHandover } from '../../server/handover';
+import { executeAtomicHandover, inspectLocalGitForHandover, probeRemoteServerAuth } from './moveToServer';
 import { buildRemoteSshUri, normalizeRemoteServerUrl, readDesktopServerProfile, writeDesktopServerProfile } from './remoteMode';
 import { buildTrayCompanionMenu, formatTrayProjectLabel, formatTrayTitle } from './trayCompanion';
 
@@ -121,6 +123,106 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(fs.readFileSync(path.join(dstHome, 'records', 'rules.md'), 'utf8'), 'check-command: npm test\n');
       assert.equal(fs.existsSync(path.join(dstHome, 'relay.db-wal')), false);
       assert.equal(fs.existsSync(path.join(dstHome, 'relay.db-shm')), false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('Move to Server inspects git/env, transfers .env securely with 0600, and restarts local engine on failure', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-move-srv-'));
+    try {
+      const repo = path.join(tmp, 'my-app');
+      const pHome = path.join(tmp, 'local-home');
+      const dstRoot = path.join(tmp, 'server-dev');
+      const dstProj = path.join(dstRoot, 'my-app');
+      const dstHome = path.join(tmp, 'server-home');
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(path.join(pHome, 'records'), { recursive: true });
+      fs.mkdirSync(dstProj, { recursive: true });
+      fs.writeFileSync(path.join(repo, 'README.md'), '# hello\n');
+      fs.writeFileSync(path.join(repo, '.env'), 'API_KEY=secret123\n');
+      fs.writeFileSync(path.join(repo, '.env.example'), 'API_KEY=\n');
+      fs.writeFileSync(path.join(pHome, 'relay.db'), 'DB-BYTES');
+      fs.writeFileSync(path.join(pHome, 'records', 'run.json'), '{"ok":true}\n');
+
+      spawnSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+      spawnSync('git', ['config', 'user.email', 'test@local'], { cwd: repo, stdio: 'ignore' });
+      spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'ignore' });
+      spawnSync('git', ['add', 'README.md', '.env.example'], { cwd: repo, stdio: 'ignore' });
+      spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+
+      // Without remote -> clear error
+      const noRemote = await inspectLocalGitForHandover(repo);
+      assert.equal(noRemote.ok, false);
+      assert.deepEqual(detectHandoverEnvFiles(repo), ['.env']);
+
+      // With GitHub remote + dirty .env untracked
+      spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/Shepless/my-app.git'], { cwd: repo, stdio: 'ignore' });
+      const info = await inspectLocalGitForHandover(repo);
+      assert.equal(info.ok, true);
+      assert.equal(info.branch, 'main');
+      assert.equal(info.unpushedCount, 1);
+      assert.deepEqual(info.envFiles, ['.env']);
+
+      // Auth probe detects 200 JSON vs 302 Cloudflare Access redirect
+      const okAuth = await probeRemoteServerAuth('https://relay.example.com', async () =>
+        new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      );
+      const cfRedirect = await probeRemoteServerAuth('https://relay.example.com', async () =>
+        new Response('', { status: 302, headers: { location: 'https://team.cloudflareaccess.com/login' } }),
+      );
+      assert.equal(okAuth, true);
+      assert.equal(cfRedirect, false);
+
+      // Failure rollback restarts local engine cleanly
+      let stopped = 0;
+      let restarted = 0;
+      const failed = await executeAtomicHandover({
+        entry: { id: 'local1', name: 'my-app', root: repo, addedAt: 1 },
+        projectHomeDir: pHome,
+        serverUrl: 'https://relay.example.com',
+        includeEnvFiles: true,
+        stopLocalEngine: async () => { stopped++; },
+        restartLocalEngine: () => { restarted++; },
+        fetchFn: async () => new Response(JSON.stringify({ ok: false, error: 'Disk full' }), { status: 500 }),
+      });
+      assert.equal(failed.ok, false);
+      assert.equal(stopped, 1);
+      assert.equal(restarted, 1);
+
+      // Successful upload + import writes .env with 0o600 and triggers beforeWriteDb hook
+      let capturedBundle: Parameters<typeof importProjectHandover>[0]['bundle'] | undefined;
+      const succeeded = await executeAtomicHandover({
+        entry: { id: 'local1', name: 'my-app', root: repo, addedAt: 1 },
+        projectHomeDir: pHome,
+        serverUrl: 'https://relay.example.com',
+        includeEnvFiles: true,
+        stopLocalEngine: async () => { stopped++; },
+        restartLocalEngine: () => { restarted++; },
+        fetchFn: async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { bundle: Parameters<typeof importProjectHandover>[0]['bundle'] };
+          capturedBundle = parsed.bundle;
+          return new Response(JSON.stringify({ ok: true, project: { id: 'srv1', name: 'my-app' }, url: '/p/srv1' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      });
+      assert.equal(succeeded.ok, true);
+      assert.equal(restarted, 1);
+      assert.ok(capturedBundle?.envFiles?.['.env'] === 'API_KEY=secret123\n');
+
+      let beforeWriteCalled = false;
+      const imp = await importProjectHandover({
+        bundle: capturedBundle!,
+        projectsRoot: dstRoot,
+        resolveProjectHome: () => dstHome,
+        beforeWriteDb: async () => { beforeWriteCalled = true; },
+      });
+      assert.equal(imp.ok, true);
+      assert.equal(beforeWriteCalled, true);
+      assert.equal(fs.readFileSync(path.join(dstProj, '.env'), 'utf8'), 'API_KEY=secret123\n');
+      assert.equal(fs.statSync(path.join(dstProj, '.env')).mode & 0o777, 0o600);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

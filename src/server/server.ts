@@ -542,6 +542,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     triggerUpdaterRestart,
     triggerUpdaterBackup,
     pruneDockerBuildCache,
+    stopProjectEngine: (id: string) => supervisor.stopProjectEngine(id),
     restartProjectEngine: (id: string) => supervisor.restartProjectEngine(id),
     previewStatus: () => supervisor.previewStatus(),
     selectActivePreview: (id: string) => supervisor.selectActivePreview(id),

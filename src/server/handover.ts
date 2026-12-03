@@ -18,16 +18,56 @@ export interface ProjectHandoverBundle {
   };
   dbBase64: string | null;
   records: Record<string, string>;
+  /** Optional allowlisted top-level `.env` / `.env.local` files (transferred only when explicitly opted in). */
+  envFiles?: Record<string, string>;
 }
 
-const HANDOVER_RECORD_FILES = ['run.json', 'rules.md', 'worktrees.json', 'release.json'];
+const HANDOVER_RECORD_FILES = ['run.json', 'rules.md', 'worktrees.json', 'release.json'] as const;
+export const HANDOVER_ENV_FILES = ['.env', '.env.local'] as const;
+const MAX_ENV_FILE_BYTES = 64 * 1024;
+
+/** Lists allowlisted top-level `.env` files present in `projectRoot` (capped at 64 KiB each). */
+export function detectHandoverEnvFiles(projectRoot: string): string[] {
+  const found: string[] = [];
+  for (const name of HANDOVER_ENV_FILES) {
+    const file = path.join(projectRoot, name);
+    try {
+      const st = fs.statSync(file);
+      if (st.isFile() && st.size > 0 && st.size <= MAX_ENV_FILE_BYTES) {
+        found.push(name);
+      }
+    } catch {
+      // absent or unreadable
+    }
+  }
+  return found;
+}
+
+/**
+ * Best-effort SQLite WAL checkpoint before reading `relay.db` so recent writes in `relay.db-wal` are
+ * flushed into the single `.db` file. Safe no-op when `sqlite3` is absent or no WAL file exists.
+ */
+async function checkpointSqliteWal(dbPath: string): Promise<void> {
+  if (!fs.existsSync(`${dbPath}-wal`)) {
+    return;
+  }
+  try {
+    await execFileAsync('sqlite3', [dbPath, 'PRAGMA wal_checkpoint(TRUNCATE);'], { timeout: 10_000 });
+  } catch {
+    // Caller should already have stopped the project engine cleanly; ignore if sqlite3 binary is absent
+  }
+}
 
 /**
  * Exports an atomic, self-contained handover snapshot for one project (git remote/branch + `relay.db`
- * + key records files). Caller should stop or quiesce the project's engine before calling if a clean
- * WAL checkpoint is needed.
+ * + key records files, plus optional allowlisted `.env` files when `includeEnvFiles: true`).
+ * Caller should stop the project's engine before calling so SQLite closes cleanly.
  */
-export async function exportProjectHandover(entry: ProjectEntry, pHome: string): Promise<ProjectHandoverBundle> {
+export async function exportProjectHandover(
+  entry: ProjectEntry,
+  pHome: string,
+  opts?: { includeEnvFiles?: boolean },
+): Promise<ProjectHandoverBundle> {
   let remoteUrl: string | null = null;
   let branch: string | null = null;
   try {
@@ -46,6 +86,7 @@ export async function exportProjectHandover(entry: ProjectEntry, pHome: string):
   const dbPath = path.join(pHome, 'relay.db');
   let dbBase64: string | null = null;
   if (fs.existsSync(dbPath)) {
+    await checkpointSqliteWal(dbPath);
     dbBase64 = fs.readFileSync(dbPath).toString('base64');
   }
 
@@ -62,23 +103,41 @@ export async function exportProjectHandover(entry: ProjectEntry, pHome: string):
     }
   }
 
+  let envFiles: Record<string, string> | undefined;
+  if (opts?.includeEnvFiles) {
+    const picked: Record<string, string> = {};
+    for (const name of detectHandoverEnvFiles(entry.root)) {
+      try {
+        picked[name] = fs.readFileSync(path.join(entry.root, name), 'utf8');
+      } catch {
+        // skip unreadable
+      }
+    }
+    if (Object.keys(picked).length > 0) {
+      envFiles = picked;
+    }
+  }
+
   return {
     version: 1,
     exportedAt: Date.now(),
     project: { id: entry.id, name: entry.name, remoteUrl, branch },
     dbBase64,
     records,
+    ...(envFiles ? { envFiles } : {}),
   };
 }
 
 /**
  * Validates and imports a handover bundle into `projectsRoot` + `projectHome`.
- * Clones from GitHub if folder does not exist yet, writes `relay.db` (clearing stale WAL/SHM) and records.
+ * Clones from GitHub if folder does not exist yet, writes `relay.db` (clearing stale WAL/SHM),
+ * writes `records/*`, and writes any allowlisted `.env` files with `0o600` permissions.
  */
 export async function importProjectHandover(opts: {
   bundle: ProjectHandoverBundle;
   projectsRoot: string;
   resolveProjectHome(targetDir: string): string;
+  beforeWriteDb?(targetDir: string): Promise<void>;
   folderName?: string;
 }): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
   const remote = opts.bundle.project?.remoteUrl?.trim() ?? '';
@@ -108,6 +167,10 @@ export async function importProjectHandover(opts: {
     }
   }
 
+  if (opts.beforeWriteDb) {
+    await opts.beforeWriteDb(targetDir);
+  }
+
   const pHome = opts.resolveProjectHome(targetDir);
   fs.mkdirSync(pHome, { recursive: true });
   if (opts.bundle.dbBase64) {
@@ -123,6 +186,14 @@ export async function importProjectHandover(opts: {
     for (const name of HANDOVER_RECORD_FILES) {
       if (typeof opts.bundle.records[name] === 'string') {
         fs.writeFileSync(path.join(recordsDir, name), opts.bundle.records[name]);
+      }
+    }
+  }
+  if (opts.bundle.envFiles && typeof opts.bundle.envFiles === 'object') {
+    for (const name of HANDOVER_ENV_FILES) {
+      const content = opts.bundle.envFiles[name];
+      if (typeof content === 'string' && Buffer.byteLength(content, 'utf8') <= MAX_ENV_FILE_BYTES) {
+        fs.writeFileSync(path.join(targetDir, name), content, { mode: 0o600 });
       }
     }
   }
