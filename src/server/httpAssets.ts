@@ -220,7 +220,7 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
-  if (req.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/all' || url.pathname.startsWith('/p/'))) {
+  if (req.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/all' || url.pathname.startsWith('/all/') || url.pathname.startsWith('/p/') || url.pathname === '/agents' || url.pathname.startsWith('/agents/') || url.pathname === '/subscriptions' || url.pathname.startsWith('/subscriptions/') || url.pathname === '/settings' || url.pathname.startsWith('/settings/'))) {
     event.respondWith(
       fetch(req).then((res) => {
         const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -421,6 +421,22 @@ export interface StaticAssetsContext {
   listProjects(): ProjectEntry[];
 }
 
+/** Whether a request pathname belongs to the client-side React Router SPA shell. */
+export function isSpaRoute(pathname: string): boolean {
+  return (
+    pathname === '/' ||
+    pathname === '/all' ||
+    pathname.startsWith('/all/') ||
+    pathname.startsWith('/p/') ||
+    pathname === '/agents' ||
+    pathname.startsWith('/agents/') ||
+    pathname === '/subscriptions' ||
+    pathname.startsWith('/subscriptions/') ||
+    pathname === '/settings' ||
+    pathname.startsWith('/settings/')
+  );
+}
+
 /** Handles PWA/static/file/page/SPA routes; returns `true` when the request was handled. */
 export function handleStaticAssetRoute(
   req: http.IncomingMessage,
@@ -560,9 +576,10 @@ export function handleStaticAssetRoute(
     return true;
   }
 
-  if (url.pathname === '/' || url.pathname === '/all' || url.pathname.startsWith('/p/')) {
+  if (isSpaRoute(url.pathname)) {
     const listed = ctx.listProjects();
-    const everyProject = url.pathname === '/all' || listed.length === 0;
+    const isAllRoute = url.pathname === '/all' || url.pathname.startsWith('/all/');
+    const everyProject = isAllRoute || listed.length === 0;
     let requestedId: string | undefined;
     try {
       requestedId = url.pathname.startsWith('/p/') ? decodeURIComponent(url.pathname.slice(3).split('/')[0] ?? '') : undefined;
