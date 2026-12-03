@@ -6130,3 +6130,96 @@ body.vscode-high-contrast .gg-l1 {
   border-radius: var(--k-r-md);
   font-size: var(--k-t-xs);
 }
+
+/* Instant 1-card Add Project confirmation (AddingPage) */
+.rl-onboard {
+  display: flex;
+  justify-content: center;
+  padding: 40px 24px;
+}
+.rl-onboard-sheet {
+  width: 100%;
+  max-width: 540px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 24px;
+}
+.rl-onboard-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rl-onboard-head h2 {
+  margin: 0;
+  font-size: var(--k-t-lg);
+  font-weight: 600;
+}
+.rl-onboard-head p {
+  margin: 0;
+  font-size: var(--k-t-xs);
+  word-break: break-all;
+}
+.rl-onboard-meta {
+  margin-top: 6px;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--k-t-xs);
+}
+.rl-onboard-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--k-line);
+}
+.rl-onboard-lead {
+  margin: 0;
+  font-size: var(--k-t-sm);
+}
+.rl-onboard-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rl-onboard-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.rl-onboard-num {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--k-line);
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  color: var(--k-dim);
+}
+.rl-onboard-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--k-t-sm);
+}
+.rl-onboard-copy span {
+  font-size: var(--k-t-xs);
+}
+.rl-onboard-note {
+  margin: 4px 0 0;
+  font-size: var(--k-t-xs);
+}
+.rl-onboard-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--k-line);
+}

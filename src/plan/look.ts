@@ -275,7 +275,7 @@ export function runFoundIn(reply: string, url: string): RunDraft | undefined {
 // ---- Git ----------------------------------------------------------------------------------------
 
 /** Its git state, asked with optional locks off: nothing of git's own is written either. */
-async function gitOf(git: GitRunner, root: string): Promise<Look['git']> {
+export async function gitOf(git: GitRunner, root: string): Promise<Look['git']> {
   const env = { GIT_OPTIONAL_LOCKS: '0' };
   const said = async (args: string[]) => ((result) => (result.code === 0 ? result.stdout.trim() : undefined))(await git.run(root, args, { env, timeoutMs: 10_000 }));
   if ((await said(['rev-parse', '--is-inside-work-tree'])) !== 'true') {

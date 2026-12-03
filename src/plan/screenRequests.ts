@@ -308,7 +308,7 @@ export function screenRequests(parts: ScreenParts) {
   const syncNotes = (): Promise<void> => {
     const next = syncing.then(async () => {
       const project = root();
-      if (!project) {
+      if (!project || runtime.newCore.adding(project)) {
         return;
       }
       // (a plan kept in Relay's store: a page of it somebody changed by hand is written again from the store, and said)

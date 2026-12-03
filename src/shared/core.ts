@@ -101,6 +101,9 @@ export function readySaid(core: CoreView | undefined | null, now: number): Ready
   const { baseline } = core;
   const working = !!baseline?.running || !!core.need?.working;
   if (!baseline || baseline.state === 'none') {
+    if (!working) {
+      return undefined;
+    }
     const far = checkingSaid(core, now)?.split(': ')[1] ?? '';
     return { state: 'checking', text: `Checking it can be built…${far ? ` ${far}` : ''}`, head: 'Checking it can be built…', rest: far ? `${far.charAt(0).toUpperCase()}${far.slice(1)}` : '', working: true };
   }

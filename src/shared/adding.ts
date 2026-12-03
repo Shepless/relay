@@ -288,7 +288,7 @@ export function didLines(input: { name: string; baseline: Baseline | null | unde
   return lines;
 }
 
-/** Whether the adding screen is shown in place of the Project page: while Relay looks, waits on the owner, proves it (until they leave), or shows what failed. */
-export function addingShown(view: Pick<AddingView, 'stage'> | null | undefined, left: boolean): boolean {
-  return !!view && (view.stage === 'looking' || view.stage === 'found' || view.stage === 'failed' || (view.stage === 'proving' && !left));
+/** Whether the adding confirmation card is shown in place of the Project page: only before the owner confirms Add (never after). */
+export function addingShown(view: Pick<AddingView, 'stage'> | null | undefined, _left = false): boolean {
+  return !!view && (view.stage === 'looking' || view.stage === 'found');
 }

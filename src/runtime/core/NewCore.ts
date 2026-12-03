@@ -1143,7 +1143,7 @@ export class NewCore {
       .map((action) => ({ at: action.at, text: action.text, files: (action.detail ?? '').split('\n').filter(Boolean), commit: action.ref }));
     const need: CoreView['need'] =
       !baseline || baseline.state === 'none'
-        ? { kind: 'set-up', text: 'Relay is checking that this project can be installed and tested in a fresh copy of it. Slices start once that has passed.', missing: [], output: null, working: true }
+        ? { kind: 'set-up', text: 'Relay is checking that this project can be installed and tested in a fresh copy of it. Slices start once that has passed.', missing: [], output: null, working }
         : baseline.state === 'failed'
           ? { kind: 'set-up', text: 'Nothing is built in this project until it can be installed and tested in a fresh copy of it.', missing: baseline.missing, output: baseline.tail, working }
           : null;

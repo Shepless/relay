@@ -267,4 +267,7 @@ export const APP_ACTIONS: Record<string, OwnerAction> = {
   'relay-add-again': { owner: 'as relay-add-project: bringing a project back is picking it again' },
   'relay-install-update': { owner: 'it quits and restarts Relay, with every chat in it' },
   'relay-update-now': { owner: 'while Relay waits to update, it quits at once, with every chat in it' },
+  'relay-move-cancel': { window: 'cancels an in-flight Move-to-Server transfer in the desktop modal' },
+  'relay-move-finish-reload': { window: 'reloads or switches the desktop window once Move-to-Server finishes' },
+  'relay-move-open-url': { window: 'opens the moved project URL on the remote Relay Server in the browser' },
 };
