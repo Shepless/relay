@@ -5,7 +5,7 @@ import { settings } from '../host/settings';
 import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from '../host/projectSetup';
 import { withCheckCommand } from '../runtime/checks/projectCheck';
 import { recordsRoot } from '../runtime/records';
-import { dryRunSaid } from '../runtime/release/recipe';
+import { dryRunSaid, validateRegistryRecipe } from '../runtime/release/recipe';
 import type { Runtime } from '../runtime/Runtime';
 import { relativeInside } from '../shared/contracts/changes';
 import { setupItemSchema, type SetupItem } from '../shared/contracts/projectSetup';
@@ -180,7 +180,11 @@ export function screenRequests(parts: ScreenParts) {
    * found, a tag that is pushed, a command they type, or not at all. Saved with a dry run, and said. A typed command
    * that was cancelled says nothing, and nothing is saved.
    */
-  const setRelease = async (project: string, action: string): Promise<{ problem: string | null; said?: string }> => {
+  const setRelease = async (
+    project: string,
+    action: string,
+    registryInput?: { registry?: string; image?: string; dockerfile?: string },
+  ): Promise<{ problem: string | null; said?: string }> => {
     const found = await runtime.request('release.recipe', { project });
     const suggestion = found.ok ? found.value.suggestion : null;
     let recipe: NonNullable<typeof suggestion>['recipe'] | undefined;
@@ -192,6 +196,12 @@ export function screenRequests(parts: ScreenParts) {
       recipe = { kind: 'tag' };
     } else if (action === 'releaseNone') {
       recipe = { kind: 'none' };
+    } else if (action === 'releaseRegistry') {
+      const checked = validateRegistryRecipe(project, registryInput ?? {});
+      if ('problem' in checked) {
+        return { problem: checked.problem };
+      }
+      recipe = checked.recipe;
     } else if (action === 'releaseOther') {
       const typed = await env.ask({ title: `How is ${path.basename(project)} released?`, prompt: 'The command Relay runs in the project’s folder to release it, as you would type it in a terminal.', value: suggestion?.recipe.kind === 'command' ? suggestion.recipe.command : '' });
       if (!typed?.trim()) {
@@ -390,10 +400,10 @@ export function screenRequests(parts: ScreenParts) {
       return { problem: null };
     },
     // (the same choice, from Settings › Approvals: a note about it that still waits closes by itself)
-    'host.release.recipe': async ({ action }: { action: string }) => {
+    'host.release.recipe': async ({ action, registry, image, dockerfile }: { action: string; registry?: string; image?: string; dockerfile?: string }) => {
       const project = root();
-      const set = project ? await setRelease(project, action) : { problem: 'Open a project folder first.' };
-      void syncNotes().catch(() => undefined);
+      const set = project ? await setRelease(project, action, { registry, image, dockerfile }) : { problem: 'Open a project folder first.' };
+      await syncNotes().catch(() => undefined);
       return { problem: set.problem, said: ('said' in set ? set.said : undefined) ?? null };
     },
     'host.knowledge.get': async () => knowledge.get(),

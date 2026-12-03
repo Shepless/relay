@@ -519,8 +519,15 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'release_recipe_save',
     audience: 'lead',
-    description: 'Settle how this project is released, as Settings › Approvals and Relay\'s note do: "found" (what Relay found in it), "tag" (tag the version and push), "command" (a command run in the project folder), or "none" (it is not released). Saved with a dry run; nothing is published.',
-    input: z.object({ how: z.enum(['found', 'tag', 'command', 'none']), command: z.string().min(1).optional().describe('For "command": the command, as typed in a terminal.') }),
+    description:
+      'Settle how this project is released, as Settings › Approvals and Relay\'s note do: "found" (what Relay found in it), "tag" (tag the version and push), "command" (a command run in the project folder), "registry" (build Docker image and push to a local registry + git tag backup), or "none" (it is not released). Saved with a dry run; nothing is published.',
+    input: z.object({
+      how: z.enum(['found', 'tag', 'command', 'registry', 'none']),
+      command: z.string().min(1).optional().describe('For "command": the command, as typed in a terminal.'),
+      registry: z.string().min(1).optional().describe('For "registry": registry host[:port], e.g. "10.99.0.1:5000" (defaults to RELAY_REGISTRY when set).'),
+      image: z.string().min(1).optional().describe('For "registry": image repository name, e.g. "shepless/my-app".'),
+      dockerfile: z.string().min(1).optional().describe('For "registry": optional Dockerfile path relative to the project root (defaults to "Dockerfile").'),
+    }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.releaseRecipe(who, args)),
   }),
   tool({

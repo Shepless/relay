@@ -95,6 +95,7 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
       const root = deps.root();
       const recipe = root ? await runtime.request('release.recipe', { project: root }) : undefined;
       const saved = recipe?.ok ? recipe.value.saved : null;
+      const suggestion = recipe?.ok ? recipe.value.suggestion : null;
       return {
         byItself: deps.settings?.releaseByItself?.() ?? false,
         pullRequests: deps.settings?.pullRequests?.() ?? false,
@@ -108,6 +109,8 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
                 ? `Publish to ${saved.recipe.registry}/${saved.recipe.image}`
                 : 'Not released',
         proved: saved ? dryRunSaid(saved.proved) : '',
+        saved: saved?.recipe ?? null,
+        suggestion: suggestion?.recipe ?? null,
       };
     },
     'host.release.set': async ({ byItself, pullRequests }: { byItself?: boolean; pullRequests?: boolean }) => {

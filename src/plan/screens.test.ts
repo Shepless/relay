@@ -545,6 +545,38 @@ suite('The screens’ parts, wherever Relay runs', () => {
       assert.deepStrictEqual(runtime.releases.list(root), []);
     });
 
+    test('host.release.recipe action releaseRegistry validates inputs, settles any waiting release note, and host.release.settings returns saved and suggested recipes', async () => {
+      const { root, records, screens, plan } = withThingsToSetUp();
+      const file = (name: string, text: string) => (fs.mkdirSync(path.dirname(path.join(records, name)), { recursive: true }), fs.writeFileSync(path.join(records, name), text));
+      file('roadmap.md', '# Roadmap\n\n## m1: First\n- Status: active\n- Purpose: try it\n');
+      file('milestones/m1/roadmap.md', '---\ntitle: First\nmilestone: m1\n---\n\n- [x] 01-a.md — Add numbers\n');
+      file('milestones/m1/01-a.md', '---\ntitle: Add numbers\nmilestone: m1\nslice: 1\n---\n\n## Outcome\nIt adds.\n\n## Acceptance\n- [ ] 2 + 3 shows 5 (proof: tests)\n\n## Tasks\n- [ ] Add it\n');
+      fs.writeFileSync(path.join(root, 'Dockerfile'), 'FROM node:22-slim\n');
+      await screens.syncNotes();
+      assert.strictEqual(runtime.projectChats.notes(root).find((note) => note.id === 'release')?.state, 'open');
+
+      // Invalid image (:tag) or escaping dockerfile (../) is refused and leaves the waiting note open
+      const badImage = (await screens.handlers['host.release.recipe']({ action: 'releaseRegistry', registry: '10.99.0.1:5000', image: 'shepless/app:latest' })) as { problem: string | null; said: string | null };
+      assert.match(badImage.problem ?? '', /:tag/);
+      assert.strictEqual(badImage.said, null);
+      const badDf = (await screens.handlers['host.release.recipe']({ action: 'releaseRegistry', registry: '10.99.0.1:5000', image: 'shepless/app', dockerfile: '../Dockerfile' })) as { problem: string | null; said: string | null };
+      assert.match(badDf.problem ?? '', /inside the project/);
+      assert.strictEqual(runtime.projectChats.notes(root).find((note) => note.id === 'release')?.state, 'open');
+
+      // Valid releaseRegistry saves the normalized recipe, returns dry-run said, and settles the waiting release note
+      const ok = (await screens.handlers['host.release.recipe']({ action: 'releaseRegistry', registry: 'http://10.99.0.1:5000/', image: '/shepless/app/', dockerfile: 'Dockerfile' })) as { problem: string | null; said: string | null };
+      assert.strictEqual(ok.problem, null);
+      assert.match(ok.said ?? '', /^Relay tags the version and publishes `10\.99\.0\.1:5000\/shepless\/app`\. Proved without publishing: Dockerfile is in the project\./);
+      assert.deepStrictEqual(runtime.releases.recipe(root)?.recipe, { kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/app', dockerfile: 'Dockerfile' });
+      assert.strictEqual(runtime.projectChats.notes(root).find((note) => note.id === 'release')?.state, 'gone');
+
+      // host.release.settings returns the formatted recipe + proved + structured saved/suggestion recipes
+      const ph = planRequests(plan, { runtime, root: () => root, changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() });
+      const settingsView = (await ph['host.release.settings']()) as { recipe: string | null; saved: unknown; suggestion: unknown };
+      assert.strictEqual(settingsView.recipe, 'Publish to 10.99.0.1:5000/shepless/app');
+      assert.deepStrictEqual(settingsView.saved, { kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/app', dockerfile: 'Dockerfile' });
+    });
+
     test('a project with no tests at all is offered, once, to have them set up: a note, never a need', async () => {
       const { root, records, screens, plan } = inTheApp();
       fs.writeFileSync(path.join(root, 'a.txt'), 'a\n');

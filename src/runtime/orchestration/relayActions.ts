@@ -92,7 +92,7 @@ export interface RelayActions {
   removeTopics(who: Who, input: { topics: string[] }): Promise<Said>;
   /** The house rules: read them, or write them with a one-line note of what changed. */
   rules(who: Who, input: { scope: 'project' | 'app'; text?: string; note?: string }): Promise<Said>;
-  releaseRecipe(who: Who, input: { how: 'found' | 'tag' | 'command' | 'none'; command?: string }): Promise<Said>;
+  releaseRecipe(who: Who, input: { how: 'found' | 'tag' | 'command' | 'registry' | 'none'; command?: string; registry?: string; image?: string; dockerfile?: string }): Promise<Said>;
   chats(who: Who, input: ChatInput): Promise<Said>;
   /** A problem or cut-off card in Needs you, left as it is; never a question, which is the owner's. */
   dismissNeed(who: Who, input: { chat: string; question?: string }): Promise<Said>;

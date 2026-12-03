@@ -3,7 +3,7 @@ import * as nodePath from 'node:path';
 import { makeBranch } from '../host/projectSetup';
 import { withCheckCommand } from '../runtime/checks/projectCheck';
 import type { RelayActions, Said, Who } from '../runtime/orchestration/relayActions';
-import { dryRunSaid } from '../runtime/release/recipe';
+import { dryRunSaid, validateRegistryRecipe } from '../runtime/release/recipe';
 import { recordsRoot } from '../runtime/records';
 import { loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import type { Runtime } from '../runtime/Runtime';
@@ -643,9 +643,36 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       }
       const found = await runtime.request('release.recipe', { project: root });
       const suggestion = found.ok ? found.value.suggestion : null;
-      const recipe = input.how === 'found' ? suggestion?.recipe : input.how === 'tag' ? { kind: 'tag' as const } : input.how === 'none' ? { kind: 'none' as const } : input.command?.trim() ? { kind: 'command' as const, command: input.command.trim() } : undefined;
-      if (!recipe) {
-        return refused(input.how === 'found' ? 'Relay found no way of releasing in the project (no release script, no version tags): give how, tag, command or none' : 'give the command that releases it (command)');
+      let recipe:
+        | { kind: 'tag' }
+        | { kind: 'none' }
+        | { kind: 'command'; command: string }
+        | { kind: 'registry'; registry: string; image: string; dockerfile?: string }
+        | undefined;
+      if (input.how === 'found') {
+        recipe = suggestion?.recipe;
+        if (!recipe) {
+          return refused('Relay found no way of releasing in the project (no release script, no version tags): give tag, command, registry or none');
+        }
+      } else if (input.how === 'tag') {
+        recipe = { kind: 'tag' };
+      } else if (input.how === 'none') {
+        recipe = { kind: 'none' };
+      } else if (input.how === 'registry') {
+        const checked = validateRegistryRecipe(root, {
+          registry: input.registry?.trim() || process.env.RELAY_REGISTRY,
+          image: input.image,
+          dockerfile: input.dockerfile,
+        });
+        if ('problem' in checked) {
+          return refused(checked.problem);
+        }
+        recipe = checked.recipe;
+      } else {
+        if (!input.command?.trim()) {
+          return refused('give the command that releases it (command)');
+        }
+        recipe = { kind: 'command', command: input.command.trim() };
       }
       const saved = await runtime.request('release.saveRecipe', { project: root, recipe, from: input.how === 'found' && suggestion ? suggestion.why : `${who.agent} set it` });
       if (!saved.ok) {

@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { relativeInside } from '../../shared/contracts/changes';
 import type { GitRunner } from '../git/Git';
 import { recordsRoot } from '../records';
 
@@ -61,6 +62,46 @@ interface RegistryOverride {
   from: string;
 }
 
+/** Strips any `http(s)://` scheme and trailing slashes so Docker references hold a clean `host[:port]`. */
+export function normalizeRegistryHost(raw: string): string {
+  return raw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+}
+
+/** Validates and normalizes inputs for a `kind: 'registry'` release recipe. */
+export function validateRegistryRecipe(
+  project: string,
+  input: { registry?: string; image?: string; dockerfile?: string },
+): { recipe: Extract<ReleaseRecipe, { kind: 'registry' }> } | { problem: string } {
+  const registry = normalizeRegistryHost(input.registry ?? '');
+  if (!registry) {
+    return { problem: 'give the registry host (registry), e.g. 10.99.0.1:5000' };
+  }
+  if (/\s|\//.test(registry)) {
+    return { problem: 'registry must be a host[:port] without spaces or path segments (e.g. 10.99.0.1:5000)' };
+  }
+  const image = (input.image ?? '').trim().replace(/^\/+|\/+$/g, '');
+  if (!image) {
+    return { problem: 'give the image name (image), e.g. shepless/my-app' };
+  }
+  if (/\s|[:@]/.test(image)) {
+    return { problem: 'image name must not include spaces, a :tag, or an @digest (e.g. shepless/my-app)' };
+  }
+  const rawDf = input.dockerfile?.trim();
+  let dockerfile: string | undefined;
+  if (rawDf) {
+    const inside = relativeInside(project, rawDf);
+    if (!inside) {
+      return { problem: 'dockerfile must stay inside the project folder' };
+    }
+    const fullDf = path.join(project, inside);
+    if (fs.existsSync(fullDf) && !fs.statSync(fullDf).isFile()) {
+      return { problem: `${inside} is not a regular file` };
+    }
+    dockerfile = inside;
+  }
+  return { recipe: { kind: 'registry', registry, image, ...(dockerfile ? { dockerfile } : {}) } };
+}
+
 /** Optional per-project registry override in `.relay/release.json` or `package.json` (`relay.registry`). */
 function registryOverride(project: string): RegistryOverride | undefined {
   const parseObj = (raw: unknown, from: string): RegistryOverride | undefined => {
@@ -69,11 +110,18 @@ function registryOverride(project: string): RegistryOverride | undefined {
     }
     const obj = raw as Record<string, unknown>;
     const image = typeof obj.image === 'string' ? obj.image.trim().replace(/^\/+|\/+$/g, '') : '';
-    if (!image) {
+    if (!image || /\s|[:@]/.test(image)) {
       return undefined;
     }
-    const registry = typeof obj.registry === 'string' ? obj.registry.trim().replace(/\/+$/, '') : undefined;
-    const dockerfile = typeof obj.dockerfile === 'string' && obj.dockerfile.trim() ? obj.dockerfile.trim() : undefined;
+    const registry = typeof obj.registry === 'string' ? normalizeRegistryHost(obj.registry) : undefined;
+    if (registry && /\s|\//.test(registry)) {
+      return undefined;
+    }
+    const rawDf = typeof obj.dockerfile === 'string' && obj.dockerfile.trim() ? obj.dockerfile.trim() : undefined;
+    const dockerfile = rawDf ? relativeInside(project, rawDf) : undefined;
+    if (rawDf && !dockerfile) {
+      return undefined;
+    }
     return { image, ...(registry ? { registry } : {}), ...(dockerfile ? { dockerfile } : {}), from };
   };
   for (const file of new Set([path.join(recordsRoot(project), 'release.json'), path.join(project, '.relay', 'release.json')])) {
@@ -128,14 +176,14 @@ function slugOfProject(project: string): string {
 /** Builds the shell command to build `<registry>/<image>:<version>` and `:latest` with `RELAY_VERSION` stamped and BuildKit registry cache enabled. */
 export function registryBuildCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, version: string): string {
   const df = recipe.dockerfile || 'Dockerfile';
-  const base = `${recipe.registry.replace(/\/+$/, '')}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
+  const base = `${normalizeRegistryHost(recipe.registry)}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
   return `docker build -f ${q(df)} --build-arg ${q(`RELAY_VERSION=${version}`)} --build-arg ${q('BUILDKIT_INLINE_CACHE=1')} --cache-from ${q(`${base}:latest`)} -t ${q(`${base}:${version}`)} -t ${q(`${base}:latest`)} .`;
 }
 
 /** Builds the shell command to push `<registry>/<image>:<version>` and `:latest` after build + git tag succeed. */
 export function registryPushCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, version: string): string {
-  const base = `${recipe.registry.replace(/\/+$/, '')}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
+  const base = `${normalizeRegistryHost(recipe.registry)}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
   return `docker push ${q(`${base}:${version}`)} && docker push ${q(`${base}:latest`)}`;
 }
@@ -148,21 +196,29 @@ export function registryBuildPushCommand(recipe: Extract<ReleaseRecipe, { kind: 
 /**
  * How the project looks to be released, found without asking anyone and without any AI:
  * 1. Explicit per-project registry config (`.relay/release.json` or `package.json` `relay.registry`),
- * 2. Its own explicit release script (`package.json` `scripts.release`, `scripts/release.sh`, `Makefile` `release:`),
- * 3. In server mode with `RELAY_REGISTRY` set and a `Dockerfile`, local registry publish,
+ * 2. In server mode with `RELAY_REGISTRY` configured and a `Dockerfile`, local registry publish (preferred over legacy scripts, GitHub Actions workflows, or tags),
+ * 3. Its own explicit release script (`package.json` `scripts.release`, `scripts/release.sh`, `Makefile` `release:`),
  * 4. The version tags its history already has.
  */
 export async function findRecipe(git: GitRunner, project: string): Promise<{ recipe: ReleaseRecipe; why: string } | undefined> {
-  const envRegistry = process.env.RELAY_REGISTRY?.trim();
+  const envRegistry = process.env.RELAY_REGISTRY ? normalizeRegistryHost(process.env.RELAY_REGISTRY) : '';
   const override = registryOverride(project);
   if (override) {
     const reg = override.registry || envRegistry;
-    if (reg) {
+    if (reg && !/\s|\//.test(reg)) {
       return {
         recipe: { kind: 'registry', registry: reg, image: override.image, dockerfile: override.dockerfile || 'Dockerfile' },
         why: `${override.from} configures registry image ${override.image}`,
       };
     }
+  }
+  if (envRegistry && !/\s|\//.test(envRegistry) && fs.existsSync(path.join(project, 'Dockerfile'))) {
+    const ns = process.env.RELAY_REGISTRY_NAMESPACE?.trim() || 'shepless';
+    const image = `${ns}/${slugOfProject(project)}`;
+    return {
+      recipe: { kind: 'registry', registry: envRegistry, image, dockerfile: 'Dockerfile' },
+      why: `it has a Dockerfile and local registry ${envRegistry} is configured`,
+    };
   }
   if (typeof manifest(project)?.scripts?.release === 'string') {
     return { recipe: { kind: 'command', command: 'npm run release' }, why: 'its package.json has a script called release' };
@@ -174,14 +230,6 @@ export async function findRecipe(git: GitRunner, project: string): Promise<{ rec
   }
   if (/^release:/m.test(readText(path.join(project, 'Makefile')) ?? '')) {
     return { recipe: { kind: 'command', command: 'make release' }, why: 'its Makefile has a target called release' };
-  }
-  if (envRegistry && fs.existsSync(path.join(project, 'Dockerfile'))) {
-    const ns = process.env.RELAY_REGISTRY_NAMESPACE?.trim() || 'shepless';
-    const image = `${ns}/${slugOfProject(project)}`;
-    return {
-      recipe: { kind: 'registry', registry: envRegistry, image, dockerfile: 'Dockerfile' },
-      why: `it has a Dockerfile and local registry ${envRegistry} is configured`,
-    };
   }
   const tags = await versionTags(git, project);
   if (tags.length) {
@@ -282,22 +330,46 @@ export async function dryRun(git: GitRunner, project: string, recipe: ReleaseRec
     out.unproven.push('What the command does, and whether it publishes, is not known until it runs.');
   }
   if (recipe.kind === 'registry') {
-    const df = recipe.dockerfile || 'Dockerfile';
-    if (fs.existsSync(path.join(project, df))) {
-      out.proven.push(`${df} is in the project.`);
-    } else {
-      out.problems.push(`${df} is missing from the project.`);
+    const host = normalizeRegistryHost(recipe.registry);
+    const img = recipe.image.trim().replace(/^\/+|\/+$/g, '');
+    if (!host || /\s|\//.test(host)) {
+      out.problems.push(`Registry ${recipe.registry} is not a valid host[:port].`);
     }
-    const base = /^https?:\/\//i.test(recipe.registry) ? recipe.registry.replace(/\/+$/, '') : `http://${recipe.registry.replace(/\/+$/, '')}`;
-    try {
-      const res = await fetch(`${base}/v2/`, { signal: AbortSignal.timeout(3000) });
-      if (res.ok || res.status === 401) {
-        out.proven.push(`Registry ${recipe.registry} can be reached.`);
-      } else {
-        out.problems.push(`Registry ${recipe.registry} answered HTTP ${res.status}.`);
+    if (!img || /\s|[:@]/.test(img)) {
+      out.problems.push(`Image ${recipe.image} must not include spaces, a :tag, or an @digest.`);
+    }
+    const rawDf = (recipe.dockerfile || 'Dockerfile').trim();
+    const inside = relativeInside(project, rawDf);
+    if (!inside) {
+      out.problems.push(`${rawDf} is outside the project folder.`);
+    } else {
+      const fullDf = path.join(project, inside);
+      let isFile = false;
+      try {
+        isFile = fs.statSync(fullDf).isFile();
+      } catch {
+        isFile = false;
       }
-    } catch {
-      out.unproven.push(`Registry ${recipe.registry} could not be reached right now.`);
+      if (isFile) {
+        out.proven.push(`${inside} is in the project.`);
+      } else if (fs.existsSync(fullDf)) {
+        out.problems.push(`${inside} is not a regular file.`);
+      } else {
+        out.problems.push(`${inside} is missing from the project.`);
+      }
+    }
+    if (host && !/\s|\//.test(host)) {
+      const base = /^https?:\/\//i.test(recipe.registry.trim()) ? recipe.registry.trim().replace(/\/+$/, '') : `http://${host}`;
+      try {
+        const res = await fetch(`${base}/v2/`, { signal: AbortSignal.timeout(3000) });
+        if (res.ok || res.status === 401) {
+          out.proven.push(`Registry ${host} can be reached.`);
+        } else {
+          out.problems.push(`Registry ${host} answered HTTP ${res.status}.`);
+        }
+      } catch {
+        out.unproven.push(`Registry ${host} could not be reached right now.`);
+      }
     }
   }
   const remote = await remoteOf(git, project);

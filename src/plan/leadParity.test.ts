@@ -472,6 +472,49 @@ suite('Lead managing a project, at work', function () {
     assert.match((await call('release_recipe_save', { how: 'command' })).text, /^Refused: give the command that releases it/);
     assert.equal((await call('release_recipe_save', { how: 'tag' })).isError, false);
     assert.equal(lines().at(-1), 'Lead set how this project is released: by tagging the version and pushing.');
+    const prevRegistry = process.env.RELAY_REGISTRY;
+    try {
+      delete process.env.RELAY_REGISTRY;
+      assert.match((await call('release_recipe_save', { how: 'registry', image: 'shepless/tiktok' })).text, /^Refused: give the registry host/);
+      assert.match((await call('release_recipe_save', { how: 'registry', registry: '10.99.0.1:5000' })).text, /^Refused: give the image name/);
+      assert.match((await call('release_recipe_save', { how: 'registry', registry: '10.99.0.1:5000', image: 'shepless/tiktok:latest' })).text, /^Refused: image name must not include spaces, a :tag, or an @digest/);
+      assert.match((await call('release_recipe_save', { how: 'registry', registry: '10.99.0.1:5000', image: 'shepless/tiktok', dockerfile: '../Dockerfile' })).text, /^Refused: dockerfile must stay inside the project folder/);
+      assert.match((await call('release_recipe_save', { how: 'registry', registry: '10.99.0.1:5000', image: 'shepless/tiktok', dockerfile: '/etc/Dockerfile' })).text, /^Refused: dockerfile must stay inside the project folder/);
+      fs.mkdirSync(path.join(repo, 'docker-folder'), { recursive: true });
+      assert.match((await call('release_recipe_save', { how: 'registry', registry: '10.99.0.1:5000', image: 'shepless/tiktok', dockerfile: 'docker-folder' })).text, /^Refused: docker-folder is not a regular file/);
+      write(path.join(repo, 'docker', 'Dockerfile.prod'), 'FROM node:22-slim\n');
+      const regSaved = await call('release_recipe_save', {
+        how: 'registry',
+        registry: 'http://10.99.0.1:5000/',
+        image: '/shepless/tiktok/',
+        dockerfile: 'docker/Dockerfile.prod',
+      });
+      assert.equal(regSaved.isError, false, regSaved.text);
+      assert.match(regSaved.text, /docker\/Dockerfile\.prod is in the project\./);
+      assert.equal(lines().at(-1), 'Lead set how this project is released: by tagging and publishing to `10.99.0.1:5000/shepless/tiktok`.');
+      assert.deepEqual(runtime.releases.recipe(repo)?.recipe, {
+        kind: 'registry',
+        registry: '10.99.0.1:5000',
+        image: 'shepless/tiktok',
+        dockerfile: 'docker/Dockerfile.prod',
+      });
+      process.env.RELAY_REGISTRY = 'http://10.99.0.1:5000/';
+      write(path.join(repo, 'Dockerfile'), 'FROM node:22-slim\n');
+      const foundSaved = await call('release_recipe_save', { how: 'found' });
+      assert.equal(foundSaved.isError, false, foundSaved.text);
+      assert.deepEqual(runtime.releases.recipe(repo)?.recipe, {
+        kind: 'registry',
+        registry: '10.99.0.1:5000',
+        image: 'shepless/tiktok',
+        dockerfile: 'Dockerfile',
+      });
+    } finally {
+      if (prevRegistry === undefined) {
+        delete process.env.RELAY_REGISTRY;
+      } else {
+        process.env.RELAY_REGISTRY = prevRegistry;
+      }
+    }
     // The AI tools: listed, and removing one is a card
     assert.match((await call('ai_tools', { do: 'list' })).text, /^- Claude Code \(/m);
     assert.match((await call('ai_tools', { do: 'update', name: 'Nope' })).text, /^Refused: there is no AI tool "Nope"/);

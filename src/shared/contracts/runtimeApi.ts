@@ -121,7 +121,7 @@ const sessionId = z.string().min(1);
 const sessionOnly = z.object({ sessionId });
 
 /** How a project is released: by a command of its own, by a tag pushed with its branch, by publishing to a local Docker registry, or not at all (`ReleaseRecipe`). */
-const releaseRecipeSchema = z.union([
+export const releaseRecipeSchema = z.union([
   z.object({ kind: z.literal('command'), command: z.string().min(1) }),
   z.object({ kind: z.literal('tag') }),
   z.object({ kind: z.literal('registry'), registry: z.string().min(1), image: z.string().min(1), dockerfile: z.string().min(1).optional() }),

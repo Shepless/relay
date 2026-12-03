@@ -2073,6 +2073,69 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     assert.doesNotMatch(html, /Nothing yet|k-settings/);
   });
 
+  test('Settings › Approvals: exposes local Docker registry alongside command, tag, and none for viewing and editing', () => {
+    const saved = renderToStaticMarkup(
+      <SettingsSection
+        bridge={bridge}
+        setup={undefined}
+        health={undefined}
+        now={NOW}
+        initialTab="approvals"
+        initialApprovals={{
+          leaving: {
+            byItself: false,
+            pullRequests: false,
+            recipe: 'Publish to 10.99.0.1:5000/shepless/relay',
+            proved: 'Proved without publishing: Dockerfile is in the project.',
+            saved: { kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/relay', dockerfile: 'Dockerfile' },
+            suggestion: null,
+          },
+        }}
+        onSetupFix={noop}
+        onSetupHide={noop}
+        onCopyHealth={noop}
+        onClearHealth={noop}
+      />,
+    );
+    assert.match(saved, /<b>How this project is released<\/b><span>Now: Publish to 10\.99\.0\.1:5000\/shepless\/relay\./);
+    assert.match(saved, /Edit local Docker registry…/);
+    assert.match(saved, /A command…/);
+    assert.match(saved, /Tag the version and push/);
+    assert.match(saved, /This project is not released/);
+    assert.match(saved, /<b>Local Docker registry<\/b><span>Builds Dockerfile and pushes 10\.99\.0\.1:5000\/shepless\/relay \(\+ :latest\) with a git tag backup\.<\/span>.*?<code class="k-code">10\.99\.0\.1:5000\/shepless\/relay<\/code>.*?Edit<\/button>/);
+
+    const editing = renderToStaticMarkup(
+      <SettingsSection
+        bridge={bridge}
+        setup={undefined}
+        health={undefined}
+        now={NOW}
+        initialTab="approvals"
+        initialApprovals={{
+          leaving: {
+            byItself: false,
+            pullRequests: false,
+            recipe: null,
+            proved: '',
+            saved: null,
+            suggestion: { kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/iptv', dockerfile: 'Dockerfile' },
+          },
+          editingRegistry: true,
+        }}
+        onSetupFix={noop}
+        onSetupHide={noop}
+        onCopyHealth={noop}
+        onClearHealth={noop}
+      />,
+    );
+    assert.match(editing, /Use detected 10\.99\.0\.1:5000\/shepless\/iptv/);
+    assert.match(editing, /aria-label="Registry" value="10\.99\.0\.1:5000"/);
+    assert.match(editing, /aria-label="Image" value="shepless\/iptv"/);
+    assert.match(editing, /aria-label="Dockerfile" value="Dockerfile"/);
+    assert.match(editing, />Save<\/button>/);
+    assert.match(editing, />Cancel<\/button>/);
+  });
+
   test('Settings › Tests: the full run against its budget with its bar, when it was last timed and with what, the budget, and the effort switch', () => {
     const html = renderToStaticMarkup(<TestsTab bridge={bridge} now={NOW} initial={{ last: { id: 't', project: '/w', command: 'node --test notes/', startedAt: NOW - 120 * MIN, endedAt: NOW - 120 * MIN + 100_000, passed: 42, failed: 0, slowest: [] }, budgetMinutes: 3, command: 'node --test notes/', over: false, effortFollowsSize: true }} />);
     assert.match(html, /<b>Test command<\/b><span>Runs before each slice merges: node --test notes\/<\/span><\/div><div class="k-line"><code class="k-code">node --test notes\/<\/code><button type="button" class="k-btn k-btn-sm">Change<\/button><\/div>/);

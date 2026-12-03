@@ -25,7 +25,7 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates, modelName } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs } from '../kit';
+import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs, TextInput } from '../kit';
 import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
 import { hostAdapter } from '../hostAdapter';
 import { projectsApi } from '../projects';
@@ -609,25 +609,88 @@ function StagedUploadsRow({ projectId, now }: { projectId: string; now: number }
   );
 }
 
-export function SettingsSection({ bridge, setup, health, core, now: given, projectId, initialTab, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Active project id (used by the web Server Logs viewer). */ projectId?: string; /** Optional tab to open initially (e.g. 'logs'). */ initialTab?: SettingsTab; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
+export function SettingsSection({ bridge, setup, health, core, now: given, projectId, initialTab, initialApprovals, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Active project id (used by the web Server Logs viewer). */ projectId?: string; /** Optional tab to open initially (e.g. 'logs'). */ initialTab?: SettingsTab; /** Optional initial Approvals snapshot (for deterministic rendering/tests). */ initialApprovals?: { leaving?: HostResult<'host.release.settings'>; editingRegistry?: boolean }; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
   const now = useClock(given);
   const feedback = useFeedback();
   // How work leaves Relay, for this project: release by itself, pull requests in place of merging, and how it is released
-  const [leaving, setLeaving] = useState<HostResult<'host.release.settings'> | undefined>();
+  const [leaving, setLeaving] = useState<HostResult<'host.release.settings'> | undefined>(initialApprovals?.leaving);
   const [leavingSaid, setLeavingSaid] = useState<{ pullRequests?: string; recipe?: string }>({});
-  const readLeaving = () => void bridge.host('host.release.settings', {}).then((answer) => answer.ok && setLeaving(answer.value));
-  useEffect(readLeaving, [bridge]);
+  const initialRegistryDraft = (() => {
+    const saved = initialApprovals?.leaving?.saved;
+    const suggested = initialApprovals?.leaving?.suggestion;
+    return saved?.kind === 'registry' ? saved : suggested?.kind === 'registry' ? suggested : undefined;
+  })();
+  const [editingRegistry, setEditingRegistry] = useState(Boolean(initialApprovals?.editingRegistry));
+  const [regHost, setRegHost] = useState(initialRegistryDraft?.registry ?? '');
+  const [regImage, setRegImage] = useState(initialRegistryDraft?.image ?? '');
+  const [regDockerfile, setRegDockerfile] = useState(initialRegistryDraft?.dockerfile ?? 'Dockerfile');
+  const [savingRegistry, setSavingRegistry] = useState(false);
+  const [registryError, setRegistryError] = useState<string | undefined>();
+  const readLeaving = useCallback(() => {
+    void bridge.host('host.release.settings', {}).then((answer) => answer.ok && setLeaving(answer.value));
+  }, [bridge]);
+  useEffect(readLeaving, [readLeaving]);
   const setLeave = (change: { byItself?: boolean; pullRequests?: boolean }) =>
     void bridge.host('host.release.set', change).then((answer) => {
       // (pull requests cannot be turned on without gh, signed in: said under the switch, which stays off)
       setLeavingSaid((now) => ({ ...now, pullRequests: answer.ok ? (answer.value.problem ?? undefined) : 'It could not be saved.' }));
       readLeaving();
     });
-  const setRecipe = (action: 'releaseFound' | 'releaseTag' | 'releaseOther' | 'releaseNone') =>
+  const setRecipe = (action: 'releaseFound' | 'releaseTag' | 'releaseOther' | 'releaseNone') => {
+    setEditingRegistry(false);
+    setRegistryError(undefined);
     void bridge.host('host.release.recipe', { action }).then((answer) => {
       setLeavingSaid((now) => ({ ...now, recipe: answer.ok ? (answer.value.problem ?? answer.value.said ?? undefined) : 'It could not be saved.' }));
       readLeaving();
     });
+  };
+  const savedRecipe = leaving?.saved ?? null;
+  const suggestedRecipe = leaving?.suggestion ?? null;
+  const savedRegistry = savedRecipe?.kind === 'registry' ? savedRecipe : undefined;
+  const openRegistryEditor = () => {
+    const source = savedRecipe?.kind === 'registry' ? savedRecipe : suggestedRecipe?.kind === 'registry' ? suggestedRecipe : undefined;
+    setRegHost(source?.registry ?? '');
+    setRegImage(source?.image ?? '');
+    setRegDockerfile(source?.dockerfile ?? 'Dockerfile');
+    setRegistryError(undefined);
+    setEditingRegistry(true);
+  };
+  const saveRegistry = () => {
+    if (savingRegistry) {
+      return;
+    }
+    const registry = regHost.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const image = regImage.trim().replace(/^\/+|\/+$/g, '');
+    const dockerfile = regDockerfile.trim();
+    if (!registry || !image) {
+      setRegistryError('Enter both a registry host (e.g. 10.99.0.1:5000) and an image name (e.g. shepless/my-app).');
+      return;
+    }
+    setSavingRegistry(true);
+    setRegistryError(undefined);
+    void bridge
+      .host('host.release.recipe', {
+        action: 'releaseRegistry',
+        registry,
+        image,
+        ...(dockerfile ? { dockerfile } : {}),
+      })
+      .then((answer) => {
+        if (!answer.ok) {
+          setRegistryError('How it is released could not be saved.');
+          return;
+        }
+        if (answer.value.problem) {
+          setRegistryError(answer.value.problem);
+          return;
+        }
+        setEditingRegistry(false);
+        setRegistryError(undefined);
+        setLeavingSaid((now) => ({ ...now, recipe: answer.value.said ?? undefined }));
+        readLeaving();
+      })
+      .finally(() => setSavingRegistry(false));
+  };
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
   // The app's theme: undefined until it has been read, null inside VS Code, whose own theme decides. General is left out
   // only when there is none to pick, never while it is being read (the engine may still be starting)
@@ -810,15 +873,71 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
                 <Select
                   label="How this project is released"
                   value=""
-                  onChange={(value) => (value ? setRecipe(value as 'releaseTag' | 'releaseOther' | 'releaseNone') : undefined)}
+                  onChange={(value) => {
+                    if (!value) {
+                      return;
+                    }
+                    if (value === 'releaseRegistry') {
+                      openRegistryEditor();
+                      return;
+                    }
+                    setRecipe(value as 'releaseFound' | 'releaseTag' | 'releaseOther' | 'releaseNone');
+                  }}
                   options={[
                     { value: '', label: leaving.recipe ?? 'Not said yet' },
+                    ...(suggestedRecipe?.kind === 'registry' && savedRecipe?.kind !== 'registry'
+                      ? [{ value: 'releaseFound', label: `Use detected ${suggestedRecipe.registry}/${suggestedRecipe.image}` }]
+                      : []),
+                    { value: 'releaseRegistry', label: savedRecipe?.kind === 'registry' ? 'Edit local Docker registry…' : 'Local Docker registry…' },
                     { value: 'releaseOther', label: 'A command…' },
                     { value: 'releaseTag', label: 'Tag the version and push' },
                     { value: 'releaseNone', label: 'This project is not released' },
                   ]}
                 />
               </Setting>
+              {savedRegistry && !editingRegistry ? (
+                <Setting
+                  name="Local Docker registry"
+                  help={`Builds ${savedRegistry.dockerfile || 'Dockerfile'} and pushes ${savedRegistry.registry}/${savedRegistry.image} (+ :latest) with a git tag backup.`}
+                >
+                  <div className="k-line">
+                    <Code>{`${savedRegistry.registry}/${savedRegistry.image}`}</Code>
+                    <Button size="sm" onClick={openRegistryEditor}>
+                      Edit
+                    </Button>
+                  </div>
+                </Setting>
+              ) : null}
+              {editingRegistry ? (
+                <Setting
+                  name="Local Docker registry"
+                  help={registryError ?? 'Builds the Dockerfile, tags and pushes git backup, and pushes :<version> and :latest to the local registry.'}
+                >
+                  <div className="k-stack">
+                    <div className="k-line">
+                      <TextInput label="Registry" placeholder="10.99.0.1:5000" value={regHost} onChange={setRegHost} />
+                      <TextInput label="Image" placeholder="shepless/my-app" value={regImage} onChange={setRegImage} />
+                      <TextInput label="Dockerfile" placeholder="Dockerfile" value={regDockerfile} onChange={setRegDockerfile} />
+                    </div>
+                    <div className="k-line">
+                      <Button variant="primary" size="sm" disabled={savingRegistry} onClick={saveRegistry}>
+                        {savingRegistry ? 'Saving…' : 'Save'}
+                      </Button>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={savingRegistry}
+                        onClick={() => {
+                          setEditingRegistry(false);
+                          setRegistryError(undefined);
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                </Setting>
+              ) : null}
             </Settings>
           ) : null}
           <div className="k-label">

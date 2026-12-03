@@ -14,7 +14,7 @@ import { StoreCore, type LogFacts, type Outcome, type RuntimeLog } from '../stor
 import { TestWorld } from '../testing/harness';
 import { noteGroup, releaseNotes } from './notes';
 import { CLOSED_WHILE_RELEASING, Releases } from './Releases';
-import { dryRun, findRecipe, nextVersion, registryBuildCommand, registryBuildPushCommand, runsLine } from './recipe';
+import { dryRun, findRecipe, nextVersion, registryBuildCommand, registryBuildPushCommand, runsLine, validateRegistryRecipe } from './recipe';
 
 async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -157,6 +157,74 @@ suite('Release is the last step, and pull-request mode', function () {
     assert.match((await dryRun(real, repo, { kind: 'tag' }, 'v2.0.0')).problems[0], /^Its remote could not be reached/);
     git('remote', 'remove', 'origin');
     assert.deepEqual((await dryRun(real, repo, { kind: 'tag' }, 'v2.0.0')).unproven, ['The project has no remote: the tag is made here, and nothing is pushed.']);
+  });
+
+  test('findRecipe prefers Dockerfile + RELAY_REGISTRY auto-discovery over legacy scripts, Makefile, GitHub Actions workflows, and tags, while explicit overrides still win', async () => {
+    const prevReg = process.env.RELAY_REGISTRY;
+    const prevNs = process.env.RELAY_REGISTRY_NAMESPACE;
+    try {
+      git('tag', 'v1.2.3');
+      write('Makefile', 'release:\n\ttrue\n');
+      write('scripts/release.sh', '#!/bin/sh\ntrue\n', 0o755);
+      write('package.json', JSON.stringify({ name: '@shepless/iptv', version: '1.4.0', scripts: { release: 'node release.js' } }));
+      write('.github/workflows/release.yml', 'name: Release\non:\n  push:\n    tags: ["v*"]\n');
+      write('Dockerfile', 'FROM node:22-slim\n');
+
+      // Without RELAY_REGISTRY configured, explicit scripts still apply
+      delete process.env.RELAY_REGISTRY;
+      assert.deepEqual((await findRecipe(real, repo))?.recipe, { kind: 'command', command: 'npm run release' });
+
+      // With RELAY_REGISTRY configured (even with scheme + trailing slash), Dockerfile local-registry auto-discovery strips the scheme and beats legacy scripts, workflows, and tags
+      process.env.RELAY_REGISTRY = 'http://10.99.0.1:5000/';
+      delete process.env.RELAY_REGISTRY_NAMESPACE;
+      assert.deepEqual(await findRecipe(real, repo), {
+        recipe: { kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/iptv', dockerfile: 'Dockerfile' },
+        why: 'it has a Dockerfile and local registry 10.99.0.1:5000 is configured',
+      });
+
+      // Explicit per-project override (package.json relay.registry / .relay/release.json) strips scheme too and still takes top precedence
+      write('package.json', JSON.stringify({
+        name: '@shepless/iptv',
+        version: '1.4.0',
+        scripts: { release: 'node release.js' },
+        relay: { registry: { registry: 'https://10.99.0.1:5000/', image: 'custom/iptv-prod', dockerfile: 'docker/Dockerfile.prod' } },
+      }));
+      assert.deepEqual(await findRecipe(real, repo), {
+        recipe: { kind: 'registry', registry: '10.99.0.1:5000', image: 'custom/iptv-prod', dockerfile: 'docker/Dockerfile.prod' },
+        why: 'package.json (relay.registry) configures registry image custom/iptv-prod',
+      });
+
+      // registryBuildCommand and registryPushCommand strip any residual scheme so docker build/push tags stay valid
+      const cmd = registryBuildPushCommand({ kind: 'registry', registry: 'http://10.99.0.1:5000/', image: 'custom/iptv-prod' }, 'v1.4.0');
+      assert.ok(!cmd.includes('http://'), `unexpected scheme in command: ${cmd}`);
+      assert.match(cmd, /-t '10\.99\.0\.1:5000\/custom\/iptv-prod:v1\.4\.0'/);
+
+      // validateRegistryRecipe and dryRun reject :tag/@digest/whitespace in image, path/whitespace in registry, and escaping/non-file dockerfile
+      assert.match((validateRegistryRecipe(repo, { registry: '10.99.0.1:5000', image: 'shepless/iptv:latest' }) as { problem: string }).problem, /:tag/);
+      assert.match((validateRegistryRecipe(repo, { registry: '10.99.0.1:5000', image: 'shepless/iptv@sha256:abc' }) as { problem: string }).problem, /@digest/);
+      assert.match((validateRegistryRecipe(repo, { registry: '10.99.0.1:5000/bad', image: 'shepless/iptv' }) as { problem: string }).problem, /host\[:port\]/);
+      assert.match((validateRegistryRecipe(repo, { registry: '10.99.0.1:5000', image: 'shepless/iptv', dockerfile: '../Dockerfile' }) as { problem: string }).problem, /inside the project/);
+      assert.match((validateRegistryRecipe(repo, { registry: '10.99.0.1:5000', image: 'shepless/iptv', dockerfile: '/etc/passwd' }) as { problem: string }).problem, /inside the project/);
+      fs.mkdirSync(path.join(repo, 'docker-dir'), { recursive: true });
+      assert.match((validateRegistryRecipe(repo, { registry: '10.99.0.1:5000', image: 'shepless/iptv', dockerfile: 'docker-dir' }) as { problem: string }).problem, /not a regular file/);
+
+      const badDry = await dryRun(real, repo, { kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/iptv:latest', dockerfile: '../Dockerfile' }, null);
+      assert.ok(badDry.problems.some((p) => p.includes(':tag')));
+      assert.ok(badDry.problems.some((p) => p.includes('outside the project folder')));
+      const dirDry = await dryRun(real, repo, { kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/iptv', dockerfile: 'docker-dir' }, null);
+      assert.ok(dirDry.problems.some((p) => p.includes('not a regular file')));
+    } finally {
+      if (prevReg === undefined) {
+        delete process.env.RELAY_REGISTRY;
+      } else {
+        process.env.RELAY_REGISTRY = prevReg;
+      }
+      if (prevNs === undefined) {
+        delete process.env.RELAY_REGISTRY_NAMESPACE;
+      } else {
+        process.env.RELAY_REGISTRY_NAMESPACE = prevNs;
+      }
+    }
   });
 
   test('a milestone is ready to release when its last slice is merged, and not before; the owner\'s go runs the project\'s own release and it is Released; "Not yet" keeps it ready, quietly', async () => {

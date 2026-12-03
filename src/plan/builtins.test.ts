@@ -322,4 +322,33 @@ suite('The built-in team', () => {
     assert.equal(def?.model, 'opus');
     assert.equal(def?.instructions, 'New body.');
   });
+
+  test('Lead built-in defaults include the unified local-registry + app-updater.mjs self-update playbook and upgrade pre-playbook installs without clobbering user edits', () => {
+    const shipped = fs.readFileSync(path.join(resources, 'team-defaults', 'Lead.agent.md'), 'utf8');
+    for (const expected of [/app-updater\.mjs/, /argus-updater/, /release_recipe_save/, /iptv.*argus.*docker-manager.*zfs.*wan-editor.*tiktok/, /POST \/apply/, /X-Updater-Token/]) {
+      assert.match(shipped, expected);
+    }
+    const prePlaybook = shipped.replace(/\n## Local Docker registry releases[\s\S]*$/, '\n');
+    syncBuiltins(resources, relay);
+    // Unedited pre-playbook Lead upgrades cleanly even without .builtins.json
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), prePlaybook);
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    assert.equal(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), shipped);
+
+    // Frontmatter-edited pre-playbook Lead keeps custom model/effort while upgrading instructions
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), prePlaybook.replace('model: fable', 'model: opus'));
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    const upgraded = fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8');
+    assert.match(upgraded, /^model: opus$/m);
+    assert.match(upgraded, /app-updater\.mjs/);
+
+    // Custom body edit is never clobbered
+    const custom = prePlaybook.replace('You lead the team.', 'You lead my custom team.');
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), custom);
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    assert.equal(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), custom);
+  });
 });

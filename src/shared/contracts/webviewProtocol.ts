@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { projectSetupSchema } from './projectSetup';
 import { healthReportSchema } from './health';
 import { viewerFileSchema } from './viewer';
-import { changeEventSchema, streamDeltaSchema } from './runtimeApi';
+import { changeEventSchema, releaseRecipeSchema, streamDeltaSchema } from './runtimeApi';
 import { questionSchema } from './dialogs';
 
 /** The Relay app's four dark themes (owner, 2026-11-26): Original first, as it is the default. Their colours are in webview/app/theme.css. */
@@ -227,10 +227,28 @@ export const hostRequests = {
   'host.release.go': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.release.notYet': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.release.fix': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  /** Settings › Approvals: "Release by itself", "Open pull requests instead of merging", and how the project is released, in words. */
-  'host.release.settings': { params: z.object({}), result: z.object({ byItself: z.boolean(), pullRequests: z.boolean(), recipe: z.string().nullable(), proved: z.string() }) },
-  /** Settles how the project is released: what Relay found ('releaseFound'), a tag that is pushed ('releaseTag'), a command the owner types ('releaseOther'), or not at all ('releaseNone'). Says what was saved and what its dry run proved. */
-  'host.release.recipe': { params: z.object({ action: z.enum(['releaseFound', 'releaseTag', 'releaseOther', 'releaseNone']) }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
+  /** Settings › Approvals: "Release by itself", "Open pull requests instead of merging", and how the project is released (in words and structured). */
+  'host.release.settings': {
+    params: z.object({}),
+    result: z.object({
+      byItself: z.boolean(),
+      pullRequests: z.boolean(),
+      recipe: z.string().nullable(),
+      proved: z.string(),
+      saved: releaseRecipeSchema.nullable().optional(),
+      suggestion: releaseRecipeSchema.nullable().optional(),
+    }),
+  },
+  /** Settles how the project is released: what Relay found ('releaseFound'), a tag that is pushed ('releaseTag'), a command the owner types ('releaseOther'), a local Docker registry ('releaseRegistry'), or not at all ('releaseNone'). Says what was saved and what its dry run proved. */
+  'host.release.recipe': {
+    params: z.object({
+      action: z.enum(['releaseFound', 'releaseTag', 'releaseOther', 'releaseRegistry', 'releaseNone']),
+      registry: z.string().min(1).optional(),
+      image: z.string().min(1).optional(),
+      dockerfile: z.string().min(1).optional(),
+    }),
+    result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }),
+  },
   /** Sets one of the two. Pull requests cannot be turned on while `gh` is missing or not signed in: the answer says why. */
   'host.release.set': { params: z.object({ byItself: z.boolean().optional(), pullRequests: z.boolean().optional() }), result: z.object({ problem: z.string().nullable() }) },
   /** "Fix it with Lead": hands a failed slice or milestone to the agent in charge, with what failed, the output and what was tried; tried again by itself after. */
