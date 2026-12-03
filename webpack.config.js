@@ -3,6 +3,10 @@
 
 const path = require("path");
 
+const transpileOnly = process.env.RELAY_WEBPACK_TRANSPILE_ONLY === "1";
+const rawCacheDir = process.env.RELAY_WEBPACK_CACHE_DIR?.trim();
+const cacheDir = rawCacheDir ? path.resolve(rawCacheDir) : undefined;
+
 /** @type {import('webpack').Configuration} */
 const extensionConfig = {
   name: "extension",
@@ -25,7 +29,7 @@ const extensionConfig = {
       {
         test: /\.ts$/,
         exclude: /node_modules/,
-        use: [{ loader: "ts-loader" }],
+        use: [{ loader: "ts-loader", options: { transpileOnly } }],
       },
     ],
   },
@@ -54,7 +58,7 @@ const appConfig = {
       {
         test: /\.tsx?$/,
         exclude: /node_modules/,
-        use: [{ loader: "ts-loader", options: { configFile: path.resolve(__dirname, "webview", "tsconfig.json"), transpileOnly: false } }],
+        use: [{ loader: "ts-loader", options: { configFile: path.resolve(__dirname, "webview", "tsconfig.json"), transpileOnly } }],
       },
     ],
   },
@@ -104,6 +108,9 @@ const mcpConfig = {
   ...extensionConfig,
   name: "mcp",
   entry: "./src/mcp/server.ts",
+  optimization: {
+    minimize: false,
+  },
   output: {
     path: path.resolve(__dirname, "dist", "mcp"),
     filename: "server.js",
@@ -119,8 +126,29 @@ const appProcessConfigs = [
   { ...extensionConfig, name: "app-main", target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
   { ...extensionConfig, name: "app-preload", target: "electron-preload", entry: "./src/app/main/preload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-preload.js", libraryTarget: "commonjs2" } },
   { ...extensionConfig, name: "app-remote-preload", target: "electron-preload", entry: "./src/app/main/remotePreload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-remote-preload.js", libraryTarget: "commonjs2" } },
-  { ...extensionConfig, name: "app-engine", target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
-  { ...extensionConfig, name: "relay-server", target: "node", entry: "./src/server/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "relay-server.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, name: "app-engine", target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, optimization: { minimize: false }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, name: "relay-server", target: "node", entry: "./src/server/main.ts", externals: {}, optimization: { minimize: false }, output: { path: path.resolve(__dirname, "dist"), filename: "relay-server.js", libraryTarget: "commonjs2" } },
 ];
 
-module.exports = [extensionConfig, appConfig, mcpConfig, ...appProcessConfigs];
+/**
+ * @param {import('webpack').Configuration} config
+ * @returns {import('webpack').Configuration}
+ */
+const withCache = (config) => {
+  if (!cacheDir || !config.name) {
+    return config;
+  }
+  return {
+    ...config,
+    cache: {
+      type: "filesystem",
+      cacheDirectory: path.join(cacheDir, config.name),
+      buildDependencies: {
+        config: [__filename],
+      },
+      version: transpileOnly ? "transpile-only" : "typecheck",
+    },
+  };
+};
+
+module.exports = [extensionConfig, appConfig, mcpConfig, ...appProcessConfigs].map(withCache);
