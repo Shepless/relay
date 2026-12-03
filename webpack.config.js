@@ -118,13 +118,11 @@ const mcpConfig = {
 };
 
 /**
- * The Relay app (docs/plans/relay-app.md, A.9): its main process, the window's preload, and the engine process.
- * The window itself loads today's app bundle (`dist/app/app.js`).
+ * The Relay app: its thin macOS main process, the remote window's preload, and the Node engine/server bundles.
  * @type {import('webpack').Configuration[]}
  */
 const appProcessConfigs = [
   { ...extensionConfig, name: "app-main", target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
-  { ...extensionConfig, name: "app-preload", target: "electron-preload", entry: "./src/app/main/preload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-preload.js", libraryTarget: "commonjs2" } },
   { ...extensionConfig, name: "app-remote-preload", target: "electron-preload", entry: "./src/app/main/remotePreload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-remote-preload.js", libraryTarget: "commonjs2" } },
   { ...extensionConfig, name: "app-engine", target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, optimization: { minimize: false }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
   { ...extensionConfig, name: "relay-server", target: "node", entry: "./src/server/main.ts", externals: {}, optimization: { minimize: false }, output: { path: path.resolve(__dirname, "dist"), filename: "relay-server.js", libraryTarget: "commonjs2" } },

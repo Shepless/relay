@@ -30,54 +30,6 @@ export interface ProjectsNow {
   said?: { at: number; text: string };
 }
 
-export interface MovePreflightView {
-  ok: boolean;
-  error?: string;
-  projectName: string;
-  remoteUrl: string | null;
-  branch: string | null;
-  uncommittedCount: number;
-  unpushedCount: number;
-  hasUpstream: boolean;
-  busy: boolean;
-  envFiles: string[];
-  sizes: { dbBytes: number; recordsBytes: number; blobsBytes: number };
-  defaultServerUrl: string;
-  discoveredServers: { name: string; url: string }[];
-}
-
-export interface MoveProgressView {
-  phase: 'push' | 'auth' | 'stop' | 'pack' | 'upload' | 'server' | 'finish';
-  label: string;
-  detail?: string;
-  percent: number;
-}
-
-export interface MoveStartPayload {
-  serverUrl: string;
-  pushCommits: boolean;
-  includeEnvFiles: boolean;
-  includeBlobs: boolean;
-  removeLocalAfter: boolean;
-}
-
-export interface MoveResultView {
-  ok: boolean;
-  canceled?: boolean;
-  removedLocal?: boolean;
-  serverProjectUrl?: string;
-  message: string;
-}
-
-export interface MoveToServerApi {
-  preflight(id: string): Promise<MovePreflightView>;
-  start(id: string, opts: MoveStartPayload): Promise<MoveResultView>;
-  cancel(): void;
-  onProgress(handler: (ev: MoveProgressView) => void): () => void;
-  finishReload(): void;
-  openUrl(url: string): void;
-}
-
 interface ProjectsApi {
   get(): unknown;
   on(handler: (value: unknown) => void): () => void;
@@ -89,8 +41,6 @@ interface ProjectsApi {
   addFolder?(folder: string): void;
   /** Adds a removed project's folder again: its kept data is found by the folder. */
   addAgain?(root: string): void;
-  /** In-app Move to Server handover controller (Local Electron mode only). */
-  move?: MoveToServerApi;
   line(id: string): RelayAppApi;
 }
 

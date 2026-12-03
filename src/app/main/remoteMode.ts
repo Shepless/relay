@@ -2,10 +2,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseJsonc, withSetting } from '../engine/jsonc';
 
-export type DesktopMode = 'local' | 'remote';
+export const DEFAULT_REMOTE_SERVER_URL = 'https://relay.shepless.uk';
 
 export interface DesktopServerProfile {
-  mode: DesktopMode;
   url: string;
   sshHost: string;
 }
@@ -27,39 +26,32 @@ export function normalizeRemoteServerUrl(raw: string): string | null {
   }
 }
 
-/** Reads the Dual-Mode desktop profile (`local` vs `remote`) from `<relayHome>/settings.json`. */
+/** Reads the remote Relay Server profile from `<relayHome>/settings.json`, defaulting to `https://relay.shepless.uk`. */
 export function readDesktopServerProfile(relayHomeDir: string): DesktopServerProfile {
   try {
     const file = path.join(relayHomeDir, 'settings.json');
     if (!fs.existsSync(file)) {
-      return { mode: 'local', url: '', sshHost: '' };
+      return { url: DEFAULT_REMOTE_SERVER_URL, sshHost: '' };
     }
     const parsed = parseJsonc(fs.readFileSync(file, 'utf8')) as Record<string, unknown> | null;
-    const rawMode = parsed?.['desktop.mode'];
-    const rawUrl = typeof parsed?.['desktop.remoteUrl'] === 'string' ? normalizeRemoteServerUrl(parsed['desktop.remoteUrl']) ?? '' : '';
+    const rawUrl = typeof parsed?.['desktop.remoteUrl'] === 'string' ? normalizeRemoteServerUrl(parsed['desktop.remoteUrl']) : null;
     const rawSsh = typeof parsed?.['desktop.remoteSshHost'] === 'string' ? parsed['desktop.remoteSshHost'].trim() : '';
-    const mode: DesktopMode = rawMode === 'remote' && rawUrl ? 'remote' : 'local';
-    return { mode, url: rawUrl, sshHost: rawSsh };
+    return { url: rawUrl ?? DEFAULT_REMOTE_SERVER_URL, sshHost: rawSsh };
   } catch {
-    return { mode: 'local', url: '', sshHost: '' };
+    return { url: DEFAULT_REMOTE_SERVER_URL, sshHost: '' };
   }
 }
 
-/** Persists the Dual-Mode desktop profile into `<relayHome>/settings.json` while preserving JSONC comments. */
+/** Persists the remote Relay Server profile into `<relayHome>/settings.json` while preserving JSONC comments. */
 export function writeDesktopServerProfile(relayHomeDir: string, patch: Partial<DesktopServerProfile>): DesktopServerProfile {
   const current = readDesktopServerProfile(relayHomeDir);
   const next: DesktopServerProfile = {
-    mode: patch.mode ?? current.mode,
-    url: patch.url !== undefined ? normalizeRemoteServerUrl(patch.url) ?? '' : current.url,
+    url: patch.url !== undefined ? normalizeRemoteServerUrl(patch.url) ?? DEFAULT_REMOTE_SERVER_URL : current.url,
     sshHost: patch.sshHost !== undefined ? patch.sshHost.trim() : current.sshHost,
   };
-  if (next.mode === 'remote' && !next.url) {
-    next.mode = 'local';
-  }
   fs.mkdirSync(relayHomeDir, { recursive: true });
   const file = path.join(relayHomeDir, 'settings.json');
   let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  text = withSetting(text, 'desktop.mode', next.mode);
   text = withSetting(text, 'desktop.remoteUrl', next.url);
   text = withSetting(text, 'desktop.remoteSshHost', next.sshHost);
   fs.writeFileSync(file, text);

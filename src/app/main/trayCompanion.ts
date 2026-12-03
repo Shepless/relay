@@ -18,10 +18,7 @@ export interface TrayMenuSpecItem {
 }
 
 /** Formats the concise live macOS menu-bar title right beside Relay's icon. */
-export function formatTrayTitle(totalNeeds: number, totalWorking: number, waitingToQuit = false): string {
-  if (waitingToQuit) {
-    return ' waiting to quit';
-  }
+export function formatTrayTitle(totalNeeds: number, totalWorking: number): string {
   if (totalNeeds > 0 && totalWorking > 0) {
     return ` ${totalNeeds} · ${totalWorking} active`;
   }
@@ -51,33 +48,27 @@ export function formatTrayProjectLabel(row: TrayProjectSummary): string {
   return `○ ${row.name} — idle`;
 }
 
-/**
- * Pure builder for the macOS Menu Bar Companion menu (works identically in Local and Remote modes).
- */
+/** Pure builder for the macOS Menu Bar Companion menu in thin remote mode. */
 export function buildTrayCompanionMenu(input: {
   profile: DesktopServerProfile;
   projects: TrayProjectSummary[];
   hasUpdater: boolean;
-  waitingToQuit: boolean;
+  readyUpdateVersion?: string | null;
   onOpenRelay(): void;
-  onNewRemoteWindow?(): void;
+  onNewWindow(): void;
   onSelectProject(row: TrayProjectSummary): void;
   onOpenRemoteSsh?(row: TrayProjectSummary): void;
-  onSwitchToRemote(): void;
-  onSwitchToLocal(): void;
+  onChangeServer(): void;
   onCheckUpdates(): void;
-  onCancelQuit(): void;
+  onInstallUpdate?: () => void;
   onQuit(): void;
 }): TrayMenuSpecItem[] {
-  const modeHost = input.profile.mode === 'remote' && input.profile.url ? input.profile.url.replace(/^https?:\/\//, '') : null;
+  const host = input.profile.url.replace(/^https?:\/\//, '');
   const items: TrayMenuSpecItem[] = [
-    { label: modeHost ? `Remote: ${modeHost}` : 'Mode: Local Mac', enabled: false },
+    { label: `Remote: ${host}`, enabled: false },
     { label: 'Open Relay', click: input.onOpenRelay },
+    { label: 'New Window', click: input.onNewWindow },
   ];
-
-  if (input.profile.mode === 'remote' && input.onNewRemoteWindow) {
-    items.push({ label: 'New Remote Window', click: input.onNewRemoteWindow });
-  }
 
   if (input.projects.length > 0) {
     items.push({ type: 'separator' });
@@ -87,7 +78,7 @@ export function buildTrayCompanionMenu(input: {
         click: () => input.onSelectProject(row),
       });
     }
-    if (input.profile.mode === 'remote' && input.profile.sshHost && input.onOpenRemoteSsh) {
+    if (input.profile.sshHost && input.onOpenRemoteSsh) {
       const target = input.projects[0];
       items.push({
         label: `Open ${target.name} in VS Code (Remote-SSH)`,
@@ -97,23 +88,18 @@ export function buildTrayCompanionMenu(input: {
   }
 
   items.push({ type: 'separator' });
-  if (input.profile.mode === 'remote') {
-    items.push({ label: 'Switch to Local Mac Mode', click: input.onSwitchToLocal });
-    items.push({ label: 'Change Remote Server…', click: input.onSwitchToRemote });
-  } else {
-    items.push({ label: 'Connect to Remote Server…', click: input.onSwitchToRemote });
-  }
+  items.push({ label: 'Change Remote Server…', click: input.onChangeServer });
 
+  if (input.readyUpdateVersion && input.onInstallUpdate) {
+    const cleanVer = input.readyUpdateVersion.replace(/^v/, '');
+    items.push({ label: `Update to v${cleanVer}…`, click: input.onInstallUpdate });
+  }
   if (input.hasUpdater) {
     items.push({ label: 'Check for updates', click: input.onCheckUpdates });
   }
 
   items.push({ type: 'separator' });
-  items.push(
-    input.waitingToQuit
-      ? { label: "Don't quit: keep Relay running", click: input.onCancelQuit }
-      : { label: 'Quit Relay', click: input.onQuit },
-  );
+  items.push({ label: 'Quit Relay', click: input.onQuit });
 
   return items;
 }

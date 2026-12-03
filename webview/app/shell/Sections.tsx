@@ -28,8 +28,6 @@ import { Panel } from '../kit/Panel';
 import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs, TextInput } from '../kit';
 import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
 import { hostAdapter } from '../hostAdapter';
-import { projectsApi } from '../projects';
-import { MoveToServerModal } from './MoveToServerModal';
 import { hostCapabilities } from '../hostCapabilities';
 import { ServerOpsPanel } from './ServerOpsPanel';
 import { Feedback, useFeedback } from '../feedback';
@@ -712,9 +710,6 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
       : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
   const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
   const caps = hostCapabilities();
-  const [moveModalOpen, setMoveModalOpen] = useState(false);
-  const moveApi = !caps.isWeb && projectId ? projectsApi()?.move : undefined;
-  const canMoveToServer = Boolean(moveApi);
   const [chosenTab, setTab] = useState<SettingsTab | undefined>(initialTab);
   useEffect(() => {
     if (initialTab) {
@@ -832,14 +827,6 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
                 </Setting>
               ) : null}
               {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={baseline} /> : null}
-              {appPrefs && canMoveToServer ? (
-                <Setting
-                  name="Move this project to Server"
-                  help="Transfers roadmap, slices, chats, database, records, attachments, and optional .env files to your Relay Server."
-                >
-                  <Button onClick={() => setMoveModalOpen(true)}>Move to Server…</Button>
-                </Setting>
-              ) : null}
               {caps.usesBrowserFileUpload && projectId ? <StagedUploadsRow projectId={projectId} now={now} /> : null}
               {appPrefs && onRemove ? (
                 <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
@@ -961,9 +948,6 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
             <p className="k-empty">{data === undefined ? 'Reading…' : 'Nothing yet.'}</p>
           )}
         </div>
-      ) : null}
-      {moveModalOpen && moveApi && projectId ? (
-        <MoveToServerModal projectId={projectId} api={moveApi} onClose={() => setMoveModalOpen(false)} />
       ) : null}
     </>
   );

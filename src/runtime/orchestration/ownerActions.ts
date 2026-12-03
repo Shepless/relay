@@ -259,15 +259,10 @@ export const RUNTIME_ACTIONS: Record<string, OwnerAction> = {
   'inbox.list': { read: 'inbox' },
 };
 
-/** What the app's window sends its main process (src/app/main/preload.ts): the project switcher, adding a project, the update. */
+/** What the thin remote Electron window sends its main process (src/app/main/remotePreload.ts). */
 export const APP_ACTIONS: Record<string, OwnerAction> = {
-  'relay-switch': { window: 'shows another project\'s window' },
-  'relay-project-port': { window: 'connects a project\'s window to its engine' },
-  'relay-add-project': { owner: 'the owner picks a folder on their Mac to bring into Relay; Lead runs inside one project' },
-  'relay-add-again': { owner: 'as relay-add-project: bringing a project back is picking it again' },
-  'relay-install-update': { owner: 'it quits and restarts Relay, with every chat in it' },
-  'relay-update-now': { owner: 'while Relay waits to update, it quits at once, with every chat in it' },
-  'relay-move-cancel': { window: 'cancels an in-flight Move-to-Server transfer in the desktop modal' },
-  'relay-move-finish-reload': { window: 'reloads or switches the desktop window once Move-to-Server finishes' },
-  'relay-move-open-url': { window: 'opens the moved project URL on the remote Relay Server in the browser' },
+  'relay-remote-status': { window: 'reports remote project counts and status to the macOS menu bar and Dock badge' },
+  'relay-remote-notify': { window: 'displays a native macOS notification for a remote Relay alert' },
+  'relay-remote-new-window': { window: 'opens another Relay window pointed at the remote server' },
+  'relay-remote-open-ssh': { window: 'opens a remote server project folder in VS Code via Remote-SSH' },
 };

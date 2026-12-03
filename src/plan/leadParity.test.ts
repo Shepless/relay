@@ -40,13 +40,13 @@ suite('Lead can do everything the owner can do in Relay: one table, and nothing 
   const every: [string, Record<string, OwnerAction>, string[]][] = [
     ['the window\'s requests (hostRequests)', HOST_ACTIONS, Object.keys(hostRequests)],
     ['the engine\'s requests (runtimeRequests)', RUNTIME_ACTIONS, Object.keys(runtimeRequests)],
-    // (what the app's window sends its main process, read from the preload itself)
-    ['the app\'s own messages (preload.ts)', APP_ACTIONS, [...fs.readFileSync(path.join(ROOT, 'src', 'app', 'main', 'preload.ts'), 'utf8').matchAll(/ipcRenderer\.send\('([^']+)'/g)].map((found) => found[1])],
+    // (what the app's thin remote window sends its main process, read from the preload itself)
+    ['the app\'s own messages (remotePreload.ts)', APP_ACTIONS, [...fs.readFileSync(path.join(ROOT, 'src', 'app', 'main', 'remotePreload.ts'), 'utf8').matchAll(/ipcRenderer\.send\('([^']+)'/g)].map((found) => found[1])],
   ];
 
   test('every request the window can send is in OWNER_ACTIONS: a new button with a new request fails here until it is given a Lead tool, a card, or a reason', () => {
     for (const [what, table, names] of every) {
-      assert.ok(names.length > 4, `${what} were read`);
+      assert.ok(names.length >= 4, `${what} were read`);
       const missing = names.filter((name) => !Object.hasOwn(table, name));
       assert.deepEqual(missing, [], `${what} with no entry in OWNER_ACTIONS (src/runtime/orchestration/ownerActions.ts): give each the Lead tool that does it, "click" for a card of one, or "owner" with why`);
       const stale = Object.keys(table).filter((name) => !names.includes(name));
@@ -70,7 +70,7 @@ suite('Lead can do everything the owner can do in Relay: one table, and nothing 
 
   test('what is the owner\'s alone is a short list, each with its reason: secrets and sign-ins, their own answers and words, picking a folder, restarting Relay', () => {
     const only = every.flatMap(([, table]) => Object.entries(table).filter(([, action]) => 'owner' in action)) as [string, { owner: string }][];
-    assert.deepEqual(only.map(([name]) => name).sort(), ['gate.resolve', 'host.adding.act', 'host.subs.add', 'host.subs.edit', 'host.subs.signIn', 'relay-add-again', 'relay-add-project', 'relay-install-update', 'relay-update-now', 'session.answer', 'session.answers', 'session.signIn', 'session.takeBack']);
+    assert.deepEqual(only.map(([name]) => name).sort(), ['gate.resolve', 'host.adding.act', 'host.subs.add', 'host.subs.edit', 'host.subs.signIn', 'session.answer', 'session.answers', 'session.signIn', 'session.takeBack']);
     for (const [name, action] of only) {
       assert.ok(action.owner.length > 20, `${name} says why`);
     }

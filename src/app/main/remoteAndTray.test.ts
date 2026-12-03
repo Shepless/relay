@@ -15,13 +15,11 @@ import {
   isSafeHandoverAgentKey,
   isSafeHandoverArchiveEntry,
   stagedHandoverPath,
-  type HandoverArchiveFormat,
 } from '../../server/handover';
-import { executeAtomicHandover, inspectLocalGitForHandover, probeRemoteServerAuth } from './moveToServer';
-import { buildRemoteSshUri, normalizeRemoteServerUrl, readDesktopServerProfile, writeDesktopServerProfile } from './remoteMode';
+import { buildRemoteSshUri, DEFAULT_REMOTE_SERVER_URL, normalizeRemoteServerUrl, readDesktopServerProfile, writeDesktopServerProfile } from './remoteMode';
 import { buildTrayCompanionMenu, formatTrayProjectLabel, formatTrayTitle } from './trayCompanion';
 
-suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Bar Companion', () => {
+suite('Thin Remote Electron Client, mDNS Discovery, Server Handover & Menu Bar Companion', () => {
   test('mDNS packet encoder/decoder round-trips _relay._tcp.local discovery responses', () => {
     const query = buildMdnsQueryPacket();
     assert.ok(query.length > 12);
@@ -43,18 +41,20 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
     assert.equal(parsed.version, '2.1.11');
   });
 
-  test('desktop remote profile validates URLs, preserves JSONC comments, and builds safe Remote-SSH URIs', () => {
+  test('desktop remote profile defaults to https://relay.shepless.uk, validates URLs, preserves JSONC comments, and builds safe Remote-SSH URIs', () => {
+    assert.equal(DEFAULT_REMOTE_SERVER_URL, 'https://relay.shepless.uk');
     assert.equal(normalizeRemoteServerUrl('https://relay.shepless.uk/'), 'https://relay.shepless.uk');
     assert.equal(normalizeRemoteServerUrl('ftp://bad.host'), null);
     assert.equal(normalizeRemoteServerUrl('not-a-url'), null);
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-profile-'));
     try {
+      assert.deepEqual(readDesktopServerProfile(tmp), { url: 'https://relay.shepless.uk', sshHost: '' });
       fs.writeFileSync(path.join(tmp, 'settings.json'), '// owner comment\n{\n  "theme": "midnight"\n}\n');
-      assert.deepEqual(readDesktopServerProfile(tmp), { mode: 'local', url: '', sshHost: '' });
+      assert.deepEqual(readDesktopServerProfile(tmp), { url: 'https://relay.shepless.uk', sshHost: '' });
 
-      const saved = writeDesktopServerProfile(tmp, { mode: 'remote', url: 'https://relay.shepless.uk/', sshHost: 'relay-dev' });
-      assert.deepEqual(saved, { mode: 'remote', url: 'https://relay.shepless.uk', sshHost: 'relay-dev' });
+      const saved = writeDesktopServerProfile(tmp, { url: 'https://custom.relay.example/', sshHost: 'relay-dev' });
+      assert.deepEqual(saved, { url: 'https://custom.relay.example', sshHost: 'relay-dev' });
       assert.deepEqual(readDesktopServerProfile(tmp), saved);
       assert.match(fs.readFileSync(path.join(tmp, 'settings.json'), 'utf8'), /\/\/ owner comment/);
 
@@ -66,38 +66,96 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
     }
   });
 
-  test('Menu Bar Companion formats live counts and builds Local & Remote menu trees', () => {
+  test('Menu Bar Companion formats live counts and builds thin remote menu tree without local-mode paths', () => {
     assert.equal(formatTrayTitle(0, 0), '');
     assert.equal(formatTrayTitle(2, 0), ' 2');
     assert.equal(formatTrayTitle(2, 1), ' 2 · 1 active');
     assert.equal(formatTrayTitle(0, 3), ' 3 active');
-    assert.equal(formatTrayTitle(2, 1, true), ' waiting to quit');
 
     assert.equal(formatTrayProjectLabel({ id: 'a', name: 'relay', root: '/a', up: true, needs: 2, working: 0, problem: null }), '● relay — 2 needs you');
     assert.equal(formatTrayProjectLabel({ id: 'b', name: 'iptv', root: '/b', up: true, needs: 0, working: 1, problem: null }), '◐ iptv — 1 working');
     assert.equal(formatTrayProjectLabel({ id: 'c', name: 'argus', root: '/c', up: true, needs: 0, working: 0, problem: null }), '○ argus — idle');
 
+    let installCalls = 0;
     const menu = buildTrayCompanionMenu({
-      profile: { mode: 'remote', url: 'https://relay.shepless.uk', sshHost: 'relay-dev' },
+      profile: { url: 'https://relay.shepless.uk', sshHost: 'relay-dev' },
       projects: [{ id: 'a', name: 'relay', root: '/home/relay/Development/relay', up: true, needs: 1, working: 0, problem: null }],
       hasUpdater: true,
-      waitingToQuit: false,
+      readyUpdateVersion: null,
       onOpenRelay: () => undefined,
-      onNewRemoteWindow: () => undefined,
+      onNewWindow: () => undefined,
       onSelectProject: () => undefined,
       onOpenRemoteSsh: () => undefined,
-      onSwitchToRemote: () => undefined,
-      onSwitchToLocal: () => undefined,
+      onChangeServer: () => undefined,
       onCheckUpdates: () => undefined,
-      onCancelQuit: () => undefined,
+      onInstallUpdate: () => {
+        installCalls++;
+      },
       onQuit: () => undefined,
     });
     const labels = menu.map((m) => m.label).filter(Boolean);
     assert.ok(labels.includes('Remote: relay.shepless.uk'));
-    assert.ok(labels.includes('New Remote Window'));
+    assert.ok(labels.includes('Open Relay'));
+    assert.ok(labels.includes('New Window'));
     assert.ok(labels.includes('● relay — 1 need you'));
     assert.ok(labels.includes('Open relay in VS Code (Remote-SSH)'));
-    assert.ok(labels.includes('Switch to Local Mac Mode'));
+    assert.ok(labels.includes('Change Remote Server…'));
+    assert.ok(labels.includes('Check for updates'));
+    assert.ok(labels.includes('Quit Relay'));
+    assert.ok(!labels.some((l) => /Local Mac|Connect to Remote Server|Update to /i.test(l!)));
+
+    const readyMenu = buildTrayCompanionMenu({
+      profile: { url: 'https://relay.shepless.uk', sshHost: '' },
+      projects: [],
+      hasUpdater: true,
+      readyUpdateVersion: 'v2.5.0',
+      onOpenRelay: () => undefined,
+      onNewWindow: () => undefined,
+      onSelectProject: () => undefined,
+      onChangeServer: () => undefined,
+      onCheckUpdates: () => undefined,
+      onInstallUpdate: () => {
+        installCalls++;
+      },
+      onQuit: () => undefined,
+    });
+    const installItem = readyMenu.find((m) => m.label === 'Update to v2.5.0…');
+    assert.ok(installItem?.click);
+    installItem.click();
+    assert.equal(installCalls, 1);
+  });
+
+  test('thin main.ts, removed handover UI, and webpack config reflect thin remote client', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..', '..');
+    const mainSrc = fs.readFileSync(path.join(repoRoot, 'src', 'app', 'main', 'main.ts'), 'utf8');
+    assert.doesNotMatch(mainSrc, /utilityProcess|app-engine\.js|app-preload\.js|relay-move-|relay-switch|relay-add-project|switchToLocalMode|projectList/);
+    assert.match(mainSrc, /app-remote-preload\.js/);
+    assert.match(mainSrc, /persist:relay-remote/);
+    assert.match(mainSrc, /relay-remote-status/);
+    assert.match(mainSrc, /relay-remote-notify/);
+    assert.match(mainSrc, /relay-remote-new-window/);
+    assert.match(mainSrc, /relay-remote-open-ssh/);
+    assert.match(mainSrc, /tell:\s*\(\)\s*=>\s*makeTrayMenu\(\)/);
+    assert.match(mainSrc, /updater\?\.install\(/);
+    assert.match(mainSrc, /RELAY_APP_SHOT/);
+    assert.match(mainSrc, /capturePage\(\)/);
+    assert.match(mainSrc, /on run \{promptText, defaultAns\}/);
+    assert.match(mainSrc, /remoteProjects\s*=\s*\[\]/);
+    assert.match(mainSrc, /showNeeds\(0\)/);
+
+    for (const removed of [
+      'webview/app/shell/MoveToServerModal.tsx',
+      'src/app/main/moveToServer.ts',
+      'src/app/main/preload.ts',
+      'src/app/main/quitWait.ts',
+      'src/app/main/needs.ts',
+    ]) {
+      assert.equal(fs.existsSync(path.join(repoRoot, removed)), false, `${removed} should be removed`);
+    }
+    assert.doesNotMatch(fs.readFileSync(path.join(repoRoot, 'webview', 'app', 'shell', 'Sections.tsx'), 'utf8'), /MoveToServer/);
+    assert.doesNotMatch(fs.readFileSync(path.join(repoRoot, 'webview', 'app', 'projects.ts'), 'utf8'), /MoveToServer/);
+    assert.doesNotMatch(fs.readFileSync(path.join(repoRoot, 'webpack.config.js'), 'utf8'), /app-preload/);
+    assert.doesNotMatch(fs.readFileSync(path.join(repoRoot, 'scripts', 'check-app.mjs'), 'utf8'), /relay\.db|app\.engine_started/);
   });
 
   test('atomic project handover exports and imports relay.db + records cleanly without WAL/SHM corruption', async () => {
@@ -119,7 +177,6 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(bundle.records['rules.md'], 'check-command: npm test\n');
       assert.ok(bundle.dbBase64);
 
-      // Seed a fake remoteUrl and stale WAL/SHM in destination to verify clean overwrite
       bundle.project.remoteUrl = 'https://github.com/Shepless/relay.git';
       fs.mkdirSync(dstHome, { recursive: true });
       fs.writeFileSync(path.join(dstHome, 'relay.db-wal'), 'STALE');
@@ -140,8 +197,8 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
     }
   });
 
-  test('Move to Server inspects git/env, transfers .env securely with 0600, and restarts local engine on failure', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-move-srv-'));
+  test('server handover archive validates entries, chunks uploads, remaps SQLite paths, and writes .env with 0600', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-handover-'));
     try {
       const repo = path.join(tmp, 'my-app');
       const pHome = path.join(tmp, 'local-home');
@@ -149,60 +206,12 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       const dstProj = path.join(dstRoot, 'my-app');
       const dstHome = path.join(tmp, 'server-home');
       fs.mkdirSync(repo, { recursive: true });
-      fs.mkdirSync(path.join(pHome, 'records'), { recursive: true });
+      fs.mkdirSync(path.join(pHome, 'records', 'milestones', 'm1'), { recursive: true });
+      fs.mkdirSync(path.join(pHome, 'blobs'), { recursive: true });
       fs.mkdirSync(dstProj, { recursive: true });
-      fs.writeFileSync(path.join(repo, 'README.md'), '# hello\n');
       fs.writeFileSync(path.join(repo, '.env'), 'API_KEY=secret123\n');
-      fs.writeFileSync(path.join(repo, '.env.example'), 'API_KEY=\n');
-      fs.writeFileSync(path.join(pHome, 'relay.db'), 'DB-BYTES');
-      fs.writeFileSync(path.join(pHome, 'records', 'run.json'), '{"ok":true}\n');
-
-      spawnSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
-      spawnSync('git', ['config', 'user.email', 'test@local'], { cwd: repo, stdio: 'ignore' });
-      spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'ignore' });
-      spawnSync('git', ['add', 'README.md', '.env.example'], { cwd: repo, stdio: 'ignore' });
-      spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
-
-      // Without remote -> clear error
-      const noRemote = await inspectLocalGitForHandover(repo);
-      assert.equal(noRemote.ok, false);
       assert.deepEqual(detectHandoverEnvFiles(repo), ['.env']);
 
-      // With GitHub remote + dirty .env untracked
-      spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/Shepless/my-app.git'], { cwd: repo, stdio: 'ignore' });
-      const info = await inspectLocalGitForHandover(repo);
-      assert.equal(info.ok, true);
-      assert.equal(info.branch, 'main');
-      assert.equal(info.unpushedCount, 1);
-      assert.deepEqual(info.envFiles, ['.env']);
-
-      // Auth probe detects 200 JSON vs 302 Cloudflare Access redirect
-      const okAuth = await probeRemoteServerAuth('https://relay.example.com', async () =>
-        new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
-      );
-      const cfRedirect = await probeRemoteServerAuth('https://relay.example.com', async () =>
-        new Response('', { status: 302, headers: { location: 'https://team.cloudflareaccess.com/login' } }),
-      );
-      assert.equal(okAuth, true);
-      assert.equal(cfRedirect, false);
-
-      // Failure rollback restarts local engine cleanly
-      let stopped = 0;
-      let restarted = 0;
-      const failed = await executeAtomicHandover({
-        entry: { id: 'local1', name: 'my-app', root: repo, addedAt: 1 },
-        projectHomeDir: pHome,
-        serverUrl: 'https://relay.example.com',
-        includeEnvFiles: true,
-        stopLocalEngine: async () => { stopped++; },
-        restartLocalEngine: () => { restarted++; },
-        fetchFn: async () => new Response(JSON.stringify({ ok: false, error: 'Disk full' }), { status: 500 }),
-      });
-      assert.equal(failed.ok, false);
-      assert.equal(stopped, 1);
-      assert.equal(restarted, 1);
-
-      // Archive path safety guard rejects traversal and non-allowlisted entries
       assert.equal(isSafeHandoverArchiveEntry('relay.db'), true);
       assert.equal(isSafeHandoverArchiveEntry('records/milestones/m1/slice.md'), true);
       assert.equal(isSafeHandoverArchiveEntry('blobs/abc123'), true);
@@ -210,9 +219,7 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(isSafeHandoverArchiveEntry('/etc/passwd'), false);
       assert.equal(isSafeHandoverArchiveEntry('other/file.txt'), false);
 
-      // Successful multi-chunk project-tar-gz upload + import transfers full records/, blobs/, remaps SQLite paths, writes .env 0o600
       const localDb = path.join(pHome, 'relay.db');
-      fs.rmSync(localDb, { force: true });
       const seedSql = `
         PRAGMA journal_mode=WAL;
         CREATE TABLE plan_projects(project TEXT PRIMARY KEY, title TEXT);
@@ -226,69 +233,38 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       `;
       const seeded = spawnSync('sqlite3', [localDb, seedSql], { encoding: 'utf8' });
       assert.equal(seeded.status, 0, seeded.stderr);
-      fs.mkdirSync(path.join(pHome, 'records', 'milestones', 'm1'), { recursive: true });
-      fs.mkdirSync(path.join(pHome, 'blobs'), { recursive: true });
       fs.writeFileSync(path.join(pHome, 'records', 'roadmap.md'), '# My App Roadmap\n');
       fs.writeFileSync(path.join(pHome, 'records', 'milestones', 'm1', 'slice-1.md'), '# Slice 1\n');
       fs.writeFileSync(path.join(pHome, 'records', 'settings.json'), '{"release.byItself":true}\n');
       fs.writeFileSync(path.join(pHome, 'blobs', 'img.bin'), Buffer.alloc(2048, 0x42));
 
+      const uploadId = '0123456789abcdef0123456789abcdef';
+      const archivePath = path.join(tmp, 'handover.tar.gz');
+      assert.equal(await createProjectHandoverArchive(pHome, archivePath, { includeBlobs: true }), true);
       const srvHome = path.join(tmp, 'srv-relay-home');
-      let capturedBundle: Parameters<typeof importProjectHandover>[0]['bundle'] | undefined;
-      let capturedUploadId: string | undefined;
-      let capturedFormat: HandoverArchiveFormat | undefined;
-      let chunkCalls = 0;
-      const succeeded = await executeAtomicHandover({
-        entry: { id: 'local1', name: 'my-app', root: repo, addedAt: 1 },
-        projectHomeDir: pHome,
-        serverUrl: 'https://relay.example.com',
-        includeEnvFiles: true,
-        chunkBytes: 1024,
-        stopLocalEngine: async () => { stopped++; },
-        restartLocalEngine: () => { restarted++; },
-        fetchFn: async (url, init) => {
-          const parsedUrl = new URL(url);
-          if (parsedUrl.pathname === '/api/projects/import-chunk') {
-            chunkCalls++;
-            const uid = parsedUrl.searchParams.get('uploadId')!;
-            const idx = Number(parsedUrl.searchParams.get('index'));
-            const buf = Buffer.from(init?.body as Uint8Array);
-            const staged = appendHandoverChunk(srvHome, uid, idx, buf);
-            assert.equal(staged.ok, true);
-            return new Response(JSON.stringify({ ok: true }), { status: 200 });
-          }
-          const parsed = JSON.parse(String(init?.body ?? '{}')) as {
-            bundle: Parameters<typeof importProjectHandover>[0]['bundle'];
-            dbUploadId?: string;
-            archiveFormat?: HandoverArchiveFormat;
-          };
-          capturedBundle = parsed.bundle;
-          capturedUploadId = parsed.dbUploadId;
-          capturedFormat = parsed.archiveFormat;
-          return new Response(JSON.stringify({ ok: true, project: { id: 'srv1', name: 'my-app' }, url: '/p/srv1' }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          });
-        },
-      });
-      assert.equal(succeeded.ok, true);
-      assert.equal(restarted, 1);
-      assert.ok(chunkCalls >= 2, `expected multi-chunk upload, got ${chunkCalls}`);
-      assert.equal(capturedFormat, 'project-tar-gz');
-      assert.equal(capturedBundle?.dbBase64, null);
-      assert.equal(capturedBundle?.project.sourceRoot, repo);
-      assert.ok(capturedUploadId);
-      assert.ok(capturedBundle?.envFiles?.['.env'] === 'API_KEY=secret123\n');
+      const archiveBytes = fs.readFileSync(archivePath);
+      const mid = Math.ceil(archiveBytes.length / 2);
+      assert.equal(appendHandoverChunk(srvHome, uploadId, 0, archiveBytes.subarray(0, mid)).ok, true);
+      assert.equal(appendHandoverChunk(srvHome, uploadId, 1, archiveBytes.subarray(mid)).ok, true);
 
-      const stagedFile = stagedHandoverPath(srvHome, capturedUploadId!);
+      const bundle = await exportProjectHandover({ id: 'local1', name: 'my-app', root: repo, addedAt: 1 }, pHome, {
+        includeEnvFiles: true,
+        omitDb: true,
+      });
+      bundle.project.remoteUrl = 'https://github.com/Shepless/my-app.git';
+      assert.equal(bundle.dbBase64, null);
+      assert.equal(bundle.project.sourceRoot, repo);
+      assert.equal(bundle.envFiles?.['.env'], 'API_KEY=secret123\n');
+
+      const stagedFile = stagedHandoverPath(srvHome, uploadId);
       assert.equal(fs.existsSync(stagedFile), true);
       let beforeWriteCalled = false;
       const imp = await importProjectHandover({
-        bundle: capturedBundle!,
+        bundle,
         projectsRoot: dstRoot,
         targetRelayHome: srvHome,
         stagedDbGzPath: stagedFile,
-        archiveFormat: capturedFormat,
+        archiveFormat: 'project-tar-gz',
         resolveProjectHome: () => dstHome,
         beforeWriteDb: async () => { beforeWriteCalled = true; },
       });
@@ -300,7 +276,6 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(fs.readFileSync(path.join(dstHome, 'records', 'settings.json'), 'utf8'), '{"release.byItself":true}\n');
       assert.equal(fs.statSync(path.join(dstHome, 'blobs', 'img.bin')).size, 2048);
 
-      // Verify SQLite path remapping & product_runs state reset
       const dstDb = path.join(dstHome, 'relay.db');
       const remappedTitle = spawnSync('sqlite3', [dstDb, `SELECT title FROM plan_projects WHERE project = '${dstProj.replace(/'/g, "''")}';`], { encoding: 'utf8' }).stdout.trim();
       const remappedBase = spawnSync('sqlite3', [dstDb, `SELECT recipe_json FROM baselines WHERE project = '${dstProj.replace(/'/g, "''")}';`], { encoding: 'utf8' }).stdout.trim();
@@ -340,7 +315,6 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       fs.writeFileSync(path.join(srcHome, 'records', 'agents', 'Lead.agent.md'), leadOverride);
       fs.symlinkSync(sharedAgentSource, path.join(srcHome, 'records', 'agents', 'Linked.agent.md'));
 
-      // 1. Inline bundle export/import preserves agents/*.agent.md + settings.json and rejects traversal keys
       const bundle = await exportProjectHandover({ id: 'p1', name: 'relay', root: srcProj, addedAt: 1 }, srcHome);
       assert.equal(bundle.records['settings.json'], '{"release.byItself":true}\n');
       assert.equal(bundle.records['agents/Custom.agent.md'], customAgent);
@@ -360,7 +334,6 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(rejected.ok, false);
       assert.match(rejected.error, /Disallowed path in handover records/);
 
-      // Seed cloned repo with an older .relay/ directory that must NOT overwrite handed-over agents on engine start
       spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dstProj });
       spawnSync('git', ['config', 'user.email', 'owner@example.com'], { cwd: dstProj });
       spawnSync('git', ['config', 'user.name', 'Owner'], { cwd: dstProj });
@@ -381,12 +354,10 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(fs.readFileSync(path.join(dstRecords, 'agents', 'Lead.agent.md'), 'utf8'), leadOverride);
       assert.equal(fs.readFileSync(path.join(dstRecords, 'settings.json'), 'utf8'), '{"release.byItself":true}\n');
 
-      // Subsequent engine start calls moveRecordsOutOfProject: handed-over Custom.agent.md stays intact
       const moved = moveRecordsOutOfProject(dstProj, dstRecords);
       assert.equal(moved.moved, true);
       assert.equal(fs.readFileSync(path.join(dstRecords, 'agents', 'Custom.agent.md'), 'utf8'), customAgent);
 
-      // 2. Archive handover dereferences symlinked agents cleanly instead of failing with disallowed entry type (l)
       const archivePath = path.join(tmp, 'handover.tar.gz');
       assert.equal(await createProjectHandoverArchive(srcHome, archivePath, { includeBlobs: false }), true);
       const archiveDst = path.join(tmp, 'archive-dst');

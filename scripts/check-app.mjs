@@ -7,12 +7,12 @@
 // It checks, on the built app itself:
 //   1. its Node (run as Node, the RunAsNode fuse) opens a store with node:sqlite;
 //   2. it runs the agents' tool server (dist/mcp/server.js), which answers an MCP "initialize";
-//   3. the app starts on a throwaway project in a throwaway Relay home: its engine opens the project's store and the
-//      window is drawn (a screenshot run, which never shows a dialog and quits by itself).
+//   3. on macOS, the app starts against a temporary loopback HTTP server in a throwaway Relay home and draws
+//      its window (a screenshot run, which never shows a dialog and quits by itself).
 // Nothing of the owner's Relay, projects or running app is touched.
 import { execFileSync, spawn } from 'node:child_process';
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,18 +62,29 @@ export async function checkBuiltApp(app = path.join(ROOT, 'release-build', 'mac-
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'check', version: '1' } } })}\n`);
   });
 
-  // 3. The app starts, its engine opens a project's store, and its window is drawn (a Mac's program, on a Mac)
+  // 3. The thin client starts against a temporary loopback HTTP server and draws its window (a Mac's program, on a Mac)
   if (!mac) {
     return;
   }
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-check-'));
+  const serverHttp = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!DOCTYPE html><html><body style="margin:0;background:#181818;color:#eee;font-family:sans-serif">Relay</body></html>');
+  });
   try {
+    await new Promise((resolve, reject) => {
+      serverHttp.once('error', reject);
+      serverHttp.listen(0, '127.0.0.1', resolve);
+    });
+    const addr = serverHttp.address();
+    if (!addr || typeof addr === 'string') {
+      throw new Error('Could not bind temporary HTTP server for window check.');
+    }
     const home = path.join(scratch, 'home');
-    fs.mkdirSync(path.join(scratch, 'project'));
-    const project = fs.realpathSync(path.join(scratch, 'project'));
-    fs.writeFileSync(path.join(project, 'README.md'), '# A project for checking Relay\n');
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ 'desktop.remoteUrl': `http://127.0.0.1:${addr.port}` }));
     const shot = path.join(scratch, 'window.png');
-    const env = { ...process.env, RELAY_HOME: home, RELAY_APP_PROJECT: project, RELAY_APP_SHOT: shot, RELAY_APP_SHOT_WAIT: '6000' };
+    const env = { ...process.env, RELAY_HOME: home, RELAY_APP_SHOT: shot, RELAY_APP_SHOT_WAIT: '500' };
     delete env.ELECTRON_RUN_AS_NODE;
     await new Promise((resolve, reject) => {
       const child = spawn(program, [], { env, stdio: 'ignore' });
@@ -81,19 +92,11 @@ export async function checkBuiltApp(app = path.join(ROOT, 'release-build', 'mac-
       child.on('exit', () => (clearTimeout(timer), resolve()));
       child.on('error', (error) => (clearTimeout(timer), reject(error)));
     });
-    const id = crypto.createHash('sha1').update(path.resolve(project)).digest('hex').slice(0, 12);
-    const store = path.join(home, 'projects', id, 'relay.db');
-    const log = path.join(home, 'projects', id, 'relay.log');
-    if (!fs.existsSync(store)) {
-      throw new Error('The app started, but its engine did not open the project\'s store.');
-    }
-    if (!fs.existsSync(log) || !fs.readFileSync(log, 'utf8').includes('app.engine_started')) {
-      throw new Error(`The app's engine did not start${fs.existsSync(log) ? `; its log ends:\n${fs.readFileSync(log, 'utf8').split('\n').slice(-8).join('\n')}` : ''}.`);
-    }
     if (!fs.existsSync(shot) || fs.statSync(shot).size < 1000) {
       throw new Error('The app started, but its window was not drawn.');
     }
   } finally {
+    await new Promise((resolve) => serverHttp.close(() => resolve()));
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
