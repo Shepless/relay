@@ -98,7 +98,7 @@ suite('Screens that are always current: views made once in the engine', () => {
             throw new Error('no');
           }
           return { ok: n };
-        }, tables: 'all', everyMs: 5 } }, { warn: (event) => void warned.push(event) });
+        }, tables: 'all', everyMs: 5, retryMs: 30 } }, { warn: (event) => void warned.push(event) });
     const got: ViewMessage[] = [];
     hub.watch('plan', (message) => got.push(message));
     await settle(1);
@@ -113,7 +113,7 @@ suite('Screens that are always current: views made once in the engine', () => {
     // Nothing else changes; it is made again by itself, and the new value is sent
     fail = false;
     n = 2;
-    await settle(3200);
+    await settle(100);
     assert.deepEqual(hub.current('plan'), { ok: 2 });
     assert.equal(got.length, 2);
     hub.dispose();
@@ -177,13 +177,15 @@ suite('Screens that are always current: views made once in the engine', () => {
             return { ok: true };
           },
           topics: ['health'],
+          everyMs: 5,
+          retryMs: 30,
         },
       },
       { warn: () => undefined },
     );
     const got: ViewMessage[] = [];
     hub.watch('health', (message) => got.push(message));
-    await settle(3200);
+    await settle(120);
     assert.deepEqual(got.map((message) => (message as { value?: unknown }).value), [{ ok: true }]);
     hub.dispose();
   });
@@ -279,6 +281,7 @@ suite('Screens that are always current: views made once in the engine', () => {
     const window: ViewMessage[] = [];
     const engine: ViewMessage[] = [];
     hub.watch('dashboard', (message) => window.push(message), { window: true });
+    await settle(5);
     hub.watch('dashboard', (message) => engine.push(message));
     await settle(5);
     hub.setShown(false);

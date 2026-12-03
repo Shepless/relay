@@ -215,12 +215,14 @@ suite('The owner\'s morning: chats are closed when their work is done, and the D
     runtime = await world.start();
     const big = 'x'.repeat(200 * 1024);
     const ids: string[] = [];
-    for (let n = 0; n < 600; n++) {
-      const session = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'fake', cwd: world.dir });
-      runtime.journal.setSessionState(session.id, 'idle');
-      runtime.journal.upsertItem({ sessionId: session.id, kind: 'user_message', payload: { text: `Chat ${n}: ${big}` } });
-      ids.push(session.id);
-    }
+    runtime['core'].transaction(() => {
+      for (let n = 0; n < 600; n++) {
+        const session = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'fake', cwd: world.dir });
+        runtime.journal.setSessionState(session.id, 'idle');
+        runtime.journal.upsertItem({ sessionId: session.id, kind: 'user_message', payload: { text: `Chat ${n}: ${big}` } });
+        ids.push(session.id);
+      }
+    });
     // (all but the last 20 are done)
     for (const id of ids.slice(0, 580)) {
       await runtime.request('session.setDone', { sessionId: id, done: true });
@@ -241,7 +243,7 @@ suite('The owner\'s morning: chats are closed when their work is done, and the D
     const stop = views.watch('dashboard', () => undefined);
     const stopChanges = runtime.onChange((event) => views.changed(event));
     await waitFor('the first Dashboard', () => builds > 0);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await new Promise((resolve) => setTimeout(resolve, 150));
     const first = builds;
     // Nothing of the done chats it does not show was read; no first message was read at all
     const listed = (await request('dashboard.get', {})) as { ok: true; value: { recent: { sessionId: string }[]; yourTurn: { sessionId: string }[]; now: { sessionId: string }[] } };
@@ -252,7 +254,7 @@ suite('The owner\'s morning: chats are closed when their work is done, and the D
     assert.ok(new Set([...read].map((key) => key.split(':')[1])).size <= 32, 'the 20 open chats and the 12 recent done ones, at most');
     // A tool call in an open chat: no Dashboard build
     runtime.journal.upsertItem({ sessionId: ids[599], kind: 'tool_call', payload: { toolCallId: 'x', title: 'Read a file', status: 'completed' } });
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(builds, first);
     stop();
     stopChanges();

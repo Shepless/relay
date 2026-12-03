@@ -38,6 +38,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * signalled and not seen to go is `exit_unknown`.
  */
 export class ProcessRegistry {
+  private stopped = false;
+
   constructor(
     private readonly store: OrchestrationStore,
     private readonly inspector: ProcessInspector,
@@ -105,25 +107,33 @@ export class ProcessRegistry {
     return recorded.value;
   }
 
+  /** Stops background exit watchers when the runtime closes its store. */
+  stop(): void {
+    this.stopped = true;
+  }
+
   /** Records a child the runtime spawned, before it is used, and closes the record when it exits. */
   track(child: ChildHandle, sessionId: string | null): ProcessRecord | undefined {
     const record = this.record(child.pid, sessionId);
     if (record) {
       void child.exited.then(async ({ code, signal }) => {
+        if (this.stopped) {
+          return;
+        }
         // Its group may hold helpers it started; the leader's exit does not prove theirs. Watched until
         // they have gone too (an npm or a test runner's helpers finish a moment later): left unwatched,
         // the record said "running" until the window was next opened, reported every few minutes as lost.
         const deadline = Date.now() + (this.timing.groupWatchMs ?? 30 * 60_000);
         let wait = Math.max(this.timing.pollMs, 50);
         while (!this.gone(record)) {
-          if (Date.now() > deadline || this.store.getProcess(record.id)?.state === 'exited') {
+          if (this.stopped || Date.now() > deadline || this.store.getProcess(record.id)?.state === 'exited') {
             return;
           }
           // (never what keeps the window's extension host, or a test run, from ending)
           await new Promise((resolve) => setTimeout(resolve, wait).unref?.());
           wait = Math.min(wait * 2, 5000);
         }
-        if (this.store.getProcess(record.id)?.state !== 'exited') {
+        if (!this.stopped && this.store.getProcess(record.id)?.state !== 'exited') {
           this.markExited(record.id, { code, signal });
         }
       });

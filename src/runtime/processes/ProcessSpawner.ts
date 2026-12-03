@@ -1,7 +1,7 @@
 import { browsersIn, cwdsIn, inside, orphanBrowsersIn, type FoundBrowser } from '../browser/agentBrowser';
 import { workingFolder } from './workingFolder';
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 
 function execFileText(file: string, args: string[], options: { maxBuffer?: number; env?: NodeJS.ProcessEnv } = {}): Promise<{ ok: boolean; stdout: string }> {
@@ -149,6 +149,103 @@ export class NodeProcessSpawner implements ProcessSpawner {
   }
 }
 
+let linuxBootSec: number | null | undefined;
+let linuxClkTck: number | undefined;
+
+function linuxBootAndTck(): { btime: number; clk: number } | undefined {
+  if (linuxBootSec === undefined) {
+    try {
+      const m = /^btime\s+(\d+)/m.exec(readFileSync('/proc/stat', 'utf8'));
+      linuxBootSec = m ? Number(m[1]) : null;
+    } catch {
+      linuxBootSec = null;
+    }
+  }
+  if (linuxBootSec === null) {
+    return undefined;
+  }
+  if (linuxClkTck === undefined) {
+    const res = spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8' });
+    const parsed = res.status === 0 ? Number(res.stdout.trim()) : NaN;
+    linuxClkTck = Number.isFinite(parsed) && parsed > 0 ? parsed : 100;
+  }
+  return { btime: linuxBootSec, clk: linuxClkTck };
+}
+
+/**
+ * Inspects a Linux process via `/proc/<pid>/stat` and `/proc/<pid>/cmdline`.
+ * Returns `{ startedAt, command }` when live, `null` when gone or a zombie (no `ps` fallback needed),
+ * or `undefined` when `/proc` is unavailable or unparseable (caller falls back to `ps`).
+ */
+function linuxInspect(pid: number): { startedAt: number; command: string } | null | undefined {
+  const info = linuxBootAndTck();
+  if (!info) {
+    return undefined;
+  }
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ESRCH' ? null : undefined;
+  }
+  const rp = stat.lastIndexOf(')');
+  if (rp < 0) {
+    return undefined;
+  }
+  const fields = stat.slice(rp + 2).split(' ');
+  // field 0 is state ('Z' = zombie), field 19 is starttime in clock ticks since boot
+  if (!fields[0] || fields[0].startsWith('Z')) {
+    return null;
+  }
+  const startTicks = Number(fields[19]);
+  if (!Number.isFinite(startTicks)) {
+    return undefined;
+  }
+  let command = '';
+  try {
+    command = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+$/, '').replace(/\0/g, ' ');
+  } catch {
+    // (kernel thread or already exiting)
+  }
+  if (!command) {
+    const lp = stat.indexOf('(');
+    command = lp >= 0 ? stat.slice(lp + 1, rp) : '';
+  }
+  return { startedAt: (info.btime + Math.floor(startTicks / info.clk)) * 1000, command };
+}
+
+function linuxProcRows(): [number, number, number][] | undefined {
+  let names: string[];
+  try {
+    names = readdirSync('/proc');
+  } catch {
+    return undefined;
+  }
+  const rows: [number, number, number][] = [];
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) {
+      continue;
+    }
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+      const rp = stat.lastIndexOf(')');
+      if (rp < 0) {
+        continue;
+      }
+      const fields = stat.slice(rp + 2).split(' ');
+      const ppid = Number(fields[1]);
+      const pgid = Number(fields[2]);
+      if (Number.isFinite(ppid) && Number.isFinite(pgid)) {
+        rows.push([Number(name), ppid, pgid]);
+      }
+    } catch {
+      // (process exited while scanning)
+    }
+  }
+  return rows;
+}
+
 export class NodeProcessInspector implements ProcessInspector {
   inspect(pid: number): { startedAt: number; command: string } | undefined {
     if (process.platform === 'win32') {
@@ -159,6 +256,12 @@ export class NodeProcessInspector implements ProcessInspector {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
         return undefined;
+      }
+    }
+    if (process.platform === 'linux') {
+      const fast = linuxInspect(pid);
+      if (fast !== undefined) {
+        return fast ?? undefined;
       }
     }
     const ps = spawnSync('ps', ['-o', 'lstart=', '-o', 'stat=', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
@@ -184,11 +287,7 @@ export class NodeProcessInspector implements ProcessInspector {
     }
   }
 
-  private parseStrays(pid: number, stdout: string): { pid: number; startedAt: number }[] {
-    const rows = stdout
-      .split('\n')
-      .map((line) => line.trim().split(/\s+/).map(Number))
-      .filter((row) => row.length === 3 && row.every(Number.isFinite));
+  private straysFromRows(pid: number, rows: [number, number, number][]): { pid: number; startedAt: number }[] {
     const children = new Map<number, number[]>();
     for (const [child, parent] of rows) {
       children.set(parent, [...(children.get(parent) ?? []), child]);
@@ -205,9 +304,23 @@ export class NodeProcessInspector implements ProcessInspector {
     return under.filter((child) => groupOf.get(child) !== pid).flatMap((child) => ((seen) => (seen ? [{ pid: child, startedAt: seen.startedAt }] : []))(this.inspect(child)));
   }
 
+  private parseStrays(pid: number, stdout: string): { pid: number; startedAt: number }[] {
+    const rows = stdout
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter((row): row is [number, number, number] => row.length === 3 && row.every(Number.isFinite));
+    return this.straysFromRows(pid, rows);
+  }
+
   strays(pid: number): { pid: number; startedAt: number }[] {
     if (process.platform === 'win32') {
       return [];
+    }
+    if (process.platform === 'linux') {
+      const rows = linuxProcRows();
+      if (rows) {
+        return this.straysFromRows(pid, rows);
+      }
     }
     const ps = spawnSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
     if (ps.status !== 0) {
@@ -219,6 +332,12 @@ export class NodeProcessInspector implements ProcessInspector {
   async straysAsync(pid: number): Promise<{ pid: number; startedAt: number }[]> {
     if (process.platform === 'win32') {
       return [];
+    }
+    if (process.platform === 'linux') {
+      const rows = linuxProcRows();
+      if (rows) {
+        return this.straysFromRows(pid, rows);
+      }
     }
     const ps = await execFileText('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid='], { env: { ...process.env, LC_ALL: 'C' } });
     if (!ps.ok) {

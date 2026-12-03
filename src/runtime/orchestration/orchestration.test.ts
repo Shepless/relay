@@ -190,6 +190,7 @@ suite('Orchestration', function () {
       { wait: 20000 },
     ];
     world.agents.Critic.onDispatch = [{ say: 'reviewing' }, { wait: 20000 }];
+    world.realAgentProcesses = true;
     runtime = await world.start();
     const lead = await open('Lead');
     const { runId, taskId } = runWithTask(lead);
@@ -201,6 +202,7 @@ suite('Orchestration', function () {
     const critic = worker(subDispatch.id);
     await waitFor('the sub-worker to speak', () => said(critic).length === 1);
     const [criticProcess] = runtime.orchestration.listProcesses({ sessionId: critic.id });
+    assert.equal(alive(criticProcess.pid), true);
 
     const stopped = value(await runtime.sessions.stop(dispatch.sessionId as string));
     await runtime.orchestrator.quiet();
@@ -217,6 +219,7 @@ suite('Orchestration', function () {
 
   test('stopping a run leaves every row in a terminal state', async () => {
     world.agents.Coder.onDispatch = [{ say: 'working' }, { wait: 20000 }];
+    world.realAgentProcesses = true;
     runtime = await world.start();
     const lead = await open('Lead');
     const { runId, taskId } = runWithTask(lead, 'one');
@@ -228,6 +231,7 @@ suite('Orchestration', function () {
     const check = runtime.orchestration.startCheck({ runId, command: 'npm test', treeStamp: 's1' });
     await waitFor('both workers to be working', () => dispatchesOf(runId).every((dispatch) => dispatch.state === 'ready' && said(worker(dispatch.id)).length === 1));
     const pids = dispatchesOf(runId).map((dispatch) => runtime.orchestration.listProcesses({ sessionId: dispatch.sessionId as string })[0].pid);
+    assert.deepEqual(pids.map(alive), [true, true]);
 
     const stopped = value(await runtime.orchestrator.stopRun(runId));
     assert.equal(stopped.state, 'stopped');

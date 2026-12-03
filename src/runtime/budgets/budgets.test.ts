@@ -48,24 +48,27 @@ suite('Budgets', function () {
   test('the Dashboard of a workspace with 200 chats, their helpers and their jobs is built in under 0.4 s', () => {
     const runtime = world.open();
     const { journal, orchestration } = runtime;
-    for (let chat = 0; chat < 200; chat++) {
-      const lead = `lead-${chat}`;
-      journal.createSession({ id: lead, agentName: 'Lead', runnerKind: 'fake' });
-      journal.setSessionState(lead, 'idle');
-      fill(runtime, lead, 6);
-      // Every fourth chat ran a job with two helpers
-      if (chat % 4 === 0) {
-        const run = orchestration.createRun({ objective: `Job ${chat}`, coordinatorSessionId: lead });
-        for (const agent of ['Coder', 'Critic']) {
-          const task = orchestration.createTask({ runId: run.id, title: `${agent} part`, spec: 'do it', role: agent === 'Coder' ? 'build' : 'review' });
-          const helper = `${agent}-${chat}`;
-          journal.createSession({ id: helper, agentName: agent, runnerKind: 'fake', parentSessionId: lead });
-          journal.setSessionState(helper, 'idle');
-          fill(runtime, helper, 4);
-          orchestration.createDispatch({ taskId: task.id, agentName: agent, sessionId: helper });
+    const core = runtime['core'];
+    core.transaction(() => {
+      for (let chat = 0; chat < 200; chat++) {
+        const lead = `lead-${chat}`;
+        journal.createSession({ id: lead, agentName: 'Lead', runnerKind: 'fake' });
+        journal.setSessionState(lead, 'idle');
+        fill(runtime, lead, 6);
+        // Every fourth chat ran a job with two helpers
+        if (chat % 4 === 0) {
+          const run = orchestration.createRun({ objective: `Job ${chat}`, coordinatorSessionId: lead });
+          for (const agent of ['Coder', 'Critic']) {
+            const task = orchestration.createTask({ runId: run.id, title: `${agent} part`, spec: 'do it', role: agent === 'Coder' ? 'build' : 'review' });
+            const helper = `${agent}-${chat}`;
+            journal.createSession({ id: helper, agentName: agent, runnerKind: 'fake', parentSessionId: lead });
+            journal.setSessionState(helper, 'idle');
+            fill(runtime, helper, 4);
+            orchestration.createDispatch({ taskId: task.id, agentName: agent, sessionId: helper });
+          }
         }
       }
-    }
+    });
     // (once to warm up, as a window that is already open would be)
     buildDashboard(journal, orchestration, [], { recent: 12 });
     const { value, ms } = timed(() => buildDashboard(journal, orchestration, [], { recent: 12 }));
@@ -81,7 +84,7 @@ suite('Budgets', function () {
     runtime.journal.createSession({ id: 'long', agentName: 'Lead', runnerKind: 'fake' });
     runtime.journal.setSessionState('long', 'idle');
     // 1,000 replies of 5 entries each
-    fill(runtime, 'long', 1000);
+    runtime['core'].transaction(() => fill(runtime, 'long', 1000));
     assert.equal(runtime.journal.listItems('long').length, 5000);
     await runtime.request('session.transcript', { sessionId: 'long' });
     const from = process.cpuUsage();

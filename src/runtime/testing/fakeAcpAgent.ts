@@ -49,45 +49,128 @@
  * --resume-busy=N (refuses the first N resumes as Codex does while its service still holds the session),
  * --steers (takes `_session/steering` into a running turn: a wait ends, and it says `steered: <text>`).
  */
-import { AgentSideConnection, PROTOCOL_VERSION, RequestError, ndJsonStream } from '@agentclientprotocol/sdk';
-import type { Agent, PromptRequest, PromptResponse } from '@agentclientprotocol/sdk';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as nodePath from 'node:path';
-import { Readable, Writable } from 'node:stream';
+import * as readline from 'node:readline';
+import { PassThrough, type Readable, type Writable } from 'node:stream';
+import { workingFolder } from '../processes/workingFolder';
+import type { ChildHandle, SpawnSpec } from '../processes/ProcessSpawner';
 
-const flag = (name: string) => process.argv.includes(name);
-if (flag('--fail-start')) {
-  process.exit(3);
+/** ACP protocol version (matches `@agentclientprotocol/sdk` `PROTOCOL_VERSION` without loading the SDK/zod per spawn). */
+const PROTOCOL_VERSION = 1;
+
+class RequestError extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+    readonly data?: unknown,
+  ) {
+    super(message);
+  }
+  static internalError(data?: unknown, message?: string): RequestError {
+    return new RequestError(-32603, message ? `Internal error: ${message}` : 'Internal error', data);
+  }
+  static methodNotFound(method: string): RequestError {
+    return new RequestError(-32601, `"Method not found": ${method}`, { method });
+  }
+}
+
+interface PromptRequest {
+  sessionId: string;
+  prompt: { type: string; text?: string; uri?: string; data?: string }[];
+}
+interface PromptResponse {
+  stopReason: 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled';
+}
+interface AgentConnection {
+  sessionUpdate(params: { sessionId: string; update: Record<string, unknown> }): Promise<void>;
+  requestPermission(params: Record<string, unknown>): Promise<{ outcome: { outcome: string; optionId?: string } }>;
+  extNotification(method: string, params: Record<string, unknown>): Promise<void>;
+}
+
+/** Minimal HTTP POST using `node:http` (avoids lazy-loading `undici` via global `fetch` in every test process). */
+function postJson(url: string, payload: unknown): Promise<{ text: string; isError: boolean }> {
+  const body = JSON.stringify(payload);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      url,
+      { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text: string; isError: boolean });
+          } catch (error) {
+            reject(error);
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
 }
 
 type Step = Record<string, any>;
 
-class FakeAgent implements Agent {
+interface FakeAgentOptions {
+  argv: string[];
+  cwd: string;
+  pid: number;
+  exit: (code: number) => void;
+}
+
+class FakeAgent {
   private cancels = new Map<string, () => void>();
   /** The running prompt of each session, for a steer to reach. */
   private steers = new Map<string, (text: string) => void>();
+  private timers = new Set<ReturnType<typeof setTimeout>>();
+  private disposed = false;
   private model = 'fake-smart';
   private effort = 'medium';
   private mode = 'default';
   private count = 0;
+  private signedIn: boolean;
 
-  constructor(private readonly conn: AgentSideConnection) {}
+  constructor(
+    private readonly conn: AgentConnection,
+    private readonly options: FakeAgentOptions,
+  ) {
+    this.signedIn = !this.flag('--needs-auth');
+  }
 
-  private signedIn = !flag('--needs-auth');
+  private flag(name: string): boolean {
+    return this.options.argv.includes(name);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const timer of this.timers) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
+    for (const cancel of this.cancels.values()) {
+      cancel();
+    }
+    this.cancels.clear();
+    this.steers.clear();
+  }
 
   async initialize() {
     return {
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: 'fake-agent', version: '1.0.0' },
-      ...(flag('--steers') ? { _meta: { steering: { supported: true } } } : {}),
+      ...(this.flag('--steers') ? { _meta: { steering: { supported: true } } } : {}),
       // --needs-auth: like a runner that is not signed in, until `authenticate` is called
-      authMethods: flag('--needs-auth') ? [{ id: 'login', name: 'Log in with your account', description: 'Opens the sign-in page' }] : [],
+      authMethods: this.flag('--needs-auth') ? [{ id: 'login', name: 'Log in with your account', description: 'Opens the sign-in page' }] : [],
       agentCapabilities: {
-        loadSession: !flag('--no-resume'),
+        loadSession: !this.flag('--no-resume'),
         promptCapabilities: { image: true },
-        sessionCapabilities: { ...(flag('--no-resume') || flag('--load-only') ? {} : { resume: {} }), close: {}, additionalDirectories: {} },
+        sessionCapabilities: { ...(this.flag('--no-resume') || this.flag('--load-only') ? {} : { resume: {} }), close: {}, additionalDirectories: {} },
       },
     };
   }
@@ -101,12 +184,12 @@ class FakeAgent implements Agent {
       currentValue,
       options: values.map(([value, label]) => ({ value, name: label })),
     });
-    if (!flag('--options')) {
+    if (!this.flag('--options')) {
       return undefined;
     }
     const options = [select('model', 'Model', 'model', this.model, [['fake-smart', 'Smart'], ['fake-fast', 'Fast']])];
     // (--all-options: also effort and mode, as the real runners report them)
-    return flag('--all-options')
+    return this.flag('--all-options')
       ? [...options, select('effort', 'Effort', 'thought_level', this.effort, [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]), select('mode', 'Mode', 'mode', this.mode, [['default', 'Default'], ['auto', 'Auto'], ['plan', 'Plan']])]
       : options;
   }
@@ -132,15 +215,14 @@ class FakeAgent implements Agent {
     if (!env) {
       return { text: 'no relay tools in this session', isError: true };
     }
-    const response = await fetch(env.RELAY_URL, { method: 'POST', body: JSON.stringify({ token: env.RELAY_TOKEN, caller: env.RELAY_CALLER, method: 'call', name, args }) });
-    return (await response.json()) as { text: string; isError: boolean };
+    return postJson(env.RELAY_URL, { token: env.RELAY_TOKEN, caller: env.RELAY_CALLER, method: 'call', name, args });
   }
 
   async newSession(params: { mcpServers?: unknown; additionalDirectories?: unknown }) {
     if (!this.signedIn) {
       throw new RequestError(-32000, 'Authentication required');
     }
-    const sessionId = `fake-${process.pid}-${++this.count}`;
+    const sessionId = `fake-${this.options.pid}-${++this.count}`;
     this.remember(sessionId, params);
     return { sessionId, configOptions: this.configOptions() };
   }
@@ -149,7 +231,7 @@ class FakeAgent implements Agent {
 
   async resumeSession(params: { sessionId: string; mcpServers?: unknown }) {
     // --resume-busy=N: like Codex, refuses the first N resumes because the session is "still in use"
-    const busy = Number(process.argv.find((arg) => arg.startsWith('--resume-busy='))?.split('=')[1] ?? 0);
+    const busy = Number(this.options.argv.find((arg) => arg.startsWith('--resume-busy='))?.split('=')[1] ?? 0);
     if (this.resumeTries++ < busy) {
       throw new RequestError(-32600, 'Invalid request: session in use', { reason: 'thread_active_writer' });
     }
@@ -188,7 +270,7 @@ class FakeAgent implements Agent {
   }
 
   async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (method !== '_session/steering' || !flag('--steers')) {
+    if (method !== '_session/steering' || !this.flag('--steers')) {
       throw RequestError.methodNotFound(method);
     }
     const steer = this.steers.get(String(params.sessionId));
@@ -224,13 +306,13 @@ class FakeAgent implements Agent {
     const at = text.indexOf('{"steps"');
     let steps: Step[];
     const preset = (name: string): Step[] | undefined => {
-      const given = process.argv.find((arg) => arg.startsWith(`--${name}=`));
+      const given = this.options.argv.find((arg) => arg.startsWith(`--${name}=`));
       return given ? (JSON.parse(Buffer.from(given.slice(name.length + 3), 'base64').toString('utf8')) as Step[]) : undefined;
     };
     if (at >= 0) {
       // (the script is the rest of the text block it starts in: later blocks, such as attached files, are not part of it)
       // (the last block that holds one: an earlier one may quote an earlier message, as a hand-over note does)
-      const block = [...params.prompt].reverse().find((part) => part.type === 'text' && part.text.includes('{"steps"')) as { text: string };
+      const block = [...params.prompt].reverse().find((part) => part.type === 'text' && (part.text ?? '').includes('{"steps"')) as { text: string };
       steps = (JSON.parse(block.text.slice(block.text.indexOf('{"steps"'))) as { steps: Step[] }).steps;
     } else if (/(^|\n)\[dispatch\]/.test(text) && preset('on-dispatch')) {
       steps = preset('on-dispatch') as Step[];
@@ -287,7 +369,7 @@ class FakeAgent implements Agent {
     const asking: Promise<string>[] = [];
     const outcomeOf = (response: { outcome: { outcome: string; optionId?: string } }) => (response.outcome.outcome === 'selected' ? String(response.outcome.optionId) : 'cancelled');
     for (const step of steps) {
-      if (cancelled) {
+      if (cancelled || this.disposed) {
         break;
       }
       if (step.say !== undefined) {
@@ -325,21 +407,45 @@ class FakeAgent implements Agent {
         await say(`answers: ${(await Promise.all(asking.splice(0))).join(',')}`);
       } else if (step.wait !== undefined) {
         await new Promise<void>((resolve) => {
-          wake = resolve;
-          setTimeout(resolve, step.wait);
+          const done = () => {
+            clearTimeout(timer);
+            this.timers.delete(timer);
+            resolve();
+          };
+          wake = done;
+          const timer = setTimeout(done, step.wait);
+          timer.unref?.();
+          this.timers.add(timer);
         });
+        if (this.disposed) {
+          break;
+        }
         // (a steer ends the wait: the turn reads it and carries on)
         for (const words of steered.splice(0)) {
           await say(`steered: ${words}`);
         }
       } else if (step.hang) {
-        await new Promise(() => undefined);
+        await new Promise<void>((resolve) => {
+          if (this.disposed) {
+            resolve();
+            return;
+          }
+          const check = setInterval(() => {
+            if (this.disposed) {
+              clearInterval(check);
+              resolve();
+            }
+          }, 50);
+          check.unref?.();
+        });
+        break;
       } else if (step.helper) {
         // Like an MCP server a runner starts: same process group, never exits by itself
         const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
         await say(`helper: ${helper.pid}`);
       } else if (step.exit !== undefined) {
-        process.exit(step.exit);
+        this.options.exit(step.exit);
+        return { stopReason: 'cancelled' };
       } else if (step.fail !== undefined) {
         throw RequestError.internalError(undefined, String(step.fail));
       } else if (step.stop) {
@@ -349,7 +455,7 @@ class FakeAgent implements Agent {
       } else if (step.echoPrompt) {
         await say(text);
       } else if (step.images) {
-        await say(`images: ${params.prompt.flatMap((part) => (part.type === 'image' ? [createHash('sha256').update(part.data).digest('hex')] : [])).join(',')}`);
+        await say(`images: ${params.prompt.flatMap((part) => (part.type === 'image' && part.data ? [createHash('sha256').update(part.data).digest('hex')] : [])).join(',')}`);
       } else if (step.relay) {
         const args = fill(step.relay.args ?? {});
         const result = await this.relay(sessionId, step.relay.tool, args);
@@ -360,11 +466,11 @@ class FakeAgent implements Agent {
         }
         await say(`${step.relay.tool}: ${result.text}\n`);
       } else if (step.write) {
-        const target = nodePath.resolve(process.cwd(), step.write.path);
+        const target = nodePath.resolve(this.options.cwd, step.write.path);
         fs.mkdirSync(nodePath.dirname(target), { recursive: true });
         fs.writeFileSync(target, step.write.text);
       } else if (step.remove) {
-        fs.rmSync(nodePath.resolve(process.cwd(), step.remove), { force: true });
+        fs.rmSync(nodePath.resolve(this.options.cwd, step.remove), { force: true });
       } else if (step.unknown) {
         await send({ sessionUpdate: 'session_info_update', title: 'A title Relay does not use yet' });
       } else if (step.context) {
@@ -379,5 +485,200 @@ class FakeAgent implements Agent {
   }
 }
 
-const stream = ndJsonStream(Writable.toWeb(process.stdout) as WritableStream<Uint8Array>, Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>);
-new AgentSideConnection((conn) => new FakeAgent(conn), stream);
+function attachFakeAgent(input: Readable, output: Writable, options: FakeAgentOptions): { dispose(): void } {
+  let nextId = 0;
+  let closed = false;
+  const pending = new Map<number | string, { resolve: (value: any) => void; reject: (error: unknown) => void }>();
+  const writeMsg = (message: Record<string, unknown>) => {
+    if (!closed && !output.destroyed && !output.writableEnded) {
+      output.write(`${JSON.stringify(message)}\n`);
+    }
+  };
+  const conn: AgentConnection = {
+    async sessionUpdate(params) {
+      writeMsg({ jsonrpc: '2.0', method: 'session/update', params });
+    },
+    async extNotification(method, params) {
+      writeMsg({ jsonrpc: '2.0', method, params });
+    },
+    requestPermission(params) {
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        if (closed) {
+          reject(new Error('closed'));
+          return;
+        }
+        pending.set(id, { resolve, reject });
+        writeMsg({ jsonrpc: '2.0', id, method: 'session/request_permission', params });
+      });
+    },
+  };
+
+  const agent = new FakeAgent(conn, options);
+  const dispatch = async (method: string, params: any): Promise<unknown> => {
+    switch (method) {
+      case 'initialize':
+        return agent.initialize();
+      case 'authenticate':
+        return agent.authenticate();
+      case 'session/new':
+        return agent.newSession(params ?? {});
+      case 'session/resume':
+        return agent.resumeSession(params ?? {});
+      case 'session/load':
+        return agent.loadSession(params ?? {});
+      case 'session/close':
+        return agent.closeSession();
+      case 'session/set_config_option':
+        return agent.setSessionConfigOption(params ?? {});
+      case 'session/prompt':
+        return agent.prompt(params);
+      case 'session/cancel':
+        return agent.cancel(params ?? {});
+      default:
+        if (method.startsWith('_')) {
+          return agent.extMethod(method, params ?? {});
+        }
+        throw RequestError.methodNotFound(method);
+    }
+  };
+
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    if (closed) {
+      return;
+    }
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return;
+    }
+    let msg: any;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (msg.method === undefined && msg.id !== undefined) {
+      const waiter = pending.get(msg.id);
+      if (waiter) {
+        pending.delete(msg.id);
+        if (msg.error) {
+          waiter.reject(new RequestError(msg.error.code ?? -32603, msg.error.message ?? 'Error', msg.error.data));
+        } else {
+          waiter.resolve(msg.result);
+        }
+      }
+      return;
+    }
+    if (typeof msg.method === 'string') {
+      const hasId = msg.id !== undefined && msg.id !== null;
+      void Promise.resolve()
+        .then(() => dispatch(msg.method, msg.params))
+        .then(
+          (result) => {
+            if (hasId && !closed) {
+              writeMsg({ jsonrpc: '2.0', id: msg.id, result: result ?? null });
+            }
+          },
+          (error: unknown) => {
+            if (hasId && !closed) {
+              const err = error instanceof RequestError ? error : RequestError.internalError(undefined, error instanceof Error ? error.message : String(error));
+              writeMsg({ jsonrpc: '2.0', id: msg.id, error: { code: err.code, message: err.message, ...(err.data !== undefined ? { data: err.data } : {}) } });
+            }
+          },
+        );
+    }
+  });
+
+  return {
+    dispose() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      rl.close();
+      agent.dispose();
+      for (const waiter of pending.values()) {
+        waiter.reject(new Error('closed'));
+      }
+      pending.clear();
+    },
+  };
+}
+
+export interface InProcessFakeAgent {
+  handle: ChildHandle;
+  startedAt: number;
+  command: string;
+  env: Record<string, string>;
+  alive(): boolean;
+  kill(signal: 'SIGTERM' | 'SIGKILL'): boolean;
+}
+
+/**
+ * Runs the scripted FakeAgent in-process over PassThrough stdio streams, speaking the exact same newline-delimited
+ * JSON-RPC 2.0 ACP wire protocol through AcpAdapter/openTransport without forking a Node subprocess per turn.
+ */
+export function spawnInProcessFakeAgent(spec: SpawnSpec, pid: number): InProcessFakeAgent {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const startedAt = Math.floor(Date.now() / 1000) * 1000;
+  const command = [spec.command, ...spec.args].join(' ');
+  const env = { ...(spec.env ?? {}) };
+  let isAlive = true;
+  let resolveExited!: (result: { code: number | null; signal: string | null }) => void;
+  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => (resolveExited = resolve));
+  const finish = (code: number | null, signal: string | null) => {
+    if (!isAlive) {
+      return;
+    }
+    isAlive = false;
+    attached.dispose();
+    if (!stdin.destroyed) {
+      stdin.destroy();
+    }
+    if (!stdout.writableEnded) {
+      stdout.end();
+    }
+    if (!stderr.writableEnded) {
+      stderr.end();
+    }
+    resolveExited({ code, signal });
+  };
+
+  const attached = attachFakeAgent(stdin, stdout, {
+    argv: spec.args.slice(1),
+    cwd: workingFolder(spec.cwd),
+    pid,
+    exit: (code) => finish(code, null),
+  });
+
+  return {
+    handle: { pid, stdin, stdout, stderr, exited },
+    startedAt,
+    command,
+    env,
+    alive: () => isAlive,
+    kill: (signal) => {
+      if (!isAlive) {
+        return false;
+      }
+      finish(null, signal);
+      return true;
+    },
+  };
+}
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--fail-start')) {
+    process.exit(3);
+  }
+  attachFakeAgent(process.stdin, process.stdout, {
+    argv,
+    cwd: process.cwd(),
+    pid: process.pid,
+    exit: (code) => process.exit(code),
+  });
+}

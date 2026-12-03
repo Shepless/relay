@@ -3,7 +3,7 @@
 // RELAY_TEST_NODE, otherwise VS Code's own binary run as Node (ELECTRON_RUN_AS_NODE), which is the
 // Node the extension really runs on.
 //
-// The test files run side by side in RELAY_TEST_JOBS processes (half the cores, unless set; 1 runs them one
+// The test files run side by side in RELAY_TEST_JOBS processes (scaled to available cores, unless set; 1 runs them one
 // after another in one process), the longest first and the longest of all in parts (PARTS). Every run has a home
 // of its own, so no test reaches the owner's ~/.relay or git settings, and each process its own temporary folder
 // (scripts/test-env.cjs). RELAY_TEST_KEEP=1 keeps them, to look at.
@@ -23,40 +23,38 @@ const OUT = path.join(ROOT, "out");
 const require = createRequire(import.meta.url);
 const mocha = require.resolve("mocha/bin/mocha.js");
 
-// The long files: how many seconds each took run on its own, one file after another (2026-11-30). They start
-// first, and one of more than PART_SECONDS runs in parts side by side, so that no one file holds the run up at its
-// end. (their tests start agents, git and checks for real; a part is every n-th test of the file, see test-env.cjs)
+// The long files: relative seconds each took across workers (2026-12-03). They start first, and multi-test files
+// longer than PART_SECONDS run in parts side by side, so that no one file holds the run up at its end. (a part is
+// every n-th test of the file, see test-env.cjs). Single-test long files (NO_SPLIT) start first without sharding.
 // The rest start after them, biggest first.
 const LONG = {
-  "runtime/review/reviewLoop.test.js": 125,
-  "runtime/core/pipeline.test.js": 72,
-  "runtime/review/pipeline.test.js": 22,
-  "runtime/worktrees/worktrees.test.js": 19,
-  "runtime/core/baseline.test.js": 18,
+  "runtime/review/reviewLoop.test.js": 88,
+  "runtime/core/pipeline.test.js": 75,
   "runtime/release/release.test.js": 16,
-  "runtime/sessions/sessions.test.js": 15,
-  "runtime/slices/fileChanges.test.js": 15,
-  "plan/coreJoined.test.js": 14,
+  "runtime/worktrees/worktrees.test.js": 14,
   "plan/auditFixes.test.js": 13,
-  "runtime/core/core.test.js": 12,
-  "runtime/core/merge.test.js": 11,
-  "runtime/core/joined.test.js": 9,
-  "runtime/store/blobs.test.js": 7,
+  "runtime/core/core.test.js": 10,
+  "runtime/store/blobs.test.js": 10,
+  "plan/coreJoined.test.js": 10,
+  "runtime/slices/fileChanges.test.js": 9,
+  "runtime/soak/soak.test.js": 9,
+  "runtime/review/pipeline.test.js": 9,
+  "runtime/core/baseline.test.js": 9,
+  "runtime/core/merge.test.js": 9,
+  "runtime/sessions/sessions.test.js": 9,
+  "runtime/core/joined.test.js": 8,
   "plan/leadTools.test.js": 6,
-  "runtime/orchestration/orchestration.test.js": 6,
-  "runtime/checks/fullRuns.test.js": 6,
-  "runtime/core/copies.test.js": 5,
-  "runtime/changes/changes.test.js": 5,
-  "app/engine/apart.test.js": 5,
-  "plan/planStatus.test.js": 5,
   "app/morning.test.js": 5,
-  "runtime/soak/soak.test.js": 5,
-  "runtime/workflows/workflows.test.js": 5,
-  "runtime/slices/delivered.test.js": 5,
-  "runtime/restart.test.js": 4,
-  "runtime/sessions/fresh.test.js": 4,
+  "runtime/slices/oneQuestion.test.js": 5,
+  "runtime/core/copies.test.js": 5,
+  "plan/screens.test.js": 4,
+  "runtime/slices/delivered.test.js": 3,
+  "runtime/orchestration/orchestration.test.js": 3,
+  "runtime/restart.test.js": 3,
+  "app/engine/apart.test.js": 3,
 };
-const PART_SECONDS = 6;
+const NO_SPLIT = new Set(["runtime/soak/soak.test.js"]);
+const PART_SECONDS = 5;
 
 // (a file named on the command line, as its source or as its compiled test, is run instead of all of them)
 const named = [];
@@ -73,9 +71,10 @@ for (const arg of process.argv.slice(2)) {
 }
 
 const cores = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
-// (half the cores: the tests' own git and agent processes need the rest, and more side by side was measured slower
-// on a Mac that is doing other work too)
-const jobs = Math.max(1, Number(process.env.RELAY_TEST_JOBS) || Math.round(cores / 2));
+// (tests wait on git I/O and timers while FakeAgent runs in-process, so slightly oversubscribing small core counts
+// keeps every core busy without thrashing larger machines)
+const defaultJobs = cores <= 8 ? Math.round((cores * 4) / 3) : cores;
+const jobs = Math.max(1, Number(process.env.RELAY_TEST_JOBS) || defaultJobs);
 const parallel = jobs > 1 && named.length !== 1;
 const testRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "relay-tests-")));
 
@@ -104,16 +103,18 @@ function units() {
   mkdirSync(dir, { recursive: true });
   return files
     .flatMap((file) => {
-      const seconds = LONG[path.relative(OUT, file).split(path.sep).join("/")];
-      const parts = parallel && seconds ? Math.ceil(seconds / PART_SECONDS) : 1;
+      const rel = path.relative(OUT, file).split(path.sep).join("/");
+      const seconds = LONG[rel];
+      const parts = parallel && seconds && !NO_SPLIT.has(rel) ? Math.ceil(seconds / PART_SECONDS) : 1;
       // (a long file by its seconds, any other after them all, by its size)
       const weight = seconds ? 1e9 + seconds / parts : statSync(file).size;
       if (parts === 1) {
         return [{ file, weight }];
       }
       // (each part loads the file afresh: a worker may run two parts of it, and a file loaded once adds its tests once)
+      const slug = rel.replace(/\.test\.js$/, "").replace(/\//g, "__");
       return Array.from({ length: parts }, (_, index) => {
-        const part = path.join(dir, `${path.basename(file, ".test.js")}.part${index + 1}of${parts}.test.js`);
+        const part = path.join(dir, `${slug}.part${index + 1}of${parts}.test.js`);
         const target = JSON.stringify(file);
         writeFileSync(part, `global.relayTestPart = { index: ${index}, of: ${parts}, seen: 0 };\ndelete require.cache[${target}];\ntry {\n  require(${target});\n} finally {\n  global.relayTestPart = undefined;\n}\n`);
         return { file: part, weight };

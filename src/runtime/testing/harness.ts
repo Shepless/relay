@@ -10,6 +10,12 @@ import type { Tier } from '../review/risk';
 import type { Session } from '../../shared/contracts/journal';
 import type { NextRoute, SessionRoute } from '../sessions/SessionManager';
 import type { LogFacts, RuntimeLog } from '../store/StoreCore';
+import { NodeProcessInspector, NodeProcessSpawner, STARTED_BY, type ProcessInspector, type ProcessSpawner } from '../processes/ProcessSpawner';
+import { spawnInProcessFakeAgent, type InProcessFakeAgent } from './fakeAcpAgent';
+
+const FAKE_AGENT_SCRIPT = path.join(__dirname, 'fakeAcpAgent.js');
+const FAKE_PID_BASE = 900_000_000;
+let nextFakePid = FAKE_PID_BASE;
 
 /** What runtime tests replace the outside world with: a clock that only moves when told, ids that count up, a log that remembers. */
 export class TestWorld {
@@ -19,6 +25,9 @@ export class TestWorld {
   readonly dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-runtime-test-'));
   readonly storePath = path.join(this.dir, 'relay.db');
   private readonly opened: Runtime[] = [];
+  private readonly inProcessFakes = new Map<number, InProcessFakeAgent>();
+  /** When true, spawns real OS child processes for `fakeAcpAgent.js` instead of running `FakeAgent` in-process over PassThrough streams. */
+  realAgentProcesses = false;
 
   /** When set, every reading of the clock is one later than the last, so the order of events shows in their times. */
   ticking = false;
@@ -113,11 +122,56 @@ export class TestWorld {
 
   /** Opens a runtime on this world's database file; opening twice in a row is "a restart". Its runner is the scripted fake. */
   open(): Runtime {
+    const useInProcess = !this.realAgentProcesses && !this.spawner && !this.profilesHome && !this.relayHome;
+    const realSpawner = new NodeProcessSpawner();
+    const realInspector = new NodeProcessInspector();
+    const fakes = this.inProcessFakes;
+    const spawner: ProcessSpawner | undefined = useInProcess
+      ? {
+          spawn: (spec) => {
+            if (spec.command === process.execPath && spec.args[0] === FAKE_AGENT_SCRIPT && !spec.args.includes('--fail-start')) {
+              const pid = ++nextFakePid;
+              const fake = spawnInProcessFakeAgent(spec, pid);
+              fakes.set(pid, fake);
+              return fake.handle;
+            }
+            return realSpawner.spawn(spec);
+          },
+        }
+      : this.spawner;
+    const inspector: ProcessInspector | undefined = useInProcess
+      ? {
+          inspect: (pid) => {
+            if (pid >= FAKE_PID_BASE) {
+              const fake = fakes.get(pid);
+              return fake?.alive() ? { startedAt: fake.startedAt, command: fake.command } : undefined;
+            }
+            return realInspector.inspect(pid);
+          },
+          groupAlive: (pid) => (pid >= FAKE_PID_BASE ? (fakes.get(pid)?.alive() ?? false) : realInspector.groupAlive(pid)),
+          kill: (pid, signal) => (pid >= FAKE_PID_BASE ? (fakes.get(pid)?.kill(signal) ?? false) : realInspector.kill(pid, signal)),
+          killOne: (pid, signal) => (pid >= FAKE_PID_BASE ? (fakes.get(pid)?.kill(signal) ?? false) : realInspector.killOne(pid, signal)),
+          strays: (pid) => (pid >= FAKE_PID_BASE ? [] : realInspector.strays(pid)),
+          straysAsync: async (pid) => (pid >= FAKE_PID_BASE ? [] : realInspector.straysAsync(pid)),
+          browsers: (home, copies) => realInspector.browsers(home, copies),
+          browsersAsync: (home, copies) => realInspector.browsersAsync(home, copies),
+          carriesHome: (pid, home) => {
+            if (pid >= FAKE_PID_BASE) {
+              const fake = fakes.get(pid);
+              const stamped = fake?.env[STARTED_BY];
+              return stamped ? stamped === home : undefined;
+            }
+            return realInspector.carriesHome(pid, home);
+          },
+        }
+      : undefined;
+
     const runtime = new Runtime({
       storePath: this.storePath,
       clock: this.clock,
       quiet: this.quiet,
-      spawner: this.spawner,
+      spawner,
+      inspector,
       profilesHome: this.profilesHome,
       relayHome: this.relayHome,
       ids: this.ids,
@@ -127,7 +181,7 @@ export class TestWorld {
         const preset = (name: string, steps: Record<string, unknown>[] | undefined) => (steps ? [`--${name}=${Buffer.from(JSON.stringify(steps)).toString('base64')}`] : []);
         return {
           command: process.execPath,
-          args: [path.join(__dirname, 'fakeAcpAgent.js'), ...this.fakeArgs, ...preset('on-dispatch', agent.onDispatch), ...preset('on-mail', agent.onMail)],
+          args: [FAKE_AGENT_SCRIPT, ...this.fakeArgs, ...preset('on-dispatch', agent.onDispatch), ...preset('on-mail', agent.onMail)],
           shell: 'none',
         };
       },
@@ -174,7 +228,7 @@ export class TestWorld {
       continueAfterRestart: this.continueAfterRestart,
       runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),
       readCodexUsage: async () => this.codexUsage,
-      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs, usageQuietMs: this.usageQuietMs, storeQuietMs: this.storeQuietMs, upkeepRetryMs: this.upkeepRetryMs, pipeline: this.pipelineTiming },
+      timing: { stopGraceMs: 300, termGraceMs: 400, killGraceMs: 400, pollMs: 5, resumeBusyWaitMs: this.resumeBusyWaitMs, usageQuietMs: this.usageQuietMs, storeQuietMs: this.storeQuietMs, upkeepRetryMs: this.upkeepRetryMs, pipeline: this.pipelineTiming },
     });
     this.opened.push(runtime);
     return runtime;
@@ -207,6 +261,10 @@ export class TestWorld {
     for (const runtime of this.opened) {
       runtime.close();
     }
+    for (const fake of this.inProcessFakes.values()) {
+      fake.kill('SIGKILL');
+    }
+    this.inProcessFakes.clear();
     // (a process a test started may still be writing as it goes: the folder is tried again, not left to fail the test after it)
     fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

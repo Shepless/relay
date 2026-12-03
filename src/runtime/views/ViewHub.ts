@@ -18,6 +18,8 @@ export interface ViewDef<T = unknown> {
   everyMs?: number;
   /** Also made again this often while watched: for what changes outside Relay (a stash made in a terminal). */
   refreshMs?: number;
+  /** How long to wait before retrying a failed or empty build while watched. 3000 ms when not said. */
+  retryMs?: number;
 }
 
 /**
@@ -268,7 +270,7 @@ export class ViewHub {
     view.retry = setTimeout(() => {
       view.retry = undefined;
       this.soon(name, view);
-    }, 3000);
+    }, view.def.retryMs ?? 3000);
   }
 
   /** Makes the view again and sends what changed; `first` (a new watcher) is sent the whole. One build at a time. */

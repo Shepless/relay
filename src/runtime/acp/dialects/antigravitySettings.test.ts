@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -83,11 +83,16 @@ suite('Antigravity read-only isolation', () => {
         } else {
           delete env[ANTIGRAVITY_READ_ONLY_ENV];
         }
-        const out = execFileSync('sh', ['-c', relayHookCmd], {
+        const res = spawnSync('sh', ['-c', relayHookCmd], {
           input: JSON.stringify(payload),
           encoding: 'utf8',
           env,
         });
+        if (res.error && (res.error as NodeJS.ErrnoException).code !== 'EPIPE') {
+          throw res.error;
+        }
+        assert.equal(res.status, 0, res.stderr || 'hook failed');
+        const out = res.stdout ?? '';
         return out.trim() ? (JSON.parse(out) as { decision?: string; reason?: string }) : null;
       };
 

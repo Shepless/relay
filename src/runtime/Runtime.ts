@@ -3445,7 +3445,7 @@ export class Runtime {
    * (Claude Code, with every prompt), the timer, and the reading forced when a reply is cut off by a limit.
    */
   private readUsageWhenQuiet(runnerKind: string): void {
-    if (this.quietStart) {
+    if (this.quietStart || this.stopping) {
       return;
     }
     clearTimeout(this.usageSoon.get(runnerKind));
@@ -4531,6 +4531,22 @@ export class Runtime {
   }
 
   close(): void {
+    this.stopping = true;
+    this.processes.stop();
+    this.refresh.stop();
+    this.usageSoon.forEach((timer) => clearTimeout(timer));
+    this.usageSoon.clear();
+    this.upkeep.stop();
+    this.sliceRecords.stop();
+    this.pipeline.stop();
+    this.newCore.stop();
+    clearTimeout(this.relaySoon);
+    clearInterval(this.fullRunTimer);
+    clearInterval(this.limitTimer);
+    clearTimeout(this.releaseSoon);
+    this.pullRequests.stop();
+    this.milestones.stop();
+    this.toolServer.stop();
     this.core.close();
   }
 }

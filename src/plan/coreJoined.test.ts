@@ -279,7 +279,7 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
   test('a slice in flight on the old path is left to finish there: the switch waits for it, looking again, and switches once it is merged', async () => {
     const spec = planAsFiles();
     const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
-    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' } }, { wait: 1500 }, report({ files: ['a.txt'] }));
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' } }, { wait: 350 }, report({ files: ['a.txt'] }));
     world.agents.Critic.onDispatch = steps(report({ verdict: 'approved' }));
     world.slicePlan = () => ({ title: 'The parser', lanes: [], reviewers: ['Critic'] });
     runtime = await world.start();
@@ -289,7 +289,7 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
     await waitFor('the slice to be building on the old path', () => record(spec)?.state === 'building');
     let outcome: string | undefined;
     const switching = plan.switchOver({ enabled: true, everyMs: 40 }).then((result) => (outcome = result));
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await new Promise((resolve) => setTimeout(resolve, 150));
     assert.deepEqual([outcome, runtime.newCore.on(repo), plan.planInStore(), runtime.newCore.baselineOf(repo)], [undefined, false, false, undefined], 'nothing is done while it is being built');
     await waitFor('the slice to be merged on the old path', () => record(spec)?.state === 'done', 60000);
     assert.equal(runtime.pipeline.owns((record(spec) as { id: string }).id), false, 'it finished the way it was started');
@@ -306,7 +306,7 @@ suite('The new core joined to the rest: the plan in the store, the pipeline, and
     const second = '.relay/milestones/m1/02-printer.md';
     const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
     // The first is built the old way (it reports); the second by the pipeline (its reply simply ends)
-    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: 'printer' }, { wait: 1500, unless: 'printer' }, { ...report({ files: ['a.txt'] }), unless: 'printer' }, { write: { path: 'b.txt', text: 'printed\n' }, only: 'printer', unless: NOT_ASKED });
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: 'printer' }, { wait: 350, unless: 'printer' }, { ...report({ files: ['a.txt'] }), unless: 'printer' }, { write: { path: 'b.txt', text: 'printed\n' }, only: 'printer', unless: NOT_ASKED });
     world.agents.Critic.onDispatch = steps(report({ verdict: 'approved' }));
     world.slicePlan = ((root: string, spec: string) => (spec === first ? { title: 'The parser', lanes: [], reviewers: ['Critic'] } : slicePlanOf(root, spec))) as typeof world.slicePlan;
     runtime = await world.start();

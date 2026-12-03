@@ -60,17 +60,19 @@ suite('Big payloads out of the chat rows', function () {
     const core = new StoreCore({ path: world.storePath, clock: world.clock, ids: world.ids });
     const journal = new JournalStore(core);
     // (written as Relay wrote rows before: no files)
-    for (let chat = 0; chat < 6; chat++) {
-      const sessionId = `s${chat}`;
-      journal.createSession({ id: sessionId, agentName: 'Lead', runnerKind: 'fake' });
-      journal.upsertItem({ sessionId, kind: 'user_message', payload: { text: `look at this ${chat}`, images: [{ mimeType: 'image/png', data: picture(3 * MB) }] } });
-      for (let step = 0; step < 4; step++) {
-        journal.upsertItem({ sessionId, kind: 'tool_call', payload: textCall(`c${chat}-${step}`, output(MB, `${chat}-${step}`)) });
+    core.transaction(() => {
+      for (let chat = 0; chat < 6; chat++) {
+        const sessionId = `s${chat}`;
+        journal.createSession({ id: sessionId, agentName: 'Lead', runnerKind: 'fake' });
+        journal.upsertItem({ sessionId, kind: 'user_message', payload: { text: `look at this ${chat}`, images: [{ mimeType: 'image/png', data: picture(3 * MB) }] } });
+        for (let step = 0; step < 4; step++) {
+          journal.upsertItem({ sessionId, kind: 'tool_call', payload: textCall(`c${chat}-${step}`, output(MB, `${chat}-${step}`)) });
+        }
+        for (let small = 0; small < 300; small++) {
+          journal.upsertItem({ sessionId, kind: small % 3 ? 'assistant_message' : 'tool_call', payload: small % 3 ? { text: `a reply, line ${small}` } : textCall(`s${chat}-${small}`, output(600)) });
+        }
       }
-      for (let small = 0; small < 300; small++) {
-        journal.upsertItem({ sessionId, kind: small % 3 ? 'assistant_message' : 'tool_call', payload: small % 3 ? { text: `a reply, line ${small}` } : textCall(`s${chat}-${small}`, output(600)) });
-      }
-    }
+    });
     core.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     const before = storeBytes(world.storePath);
     journal.blobs = new Blobs(path.join(world.dir, 'blobs'));
@@ -338,10 +340,12 @@ suite('Big payloads out of the chat rows', function () {
     // (a store with 40 MB of rows written before)
     const seed = new StoreCore({ path: world.storePath, clock: world.clock, ids: world.ids });
     const journal = new JournalStore(seed);
-    journal.createSession({ id: 'old', agentName: 'Lead', runnerKind: 'fake' });
-    for (let n = 0; n < 40; n++) {
-      journal.upsertItem({ sessionId: 'old', kind: 'tool_call', payload: textCall(`c${n}`, output(512 * 1024, `n${n}`)) });
-    }
+    seed.transaction(() => {
+      journal.createSession({ id: 'old', agentName: 'Lead', runnerKind: 'fake' });
+      for (let n = 0; n < 40; n++) {
+        journal.upsertItem({ sessionId: 'old', kind: 'tool_call', payload: textCall(`c${n}`, output(512 * 1024, `n${n}`)) });
+      }
+    });
     const whole = journal.listItems('old');
     seed.close();
     const startedAt = Date.now();
@@ -351,7 +355,7 @@ suite('Big payloads out of the chat rows', function () {
     // The move runs, slowly here (a batch of 2 rows, a pause of 40 ms between), while the owner sends a message
     let replyAt = 0;
     let movedAt = 0;
-    const moving = movePayloads({ core: runtime['core'], blobs: runtime.journal.blobs as Blobs, stopped: () => false, batch: 2, pause: () => new Promise((resolve) => setTimeout(resolve, 40)) }).then((done) => ((movedAt = Date.now()), done));
+    const moving = movePayloads({ core: runtime['core'], blobs: runtime.journal.blobs as Blobs, stopped: () => false, batch: 2, pause: () => new Promise((resolve) => setTimeout(resolve, replyAt ? 0 : 40)) }).then((done) => ((movedAt = Date.now()), done));
     const opened = await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir });
     assert.ok(opened.ok);
     const sentAt = Date.now();

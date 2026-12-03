@@ -87,7 +87,7 @@ suite('The pipeline: build, tests, a check sized to the change', function () {
   });
 
   test('each size gets the check it should: normal one reviewer, ui the Reviewer and the UI designer both waited for, risky more eyes and a second opinion', async () => {
-    world.agents.UIDesigner = { onDispatch: [{ wait: 300 }, report({ verdict: 'approved' })] };
+    world.agents.UIDesigner = { onDispatch: [{ wait: 60 }, report({ verdict: 'approved' })] };
     world.agents.Security = { onDispatch: [report({ verdict: 'approved' })] };
     world.requiredReviewers = (files) => (files.some((file) => file.startsWith('src/auth/')) ? [{ agent: 'Security', reason: 'pack "auth" requires Security' }] : []);
     runtime = await world.start();

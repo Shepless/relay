@@ -50,6 +50,7 @@ suite('Sessions on the fake runner', function () {
 
   setup(() => {
     world = new TestWorld();
+    world.realAgentProcesses = true;
     runtime = world.open();
   });
   teardown(() => world.shutdown());
@@ -114,7 +115,7 @@ suite('Sessions on the fake runner', function () {
 
   test('a message sent mid-turn is queued, visibly, and runs when the turn before it ends; mail is labelled with its sender', async () => {
     const session = await open('Lead');
-    const first = send(session, script({ say: 'one' }, { wait: 250 }, { say: ' still one' }));
+    const first = send(session, script({ say: 'one' }, { wait: 80 }, { say: ' still one' }));
     await waitFor('the first turn to start', () => runtime.journal.getTurn(first.id)?.state === 'running');
     const second = send(session, script({ echoPrompt: true }), 'mail', 'Coder');
     assert.deepEqual([runtime.journal.getTurn(first.id)?.state, runtime.journal.getTurn(second.id)?.state, second.source], ['running', 'queued', 'mail']);
@@ -327,6 +328,7 @@ suite('Sessions on the fake runner', function () {
     const codex = async (busy: number, waitMs: number) => {
       await world.shutdown();
       world = new TestWorld();
+      world.realAgentProcesses = true;
       world.fakeArgs = [`--resume-busy=${busy}`];
       world.resumeBusyWaitMs = waitMs;
       runtime = world.open();
@@ -337,7 +339,7 @@ suite('Sessions on the fake runner', function () {
       return session;
     };
     // Busy twice, then free: the chat continues, with its memory
-    const freed = await codex(2, 5000);
+    const freed = await codex(2, 600);
     assert.equal(value(await runtime.sessions.resume(freed.id)).state, 'idle');
     assert.deepEqual(items(freed).filter((item) => item.kind === 'notice'), []);
     assert.equal(runtime.journal.getSession(freed.id)?.runnerSessionId, freed.runnerSessionId);
@@ -1088,7 +1090,7 @@ suite('Sessions on the fake runner', function () {
   test('idle sessions are retired after the timeout; busy and recently used ones are not', async () => {
     const old = await open('Old');
     const busy = await open('Busy');
-    send(busy, script({ wait: 400 }));
+    send(busy, script({ wait: 120 }));
     world.time += 60_000;
     const fresh = await open('Fresh');
     assert.deepEqual(await runtime.sessions.retireIdle(30_000), [old.id]);

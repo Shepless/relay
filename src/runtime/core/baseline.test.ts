@@ -389,7 +389,7 @@ suite('The new core: the baseline', function () {
 
   test('a re-run that fails stops new builds and says so; it fails nothing that is already being built', async () => {
     nodeProject();
-    world.agents.Coder.onDispatch = [{ wait: 600 }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    world.agents.Coder.onDispatch = [{ wait: 200 }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
     await startOn();
     const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
     const { loopId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string };
@@ -583,7 +583,7 @@ suite('The new core: the baseline', function () {
     try {
       const runner = new ShellCommandRunner(new NodeProcessSpawner(), { track: () => undefined } as unknown as ProcessRegistry, 'none');
       const child = path.join(world.dir, 'child-alive');
-      const result = await runner.run({ cwd: world.dir, command: `(while true; do date > "${child}"; sleep 0.05; done) & sleep 30`, timeoutMs: 400, env: { COMPOSE_PROJECT_NAME: name } });
+      const result = await runner.run({ cwd: world.dir, command: `(while true; do date > "${child}"; sleep 0.05; done) & sleep 30`, timeoutMs: 200, env: { COMPOSE_PROJECT_NAME: name } });
       assert.deepEqual([result.code, result.timedOut], [null, true]);
       // Taken down: Relay's name for the copy, and every project started from inside the copy's folder, once each.
       // Never the owner's (`scratch-dev`, started from the project folder), nor a folder's whose name only begins the same
@@ -592,7 +592,7 @@ suite('The new core: the baseline', function () {
       assert.equal(said.some((line) => /scratch-dev|other-tests/.test(line)), false);
       // (what it started in the background went with it)
       fs.rmSync(child, { force: true });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => setTimeout(resolve, 150));
       assert.equal(fs.existsSync(child), false);
       // A name that is not a copy's is never given to Docker
       assert.equal(composeDownCommand('tiktok-dev'), 'true');

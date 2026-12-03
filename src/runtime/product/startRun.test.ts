@@ -139,17 +139,17 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
       'up.sh',
       [
         'echo " Image tiktok-backend-dev Built"',
-        'sleep 0.5',
+        'sleep 0.2',
         'echo " Container tiktok-db-1 Created"',
         `echo '[{"Service":"db","State":"running","Health":"starting"},{"Service":"db-init","State":"exited","ExitCode":0},{"Service":"backend","State":"created"}]' > "$d/ps.json"`,
-        'sleep 0.5',
+        'sleep 0.2',
         `echo '[{"Service":"db","State":"running","Health":"healthy"},{"Service":"db-init","State":"exited","ExitCode":0},{"Service":"backend","State":"running","Publishers":[{"PublishedPort":8001}]}]' > "$d/ps.json"`,
         'printf "db-1  | 2026-11-30T11:31:52.773Z database system is ready to accept connections\\nbackend-1  | 2026-11-30T11:31:53.000Z INFO:     Application startup complete.\\n" > "$d/logs.txt"',
         'echo " Container tiktok-backend-1 Started"',
-        'sleep 0.5',
+        'sleep 0.2',
       ].join('\n'),
     );
-    write('run.sh', 'echo " Container tiktok-dev-backend-run-4e03 Created"\nsleep 0.5\n');
+    write('run.sh', 'echo " Container tiktok-dev-backend-run-4e03 Created"\nsleep 0.2\n');
     const seen: { state: string | undefined; now: string | undefined; services: string; at: number }[] = [];
     let listening = 0;
     const watching = setInterval(() => {
@@ -159,8 +159,8 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
         seen.push({ state: view.run?.state, now, services: services.map((service) => `${service.name}:${service.state}${service.health ? `/${service.health}` : ''}`).join(' '), at: Date.now() });
         // (the address answers a little after the start command has ended)
         if (now?.startsWith('Wait for') && !listening) {
-          listening = Date.now() + 400;
-          setTimeout(() => void listen(port), 400);
+          listening = Date.now() + 150;
+          setTimeout(() => void listen(port), 150);
         }
       });
     }, 25);
@@ -182,11 +182,11 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
     assert.equal(start?.steps[0].line, 'Image tiktok-backend-dev Built');
     assert.equal(start?.steps[2].shown, 'alembic upgrade head');
     // The time of a good start is kept: the next start says how long the last one took
-    assert.ok((start?.tookMs ?? 0) >= 1500, String(start?.tookMs));
+    assert.ok((start?.tookMs ?? 0) >= 600, String(start?.tookMs));
     assert.equal(started.run?.startedAt && started.run.startedAt >= (start?.beganAt ?? 0), true, 'when it began running, kept');
     const services = await runs.services(project);
     assert.deepEqual(services.map((service) => [service.name, service.state, service.line ?? null]), [['db', 'running', 'database system is ready to accept connections'], ['db-init', 'exited', null], ['backend', 'running', 'INFO:     Application startup complete.']]);
-    write('up.sh', 'sleep 0.3');
+    write('up.sh', 'sleep 0.1');
     write('run.sh', '');
     const second = runs.start(project, 'main');
     // (the next start is under way once the first is stopped: waited for, not given a moment)

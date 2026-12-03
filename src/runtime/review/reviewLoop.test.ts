@@ -432,7 +432,7 @@ suite('Review loop, checks and receipts', function () {
     await ended(loopId);
     await waitFor('the plan to be in the project', () => fs.existsSync(path.join(repo, '.relay/milestones/v2/01-tape.md')), 20000);
     for (let tries = 0; tries < 40 && git('status', '--porcelain', '--', '.relay/milestones').trim(); tries++) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, 40));
       await runtime.keepRelayFolder();
     }
     assert.equal(git('status', '--porcelain', '--', '.relay/milestones').trim(), '', 'committed, not left as a change of the user\'s');
@@ -923,7 +923,7 @@ suite('Review loop, checks and receipts', function () {
     await runtime.keepRelayFolder();
     // (the slice's receipt is written about now too: it goes in this commit or the next)
     for (let tries = 0; tries < 40 && git('status', '--porcelain', '--', '.relay').trim(); tries++) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, 40));
       await runtime.keepRelayFolder();
     }
     assert.equal(git('status', '--porcelain', '--', '.relay').trim(), '');
@@ -1006,9 +1006,9 @@ suite('Review loop, checks and receipts', function () {
     const spec = '.relay/milestones/v1/01-parser.md';
     world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
     const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-first-')), 'asked');
-    world.agents.Critic.onDispatch = [{ first: marker, ...report({ verdict: 'changes_needed', summary: 'Rename it to parse.' }) }, { later: marker, ...report({ verdict: 'approved' }) }];
+    world.agents.Critic.onDispatch = [{ first: marker, wait: 220 }, { first: marker, ...report({ verdict: 'changes_needed', summary: 'Rename it to parse.' }) }, { later: marker, ...report({ verdict: 'approved' }) }];
     // (its builder takes a moment, so being back in Build is seen and written to its history)
-    world.agents.Coder.onDispatch = [{ wait: 1500 }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    world.agents.Coder.onDispatch = [{ wait: 350 }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
     runtime = await world.start();
     const lead = await open();
     const { loopId } = start(lead, { specPath: spec });
@@ -1038,8 +1038,8 @@ suite('Review loop, checks and receipts', function () {
     const specs = ['.relay/milestones/v1/01-parser.md', '.relay/milestones/v1/02-notes.md'];
     world.milestones = [{ key: 'v1', title: 'Version one', slices: specs }];
     // (each builder takes a moment, so both slices are cut from the milestone before either is merged into it)
-    world.agents.Coder.onDispatch = [{ wait: 1500 }, { write: { path: 'left.txt', text: 'built by $dispatch\n' } }, report({ files: ['left.txt'], summary: 'The two files disagreed. I made them agree.' })];
-    world.agents.Second = { onDispatch: [{ wait: 1500 }, { write: { path: 'right.txt', text: 'built by $dispatch\n' } }, report({ files: ['right.txt'], summary: 'The two files disagreed. I made them agree.' })] };
+    world.agents.Coder.onDispatch = [{ wait: 300 }, { write: { path: 'left.txt', text: 'built by $dispatch\n' } }, report({ files: ['left.txt'], summary: 'The two files disagreed. I made them agree.' })];
+    world.agents.Second = { onDispatch: [{ wait: 300 }, { write: { path: 'right.txt', text: 'built by $dispatch\n' } }, report({ files: ['right.txt'], summary: 'The two files disagreed. I made them agree.' })] };
     runtime = await world.start();
     const lead = await open();
     const jobs = [start(lead, { specPath: specs[0] }), start(lead, { title: 'Notes', builder: 'Second', specPath: specs[1] })];
@@ -1128,7 +1128,7 @@ suite('Review loop, checks and receipts', function () {
 
   test('work asked to be added says at once that it waits its turn; asked again, it is the same go, not a second one; then it is in', async () => {
     // (tests that take a moment, so the second job is still waiting while the first is tested)
-    world.commands = { run: async () => (await new Promise((resolve) => setTimeout(resolve, 400)), { code: 0, timedOut: false, tail: '1 passed\n' }) } as never;
+    world.commands = { run: async () => (await new Promise((resolve) => setTimeout(resolve, 80)), { code: 0, timedOut: false, tail: '1 passed\n' }) } as never;
     world.permissions = 'auto';
     world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'built by $dispatch\n' } }, report({ files: ['b.txt'] })] };
     runtime = await world.start();
@@ -1884,7 +1884,7 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([second.state, read('b.txt'), read('a.txt').startsWith('built by ')], ['added', 'second\n', true]);
     // Their receipts are in Relay's folder, kept committed by Relay itself: nothing of Relay's is left as a change of the user's
     for (let tries = 0; tries < 40 && git('status', '--porcelain', '--', '.relay').trim(); tries++) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, 40));
       await runtime.keepRelayFolder();
     }
     assert.equal(git('status', '--porcelain', '--', '.relay').trim(), '', 'no receipt left behind, not committed');

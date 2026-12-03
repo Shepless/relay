@@ -59,7 +59,6 @@ suite('Worktrees', function () {
     world.agents.Coder.onDispatch = [
       { write: { path: 'a.txt', text: 'from $task\n' } },
       { write: { path: 'only-$task', text: 'mine\n' } },
-      { wait: 200 },
       { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['a.txt'] } } },
     ];
     runtime = await world.start();

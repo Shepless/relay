@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -65,10 +66,14 @@ for (const file of ["eslint.config.mjs", ...fs.readdirSync(path.join(ROOT, "scri
   rules.update(fs.readFileSync(path.join(ROOT, file)));
 }
 const lintCache = `out/.eslintcache-${rules.digest("hex").slice(0, 12)}`;
+const cores = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+// (use parallel eslint workers only on a cold cache: on an incremental run few files change and worker startup is slower)
+const lintConcurrency = !fs.existsSync(path.join(ROOT, lintCache)) ? Math.max(1, Math.min(2, Math.floor((cores - 2) / 2))) : 1;
+const lintArgs = [eslint, "src", "webview/app", "--max-warnings", "0", ...(lintConcurrency > 1 ? ["--concurrency", String(lintConcurrency)] : []), "--cache", "--cache-strategy", "content", "--cache-location", lintCache];
 const steps = [
-  step("tsc (src)", [tsc, "-p", ".", "--outDir", "out", "--incremental", "--tsBuildInfoFile", "out/.tsbuildinfo"]),
+  step("tsc (src)", [tsc, "-p", ".", "--outDir", "out", "--sourceMap", "false", "--incremental", "--tsBuildInfoFile", "out/.tsbuildinfo"]),
   step("tsc (webview)", [tsc, "-p", "webview/tsconfig.test.json", "--incremental", "--tsBuildInfoFile", "out/webview-test/.tsbuildinfo"]),
-  ...(lint ? [step("lint", [eslint, "src", "webview/app", "--max-warnings", "0", "--cache", "--cache-strategy", "content", "--cache-location", lintCache])] : []),
+  ...(lint ? [step("lint", lintArgs)] : []),
 ];
 const ok = (await Promise.all(steps)).every(Boolean);
 prune(OUT, path.join(ROOT, "src"));

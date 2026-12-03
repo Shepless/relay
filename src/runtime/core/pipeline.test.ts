@@ -633,7 +633,7 @@ suite('The new core: the slice pipeline', function () {
     // (tiktok, 2026-11-30: a real reviewer waited 45 minutes on a test run of its own that never ended; Relay's health
     // look noted "an agent has been in the middle of a reply without doing anything", and the slice sat in Checking)
     const count = marker('critic-silent');
-    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 4000, tickMs: 200 };
+    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 250, tickMs: 40 };
     world.agents.Critic.onDispatch = steps({ say: 'Waiting for my test run to finish.', nth: { file: count, is: [1] } }, { hang: true, nth: { file: count, is: [1] } }, verdictOf('approve', undefined, { nth: { file: count, is: [2, 3] } }));
     await startOn();
     await build();
@@ -648,13 +648,13 @@ suite('The new core: the slice pipeline', function () {
 
   test('an agent that waits on the owner in the middle of its reply is not silent: its go is not ended, however long the owner takes', async () => {
     world.permissions = 'ask';
-    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 1500, tickMs: 200 };
+    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 200, tickMs: 40 };
     world.agents.Coder.onDispatch = steps({ permission: { id: 'p1', title: 'Run the migration', kind: 'execute' }, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
     await startOn();
     await build();
     await waitFor('its builder to ask', () => questions().length === 1);
     // (well past the silence Relay allows an agent that is merely stuck)
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(events().some((event) => event.kind === 'agent_ended'), false, kinds().join(' '));
     assert.equal(events().some((event) => event.kind === 'note' && /had done nothing/.test(event.data.text)), false);
     const asked = questions()[0];
@@ -921,7 +921,7 @@ suite('The new core: the slice pipeline', function () {
     world.agents.Coder.onDispatch = steps(
       { write: { path: 'a.txt', text: 'A fixed\n' }, only: 'merged into main since' },
       { write: { path: 'a.txt', text: 'A\n' }, only: '01-parser\\.md', unless: NOT_ASKED },
-      { wait: 1500, only: '02-other\\.md', unless: NOT_ASKED },
+      { wait: 300, only: '02-other\\.md', unless: NOT_ASKED },
       { write: { path: 'c.txt', text: 'B\n' }, only: '02-other\\.md', unless: NOT_ASKED },
       { say: 'It reads a file.', only: NOT_ASKED },
     );
@@ -988,7 +988,7 @@ suite('The new core: the slice pipeline', function () {
     world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, only: '01-parser\\.md', unless: NOT_ASKED }, { write: { path: 'c.txt', text: 'other\n' }, only: '02-other\\.md', unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
     await startOn();
     // Each run of the tests takes a moment, so two that could overlap would
-    tests.before = () => new Promise((resolve) => setTimeout(resolve, 150));
+    tests.before = () => new Promise((resolve) => setTimeout(resolve, 60));
     // Another project's engine holds the one slot while this one builds (as the main process's queue would)
     const other = slots.for('tiktok');
     const release = await other.take('the tests of M2 11');
@@ -998,7 +998,7 @@ suite('The new core: the slice pipeline', function () {
     const view = (await runtime.request('slices.list', { project: repo })) as { ok: true; value: { specPath: string; core?: { line: string } }[] };
     assert.equal(view.value.find((one) => one.specPath === SPEC)?.core?.line, 'waiting for the tests of M2 11 in tiktok to finish');
     assert.equal(tests.running, 0, 'nothing of this project ran while the other held the slot');
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 120));
     release();
     await build(OTHER);
     await merged();
@@ -1006,8 +1006,8 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(tests.most, 1, 'never two of Relay\'s test runs at once');
     const waits = events().filter((event): event is LogEvent<'merge'> => event.kind === 'merge' && event.data.step === 'waiting_slot');
     assert.equal(waits[0].data.behind, 'the tests of M2 11 in tiktok');
-    assert.ok((waits.find((event) => event.data.ms !== undefined)?.data.ms ?? 0) >= 250, JSON.stringify(waits));
-    assert.ok(timesOf(events(), Date.now()).waitingTests >= 250);
+    assert.ok((waits.find((event) => event.data.ms !== undefined)?.data.ms ?? 0) >= 90, JSON.stringify(waits));
+    assert.ok(timesOf(events(), Date.now()).waitingTests >= 90);
     assert.deepEqual(slots.counts, { holding: 0, waiting: 0 }, 'every slot was given back');
   });
 
@@ -1030,7 +1030,7 @@ suite('The new core: the slice pipeline', function () {
     // (the wait for an answer is longer than an idle agent is given: an agent that waits for an answer is not idle)
     world.agents.Coder.onDispatch = steps({ relay: { tool: 'ask', args: { question: 'Tabs or spaces?' } }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
     world.agents.Coder.onMail = steps({ write: { path: 'a.txt', text: 'built\n' } });
-    world.agents.Lead.onMail = steps({ wait: 1500 }, { relay: { tool: 'reply', args: { messageId: '$message', body: 'Spaces.' } } });
+    world.agents.Lead.onMail = steps({ wait: 400 }, { relay: { tool: 'reply', args: { messageId: '$message', body: 'Spaces.' } } });
     await startOn();
     await build();
     await merged();

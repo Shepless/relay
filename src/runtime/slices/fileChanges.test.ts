@@ -122,7 +122,7 @@ suite('The record of the work: each file changed, by whom, for which task, and w
 
   test('one writer at a time in a copy: a second builder is refused while one is at work in it; a reviewer is not', async () => {
     world.permissions = 'auto';
-    world.agents.Coder.onDispatch = [{ wait: 1500 }, report()];
+    world.agents.Coder.onDispatch = [{ wait: 350 }, report()];
     world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
     runtime = await world.start();
     const lead = await open();
@@ -203,7 +203,7 @@ suite('The record of the work: each file changed, by whom, for which task, and w
   test('the live line: what the slice\'s agent at work is doing this minute, on its record; nothing once no agent is replying', async () => {
     world.permissions = 'auto';
     world.commands = new ScriptedCommands([{ code: 0 }]);
-    world.agents.Coder.onDispatch = [{ tool: { id: 'edit', title: 'Edit a.txt', kind: 'edit', status: 'in_progress' } }, { wait: 1500 }, report()];
+    world.agents.Coder.onDispatch = [{ tool: { id: 'edit', title: 'Edit a.txt', kind: 'edit', status: 'in_progress' } }, { wait: 300 }, report()];
     world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
     runtime = await world.start();
     const lead = await open();
@@ -220,8 +220,8 @@ suite('The record of the work: each file changed, by whom, for which task, and w
   test('the chat to show for a slice: whoever works on it now, else whoever last wrote something to see; a chat with nothing to show is never offered, nor listed', async () => {
     world.permissions = 'auto';
     world.commands = new ScriptedCommands([{ code: 0 }]);
-    world.agents.Coder.onDispatch = [{ tool: { id: 'edit', title: 'Edit a.txt', kind: 'edit', status: 'in_progress' } }, { wait: 1200 }, report()];
-    world.agents.Critic.onDispatch = [{ tool: { id: 'read', title: 'Read a.txt', kind: 'read', status: 'in_progress' } }, { wait: 1200 }, report({ verdict: 'approved' })];
+    world.agents.Coder.onDispatch = [{ tool: { id: 'edit', title: 'Edit a.txt', kind: 'edit', status: 'in_progress' } }, { wait: 300 }, report()];
+    world.agents.Critic.onDispatch = [{ tool: { id: 'read', title: 'Read a.txt', kind: 'read', status: 'in_progress' } }, { wait: 300 }, report({ verdict: 'approved' })];
     runtime = await world.start();
     const lead = await open();
     const listed = async () => value((await runtime.request('sessions.list', {})) as Outcome<Session[]>);
