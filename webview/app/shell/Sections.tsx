@@ -25,7 +25,7 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates, modelName } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs, TextInput } from '../kit';
+import { About, Bar, BarActions, Box, Code, Delta, Empty, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs, TextInput } from '../kit';
 import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
 import { hostAdapter } from '../hostAdapter';
 import { hostCapabilities } from '../hostCapabilities';
@@ -263,8 +263,8 @@ function formatServerSummary(status: ServerStatusData, lastResult?: { ok?: boole
   return parts.join(' · ');
 }
 
-function ServerStatusRow() {
-  const ctrl = webUpdateController();
+function useServerStatus(enabled: boolean) {
+  const ctrl = enabled ? webUpdateController() : undefined;
   const [snap, setSnap] = useState<WebServerUpdateSnapshot>(() => ctrl?.status() ?? { status: null, checking: false, updating: false, restarting: false, lastResult: null });
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [pushState, setPushState] = useState<{ supported: boolean; subscribed: boolean } | null>(null);
@@ -274,6 +274,11 @@ function ServerStatusRow() {
 
   useEffect(() => {
     mounted.current = true;
+    if (!enabled) {
+      return () => {
+        mounted.current = false;
+      };
+    }
     const off = ctrl?.onStatus((next) => {
       if (mounted.current) {
         setSnap(next);
@@ -292,7 +297,7 @@ function ServerStatusRow() {
       mounted.current = false;
       off?.();
     };
-  }, [ctrl]);
+  }, [ctrl, enabled]);
 
   const checkNow = () => {
     void ctrl?.check();
@@ -360,6 +365,11 @@ function ServerStatusRow() {
     }
   };
 
+  return { snap, confirmRestart, setConfirmRestart, pushState, pushBusy, pushNote, checkNow, applyUpdate, restartNow, togglePush };
+}
+
+function ServerStatusRows({ state }: { state: ReturnType<typeof useServerStatus> }) {
+  const { snap, confirmRestart, setConfirmRestart, pushState, pushBusy, pushNote, checkNow, applyUpdate, restartNow, togglePush } = state;
   const status = snap.status;
   if (!status && !pushState?.supported) {
     return null;
@@ -413,17 +423,25 @@ function ServerStatusRow() {
   );
 }
 
-function ServerLogsTab({ projectId }: { projectId?: string }) {
-  const [source, setSource] = useState<'server' | 'project'>('server');
+function ServerStatusRow() {
+  const state = useServerStatus(true);
+  return <ServerStatusRows state={state} />;
+}
+
+function ServerLogsTab({ projectId, fixedSource }: { projectId?: string; fixedSource?: 'server' | 'project' }) {
+  const [pickedSource, setSource] = useState<'server' | 'project'>(fixedSource ?? 'server');
+  const source = fixedSource ?? pickedSource;
   const [lines, setLines] = useState<string[]>([]);
-  const [label, setLabel] = useState<string>('relay-server');
+  const [label, setLabel] = useState<string>(() => (source === 'server' ? 'relay-server' : 'project · relay.log'));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState(true);
   const [copied, setCopied] = useState(false);
   const preRef = useRef<HTMLPreElement>(null);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const qs = new URLSearchParams({ source, lines: '250' });
       if (source === 'project' && projectId) {
@@ -431,6 +449,9 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
       }
       const res = await fetch(`/api/logs?${qs.toString()}`, { cache: 'no-store' });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; lines?: string[]; projectName?: string; error?: string };
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       if (!res.ok || !data.ok) {
         setError(data.error || `Failed to load logs (HTTP ${res.status})`);
         return;
@@ -439,9 +460,13 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
       setLines(Array.isArray(data.lines) ? data.lines : []);
       setLabel(source === 'server' ? 'relay-server' : `${data.projectName ?? 'project'} · relay.log`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not reach server.');
+      if (seq === loadSeqRef.current) {
+        setError(err instanceof Error ? err.message : 'Could not reach server.');
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [source, projectId]);
 
@@ -453,7 +478,7 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
     const sub = live ? hostAdapter().subscribeLogs : undefined;
     if (sub) {
       setError(null);
-      return sub({ source, projectId, lines: 250 }, (chunk) => {
+      const off = sub({ source, projectId, lines: 250 }, (chunk) => {
         setLoading(false);
         if (chunk.kind === 'snapshot') {
           setLines(chunk.lines);
@@ -461,9 +486,15 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
           setLines((prev) => [...prev, ...chunk.lines].slice(-500));
         }
       });
+      return () => {
+        loadSeqRef.current += 1;
+        off?.();
+      };
     }
     void load();
-    return undefined;
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [live, source, projectId, load]);
 
   useEffect(() => {
@@ -487,14 +518,16 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
   return (
     <div className="k-stack rl-logs-wrap">
       <div className="k-line rl-logs-bar">
-        <div className="k-seg" role="group" aria-label="Log source">
-          <button type="button" className="k-seg-b" aria-pressed={source === 'server'} onClick={() => setSource('server')}>
-            Server
-          </button>
-          <button type="button" className="k-seg-b" aria-pressed={source === 'project'} onClick={() => setSource('project')}>
-            Project engine
-          </button>
-        </div>
+        {!fixedSource ? (
+          <div className="k-seg" role="group" aria-label="Log source">
+            <button type="button" className="k-seg-b" aria-pressed={source === 'server'} onClick={() => setSource('server')}>
+              Server
+            </button>
+            <button type="button" className="k-seg-b" aria-pressed={source === 'project'} onClick={() => setSource('project')}>
+              Project engine
+            </button>
+          </div>
+        ) : null}
         <div className="k-seg" role="group" aria-label="Log level filter">
           <button type="button" className="k-seg-b" aria-pressed={!filterWarn} onClick={() => setFilterWarn(false)}>
             All
@@ -529,17 +562,22 @@ function StagedUploadsRow({ projectId, now }: { projectId: string; now: number }
   const [totalBytes, setTotalBytes] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const mountedRef = useRef(true);
 
   const load = useCallback(async () => {
     const res = await listStagedUploads(projectId);
-    if (res.ok) {
+    if (mountedRef.current && res.ok) {
       setFiles(res.files);
       setTotalBytes(res.totalBytes);
     }
   }, [projectId]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
+    return () => {
+      mountedRef.current = false;
+    };
   }, [load]);
 
   const removeOne = async (uploadId: string) => {
@@ -607,9 +645,193 @@ function StagedUploadsRow({ projectId, now }: { projectId: string; now: number }
   );
 }
 
-export function SettingsSection({ bridge, setup, health, core, now: given, projectId, initialTab, initialApprovals, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Active project id (used by the web Server Logs viewer). */ projectId?: string; /** Optional tab to open initially (e.g. 'logs'). */ initialTab?: SettingsTab; /** Optional initial Approvals snapshot (for deterministic rendering/tests). */ initialApprovals?: { leaving?: HostResult<'host.release.settings'>; editingRegistry?: boolean }; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
-  const now = useClock(given);
+type AppPrefs = { startAtLogin: boolean; notify: boolean; newCore?: boolean };
+
+function useAppPrefs(bridge: Bridge, projectId?: string) {
   const feedback = useFeedback();
+  const [appPrefs, setAppPrefs] = useState<AppPrefs | null | undefined>(undefined);
+  const seqRef = useRef(0);
+  const readPrefs = useCallback(() => {
+    const seq = ++seqRef.current;
+    void bridge.host('host.app.get', {}).then((answer) => {
+      if (seq === seqRef.current && answer.ok) {
+        setAppPrefs(answer.value);
+      }
+    });
+  }, [bridge]);
+  useEffect(() => {
+    const seq = ++seqRef.current;
+    setAppPrefs(undefined);
+    feedback.clear();
+    void bridge.host('host.app.get', {}).then((answer) => {
+      if (seq === seqRef.current && answer.ok) {
+        setAppPrefs(answer.value);
+      }
+    });
+    return () => {
+      seqRef.current += 1;
+    };
+  }, [bridge, projectId]);
+  // (the new core is turned on or off only once the owner has agreed to what it does, in a dialog: the switch shows what was really set)
+  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => {
+    const seq = seqRef.current;
+    if (key === 'newCore') {
+      void bridge.host('host.app.set', { [key]: on }).then((answer) => {
+        if (seq !== seqRef.current) {
+          return;
+        }
+        if (answer.ok && answer.value.problem) {
+          feedback.fail(answer.value.problem);
+        }
+        readPrefs();
+      });
+      return;
+    }
+    setAppPrefs((now) => (now ? { ...now, [key]: on } : now));
+    void bridge.host('host.app.set', { [key]: on });
+  };
+  return { appPrefs, choosePref, feedback };
+}
+
+function useThemePref(bridge: Bridge) {
+  // The app's theme: undefined until it has been read, null inside VS Code, whose own theme decides. General is left out
+  // only when there is none to pick, never while it is being read (the engine may still be starting)
+  const [theme, setTheme] = useState<Theme | null | undefined>(undefined);
+  useEffect(() => {
+    let cancelled = false;
+    void bridge.host('host.theme.get', {}).then((answer) => {
+      if (!cancelled && answer.ok) {
+        setTheme(answer.value.theme);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge]);
+  const chooseTheme = (value: Theme) => (setTheme(value), bridge.host('host.theme.set', { theme: value }));
+  return { theme, chooseTheme };
+}
+
+function SetupBanner({ setup, onSetupFix, onSetupHide }: { setup: ProjectSetup | undefined; onSetupFix(id: string): void; onSetupHide(): void }) {
+  const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
+  if (!todo.length) {
+    return null;
+  }
+  return (
+    <>
+      <Label end={<b>{todo.length}</b>}>Left to set up in this project</Label>
+      {todo.map((item) => (
+        <Box key={item.id}>
+          <b>{item.title}</b>
+          <span className="rl-muted">{item.detail}</span>
+          <div className="k-line">
+            {item.actions.slice(0, 2).map((action, index) => (
+              <Button key={action.id} variant={index === 0 ? 'primary' : 'secondary'} onClick={() => onSetupFix(action.id)}>
+                {action.label}
+              </Button>
+            ))}
+          </div>
+        </Box>
+      ))}
+      {!setup?.hidden ? (
+        <div className="k-line">
+          <Button variant="link" onClick={onSetupHide}>
+            Not now: stop counting these
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function HealthFindings({ health, onCopyHealth, onClearHealth, emptyWhenNone }: { health: HealthReport | undefined; onCopyHealth(): void; onClearHealth(): void; emptyWhenNone?: boolean }) {
+  if (!health?.now.length) {
+    if (!emptyWhenNone) {
+      return null;
+    }
+    return <Empty>{health === undefined ? 'Reading…' : 'Nothing noticed — Relay looks healthy.'}</Empty>;
+  }
+  return (
+    <>
+      <Label end={<b>{health.now.length}</b>}>Relay noticed about itself</Label>
+      {health.now.map((finding) => (
+        <Box key={`${finding.kind}:${finding.ids.join(',')}`} tone={finding.severity === 'problem' ? 'bad' : 'plain'}>
+          <b>{finding.what}</b>
+          <span className="rl-muted">
+            {finding.count > 1 ? `${finding.count} times · ` : ''}
+            {finding.ids.join(', ')} · kept on this computer only
+          </span>
+        </Box>
+      ))}
+      <div className="k-line">
+        <Button onClick={onCopyHealth}>Copy report</Button>
+        <Button variant="link" onClick={onClearHealth}>
+          Dismiss
+        </Button>
+      </div>
+    </>
+  );
+}
+
+function GlobalGeneralRows({ hasServerStatus, serverStatus, theme, appPrefs, onChooseTheme, onTogglePref }: { hasServerStatus: boolean; serverStatus?: ReturnType<typeof useServerStatus>; theme: Theme | null | undefined; appPrefs: AppPrefs | null | undefined; onChooseTheme(value: Theme): void; onTogglePref(key: 'startAtLogin' | 'notify', on: boolean): void }) {
+  return (
+    <>
+      {hasServerStatus ? (
+        serverStatus ? (
+          <ServerStatusRows state={serverStatus} />
+        ) : (
+          <ServerStatusRow />
+        )
+      ) : appPrefs ? (
+        <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
+          <Switch label="Start at log-in" on={appPrefs.startAtLogin} onChange={(on) => onTogglePref('startAtLogin', on)} />
+        </Setting>
+      ) : null}
+      {theme ? (
+        <Setting name="Theme" help="All four are dark. It can be changed any time.">
+          <Select
+            label="Theme"
+            value={theme}
+            onChange={(value) => onChooseTheme(value as Theme)}
+            options={[
+              { value: 'original', label: 'Original' },
+              { value: 'graphite', label: 'Graphite' },
+              { value: 'midnight', label: 'Midnight' },
+              { value: 'carbon', label: 'Carbon' },
+            ]}
+          />
+        </Setting>
+      ) : null}
+      {appPrefs ? (
+        <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work. Clicking one opens it.">
+          <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => onTogglePref('notify', on)} />
+        </Setting>
+      ) : null}
+    </>
+  );
+}
+
+function ProjectGeneralRows({ core, now, projectId, usesBrowserFileUpload, appPrefs, onToggleNewCore, onBaseline, onRemove }: { core?: CoreView; now: number; projectId?: string; usesBrowserFileUpload: boolean; appPrefs: AppPrefs | null | undefined; onToggleNewCore(on: boolean): void; onBaseline(what: 'run' | 'fix'): void; onRemove?(): void }) {
+  return (
+    <>
+      {appPrefs && typeof appPrefs.newCore === 'boolean' ? (
+        // (for this project only: docs/plans/relay-core.md. Off, the project is built and merged as before)
+        <Setting name="Relay’s new core" help="For this project. On: every change is built in a copy, only Relay’s merge writes to the project folder, and nothing is built until the project installs and its tests run in a fresh copy.">
+          <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={onToggleNewCore} />
+        </Setting>
+      ) : null}
+      {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={onBaseline} /> : null}
+      {usesBrowserFileUpload && projectId ? <StagedUploadsRow key={projectId} projectId={projectId} now={now} /> : null}
+      {appPrefs && onRemove ? (
+        <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
+          <Button onClick={onRemove}>Remove…</Button>
+        </Setting>
+      ) : null}
+    </>
+  );
+}
+
+function ApprovalsTab({ bridge, initialApprovals }: { bridge: Bridge; initialApprovals?: { leaving?: HostResult<'host.release.settings'>; editingRegistry?: boolean } }) {
   // How work leaves Relay, for this project: release by itself, pull requests in place of merging, and how it is released
   const [leaving, setLeaving] = useState<HostResult<'host.release.settings'> | undefined>(initialApprovals?.leaving);
   const [leavingSaid, setLeavingSaid] = useState<{ pullRequests?: string; recipe?: string }>({});
@@ -624,10 +846,21 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
   const [regDockerfile, setRegDockerfile] = useState(initialRegistryDraft?.dockerfile ?? 'Dockerfile');
   const [savingRegistry, setSavingRegistry] = useState(false);
   const [registryError, setRegistryError] = useState<string | undefined>();
+  const mountedRef = useRef(true);
   const readLeaving = useCallback(() => {
-    void bridge.host('host.release.settings', {}).then((answer) => answer.ok && setLeaving(answer.value));
+    void bridge.host('host.release.settings', {}).then((answer) => {
+      if (mountedRef.current && answer.ok) {
+        setLeaving(answer.value);
+      }
+    });
   }, [bridge]);
-  useEffect(readLeaving, [readLeaving]);
+  useEffect(() => {
+    mountedRef.current = true;
+    readLeaving();
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [readLeaving]);
   const setLeave = (change: { byItself?: boolean; pullRequests?: boolean }) =>
     void bridge.host('host.release.set', change).then((answer) => {
       // (pull requests cannot be turned on without gh, signed in: said under the switch, which stays off)
@@ -689,25 +922,329 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
       })
       .finally(() => setSavingRegistry(false));
   };
+  // What the tables are made from: read when its tab is opened, and again as things change
+  const data = useView<{ answers: RuntimeResult<'answers.list'> }>(bridge, 'settingsTables');
+  return (
+    <div className="k-stack rl-narrowcol">
+      {/* (each setting one row, as in General: the help says what the switch means) */}
+      {leaving ? (
+        <Settings>
+          <Setting name="Release by itself" help={leaving.byItself ? 'A milestone is released as soon as its last slice is merged. Relay tells you afterwards, in the project’s chat.' : 'A finished milestone is ready to release, and waits for your go under Needs you.'}>
+            <Switch label="Release by itself" on={leaving.byItself} onChange={(on) => setLeave({ byItself: on })} />
+          </Setting>
+          <Setting name="Open pull requests instead of merging" help={leavingSaid.pullRequests ?? (leaving.pullRequests ? 'A slice that passed its tests and its check is put up as a pull request. The project’s own checks decide the merge; Relay watches it.' : 'A slice that passed its tests and its check is merged by Relay.')}>
+            <Switch label="Open pull requests instead of merging" on={leaving.pullRequests} onChange={(on) => setLeave({ pullRequests: on })} />
+          </Setting>
+          <Setting name="How this project is released" help={leavingSaid.recipe ?? (leaving.recipe ? `Now: ${leaving.recipe}.${leaving.proved ? ` ${leaving.proved}` : ''}` : 'Not said yet. Relay asks in the project’s chat when a milestone is finished.')}>
+            <Select
+              label="How this project is released"
+              value=""
+              onChange={(value) => {
+                if (!value) {
+                  return;
+                }
+                if (value === 'releaseRegistry') {
+                  openRegistryEditor();
+                  return;
+                }
+                setRecipe(value as 'releaseFound' | 'releaseTag' | 'releaseOther' | 'releaseNone');
+              }}
+              options={[
+                { value: '', label: leaving.recipe ?? 'Not said yet' },
+                ...(suggestedRecipe?.kind === 'registry' && savedRecipe?.kind !== 'registry'
+                  ? [{ value: 'releaseFound', label: `Use detected ${suggestedRecipe.registry}/${suggestedRecipe.image}` }]
+                  : []),
+                { value: 'releaseRegistry', label: savedRecipe?.kind === 'registry' ? 'Edit local Docker registry…' : 'Local Docker registry…' },
+                { value: 'releaseOther', label: 'A command…' },
+                { value: 'releaseTag', label: 'Tag the version and push' },
+                { value: 'releaseNone', label: 'This project is not released' },
+              ]}
+            />
+          </Setting>
+          {savedRegistry && !editingRegistry ? (
+            <Setting
+              name="Local Docker registry"
+              help={`Builds ${savedRegistry.dockerfile || 'Dockerfile'} and pushes ${savedRegistry.registry}/${savedRegistry.image} (+ :latest) with a git tag backup.`}
+            >
+              <div className="k-line">
+                <Code>{`${savedRegistry.registry}/${savedRegistry.image}`}</Code>
+                <Button size="sm" onClick={openRegistryEditor}>
+                  Edit
+                </Button>
+              </div>
+            </Setting>
+          ) : null}
+          {editingRegistry ? (
+            <Setting
+              name="Local Docker registry"
+              help={registryError ?? 'Builds the Dockerfile, tags and pushes git backup, and pushes :<version> and :latest to the local registry.'}
+            >
+              <div className="k-stack">
+                <div className="k-line">
+                  <TextInput label="Registry" placeholder="10.99.0.1:5000" value={regHost} onChange={setRegHost} />
+                  <TextInput label="Image" placeholder="shepless/my-app" value={regImage} onChange={setRegImage} />
+                  <TextInput label="Dockerfile" placeholder="Dockerfile" value={regDockerfile} onChange={setRegDockerfile} />
+                </div>
+                <div className="k-line">
+                  <Button variant="primary" size="sm" disabled={savingRegistry} onClick={saveRegistry}>
+                    {savingRegistry ? 'Saving…' : 'Save'}
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={savingRegistry}
+                    onClick={() => {
+                      setEditingRegistry(false);
+                      setRegistryError(undefined);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            </Setting>
+          ) : null}
+        </Settings>
+      ) : null}
+      <Label end={<b>{data?.answers.length || ''}</b>}>Things you have allowed</Label>
+      <p className="rl-muted">Allowed once for this workspace, so Relay does not ask each time. Remove one and it asks again next time.</p>
+      {data?.answers.length ? (
+        <div className="rl-rows">
+          {data.answers.map((answer) => (
+            <div key={answer.key} className="rl-rowline">
+              <span className="k-grow">{answer.label}</span>
+              <span className="k-chip k-chip-quiet">{answer.value === 'allow' ? 'Allowed' : answer.value}</span>
+              <Button variant="link" onClick={() => void bridge.request('answers.remove', { key: answer.key })}>
+                Remove
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Empty>{data === undefined ? 'Reading…' : 'Nothing yet.'}</Empty>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Project Settings: per-project core & readiness, staged uploads, removal, release/merge approvals,
+ * test run budget & command, and the project engine log when available.
+ */
+export function ProjectSettingsSection({
+  bridge,
+  setup,
+  core,
+  now: given,
+  projectId,
+  activeTab,
+  tab: givenTab,
+  initialTab,
+  onTabChange,
+  initialApprovals,
+  onSetupFix,
+  onSetupHide,
+  onRemove,
+}: {
+  bridge: Bridge;
+  setup: ProjectSetup | undefined;
+  core?: CoreView;
+  now?: number;
+  projectId?: string;
+  /** Controlled active tab (for URL routing). */
+  activeTab?: ProjectSettingsTab;
+  /** Alias for `activeTab`. */
+  tab?: ProjectSettingsTab;
+  /** Initial uncontrolled tab fallback. */
+  initialTab?: ProjectSettingsTab;
+  onTabChange?(tab: ProjectSettingsTab): void;
+  initialApprovals?: { leaving?: HostResult<'host.release.settings'>; editingRegistry?: boolean };
+  onSetupFix(id: string): void;
+  onSetupHide(): void;
+  onRemove?(): void;
+}) {
+  const now = useClock(given);
+  const caps = hostCapabilities();
+  const { appPrefs, choosePref, feedback } = useAppPrefs(bridge, projectId);
+  const activeProjectRef = useRef(projectId);
+  activeProjectRef.current = projectId;
+  const baseline = (what: 'run' | 'fix') => {
+    const forProject = projectId;
+    void bridge.host('host.plan.baseline', { do: what }).then((answer) => {
+      if (activeProjectRef.current === forProject) {
+        feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined);
+      }
+    });
+  };
+
+  const controlledTab = activeTab ?? givenTab;
+  const [internalTab, setInternalTab] = useState<ProjectSettingsTab>(initialTab ?? 'general');
+  useEffect(() => {
+    if (initialTab) {
+      setInternalTab(initialTab);
+    }
+  }, [initialTab]);
+  const visibleTabs = PROJECT_SETTINGS_TABS.filter(([id]) => id !== 'logs' || (caps.hasServerLogs && Boolean(projectId)));
+  const requestedTab = controlledTab ?? internalTab;
+  const currentTab: ProjectSettingsTab = visibleTabs.some(([id]) => id === requestedTab) ? requestedTab : 'general';
+  const selectTab = (next: ProjectSettingsTab) => {
+    if (controlledTab === undefined) {
+      setInternalTab(next);
+    }
+    onTabChange?.(next);
+  };
+
+  const hasSetupTodo = Boolean(setup?.root && setup.items.some((item) => item.state === 'todo'));
+  const showNewCore = Boolean(appPrefs && typeof appPrefs.newCore === 'boolean');
+  const showReady = Boolean(appPrefs?.newCore || core?.switching);
+  const showUploads = Boolean(caps.usesBrowserFileUpload && projectId);
+  const showRemove = Boolean(appPrefs && onRemove);
+  const hasGeneralRows = showNewCore || showReady || showUploads || showRemove;
+
+  return (
+    <>
+      <PageTitle>Project Settings</PageTitle>
+      {hasSetupTodo ? (
+        <div className="k-stack rl-narrowcol">
+          <SetupBanner setup={setup} onSetupFix={onSetupFix} onSetupHide={onSetupHide} />
+        </div>
+      ) : null}
+      <Tabs<ProjectSettingsTab> label="Project Settings" tabs={visibleTabs.map(([id, label]) => ({ id, label }))} value={currentTab} onChange={selectTab} />
+      {currentTab === 'general' ? (
+        <div className="rl-narrowcol">
+          {appPrefs === undefined && !hasGeneralRows ? (
+            <Empty>Reading…</Empty>
+          ) : !hasGeneralRows ? (
+            <Empty>No project-specific general settings here.</Empty>
+          ) : (
+            <Settings>
+              <ProjectGeneralRows
+                core={core}
+                now={now}
+                projectId={projectId}
+                usesBrowserFileUpload={caps.usesBrowserFileUpload}
+                appPrefs={appPrefs}
+                onToggleNewCore={(on) => void choosePref('newCore', on)}
+                onBaseline={baseline}
+                onRemove={onRemove}
+              />
+            </Settings>
+          )}
+          <Feedback said={feedback.said} />
+        </div>
+      ) : currentTab === 'approvals' ? (
+        <ApprovalsTab key={projectId ?? ''} bridge={bridge} initialApprovals={initialApprovals} />
+      ) : currentTab === 'tests' ? (
+        <TestsTab key={projectId ?? ''} bridge={bridge} now={now} />
+      ) : currentTab === 'logs' && caps.hasServerLogs && projectId ? (
+        <ServerLogsTab key={projectId} projectId={projectId} fixedSource="project" />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Global Settings: app-wide theme, notifications, start-at-login / server status, server operations,
+ * server logs, and Relay self-health findings.
+ */
+export function GlobalSettingsSection({
+  bridge,
+  health,
+  activeTab,
+  tab: givenTab,
+  initialTab,
+  onTabChange,
+  onCopyHealth,
+  onClearHealth,
+}: {
+  bridge: Bridge;
+  health: HealthReport | undefined;
+  /** Controlled active tab (for URL routing). */
+  activeTab?: GlobalSettingsTab;
+  /** Alias for `activeTab`. */
+  tab?: GlobalSettingsTab;
+  /** Initial uncontrolled tab fallback. */
+  initialTab?: GlobalSettingsTab;
+  onTabChange?(tab: GlobalSettingsTab): void;
+  onCopyHealth(): void;
+  onClearHealth(): void;
+}) {
+  const caps = hostCapabilities();
+  const { theme, chooseTheme } = useThemePref(bridge);
+  const { appPrefs, choosePref } = useAppPrefs(bridge);
+
+  const controlledTab = activeTab ?? givenTab;
+  const [internalTab, setInternalTab] = useState<GlobalSettingsTab | undefined>(initialTab);
+  useEffect(() => {
+    if (initialTab) {
+      setInternalTab(initialTab);
+    }
+  }, [initialTab]);
+  const visibleTabs = GLOBAL_SETTINGS_TABS.filter(
+    ([id]) => (id !== 'general' || theme !== null || controlledTab === 'general') && (id !== 'server' || caps.hasServerStatus) && (id !== 'logs' || caps.hasServerLogs),
+  );
+  const defaultTab: GlobalSettingsTab = theme === null ? 'health' : 'general';
+  const requestedTab = controlledTab ?? internalTab ?? defaultTab;
+  const currentTab: GlobalSettingsTab = visibleTabs.some(([id]) => id === requestedTab) ? requestedTab : defaultTab;
+  const selectTab = (next: GlobalSettingsTab) => {
+    if (controlledTab === undefined) {
+      setInternalTab(next);
+    }
+    onTabChange?.(next);
+  };
+
+  const serverStatus = useServerStatus(caps.hasServerStatus && currentTab === 'general');
+  const hasServerRows = caps.hasServerStatus && Boolean(serverStatus.snap.status || serverStatus.pushState?.supported);
+  const hasGeneralRows = hasServerRows || Boolean(theme) || Boolean(appPrefs);
+  const pendingGeneralRead =
+    theme === undefined ||
+    appPrefs === undefined ||
+    (caps.hasServerStatus && !hasServerRows && (serverStatus.snap.checking || serverStatus.pushState === null));
+
+  return (
+    <>
+      <PageTitle>Settings</PageTitle>
+      <Tabs<GlobalSettingsTab> label="Settings" tabs={visibleTabs.map(([id, label]) => ({ id, label }))} value={currentTab} onChange={selectTab} />
+      {currentTab === 'general' ? (
+        <div className="rl-narrowcol">
+          {!hasGeneralRows && pendingGeneralRead ? (
+            <Empty>Reading…</Empty>
+          ) : !hasGeneralRows ? (
+            <Empty>Theme and notifications follow your editor’s settings.</Empty>
+          ) : (
+            <Settings>
+              <GlobalGeneralRows
+                hasServerStatus={caps.hasServerStatus}
+                serverStatus={serverStatus}
+                theme={theme}
+                appPrefs={appPrefs}
+                onChooseTheme={(value) => void chooseTheme(value)}
+                onTogglePref={(key, on) => void choosePref(key, on)}
+              />
+            </Settings>
+          )}
+        </div>
+      ) : currentTab === 'server' && caps.hasServerStatus ? (
+        <div className="rl-narrowcol">
+          <ServerOpsPanel />
+        </div>
+      ) : currentTab === 'logs' && caps.hasServerLogs ? (
+        <ServerLogsTab fixedSource="server" />
+      ) : currentTab === 'health' ? (
+        <div className="k-stack rl-narrowcol">
+          <HealthFindings health={health} onCopyHealth={onCopyHealth} onClearHealth={onClearHealth} emptyWhenNone />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** Legacy combined Settings view kept until Shell switches to `ProjectSettingsSection` and `GlobalSettingsSection`. */
+export function SettingsSection({ bridge, setup, health, core, now: given, projectId, initialTab, initialApprovals, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Active project id (used by the web Server Logs viewer). */ projectId?: string; /** Optional tab to open initially (e.g. 'logs'). */ initialTab?: SettingsTab; /** Optional initial Approvals snapshot (for deterministic rendering/tests). */ initialApprovals?: { leaving?: HostResult<'host.release.settings'>; editingRegistry?: boolean }; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
+  const now = useClock(given);
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
-  // The app's theme: undefined until it has been read, null inside VS Code, whose own theme decides. General is left out
-  // only when there is none to pick, never while it is being read (the engine may still be starting)
-  const [theme, setTheme] = useState<Theme | null | undefined>(undefined);
-  useEffect(() => {
-    void bridge.host('host.theme.get', {}).then((answer) => answer.ok && setTheme(answer.value.theme));
-  }, [bridge]);
-  const chooseTheme = (value: Theme) => (setTheme(value), bridge.host('host.theme.set', { theme: value }));
-  // (the app's own: start at log-in, and notifications for what needs the owner)
-  const [appPrefs, setAppPrefs] = useState<{ startAtLogin: boolean; notify: boolean; newCore?: boolean } | null>(null);
-  useEffect(() => {
-    void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
-  }, [bridge]);
-  const readPrefs = () => void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
-  // (the new core is turned on or off only once the owner has agreed to what it does, in a dialog: the switch shows what was really set)
-  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) =>
-    key === 'newCore'
-      ? void bridge.host('host.app.set', { [key]: on }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : undefined, readPrefs()))
-      : (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
+  const { theme, chooseTheme } = useThemePref(bridge);
+  const { appPrefs, choosePref, feedback } = useAppPrefs(bridge);
   const baseline = (what: 'run' | 'fix') => void bridge.host('host.plan.baseline', { do: what }).then((answer) => feedback.tell(answer, what === 'fix' ? 'Added to Side Requests, and built first.' : undefined));
   const caps = hostCapabilities();
   const [chosenTab, setTab] = useState<SettingsTab | undefined>(initialTab);
@@ -717,122 +1254,43 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
     }
   }, [initialTab]);
   const tab: SettingsTab = chosenTab ?? (theme === null ? 'approvals' : 'general');
-  // What the tables are made from: read when its tab is opened, and again as things change
-  const data = useView<{ answers: RuntimeResult<'answers.list'> }>(bridge, 'settingsTables');
   const noted = todo.length + (health?.now.length ?? 0);
+  const visibleTabs = SETTINGS_TABS.filter(([id]) => (id !== 'general' || theme !== null) && (id !== 'logs' || caps.hasServerLogs) && (id !== 'server' || caps.hasServerStatus));
   return (
     <>
       <PageTitle>Settings</PageTitle>
       {/* (what is left to set up, and what Relay noticed about itself: said at the top when there is any, whichever tab is open; they are what the count on Settings counts) */}
       {noted ? (
         <div className="k-stack rl-narrowcol">
-          {todo.length ? (
-            <>
-              <div className="k-label">
-                <span>Left to set up in this project</span>
-                <b>{todo.length}</b>
-              </div>
-              {todo.map((item) => (
-                <div key={item.id} className="k-box">
-                  <b>{item.title}</b>
-                  <span className="rl-muted">{item.detail}</span>
-                  <div className="k-line">
-                    {item.actions.slice(0, 2).map((action, index) => (
-                      <Button key={action.id} variant={index === 0 ? 'primary' : 'secondary'} onClick={() => onSetupFix(action.id)}>
-                        {action.label}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-              {!setup?.hidden ? (
-                <div className="k-line">
-                  <Button variant="link" onClick={onSetupHide}>
-                    Not now: stop counting these
-                  </Button>
-                </div>
-              ) : null}
-            </>
-          ) : null}
-          {health?.now.length ? (
-            <>
-              <div className="k-label">
-                <span>Relay noticed about itself</span>
-                <b>{health.now.length}</b>
-              </div>
-              {health.now.map((finding) => (
-                <div key={`${finding.kind}:${finding.ids.join(',')}`} className={`k-box${finding.severity === 'problem' ? ' k-box-bad' : ''}`}>
-                  <b>{finding.what}</b>
-                  <span className="rl-muted">
-                    {finding.count > 1 ? `${finding.count} times · ` : ''}
-                    {finding.ids.join(', ')} · kept on this computer only
-                  </span>
-                </div>
-              ))}
-              <div className="k-line">
-                <Button onClick={onCopyHealth}>Copy report</Button>
-                <Button variant="link" onClick={onClearHealth}>
-                  Dismiss
-                </Button>
-              </div>
-            </>
-          ) : null}
+          <SetupBanner setup={setup} onSetupFix={onSetupFix} onSetupHide={onSetupHide} />
+          <HealthFindings health={health} onCopyHealth={onCopyHealth} onClearHealth={onClearHealth} />
         </div>
       ) : null}
-      <div className="k-tabs" role="tablist">
-        {SETTINGS_TABS.filter(([id]) => (id !== 'general' || theme !== null) && (id !== 'logs' || caps.hasServerLogs) && (id !== 'server' || caps.hasServerStatus)).map(([id, label]) => (
-          <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs<SettingsTab> label="Settings" tabs={visibleTabs.map(([id, label]) => ({ id, label }))} value={tab} onChange={setTab} />
       {tab === 'general' && theme !== null ? (
         // (the approved design: each setting one row, its name and help on the left and its control on the right)
         <div className="rl-narrowcol">
           {!caps.hasServerStatus && theme === undefined && !appPrefs ? (
-            <p className="k-empty">Reading…</p>
+            <Empty>Reading…</Empty>
           ) : (
             <Settings>
-              {caps.hasServerStatus ? (
-                <ServerStatusRow />
-              ) : appPrefs ? (
-                <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
-                  <Switch label="Start at log-in" on={appPrefs.startAtLogin} onChange={(on) => void choosePref('startAtLogin', on)} />
-                </Setting>
-              ) : null}
-              {theme ? (
-                <Setting name="Theme" help="All four are dark. It can be changed any time.">
-                  <Select
-                    label="Theme"
-                    value={theme}
-                    onChange={(value) => void chooseTheme(value as Theme)}
-                    options={[
-                      { value: 'original', label: 'Original' },
-                      { value: 'graphite', label: 'Graphite' },
-                      { value: 'midnight', label: 'Midnight' },
-                      { value: 'carbon', label: 'Carbon' },
-                    ]}
-                  />
-                </Setting>
-              ) : null}
-              {appPrefs ? (
-                <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work. Clicking one opens it.">
-                  <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => void choosePref('notify', on)} />
-                </Setting>
-              ) : null}
-              {appPrefs && typeof appPrefs.newCore === 'boolean' ? (
-                // (for this project only: docs/plans/relay-core.md. Off, the project is built and merged as before)
-                <Setting name="Relay’s new core" help="For this project. On: every change is built in a copy, only Relay’s merge writes to the project folder, and nothing is built until the project installs and its tests run in a fresh copy.">
-                  <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={(on) => void choosePref('newCore', on)} />
-                </Setting>
-              ) : null}
-              {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={baseline} /> : null}
-              {caps.usesBrowserFileUpload && projectId ? <StagedUploadsRow projectId={projectId} now={now} /> : null}
-              {appPrefs && onRemove ? (
-                <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
-                  <Button onClick={onRemove}>Remove…</Button>
-                </Setting>
-              ) : null}
+              <GlobalGeneralRows
+                hasServerStatus={caps.hasServerStatus}
+                theme={theme}
+                appPrefs={appPrefs}
+                onChooseTheme={(value) => void chooseTheme(value)}
+                onTogglePref={(key, on) => void choosePref(key, on)}
+              />
+              <ProjectGeneralRows
+                core={core}
+                now={now}
+                projectId={projectId}
+                usesBrowserFileUpload={caps.usesBrowserFileUpload}
+                appPrefs={appPrefs}
+                onToggleNewCore={(on) => void choosePref('newCore', on)}
+                onBaseline={baseline}
+                onRemove={onRemove}
+              />
             </Settings>
           )}
           <Feedback said={feedback.said} />
@@ -844,114 +1302,29 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
       ) : tab === 'logs' && caps.hasServerLogs ? (
         <ServerLogsTab projectId={projectId} />
       ) : tab === 'tests' ? (
-        <TestsTab bridge={bridge} now={Date.now()} />
+        <TestsTab bridge={bridge} now={now} />
       ) : tab === 'approvals' ? (
-        <div className="k-stack rl-narrowcol">
-          {/* (each setting one row, as in General: the help says what the switch means) */}
-          {leaving ? (
-            <Settings>
-              <Setting name="Release by itself" help={leaving.byItself ? 'A milestone is released as soon as its last slice is merged. Relay tells you afterwards, in the project’s chat.' : 'A finished milestone is ready to release, and waits for your go under Needs you.'}>
-                <Switch label="Release by itself" on={leaving.byItself} onChange={(on) => setLeave({ byItself: on })} />
-              </Setting>
-              <Setting name="Open pull requests instead of merging" help={leavingSaid.pullRequests ?? (leaving.pullRequests ? 'A slice that passed its tests and its check is put up as a pull request. The project’s own checks decide the merge; Relay watches it.' : 'A slice that passed its tests and its check is merged by Relay.')}>
-                <Switch label="Open pull requests instead of merging" on={leaving.pullRequests} onChange={(on) => setLeave({ pullRequests: on })} />
-              </Setting>
-              <Setting name="How this project is released" help={leavingSaid.recipe ?? (leaving.recipe ? `Now: ${leaving.recipe}.${leaving.proved ? ` ${leaving.proved}` : ''}` : 'Not said yet. Relay asks in the project’s chat when a milestone is finished.')}>
-                <Select
-                  label="How this project is released"
-                  value=""
-                  onChange={(value) => {
-                    if (!value) {
-                      return;
-                    }
-                    if (value === 'releaseRegistry') {
-                      openRegistryEditor();
-                      return;
-                    }
-                    setRecipe(value as 'releaseFound' | 'releaseTag' | 'releaseOther' | 'releaseNone');
-                  }}
-                  options={[
-                    { value: '', label: leaving.recipe ?? 'Not said yet' },
-                    ...(suggestedRecipe?.kind === 'registry' && savedRecipe?.kind !== 'registry'
-                      ? [{ value: 'releaseFound', label: `Use detected ${suggestedRecipe.registry}/${suggestedRecipe.image}` }]
-                      : []),
-                    { value: 'releaseRegistry', label: savedRecipe?.kind === 'registry' ? 'Edit local Docker registry…' : 'Local Docker registry…' },
-                    { value: 'releaseOther', label: 'A command…' },
-                    { value: 'releaseTag', label: 'Tag the version and push' },
-                    { value: 'releaseNone', label: 'This project is not released' },
-                  ]}
-                />
-              </Setting>
-              {savedRegistry && !editingRegistry ? (
-                <Setting
-                  name="Local Docker registry"
-                  help={`Builds ${savedRegistry.dockerfile || 'Dockerfile'} and pushes ${savedRegistry.registry}/${savedRegistry.image} (+ :latest) with a git tag backup.`}
-                >
-                  <div className="k-line">
-                    <Code>{`${savedRegistry.registry}/${savedRegistry.image}`}</Code>
-                    <Button size="sm" onClick={openRegistryEditor}>
-                      Edit
-                    </Button>
-                  </div>
-                </Setting>
-              ) : null}
-              {editingRegistry ? (
-                <Setting
-                  name="Local Docker registry"
-                  help={registryError ?? 'Builds the Dockerfile, tags and pushes git backup, and pushes :<version> and :latest to the local registry.'}
-                >
-                  <div className="k-stack">
-                    <div className="k-line">
-                      <TextInput label="Registry" placeholder="10.99.0.1:5000" value={regHost} onChange={setRegHost} />
-                      <TextInput label="Image" placeholder="shepless/my-app" value={regImage} onChange={setRegImage} />
-                      <TextInput label="Dockerfile" placeholder="Dockerfile" value={regDockerfile} onChange={setRegDockerfile} />
-                    </div>
-                    <div className="k-line">
-                      <Button variant="primary" size="sm" disabled={savingRegistry} onClick={saveRegistry}>
-                        {savingRegistry ? 'Saving…' : 'Save'}
-                      </Button>
-                      <Button
-                        variant="quiet"
-                        size="sm"
-                        disabled={savingRegistry}
-                        onClick={() => {
-                          setEditingRegistry(false);
-                          setRegistryError(undefined);
-                        }}
-                      >
-                        Cancel
-                      </Button>
-                    </div>
-                  </div>
-                </Setting>
-              ) : null}
-            </Settings>
-          ) : null}
-          <div className="k-label">
-            <span>Things you have allowed</span>
-            <b>{data?.answers.length || ''}</b>
-          </div>
-          <p className="rl-muted">Allowed once for this workspace, so Relay does not ask each time. Remove one and it asks again next time.</p>
-          {data?.answers.length ? (
-            <div className="rl-rows">
-              {data.answers.map((answer) => (
-                <div key={answer.key} className="rl-rowline">
-                  <span className="k-grow">{answer.label}</span>
-                  <span className="k-chip k-chip-quiet">{answer.value === 'allow' ? 'Allowed' : answer.value}</span>
-                  <Button variant="link" onClick={() => void bridge.request('answers.remove', { key: answer.key })}>
-                    Remove
-                  </Button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="k-empty">{data === undefined ? 'Reading…' : 'Nothing yet.'}</p>
-          )}
-        </div>
+        <ApprovalsTab bridge={bridge} initialApprovals={initialApprovals} />
       ) : null}
     </>
   );
 }
+
+export type ProjectSettingsTab = 'general' | 'approvals' | 'tests' | 'logs';
+export const PROJECT_SETTINGS_TABS: [ProjectSettingsTab, string][] = [
+  ['general', 'General'],
+  ['approvals', 'Approvals'],
+  ['tests', 'Tests'],
+  ['logs', 'Logs'],
+];
+
+export type GlobalSettingsTab = 'general' | 'server' | 'logs' | 'health';
+export const GLOBAL_SETTINGS_TABS: [GlobalSettingsTab, string][] = [
+  ['general', 'General'],
+  ['server', 'Server'],
+  ['logs', 'Logs'],
+  ['health', 'Health'],
+];
 
 export type SettingsTab = 'general' | 'approvals' | 'tests' | 'server' | 'logs';
 const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['tests', 'Tests'], ['server', 'Server'], ['logs', 'Logs']];
@@ -972,8 +1345,23 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
   const [editingCmd, setEditingCmd] = useState(false);
   const [cmdDraft, setCmdDraft] = useState('');
   const [savingCmd, setSavingCmd] = useState(false);
-  const load = () => void bridge.host('host.tests.get', {}).then((answer) => answer.ok && setTests(answer.value));
-  useEffect(load, [bridge]);
+  const mountedRef = useRef(true);
+  const load = useCallback(
+    () =>
+      void bridge.host('host.tests.get', {}).then((answer) => {
+        if (mountedRef.current && answer.ok) {
+          setTests(answer.value);
+        }
+      }),
+    [bridge],
+  );
+  useEffect(() => {
+    mountedRef.current = true;
+    load();
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [load]);
   const set = (change: { fullRunBudget?: number; effortFollowsSize?: boolean; command?: string }) => bridge.host('host.tests.set', change).then(load);
   const saveCommand = () => {
     if (savingCmd) {
