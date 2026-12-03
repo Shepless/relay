@@ -31,7 +31,6 @@ const PRE_TOOL_MATCHER = 'run_command|write_file|edit_file|write_to_file|replace
  */
 export const PRE_TOOL_GUARD_SCRIPT = `'use strict';
 if (process.env.RELAY_READ_ONLY !== '1') {
-  process.stdout.write('{}');
   process.exit(0);
 }
 
@@ -214,9 +213,9 @@ process.stdin.on('end', () => {
         return;
       }
     }
-    process.stdout.write('{}');
+    // Exit cleanly with empty stdout to defer to normal permission policy (Antigravity treats "{}" without a decision as deny).
   } catch {
-    process.stdout.write('{}');
+    // Exit cleanly with empty stdout on unexpected input.
   }
 });
 `;
@@ -285,7 +284,8 @@ export function ensureAntigravityReadOnlyHook(file = ANTIGRAVITY_SETTINGS, expli
       fs.writeFileSync(guardPath, PRE_TOOL_GUARD_SCRIPT, { mode: 0o700 });
     }
     const safeGuard = guardPath.replace(/'/g, "'\\''");
-    const hookCommand = `if [ "$${ANTIGRAVITY_READ_ONLY_ENV}" != "1" ]; then printf '{}'; exit 0; fi; exec node '${safeGuard}'`;
+    // Empty stdout + exit 0 defers cleanly to Antigravity's normal permission policy (note: "{}" without decision is treated as deny!).
+    const hookCommand = `if [ "$${ANTIGRAVITY_READ_ONLY_ENV}" != "1" ]; then exit 0; fi; exec node '${safeGuard}'`;
     const entry = {
       PreToolUse: [
         {
@@ -322,6 +322,26 @@ export function ensureAntigravityReadOnlyHook(file = ANTIGRAVITY_SETTINGS, expli
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * If Relay previously registered `relay-read-only` in `~/.gemini/config/hooks.json`, ensures both `hooks.json`
+ * and `pre-tool-guard.js` are upgraded to the current version before launching any Antigravity session (including
+ * writable Coder sessions) so a stale hook from an older Relay version can never block builds.
+ */
+export function upgradeAntigravityReadOnlyHookIfPresent(file = ANTIGRAVITY_SETTINGS, explicitHooksPath?: string): void {
+  const hooksFile = explicitHooksPath ?? antigravityHooksPath(file);
+  if (!hooksFile || !fs.existsSync(hooksFile)) {
+    return;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(hooksFile, 'utf8')) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && ANTIGRAVITY_HOOK_KEY in parsed) {
+      ensureAntigravityReadOnlyHook(file, explicitHooksPath);
+    }
+  } catch {
+    // ignore unreadable hooks.json
   }
 }
 

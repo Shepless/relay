@@ -88,27 +88,27 @@ suite('Antigravity read-only isolation', () => {
           encoding: 'utf8',
           env,
         });
-        return JSON.parse(out) as { decision?: string; reason?: string };
+        return out.trim() ? (JSON.parse(out) as { decision?: string; reason?: string }) : null;
       };
 
-      // Without RELAY_READ_ONLY=1 (normal CLI or Coder): instant no-op even on write/node commands
-      assert.deepEqual(runHook({ toolCall: { name: 'write_file', args: { Path: 'x.txt' } } }, false), {});
-      assert.deepEqual(runHook({ toolCall: { name: 'run_command', args: { CommandLine: 'node -e "1+1"' } } }, false), {});
+      // Without RELAY_READ_ONLY=1 (normal CLI or Coder): empty stdout no-op (never "{}" which agy treats as deny!)
+      assert.equal(runHook({ toolCall: { name: 'write_file', args: { Path: 'x.txt' } } }, false), null);
+      assert.equal(runHook({ toolCall: { name: 'run_command', args: { CommandLine: 'node -e "1+1"' } } }, false), null);
 
       // With RELAY_READ_ONLY=1: denies writes and non-read-only shell commands with actionable in-turn reason
       const writeDeny = runHook({ toolCall: { name: 'edit_file', args: { Path: 'x.txt' } } }, true);
-      assert.equal(writeDeny.decision, 'deny');
-      assert.match(writeDeny.reason ?? '', /read-only/i);
+      assert.equal(writeDeny?.decision, 'deny');
+      assert.match(writeDeny?.reason ?? '', /read-only/i);
 
       for (const badCmd of ['node -e "console.log(1)"', 'python3 script.py', 'echo hi > out.txt', 'rm -rf tmp', 'cat $(which ls)', 'sed -i "s/a/b/" f']) {
         const res = runHook({ toolCall: { name: 'run_command', args: { CommandLine: badCmd } } }, true);
-        assert.equal(res.decision, 'deny', `expected deny for: ${badCmd}`);
-        assert.match(res.reason ?? '', /read_file/i);
+        assert.equal(res?.decision, 'deny', `expected deny for: ${badCmd}`);
+        assert.match(res?.reason ?? '', /read_file/i);
       }
 
-      // With RELAY_READ_ONLY=1: allows plain read commands (passes through to ACP)
+      // With RELAY_READ_ONLY=1: allows plain read commands with empty stdout (passes through to ACP)
       for (const okCmd of ['ls -la', 'cat package.json', 'ls scripts/ 2>/dev/null', 'git status', 'git log -n 5 --oneline', 'docker compose ps']) {
-        assert.deepEqual(runHook({ toolCall: { name: 'run_command', args: { CommandLine: okCmd } } }, true), {}, `expected allow for: ${okCmd}`);
+        assert.equal(runHook({ toolCall: { name: 'run_command', args: { CommandLine: okCmd } } }, true), null, `expected passthrough for: ${okCmd}`);
       }
     } finally {
       fs.rmSync(geminiRoot, { recursive: true, force: true });

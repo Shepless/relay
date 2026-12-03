@@ -58,7 +58,7 @@ import { SliceRuns } from './slices/SliceRuns';
 import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { SliceQuestions } from './slices/SliceQuestions';
-import { antigravityHoldsReadOnly, antigravityToolPermission, canIsolateAntigravityReadOnly, ensureAntigravityReadOnlySettings, isolateAntigravityReadOnly } from './acp/dialects/antigravitySettings';
+import { antigravityHoldsReadOnly, antigravityToolPermission, canIsolateAntigravityReadOnly, ensureAntigravityReadOnlySettings, isolateAntigravityReadOnly, upgradeAntigravityReadOnlyHookIfPresent } from './acp/dialects/antigravitySettings';
 import { FileChanges } from './slices/FileChanges';
 import { activityOf, fileHistory, planTaken } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
@@ -677,6 +677,9 @@ export class Runtime {
           return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
         })();
         const askOnly = !readOnly && (wanted?.access === 'ask' || (wanted?.access === undefined && deps.permissions?.() === 'ask'));
+        if (session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && !readOnly) {
+          upgradeAntigravityReadOnlyHookIfPresent(deps.antigravitySettings);
+        }
         const isolatedLaunch = session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && (readOnly || askOnly) ? isolateAntigravityReadOnly(launch, deps.antigravitySettings, { readOnly }) : launch;
         // Grant Antigravity sessions (both read-only Lead and writable workers) workspace visibility into staged uploads
         const effectiveLaunch = (() => {
