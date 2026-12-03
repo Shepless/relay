@@ -27,7 +27,9 @@ import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
 import { About, Bar, BarActions, Code, Delta, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs } from '../kit';
 import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
+import { hostAdapter } from '../hostAdapter';
 import { hostCapabilities } from '../hostCapabilities';
+import { ServerOpsPanel } from './ServerOpsPanel';
 import { Feedback, useFeedback } from '../feedback';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
@@ -442,27 +444,37 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
     }
   }, [source, projectId]);
 
+  const [filterWarn, setFilterWarn] = useState(false);
+
   useEffect(() => {
     setLoading(true);
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (!live) {
-      return;
+    setLabel(source === 'server' ? 'relay-server (live)' : 'project · relay.log');
+    const sub = live ? hostAdapter().subscribeLogs : undefined;
+    if (sub) {
+      setError(null);
+      return sub({ source, projectId, lines: 250 }, (chunk) => {
+        setLoading(false);
+        if (chunk.kind === 'snapshot') {
+          setLines(chunk.lines);
+        } else if (chunk.lines.length) {
+          setLines((prev) => [...prev, ...chunk.lines].slice(-500));
+        }
+      });
     }
-    const id = setInterval(() => void load(), 3000);
-    return () => clearInterval(id);
-  }, [live, load]);
+    void load();
+    return undefined;
+  }, [live, source, projectId, load]);
 
   useEffect(() => {
-    if (preRef.current) {
+    if (preRef.current && live) {
       preRef.current.scrollTop = preRef.current.scrollHeight;
     }
-  }, [lines]);
+  }, [lines, live]);
+
+  const shownLines = filterWarn ? lines.filter((l) => /\[warn\]|\[error\]|\berror\b|\bfail/i.test(l)) : lines;
 
   const copy = () => {
-    const text = lines.join('\n');
+    const text = shownLines.join('\n');
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).then(() => {
         setCopied(true);
@@ -482,8 +494,16 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
             Project engine
           </button>
         </div>
+        <div className="k-seg" role="group" aria-label="Log level filter">
+          <button type="button" className="k-seg-b" aria-pressed={!filterWarn} onClick={() => setFilterWarn(false)}>
+            All
+          </button>
+          <button type="button" className="k-seg-b" aria-pressed={filterWarn} onClick={() => setFilterWarn(true)}>
+            Warn / Error
+          </button>
+        </div>
         <span className="rl-muted" style={{ fontSize: 'var(--k-t-xs)' }}>
-          {label} ({lines.length} lines)
+          {label} ({shownLines.length} lines)
         </span>
         <span className="k-grow" />
         <label className="k-line" style={{ gap: 6, fontSize: 'var(--k-t-sm)' }}>
@@ -491,13 +511,13 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
           <span>Live</span>
         </label>
         <Button onClick={() => void load()}>Refresh</Button>
-        <Button disabled={!lines.length} onClick={copy}>
+        <Button disabled={!shownLines.length} onClick={copy}>
           {copied ? 'Copied' : 'Copy'}
         </Button>
       </div>
       {error ? <p className="k-box k-box-bad">{error}</p> : null}
       <pre ref={preRef} className="rl-srv-logs">
-        {loading && !lines.length ? 'Loading logs…' : lines.length ? lines.join('\n') : 'No log lines yet.'}
+        {loading && !shownLines.length ? 'Loading logs…' : shownLines.length ? shownLines.join('\n') : 'No matching log lines.'}
       </pre>
     </div>
   );
@@ -613,7 +633,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
         </div>
       ) : null}
       <div className="k-tabs" role="tablist">
-        {SETTINGS_TABS.filter(([id]) => (id !== 'general' || theme !== null) && (id !== 'logs' || caps.hasServerLogs)).map(([id, label]) => (
+        {SETTINGS_TABS.filter(([id]) => (id !== 'general' || theme !== null) && (id !== 'logs' || caps.hasServerLogs) && (id !== 'server' || caps.hasServerStatus)).map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
             {label}
           </button>
@@ -668,6 +688,10 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
             </Settings>
           )}
           <Feedback said={feedback.said} />
+        </div>
+      ) : tab === 'server' && caps.hasServerStatus ? (
+        <div className="rl-narrowcol">
+          <ServerOpsPanel />
         </div>
       ) : tab === 'logs' && caps.hasServerLogs ? (
         <ServerLogsTab projectId={projectId} />
@@ -725,8 +749,8 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
   );
 }
 
-export type SettingsTab = 'general' | 'approvals' | 'tests' | 'logs';
-const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['tests', 'Tests'], ['logs', 'Logs']];
+export type SettingsTab = 'general' | 'approvals' | 'tests' | 'server' | 'logs';
+const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['tests', 'Tests'], ['server', 'Server'], ['logs', 'Logs']];
 /** The budgets the owner can choose for the full test run, in minutes. */
 const BUDGETS = [1, 2, 3, 5, 10];
 /** "1 min 40 s", "45 s", "3 min": how long a run took. */

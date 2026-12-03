@@ -17,8 +17,14 @@ export interface ApiRoutesContext {
   projectHome(id: string): string;
   health(): Record<string, unknown>;
   serverStatus(): Promise<Record<string, unknown>>;
+  serverOps(forceCli?: boolean): Promise<Record<string, unknown>>;
   triggerUpdaterApply(): Promise<{ ok: boolean; status: number; message: string; rolledBack?: boolean }>;
   triggerUpdaterRestart(): Promise<{ ok: boolean; status: number; message: string }>;
+  triggerUpdaterBackup(): Promise<{ ok: boolean; status: number; message: string }>;
+  pruneDockerBuildCache(): Promise<{ ok: boolean; reclaimed?: string; message: string }>;
+  restartProjectEngine(id: string): Promise<{ ok: boolean; message: string }>;
+  previewStatus(): { previewHost: string | null; activeProjectId: string | null; projects: { id: string; name: string; url: string }[] };
+  selectActivePreview(id: string): { ok: boolean; activeProjectId: string | null; message: string };
   isUpdateInProgress(): boolean;
   setUpdateInProgress(busy: boolean): void;
   addProjectFolder(folder: string): { ok: true; entry: ProjectEntry } | { ok: false; problem: string };
@@ -44,6 +50,69 @@ export async function handleApiRoute(
 
   if (url.pathname === '/api/server/status' && req.method === 'GET') {
     writeJson(res, 200, await ctx.serverStatus());
+    return true;
+  }
+
+  if (url.pathname === '/api/server/ops' && req.method === 'GET') {
+    const force = url.searchParams.get('refresh') === '1';
+    writeJson(res, 200, await ctx.serverOps(force));
+    return true;
+  }
+
+  if (url.pathname === '/api/server/backup' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, message: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const result = await ctx.triggerUpdaterBackup();
+    writeJson(res, result.status, result);
+    return true;
+  }
+
+  if (url.pathname === '/api/server/docker-prune' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, message: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const result = await ctx.pruneDockerBuildCache();
+    writeJson(res, result.ok ? 200 : 500, result);
+    return true;
+  }
+
+  if (url.pathname === '/api/projects/restart-engine' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, message: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const pid = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
+    if (!pid) {
+      writeJson(res, 400, { ok: false, message: 'Missing projectId.' });
+      return true;
+    }
+    const result = await ctx.restartProjectEngine(pid);
+    writeJson(res, result.ok ? 200 : 400, result);
+    return true;
+  }
+
+  if (url.pathname === '/api/preview/status' && req.method === 'GET') {
+    writeJson(res, 200, { ok: true, ...ctx.previewStatus() });
+    return true;
+  }
+
+  if (url.pathname === '/api/preview/select' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, message: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const pid = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
+    if (!pid) {
+      writeJson(res, 400, { ok: false, message: 'Missing projectId.' });
+      return true;
+    }
+    const result = ctx.selectActivePreview(pid);
+    writeJson(res, result.ok ? 200 : 400, result);
     return true;
   }
 

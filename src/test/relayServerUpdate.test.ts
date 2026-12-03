@@ -663,6 +663,39 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       const termPage = await httpReq(`http://127.0.0.1:${srv.port}/terminal/`);
       assert.equal(termPage.status, 503);
       assert.ok(!termPage.body.includes('<html'), 'never serves Relay SPA recursively for /terminal/');
+
+      // 5. Server Ops (/api/server/ops), Preview Switcher (/api/preview/*), and per-project engine restart
+      const opsRes = await httpReq(`http://127.0.0.1:${srv.port}/api/server/ops`);
+      assert.equal(opsRes.status, 200);
+      const opsBody = JSON.parse(opsRes.body) as { ok: boolean; engines: { id: string }[]; cliHealth: { id: string }[]; coldBackups: unknown[] };
+      assert.equal(opsBody.ok, true);
+      assert.ok(opsBody.engines.some((e) => e.id === added.entry.id));
+      assert.ok(opsBody.cliHealth.length >= 4);
+
+      const restartEngRes = await httpReq(
+        `http://127.0.0.1:${srv.port}/api/projects/restart-engine`,
+        'POST',
+        { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+        JSON.stringify({ projectId: added.entry.id }),
+      );
+      assert.equal(restartEngRes.status, 200);
+
+      fs.mkdirSync(path.join(pHome, 'records'), { recursive: true });
+      fs.writeFileSync(path.join(pHome, 'records', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', url: 'http://127.0.0.1:3000' }));
+      const prevStatus = await httpReq(`http://127.0.0.1:${srv.port}/api/preview/status`);
+      assert.equal(prevStatus.status, 200);
+      const prevBody = JSON.parse(prevStatus.body) as { ok: boolean; activeProjectId: string | null; projects: { id: string }[] };
+      assert.equal(prevBody.ok, true);
+      assert.equal(prevBody.projects.length, 1);
+      assert.equal(prevBody.activeProjectId, added.entry.id);
+
+      const selRes = await httpReq(
+        `http://127.0.0.1:${srv.port}/api/preview/select`,
+        'POST',
+        { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+        JSON.stringify({ projectId: added.entry.id }),
+      );
+      assert.equal(selRes.status, 200);
     } finally {
       await srv.close();
       await new Promise<void>((r) => mockUpdater.close(() => r()));

@@ -37,6 +37,7 @@ import { AllHome } from './AllHome';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
 import { RemoveDrawer } from './Remove';
+import { PreviewSwitcher } from './PreviewSwitcher';
 import { hostCapabilities } from '../hostCapabilities';
 
 const RunView = lazy(() => import(/* webpackChunkName: "run-view" */ '../board/RunView').then((m) => ({ default: m.RunView })));
@@ -375,6 +376,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const update = useUpdate();
   const [place, setPlace] = useState<Place>(() => (every && !opensAt ? START : placeOf(opensAt)));
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [mobileProjectsOpen, setMobileProjectsOpen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const projects = useProjects();
   // Removing a project (B): the drawer, for this project or one picked from the project menu's "…"
   const [removing, setRemoving] = useState<string | null>(null);
@@ -431,6 +434,38 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       setRemoving(null);
     }
   }, [removing, projects]);
+
+  // Update Home Screen / Dock PWA app badge with live total Needs-you count across projects
+  const totalNeedsAcross = projects?.projects.reduce((sum, p) => sum + (p.needs ?? 0), 0) ?? 0;
+  useEffect(() => {
+    if (!caps.isWeb || typeof navigator === 'undefined') {
+      return;
+    }
+    const nav = navigator as Navigator & { setAppBadge?(count?: number): Promise<void>; clearAppBadge?(): Promise<void> };
+    if (totalNeedsAcross > 0) {
+      void nav.setAppBadge?.(totalNeedsAcross).catch(() => undefined);
+    } else {
+      void nav.clearAppBadge?.().catch(() => undefined);
+    }
+  }, [caps.isWeb, totalNeedsAcross]);
+
+  // iOS Safari visualViewport keyboard awareness: hide mobile bottom tabs while typing so composer stays unobstructed
+  useEffect(() => {
+    if (!caps.hasMobileNav || typeof window === 'undefined' || !window.visualViewport) {
+      return;
+    }
+    const vv = window.visualViewport;
+    const onResize = () => {
+      const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      setKeyboardOpen(kb > 120);
+      document.documentElement.style.setProperty('--k-kb-h', `${Math.round(kb)}px`);
+    };
+    vv.addEventListener('resize', onResize);
+    return () => {
+      vv.removeEventListener('resize', onResize);
+      document.documentElement.style.removeProperty('--k-kb-h');
+    };
+  }, [caps.hasMobileNav]);
   const openServerLogs = useCallback(() => {
     setSettingsTab('logs');
     setPlace((current) => go.section(current, 'settings'));
@@ -1195,15 +1230,15 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   if (narrow) {
     const isMobileWeb = width < 600 && caps.hasMobileNav;
     const showCentre = !hasList || place.opened;
-    const mobileTab: 'needs' | 'chat' | 'roadmap' | null = every
-      ? 'needs'
-      : place.section === 'slices'
-        ? 'chat'
-        : place.section === 'roadmap'
-          ? 'roadmap'
+    const mobileTab: 'needs' | 'projects' | 'chat' | null = mobileProjectsOpen
+      ? 'projects'
+      : every
+        ? 'needs'
+        : place.section === 'slices'
+          ? 'chat'
           : null;
     const firstProjectId = projects?.projects[0]?.id;
-    const totalNeeds = projects?.projects.reduce((sum, p) => sum + (p.needs ?? 0), 0) || counts.slices || 0;
+    const totalNeeds = totalNeedsAcross || counts.slices || 0;
     return (
       <div className="rl rl-narrow">
         <div className="rl-nhead">
@@ -1223,7 +1258,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             </Button>
           ) : null}
           {isMobileWeb ? (
-            <Button variant="link" onClick={() => setMobileMenu((open) => !open)} title="All sections (Run, Board, Git, Agents, Knowledge, Settings)">
+            <Button variant="link" onClick={() => setMobileMenu((open) => !open)} title="All sections (Run, Board, Git, Agents, Knowledge, Terminal, Settings)">
               {mobileMenu ? 'Close' : 'More'}
             </Button>
           ) : !isInApp ? (
@@ -1253,13 +1288,52 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             {toast}
           </section>
         )}
-        {isMobileWeb ? (
+        {isMobileWeb && mobileProjectsOpen ? (
+          <SlideOver label="Projects" onClose={() => setMobileProjectsOpen(false)}>
+            {() => (
+              <div className="k-stack">
+                <div className="k-line">
+                  <b>Projects</b>
+                  <span className="k-grow" />
+                  <Button variant="primary" size="sm" onClick={() => (setMobileProjectsOpen(false), projectsApi()?.add())}>
+                    Add project
+                  </Button>
+                </div>
+                {(projects?.projects ?? []).map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    className="k-choice"
+                    aria-checked={!every && projectId === row.id}
+                    onClick={() => (setMobileProjectsOpen(false), switchTo(row.id))}
+                  >
+                    <span className="k-choice-dot" aria-hidden="true" />
+                    <b>{row.name}</b>
+                    <span>
+                      {row.problem
+                        ? row.problem
+                        : !row.up
+                          ? row.startingPhase || 'Starting…'
+                          : row.needs
+                            ? `${row.needs} need${row.needs === 1 ? 's' : ''} you`
+                            : row.working
+                              ? `${row.working} working`
+                              : 'Idle'}
+                    </span>
+                  </button>
+                ))}
+                {!(projects?.projects.length) ? <p className="rl-muted">No projects yet. Tap Add project above to get started.</p> : null}
+              </div>
+            )}
+          </SlideOver>
+        ) : null}
+        {isMobileWeb && !keyboardOpen ? (
           <nav className="k-mobile-tabs" aria-label="Relay mobile navigation">
             <button
               type="button"
               className="k-mobile-tab"
               aria-current={mobileTab === 'needs' ? 'page' : undefined}
-              onClick={() => (setMobileMenu(false), switchTo('all'))}
+              onClick={() => (setMobileMenu(false), setMobileProjectsOpen(false), switchTo('all'))}
             >
               <span>
                 Needs you{totalNeeds ? <span className="k-mobile-tab-badge"> {totalNeeds}</span> : null}
@@ -1268,18 +1342,18 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             <button
               type="button"
               className="k-mobile-tab"
-              aria-current={mobileTab === 'chat' ? 'page' : undefined}
-              onClick={() => (setMobileMenu(false), every && firstProjectId ? switchTo(firstProjectId) : setPlace((current) => go.section(current, 'slices')))}
+              aria-current={mobileTab === 'projects' ? 'page' : undefined}
+              onClick={() => (setMobileMenu(false), setMobileProjectsOpen((v) => !v))}
             >
-              <span>Lead chat</span>
+              <span>Projects</span>
             </button>
             <button
               type="button"
               className="k-mobile-tab"
-              aria-current={mobileTab === 'roadmap' ? 'page' : undefined}
-              onClick={() => (setMobileMenu(false), every && firstProjectId ? switchTo(firstProjectId, 'roadmap') : setPlace((current) => go.section(current, 'roadmap')))}
+              aria-current={mobileTab === 'chat' ? 'page' : undefined}
+              onClick={() => (setMobileMenu(false), setMobileProjectsOpen(false), every && firstProjectId ? switchTo(firstProjectId) : setPlace((current) => go.section(current, 'slices')))}
             >
-              <span>Roadmap</span>
+              <span>Chat</span>
             </button>
           </nav>
         ) : null}
@@ -1304,6 +1378,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         ) : null}
         {sectionButtons}
         <span className="k-grow" />
+        {caps.hasServerStatus ? <PreviewSwitcher projectsVersion={projects?.projects.length ?? 0} /> : null}
         {caps.hasHostTerminal ? (
           <RailButton icon="terminal" label="Terminal" current={place.section === 'terminal'} onClick={() => setPlace((current) => go.section(current, 'terminal'))} />
         ) : null}

@@ -6120,3 +6120,13 @@ body.vscode-high-contrast .gg-l1 {
   padding: 24px;
   max-width: 640px;
 }
+.rl-preview-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin: 0 6px 6px;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  font-size: var(--k-t-xs);
+}

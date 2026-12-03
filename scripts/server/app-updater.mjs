@@ -605,7 +605,41 @@ export function createUpdaterController(config, deps = {}) {
     return { accepted: true, status: 202, message: 'Restart started. Reconnecting shortly.' };
   };
 
-  return { getStatus, applyUpdate, startUpdateAsync, restartService, startRestartAsync, waitForActive: () => activePromise };
+  /** Triggers an on-demand WAL-safe SQLite cold backup without restarting the container. */
+  const backupNow = async () => {
+    if (busy) {
+      return { ok: false, status: 409, message: 'An update or restart is already in progress.' };
+    }
+    if (!config.sqliteProjectsDir) {
+      return { ok: false, status: 400, message: 'SQLite backup directory is not configured.' };
+    }
+    busy = true;
+    try {
+      const bak = await doBackup({
+        projectsDir: config.sqliteProjectsDir,
+        backupDir: config.backupDir,
+        fallbackDir: config.backupFallbackDir,
+        keep: config.backupKeep,
+        runCmd,
+      });
+      if (!bak || bak.skipped) {
+        return { ok: true, status: 200, message: 'No project databases found to back up.' };
+      }
+      return {
+        ok: true,
+        status: 200,
+        backupPath: bak.backupPath,
+        count: bak.count,
+        message: `Backed up ${bak.count} database${bak.count === 1 ? '' : 's'} to ${path.basename(bak.backupPath)}.`,
+      };
+    } catch (err) {
+      return { ok: false, status: 500, message: err instanceof Error ? err.message : String(err) };
+    } finally {
+      busy = false;
+    }
+  };
+
+  return { getStatus, applyUpdate, startUpdateAsync, restartService, startRestartAsync, backupNow, waitForActive: () => activePromise };
 }
 
 export function startUpdaterServer(config = createUpdaterConfig(), deps = {}) {
@@ -617,6 +651,18 @@ export function startUpdaterServer(config = createUpdaterConfig(), deps = {}) {
         const status = await ctrl.getStatus();
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify(status));
+        return;
+      }
+      if (url.pathname === '/backup' && req.method === 'POST') {
+        const auth = verifyUpdaterToken(req, config.token);
+        if (!auth.ok) {
+          res.writeHead(auth.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, message: auth.message }));
+          return;
+        }
+        const result = await ctrl.backupNow();
+        res.writeHead(result.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(result));
         return;
       }
       if ((url.pathname === '/apply' || url.pathname === '/restart') && req.method === 'POST') {

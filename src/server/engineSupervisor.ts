@@ -10,7 +10,8 @@ import { type WarmChat } from '../app/warmChats';
 import { freeDiskBytes } from '../runtime/core/diskGuard';
 import { listStoreBackups, restoreStoreBackup } from '../runtime/store/storeBackups';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
-import { parseLoopbackTarget } from './previewProxy';
+import { parseLoopbackTarget, readProjectPreviewUrl } from './previewProxy';
+import { readProcessRssBytes } from './serverOps';
 
 export const GLOBAL_ENGINE_ID = '__global__';
 
@@ -354,6 +355,73 @@ export class EngineSupervisor {
       },
       loadAvg: os.loadavg(),
     };
+  }
+
+  engineStats() {
+    const listed = this.opts.withRelayHome(() => listProjects());
+    return listed.map((entry) => {
+      const eng = this.engines.get(entry.id);
+      const pid = eng?.child.pid ?? null;
+      return {
+        id: entry.id,
+        name: entry.name,
+        up: eng?.up ?? false,
+        pid,
+        rssBytes: pid ? readProcessRssBytes(pid) : null,
+        working: eng?.working ?? 0,
+        needs: eng?.needs ?? null,
+        problem: eng?.problem ?? null,
+        startingPhase: eng && !eng.up ? eng.startingPhase : null,
+      };
+    });
+  }
+
+  async restartProjectEngine(id: string): Promise<{ ok: boolean; message: string }> {
+    const listed = this.opts.withRelayHome(() => listProjects());
+    const entry = listed.find((one) => one.id === id);
+    if (!entry) {
+      return { ok: false, message: 'Project not found.' };
+    }
+    const existing = this.engines.get(id);
+    if (existing) {
+      this.engines.delete(id);
+      await this.stopEngineChild(existing);
+    }
+    if (this.opts.spawnEngines && !this.closing) {
+      const restarted = this.startEngine(entry);
+      this.opts.hooks.onEngineRestarted(id, restarted);
+    }
+    this.opts.hooks.onProjectsChanged();
+    return { ok: true, message: `Restarted ${entry.name} engine.` };
+  }
+
+  previewStatus() {
+    const listed = this.opts.withRelayHome(() => listProjects());
+    const projects = listed
+      .map((entry) => {
+        const url = readProjectPreviewUrl(entry.id, this.opts.homeDir);
+        return url ? { id: entry.id, name: entry.name, url } : null;
+      })
+      .filter((one): one is { id: string; name: string; url: string } => Boolean(one));
+    const activeId =
+      this.activePreviewProjectId && projects.some((p) => p.id === this.activePreviewProjectId)
+        ? this.activePreviewProjectId
+        : projects[0]?.id ?? null;
+    return {
+      previewHost: this.opts.previewHost ?? null,
+      activeProjectId: activeId,
+      projects,
+    };
+  }
+
+  selectActivePreview(id: string): { ok: boolean; activeProjectId: string | null; message: string } {
+    const listed = this.opts.withRelayHome(() => listProjects());
+    const entry = listed.find((one) => one.id === id);
+    if (!entry) {
+      return { ok: false, activeProjectId: this.activePreviewProjectId, message: 'Project not found.' };
+    }
+    this.activePreviewProjectId = entry.id;
+    return { ok: true, activeProjectId: entry.id, message: `Preview switched to ${entry.name}.` };
   }
 
   listProjectStoreBackups(id: string): { id: string; fromVersion: number; toVersion: number; at: number }[] {

@@ -1,8 +1,24 @@
+import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
+import * as path from 'node:path';
 import * as tls from 'node:tls';
 import type { Duplex } from 'node:stream';
+
+/** Reads a project's declared dev product URL from `<homeDir>/projects/<id>/records/run.json`. */
+export function readProjectPreviewUrl(entryId: string, homeDir: string): string | null {
+  try {
+    const file = path.join(homeDir, 'projects', entryId, 'records', 'run.json');
+    if (!fs.existsSync(file)) {
+      return null;
+    }
+    const recipe = JSON.parse(fs.readFileSync(file, 'utf8')) as { url?: unknown };
+    return typeof recipe.url === 'string' && recipe.url.trim() ? recipe.url.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Single-port Live Product Preview reverse proxy for `relay-server`.

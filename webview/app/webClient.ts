@@ -9,6 +9,7 @@
 
 import { buildCapabilities, registerHostAdapter, type HostRoute } from './hostAdapter';
 import { hostCapabilities } from './hostCapabilities';
+import { readOfflineSnapshot, writeOfflineSnapshot } from './web/offlineCache';
 import {
   createServerUpdateController,
   type ServerStatusData,
@@ -126,10 +127,20 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
   const projectHandlers = new Set<(value: unknown) => void>();
   const addRequestHandlers = new Set<() => void>();
   const routeHandlers = new Set<(next: HostRoute) => void>();
+  const logHandlers = new Set<(chunk: { kind: 'snapshot' | 'append'; lines: string[] }) => void>();
+  let activeLogSub: { source: 'server' | 'project'; projectId?: string; lines?: number } | null = null;
   let currentRoute: HostRoute = {
     projectId: boot?.projectId,
     everyProject: boot?.everyProject === true,
   };
+
+  // Hydrate last known projects snapshot from IndexedDB immediately for weak-signal/offline PWA wakes
+  void readOfflineSnapshot('projects').then((cached) => {
+    if (cached && projectsValue === null) {
+      projectsValue = cached;
+      projectHandlers.forEach((handler) => handler(cached));
+    }
+  });
   const extraPorts = new Map<
     string,
     {
@@ -451,6 +462,9 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       for (const view of mainWatched) {
         sendRaw({ ch: 'main', data: { type: 'watch', view } });
       }
+      if (activeLogSub) {
+        sendRaw({ ch: 'logs:sub', ...activeLogSub });
+      }
       for (const msg of mainQueued.splice(0)) {
         if (!sendRaw({ ch: 'main', data: msg })) {
           enqueue(mainQueued, msg);
@@ -492,6 +506,10 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       }
       if (parsed.ch === 'main') {
         clearInFlightOnResponse(mainInFlight, parsed.data);
+        const maybeView = parsed.data as { type?: unknown; view?: unknown; value?: unknown } | null;
+        if (maybeView?.type === 'view' && (maybeView.view === 'plan' || maybeView.view === 'dashboard') && currentRoute.projectId) {
+          writeOfflineSnapshot(`view:${currentRoute.projectId}:${maybeView.view}`, maybeView.value);
+        }
         mainHandlers.forEach((handler) => handler(parsed.data));
       } else if (parsed.ch === 'port' && typeof parsed.projectId === 'string') {
         const port = extraPorts.get(parsed.projectId);
@@ -499,8 +517,13 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
           clearInFlightOnResponse(port.inFlight, parsed.data);
           port.handlers.forEach((handler) => handler(parsed.data));
         }
+      } else if (parsed.ch === 'logs' && Array.isArray(parsed.lines)) {
+        const kind = parsed.kind === 'append' ? 'append' : 'snapshot';
+        const lines = (parsed.lines as unknown[]).filter((l): l is string => typeof l === 'string');
+        logHandlers.forEach((handler) => handler({ kind, lines }));
       } else if (parsed.ch === 'projects') {
         projectsValue = parsed.value;
+        writeOfflineSnapshot('projects', parsed.value);
         projectHandlers.forEach((handler) => handler(parsed.value));
       } else if (parsed.ch === 'shell') {
         if (parsed.type === 'hello') {
@@ -704,6 +727,18 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     onRouteChange(handler) {
       routeHandlers.add(handler);
       return () => routeHandlers.delete(handler);
+    },
+    subscribeLogs(opts, onChunk) {
+      logHandlers.add(onChunk);
+      activeLogSub = opts;
+      sendRaw({ ch: 'logs:sub', ...opts });
+      return () => {
+        logHandlers.delete(onChunk);
+        if (logHandlers.size === 0) {
+          activeLogSub = null;
+          sendRaw({ ch: 'logs:unsub' });
+        }
+      };
     },
   });
 
