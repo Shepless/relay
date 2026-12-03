@@ -81,8 +81,91 @@ export function stripSensitiveCookies(cookieHeader: string | undefined): string 
   return kept.length ? kept.join('; ') : undefined;
 }
 
+export interface PreviewProxyOptions {
+  /**
+   * True when served on a dedicated isolated preview host (`RELAY_PREVIEW_HOST`, e.g. `preview.example.com`)
+   * separate from Relay's own origin. Allows forwarding sanitized upstream `Set-Cookie` headers (host-only,
+   * never `CF_Authorization`/`CF_AppSession`) so login/session/CSRF flows work in previewed apps.
+   */
+  isolatedOrigin?: boolean;
+}
+
+/**
+ * Sanitizes upstream `Set-Cookie` headers for an isolated preview host:
+ * - Drops any attempt to set Cloudflare Access cookies (`CF_Authorization`, `CF_AppSession`)
+ * - Strips any `Domain=...` attribute so cookies stay strictly host-only on the preview origin
+ *   (prevents cookie tossing to parent/Relay domains and prevents `Domain=localhost` rejection)
+ */
+export function sanitizePreviewSetCookies(raw: string | string[] | undefined): string[] | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const list = Array.isArray(raw) ? raw : [raw];
+  const out: string[] = [];
+  for (const cookie of list) {
+    const trimmed = cookie.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const name = trimmed.split('=', 1)[0]?.trim().toLowerCase() ?? '';
+    if (!name || name === 'cf_authorization' || name === 'cf_appsession') {
+      continue;
+    }
+    const parts = trimmed.split(';');
+    const kept = [parts[0]];
+    for (let i = 1; i < parts.length; i++) {
+      const attr = parts[i].trim();
+      if (!attr || /^domain\s*=/i.test(attr)) {
+        continue;
+      }
+      kept.push(attr);
+    }
+    out.push(kept.join('; '));
+  }
+  return out.length ? out : undefined;
+}
+
+function parseMatchingHostUrl(rawUrl: string | undefined, reqHostHeader: string | undefined): URL | null {
+  if (!rawUrl || !reqHostHeader) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    const reqHost = reqHostHeader.toLowerCase();
+    const reqHostname = reqHost.split(':')[0];
+    if (parsed.host.toLowerCase() === reqHost || parsed.hostname.toLowerCase() === reqHostname) {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return null;
+}
+
+function rewriteLoopbackLocation(location: string, upstream: URL): string {
+  try {
+    const loc = new URL(location);
+    const locPort = loc.port || (loc.protocol === 'https:' ? '443' : '80');
+    const upPort = upstream.port || (upstream.protocol === 'https:' ? '443' : '80');
+    const locHost = loc.hostname.toLowerCase();
+    const isLoopback = locHost === 'localhost' || locHost === '127.0.0.1' || locHost === '::1' || locHost === '[::1]';
+    if (isLoopback && locPort === upPort && loc.protocol === upstream.protocol) {
+      return `${loc.pathname}${loc.search}${loc.hash}` || '/';
+    }
+  } catch {
+    // relative Location or non-URL: keep as-is
+  }
+  return location;
+}
+
 /** Proxies an HTTP request to a validated loopback product URL. */
-export function proxyPreviewHttp(req: http.IncomingMessage, res: http.ServerResponse, target: PreviewTarget | null, forwardPath: string): void {
+export function proxyPreviewHttp(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  target: PreviewTarget | null,
+  forwardPath: string,
+  options: PreviewProxyOptions = {},
+): void {
   if (!target) {
     res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(offlineHtml('Product preview', 'Start the product from Relay’s Run screen, then refresh this page.'));
@@ -95,8 +178,23 @@ export function proxyPreviewHttp(req: http.IncomingMessage, res: http.ServerResp
     return;
   }
 
+  const reqHostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
   const headers: http.OutgoingHttpHeaders = { ...req.headers };
   headers.host = upstream.host;
+  if (reqHostHeader && !headers['x-forwarded-host']) {
+    headers['x-forwarded-host'] = reqHostHeader;
+  }
+  // Rewrite same-host Origin & Referer to match upstream origin so CSRF/Origin checks pass across preview hosts,
+  // while leaving genuinely cross-site Origin headers untouched so the app's CSRF protection still rejects them.
+  if (typeof req.headers.origin === 'string' && parseMatchingHostUrl(req.headers.origin, reqHostHeader)) {
+    headers.origin = upstream.origin;
+  }
+  if (typeof req.headers.referer === 'string') {
+    const matchedRef = parseMatchingHostUrl(req.headers.referer, reqHostHeader);
+    if (matchedRef) {
+      headers.referer = `${upstream.origin}${matchedRef.pathname}${matchedRef.search}${matchedRef.hash}`;
+    }
+  }
   delete headers['cf-access-jwt-assertion'];
   delete headers['cf-access-client-id'];
   delete headers['cf-access-client-secret'];
@@ -120,8 +218,20 @@ export function proxyPreviewHttp(req: http.IncomingMessage, res: http.ServerResp
     },
     (proxyRes) => {
       const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
-      // Never forward upstream Set-Cookie headers onto Relay or preview origins
-      delete outHeaders['set-cookie'];
+      if (options.isolatedOrigin) {
+        const sanitized = sanitizePreviewSetCookies(proxyRes.headers['set-cookie']);
+        if (sanitized) {
+          outHeaders['set-cookie'] = sanitized;
+        } else {
+          delete outHeaders['set-cookie'];
+        }
+      } else {
+        // Never forward upstream Set-Cookie headers onto Relay's own shared origin
+        delete outHeaders['set-cookie'];
+      }
+      if (typeof outHeaders.location === 'string') {
+        outHeaders.location = rewriteLoopbackLocation(outHeaders.location, upstream);
+      }
       res.writeHead(proxyRes.statusCode ?? 502, outHeaders);
       proxyRes.pipe(res);
     },
@@ -147,6 +257,7 @@ export function proxyPreviewUpgrade(req: http.IncomingMessage, socket: Duplex, h
     socket.destroy();
     return;
   }
+  const reqHostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
   const port = Number(upstream.port) || (upstream.protocol === 'https:' ? 443 : 80);
   const host = upstream.hostname === 'localhost' ? '127.0.0.1' : upstream.hostname.replace(/^\[|\]$/g, '');
   const onConnect = () => {
@@ -156,6 +267,10 @@ export function proxyPreviewUpgrade(req: http.IncomingMessage, socket: Duplex, h
       const v = req.rawHeaders[i + 1];
       const lower = k.toLowerCase();
       if (lower === 'host' || lower === 'cf-access-jwt-assertion' || lower === 'cf-access-client-id' || lower === 'cf-access-client-secret') {
+        continue;
+      }
+      if (lower === 'origin' && parseMatchingHostUrl(v, reqHostHeader)) {
+        lines.push(`${k}: ${upstream.origin}`);
         continue;
       }
       if (lower === 'cookie') {

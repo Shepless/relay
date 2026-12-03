@@ -7,7 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createNodeIpcParentPort, type VirtualPortEnvelope } from '../app/engine/parentTransport';
 import { createCfAccessVerifier } from '../server/cfAccess';
-import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp, stripSensitiveCookies } from '../server/previewProxy';
+import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp, sanitizePreviewSetCookies, stripSensitiveCookies } from '../server/previewProxy';
 import { startRelayServer } from '../server/server';
 import { parseGitHubCloneTarget } from '../server/projectsFs';
 import { acceptKey, deflateWsPayload, inflateWsPayload, upgradeWebSocket } from '../server/ws';
@@ -373,6 +373,71 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       const offline = await httpGet(`http://127.0.0.1:${proxyPort}/not-running`);
       assert.equal(offline.status, 503);
       assert.match(offline.body, /isn't running/);
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  test('previewProxy forwards sanitized multi-value Set-Cookie and rewrites same-host Origin/Referer/Location on isolated preview host', async () => {
+    assert.deepEqual(
+      sanitizePreviewSetCookies([
+        'session=abc; Path=/; HttpOnly; Domain=.shepless.uk; SameSite=Lax',
+        'csrf=xyz; Domain=localhost; Path=/',
+        'CF_Authorization=forged; Path=/',
+        'cf_appsession=forged; Path=/',
+      ]),
+      ['session=abc; Path=/; HttpOnly; SameSite=Lax', 'csrf=xyz; Path=/'],
+    );
+
+    const seen: { origin?: string; referer?: string; xfh?: string }[] = [];
+    const upstream = http.createServer((req, res) => {
+      seen.push({
+        origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+        referer: typeof req.headers.referer === 'string' ? req.headers.referer : undefined,
+        xfh: typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined,
+      });
+      res.setHeader('Set-Cookie', [
+        'app_session=ok123; Path=/; HttpOnly; Domain=localhost; SameSite=Lax',
+        'csrf_token=tok456; Path=/; Domain=.shepless.uk',
+        'CF_Authorization=nope; Path=/',
+      ]);
+      res.setHeader('Location', `http://localhost:${(upstream.address() as net.AddressInfo).port}/dashboard?ok=1`);
+      res.writeHead(302);
+      res.end('redirecting');
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
+    const upPort = (upstream.address() as net.AddressInfo).port;
+
+    const proxy = http.createServer((req, res) => {
+      proxyPreviewHttp(req, res, { projectId: 'demo', projectName: 'Demo', url: `http://127.0.0.1:${upPort}` }, req.url ?? '/', { isolatedOrigin: true });
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', () => resolve()));
+    const proxyPort = (proxy.address() as net.AddressInfo).port;
+
+    try {
+      // 1. Same-host Origin/Referer rewritten to upstream origin; sanitized Set-Cookie & rewritten Location returned
+      const res = await httpGet(`http://127.0.0.1:${proxyPort}/login`, {
+        host: 'preview.shepless.uk',
+        origin: 'https://preview.shepless.uk',
+        referer: 'https://preview.shepless.uk/login?next=/',
+      });
+      assert.equal(res.status, 302);
+      assert.deepEqual(res.headers['set-cookie'], [
+        'app_session=ok123; Path=/; HttpOnly; SameSite=Lax',
+        'csrf_token=tok456; Path=/',
+      ]);
+      assert.equal(res.headers.location, '/dashboard?ok=1');
+      assert.equal(seen[0].origin, `http://127.0.0.1:${upPort}`);
+      assert.equal(seen[0].referer, `http://127.0.0.1:${upPort}/login?next=/`);
+      assert.equal(seen[0].xfh, 'preview.shepless.uk');
+
+      // 2. Cross-site Origin is NOT rewritten so upstream CSRF checks still reject third-party origins
+      await httpGet(`http://127.0.0.1:${proxyPort}/login`, {
+        host: 'preview.shepless.uk',
+        origin: 'https://evil.example',
+      });
+      assert.equal(seen[1].origin, 'https://evil.example');
     } finally {
       await new Promise<void>((resolve) => proxy.close(() => resolve()));
       await new Promise<void>((resolve) => upstream.close(() => resolve()));

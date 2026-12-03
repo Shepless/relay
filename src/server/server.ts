@@ -445,7 +445,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const resolvePreviewRoute = (
     req: http.IncomingMessage,
   ):
-    | { kind: 'proxy'; target: PreviewTarget | null; forwardPath: string }
+    | { kind: 'proxy'; target: PreviewTarget | null; forwardPath: string; isolatedOrigin: boolean }
     | { kind: 'redirect'; location: string; projectId: string }
     | { kind: 'forbidden'; reason: string }
     | null => {
@@ -453,7 +453,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       .split(':')[0]
       .toLowerCase();
     if (previewHost && reqHost === previewHost) {
-      return { kind: 'proxy', target: resolvePreviewTarget(), forwardPath: req.url ?? '/' };
+      return { kind: 'proxy', target: resolvePreviewTarget(), forwardPath: req.url ?? '/', isolatedOrigin: true };
     }
     const matched = matchPreviewPath(req.url ?? '/');
     if (matched) {
@@ -466,7 +466,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           reason: 'Path-based /preview/ is disabled without RELAY_PREVIEW_HOST to preserve origin isolation.',
         };
       }
-      return { kind: 'proxy', target: resolvePreviewTarget(matched.projectId), forwardPath: matched.strippedPath };
+      return { kind: 'proxy', target: resolvePreviewTarget(matched.projectId), forwardPath: matched.strippedPath, isolatedOrigin: false };
     }
     return null;
   };
@@ -616,7 +616,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           res.end(preview.reason);
           return;
         }
-        proxyPreviewHttp(req, res, preview.target, preview.forwardPath);
+        proxyPreviewHttp(req, res, preview.target, preview.forwardPath, { isolatedOrigin: preview.isolatedOrigin });
         return;
       }
 
