@@ -395,15 +395,7 @@ https://claude.ai/artifact/VCP8wyEGFzjJA2Jf62KB3z).
   - It is signed ad hoc (`codesign --sign -`, which electron-builder does by itself without an identity), which
     Apple silicon needs for any app to run.
   - The fuses: `RunAsNode` on (the MCP server and tests need it); the others locked down.
-- **Updates** come from the release script, as the extension's do today (it installs the `.vsix` with
-  `code --install-extension`):
-  1. It asks the running Relay to get ready for an update, over a local control file in `~/.relay/`.
-  2. Relay waits for agents to finish their step (A.10) and quits.
-  3. The script replaces `/Applications/Relay.app` and opens it again. Frozen work carries on.
-
-  No update server and no download step.
-- **Release script** (`scripts/release.mjs`): the same checks, version bump, tag and GitHub release as today.
-  It then builds the app and installs it as above, instead of a `.vsix`. During the move it does both.
+- **Updates** (historical; superseded by [Relay Server on `homeserver`](relay-server.md)): originally designed around a local script replacing `/Applications/Relay.app` after waiting for agents to finish their step (A.10), then via signed GitHub release artifacts. Both approaches are retired in favour of the unified local Docker registry release recipe (`relay.registry` in `package.json`) and the `scripts/server/app-updater.mjs` sidecar.
 - **Development:** `npm run app:dev` starts the app from source with `RELAY_HOME=~/.relay-dev` and the sandbox
   project, as `scripts/dev-window.sh` does for the extension today.
 - **Other computers:** not planned. If Relay is ever shared, signing and an update server are added then.
@@ -411,33 +403,12 @@ https://claude.ai/artifact/VCP8wyEGFzjJA2Jf62KB3z).
   - `npm run app:build` makes `release-build/mac-arm64/Relay.app` (electron-builder, no asar, `node_modules` left
     out as everything is bundled; the VS Code bundle is left out), then signs it ad hoc with `codesign --sign -`.
     The icon is `resources/app/icon.svg`, made into `icon.icns`.
-  - `npm run app:install` builds it and installs it with the wait (`scripts/install-app.mjs`); the control file is
-    `~/.relay/control/update`. The release script attaches the app as a zip and installs it the same way; it no
-    longer builds a `.vsix` (owner, 2026-11-26: Relay is built for the app only).
+  - `npm run app:install` builds `Relay.app` locally and installs it with the wait (`scripts/install-app.mjs`; control
+    file `~/.relay/control/update`). Relay no longer builds a `.vsix` (owner, 2026-11-26).
   - An installed app reads the interactive login shell's environment (`$SHELL -i -l`), as nvm and the AI tools are
     usually set up in `~/.zshrc`. One Relay runs at a time. With no project yet, it asks for a folder.
 
-#### Updates from GitHub (owner, 2026-11-28)
-
-Replaces the release script's build and install above. No Apple account: Relay signs its releases with its own key.
-
-- **GitHub builds every release, on the owner's home server** (a self-hosted runner, `relay-server`, as argus's
-  builds are; a user service under the owner's account there). `npm run release` checks the tree, typechecks and
-  lints, bumps the version, commits, tags and pushes. The tag starts `.github/workflows/release.yml`: the tests, the
-  build of the Mac app on Linux, the packaging check (its code there; its window on a Mac), then
-  `Relay-<version>-mac-arm64.zip` and its `.sig` published as the release. Run by
-  hand on GitHub, the workflow does all of it and publishes nothing (a dry run, kept as the run's artifact).
-- **Relay's own key:** an Ed25519 pair. The private half is the repository's secret `RELAY_UPDATE_KEY` (a copy in
-  the owner's keychain, "Relay update signing key"); the public half is in `src/app/main/updater.ts`. A release
-  signed with any other key is never installed.
-- **The installed app checks** a minute after it starts and every 4 hours (never the dev window). It reads the
-  latest release with the `gh` command's sign-in (the owner's choice: the repository is private), downloads a newer
-  one into `~/.relay/updates/<version>/`, and keeps it only when the signature checks out. It then signs the app for
-  this Mac (`codesign --sign -`, as a build here is): Linux cannot, and Apple Silicon runs nothing unsigned.
-- **It asks** (the owner's choice): "Update to x.y.z" takes the version's place at the foot of the left menu. Pressed,
-  Relay waits for its agents to finish the step under way and quits; a small script swaps `/Applications/Relay.app`
-  (the old one put back if that fails) and opens it again.
-- **The first install on a Mac** is `npm run app:install`; every later one comes from GitHub.
+- **Retired release flow (superseded by [Relay Server on `homeserver`](relay-server.md)):** the former GitHub Actions release workflow and Ed25519-signed GitHub Release artifacts for `Relay.app` have been retired. Relay now releases via its local Docker registry recipe and `scripts/server/app-updater.mjs` sidecar, with `npm run app:install` available only for manual local macOS app installs.
 
 #### A.10 Lifetime and updates
 
@@ -449,8 +420,9 @@ Replaces the release script's build and install above. No Apple account: Relay s
      now".
   3. "Quit now" freezes them with today's `freezeAll`. They carry on when Relay next starts, with today's
      `continueAfterRestart`.
-- **Updating:** the release script asks for the same wait, then replaces the app and reopens it. Agents are
-  never cut off by an update.
+- **Updating (historical; retired):** the former release script asked for the same wait before replacing the app;
+  server updates are now applied via `scripts/server/app-updater.mjs`, which stops `relay-server` cleanly so
+  agents are never cut off mid-step.
 - **Crashes:**
   - If the engine process dies, the main process restarts it. The stores' recovery runs (as on any start today),
     and windows reconnect and receive their views again.

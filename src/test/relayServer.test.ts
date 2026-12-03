@@ -1133,4 +1133,23 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('retires GitHub Actions release workflow and legacy release scripts while keeping CI intact', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    assert.equal(fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'release.yml')), false);
+    assert.equal(fs.existsSync(path.join(repoRoot, 'scripts', 'release.mjs')), false);
+    assert.equal(fs.existsSync(path.join(repoRoot, 'scripts', 'sign-update.mjs')), false);
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>;
+      relay?: { registry?: { image?: string } };
+    };
+    assert.equal(pkg.scripts?.release, undefined);
+    assert.equal(pkg.relay?.registry?.image, 'shepless/relay');
+
+    const ciPath = path.join(repoRoot, '.github', 'workflows', 'ci.yml');
+    assert.equal(fs.existsSync(ciPath), true);
+    const ciYml = fs.readFileSync(ciPath, 'utf8');
+    assert.match(ciYml, /\bnpm test\b/);
+  });
 });

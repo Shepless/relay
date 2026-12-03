@@ -309,7 +309,6 @@
     "pretest": "node scripts/compile-tests.mjs --lint",
     "test": "node scripts/runtime-test.mjs",
     "kit:gallery": "npm run -s compile-tests && npm run -s compile && node scripts/kit-gallery.mjs \"\" docs/kit/gallery.html",
-    "release": "node scripts/release.mjs",
     "inspect": "node scripts/inspect.mjs",
     "app:dev": "npm run -s compile && env -u ELECTRON_RUN_AS_NODE RELAY_HOME=${RELAY_HOME:-$HOME/.relay-dev} \"$(node scripts/dev-app.mjs)\" \"$(node scripts/dev-run.mjs)\"",
     "app:start": "env -u ELECTRON_RUN_AS_NODE \"$(node scripts/dev-app.mjs)\" dist/app-main.js",

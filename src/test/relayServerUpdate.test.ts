@@ -754,4 +754,41 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       fs.rmSync(dryOut, { recursive: true, force: true });
     }
   });
+
+  test('repo retires GitHub Actions release scaffolding while keeping CI and registry release recipe intact', async () => {
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    assert.equal(fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'release.yml')), false);
+    assert.equal(fs.existsSync(path.join(repoRoot, 'scripts', 'release.mjs')), false);
+    assert.equal(fs.existsSync(path.join(repoRoot, 'scripts', 'sign-update.mjs')), false);
+
+    const ciYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
+    assert.match(ciYml, /branches:\s*\[main\]/);
+    assert.match(ciYml, /\bnpm test\b/);
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>;
+      relay?: { registry?: { image?: string } };
+    };
+    assert.equal(pkg.scripts?.release, undefined);
+    assert.equal(pkg.relay?.registry?.image, 'shepless/relay');
+
+    const git: GitRunner = { run: async () => ({ code: 0, stdout: '', stderr: '' }) };
+    const prevReg = process.env.RELAY_REGISTRY;
+    try {
+      process.env.RELAY_REGISTRY = '10.99.0.1:5000';
+      const found = await findRecipe(git, repoRoot);
+      assert.deepEqual(found?.recipe, {
+        kind: 'registry',
+        registry: '10.99.0.1:5000',
+        image: 'shepless/relay',
+        dockerfile: 'Dockerfile',
+      });
+    } finally {
+      if (prevReg === undefined) {
+        delete process.env.RELAY_REGISTRY;
+      } else {
+        process.env.RELAY_REGISTRY = prevReg;
+      }
+    }
+  });
 });

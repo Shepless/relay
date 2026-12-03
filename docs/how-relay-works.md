@@ -1292,7 +1292,6 @@ All commands are `npm` scripts in `package.json`.
 | `npm run test:soak` | A long run of the soak test: builds cut off by restarts at awkward moments, then checked for anything stuck, doubled or lost. |
 | `npm run inspect` | A read-only summary of a workspace's store: ids, states and counts, never content. |
 | `npm run package` | A production build, a bundle at a time in the same way (`scripts/package.mjs`). |
-| `npm run release` | Runs `scripts/release.mjs`. |
 
 `scripts/runtime-test.mjs` runs the plain Node tests with mocha. They need a Node that has `node:sqlite`. It
 uses the Node on the path when that has it, else the one named in `RELAY_TEST_NODE`, else VS Code's own binary
@@ -1315,10 +1314,7 @@ started for a screenshot check (`RELAY_APP_SHOT`), so macOS does not ask for per
 build, and because a copy of the owner's store names the owner's real agent conversations, which a quiet copy must
 never write into.
 
-`scripts/release.mjs` does a release in one go. It stops unless it is on `main` with nothing uncommitted and
-nothing new on the remote. It then runs the type check, lint and `npm test`; raises the version (patch unless
-`minor` or `major` is given); builds the `.vsix` package; commits, tags and pushes; publishes a GitHub release
-with the package attached; and installs it into VS Code unless `--no-install` is given.
+Relay releases are built and published using the local Docker registry recipe (`relay.registry` in `package.json`; see [Relay Server on `homeserver`](plans/relay-server.md)): when the owner approves a milestone release, Relay builds the Docker image with `RELAY_VERSION`, tags and pushes the git backup, and pushes `<registry>/shepless/relay:<tag>` and `:latest` for `scripts/server/app-updater.mjs` to apply on request.
 
 ## No stale state
 
