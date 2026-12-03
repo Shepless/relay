@@ -4,7 +4,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { buildMdnsQueryPacket, buildMdnsResponsePacket, parseMdnsResponsePacket } from '../../server/mdns';
-import { appendHandoverChunk, detectHandoverEnvFiles, exportProjectHandover, importProjectHandover, stagedHandoverPath } from '../../server/handover';
+import {
+  appendHandoverChunk,
+  detectHandoverEnvFiles,
+  exportProjectHandover,
+  importProjectHandover,
+  isSafeHandoverArchiveEntry,
+  stagedHandoverPath,
+  type HandoverArchiveFormat,
+} from '../../server/handover';
 import { executeAtomicHandover, inspectLocalGitForHandover, probeRemoteServerAuth } from './moveToServer';
 import { buildRemoteSshUri, normalizeRemoteServerUrl, readDesktopServerProfile, writeDesktopServerProfile } from './remoteMode';
 import { buildTrayCompanionMenu, formatTrayProjectLabel, formatTrayTitle } from './trayCompanion';
@@ -190,19 +198,48 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(stopped, 1);
       assert.equal(restarted, 1);
 
-      // Successful multi-chunk gzipped upload + import writes .env with 0o600 and triggers beforeWriteDb hook
-      const largeDbPayload = 'RELAY-SQLITE-ROW-'.repeat(4000);
-      fs.writeFileSync(path.join(pHome, 'relay.db'), largeDbPayload);
+      // Archive path safety guard rejects traversal and non-allowlisted entries
+      assert.equal(isSafeHandoverArchiveEntry('relay.db'), true);
+      assert.equal(isSafeHandoverArchiveEntry('records/milestones/m1/slice.md'), true);
+      assert.equal(isSafeHandoverArchiveEntry('blobs/abc123'), true);
+      assert.equal(isSafeHandoverArchiveEntry('../etc/passwd'), false);
+      assert.equal(isSafeHandoverArchiveEntry('/etc/passwd'), false);
+      assert.equal(isSafeHandoverArchiveEntry('other/file.txt'), false);
+
+      // Successful multi-chunk project-tar-gz upload + import transfers full records/, blobs/, remaps SQLite paths, writes .env 0o600
+      const localDb = path.join(pHome, 'relay.db');
+      fs.rmSync(localDb, { force: true });
+      const seedSql = `
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE plan_projects(project TEXT PRIMARY KEY, title TEXT);
+        CREATE TABLE baselines(project TEXT PRIMARY KEY, recipe_json TEXT);
+        CREATE TABLE project_state(key TEXT PRIMARY KEY, json TEXT);
+        CREATE TABLE product_runs(project TEXT PRIMARY KEY, folder TEXT, state TEXT);
+        INSERT INTO plan_projects VALUES ('${repo.replace(/'/g, "''")}', 'My App Roadmap');
+        INSERT INTO baselines VALUES ('${repo.replace(/'/g, "''")}', '{"test":"make test"}');
+        INSERT INTO project_state VALUES ('core.switch:${repo.replace(/'/g, "''")}', '"on"');
+        INSERT INTO product_runs VALUES ('${repo.replace(/'/g, "''")}', '${repo.replace(/'/g, "''")}', 'running');
+      `;
+      const seeded = spawnSync('sqlite3', [localDb, seedSql], { encoding: 'utf8' });
+      assert.equal(seeded.status, 0, seeded.stderr);
+      fs.mkdirSync(path.join(pHome, 'records', 'milestones', 'm1'), { recursive: true });
+      fs.mkdirSync(path.join(pHome, 'blobs'), { recursive: true });
+      fs.writeFileSync(path.join(pHome, 'records', 'roadmap.md'), '# My App Roadmap\n');
+      fs.writeFileSync(path.join(pHome, 'records', 'milestones', 'm1', 'slice-1.md'), '# Slice 1\n');
+      fs.writeFileSync(path.join(pHome, 'records', 'settings.json'), '{"release.byItself":true}\n');
+      fs.writeFileSync(path.join(pHome, 'blobs', 'img.bin'), Buffer.alloc(2048, 0x42));
+
       const srvHome = path.join(tmp, 'srv-relay-home');
       let capturedBundle: Parameters<typeof importProjectHandover>[0]['bundle'] | undefined;
       let capturedUploadId: string | undefined;
+      let capturedFormat: HandoverArchiveFormat | undefined;
       let chunkCalls = 0;
       const succeeded = await executeAtomicHandover({
         entry: { id: 'local1', name: 'my-app', root: repo, addedAt: 1 },
         projectHomeDir: pHome,
         serverUrl: 'https://relay.example.com',
         includeEnvFiles: true,
-        chunkBytes: 128,
+        chunkBytes: 1024,
         stopLocalEngine: async () => { stopped++; },
         restartLocalEngine: () => { restarted++; },
         fetchFn: async (url, init) => {
@@ -219,9 +256,11 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
           const parsed = JSON.parse(String(init?.body ?? '{}')) as {
             bundle: Parameters<typeof importProjectHandover>[0]['bundle'];
             dbUploadId?: string;
+            archiveFormat?: HandoverArchiveFormat;
           };
           capturedBundle = parsed.bundle;
           capturedUploadId = parsed.dbUploadId;
+          capturedFormat = parsed.archiveFormat;
           return new Response(JSON.stringify({ ok: true, project: { id: 'srv1', name: 'my-app' }, url: '/p/srv1' }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
@@ -231,7 +270,9 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(succeeded.ok, true);
       assert.equal(restarted, 1);
       assert.ok(chunkCalls >= 2, `expected multi-chunk upload, got ${chunkCalls}`);
+      assert.equal(capturedFormat, 'project-tar-gz');
       assert.equal(capturedBundle?.dbBase64, null);
+      assert.equal(capturedBundle?.project.sourceRoot, repo);
       assert.ok(capturedUploadId);
       assert.ok(capturedBundle?.envFiles?.['.env'] === 'API_KEY=secret123\n');
 
@@ -241,14 +282,30 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       const imp = await importProjectHandover({
         bundle: capturedBundle!,
         projectsRoot: dstRoot,
+        targetRelayHome: srvHome,
         stagedDbGzPath: stagedFile,
+        archiveFormat: capturedFormat,
         resolveProjectHome: () => dstHome,
         beforeWriteDb: async () => { beforeWriteCalled = true; },
       });
       assert.equal(imp.ok, true);
       assert.equal(beforeWriteCalled, true);
-      assert.equal(fs.existsSync(stagedFile), false, 'staged gzip file should be cleaned up');
-      assert.equal(fs.readFileSync(path.join(dstHome, 'relay.db'), 'utf8'), largeDbPayload);
+      assert.equal(fs.existsSync(stagedFile), false, 'staged archive should be cleaned up');
+      assert.equal(fs.readFileSync(path.join(dstHome, 'records', 'roadmap.md'), 'utf8'), '# My App Roadmap\n');
+      assert.equal(fs.readFileSync(path.join(dstHome, 'records', 'milestones', 'm1', 'slice-1.md'), 'utf8'), '# Slice 1\n');
+      assert.equal(fs.readFileSync(path.join(dstHome, 'records', 'settings.json'), 'utf8'), '{"release.byItself":true}\n');
+      assert.equal(fs.statSync(path.join(dstHome, 'blobs', 'img.bin')).size, 2048);
+
+      // Verify SQLite path remapping & product_runs state reset
+      const dstDb = path.join(dstHome, 'relay.db');
+      const remappedTitle = spawnSync('sqlite3', [dstDb, `SELECT title FROM plan_projects WHERE project = '${dstProj.replace(/'/g, "''")}';`], { encoding: 'utf8' }).stdout.trim();
+      const remappedBase = spawnSync('sqlite3', [dstDb, `SELECT recipe_json FROM baselines WHERE project = '${dstProj.replace(/'/g, "''")}';`], { encoding: 'utf8' }).stdout.trim();
+      const remappedCore = spawnSync('sqlite3', [dstDb, `SELECT json FROM project_state WHERE key = 'core.switch:${dstProj.replace(/'/g, "''")}';`], { encoding: 'utf8' }).stdout.trim();
+      const runState = spawnSync('sqlite3', [dstDb, `SELECT state FROM product_runs WHERE project = '${dstProj.replace(/'/g, "''")}';`], { encoding: 'utf8' }).stdout.trim();
+      assert.equal(remappedTitle, 'My App Roadmap');
+      assert.equal(remappedBase, '{"test":"make test"}');
+      assert.equal(remappedCore, '"on"');
+      assert.equal(runState, 'stopped');
       assert.equal(fs.readFileSync(path.join(dstProj, '.env'), 'utf8'), 'API_KEY=secret123\n');
       assert.equal(fs.statSync(path.join(dstProj, '.env')).mode & 0o777, 0o600);
     } finally {

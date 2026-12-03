@@ -165,7 +165,7 @@ export async function handleApiRoute(
     }
     const uploadId = (url.searchParams.get('uploadId') ?? '').trim();
     const index = Number.parseInt(url.searchParams.get('index') ?? '', 10);
-    if (!isValidHandoverUploadId(uploadId) || !Number.isInteger(index) || index < 0 || index > 511) {
+    if (!isValidHandoverUploadId(uploadId) || !Number.isInteger(index) || index < 0 || index > 2048) {
       writeJson(res, 400, { ok: false, error: 'Invalid uploadId or chunk index.' });
       return true;
     }
@@ -214,11 +214,14 @@ export async function handleApiRoute(
       return true;
     }
     const stagedDbGzPath = rawUploadId ? stagedHandoverPath(ctx.homeDir, rawUploadId) : undefined;
+    const archiveFormat = body?.archiveFormat === 'project-tar-gz' ? 'project-tar-gz' : 'db-gz';
     let stoppedExistingId: string | null = null;
     const imported = await importProjectHandover({
       bundle,
       projectsRoot: ctx.projectsRoot(),
+      targetRelayHome: ctx.homeDir,
       stagedDbGzPath,
+      archiveFormat,
       folderName: typeof body?.folderName === 'string' ? body.folderName : undefined,
       resolveProjectHome: (dir) => ctx.projectHome(ctx.projectIdFor(dir)),
       beforeWriteDb: async (dir) => {

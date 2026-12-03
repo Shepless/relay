@@ -3,11 +3,15 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import * as zlib from 'node:zlib';
 import type { ProjectEntry } from '../projectList';
-import { checkpointSqliteWal, detectHandoverEnvFiles, exportProjectHandover, type ProjectHandoverBundle } from '../../server/handover';
+import {
+  createProjectHandoverArchive,
+  detectHandoverEnvFiles,
+  exportProjectHandover,
+  type HandoverArchiveFormat,
+  type ProjectHandoverBundle,
+} from '../../server/handover';
 import { parseGitHubCloneTarget } from '../../server/projectsFs';
 
 const execFileAsync = promisify(execFile);
@@ -170,25 +174,28 @@ export async function probeRemoteServerAuth(serverUrl: string, fetchFn: Handover
 }
 
 /**
- * Compresses `relay.db` via streaming gzip into a temp file and uploads it to
- * `POST <serverUrl>/api/projects/import-chunk` in fixed-size raw binary chunks.
+ * Packs `relay.db` (WAL-checkpointed), full `records/` (roadmap, milestones, slices, knowledge,
+ * agents, designs, reports, settings, rules, run.json), and `blobs/` into a `.tar.gz` archive
+ * and uploads it to `POST <serverUrl>/api/projects/import-chunk` in fixed-size raw binary chunks.
  */
-export async function uploadDatabaseGzippedChunked(
+export async function uploadProjectArchiveChunked(
   serverUrl: string,
-  dbPath: string,
+  projectHomeDir: string,
   fetchFn: HandoverFetchFn,
   chunkBytes = HANDOVER_CHUNK_BYTES,
-): Promise<{ ok: true; uploadId: string; chunks: number; compressedBytes: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; uploadId: string | null; chunks: number; compressedBytes: number } | { ok: false; error: string }> {
   const uploadId = crypto.randomBytes(16).toString('hex');
-  const tmpGz = path.join(os.tmpdir(), `relay-handover-${uploadId}.db.gz`);
+  const tmpArchive = path.join(os.tmpdir(), `relay-handover-${uploadId}.tar.gz`);
   try {
-    await checkpointSqliteWal(dbPath);
-    await pipeline(fs.createReadStream(dbPath), zlib.createGzip({ level: 6 }), fs.createWriteStream(tmpGz, { mode: 0o600 }));
-    const totalSize = fs.statSync(tmpGz).size;
-    if (totalSize === 0) {
-      return { ok: false, error: 'Compressed database archive was empty.' };
+    const hasFiles = await createProjectHandoverArchive(projectHomeDir, tmpArchive);
+    if (!hasFiles) {
+      return { ok: true, uploadId: null, chunks: 0, compressedBytes: 0 };
     }
-    const fd = fs.openSync(tmpGz, 'r');
+    const totalSize = fs.statSync(tmpArchive).size;
+    if (totalSize === 0) {
+      return { ok: false, error: 'Compressed project archive was empty.' };
+    }
+    const fd = fs.openSync(tmpArchive, 'r');
     let index = 0;
     try {
       let offset = 0;
@@ -244,19 +251,20 @@ export async function uploadDatabaseGzippedChunked(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
     try {
-      fs.rmSync(tmpGz, { force: true });
+      fs.rmSync(tmpArchive, { force: true });
     } catch {
       // ignore
     }
   }
 }
 
-/** Uploads an exported project handover bundle (plus optional staged `dbUploadId`) to `POST <serverUrl>/api/projects/import`. */
+/** Uploads an exported project handover bundle (plus optional staged `dbUploadId` & `archiveFormat`) to `POST <serverUrl>/api/projects/import`. */
 export async function uploadHandoverBundle(
   serverUrl: string,
   bundle: ProjectHandoverBundle,
   fetchFn: HandoverFetchFn,
   dbUploadId?: string,
+  archiveFormat: HandoverArchiveFormat = 'db-gz',
 ): Promise<{ ok: true; project: { id: string; name: string }; url: string } | { ok: false; error: string }> {
   try {
     const res = await fetchFn(`${serverUrl}/api/projects/import`, {
@@ -266,7 +274,7 @@ export async function uploadHandoverBundle(
         'Content-Type': 'application/json',
         'X-Relay-Action': '1',
       },
-      body: JSON.stringify({ bundle, ...(dbUploadId ? { dbUploadId } : {}) }),
+      body: JSON.stringify({ bundle, ...(dbUploadId ? { dbUploadId, archiveFormat } : {}) }),
       signal: AbortSignal.timeout(FINALIZE_TIMEOUT_MS),
     });
     const text = await res.text();
@@ -310,21 +318,17 @@ export async function executeAtomicHandover(opts: {
 }): Promise<{ ok: true; project: { id: string; name: string }; url: string } | { ok: false; error: string }> {
   await opts.stopLocalEngine();
   try {
-    const dbPath = path.join(opts.projectHomeDir, 'relay.db');
-    let dbUploadId: string | undefined;
-    if (fs.existsSync(dbPath)) {
-      const staged = await uploadDatabaseGzippedChunked(opts.serverUrl, dbPath, opts.fetchFn, opts.chunkBytes);
-      if (!staged.ok) {
-        opts.restartLocalEngine();
-        return staged;
-      }
-      dbUploadId = staged.uploadId;
+    const staged = await uploadProjectArchiveChunked(opts.serverUrl, opts.projectHomeDir, opts.fetchFn, opts.chunkBytes);
+    if (!staged.ok) {
+      opts.restartLocalEngine();
+      return staged;
     }
+    const dbUploadId = staged.uploadId ?? undefined;
     const bundle = await exportProjectHandover(opts.entry, opts.projectHomeDir, {
       includeEnvFiles: opts.includeEnvFiles,
       omitDb: Boolean(dbUploadId),
     });
-    const uploaded = await uploadHandoverBundle(opts.serverUrl, bundle, opts.fetchFn, dbUploadId);
+    const uploaded = await uploadHandoverBundle(opts.serverUrl, bundle, opts.fetchFn, dbUploadId, 'project-tar-gz');
     if (!uploaded.ok) {
       opts.restartLocalEngine();
       return uploaded;
