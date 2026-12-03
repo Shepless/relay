@@ -10,4 +10,7 @@ release-build
 .DS_Store
 *.vsix
 *.log
-docs/kit/gallery.html
+docs/
+test-fixtures/
+**/*.test.ts
+**/*.test.tsx

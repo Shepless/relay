@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Multi-stage Relay Server image (runs inside the isolated relay-dev KVM VM as non-root `relay` UID 1000).
 # Stage 1 builds only the 4 server-runtime webpack bundles cleanly without downloading Electron (~120 MB saved)
 # and strips any source maps before copying into the runtime image.
@@ -7,21 +8,32 @@ FROM node:22-bookworm AS builder
 WORKDIR /build
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund
 COPY tsconfig.json webpack.config.js ./
 COPY src ./src
 COPY webview ./webview
 COPY resources ./resources
-RUN set -e; \
-    for cfg in app app-engine relay-server mcp; do \
-      NODE_OPTIONS="--max-old-space-size=4096" \
-        npx webpack --mode production --devtool false --config-name "$cfg"; \
-    done; \
+RUN --mount=type=cache,target=/build/.webpack-cache \
+    set -eu; \
+    export NODE_OPTIONS="--max-old-space-size=4096" \
+           RELAY_WEBPACK_TRANSPILE_ONLY=1 \
+           RELAY_WEBPACK_CACHE_DIR=/build/.webpack-cache; \
+    ./node_modules/.bin/webpack --mode production --devtool false --config-name app & p1=$!; \
+    ./node_modules/.bin/webpack --mode production --devtool false --config-name app-engine & p2=$!; \
+    wait "$p1"; wait "$p2"; \
+    ./node_modules/.bin/webpack --mode production --devtool false --config-name relay-server & p3=$!; \
+    ./node_modules/.bin/webpack --mode production --devtool false --config-name mcp & p4=$!; \
+    wait "$p3"; wait "$p4"; \
     find dist -name '*.map' -delete
 
 FROM node:22-bookworm AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+  && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache \
+  && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     git \
@@ -41,15 +53,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
   && apt-get update \
-  && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin gh \
-  && rm -rf /var/lib/apt/lists/*
+  && apt-get install -y --no-install-recommends docker-ce-cli docker-buildx-plugin docker-compose-plugin gh
 
 # Pre-install non-interactive AI CLI adapters & CLIs globally (user-local installs in /home/relay/.local still take precedence)
-RUN npm install -g --no-audit --no-fund \
+RUN --mount=type=cache,target=/root/.npm \
+    npm install -g --no-audit --no-fund \
     @anthropic-ai/claude-code \
     @openai/codex \
-    @agentclientprotocol/claude-agent-acp@0.113.0 \
-  && npm cache clean --force
+    @agentclientprotocol/claude-agent-acp@0.113.0
 
 # Rename Debian's default UID 1000 `node` user to `relay` so bind-mounted /home/relay matches UID/GID 1000 1:1
 RUN usermod -l relay -d /home/relay -m node \
