@@ -125,20 +125,20 @@ No GitHub Releases, no GitHub Actions, no Watchtower, and no host deploy daemon:
 
 ---
 
-## Future Improvements (Documented for Later)
+## Web & Electron Architecture Improvements (Implemented on `server-v3`)
 
 ### Shared Architecture (Web, Electron & VS Code)
-- **Unified `EngineSupervisorCore`:** Share one engine lifecycle supervisor across Electron (`src/app/main/main.ts`) and headless `relay-server` (`src/server/engineSupervisor.ts`), with thin transport adapters (`utilityProcess` vs. Node `fork()`), eliminating lifecycle drift forever.
-- **Single typed `RelayHostAdapter`:** Consolidate `window.relayHost`, `window.relayProjects`, `window.relayApp`, `window.relayUpdate`, and `hostCapabilities` into one typed host adapter (`ElectronAdapter` / `WebServerAdapter` / `VsCodeAdapter`) with explicit `platformLabel` (`"this Mac"` vs. `"this server"`) so desktop copy never leaks into server UI.
-- **Instant SPA project switching:** Keep one persistent WebSocket and switch `projectId` via React state + `history.pushState` + `{ ch: 'shell', type: 'switch', projectId }` instead of full `location.assign()` reloads (<20 ms switching, zero reconnect).
-- **Bundle code-splitting:** Lazy-load heavy views (`Viewer`, `Roadmap`, `Board`, `Settings`, `AddProjectModal`) via dynamic `import()` to cut mobile/remote initial JS download and parse time by ~60–70%.
+- [x] **Unified `EngineCoordinator`:** Shared engine lifecycle coordinator (`src/app/supervisorCore.ts`) across Electron (`src/app/main/main.ts`) and headless `relay-server` (`src/server/engineSupervisor.ts`), with thin transport adapters (`utilityProcess` vs. Node `fork()`).
+- [x] **Single typed `RelayHostAdapter`:** Consolidated `webview/app/hostAdapter.ts` (`Electron` / `WebServer` / `VsCode`) with explicit `platformLabel` (`"this Mac"` vs. `"this server"`) so desktop copy never leaks into server UI.
+- [x] **Instant SPA project switching:** Persistent WebSocket with `{ type: 'projects:switch', projectId }`, `history.pushState`/`popstate`, and `Bridge.reset()` — zero full-page reloads.
+- [x] **Bundle code-splitting:** Dynamic `import()` lazy chunks (`RoadmapMap`, `Board`, `TeamMap`, `AgentEditor`, `TopicEditor`, `RunView`, `AddProjectModal`, `HostTerminalPage`, `pdf`) with content-hashed immutable `.chunk.js` caching (`app.js` reduced from 1.15 MiB to 898 KiB).
 
 ### Web App (`https://relay.shepless.uk` / PWA)
-- **Expanded Server Ops Dashboard:** Per-project engine memory/status + 1-click engine restart, safe Docker build-cache prune, ZFS cold backup status + *Backup Now*, and live CLI auth health checks (`gh`, `claude`, `codex`, `gemini`/`agy`) to catch expiring tokens before overnight builds fail.
-- **Live WebSocket Log Streaming + IndexedDB Offline Cache:** True `tail -f` over WebSocket (`ch: 'logs'`) with level/project filters, plus IndexedDB persistence of `projects`/`needs`/active chat so iOS PWA wakes instantaneously on weak signal.
-- **Mobile-first PWA Polish (`<600 px`):** Align bottom tabs to **Needs you**, **Projects**, and **Chat**, add sticky iOS visual-viewport composer handling, set live Home Screen / Dock icon badge via `navigator.setAppBadge(totalNeeds)`, and deep-link push notifications directly to the target question or slice.
-- **Active Preview Switcher:** Top-bar indicator showing which project currently owns `preview.shepless.uk` with 1-click switching across running project dev servers.
+- [x] **Expanded Server Ops Dashboard (`Settings › Server`):** Per-project engine RSS/PID/uptime + 1-click engine restart, safe Docker build-cache prune, ZFS cold backup list + *Backup Now*, and live CLI auth health checks (`gh`, `claude`, `codex`, `gemini`/`agy`).
+- [x] **Live WebSocket Log Streaming + IndexedDB Offline Cache:** Real-time `tail -f` over WebSocket (`ch: 'logs'`) with All / Warn+Error filter, plus `relay-offline-v1` IndexedDB snapshot cache for instant mobile PWA wake-ups.
+- [x] **Mobile-first PWA Polish (`<600 px`):** Bottom tabs aligned to **Needs you**, **Projects** (with `SlideOver` switcher), and **Chat**, iOS `visualViewport` keyboard composer handling, and live `navigator.setAppBadge(totalNeeds)`.
+- [x] **Active Preview Switcher:** Rail strip showing which project currently owns `preview.shepless.uk` with 1-click switching across running project dev servers.
 
 ### Electron Desktop App (`Relay.app`)
-- **Dual-Mode Client (`Local` ↔ `Remote Server`) + LAN Auto-Discovery:** Allow `Relay.app` to connect directly to `https://relay.shepless.uk` (or auto-discover a local server via Bonjour/mDNS `_relay._tcp`), delivering native macOS Dock badges, native notifications, multi-window support (one window per remote project), collision-free macOS shortcuts (`⌘K`, `⌘1–⌘9`, `⌘W`), optional *Open in VS Code / Cursor Remote-SSH*, and atomic project handover (`Move to Server` / `Move to Mac` via git + `relay.db` snapshot) without fragile two-way SQLite sync.
-- **macOS Menu Bar Companion:** Lightweight menu-bar popover showing live `Needs you` count and overnight build progress on `homeserver` when the main window is closed, with 1-click jump to answer questions.
+- [x] **Dual-Mode Client (`Local` ↔ `Remote Server`) + LAN Auto-Discovery + Atomic Handover:** `Relay.app` connects directly to `https://relay.shepless.uk` (or auto-discovers LAN servers via zero-dependency RFC 6762 mDNS `_relay._tcp.local`), with persistent Cloudflare Access cookie partition, native macOS Dock badges & notifications via sandboxed `app-remote-preload.js`, multi-window (`⌘N`), *Open in VS Code / Cursor Remote-SSH*, and atomic `GET /api/projects/export` + `POST /api/projects/import` handover.
+- [x] **macOS Menu Bar Companion:** Live per-project status & active-work rows in the macOS tray menu (`Working` + `Needs you` counts), Local ↔ Remote mode switcher, and 1-click jump into any project.

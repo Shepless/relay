@@ -524,6 +524,19 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       } else if (parsed.ch === 'projects') {
         projectsValue = parsed.value;
         writeOfflineSnapshot('projects', parsed.value);
+        const desktop = (window as unknown as {
+          relayDesktop?: {
+            reportStatus?(payload: { totalNeeds: number; working: number; projects: unknown[] }): void;
+          };
+        }).relayDesktop;
+        if (desktop?.reportStatus && parsed.value && typeof parsed.value === 'object') {
+          const rows = Array.isArray((parsed.value as { projects?: unknown }).projects)
+            ? ((parsed.value as { projects: { needs?: number | null; working?: number }[] }).projects)
+            : [];
+          const totalNeeds = rows.reduce((sum, r) => sum + (typeof r.needs === 'number' ? r.needs : 0), 0);
+          const working = rows.reduce((sum, r) => sum + (typeof r.working === 'number' ? r.working : 0), 0);
+          desktop.reportStatus({ totalNeeds, working, projects: rows });
+        }
         projectHandlers.forEach((handler) => handler(parsed.value));
       } else if (parsed.ch === 'shell') {
         if (parsed.type === 'hello') {

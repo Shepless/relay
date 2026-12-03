@@ -14,6 +14,9 @@ import { captureShellEnvAsync, fallbackShellEnv, readCachedShellEnv, writeCached
 import { buildProjectsSnapshot, EngineCoordinator, recordEngineCrash } from '../supervisorCore';
 import { type WarmChat } from '../warmChats';
 import { parseJsonc } from '../engine/jsonc';
+import { buildRemoteSshUri, normalizeRemoteServerUrl, readDesktopServerProfile, writeDesktopServerProfile, type DesktopServerProfile } from './remoteMode';
+import { buildTrayCompanionMenu, formatTrayTitle, type TrayProjectSummary } from './trayCompanion';
+import { discoverRelayServers } from '../../server/mdns';
 
 /**
  * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
@@ -479,6 +482,9 @@ function tellProjects(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send('relay-projects', now);
   }
+  workingCount = [...engines.values()].reduce((sum, one) => sum + one.working, 0);
+  showNeeds(needsCount);
+  makeTrayMenu();
 }
 
 /**
@@ -612,10 +618,63 @@ let tray: Tray | undefined;
 /** The "engine could not start" question is open. */
 let stuckAsked = false;
 let needsCount = 0;
+let workingCount = 0;
+let desktopProfile: DesktopServerProfile = { mode: 'local', url: '', sshHost: '' };
+let remoteProjects: TrayProjectSummary[] = [];
+
+/** Opens a native Electron window connected to the configured Remote Relay Server (persistent Cloudflare Access session). */
+function openRemoteWindow(relativePath = '/all'): BrowserWindow {
+  const targetOrigin = desktopProfile.url;
+  const cleanPath = relativePath.startsWith('/') && !relativePath.startsWith('//') ? relativePath : '/all';
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 420,
+    title: 'Relay — Remote',
+    backgroundColor: BACKGROUND[theme] ?? '#181818',
+    webPreferences: {
+      preload: path.join(__dirname, 'app-remote-preload.js'),
+      partition: 'persist:relay-remote',
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    try {
+      const u = new URL(url);
+      const allowedOrigin = new URL(targetOrigin).origin;
+      const isCfAccess = u.hostname.endsWith('.cloudflareaccess.com') || u.hostname.endsWith('.cloudflare.com');
+      if (u.origin !== allowedOrigin && !isCfAccess) {
+        event.preventDefault();
+        if (u.protocol === 'https:' || u.protocol === 'http:') {
+          void shell.openExternal(url);
+        }
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+  win.on('close', (event) => {
+    // Keep last window alive in menu bar when hidden; extra multi-windows close normally
+    if (!quitting && BrowserWindow.getAllWindows().length <= 1) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  void win.loadURL(`${targetOrigin}${cleanPath}`);
+  return win;
+}
 
 /** The one window, shown and brought forward (made again when it was closed for good). */
 function showWindow(): BrowserWindow {
-  const window = BrowserWindow.getAllWindows()[0] ?? openWindow();
+  const window = BrowserWindow.getAllWindows()[0] ?? (desktopProfile.mode === 'remote' ? openRemoteWindow() : openWindow());
   if (window.isMinimized()) {
     window.restore();
   }
@@ -627,9 +686,47 @@ function showWindow(): BrowserWindow {
 /** How many things need the owner: on the menu-bar icon and the Dock icon, the same number Home shows. */
 function showNeeds(count: number): void {
   needsCount = count;
-  tray?.setTitle(count ? ` ${count}` : '');
-  tray?.setToolTip(count ? `Relay: ${count} action${count === 1 ? '' : 's'} required` : 'Relay');
+  tray?.setTitle(formatTrayTitle(count, workingCount, quitWaiter.waiting));
+  const parts = [
+    count ? `${count} action${count === 1 ? '' : 's'} required` : null,
+    workingCount ? `${workingCount} agent${workingCount === 1 ? '' : 's'} active` : null,
+  ].filter(Boolean);
+  tray?.setToolTip(parts.length ? `Relay: ${parts.join(' · ')}` : 'Relay');
   app.dock?.setBadge(count ? String(count) : '');
+}
+
+/** Prompts for a Remote Relay Server URL (pre-populated with LAN Bonjour/mDNS results when found) and switches mode. */
+async function promptConnectRemote(): Promise<void> {
+  const discovered = await discoverRelayServers(1200);
+  const suggested = desktopProfile.url || discovered[0]?.url || 'https://relay.shepless.uk';
+  const lanHint = discovered.length ? `Found on LAN: ${discovered.map((s) => `${s.name} (${s.url})`).join(', ')}. ` : '';
+  const pickedUrl = await new Promise<string | null>((resolve) => {
+    execFile(
+      'osascript',
+      [
+        '-e',
+        `text returned of (display dialog "${lanHint}Enter your Relay Server URL (e.g. https://relay.shepless.uk):" default answer "${suggested.replace(/"/g, '\\"')}" with title "Connect Relay to Remote Server")`,
+      ],
+      (err, out) => resolve(err ? null : String(out).trim() || null),
+    );
+  });
+  if (!pickedUrl) {
+    return;
+  }
+  const clean = normalizeRemoteServerUrl(pickedUrl);
+  if (!clean) {
+    await dialog.showMessageBox({ type: 'warning', message: 'Invalid Relay Server URL', detail: 'Enter an https:// or http:// server address.' });
+    return;
+  }
+  writeDesktopServerProfile(relayHome(), { mode: 'remote', url: clean });
+  app.relaunch();
+  quitNow();
+}
+
+function switchToLocalMode(): void {
+  writeDesktopServerProfile(relayHome(), { mode: 'local' });
+  app.relaunch();
+  quitNow();
 }
 
 /**
@@ -655,6 +752,18 @@ function makeAppMenu(): void {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       { role: 'appMenu' },
+      {
+        label: 'File',
+        submenu: [
+          ...(desktopProfile.mode === 'remote'
+            ? [{ label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => void openRemoteWindow('/all') }]
+            : []),
+          { label: desktopProfile.mode === 'remote' ? 'Change Remote Server…' : 'Connect to Remote Server…', click: () => void promptConnectRemote() },
+          ...(desktopProfile.mode === 'remote'
+            ? [{ label: 'Switch to Local Mac Mode', click: () => switchToLocalMode() }]
+            : []),
+        ],
+      },
       { role: 'editMenu' },
       {
         label: 'View',
@@ -672,16 +781,47 @@ function makeAppMenu(): void {
   );
 }
 
-/** The menu-bar icon's menu: while Relay waits for agents to quit, a way to change one's mind. */
+/** The macOS Menu Bar Companion: live mode, per-project status rows, multi-window, and mode switching. */
 function makeTrayMenu(): void {
-  tray?.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Open Relay', click: () => void showWindow() },
-      ...(updater ? [{ label: 'Check for updates', click: () => void updater?.checkIfDue('asked') }] : []),
-      { type: 'separator' },
-      quitWaiter.waiting ? { label: "Don't quit: keep Relay running", click: () => stopWaitingToQuit() } : { label: 'Quit Relay', click: () => app.quit() },
-    ]),
-  );
+  const projects: TrayProjectSummary[] =
+    desktopProfile.mode === 'remote'
+      ? remoteProjects
+      : listProjects()
+          .filter((entry) => engines.has(entry.id))
+          .map((entry) => {
+            const one = engines.get(entry.id) as Engine;
+            return { id: entry.id, name: entry.name, root: entry.root, up: one.up, needs: one.needs, working: one.working, problem: one.problem };
+          });
+  const template = buildTrayCompanionMenu({
+    profile: desktopProfile,
+    projects,
+    hasUpdater: Boolean(updater),
+    waitingToQuit: quitWaiter.waiting,
+    onOpenRelay: () => void showWindow(),
+    onNewRemoteWindow: desktopProfile.mode === 'remote' ? () => void openRemoteWindow('/all') : undefined,
+    onSelectProject: (row) => {
+      if (desktopProfile.mode === 'remote') {
+        const win = showWindow();
+        void win.loadURL(`${desktopProfile.url}/p/${encodeURIComponent(row.id)}`);
+      } else {
+        switchTo(row.id);
+      }
+    },
+    onOpenRemoteSsh: desktopProfile.sshHost
+      ? (row) => {
+          const uri = buildRemoteSshUri(desktopProfile.sshHost, row.root);
+          if (uri) {
+            void shell.openExternal(uri);
+          }
+        }
+      : undefined,
+    onSwitchToRemote: () => void promptConnectRemote(),
+    onSwitchToLocal: () => switchToLocalMode(),
+    onCheckUpdates: () => void updater?.checkIfDue('asked'),
+    onCancelQuit: () => stopWaitingToQuit(),
+    onQuit: () => app.quit(),
+  });
+  tray?.setContextMenu(Menu.buildFromTemplate(template));
 }
 
 /**
@@ -1050,6 +1190,51 @@ app.on('second-instance', () => (needsProject ? void chooseProject() : void show
 
 app.whenReady().then(async () => {
   theme = startingTheme();
+  desktopProfile =
+    process.env.RELAY_APP_SHOT || process.env.RELAY_APP_PROJECT
+      ? { mode: 'local', url: '', sshHost: '' }
+      : readDesktopServerProfile(relayHome());
+  makeAppMenu();
+
+  if (desktopProfile.mode === 'remote' && desktopProfile.url) {
+    ipcMain.on('relay-remote-status', (_event, payload: { totalNeeds?: number; working?: number; projects?: TrayProjectSummary[] }) => {
+      if (Array.isArray(payload?.projects)) {
+        remoteProjects = payload.projects;
+      }
+      workingCount = typeof payload?.working === 'number' ? payload.working : 0;
+      showNeeds(typeof payload?.totalNeeds === 'number' ? payload.totalNeeds : 0);
+      makeTrayMenu();
+    });
+    ipcMain.on('relay-remote-notify', (_event, payload: { title?: string; body?: string; url?: string }) => {
+      if (!Notification.isSupported() || typeof payload?.title !== 'string') {
+        return;
+      }
+      const n = new Notification({ title: payload.title, body: String(payload.body ?? '') });
+      n.on('click', () => {
+        const win = showWindow();
+        if (typeof payload.url === 'string' && payload.url.startsWith('/') && !payload.url.startsWith('//')) {
+          void win.loadURL(`${desktopProfile.url}${payload.url}`);
+        }
+      });
+      n.show();
+    });
+    ipcMain.on('relay-remote-new-window', (_event, rel: unknown) => {
+      openRemoteWindow(typeof rel === 'string' ? rel : '/all');
+    });
+    ipcMain.on('relay-remote-open-ssh', (_event, folder: unknown) => {
+      if (typeof folder === 'string' && desktopProfile.sshHost) {
+        const uri = buildRemoteSshUri(desktopProfile.sshHost, folder);
+        if (uri) {
+          void shell.openExternal(uri);
+        }
+      }
+    });
+    openRemoteWindow('/all');
+    makeTray();
+    checkForUpdates();
+    return;
+  }
+
   // (only files inside Relay's allowlisted roots, canonicalized via realpath; `.js`/`.mjs` only from `dist/app`)
   protocol.handle('relay-file', async (request) => {
     const cors = relayFileCorsDecision(request.headers.get('origin'));

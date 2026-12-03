@@ -6,13 +6,14 @@ import * as path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { withSetting } from '../app/engine/jsonc';
-import { listProjects, projectHome, type ProjectEntry } from '../app/projectList';
+import { listProjects, projectHome, projectId, type ProjectEntry } from '../app/projectList';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
 import { relayDir } from '../utils/RelayHome';
 import { handleApiRoute } from './apiRoutes';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
 import { EngineSupervisor, GLOBAL_ENGINE_ID, type ManagedEngine } from './engineSupervisor';
 import { computeAssetTag, handleStaticAssetRoute, readStartingTheme, readVersion, writeJson } from './httpAssets';
+import { startMdnsAdvertiser } from './mdns';
 import { matchPreviewPath, proxyPreviewHttp, proxyPreviewUpgrade, readProjectPreviewUrl, type PreviewTarget } from './previewProxy';
 import { resolveProjectsRoot, readTailLines } from './projectsFs';
 import { checkCliAuthHealth, listColdBackups, pruneDockerBuildCache } from './serverOps';
@@ -533,6 +534,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     projectsRoot,
     listProjects: () => withRelayHome(() => listProjects()),
     projectHome: (id: string) => withRelayHome(() => projectHome(id)),
+    projectIdFor: (dir: string) => projectId(dir),
     health: () => supervisor.health(),
     serverStatus,
     serverOps,
@@ -877,6 +879,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
   const address = httpServer.address();
   actualPort = typeof address === 'object' && address ? address.port : requestedPort;
+  const mdns = process.env.RELAY_MDNS === '1' ? startMdnsAdvertiser({ port: actualPort, version }) : null;
   log('info', 'listening', { host, port: actualPort, projects: withRelayHome(() => listProjects()).length });
 
   const close = (): Promise<void> => {
@@ -884,6 +887,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       return closePromise;
     }
     closePromise = (async () => {
+      mdns?.close();
       for (const client of [...clients]) {
         client.ws.close(1001, 'Server shutting down');
       }

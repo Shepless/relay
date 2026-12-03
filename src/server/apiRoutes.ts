@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { ProjectEntry } from '../app/projectList';
 import { readJsonBody, writeJson } from './httpAssets';
+import { exportProjectHandover, importProjectHandover, type ProjectHandoverBundle } from './handover';
 import { browseProjectsDir, createJailedFolder, parseGitHubCloneTarget, readTailLines } from './projectsFs';
 import type { PushSubscriptionRecord, WebPushManager } from './webPush';
 
@@ -15,6 +16,7 @@ export interface ApiRoutesContext {
   projectsRoot(): string;
   listProjects(): ProjectEntry[];
   projectHome(id: string): string;
+  projectIdFor(dir: string): string;
   health(): Record<string, unknown>;
   serverStatus(): Promise<Record<string, unknown>>;
   serverOps(forceCli?: boolean): Promise<Record<string, unknown>>;
@@ -132,6 +134,48 @@ export async function handleApiRoute(
       : path.join(ctx.homeDir, 'global', 'relay.log');
     const lines = readTailLines(logFile, limit);
     writeJson(res, 200, { ok: true, source: 'project', projectId: target?.id ?? null, projectName: target?.name ?? 'global', lines });
+    return true;
+  }
+
+  if (url.pathname === '/api/projects/export' && req.method === 'GET') {
+    const pid = (url.searchParams.get('projectId') ?? '').trim();
+    const entry = ctx.listProjects().find((p) => p.id === pid);
+    if (!entry) {
+      writeJson(res, 404, { ok: false, error: 'Project not found.' });
+      return true;
+    }
+    const bundle = await exportProjectHandover(entry, ctx.projectHome(entry.id));
+    writeJson(res, 200, { ok: true, bundle });
+    return true;
+  }
+
+  if (url.pathname === '/api/projects/import' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const body = await readJsonBody(req, 64 * 1024 * 1024);
+    const bundle = body?.bundle as ProjectHandoverBundle | undefined;
+    if (!bundle || bundle.version !== 1 || !bundle.project) {
+      writeJson(res, 400, { ok: false, error: 'Invalid project handover bundle.' });
+      return true;
+    }
+    const imported = await importProjectHandover({
+      bundle,
+      projectsRoot: ctx.projectsRoot(),
+      folderName: typeof body?.folderName === 'string' ? body.folderName : undefined,
+      resolveProjectHome: (dir) => ctx.projectHome(ctx.projectIdFor(dir)),
+    });
+    if (!imported.ok) {
+      writeJson(res, 400, { ok: false, error: imported.error });
+      return true;
+    }
+    const added = ctx.addProjectFolder(imported.targetDir);
+    if (!added.ok) {
+      writeJson(res, 400, { ok: false, error: added.problem });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, project: added.entry, url: `/p/${encodeURIComponent(added.entry.id)}` });
     return true;
   }
 

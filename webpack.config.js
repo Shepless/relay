@@ -118,6 +118,7 @@ const mcpConfig = {
 const appProcessConfigs = [
   { ...extensionConfig, name: "app-main", target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
   { ...extensionConfig, name: "app-preload", target: "electron-preload", entry: "./src/app/main/preload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-preload.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, name: "app-remote-preload", target: "electron-preload", entry: "./src/app/main/remotePreload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-remote-preload.js", libraryTarget: "commonjs2" } },
   { ...extensionConfig, name: "app-engine", target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
   { ...extensionConfig, name: "relay-server", target: "node", entry: "./src/server/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "relay-server.js", libraryTarget: "commonjs2" } },
 ];

@@ -1,0 +1,128 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { buildMdnsQueryPacket, buildMdnsResponsePacket, parseMdnsResponsePacket } from '../../server/mdns';
+import { exportProjectHandover, importProjectHandover } from '../../server/handover';
+import { buildRemoteSshUri, normalizeRemoteServerUrl, readDesktopServerProfile, writeDesktopServerProfile } from './remoteMode';
+import { buildTrayCompanionMenu, formatTrayProjectLabel, formatTrayTitle } from './trayCompanion';
+
+suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Bar Companion', () => {
+  test('mDNS packet encoder/decoder round-trips _relay._tcp.local discovery responses', () => {
+    const query = buildMdnsQueryPacket();
+    assert.ok(query.length > 12);
+    assert.equal(query.readUInt16BE(4), 1);
+
+    const response = buildMdnsResponsePacket({
+      instanceName: 'Relay on homeserver',
+      hostname: 'homeserver',
+      ipv4: '192.168.1.50',
+      port: 4170,
+      version: '2.1.11',
+    });
+    const parsed = parseMdnsResponsePacket(response);
+    assert.ok(parsed);
+    assert.equal(parsed.name, 'Relay on homeserver');
+    assert.equal(parsed.host, '192.168.1.50');
+    assert.equal(parsed.port, 4170);
+    assert.equal(parsed.url, 'http://192.168.1.50:4170');
+    assert.equal(parsed.version, '2.1.11');
+  });
+
+  test('desktop remote profile validates URLs, preserves JSONC comments, and builds safe Remote-SSH URIs', () => {
+    assert.equal(normalizeRemoteServerUrl('https://relay.shepless.uk/'), 'https://relay.shepless.uk');
+    assert.equal(normalizeRemoteServerUrl('ftp://bad.host'), null);
+    assert.equal(normalizeRemoteServerUrl('not-a-url'), null);
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-profile-'));
+    try {
+      fs.writeFileSync(path.join(tmp, 'settings.json'), '// owner comment\n{\n  "theme": "midnight"\n}\n');
+      assert.deepEqual(readDesktopServerProfile(tmp), { mode: 'local', url: '', sshHost: '' });
+
+      const saved = writeDesktopServerProfile(tmp, { mode: 'remote', url: 'https://relay.shepless.uk/', sshHost: 'relay-dev' });
+      assert.deepEqual(saved, { mode: 'remote', url: 'https://relay.shepless.uk', sshHost: 'relay-dev' });
+      assert.deepEqual(readDesktopServerProfile(tmp), saved);
+      assert.match(fs.readFileSync(path.join(tmp, 'settings.json'), 'utf8'), /\/\/ owner comment/);
+
+      assert.equal(buildRemoteSshUri('relay-dev', '/home/relay/Development/relay'), 'vscode://vscode-remote/ssh-remote+relay-dev/home/relay/Development/relay');
+      assert.equal(buildRemoteSshUri('relay-dev; rm -rf /', '/home/relay'), null);
+      assert.equal(buildRemoteSshUri('relay-dev', 'relative/path'), null);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('Menu Bar Companion formats live counts and builds Local & Remote menu trees', () => {
+    assert.equal(formatTrayTitle(0, 0), '');
+    assert.equal(formatTrayTitle(2, 0), ' 2');
+    assert.equal(formatTrayTitle(2, 1), ' 2 · 1 active');
+    assert.equal(formatTrayTitle(0, 3), ' 3 active');
+    assert.equal(formatTrayTitle(2, 1, true), ' waiting to quit');
+
+    assert.equal(formatTrayProjectLabel({ id: 'a', name: 'relay', root: '/a', up: true, needs: 2, working: 0, problem: null }), '● relay — 2 needs you');
+    assert.equal(formatTrayProjectLabel({ id: 'b', name: 'iptv', root: '/b', up: true, needs: 0, working: 1, problem: null }), '◐ iptv — 1 working');
+    assert.equal(formatTrayProjectLabel({ id: 'c', name: 'argus', root: '/c', up: true, needs: 0, working: 0, problem: null }), '○ argus — idle');
+
+    const menu = buildTrayCompanionMenu({
+      profile: { mode: 'remote', url: 'https://relay.shepless.uk', sshHost: 'relay-dev' },
+      projects: [{ id: 'a', name: 'relay', root: '/home/relay/Development/relay', up: true, needs: 1, working: 0, problem: null }],
+      hasUpdater: true,
+      waitingToQuit: false,
+      onOpenRelay: () => undefined,
+      onNewRemoteWindow: () => undefined,
+      onSelectProject: () => undefined,
+      onOpenRemoteSsh: () => undefined,
+      onSwitchToRemote: () => undefined,
+      onSwitchToLocal: () => undefined,
+      onCheckUpdates: () => undefined,
+      onCancelQuit: () => undefined,
+      onQuit: () => undefined,
+    });
+    const labels = menu.map((m) => m.label).filter(Boolean);
+    assert.ok(labels.includes('Remote: relay.shepless.uk'));
+    assert.ok(labels.includes('New Remote Window'));
+    assert.ok(labels.includes('● relay — 1 need you'));
+    assert.ok(labels.includes('Open relay in VS Code (Remote-SSH)'));
+    assert.ok(labels.includes('Switch to Local Mac Mode'));
+  });
+
+  test('atomic project handover exports and imports relay.db + records cleanly without WAL/SHM corruption', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-handover-'));
+    try {
+      const srcProj = path.join(tmp, 'src-repo');
+      const srcHome = path.join(tmp, 'src-home');
+      const dstRoot = path.join(tmp, 'dst-dev');
+      const dstProj = path.join(dstRoot, 'relay');
+      const dstHome = path.join(tmp, 'dst-home');
+      fs.mkdirSync(srcProj, { recursive: true });
+      fs.mkdirSync(path.join(srcHome, 'records'), { recursive: true });
+      fs.mkdirSync(dstProj, { recursive: true });
+      fs.writeFileSync(path.join(srcHome, 'relay.db'), 'SQLITE-SNAPSHOT-BYTES');
+      fs.writeFileSync(path.join(srcHome, 'records', 'rules.md'), 'check-command: npm test\n');
+
+      const bundle = await exportProjectHandover({ id: 'p1', name: 'relay', root: srcProj, addedAt: 1 }, srcHome);
+      assert.equal(bundle.version, 1);
+      assert.equal(bundle.records['rules.md'], 'check-command: npm test\n');
+      assert.ok(bundle.dbBase64);
+
+      // Seed a fake remoteUrl and stale WAL/SHM in destination to verify clean overwrite
+      bundle.project.remoteUrl = 'https://github.com/Shepless/relay.git';
+      fs.mkdirSync(dstHome, { recursive: true });
+      fs.writeFileSync(path.join(dstHome, 'relay.db-wal'), 'STALE');
+      fs.writeFileSync(path.join(dstHome, 'relay.db-shm'), 'STALE');
+
+      const res = await importProjectHandover({
+        bundle,
+        projectsRoot: dstRoot,
+        resolveProjectHome: () => dstHome,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(fs.readFileSync(path.join(dstHome, 'relay.db'), 'utf8'), 'SQLITE-SNAPSHOT-BYTES');
+      assert.equal(fs.readFileSync(path.join(dstHome, 'records', 'rules.md'), 'utf8'), 'check-command: npm test\n');
+      assert.equal(fs.existsSync(path.join(dstHome, 'relay.db-wal')), false);
+      assert.equal(fs.existsSync(path.join(dstHome, 'relay.db-shm')), false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
