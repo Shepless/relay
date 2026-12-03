@@ -5,7 +5,15 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { ProjectEntry } from '../app/projectList';
 import { readJsonBody, writeJson } from './httpAssets';
-import { exportProjectHandover, importProjectHandover, type ProjectHandoverBundle } from './handover';
+import {
+  appendHandoverChunk,
+  exportProjectHandover,
+  importProjectHandover,
+  isValidHandoverUploadId,
+  MAX_HANDOVER_CHUNK_BYTES,
+  stagedHandoverPath,
+  type ProjectHandoverBundle,
+} from './handover';
 import { browseProjectsDir, createJailedFolder, parseGitHubCloneTarget, readTailLines } from './projectsFs';
 import type { PushSubscriptionRecord, WebPushManager } from './webPush';
 
@@ -150,6 +158,45 @@ export async function handleApiRoute(
     return true;
   }
 
+  if (url.pathname === '/api/projects/import-chunk' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const uploadId = (url.searchParams.get('uploadId') ?? '').trim();
+    const index = Number.parseInt(url.searchParams.get('index') ?? '', 10);
+    if (!isValidHandoverUploadId(uploadId) || !Number.isInteger(index) || index < 0 || index > 511) {
+      writeJson(res, 400, { ok: false, error: 'Invalid uploadId or chunk index.' });
+      return true;
+    }
+    const raw = await new Promise<Buffer | null>((resolve) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let tooLarge = false;
+      req.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > MAX_HANDOVER_CHUNK_BYTES) {
+          tooLarge = true;
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => resolve(tooLarge ? null : Buffer.concat(chunks)));
+      req.on('error', () => resolve(null));
+    });
+    if (!raw || raw.length === 0) {
+      writeJson(res, 413, { ok: false, error: 'Empty or oversized handover chunk (max 24 MiB per chunk).' });
+      return true;
+    }
+    const staged = appendHandoverChunk(ctx.homeDir, uploadId, index, raw);
+    if (!staged.ok) {
+      writeJson(res, 400, { ok: false, error: staged.error });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, uploadId, index, totalBytes: staged.totalBytes });
+    return true;
+  }
+
   if (url.pathname === '/api/projects/import' && req.method === 'POST') {
     if (req.headers['x-relay-action'] !== '1') {
       writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
@@ -161,10 +208,17 @@ export async function handleApiRoute(
       writeJson(res, 400, { ok: false, error: 'Invalid project handover bundle.' });
       return true;
     }
+    const rawUploadId = typeof body?.dbUploadId === 'string' ? body.dbUploadId.trim() : '';
+    if (rawUploadId && !isValidHandoverUploadId(rawUploadId)) {
+      writeJson(res, 400, { ok: false, error: 'Invalid dbUploadId.' });
+      return true;
+    }
+    const stagedDbGzPath = rawUploadId ? stagedHandoverPath(ctx.homeDir, rawUploadId) : undefined;
     let stoppedExistingId: string | null = null;
     const imported = await importProjectHandover({
       bundle,
       projectsRoot: ctx.projectsRoot(),
+      stagedDbGzPath,
       folderName: typeof body?.folderName === 'string' ? body.folderName : undefined,
       resolveProjectHome: (dir) => ctx.projectHome(ctx.projectIdFor(dir)),
       beforeWriteDb: async (dir) => {

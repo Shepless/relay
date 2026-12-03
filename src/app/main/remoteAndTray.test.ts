@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { buildMdnsQueryPacket, buildMdnsResponsePacket, parseMdnsResponsePacket } from '../../server/mdns';
-import { detectHandoverEnvFiles, exportProjectHandover, importProjectHandover } from '../../server/handover';
+import { appendHandoverChunk, detectHandoverEnvFiles, exportProjectHandover, importProjectHandover, stagedHandoverPath } from '../../server/handover';
 import { executeAtomicHandover, inspectLocalGitForHandover, probeRemoteServerAuth } from './moveToServer';
 import { buildRemoteSshUri, normalizeRemoteServerUrl, readDesktopServerProfile, writeDesktopServerProfile } from './remoteMode';
 import { buildTrayCompanionMenu, formatTrayProjectLabel, formatTrayTitle } from './trayCompanion';
@@ -190,18 +190,38 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(stopped, 1);
       assert.equal(restarted, 1);
 
-      // Successful upload + import writes .env with 0o600 and triggers beforeWriteDb hook
+      // Successful multi-chunk gzipped upload + import writes .env with 0o600 and triggers beforeWriteDb hook
+      const largeDbPayload = 'RELAY-SQLITE-ROW-'.repeat(4000);
+      fs.writeFileSync(path.join(pHome, 'relay.db'), largeDbPayload);
+      const srvHome = path.join(tmp, 'srv-relay-home');
       let capturedBundle: Parameters<typeof importProjectHandover>[0]['bundle'] | undefined;
+      let capturedUploadId: string | undefined;
+      let chunkCalls = 0;
       const succeeded = await executeAtomicHandover({
         entry: { id: 'local1', name: 'my-app', root: repo, addedAt: 1 },
         projectHomeDir: pHome,
         serverUrl: 'https://relay.example.com',
         includeEnvFiles: true,
+        chunkBytes: 128,
         stopLocalEngine: async () => { stopped++; },
         restartLocalEngine: () => { restarted++; },
-        fetchFn: async (_url, init) => {
-          const parsed = JSON.parse(String(init?.body ?? '{}')) as { bundle: Parameters<typeof importProjectHandover>[0]['bundle'] };
+        fetchFn: async (url, init) => {
+          const parsedUrl = new URL(url);
+          if (parsedUrl.pathname === '/api/projects/import-chunk') {
+            chunkCalls++;
+            const uid = parsedUrl.searchParams.get('uploadId')!;
+            const idx = Number(parsedUrl.searchParams.get('index'));
+            const buf = Buffer.from(init?.body as Uint8Array);
+            const staged = appendHandoverChunk(srvHome, uid, idx, buf);
+            assert.equal(staged.ok, true);
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          }
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+            bundle: Parameters<typeof importProjectHandover>[0]['bundle'];
+            dbUploadId?: string;
+          };
           capturedBundle = parsed.bundle;
+          capturedUploadId = parsed.dbUploadId;
           return new Response(JSON.stringify({ ok: true, project: { id: 'srv1', name: 'my-app' }, url: '/p/srv1' }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
@@ -210,17 +230,25 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       });
       assert.equal(succeeded.ok, true);
       assert.equal(restarted, 1);
+      assert.ok(chunkCalls >= 2, `expected multi-chunk upload, got ${chunkCalls}`);
+      assert.equal(capturedBundle?.dbBase64, null);
+      assert.ok(capturedUploadId);
       assert.ok(capturedBundle?.envFiles?.['.env'] === 'API_KEY=secret123\n');
 
+      const stagedFile = stagedHandoverPath(srvHome, capturedUploadId!);
+      assert.equal(fs.existsSync(stagedFile), true);
       let beforeWriteCalled = false;
       const imp = await importProjectHandover({
         bundle: capturedBundle!,
         projectsRoot: dstRoot,
+        stagedDbGzPath: stagedFile,
         resolveProjectHome: () => dstHome,
         beforeWriteDb: async () => { beforeWriteCalled = true; },
       });
       assert.equal(imp.ok, true);
       assert.equal(beforeWriteCalled, true);
+      assert.equal(fs.existsSync(stagedFile), false, 'staged gzip file should be cleaned up');
+      assert.equal(fs.readFileSync(path.join(dstHome, 'relay.db'), 'utf8'), largeDbPayload);
       assert.equal(fs.readFileSync(path.join(dstProj, '.env'), 'utf8'), 'API_KEY=secret123\n');
       assert.equal(fs.statSync(path.join(dstProj, '.env')).mode & 0o777, 0o600);
     } finally {
