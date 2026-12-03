@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, SlideOver } from '../kit';
 import { DISMISS } from '../../../src/shared/needs';
-import { DECK_START, KEPT, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, hasBlockingOverlay, wholeQuestion, type DeckState } from '../chat/Deck';
+import { DECK_START, KEPT, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, formatDeckAnswer, hasBlockingOverlay, wholeQuestion, type DeckState } from '../chat/Deck';
+import { UploadTray } from '../chat/UploadTray';
+import { hostCapabilities } from '../hostCapabilities';
 import type { DeckAsk } from '../next/Needs';
 import { useClock } from '../ui';
+import { useFileUploads } from '../uploads';
 import { ProjectMark, type ProjectTag } from './Home';
 import { agoOf, type QuestionAsk } from './model';
 
@@ -76,11 +79,12 @@ export function QuestionCard({ question, open, projects, now: given, onOpen }: {
 }
 
 /** The drawer: where it was asked, the whole question, its answers full width, and the owner's own words with their own Send. */
-export function QuestionDrawer({ question, now: given, onClose, onSent }: { question: QuestionOf; /** The time now; left out, the shared clock's. */ now?: number; onClose(): void; onSent(): void }) {
+export function QuestionDrawer({ question, projectId, now: given, onClose, onSent }: { question: QuestionOf; projectId?: string; /** The time now; left out, the shared clock's. */ now?: number; onClose(): void; onSent(): void }) {
   const now = useClock(given);
   const who = whoOf(question);
   const many = (question.deck?.questions.length ?? 0) > 1;
   const at = atOf(question);
+  const targetProjectId = question.project?.id ?? projectId;
   return (
     <SlideOver label="Question" onClose={onClose}>
       {(slots) => (
@@ -100,19 +104,28 @@ export function QuestionDrawer({ question, now: given, onClose, onSent }: { ques
             <b>{question.title}</b>
             {at ? <span>asked {agoOf(at, now)}</span> : null}
           </div>
-          {many && question.deck ? <DeckAsked deck={question.deck} onSent={onSent} /> : question.ask ? <OneAsked ask={question.ask} onSent={onSent} /> : question.deck ? <DeckAsked deck={question.deck} onSent={onSent} /> : null}
+          {many && question.deck ? (
+            <DeckAsked deck={question.deck} projectId={targetProjectId} onSent={onSent} />
+          ) : question.ask ? (
+            <OneAsked ask={question.ask} projectId={targetProjectId} onSent={onSent} />
+          ) : question.deck ? (
+            <DeckAsked deck={question.deck} projectId={targetProjectId} onSent={onSent} />
+          ) : null}
         </>
       )}
     </SlideOver>
   );
 }
 
-/** One question: picking an answer sends it at once; the owner's own words go with their own Send. */
-function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
+/** One question: picking an answer sends it at once; the owner's own words (and/or uploaded files) go with their own Send. */
+function OneAsked({ ask, projectId, onSent }: { ask: QuestionAsk; projectId?: string; onSent(): void }) {
   const [own, setOwn] = useState('');
   const [sending, setSending] = useState(false);
+  const canUpload = Boolean(ask.say) && Boolean(projectId) && hostCapabilities().usesBrowserFileUpload;
+  const uploads = useFileUploads(canUpload ? projectId : undefined);
+  const busy = sending || uploads.uploading;
   const submit = (run: () => void | Promise<boolean | void>) => {
-    if (sending) {
+    if (busy) {
       return;
     }
     setSending(true);
@@ -120,16 +133,18 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
       (ok) => {
         setSending(false);
         if (ok !== false) {
+          uploads.clearAfterSend();
           onSent();
         }
       },
       () => setSending(false),
     );
   };
-  const pick = (optionId: string) => submit(() => ask.pick(optionId));
-  const send = () => (own.trim() && ask.say ? submit(() => ask.say?.(own.trim())) : undefined);
+  const pick = (optionId: string) => submit(() => ask.pick(optionId, uploads.readyFiles.length ? uploads.readyFiles : undefined));
+  const canSendOwn = Boolean(ask.say) && (Boolean(own.trim()) || uploads.readyFiles.length > 0);
+  const send = () => (canSendOwn && ask.say ? submit(() => ask.say?.(own.trim(), uploads.readyFiles.length ? uploads.readyFiles : undefined)) : undefined);
   useEffect(() => {
-    if (!ask.options.length || sending) {
+    if (!ask.options.length || busy) {
       return;
     }
     const press = (event: KeyboardEvent) => {
@@ -145,7 +160,7 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
     };
     window.addEventListener('keydown', press);
     return () => window.removeEventListener('keydown', press);
-  }, [ask, sending]);
+  }, [ask, busy, uploads.readyFiles]);
   return (
     <>
       <div className="k-ask k-deck q-ask" role="group" aria-label={`${ask.who} asks`}>
@@ -156,7 +171,7 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
         {ask.options.length ? (
           <div className="k-ask-opts">
             {ask.options.map((option, index) => (
-              <button key={option.id} type="button" className="k-ask-opt" disabled={sending} onClick={() => pick(option.id)}>
+              <button key={option.id} type="button" className="k-ask-opt" disabled={busy} onClick={() => pick(option.id)}>
                 {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
                 <span>
                   {option.label}
@@ -165,6 +180,18 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
               </button>
             ))}
           </div>
+        ) : null}
+        {canUpload ? (
+          <UploadTray
+            entries={uploads.entries}
+            notice={uploads.notice}
+            upload={ask.upload}
+            mode={ask.upload ? 'dropzone' : 'compact'}
+            disabled={sending}
+            onAddFiles={uploads.addFiles}
+            onRetry={uploads.retry}
+            onRemove={(id) => uploads.remove(id, true)}
+          />
         ) : null}
         {ask.say ? (
           <>
@@ -187,8 +214,8 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
                   }
                 }}
               />
-              <Button variant="primary" disabled={sending || !own.trim()} onClick={send}>
-                {sending ? 'Sending…' : 'Send'}
+              <Button variant="primary" disabled={busy || !canSendOwn} onClick={send}>
+                {uploads.uploading ? `Uploading… ${uploads.percent}%` : sending ? 'Sending…' : 'Send'}
               </Button>
             </div>
           </>
@@ -200,7 +227,7 @@ function OneAsked({ ask, onSent }: { ask: QuestionAsk; onSent(): void }) {
 }
 
 /** Several questions asked together: one at a time, each answer kept (also while the drawer is closed), sent together at the end. */
-function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
+function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: string; onSent(): void }) {
   const ids = deck.questions.map((question) => question.id);
   const key = deckKeptKey(ids);
   const [state, setState] = useState<DeckState>(() => KEPT.get(key) ?? DECK_START);
@@ -210,21 +237,27 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
   const kept = question ? state.answers[question.id] : undefined;
   const [typed, setTyped] = useState(kept && 'text' in kept ? kept.text : '');
   const [stateOf, setStateOf] = useState(key);
+  const canUpload = Boolean(projectId) && hostCapabilities().usesBrowserFileUpload;
+  const uploads = useFileUploads(canUpload ? projectId : undefined, kept?.files);
+  const busy = sending || uploads.uploading;
+
   if (stateOf !== key) {
     const now = KEPT.get(key) ?? DECK_START;
     const shown = deck.questions[now.at] ? now.answers[deck.questions[now.at].id] : undefined;
     setStateOf(key);
     setState(now);
     setTyped(shown && 'text' in shown ? shown.text : '');
+    uploads.syncReady(shown?.files ?? []);
   }
   const move = (next: DeckState) => {
     KEPT.set(key, next);
     setState(next);
     const shown = deck.questions[next.at] ? next.answers[deck.questions[next.at].id] : undefined;
     setTyped(shown && 'text' in shown ? shown.text : '');
+    uploads.syncReady(shown?.files ?? []);
   };
   useEffect(() => {
-    if (!question || !question.options.length || sending) {
+    if (!question || !question.options.length || busy) {
       return;
     }
     const press = (event: KeyboardEvent) => {
@@ -235,7 +268,7 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
       const index = Number(event.key) - 1;
       if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, question.options.length)) {
         event.preventDefault();
-        move(deckPick({ ...state, at }, ids, question.options[index].id));
+        move(deckPick({ ...state, at }, ids, question.options[index].id, uploads.readyFiles));
       }
     };
     window.addEventListener('keydown', press);
@@ -244,7 +277,11 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
   const answered = ids.filter((id) => state.answers[id]).length;
   const saidOf = (index: number) => {
     const answer = state.answers[ids[index]];
-    return !answer ? undefined : 'text' in answer ? answer.text : (deck.questions[index].options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId);
+    if (!answer) {
+      return undefined;
+    }
+    const base = 'text' in answer ? answer.text : (deck.questions[index].options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId);
+    return formatDeckAnswer(base, answer.files);
   };
   if (!question) {
     const submit = () => {
@@ -295,9 +332,17 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
       </>
     );
   }
-  const has = !!typed.trim() || (!!kept && 'optionId' in kept);
-  const next = () => move(deckNext({ ...state, at }, ids, typed));
-  const back = () => move(deckBack({ ...deckNext({ ...state, at }, ids, typed), at }));
+  const has = !!typed.trim() || uploads.readyFiles.length > 0 || (!!kept && 'optionId' in kept);
+  const next = () => {
+    if (!busy) {
+      move(deckNext({ ...state, at }, ids, typed, uploads.readyFiles));
+    }
+  };
+  const back = () => {
+    if (!busy) {
+      move(deckBack({ ...deckNext({ ...state, at }, ids, typed, uploads.readyFiles), at }));
+    }
+  };
   return (
     <>
       <div className="k-ask k-deck q-ask" role="group" aria-label={`${deck.who} asks, question ${at + 1} of ${ids.length}`}>
@@ -312,7 +357,14 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
         {question.options.length ? (
           <div className="k-ask-opts">
             {question.options.map((option, index) => (
-              <button key={option.id} type="button" className="k-ask-opt" aria-pressed={kept && 'optionId' in kept && kept.optionId === option.id ? true : undefined} onClick={() => move(deckPick({ ...state, at }, ids, option.id))}>
+              <button
+                key={option.id}
+                type="button"
+                className="k-ask-opt"
+                disabled={busy}
+                aria-pressed={kept && 'optionId' in kept && kept.optionId === option.id ? true : undefined}
+                onClick={() => move(deckPick({ ...state, at }, ids, option.id, uploads.readyFiles))}
+              >
                 {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
                 <span>
                   {option.label}
@@ -321,6 +373,18 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
               </button>
             ))}
           </div>
+        ) : null}
+        {canUpload ? (
+          <UploadTray
+            entries={uploads.entries}
+            notice={uploads.notice}
+            upload={question.upload}
+            mode={question.upload ? 'dropzone' : 'compact'}
+            disabled={sending}
+            onAddFiles={uploads.addFiles}
+            onRetry={uploads.retry}
+            onRemove={(id) => uploads.remove(id, true)}
+          />
         ) : null}
         <label className="q-own-l" htmlFor="q-own">
           {question.options.length ? 'Or write your own answer' : 'Write your answer'}
@@ -332,6 +396,7 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
             rows={2}
             placeholder={question.options.length ? 'Something else…' : 'Your answer'}
             value={typed}
+            disabled={sending}
             onChange={(event) => setTyped(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -343,12 +408,16 @@ function DeckAsked({ deck, onSent }: { deck: DeckAsk; onSent(): void }) {
         </div>
         <div className="k-deck-nav">
           {at > 0 ? (
-            <Button size="sm" onClick={back}>
+            <Button size="sm" disabled={busy} onClick={back}>
               Back
             </Button>
           ) : null}
           <span className="k-grow" />
-          {has ? (
+          {uploads.uploading ? (
+            <Button variant="primary" size="sm" disabled>
+              Uploading… {uploads.percent}%
+            </Button>
+          ) : has ? (
             <Button variant="primary" size="sm" onClick={next}>
               Next
             </Button>

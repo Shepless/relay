@@ -753,15 +753,32 @@ export class Orchestrator {
    */
   private ownAnswered(sessionId: string, answers: OwnAnswer[]): void {
     const title = (entry: OwnAnswer) => String(entry.question.payload.title ?? '');
+    const allFiles = answers.flatMap((entry) => entry.files ?? []);
+    const answerText = (entry: OwnAnswer): string => {
+      const raw = (entry.answer ?? '').trim();
+      const count = entry.files?.length ?? 0;
+      if (raw) {
+        return raw;
+      }
+      return count ? `Uploaded ${count} file${count === 1 ? '' : 's'}.` : '';
+    };
     const [only] = answers;
     if (answers.length === 1 && only.answer !== undefined) {
-      this.later(this.wake(sessionId, `The user answered "${title(only)}":\n\n${only.answer}`, 'user'));
+      this.later(this.wake(sessionId, `The user answered "${title(only)}":\n\n${answerText(only)}`, 'user', undefined, allFiles.length ? allFiles : undefined));
       return;
     }
     const given = answers.filter((entry) => entry.answer !== undefined).length;
-    const parts = answers.map((entry, index) => `${index + 1}. "${title(entry)}"\n${entry.answer !== undefined ? `Answer: ${entry.answer}` : 'Skipped: the user gave no answer to this one. Do not take an answer for granted; ask it again only if you cannot go on without it.'}`);
+    const parts = answers.map((entry, index) => `${index + 1}. "${title(entry)}"\n${entry.answer !== undefined ? `Answer: ${answerText(entry)}` : 'Skipped: the user gave no answer to this one. Do not take an answer for granted; ask it again only if you cannot go on without it.'}`);
     const lead = answers.length === 1 ? 'The user skipped your question, without answering it:' : given ? `The user answered your ${answers.length} questions together${given < answers.length ? ` (${given} answered, ${answers.length - given} skipped)` : ''}:` : `The user skipped all ${answers.length} of your questions, without answering them:`;
-    this.later(this.wake(sessionId, `${lead}\n\n${parts.join('\n\n')}`, 'user', answers.map((entry) => ({ question: title(entry), answer: entry.answer ?? null }))));
+    this.later(
+      this.wake(
+        sessionId,
+        `${lead}\n\n${parts.join('\n\n')}`,
+        'user',
+        answers.map((entry) => ({ question: title(entry), answer: entry.answer !== undefined ? answerText(entry) : null })),
+        allFiles.length ? allFiles : undefined,
+      ),
+    );
   }
 
   /**
@@ -770,7 +787,7 @@ export class Orchestrator {
    * Its card is shown in the caller's chat as well, linked to the same question, and the caller is told who asked it
    * and that the answer goes to them (`SliceQuestions.repeats`, the one rule for "the same slice").
    */
-  askUser(caller: string, input: { question: string; options?: string[]; details?: string[]; slice?: string }): Reply {
+  askUser(caller: string, input: { question: string; options?: string[]; details?: string[]; slice?: string; upload?: { label?: string; accept?: string; multiple?: boolean; hint?: string } }): Reply {
     const repeated = this.deps.questions?.repeats(caller, { text: [input.question, ...(input.options ?? []), ...(input.details ?? [])].join('\n'), slice: input.slice, titleOf: this.deps.titleOf });
     if (repeated) {
       const { asked, specPath } = repeated;
@@ -790,6 +807,7 @@ export class Orchestrator {
       questionKind: input.options?.length ? 'choice' : 'text',
       // (a line on what choosing it means, when the agent gave one: shown quietly under the choice)
       options: (input.options ?? []).map((option, index) => ({ id: option, label: option, ...(input.details?.[index]?.trim() ? { description: input.details[index].trim() } : {}) })),
+      ...(input.upload ? { upload: input.upload } : {}),
     });
     return asked.ok ? ok({ questionId: asked.value.itemId, next: 'Asked. End your turn; the user\'s answer will arrive as a new message.' }) : asked;
   }
@@ -1206,12 +1224,18 @@ export class Orchestrator {
   }
 
   /** Starts a turn in a session with a message that is not mail between agents (the user's answer to a card). */
-  private async wake(sessionId: string, text: string, from: string, answers?: { question: string; answer: string | null }[]): Promise<void> {
+  private async wake(
+    sessionId: string,
+    text: string,
+    from: string,
+    answers?: { question: string; answer: string | null }[],
+    files?: { path: string; name: string; uploadId?: string; size?: number; sha256?: string }[],
+  ): Promise<void> {
     const { sessions } = this.deps;
     if (!sessions.isLive(sessionId) && !(sessions.wasRetired(sessionId) && (await sessions.resume(sessionId)).ok)) {
       return;
     }
-    sessions.send(sessionId, { source: 'system', text, from, ...(answers ? { answers } : {}) });
+    sessions.send(sessionId, { source: 'system', text, from, ...(answers ? { answers } : {}), ...(files?.length ? { files } : {}) });
   }
 
   // Lookups

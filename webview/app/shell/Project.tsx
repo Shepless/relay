@@ -107,7 +107,7 @@ export function ProjectPage(props: ProjectPageProps) {
           {/* (a part with nothing in it is not shown: the line at the top says, once, that nothing needs you or is being built) */}
           {actions.length ? (
             <Part title="Needs you" count={actions.length} needs>
-              <ActionCards actions={actions} />
+              <ActionCards actions={actions} projectId={project.id} />
             </Part>
           ) : null}
           {working.length + chats.length ? (

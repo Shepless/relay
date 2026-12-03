@@ -1,4 +1,5 @@
 import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
+import type { QuestionUpload, UploadedFileRef } from '../../../src/shared/contracts/items';
 import type { Session } from '../../../src/shared/contracts/journal';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { PHASE_WORD, SIDE_REQUESTS, type SliceEvent } from '../../../src/shared/contracts/slices';
@@ -48,8 +49,9 @@ export interface QuestionAsk {
   who: string;
   text: string;
   options: { id: string; label: string; description?: string }[];
-  pick(optionId: string): void | Promise<boolean>;
-  say?(text: string): void | Promise<boolean>;
+  upload?: QuestionUpload;
+  pick(optionId: string, files?: UploadedFileRef[]): void | Promise<boolean>;
+  say?(text: string, files?: UploadedFileRef[]): void | Promise<boolean>;
   /** When it was asked. */
   at?: number;
   /** Dismissed without an answer: its agent is told the owner dismissed it (`DISMISS`). */

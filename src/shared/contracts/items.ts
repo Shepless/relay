@@ -33,6 +33,23 @@ export const toolCallPayloadSchema = z.looseObject({
 });
 export type ToolCallPayload = z.infer<typeof toolCallPayloadSchema>;
 
+export const uploadedFileRefSchema = z.object({
+  uploadId: z.string().min(1).optional(),
+  path: z.string().min(1),
+  name: z.string().min(1),
+  size: z.number().int().nonnegative().optional(),
+  sha256: z.string().min(1).optional(),
+});
+export type UploadedFileRef = z.infer<typeof uploadedFileRefSchema>;
+
+export const questionUploadSchema = z.object({
+  label: z.string().optional(),
+  accept: z.string().optional(),
+  multiple: z.boolean().optional(),
+  hint: z.string().optional(),
+});
+export type QuestionUpload = z.infer<typeof questionUploadSchema>;
+
 export const QUESTION_STATES = ['open', 'answered', 'cancelled'] as const;
 export const questionPayloadSchema = z.looseObject({
   questionId: z.string(),
@@ -40,8 +57,12 @@ export const questionPayloadSchema = z.looseObject({
   title: z.string(),
   options: z.array(z.looseObject({ id: z.string(), label: z.string(), kind: z.string().optional() })),
   state: z.enum(QUESTION_STATES),
+  /** Optional file-upload prompt metadata from `ask_user`. */
+  upload: questionUploadSchema.optional(),
   /** The chosen option's id, or the typed text. */
   answer: z.string().optional(),
+  /** Files attached to the answer, when the owner uploaded files. */
+  files: z.array(uploadedFileRefSchema).optional(),
   /** The tool call a permission request is about. */
   callId: z.string().optional(),
 });
@@ -54,10 +75,10 @@ export const noticePayloadSchema = z.looseObject({
 });
 export type NoticePayload = z.infer<typeof noticePayloadSchema>;
 
-/** The answer to a question: an option, typed text, or a refusal to answer. */
+/** The answer to a question: an option, typed text (optionally with uploaded files), or a refusal to answer. */
 export const questionAnswerSchema = z.union([
-  z.object({ optionId: z.string().min(1) }),
-  z.object({ text: z.string() }),
+  z.object({ optionId: z.string().min(1), files: z.array(uploadedFileRefSchema).max(20).optional() }),
+  z.object({ text: z.string(), files: z.array(uploadedFileRefSchema).max(20).optional() }),
   z.object({ cancel: z.literal(true) }),
 ]);
 export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;

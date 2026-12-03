@@ -519,6 +519,7 @@ export class Runtime {
     this.slicePlanOf = deps.slicePlan;
     this.journal = new JournalStore(this.core);
     // (a project's pictures and long tool outputs are kept as files beside its store; one in memory keeps them in its rows)
+    const projectUploadsDir = deps.storePath !== ':memory:' ? nodePath.join(nodePath.dirname(deps.storePath), 'uploads') : undefined;
     if (deps.storePath !== ':memory:') {
       this.journal.blobs = new Blobs(nodePath.join(nodePath.dirname(deps.storePath), 'blobs'));
     }
@@ -624,6 +625,7 @@ export class Runtime {
       twinsOf: (sessionId, item) => this.sliceQuestions.twins(sessionId, item),
       // (a chat of another Relay home's, in a store copied from it, never continues that Relay's conversation, nor starts in its copies)
       home: { home: this.relayHome, owns: (session) => this.ownsChat(session), othersCopy: (folder) => this.inOthersCopy(folder) },
+      uploadsDir: projectUploadsDir,
       // (Antigravity asks before it acts when isolated to Relay's own `relay-read-only` CLI dir, or when its own setting says so)
       keepsReadOnly: (runnerKind, session) => {
         if (runnerKind !== 'antigravity') {
@@ -675,7 +677,19 @@ export class Runtime {
           return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
         })();
         const askOnly = !readOnly && (wanted?.access === 'ask' || (wanted?.access === undefined && deps.permissions?.() === 'ask'));
-        const effectiveLaunch = session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && (readOnly || askOnly) ? isolateAntigravityReadOnly(launch, deps.antigravitySettings, { readOnly }) : launch;
+        const isolatedLaunch = session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && (readOnly || askOnly) ? isolateAntigravityReadOnly(launch, deps.antigravitySettings, { readOnly }) : launch;
+        // Grant Antigravity sessions (both read-only Lead and writable workers) workspace visibility into staged uploads
+        const effectiveLaunch = (() => {
+          if (session.runnerKind !== 'antigravity' || this.journal.isInternal(session.id) || !projectUploadsDir || !isolatedLaunch.args.includes('acp')) {
+            return isolatedLaunch;
+          }
+          try {
+            fs.mkdirSync(projectUploadsDir, { recursive: true, mode: 0o700 });
+          } catch {
+            return isolatedLaunch;
+          }
+          return { ...isolatedLaunch, args: [...isolatedLaunch.args, '--add-dir', projectUploadsDir] };
+        })();
         return new AcpAdapter({
           sessionId: session.id,
           launch: { ...effectiveLaunch, env: this.agentEnv(session, effectiveLaunch.env) },
@@ -1504,33 +1518,132 @@ export class Runtime {
         await picked(opened.value.id, params);
         return journal.getSession(opened.value.id) as Session;
       },
-      // A new chat with its first message: the chat and the message are written and this answers; its agent is
-      // started behind it and the message goes when it is live (what the owner picked for it is set first)
-      'session.start': (params) => {
-        const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
-        return sessions.openWith({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd }, { source: 'user', text: params.text, images: params.images, files: params.files }, (sessionId) => picked(sessionId, params));
-      },
-      // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message: the
-      // message is in the chat at once, and is sent when its agent is live (`sendWhenLive`)
-      'session.send': (params) => sessions.sendWhenLive(params.sessionId, { source: 'user', text: params.text, images: params.images, files: params.files }),
-      'session.interrupt': (params) => {
-        const dispatch = this.orchestrator.currentDispatch(params.sessionId);
-        return sessions.interrupt(params.sessionId, { text: params.text, images: params.images, files: params.files, onTask: !!dispatch && (dispatch.state === 'ready' || dispatch.state === 'starting') });
-      },
-      'session.stop': async (params) => {
-        const stopped = await sessions.stop(params.sessionId);
-        return stopped.ok ? { stopped: stopped.value !== undefined } : stopped;
-      },
-      'session.takeBack': (params) => {
-        const text = journal.dropQueued(params.sessionId, params.turnId);
-        return text === undefined ? refuse('conflict', 'It has been sent already.') : { text };
-      },
-      'session.continue': (params) => {
-        const waiting = sessions.continueQueue(params.sessionId);
-        return waiting.ok ? { waiting: waiting.value } : waiting;
-      },
-      'session.answer': (params) => sessions.answer(params.sessionId, params.questionId, params.answer),
-      'session.answers': (params) => sessions.answerAll(params.sessionId, params.answers),
+      // Server-mode file path validation across all 5 message/answer RPCs (prevents forged host file paths and loads canonical .meta.json)
+      ...(() => {
+        const attachmentsDir = nodePath.join(this.relayHome, 'attachments');
+        const serverMode = () => process.env.RELAY_SERVER_MODE === '1';
+        const isSafeRealPath = (candidate: string, rootDir: string): string | null => {
+          try {
+            const st = fs.lstatSync(candidate);
+            if (!st.isFile()) {
+              return null;
+            }
+            const realRoot = fs.realpathSync(rootDir);
+            const realFile = fs.realpathSync(candidate);
+            return realFile.startsWith(`${realRoot}${nodePath.sep}`) ? realFile : null;
+          } catch {
+            return null;
+          }
+        };
+        const validateFiles = (
+          files: { path: string; name: string; uploadId?: string; size?: number; sha256?: string }[] | undefined,
+        ): Outcome<{ path: string; name: string; uploadId?: string; size?: number; sha256?: string }[] | undefined> => {
+          if (!files?.length) {
+            return ok(undefined);
+          }
+          const out: { path: string; name: string; uploadId?: string; size?: number; sha256?: string }[] = [];
+          for (const file of files) {
+            const underUploads = projectUploadsDir ? isSafeRealPath(file.path, projectUploadsDir) : null;
+            if (underUploads) {
+              const metaPath = nodePath.join(nodePath.dirname(underUploads), '.meta.json');
+              try {
+                const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { uploadId?: string; name?: string; size?: number; sha256?: string };
+                if (typeof meta.uploadId === 'string' && typeof meta.name === 'string' && typeof meta.size === 'number' && typeof meta.sha256 === 'string') {
+                  out.push({ uploadId: meta.uploadId, path: underUploads, name: meta.name, size: meta.size, sha256: meta.sha256 });
+                  continue;
+                }
+              } catch {
+                return refuse('conflict', `Uploaded file metadata is missing or invalid for ${file.name}.`);
+              }
+              return refuse('conflict', `Uploaded file metadata is invalid for ${file.name}.`);
+            }
+            if (serverMode()) {
+              const underAttachments = isSafeRealPath(file.path, attachmentsDir);
+              if (underAttachments) {
+                out.push({ path: underAttachments, name: file.name });
+                continue;
+              }
+              return refuse('conflict', `Attached file "${file.name}" must be uploaded through Relay.`);
+            }
+            out.push(file);
+          }
+          return ok(out);
+        };
+        const validateAnswer = <T extends Record<string, unknown>>(answer: T): Outcome<T> => {
+          const files = 'files' in answer ? (answer.files as Parameters<typeof validateFiles>[0]) : undefined;
+          if (!files?.length) {
+            return ok(answer);
+          }
+          const checked = validateFiles(files);
+          if (!checked.ok) {
+            return checked;
+          }
+          return ok({ ...answer, files: checked.value });
+        };
+        return {
+          // A new chat with its first message: the chat and the message are written and this answers; its agent is
+          // started behind it and the message goes when it is live (what the owner picked for it is set first)
+          'session.start': (params: RuntimeParams<'session.start'>) => {
+            const checked = validateFiles(params.files);
+            if (!checked.ok) {
+              return checked;
+            }
+            const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
+            return sessions.openWith({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd }, { source: 'user', text: params.text, images: params.images, files: checked.value }, (sessionId) => picked(sessionId, params));
+          },
+          // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message: the
+          // message is in the chat at once, and is sent when its agent is live (`sendWhenLive`)
+          'session.send': (params: RuntimeParams<'session.send'>) => {
+            const checked = validateFiles(params.files);
+            if (!checked.ok) {
+              return checked;
+            }
+            return sessions.sendWhenLive(params.sessionId, { source: 'user', text: params.text, images: params.images, files: checked.value });
+          },
+          'session.interrupt': (params: RuntimeParams<'session.interrupt'>) => {
+            const checked = validateFiles(params.files);
+            if (!checked.ok) {
+              return checked;
+            }
+            const dispatch = this.orchestrator.currentDispatch(params.sessionId);
+            return sessions.interrupt(params.sessionId, { text: params.text, images: params.images, files: checked.value, onTask: !!dispatch && (dispatch.state === 'ready' || dispatch.state === 'starting') });
+          },
+          'session.stop': async (params: RuntimeParams<'session.stop'>) => {
+            const stopped = await sessions.stop(params.sessionId);
+            return stopped.ok ? { stopped: stopped.value !== undefined } : stopped;
+          },
+          'session.takeBack': (params: RuntimeParams<'session.takeBack'>) => {
+            const text = journal.dropQueued(params.sessionId, params.turnId);
+            return text === undefined ? refuse('conflict', 'It has been sent already.') : { text };
+          },
+          'session.continue': (params: RuntimeParams<'session.continue'>) => {
+            const waiting = sessions.continueQueue(params.sessionId);
+            return waiting.ok ? { waiting: waiting.value } : waiting;
+          },
+          'session.answer': (params: RuntimeParams<'session.answer'>) => {
+            const checked = validateAnswer(params.answer);
+            if (!checked.ok) {
+              return checked;
+            }
+            return sessions.answer(params.sessionId, params.questionId, checked.value);
+          },
+          'session.answers': (params: RuntimeParams<'session.answers'>) => {
+            const normalized: typeof params.answers = [];
+            for (const entry of params.answers) {
+              if ('skip' in entry.answer || 'cancel' in entry.answer) {
+                normalized.push(entry);
+                continue;
+              }
+              const checked = validateAnswer(entry.answer);
+              if (!checked.ok) {
+                return checked;
+              }
+              normalized.push({ questionId: entry.questionId, answer: checked.value });
+            }
+            return sessions.answerAll(params.sessionId, normalized);
+          },
+        };
+      })(),
       'needs.dismiss': (params) => this.dismissNeed(params, 'owner'),
       'session.fresh': (params) => sessions.startFresh(params.sessionId),
       'session.setOption': async (params) => {

@@ -10,7 +10,7 @@ import { decide, modeFor, relayTool, type Access } from './access';
 import { headsUpItemId, headsUpSaid, HEADS_UP_NOTICE, installedAppOf, type Step } from './appHeadsUp';
 import { commandOf } from '../acp/requests/PermissionRequests';
 import { titleFrom, titleFromSummary } from '../../shared/title';
-import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
+import type { QuestionAnswer, QuestionPayload, QuestionUpload, UploadedFileRef } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
 import { FRESH_PERCENT } from '../../shared/limits';
 import { DISMISS } from '../../shared/needs';
@@ -133,6 +133,8 @@ export interface SessionManagerDeps {
    * the chat's recorded one when its agent was moved to another tool since the chat was made. Left out: never moved.
    */
   launchKindFor?(session: Session): string | undefined;
+  /** Optional per-project staged uploads directory exposed to runners (`additionalDirectories`). */
+  uploadsDir?: string;
 }
 
 /** Where a chat runs when that is not simply its agent's own AI tool and model, and why. */
@@ -222,6 +224,32 @@ const delay = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() 
  * queues what arrives mid-turn, passes questions and answers, and closes what it opened. Everything
  * it knows is in the journal; what it holds in memory is only the live connection to each runner.
  */
+function formatUploadBytes(bytes: number | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+    return '';
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function normalizeFileRef(file: UploadedFileRef): UploadedFileRef {
+  return {
+    path: file.path,
+    name: file.name,
+    ...(file.uploadId ? { uploadId: file.uploadId } : {}),
+    ...(typeof file.size === 'number' ? { size: file.size } : {}),
+    ...(file.sha256 ? { sha256: file.sha256 } : {}),
+  };
+}
+
 /** What one message is, as the AI tool is sent it: its text (with who it is from), pictures and attached files. */
 function partsOf(payload: Record<string, unknown>): PromptPart[] {
   const parts: PromptPart[] = [];
@@ -230,11 +258,21 @@ function partsOf(payload: Record<string, unknown>): PromptPart[] {
   for (const image of Array.isArray(payload.images) ? (payload.images as { mimeType: string; data: string }[]) : []) {
     parts.push({ type: 'image', mimeType: image.mimeType, data: image.data });
   }
-  // Attached files: named in words too, for a tool that does not open links it is given
-  const files = Array.isArray(payload.files) ? (payload.files as { path: string; name: string }[]) : [];
-  if (files.length) {
-    parts.push({ type: 'text', text: `Attached file${files.length === 1 ? '' : 's'} (read ${files.length === 1 ? 'it' : 'them'} from disk):\n${files.map((file) => `- ${file.path}`).join('\n')}` });
-    for (const file of files) {
+  const files = Array.isArray(payload.files) ? (payload.files as UploadedFileRef[]) : [];
+  // Staged uploads (uploadId present): emit metadata block ONLY — NEVER `{ type: 'file' }` / ACP resource_link,
+  // so runners never attempt to auto-inline large binaries (APKs) or private secret files into LLM context.
+  const staged = files.filter((file) => Boolean(file.uploadId));
+  const local = files.filter((file) => !file.uploadId);
+  if (staged.length) {
+    const lines = staged.map((file) => {
+      const details = [formatUploadBytes(file.size), file.sha256 ? `sha256 \`${file.sha256}\`` : ''].filter(Boolean).join(', ');
+      return `- \`${file.name}\`${details ? ` (${details})` : ''} — \`${file.path}\``;
+    });
+    parts.push({ type: 'text', text: `Uploaded file${staged.length === 1 ? '' : 's'} (staged outside git, mode 0600):\n${lines.join('\n')}` });
+  }
+  if (local.length) {
+    parts.push({ type: 'text', text: `Attached file${local.length === 1 ? '' : 's'} (read ${local.length === 1 ? 'it' : 'them'} from disk):\n${local.map((file) => `- ${file.path}`).join('\n')}` });
+    for (const file of local) {
       parts.push({ type: 'file', path: file.path, name: file.name });
     }
   }
@@ -245,6 +283,7 @@ function partsOf(payload: Record<string, unknown>): PromptPart[] {
 export interface OwnAnswer {
   question: Item;
   answer: string | undefined;
+  files?: UploadedFileRef[];
 }
 
 /** What a chat is made from. */
@@ -273,7 +312,7 @@ export interface SendInput {
   text: string;
   from?: string;
   images?: { mimeType: string; data: string }[];
-  files?: { path: string; name: string }[];
+  files?: UploadedFileRef[];
   /** The owner's answers this message carries, one per question (null: skipped), for the chat to show a line each. */
   answers?: { question: string; answer: string | null }[];
 }
@@ -334,7 +373,7 @@ export class SessionManager {
    * Asks the user something on a session's behalf, from a tool rather than from the runner. The card
    * stays open after the asking turn ends; the answer is handed to `onRuntimeAnswer` listeners.
    */
-  askUser(sessionId: string, question: { title: string; options: { id: string; label: string; description?: string }[]; questionKind?: 'choice' | 'text'; context?: Record<string, unknown> }): Outcome<Item> {
+  askUser(sessionId: string, question: { title: string; options: { id: string; label: string; description?: string }[]; questionKind?: 'choice' | 'text'; upload?: QuestionUpload; context?: Record<string, unknown> }): Outcome<Item> {
     const { journal } = this.deps;
     if (!journal.getSession(sessionId)) {
       return refuse('not_found', `session ${sessionId} does not exist`);
@@ -343,7 +382,7 @@ export class SessionManager {
       sessionId,
       turnId: this.live.get(sessionId)?.turnId ?? null,
       kind: 'question',
-      payload: { questionKind: question.questionKind ?? 'choice', title: question.title, options: question.options, state: 'open', origin: 'runtime', ...(question.context ?? {}) },
+      payload: { questionKind: question.questionKind ?? 'choice', title: question.title, options: question.options, state: 'open', origin: 'runtime', ...(question.upload ? { upload: question.upload } : {}), ...(question.context ?? {}) },
     });
     if (asked.ok) {
       journal.upsertItem({ sessionId, itemId: asked.value.itemId, kind: 'question', mode: 'merge', payload: { questionId: asked.value.itemId } });
@@ -564,12 +603,30 @@ export class SessionManager {
     try {
       const adapter = this.deps.adapterFor(session, this.sinkFor(session.id, () => starting));
       starting = adapter;
+      const sessionCwd = session.cwd ?? process.cwd();
+      const baseFolders = Array.isArray(session.runner?.folders) ? (session.runner.folders as string[]) : [];
+      const uploadsOutsideCwd =
+        !internal &&
+        Boolean(this.deps.uploadsDir) &&
+        (() => {
+          const rel = path.relative(sessionCwd, this.deps.uploadsDir!);
+          return rel.startsWith('..') || path.isAbsolute(rel);
+        })();
+      const uploadsDir = uploadsOutsideCwd ? this.deps.uploadsDir : undefined;
+      if (uploadsDir) {
+        try {
+          fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
+        } catch {
+          // ignore if read-only test dir
+        }
+      }
+      const folders = uploadsDir && !baseFolders.includes(uploadsDir) ? [...baseFolders, uploadsDir] : baseFolders;
       const opened = await adapter.open({
-        cwd: session.cwd ?? process.cwd(),
+        cwd: sessionCwd,
         resume: earlierRunnerSessionId ? { runnerSessionId: earlierRunnerSessionId } : undefined,
         mcpServers: internal ? [] : this.deps.mcpServersFor?.(session),
         authenticate,
-        folders: Array.isArray(session.runner?.folders) ? (session.runner.folders as string[]) : undefined,
+        folders: folders.length ? folders : undefined,
       });
       if (this.frozen) {
         // The host began to go away while this runner was starting: it is ended at once, and nothing
@@ -1024,7 +1081,7 @@ export class SessionManager {
         ...(input.source === 'user' ? {} : { source: input.source }),
         ...(input.from ? { from: input.from } : {}),
         ...(input.images?.length ? { images: input.images } : {}),
-        ...(input.files?.length ? { files: input.files.map((file) => ({ path: file.path, name: file.name })) } : {}),
+        ...(input.files?.length ? { files: input.files.map(normalizeFileRef) } : {}),
         ...(input.answers?.length ? { answers: input.answers } : {}),
       },
     });
@@ -1044,7 +1101,7 @@ export class SessionManager {
       if (session && !session.parentSessionId && typeof session.runner?.autoTitle !== 'string' && titleFrom(input.text)) {
         journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoTitle: titleFrom(input.text) } });
       }
-      this.answeredInChat(sessionId, input.text);
+      this.answeredInChat(sessionId, input.text, input.files);
     }
     return created;
   }
@@ -1068,7 +1125,7 @@ export class SessionManager {
    * was on: this redirects its work, it does not end it. An agent that is not working is simply sent
    * the message.
    */
-  async interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[]; files?: { path: string; name: string }[]; /** It is on a task right now (not merely a chat that once was). */ onTask?: boolean }): Promise<Outcome<Turn>> {
+  async interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[]; files?: UploadedFileRef[]; /** It is on a task right now (not merely a chat that once was). */ onTask?: boolean }): Promise<Outcome<Turn>> {
     const live = this.live.get(sessionId);
     if (!live || live.closing) {
       return refuse('conflict', `session ${sessionId} is not running; resume it first`);
@@ -1078,7 +1135,7 @@ export class SessionManager {
     // An AI tool that can be steered reads the message in the turn it is on, which carries on: nothing is stopped
     const turnId = live.turnId;
     if (working && turnId && live.adapter.steer) {
-      const payload = { text: input.text, ...(input.images?.length ? { images: input.images } : {}), ...(input.files?.length ? { files: input.files.map((file) => ({ path: file.path, name: file.name })) } : {}) };
+      const payload = { text: input.text, ...(input.images?.length ? { images: input.images } : {}), ...(input.files?.length ? { files: input.files.map(normalizeFileRef) } : {}) };
       // (put in its place in the reply first, unseen, so what the agent says after it comes after it; shown once taken)
       const placed = this.deps.journal.upsertItem({ sessionId, turnId, kind: 'user_message', payload, hidden: true });
       const taken = await live.adapter.steer(partsOf(payload));
@@ -1086,7 +1143,7 @@ export class SessionManager {
         this.deps.journal.upsertItem({ sessionId, itemId: placed.value.itemId, turnId, kind: 'user_message', payload, hidden: !taken });
       }
       if (taken) {
-        this.answeredInChat(sessionId, input.text);
+        this.answeredInChat(sessionId, input.text, input.files);
         return ok(this.deps.journal.getTurn(turnId) as Turn);
       }
     }
@@ -1151,7 +1208,7 @@ export class SessionManager {
       sessionId,
       turnId: this.live.get(sessionId)?.turnId ?? null,
       kind: 'question',
-      payload: { questionKind: original.payload.questionKind ?? 'choice', title: original.payload.title, options: original.payload.options ?? [], state: original.payload.state, origin: 'runtime', linkedTo: { sessionId: of.sessionId, questionId: of.itemId }, askedBy: asker, ...context },
+      payload: { questionKind: original.payload.questionKind ?? 'choice', title: original.payload.title, options: original.payload.options ?? [], ...(original.payload.upload ? { upload: original.payload.upload } : {}), state: original.payload.state, origin: 'runtime', linkedTo: { sessionId: of.sessionId, questionId: of.itemId }, askedBy: asker, ...context },
     });
     if (shown.ok) {
       journal.upsertItem({ sessionId, itemId: shown.value.itemId, kind: 'question', mode: 'merge', payload: { questionId: shown.value.itemId } });
@@ -1230,16 +1287,23 @@ export class SessionManager {
       return refuse('conflict', `the runner did not accept that answer to question ${questionId}`);
     }
     const cancelled = 'cancel' in answer;
+    const answerFiles = !cancelled && Array.isArray(answer.files) && answer.files.length ? answer.files.map(normalizeFileRef) : undefined;
     // An agent's own question: its answer is kept until every question of its that is open is settled, and they are
     // told to it together (`deliverOwn`). Answered one at a time, each answer started a reply of its own, and the
     // agent carried on before the rest were answered
     const own = fromRuntime && ownQuestion(item);
+    if (answerFiles && !own) {
+      return refuse('conflict', 'Files can only be attached when answering an agent question.');
+    }
     const updated = journal.upsertItem({
       sessionId,
       itemId: questionId,
       kind: 'question',
       mode: 'merge',
-      payload: { ...(cancelled ? { state: 'cancelled' } : { state: 'answered', answer: 'optionId' in answer ? answer.optionId : answer.text }), ...(own ? { undelivered: true } : {}) },
+      payload: {
+        ...(cancelled ? { state: 'cancelled' } : { state: 'answered', answer: 'optionId' in answer ? answer.optionId : answer.text, ...(answerFiles ? { files: answerFiles } : {}) }),
+        ...(own ? { undelivered: true } : {}),
+      },
     });
     this.settleNeedsUser(sessionId);
     if (cascade && updated.ok) {
@@ -1300,7 +1364,8 @@ export class SessionManager {
   /** A card that shows another chat's question, closed as that question was settled (answered with it, or set aside). */
   private closeCard(sessionId: string, questionId: string, settled: Item | undefined): Outcome<Item> {
     const state = settled?.payload.state === 'answered' ? 'answered' : 'cancelled';
-    const closed = this.deps.journal.upsertItem({ sessionId, itemId: questionId, kind: 'question', mode: 'merge', payload: { state, ...(state === 'answered' ? { answer: settled?.payload.answer } : {}), shownOnly: true } });
+    const settledFiles = Array.isArray(settled?.payload.files) && settled.payload.files.length ? settled.payload.files : undefined;
+    const closed = this.deps.journal.upsertItem({ sessionId, itemId: questionId, kind: 'question', mode: 'merge', payload: { state, ...(state === 'answered' ? { answer: settled?.payload.answer, ...(settledFiles ? { files: settledFiles } : {}) } : {}), shownOnly: true } });
     this.settleNeedsUser(sessionId);
     return closed;
   }
@@ -1322,7 +1387,10 @@ export class SessionManager {
         continue;
       }
       const theirs = Array.isArray(now.payload.options) ? (now.payload.options as { id: string }[]) : [];
-      const given: QuestionAnswer = 'optionId' in answer && !theirs.some((option) => option.id === answer.optionId) ? { text: options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId } : answer;
+      const given: QuestionAnswer =
+        'optionId' in answer && !theirs.some((option) => option.id === answer.optionId)
+          ? { text: options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId, ...(answer.files?.length ? { files: answer.files } : {}) }
+          : answer;
       const done = this.answer(twin.sessionId, now.itemId, given, false);
       this.deps.log.info('question.answered_with_twin', { sessionId: twin.sessionId, questionId: now.itemId, ok: done.ok });
     }
@@ -1353,8 +1421,20 @@ export class SessionManager {
     for (const [index, item] of (items as Item[]).entries()) {
       const given = answers[index].answer;
       const skipped = 'skip' in given || 'cancel' in given;
+      const givenFiles = !skipped && Array.isArray(given.files) && given.files.length ? given.files.map(normalizeFileRef) : undefined;
       answered += skipped ? 0 : 1;
-      journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { ...(skipped ? { state: 'cancelled', skipped: true } : { state: 'answered', answer: 'optionId' in given ? given.optionId : (given as { text: string }).text }), undelivered: true } });
+      journal.upsertItem({
+        sessionId,
+        itemId: item.itemId,
+        kind: 'question',
+        mode: 'merge',
+        payload: {
+          ...(skipped
+            ? { state: 'cancelled', skipped: true }
+            : { state: 'answered', answer: 'optionId' in given ? given.optionId : (given as { text: string }).text, ...(givenFiles ? { files: givenFiles } : {}) }),
+          undelivered: true,
+        },
+      });
     }
     this.settleNeedsUser(sessionId);
     for (const [index, item] of (items as Item[]).entries()) {
@@ -1388,7 +1468,14 @@ export class SessionManager {
       journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { undelivered: false } });
     }
     // (one the owner dismissed is told plainly as that: an answer, so the agent does not wait or ask again)
-    const answers: OwnAnswer[] = waiting.map((item) => ({ question: item, answer: item.payload.state === 'answered' ? String(item.payload.answer ?? '') : item.payload.dismissed === true ? DISMISS.answer : undefined }));
+    const answers: OwnAnswer[] = waiting.map((item) => {
+      const files = Array.isArray(item.payload.files) && item.payload.files.length ? (item.payload.files as UploadedFileRef[]) : undefined;
+      return {
+        question: item,
+        answer: item.payload.state === 'answered' ? String(item.payload.answer ?? '') : item.payload.dismissed === true ? DISMISS.answer : undefined,
+        ...(files ? { files } : {}),
+      };
+    });
     if (!always && answers.every((entry) => entry.answer === undefined)) {
       return;
     }
@@ -2623,16 +2710,23 @@ export class SessionManager {
    * message itself, so nothing else is sent. Cards that guard something (a permission, a decision
    * on a job, consent to run a command) stay open: only their own buttons settle them.
    */
-  private answeredInChat(sessionId: string, text: string): void {
+  private answeredInChat(sessionId: string, text: string, files?: UploadedFileRef[]): void {
     const mine = this.openQuestions(sessionId).filter(ownQuestion);
     // A message answers one question. With several open it settles none of them: each keeps its card, to be answered
     // on it (they were all set aside by the one message, or all "answered" with the same words: the owner, 2026-11-29)
     if (mine.length > 1) {
       return;
     }
+    const attached = files?.length ? files.map(normalizeFileRef) : undefined;
     for (const question of mine) {
       const free = !Array.isArray(question.payload.options) || question.payload.options.length === 0;
-      this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: free ? { state: 'answered', answer: text, inChat: true } : { state: 'cancelled', inChat: true } });
+      this.deps.journal.upsertItem({
+        sessionId,
+        itemId: question.itemId,
+        kind: 'question',
+        mode: 'merge',
+        payload: free ? { state: 'answered', answer: text, ...(attached ? { files: attached } : {}), inChat: true } : { state: 'cancelled', inChat: true },
+      });
     }
     if (mine.length) {
       this.deps.log.info('question.answered_in_chat', { sessionId, count: mine.length });

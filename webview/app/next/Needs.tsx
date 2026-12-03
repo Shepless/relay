@@ -1,5 +1,6 @@
 import { asksOf, chatNeedKind, DISMISS } from '../../../src/shared/needs';
 import type { Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
+import type { QuestionUpload, UploadedFileRef } from '../../../src/shared/contracts/items';
 import type { Status, Step } from './status';
 
 /** One thing that needs the owner, as a row: what it is, how it stands, and what can be done about it right there. */
@@ -19,7 +20,7 @@ export interface InboxRow {
    * What is asked, to be answered in place: who asks, the question whole, its answers (each with a line on what it
    * means, when the agent gave one), and, for an agent's own question, the owner's own words.
    */
-  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; pick(optionId: string): void | Promise<boolean>; say?(text: string): void | Promise<boolean>; /** When it was asked. */ at?: number; /** Dismissed without an answer (`DISMISS`). */ dismiss?(): void };
+  ask?: { who: string; text: string; options: { id: string; label: string; description?: string }[]; upload?: QuestionUpload; pick(optionId: string, files?: UploadedFileRef[]): void | Promise<boolean>; say?(text: string, files?: UploadedFileRef[]): void | Promise<boolean>; /** When it was asked. */ at?: number; /** Dismissed without an answer (`DISMISS`). */ dismiss?(): void };
   /** Several questions of one agent's, open at once: how many. They are answered together, in its chat. */
   deck?: number;
   /** Those questions, each whole, answered together with one Send (`session.answers`, as the chat's own deck sends them). */
@@ -36,8 +37,8 @@ export interface InboxRow {
 export interface DeckAsk {
   who: string;
   at?: number;
-  questions: { id: string; text: string; options: { id: string; label: string; description?: string }[] }[];
-  send(answers: { questionId: string; answer: { optionId: string } | { text: string } | { skip: true } }[]): void | Promise<boolean>;
+  questions: { id: string; text: string; options: { id: string; label: string; description?: string }[]; upload?: QuestionUpload }[];
+  send(answers: { questionId: string; answer: { optionId: string; files?: UploadedFileRef[] } | { text: string; files?: UploadedFileRef[] } | { skip: true } }[]): void | Promise<boolean>;
   /** Every one of them dismissed without an answer (`DISMISS`). */
   dismiss?(): void;
 }
@@ -45,9 +46,9 @@ export interface DeckAsk {
 /** What those rows can do. Each is one request to the host or the engine. */
 export interface InboxActions {
   openChat(sessionId: string): void;
-  answer(need: NeedsYou, optionId: string): void | Promise<boolean>;
+  answer(need: NeedsYou, optionId: string, files?: UploadedFileRef[]): void | Promise<boolean>;
   /** An answer in the owner's own words, to an agent's own question. */
-  say?(need: NeedsYou, text: string): void | Promise<boolean>;
+  say?(need: NeedsYou, text: string, files?: UploadedFileRef[]): void | Promise<boolean>;
   decide(need: NeedsYou, option: string): void | Promise<boolean>;
   /** Answers to several of one agent's questions, sent together. */
   answerAll?(sessionId: string, answers: Parameters<DeckAsk['send']>[0]): void | Promise<boolean>;
@@ -78,12 +79,12 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
     if (deck) {
       // Several questions at once: one row, answered together in the chat they were asked in
       const deckAsk: DeckAsk | undefined = act.answerAll
-        ? { who: need.agent, at: need.at, questions: deck.map((one) => ({ id: one.questionId ?? '', text: one.question ?? one.text, options: one.options })), send: (answers) => act.answerAll?.(need.sessionId, answers), ...(act.dismiss ? { dismiss: () => deck.forEach((one) => act.dismiss?.(one)) } : {}) }
+        ? { who: need.agent, at: need.at, questions: deck.map((one) => ({ id: one.questionId ?? '', text: one.question ?? one.text, options: one.options, ...(one.upload ? { upload: one.upload } : {}) })), send: (answers) => act.answerAll?.(need.sessionId, answers), ...(act.dismiss ? { dismiss: () => deck.forEach((one) => act.dismiss?.(one)) } : {}) }
         : undefined;
       rows.push({ key, status: 'needs', title: `${need.agent} asks`, meta: `${deck.length} questions from ${need.agent}.`, deck: deck.length, ...(deckAsk ? { deckAsk } : {}), actions: [{ label: 'Answer', run: () => act.openChat(need.sessionId) }], open: () => act.openChat(need.sessionId), chat, ...(chatTitle ? { chatTitle } : {}) });
       continue;
     }
-    const pick = (optionId: string) => (need.kind === 'decision' ? act.decide(need, optionId) : act.answer(need, optionId));
+    const pick = (optionId: string, files?: UploadedFileRef[]) => (need.kind === 'decision' ? act.decide(need, optionId) : files?.length ? act.answer(need, optionId, files) : act.answer(need, optionId));
     const say = act.say;
     const dismiss = act.dismiss;
     rows.push({
@@ -95,7 +96,7 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
         need.kind === 'answer' || need.kind === 'decision'
           ? need.options.map((option) => ({ label: option.label, run: () => pick(option.id) }))
           : [{ label: 'Carry on', run: () => act.carryOn(need) }, ...(dismiss ? [{ label: DISMISS.label, quiet: true, title: DISMISS.problem, run: () => dismiss(need) }] : [])],
-      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { ...(need.questionId ? { id: need.questionId } : {}), who: need.agent, text: need.question ?? need.text, options: need.options, pick, at: need.at, ...(need.own && need.kind === 'answer' && say ? { say: (text: string) => say(need, text) } : {}), ...(dismiss ? { dismiss: () => dismiss(need) } : {}) } } : {}),
+      ...(need.kind === 'answer' || need.kind === 'decision' ? { ask: { ...(need.questionId ? { id: need.questionId } : {}), who: need.agent, text: need.question ?? need.text, options: need.options, ...(need.upload ? { upload: need.upload } : {}), pick, at: need.at, ...(need.own && need.kind === 'answer' && say ? { say: (text: string, files?: UploadedFileRef[]) => say(need, text, files) } : {}), ...(dismiss ? { dismiss: () => dismiss(need) } : {}) } } : {}),
       ...(chatTitle ? { chatTitle } : {}),
       open: () => act.openChat(need.chatId),
       chat,

@@ -90,7 +90,7 @@ function touchLru<V>(map: Map<string, V>, key: string, value: V): void {
  * for what is its own (its chat, what it reads, what Relay's window hands it): the window around it being drawn
  * again, for anything else, does not draw the chat.
  */
-export const ChatView = memo(function ChatView({ bridge, sessionId: initial, embedded = false, inside, project = false }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside; /** The project's own chat, on the Project page: it has no name of its own, and nothing to rename or delete. */ project?: boolean }) {
+export const ChatView = memo(function ChatView({ bridge, sessionId: initial, embedded = false, inside, project = false, projectId }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside; /** The project's own chat, on the Project page: it has no name of its own, and nothing to rename or delete. */ project?: boolean; /** Active project id, used for chunked file uploads on question cards and the chat composer. */ projectId?: string }) {
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
   // (renaming is under More: the name being typed, while it is)
   const [renaming, setRenaming] = useState<string | undefined>();
@@ -383,6 +383,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     const now = () => acts.current as ExchangeActions;
     return {
       cwd,
+      projectId,
       agent: agentName,
       workers,
       ...helping,
@@ -405,12 +406,12 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       preview: (path) => now().preview?.(path),
       wholeItem: (itemId) => now().wholeItem?.(itemId) ?? Promise.resolve(undefined),
     };
-  }, [cwd, agentName, workers, helping, sliceCard, linkOf]);
+  }, [cwd, projectId, agentName, workers, helping, sliceCard, linkOf]);
 
   const say = (answer: Parameters<typeof feedback.tell>[0]) => feedback.tell(answer);
 
   if (!sessionId) {
-    return <Start bridge={bridge} onStarted={(id) => (setSessionId(id), inside?.started(id))} />;
+    return <Start bridge={bridge} projectId={projectId} onStarted={(id) => (setSessionId(id), inside?.started(id))} />;
   }
   if (missing) {
     return <p className="empty">This chat is no longer in this workspace's history.</p>;
@@ -431,6 +432,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     sliceCard: inside?.sliceCard,
     linkOf: inside?.linkOf,
     cwd: session.cwd,
+    projectId,
     openLink: (href) => {
       if (isWebLink(href)) {
         void bridge.host('host.openExternal', { url: href });
@@ -653,6 +655,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       <Composer
         bridge={bridge}
         cwd={session.cwd}
+        projectId={projectId}
         status={status}
         agent={session.agentName}
         tool={TOOL_NAMES[session.runnerKind] ?? session.runnerKind}
@@ -723,7 +726,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
               <JobGraph view={job} wide={false} onOpenChat={(id) => setPane(id === sessionId ? undefined : helpers.some((node) => node.sessionId === id) ? id : 'job')} />
             </div>
           ) : (
-            <ChatView key={open} bridge={bridge} sessionId={open} embedded inside={inside} />
+            <ChatView key={open} bridge={bridge} sessionId={open} embedded inside={inside} projectId={projectId} />
           )}
         </aside>
       ) : null}
@@ -995,7 +998,7 @@ export function StartForm(props: {
 }
 
 /** A new chat: say what you want and who starts; the chat opens with that as its first message. */
-function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: string): void }) {
+function Start({ bridge, projectId, onStarted }: { bridge: Bridge; projectId?: string; onStarted(sessionId: string): void }) {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [folders, setFolders] = useState<{ name: string; path: string }[]>([]);
   const [agent, setAgent] = useState('');
@@ -1009,7 +1012,7 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | undefined>();
   const [images, setImages] = useState<{ mimeType: string; data: string }[]>([]);
-  const attached = useAttachments(bridge, setImages, images.length);
+  const attached = useAttachments(bridge, setImages, images.length, projectId);
 
   useEffect(() => {
     void bridge.request('agents.list', {}).then((answer) => {

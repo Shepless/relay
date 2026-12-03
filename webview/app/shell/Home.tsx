@@ -164,7 +164,7 @@ export const questionOf = (action: HomeAction & { project?: ProjectTag }): Quest
  * projects). A question is a small card of one height; a click opens the whole of it in the side drawer, where it is
  * answered, and once it is the card is gone.
  */
-export function ActionCards({ actions, projects, now }: { actions: (HomeAction & { project?: ProjectTag })[]; projects?: boolean; /** The time now (a test, a mock-up); left out, the shared clock's. */ now?: number }) {
+export function ActionCards({ actions, projects, projectId, now }: { actions: (HomeAction & { project?: ProjectTag })[]; projects?: boolean; projectId?: string; /** The time now (a test, a mock-up); left out, the shared clock's. */ now?: number }) {
   const [asking, setAsking] = useState<string | null>(null);
   const [sent, setSent] = useState<string[]>([]);
   const keyOf = (action: { key: string; project?: ProjectTag }) => `${action.project?.id ?? ''}:${action.key}`;
@@ -189,6 +189,7 @@ export function ActionCards({ actions, projects, now }: { actions: (HomeAction &
         <QuestionDrawer
           key={asking ?? ''}
           question={openQuestion}
+          projectId={openQuestion.project?.id ?? projectId}
           now={now}
           onClose={() => setAsking(null)}
           onSent={() => {

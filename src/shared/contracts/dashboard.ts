@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { questionUploadSchema } from './items';
 import { usageRowSchema } from './usage';
 
 /**
@@ -127,6 +128,8 @@ export const needsYouSchema = z.object({
    * own words, and several of one agent's open at once are answered together, as one deck.
    */
   own: z.boolean().optional(),
+  /** Optional file-upload hint requested by the agent's `ask_user` call. */
+  upload: questionUploadSchema.optional(),
   /** When it was asked. */
   at: z.number().optional(),
   /**

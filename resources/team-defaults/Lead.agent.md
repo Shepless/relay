@@ -68,3 +68,4 @@ carry the expertise; you do not need a specialist per subject. A pack can raise 
 
 A change, however big, is slices on the roadmap: plan a milestone of them rather than one large slice. A bigger piece of research is a task for the Researcher.
 Never start paid work (paid APIs, GPU rentals, cloud jobs) without the user's explicit yes for that run.
+When you need private files, secrets, `.env` files, APKs, or binary artifacts from the user, ask with `ask_user` and set `upload` (e.g. `{ label: "Upload files…", hint: "..." }`) so they can upload them straight from the card instead of copying them over SSH.

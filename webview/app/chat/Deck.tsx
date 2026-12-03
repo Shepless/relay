@@ -1,6 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import type { QuestionUpload, UploadedFileRef } from '../../../src/shared/contracts/items';
 import type { Item } from '../../../src/shared/contracts/journal';
+import { hostCapabilities } from '../hostCapabilities';
 import { Button, coded } from '../kit';
+import { useFileUploads } from '../uploads';
+import { UploadTray } from './UploadTray';
 
 /** Whether any overlay (drawer, dialog, lightbox, command bar, file modal) is open over the chat. */
 export const hasOverlay = (): boolean => typeof document !== 'undefined' && document.querySelector('.k-slide, .k-dialog, .k-lightbox, .cmd-wrap, .k-modal, .k-fmodal') !== null;
@@ -43,7 +47,7 @@ export function wholeQuestion(text: string): ReactNode[] {
  * Send that gives them to the agent together. Nothing is sent before that Send: answering one question never starts
  * the agent, and never loses the others.
  */
-export type DeckAnswer = { optionId: string } | { text: string };
+export type DeckAnswer = { optionId: string; files?: UploadedFileRef[] } | { text: string; files?: UploadedFileRef[] };
 
 /** Where the owner is in a deck: the question shown (`at` equal to how many there are: the list of answers), and each answer kept so far. */
 export interface DeckState {
@@ -53,22 +57,34 @@ export interface DeckState {
 
 export const DECK_START: DeckState = { at: 0, answers: {} };
 
-/** An answer picked from the question's own: kept, and the deck moves on by itself. */
-export function deckPick(state: DeckState, ids: string[], optionId: string): DeckState {
-  return { at: Math.min(ids.length, state.at + 1), answers: { ...state.answers, [ids[state.at]]: { optionId } } };
+/** An answer picked from the question's own: kept (preserving any uploaded files), and the deck moves on by itself. */
+export function deckPick(state: DeckState, ids: string[], optionId: string, files?: UploadedFileRef[]): DeckState {
+  const id = ids[state.at];
+  const prevFiles = files ?? state.answers[id]?.files;
+  return {
+    at: Math.min(ids.length, state.at + 1),
+    answers: { ...state.answers, [id]: { optionId, ...(prevFiles?.length ? { files: prevFiles } : {}) } },
+  };
 }
 
 /**
- * Next (or Enter, or Skip): what is typed in the box is kept as the answer; an empty box keeps an answer that was
- * picked, and takes back one that was typed before (the question is then skipped).
+ * Next (or Enter, or Skip): what is typed in the box (and any uploaded files) is kept as the answer; an empty box
+ * with no files keeps an answer that was picked, and takes back one that was typed before (the question is then skipped).
  */
-export function deckNext(state: DeckState, ids: string[], typed: string): DeckState {
+export function deckNext(state: DeckState, ids: string[], typed: string, files?: UploadedFileRef[]): DeckState {
   const id = ids[state.at];
   const answers = { ...state.answers };
-  if (typed.trim()) {
-    answers[id] = { text: typed.trim() };
+  const attached = files !== undefined ? files : answers[id]?.files;
+  const clean = typed.trim();
+  if (clean) {
+    answers[id] = { text: clean, ...(attached?.length ? { files: attached } : {}) };
+  } else if (attached?.length) {
+    const prev = answers[id];
+    answers[id] = prev && 'optionId' in prev ? { optionId: prev.optionId, files: attached } : { text: '', files: attached };
   } else if (answers[id] && 'text' in answers[id]) {
     delete answers[id];
+  } else if (answers[id] && 'optionId' in answers[id] && files !== undefined) {
+    answers[id] = { optionId: answers[id].optionId };
   }
   return { at: Math.min(ids.length, state.at + 1), answers };
 }
@@ -87,8 +103,32 @@ export function deckSent(state: DeckState, ids: string[]): { questionId: string;
 type Option = { id: string; label: string; description?: string };
 const optionsOf = (item: Item): Option[] => (Array.isArray(item.payload.options) ? (item.payload.options as Option[]) : []);
 const idOf = (item: Item) => String(item.payload.questionId ?? item.itemId);
-/** An answer in words: the picked answer's own, or what the owner typed. */
-export const answerSaid = (item: Item, answer: DeckAnswer | undefined): string | undefined => (!answer ? undefined : 'text' in answer ? answer.text : (optionsOf(item).find((option) => option.id === answer.optionId)?.label ?? answer.optionId));
+const uploadOf = (item: Item): QuestionUpload | undefined => (item.payload.upload && typeof item.payload.upload === 'object' ? (item.payload.upload as QuestionUpload) : undefined);
+
+/** Formats an answer (including any attached file count) for the Deck review step. */
+export function formatDeckAnswer(label: string | undefined, files?: UploadedFileRef[]): string | undefined {
+  const clean = label?.trim() ?? '';
+  const n = files?.length ?? 0;
+  if (clean && n) {
+    return `${clean} · ${n} file${n === 1 ? '' : 's'}`;
+  }
+  if (clean) {
+    return clean;
+  }
+  if (n) {
+    return `${n} file${n === 1 ? '' : 's'}`;
+  }
+  return undefined;
+}
+
+/** An answer in words: the picked answer's own, or what the owner typed, plus any uploaded file count. */
+export const answerSaid = (item: Item, answer: DeckAnswer | undefined): string | undefined => {
+  if (!answer) {
+    return undefined;
+  }
+  const base = 'text' in answer ? answer.text : (optionsOf(item).find((option) => option.id === answer.optionId)?.label ?? answer.optionId);
+  return formatDeckAnswer(base, answer.files);
+};
 
 /**
  * Decks under way, by the set of their questions (`deckKeptKey`): what was answered so far is kept while the owner
@@ -100,7 +140,20 @@ export const KEPT = new Map<string, DeckState>();
 /** A deck's key in `KEPT`: its question ids, in any order. */
 export const deckKeptKey = (ids: string[]): string => [...ids].sort().join('\n');
 
-export function Deck({ questions, agent, onSend, initial }: { questions: Item[]; agent: string; onSend(answers: ReturnType<typeof deckSent>): void | Promise<boolean | void>; /** Where it starts (a test, the gallery); left out, where the owner left it. */ initial?: DeckState }) {
+export function Deck({
+  questions,
+  agent,
+  projectId,
+  onSend,
+  initial,
+}: {
+  questions: Item[];
+  agent: string;
+  projectId?: string;
+  onSend(answers: ReturnType<typeof deckSent>): void | Promise<boolean | void>;
+  /** Where it starts (a test, the gallery); left out, where the owner left it. */
+  initial?: DeckState;
+}) {
   const ids = questions.map(idOf);
   const key = deckKeptKey(ids);
   const [state, setState] = useState<DeckState>(() => initial ?? KEPT.get(key) ?? DECK_START);
@@ -108,27 +161,33 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
   const at = Math.min(state.at, ids.length);
   const question = questions[at];
   const kept = question ? state.answers[idOf(question)] : undefined;
-  // What is in the box: the owner's own words for this question, as typed so far
   const [typed, setTyped] = useState(kept && 'text' in kept ? kept.text : '');
   const [stateOf, setStateOf] = useState(key);
+  const canUpload = Boolean(projectId) && hostCapabilities().usesBrowserFileUpload;
+  const uploads = useFileUploads(canUpload ? projectId : undefined, kept?.files);
+
   if (stateOf !== key) {
-    // (its questions changed while shown: the answers kept for this set of them, or none)
     const now = KEPT.get(key) ?? DECK_START;
     const shown = questions[now.at] ? now.answers[idOf(questions[now.at])] : undefined;
     setStateOf(key);
     setState(now);
     setTyped(shown && 'text' in shown ? shown.text : '');
+    uploads.syncReady(shown?.files ?? []);
   }
+
   const move = (next: DeckState) => {
     KEPT.set(key, next);
     setState(next);
     const shown = questions[next.at] ? next.answers[idOf(questions[next.at])] : undefined;
     setTyped(shown && 'text' in shown ? shown.text : '');
+    uploads.syncReady(shown?.files ?? []);
   };
+
   const options = question ? optionsOf(question) : [];
-  // 1 to 9 pick an answer of the question shown, as on a question by itself (never behind an open overlay)
+  const busy = sending || uploads.uploading;
+
   useEffect(() => {
-    if (!options.length || sending) {
+    if (!options.length || busy) {
       return;
     }
     const press = (event: KeyboardEvent) => {
@@ -139,15 +198,15 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
       const index = Number(event.key) - 1;
       if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, options.length)) {
         event.preventDefault();
-        move(deckPick({ ...state, at }, ids, options[index].id));
+        move(deckPick({ ...state, at }, ids, options[index].id, uploads.readyFiles));
       }
     };
     window.addEventListener('keydown', press);
     return () => window.removeEventListener('keydown', press);
   });
+
   const answered = ids.filter((id) => state.answers[id]).length;
   if (!question) {
-    // The last step: every answer, each to change with a click, and the one Send
     const submit = () => {
       if (sending) {
         return;
@@ -195,10 +254,20 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
       </div>
     );
   }
-  const has = !!typed.trim() || (!!kept && 'optionId' in kept);
-  const next = () => move(deckNext({ ...state, at }, ids, typed));
-  // (Back keeps what is in the box too: nothing typed is lost by looking at the question before)
-  const back = () => move(deckBack({ ...deckNext({ ...state, at }, ids, typed), at }));
+
+  const uploadSpec = uploadOf(question);
+  const has = !!typed.trim() || uploads.readyFiles.length > 0 || (!!kept && 'optionId' in kept);
+  const next = () => {
+    if (!busy) {
+      move(deckNext({ ...state, at }, ids, typed, uploads.readyFiles));
+    }
+  };
+  const back = () => {
+    if (!busy) {
+      move(deckBack({ ...deckNext({ ...state, at }, ids, typed, uploads.readyFiles), at }));
+    }
+  };
+
   return (
     <div className="k-ask k-deck" role="group" aria-label={`${agent} asks, question ${at + 1} of ${ids.length}`}>
       <div className="k-ask-head k-deck-head">
@@ -211,7 +280,14 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
       <div className="k-ask-q q-full">{wholeQuestion(String(question.payload.title ?? ''))}</div>
       <div className="k-ask-opts">
         {options.map((option, index) => (
-          <button key={option.id} type="button" className="k-ask-opt" aria-pressed={kept && 'optionId' in kept && kept.optionId === option.id ? true : undefined} onClick={() => move(deckPick({ ...state, at }, ids, option.id))}>
+          <button
+            key={option.id}
+            type="button"
+            className="k-ask-opt"
+            disabled={busy}
+            aria-pressed={kept && 'optionId' in kept && kept.optionId === option.id ? true : undefined}
+            onClick={() => move(deckPick({ ...state, at }, ids, option.id, uploads.readyFiles))}
+          >
             {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
             <span>
               {option.label}
@@ -219,12 +295,25 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
             </span>
           </button>
         ))}
+        {canUpload ? (
+          <UploadTray
+            entries={uploads.entries}
+            notice={uploads.notice}
+            upload={uploadSpec}
+            mode={uploadSpec ? 'dropzone' : 'compact'}
+            disabled={sending}
+            onAddFiles={uploads.addFiles}
+            onRetry={uploads.retry}
+            onRemove={(id) => uploads.remove(id, true)}
+          />
+        ) : null}
         <input
           className="k-input k-ask-own"
           type="text"
           placeholder={options.length ? 'Something else…' : 'Your answer'}
           aria-label="Your own answer"
           value={typed}
+          disabled={sending}
           onChange={(event) => setTyped(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
@@ -236,12 +325,16 @@ export function Deck({ questions, agent, onSend, initial }: { questions: Item[];
       </div>
       <div className="k-deck-nav">
         {at > 0 ? (
-          <Button size="sm" onClick={back}>
+          <Button size="sm" disabled={busy} onClick={back}>
             Back
           </Button>
         ) : null}
         <span className="k-grow" />
-        {has ? (
+        {uploads.uploading ? (
+          <Button variant="primary" size="sm" disabled>
+            Uploading… {uploads.percent}%
+          </Button>
+        ) : has ? (
           <Button variant="primary" size="sm" title="Keeps your answer and goes on (Enter)" onClick={next}>
             Next
           </Button>

@@ -558,6 +558,23 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, []);
+  // Prevent a mis-aimed file drop in the browser from navigating away from Relay
+  useEffect(() => {
+    if (!caps.usesBrowserFileUpload) {
+      return;
+    }
+    const stop = (event: DragEvent) => {
+      if (event.dataTransfer?.types?.includes('Files')) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('dragover', stop);
+    window.addEventListener('drop', stop);
+    return () => {
+      window.removeEventListener('dragover', stop);
+      window.removeEventListener('drop', stop);
+    };
+  }, [caps.usesBrowserFileUpload]);
   // A chat the host started for something done here (planning a milestone, working out how to run the product) opens here, in place
   // (the project's own chat is the Project page itself: asked for, the page is shown, never a second copy of it)
   const showChat = (sessionId: string) => (sessionId === ownChat.current ? setPlace((current) => go.section(current, 'slices')) : open({ kind: 'chat', id: sessionId }));
@@ -862,7 +879,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       case 'chat':
         return (
           <div className="rl-chat">
-            <ChatView key={view.id} bridge={bridge} sessionId={view.id === 'new' ? undefined : view.id} inside={inside} />
+            <ChatView key={view.id} bridge={bridge} sessionId={view.id === 'new' ? undefined : view.id} inside={inside} projectId={projectId} />
           </div>
         );
       case 'sub': {
@@ -1050,7 +1067,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       conversation={
         projectChat?.sessionId ? (
           <div className="rl-chat">
-            <ChatView key={projectChat.sessionId} bridge={bridge} sessionId={projectChat.sessionId} inside={inside} project />
+            <ChatView key={projectChat.sessionId} bridge={bridge} sessionId={projectChat.sessionId} inside={inside} project projectId={projectId} />
           </div>
         ) : (
           <p className="rl-muted rl-mid">{projectChat?.problem ?? 'Loading…'}</p>

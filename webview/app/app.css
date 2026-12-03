@@ -6223,3 +6223,105 @@ body.vscode-high-contrast .gg-l1 {
   padding-top: 16px;
   border-top: 1px solid var(--k-line);
 }
+
+/* Chunked file uploads (Question cards, Decks, Composer, Settings) */
+.rl-up-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.rl-up-input {
+  display: none;
+}
+.rl-up-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px dashed var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raise);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.rl-up-compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  border-radius: var(--k-r-sm);
+}
+.rl-up-drop {
+  border-color: var(--k-accent);
+  background: color-mix(in srgb, var(--k-accent) 10%, var(--k-raise));
+}
+.rl-up-hint,
+.rl-up-tip,
+.rl-up-notice {
+  margin: 0;
+  font-size: var(--k-t-xs);
+}
+.rl-up-tip {
+  opacity: 0.8;
+}
+.rl-up-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rl-up-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-sm);
+  background: var(--k-raise);
+  font-size: var(--k-t-xs);
+}
+.rl-up-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rl-up-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.rl-up-size,
+.rl-up-pct {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.rl-up-err {
+  color: var(--k-bad);
+  font-size: var(--k-t-xs);
+}
+.rl-up-mgr {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  width: 100%;
+}
+.rl-up-mgr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-sm);
+  font-size: var(--k-t-xs);
+  min-width: 0;
+}
+.rl-up-mgr-meta {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}

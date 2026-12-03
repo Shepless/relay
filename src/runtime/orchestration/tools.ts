@@ -759,6 +759,15 @@ export const TOOLS: readonly Tool[] = [
       slice: z.string().optional().describe('When the question is about a slice: its plan\'s path. If the agent working on that slice has a question open, it is that question.'),
       options: z.array(z.string().min(1)).optional().describe('Choices to offer. Leave out for a free-text answer.'),
       details: z.array(z.string()).optional().describe('One short line for each choice, in the same order, on what choosing it means. Leave out when the choices speak for themselves.'),
+      upload: z
+        .object({
+          label: z.string().max(80).optional().describe('Upload button label (default "Upload files…").'),
+          accept: z.string().max(200).optional().describe('Optional file filter hint, e.g. ".apk,.so,.env".'),
+          multiple: z.boolean().optional().describe('Allow uploading multiple files (default true).'),
+          hint: z.string().max(200).optional().describe('Short plain-English hint describing which files are needed.'),
+        })
+        .optional()
+        .describe('Show a file-upload dropzone directly on the question card when you need private files, secrets, artifacts, or binaries from the user.'),
     }),
     run: (context, caller, args) => context.orchestrator.askUser(caller, args),
   }),

@@ -81,6 +81,9 @@ export function viewerFiles(runtime: Runtime, options: { folders(): string[]; at
     if (file.startsWith(options.attachments)) {
       return 'A file you attached, kept by Relay.';
     }
+    if (/[\\/]projects[\\/][^\\/]+[\\/]uploads[\\/]/.test(file)) {
+      return 'A file you uploaded, staged by Relay.';
+    }
     return null;
   }
 

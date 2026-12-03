@@ -17,6 +17,7 @@ import { startMdnsAdvertiser } from './mdns';
 import { matchPreviewPath, proxyPreviewHttp, proxyPreviewUpgrade, readProjectPreviewUrl, type PreviewTarget } from './previewProxy';
 import { resolveProjectsRoot, readTailLines } from './projectsFs';
 import { checkCliAuthHealth, listColdBackups, pruneDockerBuildCache } from './serverOps';
+import { UploadManager } from './uploads';
 import { createWebPushManager } from './webPush';
 import { upgradeWebSocket, type WsConnection } from './ws';
 
@@ -529,6 +530,16 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     cliHealth: await checkCliAuthHealth(os.homedir(), forceCli),
   });
 
+  const uploads = new UploadManager({
+    resolveProjectHome: (id) => {
+      const entry = withRelayHome(() => listProjects()).find((p) => p.id === id);
+      return entry ? withRelayHome(() => projectHome(entry.id)) : null;
+    },
+    listProjectHomes: () => withRelayHome(() => listProjects().map((p) => projectHome(p.id))),
+    log,
+  });
+  uploads.startSweeper();
+
   const apiCtx = {
     homeDir,
     projectsRoot,
@@ -543,6 +554,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     triggerUpdaterBackup,
     pruneDockerBuildCache,
     stopProjectEngine: (id: string) => supervisor.stopProjectEngine(id),
+    uploads,
     restartProjectEngine: (id: string) => supervisor.restartProjectEngine(id),
     previewStatus: () => supervisor.previewStatus(),
     selectActivePreview: (id: string) => supervisor.selectActivePreview(id),
@@ -888,6 +900,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       return closePromise;
     }
     closePromise = (async () => {
+      uploads.dispose();
       mdns?.close();
       for (const client of [...clients]) {
         client.ws.close(1001, 'Server shutting down');

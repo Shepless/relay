@@ -37,6 +37,7 @@ import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
 import { agoOf, tagOf, type ChatRow, type SliceEntry } from './model';
 import type { FileHistoryRow } from '../../../src/shared/contracts/slices';
+import { deleteStagedUpload, formatBytes, listStagedUploads, type StagedUploadInfo } from '../uploads';
 
 
 
@@ -525,6 +526,89 @@ function ServerLogsTab({ projectId }: { projectId?: string }) {
   );
 }
 
+function StagedUploadsRow({ projectId, now }: { projectId: string; now: number }) {
+  const [files, setFiles] = useState<StagedUploadInfo[] | null>(null);
+  const [totalBytes, setTotalBytes] = useState(0);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  const load = useCallback(async () => {
+    const res = await listStagedUploads(projectId);
+    if (res.ok) {
+      setFiles(res.files);
+      setTotalBytes(res.totalBytes);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const removeOne = async (uploadId: string) => {
+    setBusyId(uploadId);
+    await deleteStagedUpload(projectId, uploadId);
+    await load();
+    setBusyId(null);
+  };
+
+  const clearAll = async () => {
+    if (!files?.length) {
+      return;
+    }
+    setBusyId('*');
+    for (const file of files) {
+      await deleteStagedUpload(projectId, file.uploadId);
+    }
+    await load();
+    setBusyId(null);
+  };
+
+  const count = files?.length ?? 0;
+  const help =
+    files === null
+      ? 'Checking staged uploads…'
+      : count === 0
+        ? 'No uploaded files staged for this project. Uploads are kept for 14 days so agents can inspect or copy them.'
+        : `${count} staged file${count === 1 ? '' : 's'} (${formatBytes(totalBytes)}). Kept for 14 days or until deleted.`;
+
+  return (
+    <>
+      <Setting name="Staged uploads" help={help}>
+        <div className="k-line">
+          {count > 0 ? (
+            <>
+              <Button variant="quiet" size="sm" onClick={() => setExpanded((open) => !open)}>
+                {expanded ? 'Hide files' : 'Manage'}
+              </Button>
+              <Button variant="quiet" size="sm" disabled={busyId !== null} onClick={() => void clearAll()}>
+                {busyId === '*' ? 'Clearing…' : 'Clear all'}
+              </Button>
+            </>
+          ) : null}
+        </div>
+      </Setting>
+      {expanded && files && files.length > 0 ? (
+        <div className="rl-up-mgr">
+          {files.map((file) => (
+            <div key={file.uploadId} className="rl-up-mgr-row">
+              <span className="rl-up-name" title={file.path}>
+                {file.name}
+              </span>
+              <span className="k-grow" />
+              <span className="rl-muted rl-up-mgr-meta">
+                {formatBytes(file.size)} · {agoOf(file.createdAt, now)}
+              </span>
+              <Button variant="quiet" size="sm" disabled={busyId !== null} onClick={() => void removeOne(file.uploadId)}>
+                {busyId === file.uploadId ? 'Deleting…' : 'Delete'}
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function SettingsSection({ bridge, setup, health, core, now: given, projectId, initialTab, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onRemove }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; /** The new core as the plan tells it, when it is on for this project: whether it can be built. */ core?: CoreView; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Active project id (used by the web Server Logs viewer). */ projectId?: string; /** Optional tab to open initially (e.g. 'logs'). */ initialTab?: SettingsTab; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** Opens the drawer that removes this project from Relay. */ onRemove?(): void }) {
   const now = useClock(given);
   const feedback = useFeedback();
@@ -693,6 +777,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
                   <Button onClick={() => setMoveModalOpen(true)}>Move to Server…</Button>
                 </Setting>
               ) : null}
+              {caps.usesBrowserFileUpload && projectId ? <StagedUploadsRow projectId={projectId} now={now} /> : null}
               {appPrefs && onRemove ? (
                 <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
                   <Button onClick={onRemove}>Remove…</Button>

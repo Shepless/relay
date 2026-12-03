@@ -77,6 +77,7 @@ export function resolveRelayFile(requestUrl: string, options: RelayFileOptions):
       path.join(options.relayHome, 'projects', entry.id, 'shown'),
       path.join(options.relayHome, 'projects', entry.id, 'records'),
       path.join(options.relayHome, 'projects', entry.id, 'worktrees'),
+      path.join(options.relayHome, 'projects', entry.id, 'uploads'),
     ]),
   ];
 

@@ -6,6 +6,7 @@ import { useState } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import { relativeInside } from '../../../src/shared/contracts/changes';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
+import type { UploadedFileRef } from '../../../src/shared/contracts/items';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
 import { Icon, RelayMark, STATE, elapsed, safeDecode, timing, useNow } from '../ui';
@@ -17,12 +18,14 @@ import { hasMoved, isSameOutput, previewOf } from '../../../src/shared/blobRef';
 /** What the items can ask of the view around them. */
 export interface ItemActions {
   cwd: string | null;
+  /** Active project id for chunked staged file uploads in web/remote mode. */
+  projectId?: string;
   openLink(href: string): void;
   openFile(path: string, line?: number): void;
   openDiff(path: string): void;
-  answer(questionId: string, answer: { optionId: string } | { text: string } | { cancel: true }): void;
+  answer(questionId: string, answer: { optionId: string; files?: UploadedFileRef[] } | { text: string; files?: UploadedFileRef[] } | { cancel: true }): void;
   /** The owner's answers to several questions of the agent's own, given together (the deck's Send): each answered or skipped. */
-  answers?(answers: { questionId: string; answer: { optionId: string } | { text: string } | { skip: true } }[]): void | Promise<boolean>;
+  answers?(answers: { questionId: string; answer: { optionId: string; files?: UploadedFileRef[] } | { text: string; files?: UploadedFileRef[] } | { skip: true } }[]): void | Promise<boolean>;
   /** A button of one of Relay's notes in the project's chat: one of its own, by id, or `not_now`. */
   note?(id: string, action: string): void;
   /** Signs in to the chat's AI tool with one of the methods it offers. */

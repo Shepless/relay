@@ -16,6 +16,7 @@ import {
   type ProjectHandoverBundle,
 } from './handover';
 import { browseProjectsDir, createJailedFolder, parseGitHubCloneTarget, readTailLines } from './projectsFs';
+import type { UploadManager } from './uploads';
 import type { PushSubscriptionRecord, WebPushManager } from './webPush';
 
 const execFileAsync = promisify(execFile);
@@ -65,6 +66,7 @@ export interface ApiRoutesContext {
   listProjectStoreBackups(id: string): { id: string; fromVersion: number; toVersion: number; at: number }[];
   restoreProjectStoreBackup(id: string, backupId: string): Promise<{ ok: boolean; message: string }>;
   getServerLogs(limit: number): string[];
+  uploads: UploadManager;
   webPush: WebPushManager;
   log(level: 'info' | 'warn', message: string, facts?: Record<string, unknown>): void;
 }
@@ -464,6 +466,102 @@ export async function handleApiRoute(
     } finally {
       ctx.setUpdateInProgress(false);
     }
+    return true;
+  }
+
+  if (url.pathname === '/api/uploads/init' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    if (!body) {
+      writeJson(res, 400, { ok: false, error: 'Invalid JSON body.' });
+      return true;
+    }
+    const result = ctx.uploads.init({
+      projectId: typeof body.projectId === 'string' ? body.projectId : '',
+      name: typeof body.name === 'string' ? body.name : '',
+      size: typeof body.size === 'number' ? body.size : -1,
+      mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+    });
+    if (!result.ok) {
+      if (result.retryAfter) {
+        res.setHeader('Retry-After', String(result.retryAfter));
+      }
+      writeJson(res, result.status, { ok: false, error: result.error });
+      return true;
+    }
+    writeJson(res, result.status ?? 201, { ok: true, ...result.value });
+    return true;
+  }
+
+  const uploadChunkMatch = /^\/api\/uploads\/([^/]+)\/chunk$/.exec(url.pathname);
+  if (uploadChunkMatch && req.method === 'PUT') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const uploadId = decodeURIComponent(uploadChunkMatch[1]);
+    const projectId = (url.searchParams.get('projectId') ?? '').trim();
+    const index = Number.parseInt(url.searchParams.get('index') ?? '', 10);
+    const result = await ctx.uploads.writeChunk(uploadId, projectId, index, req);
+    if (!result.ok) {
+      if (result.retryAfter) {
+        res.setHeader('Retry-After', String(result.retryAfter));
+      }
+      if (result.status === 413) {
+        res.setHeader('Connection', 'close');
+      }
+      writeJson(res, result.status, { ok: false, error: result.error });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, ...result.value });
+    return true;
+  }
+
+  const uploadCompleteMatch = /^\/api\/uploads\/([^/]+)\/complete$/.exec(url.pathname);
+  if (uploadCompleteMatch && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const uploadId = decodeURIComponent(uploadCompleteMatch[1]);
+    const projectId = (url.searchParams.get('projectId') ?? '').trim();
+    const result = await ctx.uploads.complete(uploadId, projectId);
+    if (!result.ok) {
+      writeJson(res, result.status, { ok: false, error: result.error });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, file: result.value });
+    return true;
+  }
+
+  const uploadDeleteMatch = /^\/api\/uploads\/([^/]+)$/.exec(url.pathname);
+  if (uploadDeleteMatch && req.method === 'DELETE') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const uploadId = decodeURIComponent(uploadDeleteMatch[1]);
+    const projectId = (url.searchParams.get('projectId') ?? '').trim();
+    const result = ctx.uploads.remove(uploadId, projectId);
+    if (!result.ok) {
+      writeJson(res, result.status, { ok: false, error: result.error });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, ...result.value });
+    return true;
+  }
+
+  if (url.pathname === '/api/uploads' && req.method === 'GET') {
+    const projectId = (url.searchParams.get('projectId') ?? '').trim();
+    const result = ctx.uploads.list(projectId);
+    if (!result.ok) {
+      writeJson(res, result.status, { ok: false, error: result.error });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, ...result.value });
     return true;
   }
 

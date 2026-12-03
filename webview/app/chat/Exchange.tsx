@@ -1,11 +1,15 @@
 import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
+import type { QuestionUpload, UploadedFileRef } from '../../../src/shared/contracts/items';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { noteOf } from '../../../src/shared/notes';
 import { ownQuestion } from '../../../src/shared/questions';
 import { LINKS_SHOWN, linksOf, type ReplyLink } from '../../../src/shared/touched';
+import { hostCapabilities } from '../hostCapabilities';
 import { Button, DidNote, IconButton, RelayNote, coded } from '../kit';
+import { formatBytes, useFileUploads } from '../uploads';
 import { Deck, hasOverlay } from './Deck';
+import { UploadTray } from './UploadTray';
 import { Markdown } from '../Markdown';
 import { STATE, useNow } from '../ui';
 import { shortIds, type ItemActions } from './Items';
@@ -246,7 +250,7 @@ export const ExchangeView = memo(function ExchangeView({ exchange, actions, agen
                   // (1 to 9 answer a question only when it is the one question there: never several at once)
                   <Ask key={item.itemId} item={item} actions={actions} agent={agent} keys={exchange.questions.length === 1} />
                 ))}
-              {deck.length ? <Deck key={deck[0].itemId} questions={deck} agent={agent} onSend={(answers) => actions.answers?.(answers)} /> : null}
+              {deck.length ? <Deck key={deck[0].itemId} questions={deck} agent={agent} projectId={actions.projectId} onSend={(answers) => actions.answers?.(answers)} /> : null}
               <Files exchange={exchange} actions={actions} />
               <ReplyFoot exchange={exchange} actions={actions} quiet={quiet} answer={answerBox} />
             </>
@@ -323,11 +327,21 @@ function OpeningView({ opening, queued, turnId, actions, agent, loopTitles }: { 
       ) : null}
       {files.length ? (
         <div className="k-you-att">
-          {files.map((file) => (
-            <button key={file.path} type="button" title={file.path} onClick={() => actions.openFile(file.path)}>
-              {file.name}
-            </button>
-          ))}
+          {files.map((file: UploadedFileRef) => {
+            const binaryExt = /\.(apk|so|dylib|dll|exe|bin|dmg|zip|tar|gz|tgz|7z|rar|db|sqlite|sqlite3|dump|wasm|jar|ipa)$/i.test(file.name);
+            const metaTitle = [file.path, typeof file.size === 'number' ? formatBytes(file.size) : '', file.sha256 ? `sha256: ${file.sha256.slice(0, 12)}` : ''].filter(Boolean).join(' · ');
+            return binaryExt && file.uploadId ? (
+              <span key={file.path} className="rl-up-att" title={metaTitle}>
+                {file.name}
+                {typeof file.size === 'number' ? ` (${formatBytes(file.size)})` : ''}
+              </span>
+            ) : (
+              <button key={file.path} type="button" title={metaTitle} onClick={() => actions.openFile(file.path)}>
+                {file.name}
+                {typeof file.size === 'number' ? ` (${formatBytes(file.size)})` : ''}
+              </button>
+            );
+          })}
         </div>
       ) : null}
       {shown !== null && images[shown] ? <Lightbox images={images} at={shown} onAt={setShown} /> : null}
@@ -482,10 +496,29 @@ function Ask({ item, actions, agent, keys = true }: { item: Item; actions: Excha
   const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string; label: string; description?: string }[]) : [];
   const questionId = String(item.payload.questionId);
   const own = ownQuestion(item);
-  // 1 to 9 answer an agent's own question only — never a permission/guard card, and never behind an overlay
-  const canKey = keys && own;
+  const uploadSpec = own && item.payload.upload && typeof item.payload.upload === 'object' ? (item.payload.upload as QuestionUpload) : undefined;
+  const canUpload = own && Boolean(actions.projectId) && hostCapabilities().usesBrowserFileUpload;
+  const uploads = useFileUploads(canUpload ? actions.projectId : undefined);
+  // 1 to 9 answer an agent's own question only — never a permission/guard card, never while uploading, and never behind an overlay
+  const canKey = keys && own && !uploads.uploading;
   const [typed, setTyped] = useState('');
-  const send = () => (typed.trim() ? actions.answer(questionId, { text: typed.trim() }) : undefined);
+  const canSendOwn = Boolean(typed.trim()) || uploads.readyFiles.length > 0;
+  const pickOption = (optionId: string) => {
+    if (uploads.uploading) {
+      return;
+    }
+    const files = uploads.readyFiles.length ? uploads.readyFiles : undefined;
+    uploads.clearAfterSend();
+    actions.answer(questionId, { optionId, ...(files ? { files } : {}) });
+  };
+  const send = () => {
+    if (uploads.uploading || !canSendOwn) {
+      return;
+    }
+    const files = uploads.readyFiles.length ? uploads.readyFiles : undefined;
+    uploads.clearAfterSend();
+    actions.answer(questionId, { text: typed.trim(), ...(files ? { files } : {}) });
+  };
   useEffect(() => {
     if (!options.length || !canKey) {
       return;
@@ -498,12 +531,12 @@ function Ask({ item, actions, agent, keys = true }: { item: Item; actions: Excha
       const index = Number(event.key) - 1;
       if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, options.length)) {
         event.preventDefault();
-        actions.answer(questionId, { optionId: options[index].id });
+        pickOption(options[index].id);
       }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [questionId, options.length, canKey]);
+  }, [questionId, options.length, canKey, uploads.readyFiles]);
   return (
     <div className="k-ask" role="group" aria-label={`${agent} asks`}>
       <div className="k-ask-head">{item.payload.questionKind === 'permission' ? 'Permission needed' : `${agent} asks`}</div>
@@ -511,7 +544,7 @@ function Ask({ item, actions, agent, keys = true }: { item: Item; actions: Excha
       {options.length ? (
         <div className="k-ask-opts">
           {options.map((option, index) => (
-            <button key={option.id} type="button" className="k-ask-opt" onClick={() => actions.answer(questionId, { optionId: option.id })}>
+            <button key={option.id} type="button" className="k-ask-opt" disabled={uploads.uploading} onClick={() => pickOption(option.id)}>
               {canKey ? index < 9 ? <kbd>{index + 1}</kbd> : <span /> : null}
               <span>
                 {option.label}
@@ -521,11 +554,22 @@ function Ask({ item, actions, agent, keys = true }: { item: Item; actions: Excha
           ))}
         </div>
       ) : null}
+      {canUpload ? (
+        <UploadTray
+          entries={uploads.entries}
+          notice={uploads.notice}
+          upload={uploadSpec}
+          mode={uploadSpec ? 'dropzone' : 'compact'}
+          onAddFiles={uploads.addFiles}
+          onRetry={uploads.retry}
+          onRemove={(id) => uploads.remove(id, true)}
+        />
+      ) : null}
       {own ? (
         <div className="k-own">
           <input className="k-input k-ask-own" type="text" placeholder={options.length ? 'Something else…' : 'Your answer'} aria-label="Your own answer" value={typed} onChange={(event) => setTyped(event.target.value)} onKeyDown={(event) => (event.key === 'Enter' && !event.nativeEvent.isComposing ? (event.preventDefault(), send()) : undefined)} />
-          <Button size="sm" disabled={!typed.trim()} onClick={send}>
-            Send
+          <Button size="sm" disabled={uploads.uploading || !canSendOwn} onClick={send}>
+            {uploads.uploading ? `Uploading… ${uploads.percent}%` : 'Send'}
           </Button>
         </div>
       ) : !options.length ? (

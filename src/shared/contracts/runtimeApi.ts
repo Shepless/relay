@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { measuresSchema } from './board';
 import { fileChangeSchema } from './changes';
 import { dashboardSchema, workSchema } from './dashboard';
-import { questionAnswerSchema } from './items';
+import { questionAnswerSchema, uploadedFileRefSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
@@ -182,7 +182,7 @@ export const runtimeRequests = {
       effort: z.string().optional(),
       text: z.string(),
       images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(),
-      files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional(),
+      files: z.array(uploadedFileRefSchema).max(20).optional(),
     }),
     result: sessionSchema,
   },
@@ -196,12 +196,12 @@ export const runtimeRequests = {
       text: z.string(),
       images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(),
       /** Files attached to the message, by where they are on disk: the agent is given each as a link to read. */
-      files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional(),
+      files: z.array(uploadedFileRefSchema).max(20).optional(),
     }),
     result: turnSchema,
   },
   /** Interrupts a working agent with a message: it stops where it is, reads the message next, and carries on with its task. */
-  'session.interrupt': { params: z.object({ sessionId, text: z.string(), images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(), files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional() }), result: turnSchema },
+  'session.interrupt': { params: z.object({ sessionId, text: z.string(), images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(), files: z.array(uploadedFileRefSchema).max(20).optional() }), result: turnSchema },
   'session.stop': { params: sessionOnly, result: z.object({ stopped: z.boolean() }) },
   /**
    * Takes back a message of the owner's that is still waiting to be sent ("Edit", "Cancel" on it): it leaves the chat

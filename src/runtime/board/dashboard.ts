@@ -270,6 +270,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         // (the question whole, for its card; and whether it is the agent's own: answered in words too, and several are one deck)
         question: String(question.payload.title ?? '').slice(0, 4000),
         ...(ownQuestion(question) ? { own: true } : {}),
+        ...(question.payload.upload && typeof question.payload.upload === 'object' ? { upload: question.payload.upload as { label?: string; accept?: string; multiple?: boolean; hint?: string } } : {}),
       }, question.createdAt);
     }
     // (an agent that is shown as waiting for the owner is always listed as needing them, even when the question it

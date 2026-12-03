@@ -19,8 +19,8 @@ export function inboxActs(bridge: Bridge, feedback: Feedback, openChat: (session
   const told = (answer: Parameters<Feedback['tell']>[0], done?: string) => feedback.tell(answer, done);
   return {
     openChat,
-    answer: (need, optionId) => bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => (told(answer), answer.ok)),
-    say: (need, text) => bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { text } }).then((answer) => (told(answer), answer.ok)),
+    answer: (need, optionId, files) => bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId, ...(files?.length ? { files } : {}) } }).then((answer) => (told(answer), answer.ok)),
+    say: (need, text, files) => bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { text, ...(files?.length ? { files } : {}) } }).then((answer) => (told(answer), answer.ok)),
     answerAll: (sessionId, answers) => bridge.request('session.answers', { sessionId, answers }).then((answer) => (told(answer), answer.ok)),
     decide: (need, option) => bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => (told(answer), answer.ok)),
     carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
