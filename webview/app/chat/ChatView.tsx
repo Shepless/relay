@@ -54,12 +54,14 @@ const TOOL_NAMES: Record<string, string> = { claude: 'Claude Code', codex: 'Code
 /** Initial exchanges rendered in-app before "Show earlier messages" (keeps long chats crisp at <15 ms mount). */
 const INITIAL_EXCHANGES = 35;
 const MAX_CACHED_CHATS = 8;
+const MAX_CACHED_DRAFTS = 64;
 
 interface BridgeChatCache {
   epoch: number;
   transcripts: Map<string, Kept>;
   helps: Map<string, Helping>;
   scrolls: Map<string, { top: number; stick: boolean }>;
+  drafts: Map<string, string>;
   icons?: Map<string, string>;
   team?: Team;
   offTopics?: () => void;
@@ -71,7 +73,7 @@ export function chatCacheOf(bridge: Bridge): BridgeChatCache {
   let cache = chatCaches.get(bridge);
   if (!cache || cache.epoch !== epoch) {
     cache?.offTopics?.();
-    const next: BridgeChatCache = { epoch, transcripts: new Map(), helps: new Map(), scrolls: new Map() };
+    const next: BridgeChatCache = { epoch, transcripts: new Map(), helps: new Map(), scrolls: new Map(), drafts: new Map() };
     next.offTopics = bridge.on?.(['team', 'subs'], () => {
       next.team = undefined;
       next.icons = undefined;
@@ -81,15 +83,18 @@ export function chatCacheOf(bridge: Bridge): BridgeChatCache {
   }
   return cache;
 }
-function touchLru<V>(map: Map<string, V>, key: string, value: V): void {
+function touchLru<V>(map: Map<string, V>, key: string, value: V, limit = MAX_CACHED_CHATS): void {
   map.delete(key);
   map.set(key, value);
-  if (map.size > MAX_CACHED_CHATS) {
+  if (map.size > limit) {
     const oldest = map.keys().next().value;
     if (oldest !== undefined) {
       map.delete(oldest);
     }
   }
+}
+function touchDraft(bridge: Bridge, sessionId: string, text: string): void {
+  touchLru(chatCacheOf(bridge).drafts, sessionId, text, MAX_CACHED_DRAFTS);
 }
 
 /**
@@ -111,6 +116,11 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const [speaking, setSpeaking] = useState(!embedded);
   const frame = useRef<HTMLDivElement>(null);
   const [sessionId, setSessionId] = useState(initial);
+  const [prevInitial, setPrevInitial] = useState(initial);
+  if (initial !== prevInitial) {
+    setPrevInitial(initial);
+    setSessionId(initial);
+  }
   const cacheKey = sessionId ? `${sessionId}:${inside ? 'slim' : 'full'}` : undefined;
   const cachedInitial = cacheKey ? chatCacheOf(bridge).transcripts.get(cacheKey) : undefined;
   const cachedScroll = sessionId ? chatCacheOf(bridge).scrolls.get(sessionId) : undefined;
@@ -118,6 +128,16 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const [missing, setMissing] = useState(false);
   // Who helps in this chat: read together and kept as one, so a reading that says nothing new draws nothing
   const [help, setHelp] = useState<Helping>(() => (sessionId ? chatCacheOf(bridge).helps.get(sessionId) : undefined) ?? NO_HELP);
+  const [prevSessionId, setPrevSessionId] = useState(sessionId);
+  if (sessionId !== prevSessionId) {
+    setPrevSessionId(sessionId);
+    setData(cachedInitial);
+    setMissing(false);
+    setPutBack(undefined);
+    setPane(undefined);
+    setRenaming(undefined);
+    setHelp((sessionId ? chatCacheOf(bridge).helps.get(sessionId) : undefined) ?? NO_HELP);
+  }
   const { work, job } = help;
   const workers = useMemo(() => new Map<string, WorkerView>(help.workers.map((worker) => [worker.dispatchId, worker])), [help.workers]);
   // (how the last thing done here went, shown above the message box)
@@ -191,6 +211,13 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
 
   // What is held of this chat: read whole when it is opened, then only what was written since (transcript.ts)
   const kept = useRef<Kept | undefined>(cachedInitial);
+  const lastSessionRef = useRef(sessionId);
+  if (lastSessionRef.current !== sessionId) {
+    lastSessionRef.current = sessionId;
+    kept.current = cachedInitial;
+    shownFor.current = undefined;
+    stick.current = cachedScroll ? cachedScroll.stick : true;
+  }
   const loadGen = useRef(0);
   const load = useCallback(async (whole = false): Promise<void> => {
     if (!sessionId) {
@@ -544,6 +571,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
                   run: () =>
                     void bridge.host('host.deleteChats', { sessionIds: [sessionId] }).then((answer) => {
                       if (answer.ok && answer.value.deleted > 0) {
+                        chatCacheOf(bridge).drafts.delete(sessionId);
                         feedback.done('Chat deleted.');
                       } else {
                         say(answer);
@@ -684,6 +712,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       ) : (
       <div className={inside ? 'k-cbox-wrap' : undefined}>
       <Composer
+        key={sessionId}
+        draftKey={sessionId}
         bridge={bridge}
         cwd={session.cwd}
         projectId={projectId}
@@ -693,16 +723,32 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         steers={(session.runner?.capabilities as { steer?: boolean } | undefined)?.steer === true}
         waitingOn={waitingOn}
         options={shownOptions}
-        initialDraft={data.draft}
+        initialDraft={sessionId && chatCacheOf(bridge).drafts.has(sessionId) ? chatCacheOf(bridge).drafts.get(sessionId)! : data.draft}
         put={putBack}
-        onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
+        onDraftChange={(text) => {
+          if (sessionId) {
+            touchDraft(bridge, sessionId, text);
+          }
+        }}
+        onDraft={(text) => {
+          if (sessionId) {
+            touchDraft(bridge, sessionId, text);
+            void bridge.request('session.setDraft', { sessionId, text });
+          }
+        }}
         onSend={(text, images, files) => {
           stick.current = true;
+          if (sessionId) {
+            touchDraft(bridge, sessionId, '');
+          }
           const sent = bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined, files: files.length ? files : undefined });
           return sent.then((answer) => (say(answer), answer.ok));
         }}
         onInterrupt={(text, images, files) => {
           stick.current = true;
+          if (sessionId) {
+            touchDraft(bridge, sessionId, '');
+          }
           return bridge.request('session.interrupt', { sessionId, text, images: images.length ? images : undefined, files: files.length ? files : undefined }).then((answer) => (say(answer), answer.ok));
         }}
         onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}

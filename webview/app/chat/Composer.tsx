@@ -38,10 +38,13 @@ export function Composer(props: {
   bridge: Bridge;
   cwd: string | null;
   projectId?: string;
+  draftKey?: string;
   status: ChatStatus;
   options: RunnerOptionView[];
   initialDraft: string;
   onDraft(text: string): void;
+  /** Called synchronously on every local edit, flush, or clear so an in-memory cache stays current across fast navigation. */
+  onDraftChange?(text: string): void;
   /** Resolves false when the message could not be sent: what was typed is then put back. */
   onSend(text: string, images: { mimeType: string; data: string }[], files: Attachment[]): void | Promise<boolean>;
   onStop(): void;
@@ -69,6 +72,7 @@ export function Composer(props: {
 }) {
   const { status } = props;
   const [value, setValue] = useState(props.initialDraft);
+  const [prevDraftKey, setPrevDraftKey] = useState(props.draftKey);
   const [images, setImages] = useState<{ mimeType: string; data: string }[]>([]);
   // Files attached by the button or by dropping them here: each goes to the agent as a file to read
   const attached = useAttachments(props.bridge, setImages, images.length, props.projectId);
@@ -86,8 +90,26 @@ export function Composer(props: {
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDraft = useRef<string | null>(null);
+  const dirty = useRef(false);
+  const committedKey = useRef(props.draftKey);
+  const prevEffectKey = useRef(props.draftKey);
   const onDraftRef = useRef(props.onDraft);
-  onDraftRef.current = props.onDraft;
+  const onDraftChangeRef = useRef(props.onDraftChange);
+  // Keep previous key's callbacks intact until the draftKey effect cleanup flushes any pending draft
+  if (committedKey.current === props.draftKey) {
+    onDraftRef.current = props.onDraft;
+    onDraftChangeRef.current = props.onDraftChange;
+  }
+  const clearAttachedRef = useRef(attached.clear);
+  clearAttachedRef.current = attached.clear;
+
+  if (props.draftKey !== prevDraftKey) {
+    setPrevDraftKey(props.draftKey);
+    setValue(props.initialDraft);
+    setImages([]);
+    setSuggest(undefined);
+    setWays(false);
+  }
 
   const flushDraft = (override?: string) => {
     if (draftTimer.current !== null) {
@@ -96,10 +118,12 @@ export function Composer(props: {
     }
     if (override !== undefined) {
       pendingDraft.current = null;
+      onDraftChangeRef.current?.(override);
       onDraftRef.current(override);
     } else if (pendingDraft.current !== null) {
       const text = pendingDraft.current;
       pendingDraft.current = null;
+      onDraftChangeRef.current?.(text);
       onDraftRef.current(text);
     }
   };
@@ -113,21 +137,44 @@ export function Composer(props: {
       if (pendingDraft.current !== null) {
         const latest = pendingDraft.current;
         pendingDraft.current = null;
+        onDraftChangeRef.current?.(latest);
         onDraftRef.current(latest);
       }
     }, 350);
   };
+  const updateDraft = (text: string) => {
+    dirty.current = true;
+    onDraftChangeRef.current?.(text);
+    scheduleDraft(text);
+  };
   useEffect(() => {
+    if (prevEffectKey.current !== props.draftKey) {
+      prevEffectKey.current = props.draftKey;
+      clearAttachedRef.current();
+    }
+    committedKey.current = props.draftKey;
+    onDraftRef.current = props.onDraft;
+    onDraftChangeRef.current = props.onDraftChange;
+    dirty.current = false;
+    pendingDraft.current = null;
     return () => {
       flushDraft();
       if (searchTimer.current !== null) {
         clearTimeout(searchTimer.current);
+        searchTimer.current = null;
       }
     };
-  }, []);
+  }, [props.draftKey]);
+
+  // Hydrate delayed transcript drafts unless the user has already typed or sent in this draftKey
+  useEffect(() => {
+    if (!dirty.current) {
+      setValue(props.initialDraft);
+    }
+  }, [props.initialDraft, props.draftKey]);
 
   // Up and Down go back through what the owner said before, as a terminal does
-  const recall = useRecall(props.bridge, value, (text) => (setValue(text), scheduleDraft(text), setSuggest(undefined)));
+  const recall = useRecall(props.bridge, value, (text) => (setValue(text), updateDraft(text), setSuggest(undefined)));
 
   // (the options close on a click anywhere else, or Escape: the owner, 2026-11-27)
   const who = useRef<HTMLDetailsElement>(null);
@@ -151,14 +198,18 @@ export function Composer(props: {
       return;
     }
     setValue(props.put.text);
-    scheduleDraft(props.put.text);
+    updateDraft(props.put.text);
     const area = input.current;
     area?.focus();
     area?.setSelectionRange(props.put.text.length, props.put.text.length);
   }, [props.put?.at]);
 
   useEffect(() => {
-    void props.bridge.request('agents.list', {}).then((answer) => answer.ok && setAgents(answer.value.map((agent) => agent.name)));
+    let active = true;
+    void props.bridge.request('agents.list', {}).then((answer) => active && answer.ok && setAgents(answer.value.map((agent) => agent.name)));
+    return () => {
+      active = false;
+    };
   }, [props.bridge]);
 
   // Grows with its content, up to a third of the view
@@ -173,7 +224,7 @@ export function Composer(props: {
   const change = (next: string, caret: number) => {
     recall.typed();
     setValue(next);
-    scheduleDraft(next);
+    updateDraft(next);
     // A trigger counts at the start or after a space, and runs until the caret with no space in it
     const before = next.slice(0, caret);
     const match = /(^|\s)([@#])([^\s@#]*)$/.exec(before);
@@ -217,7 +268,7 @@ export function Composer(props: {
     const inserted = suggest.trigger === '@' ? `@${choice} ` : `${choice} `;
     const next = value.slice(0, suggest.at) + inserted + value.slice(suggest.at + 1 + suggest.query.length);
     setValue(next);
-    scheduleDraft(next);
+    updateDraft(next);
     setSuggest(undefined);
     requestAnimationFrame(() => {
       input.current?.focus();
@@ -245,6 +296,7 @@ export function Composer(props: {
       .then((ok) => {
         if (ok === false) {
           // (anything typed or attached since is kept too: the refused message goes back in front of it)
+          dirty.current = true;
           setValue((current) => {
             const merged = current.trim() ? `${kept.value}\n${current}` : kept.value;
             flushDraft(merged);
@@ -254,6 +306,7 @@ export function Composer(props: {
           setFiles((current) => [...kept.files, ...current.filter((file) => !kept.files.some((other) => other.path === file.path))]);
         }
       });
+    dirty.current = true;
     setValue('');
     setImages([]);
     attached.clear();
