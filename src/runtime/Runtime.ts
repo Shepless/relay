@@ -675,7 +675,7 @@ export class Runtime {
           return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
         })();
         const askOnly = !readOnly && (wanted?.access === 'ask' || (wanted?.access === undefined && deps.permissions?.() === 'ask'));
-        const effectiveLaunch = session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && (readOnly || askOnly) ? isolateAntigravityReadOnly(launch, deps.antigravitySettings) : launch;
+        const effectiveLaunch = session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && (readOnly || askOnly) ? isolateAntigravityReadOnly(launch, deps.antigravitySettings, { readOnly }) : launch;
         return new AcpAdapter({
           sessionId: session.id,
           launch: { ...effectiveLaunch, env: this.agentEnv(session, effectiveLaunch.env) },

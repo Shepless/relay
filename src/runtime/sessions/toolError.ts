@@ -48,6 +48,6 @@ export function carryOnAsk(why: CarryOn, asked: string, refused?: string): strin
   const detail =
     why === 'tool_error'
       ? 'Steps that were under way when it happened may not have run: check before you rely on them.'
-      : `Relay refused${refused ? ` "${refused}"` : ' it'} because this chat may only look: it never changes files and runs only commands that plainly read. That is Relay's rule, not the user saying no, and it is not an error. Do the same with a plain read (cat, head, grep, ls, sed -n) or with Relay's own tools, or leave it out, and answer the user.`;
+      : `Relay refused${refused ? ` "${refused}"` : ' it'} because this chat may only look: it never changes files and runs only commands that plainly read. That is Relay's rule, not the user saying no, and it is not an error. Use your built-in file reader (read_file) or a plain read (cat, head, grep, ls, sed -n) or Relay's own tools, or leave it out, and answer the user.`;
   return [head, '', detail, ...(asked.trim() ? ['', 'What you were asked:', '', asked.trim()] : [])].join('\n');
 }

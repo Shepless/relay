@@ -1,8 +1,21 @@
 import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ANTIGRAVITY_READ_ONLY_CLI_DIR, antigravityReadOnlySettingsPath, antigravityToolPermission, canIsolateAntigravityReadOnly, ensureAntigravityReadOnlySettings, isolateAntigravityReadOnly } from './antigravitySettings';
+import {
+  ANTIGRAVITY_HOOK_KEY,
+  ANTIGRAVITY_READ_ONLY_CLI_DIR,
+  ANTIGRAVITY_READ_ONLY_ENV,
+  antigravityHooksPath,
+  antigravityReadOnlyGuardPath,
+  antigravityReadOnlySettingsPath,
+  antigravityToolPermission,
+  canIsolateAntigravityReadOnly,
+  ensureAntigravityReadOnlyHook,
+  ensureAntigravityReadOnlySettings,
+  isolateAntigravityReadOnly,
+} from './antigravitySettings';
 
 suite('Antigravity read-only isolation', () => {
   test('isolates standard agy acp launches to relay-read-only/settings.json without touching the owner settings file', () => {
@@ -28,12 +41,77 @@ suite('Antigravity read-only isolation', () => {
 
       const isolated = isolateAntigravityReadOnly({ command: 'agy', args: ['acp'] }, ownerSettings);
       assert.deepEqual(isolated.args, ['acp', '--cli_dir_name', ANTIGRAVITY_READ_ONLY_CLI_DIR]);
+      assert.equal(isolated.env?.[ANTIGRAVITY_READ_ONLY_ENV], undefined, 'ask-only isolation does not set RELAY_READ_ONLY');
 
       // Non-agy launches are returned unchanged
       const custom = { command: 'node', args: ['wrapper.js'] };
       assert.strictEqual(isolateAntigravityReadOnly(custom, ownerSettings), custom);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('registers a RELAY_READ_ONLY-gated PreToolUse hook preserving user hooks and denying mutating tools in-turn', () => {
+    const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-agy-gemini-'));
+    try {
+      const cliDir = path.join(geminiRoot, 'antigravity-cli');
+      const configDir = path.join(geminiRoot, 'config');
+      fs.mkdirSync(cliDir, { recursive: true });
+      fs.mkdirSync(configDir, { recursive: true });
+      const ownerSettings = path.join(cliDir, 'settings.json');
+      const hooksFile = path.join(configDir, 'hooks.json');
+      fs.writeFileSync(ownerSettings, JSON.stringify({ toolPermission: 'always-proceed' }));
+      fs.writeFileSync(hooksFile, JSON.stringify({ 'user-custom-hook': { PostToolUse: [] } }, null, 2));
+
+      assert.equal(antigravityHooksPath(ownerSettings), hooksFile);
+      assert.equal(ensureAntigravityReadOnlyHook(ownerSettings), true);
+
+      const isolated = isolateAntigravityReadOnly({ command: 'agy', args: ['acp'] }, ownerSettings, { readOnly: true });
+      assert.deepEqual(isolated.args, ['acp', '--cli_dir_name', ANTIGRAVITY_READ_ONLY_CLI_DIR]);
+      assert.equal(isolated.env?.[ANTIGRAVITY_READ_ONLY_ENV], '1');
+
+      const hooks = JSON.parse(fs.readFileSync(hooksFile, 'utf8')) as Record<string, { PreToolUse?: { matcher: string; hooks: { command: string }[] }[] }>;
+      assert.ok(hooks['user-custom-hook'], 'existing user hooks are preserved untouched');
+      const relayHookCmd = hooks[ANTIGRAVITY_HOOK_KEY]?.PreToolUse?.[0]?.hooks?.[0]?.command;
+      assert.ok(relayHookCmd, 'relay-read-only PreToolUse hook is registered');
+      assert.ok(fs.existsSync(antigravityReadOnlyGuardPath(ownerSettings)));
+
+      const runHook = (payload: unknown, readOnlyEnv: boolean) => {
+        const env = { ...process.env };
+        if (readOnlyEnv) {
+          env[ANTIGRAVITY_READ_ONLY_ENV] = '1';
+        } else {
+          delete env[ANTIGRAVITY_READ_ONLY_ENV];
+        }
+        const out = execFileSync('sh', ['-c', relayHookCmd], {
+          input: JSON.stringify(payload),
+          encoding: 'utf8',
+          env,
+        });
+        return JSON.parse(out) as { decision?: string; reason?: string };
+      };
+
+      // Without RELAY_READ_ONLY=1 (normal CLI or Coder): instant no-op even on write/node commands
+      assert.deepEqual(runHook({ toolCall: { name: 'write_file', args: { Path: 'x.txt' } } }, false), {});
+      assert.deepEqual(runHook({ toolCall: { name: 'run_command', args: { CommandLine: 'node -e "1+1"' } } }, false), {});
+
+      // With RELAY_READ_ONLY=1: denies writes and non-read-only shell commands with actionable in-turn reason
+      const writeDeny = runHook({ toolCall: { name: 'edit_file', args: { Path: 'x.txt' } } }, true);
+      assert.equal(writeDeny.decision, 'deny');
+      assert.match(writeDeny.reason ?? '', /read-only/i);
+
+      for (const badCmd of ['node -e "console.log(1)"', 'python3 script.py', 'echo hi > out.txt', 'rm -rf tmp', 'cat $(which ls)', 'sed -i "s/a/b/" f']) {
+        const res = runHook({ toolCall: { name: 'run_command', args: { CommandLine: badCmd } } }, true);
+        assert.equal(res.decision, 'deny', `expected deny for: ${badCmd}`);
+        assert.match(res.reason ?? '', /read_file/i);
+      }
+
+      // With RELAY_READ_ONLY=1: allows plain read commands (passes through to ACP)
+      for (const okCmd of ['ls -la', 'cat package.json', 'ls scripts/ 2>/dev/null', 'git status', 'git log -n 5 --oneline', 'docker compose ps']) {
+        assert.deepEqual(runHook({ toolCall: { name: 'run_command', args: { CommandLine: okCmd } } }, true), {}, `expected allow for: ${okCmd}`);
+      }
+    } finally {
+      fs.rmSync(geminiRoot, { recursive: true, force: true });
     }
   });
 });

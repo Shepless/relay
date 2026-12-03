@@ -2261,7 +2261,9 @@ export class SessionManager {
       return;
     }
     const opening = items.find((item) => item.kind === 'user_message');
-    const again = opening?.payload.carryOn !== undefined;
+    const carryCount = opening?.payload.carryOn !== undefined ? (typeof opening.payload.carryOnCount === 'number' ? opening.payload.carryOnCount : 1) : 0;
+    const progressed = items.some((item) => item.kind === 'tool_call' && (!refused || item.ordinal < refused.ordinal) && item.payload.status !== 'failed' && item.payload.status !== 'rejected');
+    const again = why === 'tool_error' ? carryCount >= 1 : carryCount >= 3 || (carryCount >= 1 && !progressed);
     const waits = !!session.dispatchId || journal.queuedTurns(sessionId).length > 0 || this.openQuestions(sessionId).some(ownQuestion);
     const outcome: CarryOnOutcome = again ? 'again' : waits ? 'said' : 'carried';
     journal.upsertItem({ sessionId, turnId: turn.id, itemId: `${turn.id}:carry-on`, kind: 'notice', payload: { noticeKind: 'carry_on', why, outcome, text: carryOnSaid(why, session.agentName, toolNameOf(session), outcome) } });
@@ -2274,7 +2276,7 @@ export class SessionManager {
     const step = typeof refused?.payload.command === 'string' ? refused.payload.command : typeof refused?.payload.title === 'string' ? refused.payload.title : undefined;
     const carried = journal.createTurn({ sessionId, source: 'system' });
     if (carried.ok) {
-      journal.upsertItem({ sessionId, turnId: carried.value.id, kind: 'user_message', payload: { source: 'system', from: 'Relay', carryOn: why, text: carryOnAsk(why, asked, step) } });
+      journal.upsertItem({ sessionId, turnId: carried.value.id, kind: 'user_message', payload: { source: 'system', from: 'Relay', carryOn: why, carryOnCount: carryCount + 1, text: carryOnAsk(why, asked, step) } });
     }
   }
 
