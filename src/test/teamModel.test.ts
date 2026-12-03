@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { loadAgentDefinitions } from '../team/AgentDefinitions';
 import { buildTeam, readAgentForEdit, removeAgent, saveAgent, type TeamPlaces } from '../team/TeamModel';
 
 suite('Team model: the roster, and edits written back to agent files', () => {
@@ -115,5 +116,152 @@ suite('Team model: the roster, and edits written back to agent files', () => {
     assert.strictEqual(fs.existsSync(shared('Mine')), false);
     // With no project open, nothing can be kept in one
     assert.match(String(saveAgent({ ...places, project: undefined }, { ...fresh, name: 'Probe' })), /Open a project folder first/);
+  });
+
+  test('all agent fields and custom prompts round-trip losslessly across shared, project, and project_change scopes and restart reloads', () => {
+    const fullShared = {
+      description: 'Leads: "complex" work #1',
+      icon: 'compass',
+      agent: 'Antigravity',
+      model: 'gemini-4-carbon',
+      effort: 'xhigh',
+      access: 'asks',
+      fallbacks: 'Claude Code/opus, Antigravity/gemini-4-argon, Claude Code/fable',
+      handoffs: 'Coder, Expert',
+      knowledge: 'architecture, persistence',
+      'max-rounds': '12',
+      default: 'true',
+      'native-subagents': 'false',
+    };
+    const prompt = 'Line one.\n\n## Rules\n- Keep everything.\n- Never drop fallbacks.';
+    ok(saveAgent(places, { name: 'Lead', scope: 'shared', values: fullShared, instructions: prompt }));
+
+    // Re-read editor state and loaded definitions from disk (simulating a server restart)
+    const editShared = ok(readAgentForEdit(places, 'Lead', 'shared'));
+    assert.deepStrictEqual(editShared.own, fullShared);
+    assert.strictEqual(editShared.instructions, prompt);
+
+    // Save again from editShared.own unchanged
+    ok(saveAgent(places, { name: 'Lead', scope: 'shared', values: editShared.own, instructions: editShared.instructions }));
+    const reloadedShared = loadAgentDefinitions([path.join(dir, 'relay', 'agents')]).definitions.get('Lead')!;
+    assert.strictEqual(reloadedShared.description, 'Leads: "complex" work #1');
+    assert.strictEqual(reloadedShared.icon, 'compass');
+    assert.strictEqual(reloadedShared.agent, 'Antigravity');
+    assert.strictEqual(reloadedShared.model, 'gemini-4-carbon');
+    assert.strictEqual(reloadedShared.effort, 'xhigh');
+    assert.strictEqual(reloadedShared.access, 'ask');
+    assert.deepStrictEqual(reloadedShared.fallbacks, ['Claude Code/opus', 'Antigravity/gemini-4-argon', 'Claude Code/fable']);
+    assert.deepStrictEqual(reloadedShared.handoffs, ['Coder', 'Expert']);
+    assert.deepStrictEqual(reloadedShared.knowledge, ['architecture', 'persistence']);
+    assert.strictEqual(reloadedShared.maxRounds, 12);
+    assert.strictEqual(reloadedShared.isDefault, true);
+    assert.strictEqual(reloadedShared.nativeSubagents, false);
+    assert.strictEqual(reloadedShared.instructions, prompt);
+
+    // Project-scoped agent round-trips all fields
+    const projectValues = {
+      description: 'Project specialist',
+      icon: 'beaker',
+      agent: 'Claude Code',
+      model: 'sonnet',
+      effort: 'low',
+      access: 'auto',
+      fallbacks: 'Antigravity/gemini-4-hydrogen, Claude Code/haiku',
+      handoffs: 'Lead',
+      knowledge: 'db',
+      'max-rounds': '4',
+      default: 'false',
+      'native-subagents': 'true',
+    };
+    ok(saveAgent(places, { name: 'Specialist', scope: 'project', values: projectValues, instructions: 'Run migrations carefully.', isNew: true }));
+    const editProject = ok(readAgentForEdit(places, 'Specialist', 'project'));
+    assert.deepStrictEqual(editProject.own, projectValues);
+    assert.strictEqual(editProject.instructions, 'Run migrations carefully.');
+
+    // Project override (project_change) overrides all fields cleanly and preserves inherited base
+    const overrideValues = {
+      model: 'opus',
+      effort: 'high',
+      access: 'read-only',
+      fallbacks: 'Antigravity/gemini-4-carbon',
+      handoffs: 'Specialist',
+      knowledge: 'security',
+      'max-rounds': '8',
+      default: 'false',
+      'native-subagents': 'true',
+    };
+    ok(saveAgent(places, { name: 'Lead', scope: 'project_change', values: overrideValues, instructions: 'Project addendum.' }));
+    const editOverride = ok(readAgentForEdit(places, 'Lead', 'project_change'));
+    assert.deepStrictEqual(editOverride.own, overrideValues);
+    assert.strictEqual(editOverride.instructions, 'Project addendum.');
+    assert.strictEqual(editOverride.baseInstructions, prompt);
+
+    const team = buildTeam(places);
+    const mergedLead = team.agents.find((a) => a.name === 'Lead')!;
+    assert.strictEqual(mergedLead.model, 'opus');
+    assert.strictEqual(mergedLead.effort, 'high');
+    assert.strictEqual(mergedLead.access, 'read');
+    assert.strictEqual(mergedLead.readOnly, true);
+    assert.deepStrictEqual(mergedLead.fallbacks, ['Antigravity/gemini-4-carbon']);
+    assert.deepStrictEqual(mergedLead.handoffs, ['Coder', 'Expert', 'Specialist']);
+    assert.deepStrictEqual(mergedLead.knowledge, ['architecture', 'persistence', 'security']);
+    assert.strictEqual(mergedLead.maxRounds, 8);
+    assert.strictEqual(mergedLead.isDefault, false);
+    assert.strictEqual(mergedLead.nativeSubagents, true);
+    assert.strictEqual(mergedLead.source, 'project_change');
+  });
+
+  test('access aliases normalize, clearing shared read-only succeeds despite a project override, and multi-line YAML lists survive saveAgent', () => {
+    write(shared('Researcher'), '---\nname: Researcher\nagent: Antigravity\nread-only: true\nfallbacks:\n  - Claude Code/fable\n  - Antigravity/gemini-4-argon\n---\nResearch.\n');
+    write(project('Researcher'), '---\nextends: Researcher\naccess: auto\n---\n');
+
+    // Clearing read-only on shared Researcher works even though project override has access: auto
+    ok(saveAgent(places, { name: 'Researcher', scope: 'shared', values: { agent: 'Antigravity', access: '', fallbacks: ok(readAgentForEdit(places, 'Researcher', 'shared')).own.fallbacks }, instructions: 'Research.' }));
+    const sharedText = fs.readFileSync(shared('Researcher'), 'utf8');
+    assert.doesNotMatch(sharedText, /read-only|access:/);
+    assert.match(sharedText, /fallbacks: \[Claude Code\/fable, Antigravity\/gemini-4-argon\]/);
+
+    // Alias access words ("read", "ask") normalize cleanly through readAgentForEdit -> saveAgent
+    write(shared('Helper'), '---\nagent: Claude Code\naccess: ask\n---\nHelp.\n');
+    const helperEdit = ok(readAgentForEdit(places, 'Helper', 'shared'));
+    assert.strictEqual(helperEdit.own.access, 'asks');
+    ok(saveAgent(places, { name: 'Helper', scope: 'shared', values: { ...helperEdit.own, access: 'read' }, instructions: 'Help.' }));
+    assert.match(fs.readFileSync(shared('Helper'), 'utf8'), /^access: read-only$/m);
+
+    // Refuses saving project scope over a project_change file (and vice versa)
+    assert.match(String(saveAgent(places, { name: 'Researcher', scope: 'project', values: { agent: 'Antigravity' }, instructions: '' })), /change to a shared agent/);
+    assert.match(String(saveAgent(places, { name: 'Expert', scope: 'project_change', values: {}, instructions: '' })), /no shared agent called Expert/);
+  });
+
+  test('bracketed fallback model IDs round-trip losslessly and named extends agents inherit their runner when saved without agent:', () => {
+    const bracketValues = {
+      agent: 'Claude Code',
+      model: 'opus[1m]',
+      fallbacks: 'Claude Code/opus[1m], Antigravity/gemini-4-argon',
+    };
+    ok(saveAgent(places, { name: 'Lead', scope: 'shared', values: bracketValues, instructions: 'Lead.' }));
+    const edit = ok(readAgentForEdit(places, 'Lead', 'shared'));
+    assert.strictEqual(edit.own.fallbacks, 'Claude Code/opus[1m], Antigravity/gemini-4-argon');
+    const reloaded = loadAgentDefinitions([path.join(dir, 'relay', 'agents')]).definitions.get('Lead')!;
+    assert.deepStrictEqual(reloaded.fallbacks, ['Claude Code/opus[1m]', 'Antigravity/gemini-4-argon']);
+
+    // Multi-line YAML fallback with brackets survives saveAgent too
+    write(shared('Multi'), '---\nname: Multi\nagent: Claude Code\nfallbacks:\n  - Claude Code/opus[1m]\n  - Antigravity/gemini-4-carbon\n---\nMulti.\n');
+    const multiEdit = ok(readAgentForEdit(places, 'Multi', 'shared'));
+    assert.strictEqual(multiEdit.own.fallbacks, 'Claude Code/opus[1m], Antigravity/gemini-4-carbon');
+    ok(saveAgent(places, { name: 'Multi', scope: 'shared', values: multiEdit.own, instructions: 'Multi.' }));
+    assert.deepStrictEqual(loadAgentDefinitions([path.join(dir, 'relay', 'agents')]).definitions.get('Multi')?.fallbacks, ['Claude Code/opus[1m]', 'Antigravity/gemini-4-carbon']);
+
+    // Named extends agent (e.g. Quant-Reviewer extending shared Reviewer) inherits runner when saved without values.agent
+    write(shared('Reviewer'), '---\nname: Reviewer\nagent: Antigravity\nread-only: true\n---\nReview.\n');
+    write(project('Quant-Reviewer'), '---\nname: Quant-Reviewer\nextends: Reviewer\nmodel: gemini-4-carbon\n---\nCheck math.\n');
+    const quantEdit = ok(readAgentForEdit(places, 'Quant-Reviewer', 'project'));
+    assert.strictEqual(quantEdit.own.agent, undefined);
+    ok(saveAgent(places, { name: 'Quant-Reviewer', scope: 'project', values: { ...quantEdit.own, model: 'gemini-4-argon' }, instructions: 'Check math carefully.' }));
+    const quant = loadAgentDefinitions([path.join(dir, 'relay', 'agents'), path.join(dir, 'ws', '.relay', 'agents')]).definitions.get('Quant-Reviewer')!;
+    assert.strictEqual(quant.agent, 'Antigravity');
+    assert.strictEqual(quant.model, 'gemini-4-argon');
+    assert.strictEqual(quant.readOnly, true);
+    assert.strictEqual(quant.instructions, 'Review.\n\nCheck math carefully.');
   });
 });

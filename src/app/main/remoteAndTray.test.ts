@@ -4,11 +4,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { buildMdnsQueryPacket, buildMdnsResponsePacket, parseMdnsResponsePacket } from '../../server/mdns';
+import { moveRecordsOutOfProject, recordsImported } from '../engine/records';
 import {
   appendHandoverChunk,
+  createProjectHandoverArchive,
   detectHandoverEnvFiles,
   exportProjectHandover,
+  extractProjectHandoverArchive,
   importProjectHandover,
+  isSafeHandoverAgentKey,
   isSafeHandoverArchiveEntry,
   stagedHandoverPath,
   type HandoverArchiveFormat,
@@ -308,6 +312,88 @@ suite('Phase 3 — Dual-Mode Electron, mDNS Discovery, Atomic Handover & Menu Ba
       assert.equal(runState, 'stopped');
       assert.equal(fs.readFileSync(path.join(dstProj, '.env'), 'utf8'), 'API_KEY=secret123\n');
       assert.equal(fs.statSync(path.join(dstProj, '.env')).mode & 0o777, 0o600);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('handover export/import preserves custom agents, extends overrides, settings.json, and symlinked agents without letting stale .relay/ overwrite them', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-handover-agents-'));
+    try {
+      const srcProj = path.join(tmp, 'src-repo');
+      const srcHome = path.join(tmp, 'src-home');
+      const dstRoot = path.join(tmp, 'dst-dev');
+      const dstProj = path.join(dstRoot, 'relay');
+      const dstHome = path.join(tmp, 'dst-home');
+      const sharedAgentSource = path.join(tmp, 'shared-agent-source.agent.md');
+      fs.mkdirSync(srcProj, { recursive: true });
+      fs.mkdirSync(path.join(srcHome, 'records', 'agents'), { recursive: true });
+      fs.mkdirSync(dstProj, { recursive: true });
+
+      const customAgent = '---\nname: Custom\nagent: Claude Code\nmodel: opus\n---\nHanded-over custom agent.\n';
+      const leadOverride = '---\nextends: Lead\neffort: high\n---\nHanded-over lead override.\n';
+      const linkedAgent = '---\nname: Linked\nagent: Antigravity\n---\nLinked agent.\n';
+      fs.writeFileSync(sharedAgentSource, linkedAgent);
+      fs.writeFileSync(path.join(srcHome, 'relay.db'), 'SQLITE-BYTES');
+      fs.writeFileSync(path.join(srcHome, 'records', 'settings.json'), '{"release.byItself":true}\n');
+      fs.writeFileSync(path.join(srcHome, 'records', 'agents', 'Custom.agent.md'), customAgent);
+      fs.writeFileSync(path.join(srcHome, 'records', 'agents', 'Lead.agent.md'), leadOverride);
+      fs.symlinkSync(sharedAgentSource, path.join(srcHome, 'records', 'agents', 'Linked.agent.md'));
+
+      // 1. Inline bundle export/import preserves agents/*.agent.md + settings.json and rejects traversal keys
+      const bundle = await exportProjectHandover({ id: 'p1', name: 'relay', root: srcProj, addedAt: 1 }, srcHome);
+      assert.equal(bundle.records['settings.json'], '{"release.byItself":true}\n');
+      assert.equal(bundle.records['agents/Custom.agent.md'], customAgent);
+      assert.equal(bundle.records['agents/Lead.agent.md'], leadOverride);
+      assert.equal(bundle.records['agents/Linked.agent.md'], linkedAgent);
+      assert.equal(isSafeHandoverAgentKey('agents/Custom.agent.md'), true);
+      assert.equal(isSafeHandoverAgentKey('agents/../evil.agent.md'), false);
+      assert.equal(isSafeHandoverAgentKey('agents/sub/Custom.agent.md'), false);
+
+      bundle.project.remoteUrl = 'https://github.com/Shepless/relay.git';
+      const badBundle = { ...bundle, records: { ...bundle.records, 'agents/../evil.agent.md': 'bad' } };
+      const rejected = await importProjectHandover({
+        bundle: badBundle,
+        projectsRoot: dstRoot,
+        resolveProjectHome: () => dstHome,
+      });
+      assert.equal(rejected.ok, false);
+      assert.match(rejected.error, /Disallowed path in handover records/);
+
+      // Seed cloned repo with an older .relay/ directory that must NOT overwrite handed-over agents on engine start
+      spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dstProj });
+      spawnSync('git', ['config', 'user.email', 'owner@example.com'], { cwd: dstProj });
+      spawnSync('git', ['config', 'user.name', 'Owner'], { cwd: dstProj });
+      fs.mkdirSync(path.join(dstProj, '.relay', 'agents'), { recursive: true });
+      fs.writeFileSync(path.join(dstProj, '.relay', 'agents', 'Custom.agent.md'), '---\nname: Custom\nagent: Claude Code\nmodel: sonnet\n---\nStale branch agent.\n');
+      spawnSync('git', ['add', '-A'], { cwd: dstProj });
+      spawnSync('git', ['commit', '-q', '-m', 'stale .relay'], { cwd: dstProj });
+
+      const imported = await importProjectHandover({
+        bundle,
+        projectsRoot: dstRoot,
+        resolveProjectHome: () => dstHome,
+      });
+      assert.equal(imported.ok, true);
+      const dstRecords = path.join(dstHome, 'records');
+      assert.equal(recordsImported(dstRecords), true, 'handover import commits records so engine start does not re-import stale .relay/');
+      assert.equal(fs.readFileSync(path.join(dstRecords, 'agents', 'Custom.agent.md'), 'utf8'), customAgent);
+      assert.equal(fs.readFileSync(path.join(dstRecords, 'agents', 'Lead.agent.md'), 'utf8'), leadOverride);
+      assert.equal(fs.readFileSync(path.join(dstRecords, 'settings.json'), 'utf8'), '{"release.byItself":true}\n');
+
+      // Subsequent engine start calls moveRecordsOutOfProject: handed-over Custom.agent.md stays intact
+      const moved = moveRecordsOutOfProject(dstProj, dstRecords);
+      assert.equal(moved.moved, true);
+      assert.equal(fs.readFileSync(path.join(dstRecords, 'agents', 'Custom.agent.md'), 'utf8'), customAgent);
+
+      // 2. Archive handover dereferences symlinked agents cleanly instead of failing with disallowed entry type (l)
+      const archivePath = path.join(tmp, 'handover.tar.gz');
+      assert.equal(await createProjectHandoverArchive(srcHome, archivePath, { includeBlobs: false }), true);
+      const archiveDst = path.join(tmp, 'archive-dst');
+      const extracted = await extractProjectHandoverArchive(archivePath, archiveDst);
+      assert.equal(extracted.ok, true, !extracted.ok ? extracted.error : '');
+      assert.equal(fs.lstatSync(path.join(archiveDst, 'records', 'agents', 'Linked.agent.md')).isSymbolicLink(), false);
+      assert.equal(fs.readFileSync(path.join(archiveDst, 'records', 'agents', 'Linked.agent.md'), 'utf8'), linkedAgent);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

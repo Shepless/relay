@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
 import { canonicalProjectRoot, type ProjectEntry } from '../app/projectList';
+import { commitRecords, ensureRecordsRepo, recordsImported } from '../app/engine/records';
 import { parseGitHubCloneTarget } from './projectsFs';
 
 const execFileAsync = promisify(execFile);
@@ -30,13 +31,22 @@ export interface ProjectHandoverBundle {
   envFiles?: Record<string, string>;
 }
 
-const HANDOVER_RECORD_FILES = ['run.json', 'rules.md', 'worktrees.json', 'release.json'] as const;
+const HANDOVER_RECORD_FILES = ['run.json', 'rules.md', 'worktrees.json', 'release.json', 'settings.json'] as const;
 export const HANDOVER_ENV_FILES = ['.env', '.env.local'] as const;
 const MAX_ENV_FILE_BYTES = 64 * 1024;
 export const MAX_HANDOVER_CHUNK_BYTES = 24 * 1024 * 1024;
 const MAX_HANDOVER_TOTAL_GZ_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB compressed cap for large blob folders
 const UPLOAD_ID_RE = /^[a-f0-9]{16,64}$/;
 const ARCHIVE_ALLOWED_TOP = new Set(['relay.db', 'records', 'blobs']);
+
+/** Validates an inline handover record key for an agent file (`agents/<Name>.agent.md`), rejecting traversal. */
+export function isSafeHandoverAgentKey(key: string): boolean {
+  if (!key || key.includes('\0') || key.includes('\\') || key.startsWith('/')) {
+    return false;
+  }
+  const m = /^agents\/([^/]+)\.agent\.md$/i.exec(key);
+  return !!m && m[1] !== '.' && m[1] !== '..' && !m[1].includes('..');
+}
 
 export function isValidHandoverUploadId(id: string): boolean {
   return UPLOAD_ID_RE.test(id);
@@ -199,8 +209,9 @@ export async function createProjectHandoverArchive(
     return false;
   }
   // COPYFILE_DISABLE=1 stops macOS bsdtar from emitting AppleDouble `._*` sidecar entries;
-  // GZIP=-1 uses fast compression (3-4x faster on already-compressed PNG/JPG blobs).
-  await execFileAsync('tar', ['-czf', archivePath, '-C', pHome, ...entries], {
+  // GZIP=-1 uses fast compression (3-4x faster on already-compressed PNG/JPG blobs);
+  // -h dereferences valid symlinks (e.g. symlinked custom agents) so extraction never sees disallowed `l` entries.
+  await execFileAsync('tar', ['-chzf', archivePath, '-C', pHome, ...entries], {
     timeout: 300_000,
     maxBuffer: 8 * 1024 * 1024,
     signal: opts?.signal,
@@ -460,6 +471,30 @@ export async function exportProjectHandover(
         }
       }
     }
+    const agentsDir = path.join(recordsDir, 'agents');
+    if (fs.existsSync(agentsDir)) {
+      try {
+        for (const name of fs.readdirSync(agentsDir)) {
+          if (!name.toLowerCase().endsWith('.agent.md')) {
+            continue;
+          }
+          const key = `agents/${name}`;
+          if (!isSafeHandoverAgentKey(key)) {
+            continue;
+          }
+          const file = path.join(agentsDir, name);
+          try {
+            if (fs.statSync(file).isFile()) {
+              records[key] = fs.readFileSync(file, 'utf8');
+            }
+          } catch {
+            // skip unreadable or dangling symlink
+          }
+        }
+      } catch {
+        // skip unreadable agents directory
+      }
+    }
   }
 
   let envFiles: Record<string, string> | undefined;
@@ -536,6 +571,13 @@ export async function importProjectHandover(opts: {
     if (opts.stagedDbGzPath && !fs.existsSync(opts.stagedDbGzPath)) {
       return { ok: false, error: 'Staged handover upload was not found on server.' };
     }
+    if (opts.archiveFormat !== 'project-tar-gz' && opts.bundle.records && typeof opts.bundle.records === 'object') {
+      for (const key of Object.keys(opts.bundle.records)) {
+        if ((key.startsWith('agents/') || key.includes('..') || key.includes('/') || key.includes('\\') || key.includes('\0')) && !isSafeHandoverAgentKey(key)) {
+          return { ok: false, error: `Disallowed path in handover records: ${key}` };
+        }
+      }
+    }
 
     fs.mkdirSync(opts.projectsRoot, { recursive: true });
     const targetDir = path.join(opts.projectsRoot, parsed.folderName);
@@ -611,14 +653,37 @@ export async function importProjectHandover(opts: {
     }
 
     // Legacy inline records fallback (when not using project-tar-gz)
+    const recordsDir = path.join(pHome, 'records');
     if (opts.archiveFormat !== 'project-tar-gz' && opts.bundle.records && typeof opts.bundle.records === 'object') {
-      const recordsDir = path.join(pHome, 'records');
       fs.mkdirSync(recordsDir, { recursive: true });
       for (const name of HANDOVER_RECORD_FILES) {
         if (typeof opts.bundle.records[name] === 'string') {
           fs.writeFileSync(path.join(recordsDir, name), opts.bundle.records[name]);
         }
       }
+      const agentsDir = path.resolve(recordsDir, 'agents');
+      for (const [key, content] of Object.entries(opts.bundle.records)) {
+        if (!key.startsWith('agents/') || typeof content !== 'string') {
+          continue;
+        }
+        if (!isSafeHandoverAgentKey(key)) {
+          return { ok: false, error: `Disallowed path in handover records: ${key}` };
+        }
+        const filename = key.slice('agents/'.length);
+        const target = path.resolve(agentsDir, filename);
+        if (path.dirname(target) !== agentsDir) {
+          return { ok: false, error: `Disallowed path in handover records: ${key}` };
+        }
+        fs.mkdirSync(agentsDir, { recursive: true });
+        fs.writeFileSync(target, content);
+      }
+    }
+
+    // Ensure handed-over records have a git commit so moveRecordsOutOfProject treats them as imported
+    // and never overwrites them with an older `.relay/` from the cloned repository.
+    if (fs.existsSync(recordsDir) && !recordsImported(recordsDir)) {
+      ensureRecordsRepo(recordsDir);
+      commitRecords(recordsDir, 'Imported project records from handover');
     }
 
     // Remap absolute Mac paths inside relay.db to canonical destination server paths so roadmaps, slices,

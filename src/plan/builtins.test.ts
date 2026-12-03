@@ -3,8 +3,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { builtinHash, syncBuiltins } from '../config/Builtins';
+import { withShippedAccess } from '../config/agentWords';
 import { loadAgentDefinitions } from '../team/AgentDefinitions';
-import { buildTeam } from '../team/TeamModel';
+import { buildTeam, saveAgent } from '../team/TeamModel';
 
 suite('The built-in team', () => {
   const resources = path.resolve(__dirname, '..', '..', 'resources');
@@ -170,5 +171,155 @@ suite('The built-in team', () => {
     // An agent named by mistake is still said to be missing
     fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), '---\nname: Lead\nagent: Claude Code\nhandoffs: [Coder, Ghost]\ndefault: true\n---\nLead.\n');
     assert.deepEqual(buildTeam({ relay, project, runners: ['Claude Code'], builtins: [] }).agents[0].checks, ['May give work to "Ghost", but there is no agent of that name.']);
+  });
+
+  test('upgrades and restarts preserve every user frontmatter edit (model, fallbacks, effort, access, handoffs, knowledge, max-rounds, native-subagents, default) and custom prompts', () => {
+    const customRes = path.join(tmp, 'resources');
+    const defaults = path.join(customRes, 'team-defaults');
+    fs.mkdirSync(defaults, { recursive: true });
+    const v1Lead = '---\nname: Lead\nagent: Claude Code\nmodel: fable\neffort: medium\nfallbacks: [Antigravity/gemini-4-argon]\nhandoffs: [Coder]\nmax-rounds: 3\ndefault: true\nnative-subagents: false\n---\nShipped Lead v1 instructions.\n';
+    const v1Researcher = '---\nname: Researcher\nagent: Antigravity\nmodel: gemini-4-carbon\nread-only: true\nnative-subagents: false\n---\nShipped Researcher v1 instructions.\n';
+    const v1Coder = '---\nname: Coder\nagent: Claude Code\nmodel: opus\n---\nShipped Coder v1 instructions.\n';
+    fs.writeFileSync(path.join(defaults, 'Lead.agent.md'), v1Lead);
+    fs.writeFileSync(path.join(defaults, 'Researcher.agent.md'), v1Researcher);
+    fs.writeFileSync(path.join(defaults, 'Coder.agent.md'), v1Coder);
+
+    syncBuiltins(customRes, relay);
+
+    // User edits Lead's frontmatter fields via saveAgent (keeping shipped instructions)
+    const places = { relay, runners: ['Claude Code', 'Antigravity'], builtins: [] };
+    const savedLead = saveAgent(places, {
+      name: 'Lead',
+      scope: 'shared',
+      values: {
+        description: 'Custom lead',
+        icon: 'star',
+        agent: 'Antigravity',
+        model: 'gemini-4-carbon',
+        effort: 'high',
+        access: 'auto',
+        fallbacks: 'Claude Code/opus, Antigravity/gemini-4-hydrogen',
+        handoffs: 'Coder, Researcher',
+        knowledge: 'arch, ops',
+        'max-rounds': '7',
+        default: 'false',
+        'native-subagents': 'true',
+      },
+      instructions: 'Shipped Lead v1 instructions.',
+    });
+    assert.notStrictEqual(typeof savedLead, 'string', String(savedLead));
+
+    // User clears Researcher's read-only access ("Relay's usual") and changes model
+    const savedResearcher = saveAgent(places, {
+      name: 'Researcher',
+      scope: 'shared',
+      values: { agent: 'Antigravity', model: 'gemini-4-argon', access: '', 'native-subagents': 'false' },
+      instructions: 'Shipped Researcher v1 instructions.',
+    });
+    assert.notStrictEqual(typeof savedResearcher, 'string', String(savedResearcher));
+
+    // User customizes Coder's prompt AND model
+    const savedCoder = saveAgent(places, {
+      name: 'Coder',
+      scope: 'shared',
+      values: { agent: 'Claude Code', model: 'fable', effort: 'high' },
+      instructions: 'My custom Coder prompt.',
+    });
+    assert.notStrictEqual(typeof savedCoder, 'string', String(savedCoder));
+
+    // Restart on same version: all edits stay intact (Researcher does NOT regain read-only: true)
+    syncBuiltins(customRes, relay);
+    let defs = loadAgentDefinitions([agents()]).definitions;
+    assert.equal(defs.get('Researcher')?.access, undefined);
+    assert.equal(defs.get('Researcher')?.readOnly, false);
+
+    // Upgrade to v2 where all three shipped bodies and Researcher's frontmatter syntax change (read-only: true -> access: read-only)
+    fs.writeFileSync(path.join(defaults, 'Lead.agent.md'), v1Lead.replace('Shipped Lead v1 instructions.', 'Shipped Lead v2 instructions.'));
+    fs.writeFileSync(
+      path.join(defaults, 'Researcher.agent.md'),
+      v1Researcher.replace('read-only: true', 'access: read-only').replace('Shipped Researcher v1 instructions.', 'Shipped Researcher v2 instructions.'),
+    );
+    fs.writeFileSync(path.join(defaults, 'Coder.agent.md'), v1Coder.replace('Shipped Coder v1 instructions.', 'Shipped Coder v2 instructions.'));
+
+    syncBuiltins(customRes, relay);
+    defs = loadAgentDefinitions([agents()]).definitions;
+
+    // Lead kept every edited frontmatter field and got v2 instructions
+    const lead = defs.get('Lead')!;
+    assert.equal(lead.description, 'Custom lead');
+    assert.equal(lead.icon, 'star');
+    assert.equal(lead.agent, 'Antigravity');
+    assert.equal(lead.model, 'gemini-4-carbon');
+    assert.equal(lead.effort, 'high');
+    assert.equal(lead.access, 'auto');
+    assert.deepEqual(lead.fallbacks, ['Claude Code/opus', 'Antigravity/gemini-4-hydrogen']);
+    assert.deepEqual(lead.handoffs, ['Coder', 'Researcher']);
+    assert.deepEqual(lead.knowledge, ['arch', 'ops']);
+    assert.equal(lead.maxRounds, 7);
+    assert.equal(lead.isDefault, false);
+    assert.equal(lead.nativeSubagents, true);
+    assert.equal(lead.instructions, 'Shipped Lead v2 instructions.');
+
+    // Researcher kept cleared access and custom model, and got v2 instructions
+    const researcher = defs.get('Researcher')!;
+    assert.equal(researcher.model, 'gemini-4-argon');
+    assert.equal(researcher.access, undefined);
+    assert.equal(researcher.readOnly, false);
+    assert.equal(researcher.instructions, 'Shipped Researcher v2 instructions.');
+
+    // Coder kept BOTH custom prompt and custom frontmatter
+    const coder = defs.get('Coder')!;
+    assert.equal(coder.model, 'fable');
+    assert.equal(coder.effort, 'high');
+    assert.equal(coder.instructions, 'My custom Coder prompt.');
+  });
+
+  test('custom agents present before install do not block built-ins, and deleted built-ins stay deleted even if all are removed', () => {
+    fs.mkdirSync(agents(), { recursive: true });
+    const customFile = path.join(agents(), 'MyHelper.agent.md');
+    const customText = '---\nname: MyHelper\nagent: Claude Code\n---\nCustom helper.\n';
+    fs.writeFileSync(customFile, customText);
+
+    syncBuiltins(resources, relay);
+    const installed = fs.readdirSync(agents());
+    assert.ok(installed.includes('MyHelper.agent.md'));
+    assert.ok(installed.includes('Lead.agent.md'));
+    assert.equal(fs.readFileSync(customFile, 'utf8'), customText);
+
+    // Deleting every built-in (leaving only custom agent or empty folder) does not resurrect them on restart
+    for (const f of installed) {
+      if (f !== 'MyHelper.agent.md') {
+        fs.rmSync(path.join(agents(), f));
+      }
+    }
+    syncBuiltins(resources, relay);
+    assert.deepEqual(fs.readdirSync(agents()), ['MyHelper.agent.md']);
+
+    fs.rmSync(customFile);
+    syncBuiltins(resources, relay);
+    assert.deepEqual(fs.readdirSync(agents()), []);
+  });
+
+  test('syncBuiltins handles BOM, CRLF, and trailing spaces on frontmatter fences, and withShippedAccess handles CRLF and casing', () => {
+    const crlfShipped = '---\r\nname: Researcher\r\nmodel: gemini-4-carbon\r\nread-only: true\r\n---\r\n';
+    const crlfInstalled = '---\r\nname: Researcher\r\nmodel: gemini-4-argon\r\n---\r\n';
+    assert.equal(withShippedAccess(crlfInstalled, crlfShipped), '---\r\nname: Researcher\r\nmodel: gemini-4-argon\r\nread-only: true\r\n---\r\n');
+    assert.equal(withShippedAccess('---\r\nname: Researcher\r\nAccess: auto\r\n---\r\n', crlfShipped), undefined);
+
+    const customRes = path.join(tmp, 'resources-crlf');
+    const defaults = path.join(customRes, 'team-defaults');
+    fs.mkdirSync(defaults, { recursive: true });
+    const v1 = '---\nname: Lead\nagent: Claude Code\nmodel: fable\n---\nOld body.\n';
+    fs.writeFileSync(path.join(defaults, 'Lead.agent.md'), v1);
+    syncBuiltins(customRes, relay);
+
+    // User edits file with BOM, CRLF, and trailing spaces on closing fence
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), '\uFEFF---\r\nname: Lead\r\nagent: Claude Code\r\nmodel: opus\r\n---   \r\nOld body.\r\n');
+    fs.writeFileSync(path.join(defaults, 'Lead.agent.md'), '---\nname: Lead\nagent: Claude Code\nmodel: fable\n---\nNew body.\n');
+    syncBuiltins(customRes, relay);
+
+    const def = loadAgentDefinitions([agents()]).definitions.get('Lead');
+    assert.equal(def?.model, 'opus');
+    assert.equal(def?.instructions, 'New body.');
   });
 });

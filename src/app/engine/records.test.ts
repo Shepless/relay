@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { loadAgentDefinitions } from '../../team/AgentDefinitions';
 import { loadWorkspaceRoadmap, readSliceSpec } from '../../roadmap/Roadmap';
 import { projectRelative, recordPath, recordsInProject, recordsRoot, useRecordsRoot } from '../../runtime/records';
 import { moveRecordsOutOfProject, RecordsCommitter, removeLeftoverRecords } from './records';
@@ -223,5 +224,50 @@ suite('The app: records kept outside the project', () => {
     assert.strictEqual(git(records, 'log', '-1', '--format=%s|%an').trim(), 'Relay: updated roadmap.md|Relay');
     assert.strictEqual(await committer.commitNow(), false, 'nothing new, nothing committed');
     await committer.stop();
+  });
+
+  test('moving records out preserves custom agents and project overrides, even with .gitignore or symlinks or when records already have a commit', () => {
+    const project = repo(path.join(tmp, 'project'));
+    const sharedDir = path.join(tmp, 'shared-agents');
+    const sharedTeam = path.join(tmp, 'relay-agents');
+    write(path.join(sharedTeam, 'Lead.agent.md'), '---\nname: Lead\nagent: Claude Code\nmodel: fable\n---\nShared lead.\n');
+    write(path.join(sharedDir, 'Linked.agent.md'), '---\nname: Linked\nagent: Antigravity\n---\nLinked agent.\n');
+
+    // Initial move: .relay/ has custom agent, project override, symlinked agent, and a .relay/.gitignore that would ignore *.agent.md
+    write(path.join(project, '.relay', '.gitignore'), 'agents/\n*.agent.md\n');
+    write(path.join(project, '.relay', 'roadmap.md'), '# Roadmap\n');
+    write(path.join(project, '.relay', 'agents', 'Custom.agent.md'), '---\nname: Custom\nagent: Claude Code\nmodel: opus\n---\nCustom instructions.\n');
+    write(path.join(project, '.relay', 'agents', 'Lead.agent.md'), '---\nextends: Lead\neffort: high\n---\nProject lead override.\n');
+    fs.symlinkSync(path.join(sharedDir, 'Linked.agent.md'), path.join(project, '.relay', 'agents', 'Linked.agent.md'));
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'start');
+
+    const records = path.join(tmp, 'records');
+    const moved = moveRecordsOutOfProject(project, records);
+    assert.strictEqual(moved.moved, true);
+    assert.strictEqual(fs.existsSync(path.join(project, '.relay')), false);
+    assert.strictEqual(fs.lstatSync(path.join(records, 'agents', 'Linked.agent.md')).isSymbolicLink(), false, 'symlink was materialized as a real file');
+
+    const loaded = loadAgentDefinitions([sharedTeam, path.join(records, 'agents')]);
+    assert.strictEqual(loaded.errors.length, 0, loaded.errors.join('; '));
+    assert.strictEqual(loaded.definitions.get('Custom')?.model, 'opus');
+    assert.strictEqual(loaded.definitions.get('Linked')?.agent, 'Antigravity');
+    assert.strictEqual(loaded.definitions.get('Lead')?.effort, 'high');
+    assert.match(loaded.definitions.get('Lead')?.instructions ?? '', /Shared lead\.[\s\S]*Project lead override\./);
+
+    // When records already had a commit and .relay/agents/ gains another custom agent, it is restored into records/agents/ (not kept-from-project)
+    write(path.join(project, '.relay', 'agents', 'LateExpert.agent.md'), '---\nname: LateExpert\nagent: Antigravity\n---\nAdded later.\n');
+    const second = moveRecordsOutOfProject(project, records);
+    assert.deepStrictEqual(second, { moved: true, files: 4 });
+    assert.strictEqual(fs.existsSync(path.join(records, 'agents', 'LateExpert.agent.md')), true);
+    assert.strictEqual(fs.existsSync(path.join(records, 'kept-from-project')), false);
+
+    // If an existing agent in records conflicts with a newer one in .relay/, records' copy stays and the newer one is preserved in kept-from-project
+    write(path.join(project, '.relay', 'agents', 'Custom.agent.md'), '---\nname: Custom\nagent: Claude Code\nmodel: sonnet\n---\nNewer external edit.\n');
+    fs.utimesSync(path.join(project, '.relay', 'agents', 'Custom.agent.md'), new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
+    const conflict = removeLeftoverRecords(project, records);
+    assert.deepStrictEqual(conflict, { removed: true, kept: ['agents/Custom.agent.md'] });
+    assert.match(fs.readFileSync(path.join(records, 'agents', 'Custom.agent.md'), 'utf8'), /model: opus/);
+    assert.match(fs.readFileSync(path.join(records, 'kept-from-project', 'agents', 'Custom.agent.md'), 'utf8'), /model: sonnet/);
   });
 });

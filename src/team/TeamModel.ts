@@ -1,7 +1,8 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { EDIT_KEYS, type AgentEdit, type AgentSave, type AgentSource, type EditScope, type Team, type TeamAgent } from '../shared/contracts/team';
-import { AGENT_FILE_KEYS, agentFileText, loadAgentDefinitions, parseList, readRaw, unquote, type AgentDefinition, type RawAgentFile } from './AgentDefinitions';
+import { ACCESS_WORDS, AGENT_FILE_KEYS, agentFileText, loadAgentDefinitions, parseList, readRaw, unquote, type AgentDefinition, type RawAgentFile } from './AgentDefinitions';
 import { recordsRoot } from '../runtime/records';
 
 /**
@@ -141,7 +142,21 @@ const LISTS = new Set(['fallbacks', 'handoffs', 'knowledge']);
 const ownText = (raw: RawAgentFile | undefined): Record<string, string> => ({
   // (a file that still says `read-only: true` is shown as the level it means)
   ...(raw && !unquote(raw.meta.access ?? '') && /^(true|yes|on)$/i.test(unquote(raw.meta['read-only'] ?? '')) ? { access: 'read-only' } : {}),
-  ...Object.fromEntries((EDIT_KEYS as readonly string[]).filter((key) => raw && key in raw.meta && unquote(raw.meta[key]) !== '').map((key) => [key, LISTS.has(key) ? parseList(raw?.meta[key]).join(', ') : unquote(raw?.meta[key] ?? '')])),
+  ...Object.fromEntries(
+    (EDIT_KEYS as readonly string[])
+      .filter((key) => raw && key in raw.meta && unquote(raw.meta[key]) !== '')
+      .map((key) => {
+        const val = unquote(raw?.meta[key] ?? '');
+        if (LISTS.has(key)) {
+          return [key, parseList(raw?.meta[key]).join(', ')];
+        }
+        if (key === 'access') {
+          const level = ACCESS_WORDS[val.toLowerCase()];
+          return [key, level ? ACCESS_FILE[level] : val];
+        }
+        return [key, val];
+      }),
+  ),
 });
 
 /** The file a scope's edit of an agent is kept in, whether or not it exists yet. */
@@ -206,8 +221,16 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
   if (save.scope === 'project_change' && !loadAgentDefinitions([{ dir: sharedDir(places), scope: 'shared' }]).definitions.has(name)) {
     return `There is no shared agent called ${name} to change for this project.`;
   }
+  if (found.raw && save.scope !== 'shared') {
+    const extending = unquote(found.raw.meta.extends ?? '') === name;
+    if ((save.scope === 'project_change') !== extending) {
+      return save.scope === 'project_change' ? `${name} is an agent of this project's own, not a change to a shared one.` : `${name} here is a change to a shared agent, not an agent of its own.`;
+    }
+  }
   const values = Object.fromEntries(Object.entries(save.values).map(([key, value]) => [key.toLowerCase(), value.trim()]));
-  if (save.scope !== 'project_change' && !values.agent) {
+  const baseName = found.raw ? unquote(found.raw.meta.extends ?? '') : '';
+  const inheritedBase = baseName ? known.get(baseName) : undefined;
+  if (save.scope !== 'project_change' && !values.agent && !inheritedBase?.agent) {
     return 'Choose the AI tool this agent runs on.';
   }
   if (values.agent && !places.runners.includes(values.agent)) {
@@ -227,15 +250,17 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
   if (save.scope === 'project_change') {
     meta.extends = name;
   }
-  if (values.access && !['read-only', 'auto', 'asks'].includes(values.access)) {
-    return 'What it may do is one of: read-only, auto, asks.';
-  }
-  // One setting says what the agent may do: the two older ones it replaces leave the file when it is set
   if (values.access) {
+    const level = ACCESS_WORDS[values.access.toLowerCase()];
+    if (!level) {
+      return 'What it may do is one of: read-only, auto, asks.';
+    }
+    meta.access = ACCESS_FILE[level];
+    // One setting says what the agent may do: the two older ones it replaces leave the file when it is set
     meta['read-only'] = '';
     meta.mode = '';
-  } else if (found.raw && unquote(found.raw.meta['read-only'] ?? '') && asText(load(places).definitions.get(name)).access === 'read-only' && save.scope !== 'project_change') {
-    // (the editor showed "read only" from the older key and the user chose Relay's usual instead)
+  } else if (found.raw && /^(true|yes|on)$/i.test(unquote(found.raw.meta['read-only'] ?? ''))) {
+    // (the editor showed "read only" from the older key and the user chose Relay's usual or inherited instead)
     meta['read-only'] = '';
   }
   // (the file's name is the agent's name unless the file says otherwise already)
@@ -248,8 +273,21 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
     }
   }
   try {
-    fs.mkdirSync(nodePath.dirname(found.path), { recursive: true });
-    fs.writeFileSync(found.path, agentFileText(meta, save.instructions));
+    const dir = nodePath.dirname(found.path);
+    fs.mkdirSync(dir, { recursive: true });
+    // Write atomically via a temp file that does not end in `.agent.md` so concurrent readers never see half-written files
+    const tmp = nodePath.join(dir, `.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+    try {
+      fs.writeFileSync(tmp, agentFileText(meta, save.instructions));
+      fs.renameSync(tmp, found.path);
+    } catch (writeError) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // (temp file never created or already gone)
+      }
+      throw writeError;
+    }
   } catch (error) {
     return `Could not save ${name}: ${error instanceof Error ? error.message : String(error)}`;
   }

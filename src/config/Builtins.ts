@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
-import { RETIRED_AGENTS } from '../team/AgentDefinitions';
+import { ACCESS_WORDS, RETIRED_AGENTS, unquote } from '../team/AgentDefinitions';
 import { withShippedAccess } from './agentWords';
 import { rulesTemplate } from '../team/HouseRules';
 import { log } from '../utils/Logger';
@@ -65,8 +65,39 @@ const LEGACY_BUILTIN_BODY_HASHES: Record<string, string[]> = {
 
 /** An agent file split into its front matter block (delimiters included) and its body. */
 export function splitAgentDoc(text: string): { frontMatterBlock: string; body: string } | undefined {
-  const m = /^(---\r?\n[\s\S]*?\r?\n---\r?\n?)([\s\S]*)$/.exec(text);
+  const m = /^(\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$))([\s\S]*)$/.exec(text);
   return m ? { frontMatterBlock: m[1], body: m[2] } : undefined;
+}
+
+/** Canonical shipped access level in a front matter block (`'read' | 'auto' | 'ask' | ''`). */
+function shippedAccessLevel(frontMatterBlock: string): string {
+  const accessMatch = /^[ \t]*access[ \t]*:[ \t]*([^\r\n]*)$/im.exec(frontMatterBlock);
+  if (accessMatch) {
+    const val = unquote(accessMatch[1]).toLowerCase();
+    if (val && ACCESS_WORDS[val]) { return ACCESS_WORDS[val]; }
+  }
+  const readOnlyMatch = /^[ \t]*read-only[ \t]*:[ \t]*([^\r\n]*)$/im.exec(frontMatterBlock);
+  if (readOnlyMatch && /^(true|yes|on)$/i.test(unquote(readOnlyMatch[1]))) {
+    return 'read';
+  }
+  return '';
+}
+
+/** Write a file atomically via a sibling temp file (never ending in `.agent.md`) so concurrent readers never see partial contents. */
+function writeAtomic(file: string, content: string): void {
+  fs.mkdirSync(nodePath.dirname(file), { recursive: true });
+  const tmp = nodePath.join(nodePath.dirname(file), `.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  try {
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // (already removed or never created)
+    }
+    throw error;
+  }
 }
 
 /** SHA-256 of an agent body, line endings made `\n` and trimmed (blank lines around it do not count). */
@@ -109,8 +140,7 @@ export function syncBuiltins(resources: string, relay: string): void {
   retire(relay, manifest);
   if (JSON.stringify(manifest) !== before) {
     try {
-      fs.mkdirSync(relay, { recursive: true });
-      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+      writeAtomic(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     } catch (e) { log(`built-ins: could not write ${MANIFEST}: ${e}`); }
   }
 }
@@ -134,6 +164,7 @@ function retire(relay: string, manifest: Record<string, string>): void {
         fs.rmSync(target);
         delete manifest[key];
         delete manifest[`${key}#body`];
+        delete manifest[`${key}#access`];
         log(`built-ins: removed ${key}, which Relay no longer ships`);
       }
     } catch (e) { log(`built-ins: could not remove ${key}: ${e}`); }
@@ -154,8 +185,7 @@ function syncRules(from: string, target: string, manifest: Record<string, string
     const nextHash = builtinHash(next);
     if (!fs.existsSync(target)) {
       if (manifest[key]) { return; } // (deleted by the user: stays deleted)
-      fs.mkdirSync(nodePath.dirname(target), { recursive: true });
-      fs.writeFileSync(target, next);
+      writeAtomic(target, next);
       manifest[key] = builtinHash(fs.readFileSync(target, 'utf8'));
       log('built-ins: shared house rules written');
       return;
@@ -166,7 +196,7 @@ function syncRules(from: string, target: string, manifest: Record<string, string
       || (LEGACY_BUILTIN_HASHES[key] ?? []).includes(current)
       || current === builtinHash(rulesTemplate('shared'));
     if (!untouched) { return; }
-    fs.writeFileSync(target, next);
+    writeAtomic(target, next);
     manifest[key] = nextHash;
     log('built-ins: updated the shared house rules');
   } catch (e) {
@@ -174,39 +204,51 @@ function syncRules(from: string, target: string, manifest: Record<string, string
   }
 }
 
-/** Copy the built-ins into a folder with none of that kind; else update the untouched ones. */
+/** Copy the built-ins into a folder with none installed yet; else update the untouched ones. */
 function sync(from: string, to: string, suffix: string, what: string, manifest: Record<string, string>): void {
   try {
     const shipped = fs.readdirSync(from).filter(n => n.endsWith(suffix));
-    const has = fs.existsSync(to) && fs.readdirSync(to).some(f => f.endsWith(suffix));
-    if (!has) {
+    // (a folder set up by a Relay that kept the manifest: a built-in it has no record of is new)
+    const tracked = Object.keys(manifest).some(k => k.startsWith(`${what}/`));
+    const hasShipped = fs.existsSync(to) && shipped.some(f => fs.existsSync(nodePath.join(to, f)));
+    if (!tracked && !hasShipped) {
       fs.mkdirSync(to, { recursive: true });
       for (const f of shipped) {
         const target = nodePath.join(to, f);
         if (fs.existsSync(target)) { continue; }
-        fs.copyFileSync(nodePath.join(from, f), target);
+        const raw = fs.readFileSync(nodePath.join(from, f), 'utf8');
+        writeAtomic(target, raw);
         const written = fs.readFileSync(target, 'utf8');
         manifest[`${what}/${f}`] = builtinHash(written);
         const split = suffix === '.agent.md' ? splitAgentDoc(written) : undefined;
-        if (split) { manifest[`${what}/${f}#body`] = bodyHash(split.body); }
+        if (split) {
+          manifest[`${what}/${f}#body`] = bodyHash(split.body);
+          manifest[`${what}/${f}#access`] = shippedAccessLevel(split.frontMatterBlock);
+        }
       }
       log(`built-ins: ${what} written to ${to}`);
       return;
     }
-    // (a folder set up by a Relay that kept the manifest: a built-in it has no record of is new)
-    const tracked = Object.keys(manifest).some(k => k.startsWith(`${what}/`));
     for (const f of shipped) {
       const key = `${what}/${f}`;
       const target = nodePath.join(to, f);
       if (!fs.existsSync(target)) {
-        // A built-in shipped since (the /pr workflow), not yet in .builtins.json: written once and
-        // recorded there, so if the user deletes it afterwards it stays deleted
-        if (!tracked || manifest[key]) { continue; }
-        fs.copyFileSync(nodePath.join(from, f), target);
+        // Pre-manifest install where this built-in was absent: record it as deleted so later starts never resurrect it
+        if (!tracked) {
+          manifest[key] = 'deleted';
+          continue;
+        }
+        // Already tracked in .builtins.json: deleted by the user, so it stays deleted
+        if (manifest[key]) { continue; }
+        const raw = fs.readFileSync(nodePath.join(from, f), 'utf8');
+        writeAtomic(target, raw);
         const written = fs.readFileSync(target, 'utf8');
         manifest[key] = builtinHash(written);
         const split = suffix === '.agent.md' ? splitAgentDoc(written) : undefined;
-        if (split) { manifest[`${key}#body`] = bodyHash(split.body); }
+        if (split) {
+          manifest[`${key}#body`] = bodyHash(split.body);
+          manifest[`${key}#access`] = shippedAccessLevel(split.frontMatterBlock);
+        }
         log(`built-ins: added ${key}`);
         continue;
       }
@@ -216,16 +258,19 @@ function sync(from: string, to: string, suffix: string, what: string, manifest: 
       const current = builtinHash(currentText);
       const nextSplit = suffix === '.agent.md' ? splitAgentDoc(next) : undefined;
       const nextBodyHash = nextSplit ? bodyHash(nextSplit.body) : undefined;
+      const nextAccess = nextSplit ? shippedAccessLevel(nextSplit.frontMatterBlock) : undefined;
       if (current === nextHash) {
         manifest[key] = nextHash;
         if (nextBodyHash) { manifest[`${key}#body`] = nextBodyHash; }
+        if (nextAccess !== undefined) { manifest[`${key}#access`] = nextAccess; }
         continue;
       }
       const untouched = current === manifest[key] || (LEGACY_BUILTIN_HASHES[key] ?? []).includes(current);
       if (untouched) {
-        fs.writeFileSync(target, next);
+        writeAtomic(target, next);
         manifest[key] = nextHash;
         if (nextBodyHash) { manifest[`${key}#body`] = nextBodyHash; }
+        if (nextAccess !== undefined) { manifest[`${key}#access`] = nextAccess; }
         log(`built-ins: updated ${key}`);
         continue;
       }
@@ -233,17 +278,28 @@ function sync(from: string, to: string, suffix: string, what: string, manifest: 
       // An edited body is the user's: never overwritten
       let curSplit = nextSplit ? splitAgentDoc(currentText) : undefined;
       if (!nextSplit || !curSplit || !nextBodyHash) { continue; }
-      // (the access level the shipped one sets, when the edited front matter sets none: `withShippedAccess`)
-      const access = withShippedAccess(curSplit.frontMatterBlock, nextSplit.frontMatterBlock);
-      if (access) {
-        fs.writeFileSync(target, access + curSplit.body);
-        curSplit = { frontMatterBlock: access, body: curSplit.body };
-        log(`built-ins: gave ${key} the access level it ships with (its front matter kept)`);
-      }
       const curBodyHash = bodyHash(curSplit.body);
+      const bodyUnedited = curBodyHash === nextBodyHash || curBodyHash === manifest[`${key}#body`] || (LEGACY_BUILTIN_BODY_HASHES[key] ?? []).includes(curBodyHash);
+      // (the access level the shipped one sets, when the edited front matter sets none and Relay hasn't already offered this access level)
+      if (nextAccess !== undefined) {
+        const alreadyOffered = manifest[`${key}#access`] === nextAccess || (manifest[`${key}#access`] === undefined && manifest[key] === nextHash);
+        if (alreadyOffered) {
+          manifest[`${key}#access`] = nextAccess;
+        } else if (bodyUnedited) {
+          const access = withShippedAccess(curSplit.frontMatterBlock, nextSplit.frontMatterBlock);
+          if (access) {
+            writeAtomic(target, access + curSplit.body);
+            curSplit = { frontMatterBlock: access, body: curSplit.body };
+            log(`built-ins: gave ${key} the access level it ships with (its front matter kept)`);
+          }
+          manifest[`${key}#access`] = nextAccess;
+        }
+      }
       if (curBodyHash === nextBodyHash) { manifest[`${key}#body`] = nextBodyHash; continue; }
-      if (curBodyHash !== manifest[`${key}#body`] && !(LEGACY_BUILTIN_BODY_HASHES[key] ?? []).includes(curBodyHash)) { continue; }
-      fs.writeFileSync(target, curSplit.frontMatterBlock + '\n' + nextSplit.body.replace(/^\r?\n/, ''));
+      if (!bodyUnedited) { continue; }
+      const eol = curSplit.frontMatterBlock.includes('\r\n') ? '\r\n' : '\n';
+      const fm = /\r?\n$/.test(curSplit.frontMatterBlock) ? curSplit.frontMatterBlock : curSplit.frontMatterBlock + eol;
+      writeAtomic(target, fm + nextSplit.body);
       manifest[`${key}#body`] = nextBodyHash;
       log(`built-ins: updated the instructions of ${key} (its front matter kept)`);
     }
@@ -324,14 +380,19 @@ export function resetAgentIn(defaults: string, relay: string, name: string): Bui
   try {
     // (the manifest is read, and checked, before the agent file is touched)
     const manifest = readManifest(manifestPath);
-    fs.mkdirSync(nodePath.dirname(status.sharedFile), { recursive: true });
     if (isSymlink(status.sharedFile)) { fs.unlinkSync(status.sharedFile); }
-    fs.writeFileSync(status.sharedFile, status.shippedText);
+    writeAtomic(status.sharedFile, status.shippedText);
     const written = fs.readFileSync(status.sharedFile, 'utf8');
     manifest[key] = builtinHash(written);
     const split = splitAgentDoc(written);
-    if (split) { manifest[`${key}#body`] = bodyHash(split.body); } else { delete manifest[`${key}#body`]; }
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    if (split) {
+      manifest[`${key}#body`] = bodyHash(split.body);
+      manifest[`${key}#access`] = shippedAccessLevel(split.frontMatterBlock);
+    } else {
+      delete manifest[`${key}#body`];
+      delete manifest[`${key}#access`];
+    }
+    writeAtomic(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
   } catch (e) {
     log(`built-ins: could not reset ${key}: ${e}`);
     return `Could not reset ${status.name}: ${e instanceof Error ? e.message : String(e)}`;

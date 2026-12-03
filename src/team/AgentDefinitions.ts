@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
-import { listItem, unquote, yamlValue } from '../utils/FrontMatter';
+import { unquote, yamlValue } from '../utils/FrontMatter';
 import { relayDir } from '../utils/RelayHome';
 import { recordsRoot } from '../runtime/records';
 
@@ -107,10 +107,42 @@ const FRONT_MATTER = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 export { unquote };
 
-/** `[a, "b c"]` or `a, b` → list. */
+/** `[a, "b c"]` or `a, b` → list (splitting on commas outside quotes). */
 export function parseList(value: string | undefined): string[] {
   if (!value) { return []; }
-  return value.replace(/^\[|\]$/g, '').split(',').map(unquote).filter(Boolean);
+  let text = value.trim();
+  if (!text) { return []; }
+  if (text.startsWith('[') && text.endsWith(']')) {
+    text = text.slice(1, -1).trim();
+  } else if (text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === 'string') { text = parsed.trim(); }
+    } catch { /* multiple quoted items, e.g. "a", "b" */ }
+  }
+  if (!text) { return []; }
+  const items: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | undefined;
+  let escaped = false;
+  for (const ch of text) {
+    if (escaped) { cur += ch; escaped = false; continue; }
+    if (ch === '\\' && quote === '"') { cur += ch; escaped = true; continue; }
+    if (quote) {
+      if (ch === quote) { quote = undefined; }
+      cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ',') {
+      items.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  items.push(cur);
+  return items.map(unquote).filter(Boolean);
 }
 
 /** An agent file's front matter (keys lower-cased) and text. */
@@ -125,9 +157,36 @@ export function readRaw(text: string, file: string): RawAgentFile | string {
   const match = FRONT_MATTER.exec(text);
   if (!match) { return `${file}: no front matter (--- ... ---)`; }
   const meta: Record<string, string> = {};
-  for (const line of match[1].split(/\r?\n/)) {
-    const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
-    if (kv) { meta[kv[1].toLowerCase()] = kv[2].trim(); }
+  const lines = match[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(lines[i]);
+    if (!kv) { continue; }
+    const key = kv[1].toLowerCase();
+    const val = kv[2].trim();
+    if (val) {
+      meta[key] = val;
+      continue;
+    }
+    const list: string[] = [];
+    let lastItem = i;
+    for (let j = i + 1; j < lines.length; j++) {
+      const item = /^\s*-\s+(.*)$/.exec(lines[j]);
+      if (item) {
+        const cleaned = item[1].trim();
+        if (cleaned) { list.push(cleaned); }
+        lastItem = j;
+      } else if (!lines[j].trim() || /^\s*#/.test(lines[j])) {
+        continue;
+      } else {
+        break;
+      }
+    }
+    if (list.length) {
+      meta[key] = `[${list.map(v => (/[,[\]"']|^\s*#/.test(v) && !/^["']/.test(v) ? JSON.stringify(v) : v)).join(', ')}]`;
+      i = lastItem;
+    } else {
+      meta[key] = '';
+    }
   }
   return { meta, instructions: text.slice(match[0].length).trim(), file };
 }
@@ -281,7 +340,13 @@ export function agentFileText(meta: Record<string, string | string[] | undefined
   const keys = [...AGENT_FILE_KEYS, ...Object.keys(meta).filter(k => !AGENT_FILE_KEYS.includes(k))];
   const lines = keys.flatMap(k => {
     const v = meta[k];
-    if (Array.isArray(v)) { const items = v.map(listItem).filter(Boolean); return items.length ? [`${k}: [${items.join(', ')}]`] : []; }
+    if (Array.isArray(v)) {
+      const items = v
+        .map(item => item.replace(/\s*\r?\n\s*/g, ' ').trim())
+        .filter(Boolean)
+        .map(item => (/[,[\]"']|^\s*#/.test(item) ? JSON.stringify(item) : item));
+      return items.length ? [`${k}: [${items.join(', ')}]`] : [];
+    }
     return v !== undefined && v.trim() !== '' ? [`${k}: ${yamlValue(v)}`] : [];
   });
   return ['---', ...lines, '---', instructions.trim(), ''].join('\n');

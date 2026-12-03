@@ -150,7 +150,7 @@ export function moveRecordsOutOfProject(project: string, dir: string): { moved: 
   }
   // 1. Into Relay's folder, once (a move cut short before: Relay's copy is the one in use since, so it is kept)
   if (!imported) {
-    fs.cpSync(source, dir, { recursive: true, filter: (from) => path.basename(from) !== '.git' });
+    copyRecordsTree(source, dir);
     const head = tryGit(project, ['rev-parse', '--short', 'HEAD'])?.trim() || 'no commit yet';
     commitRecords(dir, `Imported from the project at ${head}`);
   }
@@ -212,6 +212,9 @@ export function moveRecordsOutOfProject(project: string, dir: string): { moved: 
 
   // 4. Off the disk, last of all, and only what the records hold
   const left = removeLeftoverRecords(project, dir);
+  if (left.removed && imported) {
+    commitRecords(dir, 'Restored project records from .relay/');
+  }
   return left.removed ? { moved: true, files, ...(left.kept.length ? { kept: left.kept } : {}) } : { moved: false, reason: `the project's .relay/ is kept: ${left.reason}` };
 }
 
@@ -224,6 +227,40 @@ const OWN_SETTINGS = new Set(['worktrees.json', 'run.json', 'remotes.json', 'set
 const NOBODYS = new Set(['.DS_Store', '.gitignore']);
 /** Where a file found in a project's `.relay/` that Relay's records do not hold is kept, in the records. */
 export const KEPT_FROM_PROJECT = 'kept-from-project';
+const isAgentFile = (rel: string) => /^agents\/[^/]+\.agent\.md$/i.test(rel);
+
+/** Copies `.relay/` into `records/`, dereferencing valid symlinks and skipping `.git` and `NOBODYS`. */
+function copyRecordsTree(fromDir: string, toDir: string, seen = new Set<string>()): void {
+  let real: string;
+  try {
+    real = fs.realpathSync(fromDir);
+  } catch {
+    return;
+  }
+  if (seen.has(real)) {
+    return;
+  }
+  seen.add(real);
+  fs.mkdirSync(toDir, { recursive: true });
+  for (const entry of fs.readdirSync(fromDir, { withFileTypes: true })) {
+    if (entry.name === '.git' || NOBODYS.has(entry.name)) {
+      continue;
+    }
+    const from = path.join(fromDir, entry.name);
+    const to = path.join(toDir, entry.name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(from);
+    } catch {
+      continue; // (dangling symlink: nothing on disk to copy)
+    }
+    if (stat.isDirectory()) {
+      copyRecordsTree(from, to, seen);
+    } else if (stat.isFile()) {
+      fs.copyFileSync(from, to);
+    }
+  }
+}
 
 /**
  * Takes a `.relay/` folder off the project's disk once Relay's own copy of the records is in use. It always goes
@@ -250,27 +287,39 @@ export function removeLeftoverRecords(project: string, dir: string): { removed: 
   const walk = (folder: string): void => {
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       const from = path.join(folder, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name !== '.git') {
-          walk(from);
-        }
+      if (entry.name === '.git') {
+        continue;
+      }
+      let stat: fs.Stats | undefined;
+      try {
+        stat = fs.statSync(from);
+      } catch {
+        continue; // (dangling symlink: nothing on disk to lose)
+      }
+      if (stat.isDirectory()) {
+        walk(from);
+        continue;
+      }
+      if (!stat.isFile()) {
         continue;
       }
       const rel = path.relative(source, from).split(path.sep).join('/');
       const mine = path.join(dir, rel);
+      const mineExists = fs.existsSync(mine);
       let safe = false;
       try {
-        safe = NOBODYS.has(entry.name) || (fs.existsSync(mine) && (fs.readFileSync(mine).equals(fs.readFileSync(from)) || fs.statSync(from).mtimeMs <= fs.statSync(mine).mtimeMs));
+        safe = NOBODYS.has(entry.name) || (mineExists && (fs.readFileSync(mine).equals(fs.readFileSync(from)) || stat.mtimeMs <= fs.statSync(mine).mtimeMs));
       } catch {
         safe = false;
       }
       if (safe) {
         continue;
       }
-      const to = OWN_SETTINGS.has(rel) ? mine : path.join(dir, KEPT_FROM_PROJECT, rel);
+      const restoreDirectly = OWN_SETTINGS.has(rel) || (isAgentFile(rel) && !mineExists);
+      const to = restoreDirectly ? mine : path.join(dir, KEPT_FROM_PROJECT, rel);
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.copyFileSync(from, to);
-      if (!OWN_SETTINGS.has(rel)) {
+      if (!restoreDirectly) {
         kept.push(rel);
       }
     }

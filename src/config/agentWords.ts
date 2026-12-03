@@ -59,12 +59,18 @@ export function correctAgentFiles(folder: string): string[] {
  * written as `access:`, so a file with neither never had one chosen. Undefined when nothing is to be added.
  */
 export function withShippedAccess(installed: string, shipped: string): string | undefined {
-  const level = /^(read-only|access):.*$/m;
+  const level = /^[ \t]*(read-only|access)[ \t]*:[ \t]*([^\r\n]*)$/im;
   const wanted = level.exec(shipped);
-  if (!wanted || level.test(installed)) {
+  if (!wanted || !wanted[2].trim()) {
     return undefined;
   }
+  const existing = level.exec(installed);
+  if (existing && existing[2].trim()) {
+    return undefined;
+  }
+  const line = `${wanted[1].toLowerCase()}: ${wanted[2].trim()}`;
+  const eol = /\r\n/.test(installed) ? '\r\n' : '\n';
   // (put just before the block's closing line)
-  const end = installed.replace(/\r?\n---\r?\n?$/, '');
-  return end === installed ? undefined : `${end}\n${wanted[0]}\n---\n`;
+  const end = installed.replace(/\r?\n---[ \t]*\r?\n?$/, '');
+  return end === installed ? undefined : `${end}${eol}${line}${eol}---${eol}`;
 }
