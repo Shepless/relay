@@ -406,7 +406,24 @@ suite('Release is the last step, and pull-request mode', function () {
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
     runtime = await world.start();
     // Without gh on the PATH it cannot be turned on, and says why; nor while gh is not signed in
-    process.env.PATH = '/usr/bin:/bin';
+    // (a folder holding only a link to git: on Linux, gh may live in /usr/bin beside git)
+    const noGh = path.join(world.dir, 'no-gh-bin');
+    fs.mkdirSync(noGh, { recursive: true });
+    const gitBin = (pathBefore ?? '')
+      .split(path.delimiter)
+      .filter(Boolean)
+      .map((dir) => path.join(dir, 'git'))
+      .find((file) => {
+        try {
+          fs.accessSync(file, fs.constants.X_OK);
+          return fs.statSync(file).isFile();
+        } catch {
+          return false;
+        }
+      });
+    assert.ok(gitBin, 'git is on PATH');
+    fs.symlinkSync(gitBin, path.join(noGh, 'git'));
+    process.env.PATH = noGh;
     assert.equal(await runtime.pullRequests.cannot(repo), "GitHub's own tool, gh, is not installed on this computer. Relay opens pull requests with it.");
     const gh = fakeGh();
     process.env.PATH = `${path.join(world.dir, 'bin')}:/usr/bin:/bin:${pathBefore ?? ''}`;
