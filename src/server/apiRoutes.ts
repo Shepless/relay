@@ -590,5 +590,46 @@ export async function handleApiRoute(
     return true;
   }
 
+  if (url.pathname === '/api/push/test' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, message: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const subs = ctx.webPush.list();
+    if (subs.length === 0) {
+      writeJson(res, 200, {
+        ok: false,
+        sent: 0,
+        removed: 0,
+        failed: 0,
+        message: 'No devices are subscribed to push notifications yet.',
+      });
+      return true;
+    }
+    const result = await ctx.webPush.sendAll({
+      title: 'Relay · Test notification',
+      body: 'Push notifications are working on this device.',
+      url: '/settings/notifications',
+      tag: 'relay:test',
+    });
+    if (result.sent > 0) {
+      writeJson(res, 200, {
+        ok: true,
+        ...result,
+        message: result.sent === 1 ? 'Sent test notification to 1 device.' : `Sent test notification to ${result.sent} devices.`,
+      });
+    } else {
+      writeJson(res, 200, {
+        ok: false,
+        ...result,
+        message:
+          result.removed > 0 && result.failed === 0
+            ? 'Saved push subscriptions expired and were removed. Re-enable push notifications on this device and try again.'
+            : 'Could not deliver the test notification to subscribed devices.',
+      });
+    }
+    return true;
+  }
+
   return false;
 }

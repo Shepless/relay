@@ -7,7 +7,9 @@ import { Runtime } from '../../runtime/Runtime';
 import { parseJsonc } from './jsonc';
 import { addProject, findExtensionStore, forgetExtensionProcesses, listProjects, lockProject, prepareStore, projectId } from './projects';
 import { projectHome, removeProject, saveWindowPlace, windowPlace } from '../projectList';
-import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
+import { importVsCodeSettings, readExtensionState, readNotificationPrefs, SettingsFiles } from './settings';
+import { windowRequests } from './windowRequests';
+import { DEFAULT_NOTIFICATION_PREFS, type NotificationEventPrefs } from '../../shared/notifications';
 
 /** A throwaway Relay home for one test, set as RELAY_HOME while it runs. */
 function freshHome(): { dir: string; done(): void } {
@@ -224,5 +226,143 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
     assert.match(saved, /"agents": \{ "Claude Code": \{ "command": "npx" \} \}/);
     assert.match(withSetting('', 'notify', false), /"notify": false/);
     assert.throws(() => withSetting('{\n  "theme": "original"\n  "notify": true\n}', 'theme', 'carbon'), /mistake on line 3, so it was not changed/);
+  });
+
+  test('notifyEvents reads defaults, merges partial/corrupt global configs, preserves comments/overrides across instances, and ignores project overrides', () => {
+    const home = freshHome();
+    try {
+      const globalFile = path.join(process.env.RELAY_HOME as string, 'settings.json');
+      const projectFile = path.join(home.dir, 'records', 'settings.json');
+      fs.mkdirSync(path.dirname(globalFile), { recursive: true });
+      fs.mkdirSync(path.dirname(projectFile), { recursive: true });
+
+      // Missing global settings -> defaults
+      const initial = new SettingsFiles(projectFile);
+      assert.deepStrictEqual(initial.notifyEvents(), DEFAULT_NOTIFICATION_PREFS);
+      assert.deepStrictEqual(initial.notificationPrefs(), { notify: true, notifyEvents: DEFAULT_NOTIFICATION_PREFS });
+
+      // Corrupt/partial global notifyEvents + project override (project override must be ignored)
+      fs.writeFileSync(
+        globalFile,
+        '// owner notification prefs\n{\n  "notify": false,\n  "notifyEvents": { "questions": false, "sliceCompleted": "bad", "extra": true }\n}\n',
+      );
+      fs.writeFileSync(projectFile, JSON.stringify({ notifyEvents: { sliceCompleted: true, questions: true } }));
+
+      const s1 = new SettingsFiles(projectFile);
+      const s2 = new SettingsFiles(projectFile);
+      assert.deepStrictEqual(s1.notificationPrefs(), {
+        notify: false,
+        notifyEvents: { ...DEFAULT_NOTIFICATION_PREFS, questions: false },
+      });
+      assert.deepStrictEqual(
+        readNotificationPrefs({ notify: true, notifyEvents: { leadReplied: true } }),
+        { notify: true, notifyEvents: { ...DEFAULT_NOTIFICATION_PREFS, leadReplied: true } },
+      );
+
+      // s1 writes a partial update -> preserves JSONC comment, notify: false, and questions: false
+      s1.write('notifyEvents', { sliceCompleted: true });
+      assert.match(fs.readFileSync(globalFile, 'utf8'), /\/\/ owner notification prefs/);
+      assert.deepStrictEqual(s1.notifyEvents(), {
+        ...DEFAULT_NOTIFICATION_PREFS,
+        questions: false,
+        sliceCompleted: true,
+      });
+
+      // s2 writes a second partial update BEFORE calling reload() (simulating watcher debounce lag):
+      // disk-first merge in SettingsFiles.write must keep s1's sliceCompleted: true!
+      s2.write('notifyEvents', { leadReplied: true });
+      assert.deepStrictEqual(s2.notifyEvents(), {
+        ...DEFAULT_NOTIFICATION_PREFS,
+        questions: false,
+        sliceCompleted: true,
+        leadReplied: true,
+      });
+
+      // Cross-instance reload picks up s2's write immediately, and project file stayed untouched
+      s1.reload();
+      assert.deepStrictEqual(s1.notifyEvents(), s2.notifyEvents());
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(projectFile, 'utf8')), {
+        notifyEvents: { sliceCompleted: true, questions: true },
+      });
+    } finally {
+      home.done();
+    }
+  });
+
+  test('windowRequests host.app.get / host.app.set round-trips notifyEvents through SettingsFiles without stale overwrites', async () => {
+    const home = freshHome();
+    try {
+      const globalFile = path.join(process.env.RELAY_HOME as string, 'settings.json');
+      const projectFile = path.join(home.dir, 'records', 'settings.json');
+      fs.mkdirSync(path.dirname(globalFile), { recursive: true });
+      fs.mkdirSync(path.dirname(projectFile), { recursive: true });
+
+      const s1 = new SettingsFiles(projectFile);
+      const s2 = new SettingsFiles(projectFile);
+      const stubEnv = {
+        root: () => home.dir,
+        folders: () => [home.dir],
+        installRoot: home.dir,
+        storageDir: home.dir,
+        onDispose: () => undefined,
+      };
+      const stubRuntime = { newCore: { on: () => false } };
+      const stubOut = { toWindows: () => undefined, toMain: () => undefined, pickFiles: async () => [], log: { info: () => undefined } };
+      const makeHandler = (store: SettingsFiles) =>
+        windowRequests(
+          stubEnv as never,
+          stubRuntime as never,
+          stubOut as never,
+          home.dir,
+          undefined,
+          {
+            get: () => ({
+              startAtLogin: store.value('startAtLogin') !== false,
+              notify: store.value('notify') !== false,
+              notifyEvents: store.notifyEvents(),
+            }),
+            set: (key, value) => store.write(key, value),
+          },
+        );
+
+      const h1 = makeHandler(s1);
+      const h2 = makeHandler(s2);
+
+      // Defaults on initial get
+      assert.deepStrictEqual(await h1['host.app.get'](), {
+        startAtLogin: true,
+        notify: true,
+        notifyEvents: DEFAULT_NOTIFICATION_PREFS,
+        newCore: false,
+      });
+
+      // h1 sets sliceCompleted: true; h2 (without reloading first) sets updateAvailable: true
+      await h1['host.app.set']({ notifyEvents: { sliceCompleted: true } as NotificationEventPrefs });
+      await h2['host.app.set']({ notifyEvents: { updateAvailable: true } as NotificationEventPrefs });
+      s1.reload();
+
+      assert.deepStrictEqual(await h1['host.app.get'](), {
+        startAtLogin: true,
+        notify: true,
+        notifyEvents: {
+          ...DEFAULT_NOTIFICATION_PREFS,
+          sliceCompleted: true,
+          updateAvailable: true,
+        },
+        newCore: false,
+      });
+
+      // Default in-memory prefs adapter also round-trips partial notifyEvents cleanly
+      const hDefault = windowRequests(stubEnv as never, stubRuntime as never, stubOut as never, home.dir);
+      await hDefault['host.app.set']({ notifyEvents: { previewFailed: true } as NotificationEventPrefs });
+      assert.deepStrictEqual(await hDefault['host.app.get'](), {
+        startAtLogin: true,
+        notify: true,
+        notifyEvents: { ...DEFAULT_NOTIFICATION_PREFS, previewFailed: true },
+        newCore: false,
+      });
+    } finally {
+      home.done();
+    }
   });
 });

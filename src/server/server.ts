@@ -6,8 +6,10 @@ import * as path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { withSetting } from '../app/engine/jsonc';
+import { readNotificationPrefs } from '../app/engine/settings';
 import { listProjects, projectHome, projectId, type ProjectEntry } from '../app/projectList';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
+import { normalizeNotificationPrefs } from '../shared/notifications';
 import { relayDir } from '../utils/RelayHome';
 import { handleApiRoute } from './apiRoutes';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
@@ -403,7 +405,8 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     }
     if (req.name === 'host.app.get') {
       const raw = readHomeSettings();
-      send({ ok: true, value: { startAtLogin: raw.startAtLogin !== false, notify: raw.notify !== false } });
+      const { notify, notifyEvents } = readNotificationPrefs(raw);
+      send({ ok: true, value: { startAtLogin: raw.startAtLogin !== false, notify, notifyEvents } });
       return;
     }
     if (req.name === 'host.app.set') {
@@ -414,6 +417,14 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           } catch {
             // ignore write error
           }
+        }
+      }
+      if (params.notifyEvents && typeof params.notifyEvents === 'object' && !Array.isArray(params.notifyEvents)) {
+        try {
+          const current = readNotificationPrefs(readHomeSettings()).notifyEvents;
+          writeHomeSetting('notifyEvents', normalizeNotificationPrefs(params.notifyEvents, current));
+        } catch {
+          // ignore write error
         }
       }
       send({ ok: true, value: { problem: null } });

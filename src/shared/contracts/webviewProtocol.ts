@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NOTIFICATION_EVENT_KEYS, type NotificationEvent } from '../notifications';
 import { projectSetupSchema } from './projectSetup';
 import { healthReportSchema } from './health';
 import { viewerFileSchema } from './viewer';
@@ -22,6 +23,12 @@ import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './tea
  * answers runtime requests by passing them to the runtime, and answers `host.*` requests itself
  * (things only VS Code can do: open a file, open a diff, search file names).
  */
+
+const notificationEventShape = Object.fromEntries(
+  NOTIFICATION_EVENT_KEYS.map((key) => [key, z.boolean()]),
+) as Record<NotificationEvent, z.ZodBoolean>;
+export const notificationEventPrefsSchema = z.object(notificationEventShape);
+export const partialNotificationEventPrefsSchema = notificationEventPrefsSchema.partial();
 
 export const hostRequests = {
   /** Opens a file in the editor. A path outside the workspace opens read-only like any other file. */
@@ -176,10 +183,10 @@ export const hostRequests = {
   /** The Relay app's theme (one of THEMES); null where Relay runs inside an editor, whose own theme decides. */
   'host.theme.get': { params: z.object({}), result: z.object({ theme: z.enum(THEMES).nullable() }) },
   'host.theme.set': { params: z.object({ theme: z.enum(THEMES) }), result: z.object({}) },
-  /** The Relay app's own settings (Settings › General): start at log-in, and notifications for what needs the owner. Null inside VS Code. */
+  /** The Relay app's own settings (Settings › General / Notifications): start at log-in, notifications, and per-event notification toggles. Null inside VS Code. */
   // (`newCore`: whether Relay's new core is on for THIS project, docs/plans/relay-core.md; the rest are the app's own)
-  'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean(), newCore: z.boolean().optional() }).nullable() },
-  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional(), newCore: z.boolean().optional() }), result: z.object({ problem: z.string().nullable().optional() }) },
+  'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean(), notifyEvents: notificationEventPrefsSchema.optional(), newCore: z.boolean().optional() }).nullable() },
+  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional(), notifyEvents: partialNotificationEventPrefsSchema.optional(), newCore: z.boolean().optional() }), result: z.object({ problem: z.string().nullable().optional() }) },
   /** What removing this project from Relay would do (the drawer, B2): its folder, what is merged and unfinished, Relay's data for it and how big it is. Null inside VS Code. */
   'host.project.removal': {
     params: z.object({}),

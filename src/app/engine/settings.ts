@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULTS, PROJECT_KEYS, readSettings, type SettingKey } from '../../shared/settings';
+import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs, type NotificationEventPrefs } from '../../shared/notifications';
 import { relayDir } from '../../utils/RelayHome';
 import { parseJsonc, withSetting } from './jsonc';
 
@@ -30,6 +31,18 @@ function writeAtomic(file: string, text: string): void {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, file);
+}
+
+/** Reads global `notify` and normalized `notifyEvents` from a raw settings object or getter. */
+export function readNotificationPrefs(raw: Record<string, unknown> | ((key: string) => unknown)): {
+  notify: boolean;
+  notifyEvents: NotificationEventPrefs;
+} {
+  const get = typeof raw === 'function' ? raw : (key: string) => raw[key];
+  return {
+    notify: get('notify') !== false,
+    notifyEvents: normalizeNotificationPrefs(get('notifyEvents')),
+  };
 }
 
 export class SettingsFiles {
@@ -82,10 +95,37 @@ export class SettingsFiles {
     }
   }
 
+  /** Returns the normalized global per-event notification preferences (merged with defaults). */
+  notifyEvents(): NotificationEventPrefs {
+    return normalizeNotificationPrefs(this.value('notifyEvents'));
+  }
+
+  /** Returns the global master notification switch and normalized per-event preferences. */
+  notificationPrefs(): { notify: boolean; notifyEvents: NotificationEventPrefs } {
+    return readNotificationPrefs((key) => this.value(key));
+  }
+
   /** Saves a setting the owner chose on a screen: in the project's file when it belongs to a project, else the global one. */
-  write(key: SettingKey | 'agents' | 'theme' | 'startAtLogin' | 'notify', value: unknown): void {
+  write(key: SettingKey | 'agents' | 'theme' | 'startAtLogin' | 'notify' | 'notifyEvents', value: unknown): void {
     const file = (PROJECT_KEYS as readonly string[]).includes(key) ? this.projectFile : globalSettingsPath();
-    writeAtomic(file, withSetting(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', key, value));
+    const rawText = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    let next = value;
+    if (key === 'notifyEvents') {
+      // Read the latest on-disk notifyEvents before merging so a partial update never overwrites another engine's write
+      let base: NotificationEventPrefs = DEFAULT_NOTIFICATION_PREFS;
+      if (rawText.trim()) {
+        try {
+          const parsed = parseJsonc(rawText);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            base = normalizeNotificationPrefs((parsed as Record<string, unknown>).notifyEvents);
+          }
+        } catch {
+          base = this.notifyEvents();
+        }
+      }
+      next = normalizeNotificationPrefs(value, base);
+    }
+    writeAtomic(file, withSetting(rawText, key, next));
     this.reload();
     this.listeners.forEach((listener) => listener());
   }

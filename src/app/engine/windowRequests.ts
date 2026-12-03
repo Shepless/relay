@@ -13,6 +13,7 @@ import { recordsRoot } from '../../runtime/records';
 import type { EngineOut } from './hostEnv';
 import type { Runtime } from '../../runtime/Runtime';
 import type { HostRequestName, Theme } from '../../shared/contracts/webviewProtocol';
+import { normalizeNotificationPrefs, type NotificationEventPrefs } from '../../shared/notifications';
 import { chatTitle } from '../../shared/title';
 import { relayDir } from '../../utils/RelayHome';
 import { NodeGitRunner } from '../../runtime/git/Git';
@@ -63,10 +64,31 @@ function matchesSubsequence(file: string, needle: string): boolean {
 }
 
 type Handler = (params: any) => Promise<unknown>;
-/** The app's own settings (Settings › General): start at log-in, and notifications. Both on unless turned off. */
+/** The app's own settings (Settings › General / Notifications): start at log-in, notifications, and per-event preferences. */
 export interface AppPrefs {
   startAtLogin: boolean;
   notify: boolean;
+  notifyEvents?: NotificationEventPrefs;
+}
+
+export type AppPrefsSetValue<K extends keyof AppPrefs> = K extends 'notifyEvents'
+  ? Partial<NotificationEventPrefs>
+  : AppPrefs[K];
+
+function createDefaultPrefs(): { get(): AppPrefs; set<K extends keyof AppPrefs>(key: K, value: AppPrefsSetValue<K>): void } {
+  const state: AppPrefs = { startAtLogin: true, notify: true, notifyEvents: normalizeNotificationPrefs() };
+  return {
+    get: () => ({ ...state, notifyEvents: normalizeNotificationPrefs(state.notifyEvents) }),
+    set: (key, value) => {
+      if (key === 'notifyEvents') {
+        state.notifyEvents = normalizeNotificationPrefs(value, state.notifyEvents);
+      } else if (key === 'startAtLogin' && typeof value === 'boolean') {
+        state.startAtLogin = value;
+      } else if (key === 'notify' && typeof value === 'boolean') {
+        state.notify = value;
+      }
+    },
+  };
 }
 
 /** Turning Relay's new core on or off for a project (docs/plans/relay-core.md): what will happen, said in one plain sentence before it does. */
@@ -78,7 +100,7 @@ export const CORE_OFF = { message: 'Turn off Relay’s new core for this project
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
  * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, value: boolean): void } = { get: () => ({ startAtLogin: true, notify: true }), set: () => undefined }, /** Told when the new core was turned on or off for this project: its plan is moved into Relay's store when it goes on. */ coreSet: (on: boolean) => void = () => undefined, /** The plan, as the screens are given it: what removing the project says of its slices. */ planOf: () => Plan | undefined = () => undefined) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set<K extends keyof AppPrefs>(key: K, value: AppPrefsSetValue<K>): void } = createDefaultPrefs(), /** Told when the new core was turned on or off for this project: its plan is moved into Relay's store when it goes on. */ coreSet: (on: boolean) => void = () => undefined, /** The plan, as the screens are given it: what removing the project says of its slices. */ planOf: () => Plan | undefined = () => undefined) {
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
@@ -170,12 +192,23 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
     'host.window.full': async () => ({ problem: null }),
     'host.theme.get': async () => ({ theme: theme.get() }),
     'host.theme.set': async ({ theme: chosen }: { theme: Theme }) => (theme.set(chosen), {}),
-    'host.app.get': async () => ({ ...prefs.get(), newCore: runtime.newCore.on(env.root()) }),
-    'host.app.set': async (chosen: Partial<AppPrefs> & { newCore?: boolean }) => {
+    'host.app.get': async () => {
+      const current = prefs.get();
+      return {
+        startAtLogin: current.startAtLogin,
+        notify: current.notify,
+        notifyEvents: normalizeNotificationPrefs(current.notifyEvents),
+        newCore: runtime.newCore.on(env.root()),
+      };
+    },
+    'host.app.set': async (chosen: { startAtLogin?: boolean; notify?: boolean; notifyEvents?: Partial<NotificationEventPrefs>; newCore?: boolean }) => {
       for (const key of ['startAtLogin', 'notify'] as const) {
         if (typeof chosen[key] === 'boolean') {
           prefs.set(key, chosen[key]);
         }
+      }
+      if (chosen.notifyEvents && typeof chosen.notifyEvents === 'object' && !Array.isArray(chosen.notifyEvents)) {
+        prefs.set('notifyEvents', chosen.notifyEvents);
       }
       // (Relay's new core, for this project: the one switch, kept in its store by `NewCore.set`)
       const root = env.root();

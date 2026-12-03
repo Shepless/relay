@@ -8,6 +8,7 @@ import { planStore } from '../../plan/PlanStore';
 import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
 import { hostRequests, THEMES, webviewToHostSchema, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
+import type { NotificationEventPrefs } from '../../shared/notifications';
 import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
 import { windowRequests } from './windowRequests';
@@ -274,6 +275,47 @@ parent?.on('message', (event) => {
 
 const reportPhase = (phase: string) => parent?.postMessage({ type: 'engine', state: 'starting', phase });
 
+function themeFrom(settings: SettingsFiles): Theme {
+  const theme = settings.value('theme');
+  return (THEMES as readonly unknown[]).includes(theme) ? (theme as Theme) : 'original';
+}
+
+function appPrefsFrom(settings: SettingsFiles) {
+  return {
+    theme: themeFrom(settings),
+    startAtLogin: settings.value('startAtLogin') !== false,
+    ...settings.notificationPrefs(),
+  };
+}
+
+function writeAppPrefs(
+  settings: SettingsFiles,
+  chosen: { startAtLogin?: boolean; notify?: boolean; notifyEvents?: Partial<NotificationEventPrefs> },
+): void {
+  if (typeof chosen.startAtLogin === 'boolean') {
+    settings.write('startAtLogin', chosen.startAtLogin);
+  }
+  if (typeof chosen.notify === 'boolean') {
+    settings.write('notify', chosen.notify);
+  }
+  if (chosen.notifyEvents && typeof chosen.notifyEvents === 'object' && !Array.isArray(chosen.notifyEvents)) {
+    settings.write('notifyEvents', chosen.notifyEvents);
+  }
+}
+
+function broadcastAppPrefs(settings: SettingsFiles, send: (message: unknown) => void): () => void {
+  let told = JSON.stringify(appPrefsFrom(settings));
+  send({ type: 'prefs', ...appPrefsFrom(settings) });
+  return settings.onChange(() => {
+    const current = appPrefsFrom(settings);
+    const encoded = JSON.stringify(current);
+    if (encoded !== told) {
+      told = encoded;
+      send({ type: 'prefs', ...current });
+    }
+  });
+}
+
 async function startGlobalOnlyEngine(): Promise<void> {
   const globalHome = path.join(relayDir(), 'global');
   fs.mkdirSync(globalHome, { recursive: true });
@@ -282,8 +324,6 @@ async function startGlobalOnlyEngine(): Promise<void> {
   reportPhase('Opening global settings…');
   const settings = new SettingsFiles(path.join(globalHome, 'settings.json'), () => projectLog.info('app.settings_changed'));
   settings.watch();
-  const themeNow = (): Theme => ((THEMES as readonly unknown[]).includes(settings.value('theme')) ? (settings.value('theme') as Theme) : 'original');
-  const prefsNow = () => ({ theme: themeNow(), startAtLogin: settings.value('startAtLogin') !== false, notify: settings.value('notify') !== false });
   const installRoot = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
   const appSetting = (key: string) => settings.value(key);
   useWorkspace({ folders: () => [], setting: appSetting, onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
@@ -339,19 +379,17 @@ async function startGlobalOnlyEngine(): Promise<void> {
   wantModels = () => readings.modelsWanted();
 
   screenHandlers = {
-    'host.theme.get': async () => ({ theme: themeNow() }),
+    'host.theme.get': async () => ({ theme: themeFrom(settings) }),
     'host.theme.set': async ({ theme }: { theme: Theme }) => {
       settings.write('theme', theme);
       return {};
     },
-    'host.app.get': async () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }),
-    'host.app.set': async ({ startAtLogin, notify }: { startAtLogin?: boolean; notify?: boolean }) => {
-      if (typeof startAtLogin === 'boolean') {
-        settings.write('startAtLogin', startAtLogin);
-      }
-      if (typeof notify === 'boolean') {
-        settings.write('notify', notify);
-      }
+    'host.app.get': async () => {
+      const { startAtLogin, notify, notifyEvents } = appPrefsFrom(settings);
+      return { startAtLogin, notify, notifyEvents };
+    },
+    'host.app.set': async (chosen: { startAtLogin?: boolean; notify?: boolean; notifyEvents?: Partial<NotificationEventPrefs> }) => {
+      writeAppPrefs(settings, chosen);
       return { problem: null };
     },
     'host.window.get': async () => ({ show: null, showFile: null }),
@@ -359,15 +397,7 @@ async function startGlobalOnlyEngine(): Promise<void> {
     ...globalScreenHandlers({ env, subs, team }),
   };
 
-  const prefs = () => JSON.stringify(prefsNow());
-  let told = prefs();
-  parent?.postMessage({ type: 'prefs', ...prefsNow() });
-  settings.onChange(() => {
-    if (prefs() !== told) {
-      told = prefs();
-      parent?.postMessage({ type: 'prefs', ...prefsNow() });
-    }
-  });
+  broadcastAppPrefs(settings, (msg) => parent?.postMessage(msg));
 
   views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
   views.setShown(windowShown);
@@ -447,9 +477,6 @@ async function main(): Promise<void> {
   if (store.copiedFrom) {
     projectLog.info('app.store_copied', { from: store.copiedFrom });
   }
-  /** The app's theme, from the global settings: Original when it is not set, or not one of the four. */
-  const prefsNow = () => ({ theme: themeNow(), startAtLogin: settings.value('startAtLogin') !== false, notify: settings.value('notify') !== false });
-  const themeNow = (): Theme => ((THEMES as readonly unknown[]).includes(settings.value('theme')) ? (settings.value('theme') as Theme) : 'original');
   const installRoot = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
   // The folder and settings the shared code reads (agents, knowledge, workflows): this project, and Relay's own files
   const appSetting = (key: string) => settings.value(key);
@@ -640,7 +667,22 @@ async function main(): Promise<void> {
     coreSet: (on) => void (on && plan.movePlan()),
   });
   screenHandlers = {
-    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, value) => settings.write(key, value) }, (on) => void (on && plan.movePlan()), () => plan.get()),
+    ...windowRequests(
+      env,
+      runtime,
+      out,
+      home,
+      { get: () => themeFrom(settings), set: (chosen) => settings.write('theme', chosen) },
+      {
+        get: () => {
+          const { startAtLogin, notify, notifyEvents } = appPrefsFrom(settings);
+          return { startAtLogin, notify, notifyEvents };
+        },
+        set: (key, value) => settings.write(key, value),
+      },
+      (on) => void (on && plan.movePlan()),
+      () => plan.get(),
+    ),
     ...screens.handlers,
     ...addingRequests(added),
     ...planRequests(plan, {
@@ -654,17 +696,9 @@ async function main(): Promise<void> {
     }),
   };
 
-  // The app's own settings (Settings › General) go to the main process, which does what they say: the theme, start at
-  // log-in, notifications. Told at start, and again whenever one changes (there, or in the file itself)
-  const prefs = () => JSON.stringify(prefsNow());
-  let told = prefs();
-  parent?.postMessage({ type: 'prefs', ...prefsNow() });
-  settings.onChange(() => {
-    if (prefs() !== told) {
-      told = prefs();
-      parent?.postMessage({ type: 'prefs', ...prefsNow() });
-    }
-  });
+  // The app's own settings (Settings › General / Notifications) go to the main process, which does what they say:
+  // the theme, start at log-in, notifications. Told at start, and again whenever one changes (there, or in the file itself)
+  broadcastAppPrefs(settings, (msg) => parent?.postMessage(msg));
 
   // The screens' views, made once here for every window and kept current (A.6)
   views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
@@ -677,7 +711,7 @@ async function main(): Promise<void> {
   // agree or thing agents couldn't settle (A.10), unless they are turned off
   const stopNeeds = watchNeeds(views, path.basename(entry.root), {
     count: (count, kinds) => parent?.postMessage({ type: 'needs', count, kinds }),
-    notify: (notice) => prefsNow().notify && parent?.postMessage({ type: 'notify', ...notice }),
+    notify: (notice) => appPrefsFrom(settings).notify && parent?.postMessage({ type: 'notify', ...notice }),
     withdraw: (keys) => parent?.postMessage({ type: 'withdraw', keys }),
   });
   // (how many agents are mid-step: quitting waits for them when asked to)
