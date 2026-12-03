@@ -419,7 +419,7 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       const pushCmd = registryBuildPushCommand(found.recipe, 'v1.4.0');
       assert.match(
         pushCmd,
-        /docker build -f 'Dockerfile' --build-arg 'RELAY_VERSION=v1\.4\.0' -t '10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0' -t '10\.99\.0\.1:5000\/shepless\/iptv:latest' \./,
+        /docker build -f 'Dockerfile' --build-arg 'RELAY_VERSION=v1\.4\.0' --build-arg 'BUILDKIT_INLINE_CACHE=1' --cache-from '10\.99\.0\.1:5000\/shepless\/iptv:latest' -t '10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0' -t '10\.99\.0\.1:5000\/shepless\/iptv:latest' \./,
       );
       assert.match(pushCmd, /docker push '10\.99\.0\.1:5000\/shepless\/iptv:v1\.4\.0'/);
       assert.match(pushCmd, /docker push '10\.99\.0\.1:5000\/shepless\/iptv:latest'/);

@@ -6,14 +6,15 @@ import type { Session } from '../../shared/contracts/journal';
 import type { Plan } from '../../shared/contracts/plan';
 import type { SliceRecord } from '../../shared/contracts/slices';
 import { needKindOf, needsOf } from '../../shared/needs';
-import { NodeGitRunner } from '../git/Git';
+import { NodeGitRunner, type GitRunner } from '../git/Git';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
-import { StoreCore, type Outcome } from '../store/StoreCore';
+import { ProjectState } from '../store/ProjectState';
+import { StoreCore, type LogFacts, type Outcome, type RuntimeLog } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 import { noteGroup, releaseNotes } from './notes';
-import { CLOSED_WHILE_RELEASING } from './Releases';
-import { dryRun, findRecipe, nextVersion, runsLine } from './recipe';
+import { CLOSED_WHILE_RELEASING, Releases } from './Releases';
+import { dryRun, findRecipe, nextVersion, registryBuildCommand, registryBuildPushCommand, runsLine } from './recipe';
 
 async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -443,5 +444,191 @@ suite('Release is the last step, and pull-request mode', function () {
     assert.deepEqual([view.reason, view.failure?.owner, view.retry], ['its pull request #7 was closed without being merged', 'closed', 'build']);
     assert.equal(runtime.orchestration.landedAt(runId), null);
     assert.equal(fs.readdirSync(repo).some((name) => name.startsWith('built-')), false);
+  });
+
+  test('registryBuildCommand passes BuildKit inline cache metadata and --cache-from :latest with proper shell quoting', () => {
+    const cmd = registryBuildCommand({ kind: 'registry', registry: '10.99.0.1:5000/', image: '/shepless/relay/' }, 'v2.3.0');
+    assert.equal(
+      cmd,
+      "docker build -f 'Dockerfile' --build-arg 'RELAY_VERSION=v2.3.0' --build-arg 'BUILDKIT_INLINE_CACHE=1' --cache-from '10.99.0.1:5000/shepless/relay:latest' -t '10.99.0.1:5000/shepless/relay:v2.3.0' -t '10.99.0.1:5000/shepless/relay:latest' .",
+    );
+
+    const quoted = registryBuildCommand(
+      { kind: 'registry', registry: 'reg.local:5000', image: 'team/app', dockerfile: "docker/O'Brien.Dockerfile" },
+      'v1.0.0',
+    );
+    assert.equal(
+      quoted,
+      "docker build -f 'docker/O'\\''Brien.Dockerfile' --build-arg 'RELAY_VERSION=v1.0.0' --build-arg 'BUILDKIT_INLINE_CACHE=1' --cache-from 'reg.local:5000/team/app:latest' -t 'reg.local:5000/team/app:v1.0.0' -t 'reg.local:5000/team/app:latest' .",
+    );
+
+    const combined = registryBuildPushCommand({ kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/relay' }, 'v2.3.0');
+    assert.equal(
+      combined,
+      `${cmd} && docker push '10.99.0.1:5000/shepless/relay:v2.3.0' && docker push '10.99.0.1:5000/shepless/relay:latest'`,
+    );
+  });
+
+  test('registry release logs per-phase durations (buildMs, gitMs, pushMs, totalMs) on success and failure', async () => {
+    const recipe = { kind: 'registry' as const, registry: '127.0.0.1:1', image: 'shepless/demo', dockerfile: 'Dockerfile' };
+    write('Dockerfile', 'FROM node:22-slim\n');
+    commit('Add Dockerfile');
+    git('push', '-q', 'origin', 'main');
+
+    const runScenario = async (opts: {
+      buildCode?: number;
+      pushCode?: number;
+      failGitPush?: boolean;
+      buildDelayMs: number;
+      gitDelayMs: number;
+      pushDelayMs: number;
+    }) => {
+      let now = 10_000;
+      const clock = { now: () => now };
+      const entries: { level: 'info' | 'warn'; event: string; facts: LogFacts }[] = [];
+      const log: RuntimeLog = {
+        info: (event, facts = {}) => void entries.push({ level: 'info', event, facts }),
+        warn: (event, facts = {}) => void entries.push({ level: 'warn', event, facts }),
+      };
+      const core = new StoreCore({ path: ':memory:', clock, log });
+      const state = new ProjectState(core, clock);
+      const ranCommands: string[] = [];
+      let gitDelayed = false;
+      const timedGit: GitRunner = {
+        run: async (cwd, args, options) => {
+          if (args[0] === 'tag' && args[1] === '-a' && !gitDelayed) {
+            gitDelayed = true;
+            now += opts.gitDelayMs;
+          }
+          if (opts.failGitPush && args[0] === 'push') {
+            return { code: 1, stdout: '', stderr: 'remote rejected' };
+          }
+          return real.run(cwd, args, options);
+        },
+      };
+      const releases = new Releases({
+        core,
+        state,
+        git: timedGit,
+        commands: {
+          run: async (input) => {
+            ranCommands.push(input.command);
+            if (input.command.startsWith('docker build ')) {
+              now += opts.buildDelayMs;
+              const code = opts.buildCode ?? 0;
+              return { code, timedOut: false, tail: code === 0 ? 'built' : 'docker build failed' };
+            }
+            if (input.command.startsWith('docker push ')) {
+              now += opts.pushDelayMs;
+              const code = opts.pushCode ?? 0;
+              return { code, timedOut: false, tail: code === 0 ? 'pushed' : 'docker push failed' };
+            }
+            return { code: 0, timedOut: false, tail: '' };
+          },
+        },
+        log,
+        roadmap: () => [{ key: 'first', title: 'First things', slices: [A] }],
+        tagOf: () => new Map([['first', 'M1']]),
+        slice: (_project, specPath) => (specPath === A ? { title: 'Add the sum', doesNow: 'the sum is shown' } : undefined),
+        byItself: () => false,
+      });
+      try {
+        await releases.saveRecipe(repo, recipe, 'you said so');
+        const problem = await releases.release(repo, 'first');
+        return { problem, record: releases.get(repo, 'first'), entries, ranCommands };
+      } finally {
+        core.close();
+      }
+    };
+
+    // 1. Success path: all 3 phases logged in order and release.released carries exact buildMs, gitMs, pushMs, totalMs
+    const ok = await runScenario({ buildDelayMs: 1200, gitDelayMs: 350, pushDelayMs: 450 });
+    assert.equal(ok.problem, null);
+    assert.equal(ok.record?.state, 'released');
+    assert.equal(ok.ranCommands.length, 2);
+    assert.match(ok.ranCommands[0], /--build-arg 'BUILDKIT_INLINE_CACHE=1' --cache-from '127\.0\.0\.1:1\/shepless\/demo:latest'/);
+    assert.deepEqual(
+      ok.entries.filter((e) => e.event === 'release.phase'),
+      [
+        { level: 'info', event: 'release.phase', facts: { milestone: 'first', version: 'v0.1.0', phase: 'build', ok: true, durationMs: 1200 } },
+        { level: 'info', event: 'release.phase', facts: { milestone: 'first', version: 'v0.1.0', phase: 'git', ok: true, durationMs: 350 } },
+        { level: 'info', event: 'release.phase', facts: { milestone: 'first', version: 'v0.1.0', phase: 'push', ok: true, durationMs: 450 } },
+      ],
+    );
+    assert.deepEqual(
+      ok.entries.filter((e) => e.event === 'release.released'),
+      [
+        {
+          level: 'info',
+          event: 'release.released',
+          facts: { milestone: 'first', byItself: false, kind: 'registry', version: 'v0.1.0', buildMs: 1200, gitMs: 350, pushMs: 450, totalMs: 2000 },
+        },
+      ],
+    );
+
+    // 2. Build failure: only build phase runs, git is untouched, release.failed logs buildMs & totalMs with null gitMs/pushMs
+    const buildFail = await runScenario({ buildCode: 1, buildDelayMs: 800, gitDelayMs: 100, pushDelayMs: 100 });
+    assert.equal(buildFail.problem, null);
+    assert.equal(buildFail.record?.state, 'failed');
+    assert.equal(git('tag', '--list', 'v0.2.0').trim(), '', 'failed build leaves git untagged');
+    assert.deepEqual(
+      buildFail.entries.filter((e) => e.event === 'release.phase'),
+      [{ level: 'warn', event: 'release.phase', facts: { milestone: 'first', version: 'v0.2.0', phase: 'build', ok: false, durationMs: 800 } }],
+    );
+    assert.deepEqual(
+      buildFail.entries.filter((e) => e.event === 'release.failed'),
+      [
+        {
+          level: 'warn',
+          event: 'release.failed',
+          facts: { milestone: 'first', safe: null, kind: 'registry', version: 'v0.2.0', failedPhase: 'build', buildMs: 800, gitMs: null, pushMs: null, totalMs: 800 },
+        },
+      ],
+    );
+
+    // 3. Git push failure: build + git logged, push never runs, release.failed logs buildMs, gitMs, null pushMs, totalMs
+    const gitFail = await runScenario({ failGitPush: true, buildDelayMs: 400, gitDelayMs: 150, pushDelayMs: 100 });
+    assert.equal(gitFail.problem, null);
+    assert.equal(gitFail.record?.state, 'failed');
+    assert.deepEqual(
+      gitFail.entries.filter((e) => e.event === 'release.phase'),
+      [
+        { level: 'info', event: 'release.phase', facts: { milestone: 'first', version: 'v0.2.0', phase: 'build', ok: true, durationMs: 400 } },
+        { level: 'warn', event: 'release.phase', facts: { milestone: 'first', version: 'v0.2.0', phase: 'git', ok: false, durationMs: 150 } },
+      ],
+    );
+    assert.deepEqual(
+      gitFail.entries.filter((e) => e.event === 'release.failed'),
+      [
+        {
+          level: 'warn',
+          event: 'release.failed',
+          facts: { milestone: 'first', safe: null, kind: 'registry', version: 'v0.2.0', failedPhase: 'git', buildMs: 400, gitMs: 150, pushMs: null, totalMs: 550 },
+        },
+      ],
+    );
+
+    // 4. Registry push failure: all 3 phases logged, push ok: false, release.failed logs all 4 timings
+    const pushFail = await runScenario({ pushCode: 1, buildDelayMs: 500, gitDelayMs: 200, pushDelayMs: 125 });
+    assert.equal(pushFail.problem, null);
+    assert.equal(pushFail.record?.state, 'failed');
+    assert.deepEqual(
+      pushFail.entries.filter((e) => e.event === 'release.phase'),
+      [
+        { level: 'info', event: 'release.phase', facts: { milestone: 'first', version: 'v0.3.0', phase: 'build', ok: true, durationMs: 500 } },
+        { level: 'info', event: 'release.phase', facts: { milestone: 'first', version: 'v0.3.0', phase: 'git', ok: true, durationMs: 200 } },
+        { level: 'warn', event: 'release.phase', facts: { milestone: 'first', version: 'v0.3.0', phase: 'push', ok: false, durationMs: 125 } },
+      ],
+    );
+    assert.deepEqual(
+      pushFail.entries.filter((e) => e.event === 'release.failed'),
+      [
+        {
+          level: 'warn',
+          event: 'release.failed',
+          facts: { milestone: 'first', safe: null, kind: 'registry', version: 'v0.3.0', failedPhase: 'push', buildMs: 500, gitMs: 200, pushMs: 125, totalMs: 825 },
+        },
+      ],
+    );
   });
 });

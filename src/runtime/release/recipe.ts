@@ -125,12 +125,12 @@ function slugOfProject(project: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'app';
 }
 
-/** Builds the shell command to build `<registry>/<image>:<version>` and `:latest` with `RELAY_VERSION` stamped. */
+/** Builds the shell command to build `<registry>/<image>:<version>` and `:latest` with `RELAY_VERSION` stamped and BuildKit registry cache enabled. */
 export function registryBuildCommand(recipe: Extract<ReleaseRecipe, { kind: 'registry' }>, version: string): string {
   const df = recipe.dockerfile || 'Dockerfile';
   const base = `${recipe.registry.replace(/\/+$/, '')}/${recipe.image.replace(/^\/+|\/+$/g, '')}`;
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  return `docker build -f ${q(df)} --build-arg ${q(`RELAY_VERSION=${version}`)} -t ${q(`${base}:${version}`)} -t ${q(`${base}:latest`)} .`;
+  return `docker build -f ${q(df)} --build-arg ${q(`RELAY_VERSION=${version}`)} --build-arg ${q('BUILDKIT_INLINE_CACHE=1')} --cache-from ${q(`${base}:latest`)} -t ${q(`${base}:${version}`)} -t ${q(`${base}:latest`)} .`;
 }
 
 /** Builds the shell command to push `<registry>/<image>:<version>` and `:latest` after build + git tag succeed. */
