@@ -7,9 +7,9 @@ import type { Bridge } from './bridge';
  * screen built from it redraws only what changed. `useQuery` stays for one-off reads.
  */
 export function useView<T>(bridge: Bridge, view: string): T | undefined {
-  const [value, setValue] = useState<T | undefined>();
+  const [value, setValue] = useState<T | undefined>(() => bridge.peekView?.(view) as T | undefined);
   useEffect(() => {
-    setValue(undefined);
+    setValue(bridge.peekView?.(view) as T | undefined);
     return bridge.watchView(view, (next) => setValue(next as T));
   }, [bridge, view]);
   return value;

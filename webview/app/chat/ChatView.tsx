@@ -51,6 +51,40 @@ export interface ChatInside {
 /** The AI tools by the names the owner knows them by, for the chip beside the message box. */
 const TOOL_NAMES: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor' };
 
+/** Initial exchanges rendered in-app before "Show earlier messages" (keeps long chats crisp at <15 ms mount). */
+const INITIAL_EXCHANGES = 35;
+const MAX_CACHED_CHATS = 8;
+
+interface BridgeChatCache {
+  epoch: number;
+  transcripts: Map<string, Kept>;
+  helps: Map<string, Helping>;
+  scrolls: Map<string, { top: number; stick: boolean }>;
+  icons?: Map<string, string>;
+  team?: Team;
+}
+
+const chatCaches = new WeakMap<Bridge, BridgeChatCache>();
+function chatCacheOf(bridge: Bridge): BridgeChatCache {
+  const epoch = bridge.resetEpoch ?? 0;
+  let cache = chatCaches.get(bridge);
+  if (!cache || cache.epoch !== epoch) {
+    cache = { epoch, transcripts: new Map(), helps: new Map(), scrolls: new Map() };
+    chatCaches.set(bridge, cache);
+  }
+  return cache;
+}
+function touchLru<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > MAX_CACHED_CHATS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+    }
+  }
+}
+
 /**
  * One chat. Everything it shows is a query result; change events only tell it when to ask again. Drawn again only
  * for what is its own (its chat, what it reads, what Relay's window hands it): the window around it being drawn
@@ -70,39 +104,62 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const [speaking, setSpeaking] = useState(!embedded);
   const frame = useRef<HTMLDivElement>(null);
   const [sessionId, setSessionId] = useState(initial);
-  const [data, setData] = useState<Kept | undefined>();
+  const cacheKey = sessionId ? `${sessionId}:${inside ? 'slim' : 'full'}` : undefined;
+  const cachedInitial = cacheKey ? chatCacheOf(bridge).transcripts.get(cacheKey) : undefined;
+  const cachedScroll = sessionId ? chatCacheOf(bridge).scrolls.get(sessionId) : undefined;
+  const [data, setData] = useState<Kept | undefined>(cachedInitial);
   const [missing, setMissing] = useState(false);
   // Who helps in this chat: read together and kept as one, so a reading that says nothing new draws nothing
-  const [help, setHelp] = useState<Helping>(NO_HELP);
+  const [help, setHelp] = useState<Helping>(() => (sessionId ? chatCacheOf(bridge).helps.get(sessionId) : undefined) ?? NO_HELP);
   const { work, job } = help;
   const workers = useMemo(() => new Map<string, WorkerView>(help.workers.map((worker) => [worker.dispatchId, worker])), [help.workers]);
   // (how the last thing done here went, shown above the message box)
   const feedback = useFeedback();
-  const [icons, setIcons] = useState<Map<string, string>>(new Map());
+  const [icons, setIcons] = useState<Map<string, string>>(() => chatCacheOf(bridge).icons ?? new Map());
   useEffect(() => {
-    void bridge.request('agents.list', {}).then((answer) => answer.ok && setIcons(new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])))));
+    const cache = chatCacheOf(bridge);
+    if (cache.icons) {
+      setIcons(cache.icons);
+      return;
+    }
+    void bridge.request('agents.list', {}).then((answer) => {
+      if (answer.ok) {
+        const nextIcons = new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])));
+        chatCacheOf(bridge).icons = nextIcons;
+        setIcons(nextIcons);
+      }
+    });
   }, [bridge]);
   // (the team, for the AI tools a chat can be moved to in its picker; read again when the team or Subscriptions change)
-  const [team, setTeam] = useState<Team | undefined>();
+  const [team, setTeam] = useState<Team | undefined>(() => chatCacheOf(bridge).team);
   useEffect(() => {
-    const read = () => void bridge.host('host.team.get', {}).then((answer) => answer.ok && setTeam(answer.value));
-    read();
+    const read = () =>
+      void bridge.host('host.team.get', {}).then((answer) => {
+        if (answer.ok) {
+          chatCacheOf(bridge).team = answer.value;
+          setTeam(answer.value);
+        }
+      });
+    if (!chatCacheOf(bridge).team) {
+      read();
+    }
     return bridge.on(['team', 'subs'], read);
   }, [bridge]);
   const scroller = useRef<HTMLDivElement>(null);
   /** The chat that was last put at its end on being opened. */
   const shownFor = useRef<string | undefined>(undefined);
   // A long chat draws its latest replies only, so each streamed word does not redraw thousands of entries
-  const [shown, setShown] = useState(SHOWN);
-  useEffect(() => setShown(SHOWN), [sessionId]);
+  const defaultShown = inside ? INITIAL_EXCHANGES : SHOWN;
+  const [shown, setShown] = useState(defaultShown);
+  useEffect(() => setShown(defaultShown), [sessionId, defaultShown]);
   // The chats helping in this one, for telling their events from everyone else's
   const helperIds = useRef(new Set<string>());
   // Questions already answered from here: a second click on the same answer is not sent again
   const answered = useRef(new Set<string>());
-  const stick = useRef(true);
+  const stick = useRef(cachedScroll ? cachedScroll.stick : true);
 
   // What is held of this chat: read whole when it is opened, then only what was written since (transcript.ts)
-  const kept = useRef<Kept | undefined>(undefined);
+  const kept = useRef<Kept | undefined>(cachedInitial);
   const loadGen = useRef(0);
   const load = useCallback(async (whole = false): Promise<void> => {
     if (!sessionId) {
@@ -129,6 +186,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       return load(true);
     }
     kept.current = next;
+    touchLru(chatCacheOf(bridge).transcripts, `${sessionId}:${inside ? 'slim' : 'full'}`, next);
     liveCaughtUp(live.current, next);
     setData(next);
   }, [bridge, sessionId, !inside]);
@@ -183,7 +241,12 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const loadWorkers = useCallback(async () => {
     if (sessionId) {
       // (the job is for the strip under the title of a chat in a tab of its own: Relay's own window draws none)
-      setHelp(await readHelping(bridge, sessionId, !embedded && !inside));
+      const update = await readHelping(bridge, sessionId, !embedded && !inside);
+      setHelp((before) => {
+        const next = update(before);
+        touchLru(chatCacheOf(bridge).helps, sessionId, next);
+        return next;
+      });
     }
   }, [bridge, sessionId, embedded, !inside]);
 
@@ -252,10 +315,20 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     return () => observer.disconnect();
   }, [embedded, sessionId, !data]);
 
-  // Follows the newest content unless the user has scrolled up to read
+  // Follows the newest content unless the user has scrolled up to read (restores remembered scrollTop on tab return)
   useEffect(() => {
     const view = scroller.current;
-    if (!view || !stick.current) {
+    if (!view) {
+      return;
+    }
+    if (!stick.current) {
+      if (data && shownFor.current !== sessionId) {
+        shownFor.current = sessionId;
+        const saved = sessionId ? chatCacheOf(bridge).scrolls.get(sessionId) : undefined;
+        if (saved && saved.top > 0) {
+          view.scrollTop = saved.top;
+        }
+      }
       return;
     }
     const down = () => (stick.current && scroller.current ? ((scroller.current.scrollTop = scroller.current.scrollHeight), undefined) : undefined);
@@ -270,7 +343,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     }
     return undefined;
     // (and as a reply's live words come in)
-  }, [data, sessionId, liveAt]);
+  }, [bridge, data, sessionId, liveAt]);
 
   // (grouped by reply once, for both ways a chat is drawn)
   // (with the live words of a reply being written: only its item is new, so only its exchange is drawn again)
@@ -522,7 +595,11 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         ref={scroller}
         onScroll={(event) => {
           const view = event.currentTarget;
-          stick.current = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+          const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+          stick.current = atBottom;
+          if (sessionId) {
+            touchLru(chatCacheOf(bridge).scrolls, sessionId, { top: view.scrollTop, stick: atBottom });
+          }
         }}
       >
         {inside ? (

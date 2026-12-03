@@ -1,17 +1,21 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import * as zlib from 'node:zlib';
 
 /**
- * Zero-dependency RFC 6455 WebSocket connection over a Node HTTP `upgrade` socket.
- * Supports text frames, client unmasking, 7/16/64-bit lengths, fragmented messages,
- * ping/pong keepalive heartbeats, clean close handshakes, and a 16 MiB message cap.
+ * Zero-dependency RFC 6455 + RFC 7692 (permessage-deflate) WebSocket connection over a Node HTTP
+ * `upgrade` socket. Supports text frames, client unmasking, 7/16/64-bit lengths, fragmented
+ * messages, stateless per-message deflate compression (>1 KiB), ping/pong heartbeats, TCP_NODELAY,
+ * clean close handshakes, and a 16 MiB message cap (with inflate zip-bomb protection).
  */
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_WRITE_BUFFER_BYTES = 24 * 1024 * 1024;
 const HEARTBEAT_MS = 25_000;
+const DEFLATE_MIN_BYTES = 1024;
+const DEFLATE_TRAILER = Buffer.from([0x00, 0x00, 0xff, 0xff]);
 
 /** RFC 6455 section 7.4.1 valid wire close codes (excludes 1004, 1005, 1006, 1015, <1000, >=5000). */
 function isValidWireCloseCode(code: number): boolean {
@@ -45,26 +49,44 @@ export interface WsConnection {
   readonly closed: boolean;
 }
 
-/** Encodes one unmasked server-to-client RFC 6455 frame. */
-export function encodeFrame(opcode: number, payload: Buffer): Buffer {
+/** Encodes one unmasked server-to-client RFC 6455 frame (optionally with RSV1 set for permessage-deflate). */
+export function encodeFrame(opcode: number, payload: Buffer, rsv1 = false): Buffer {
   const len = payload.length;
+  const firstByte = 0x80 | (rsv1 ? 0x40 : 0) | (opcode & 0x0f);
   let header: Buffer;
   if (len < 126) {
     header = Buffer.alloc(2);
-    header[0] = 0x80 | (opcode & 0x0f);
+    header[0] = firstByte;
     header[1] = len;
   } else if (len < 65536) {
     header = Buffer.alloc(4);
-    header[0] = 0x80 | (opcode & 0x0f);
+    header[0] = firstByte;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
   } else {
     header = Buffer.alloc(10);
-    header[0] = 0x80 | (opcode & 0x0f);
+    header[0] = firstByte;
     header[1] = 127;
     header.writeBigUInt64BE(BigInt(len), 2);
   }
   return Buffer.concat([header, payload]);
+}
+
+/** RFC 7692 §7.2.1 raw deflate (strips trailing 0x00 0x00 0xff 0xff sync-flush marker). */
+export function deflateWsPayload(raw: Buffer): Buffer {
+  const out = zlib.deflateRawSync(raw, { level: 1, finishFlush: zlib.constants.Z_SYNC_FLUSH });
+  if (out.length >= 4 && out[out.length - 4] === 0 && out[out.length - 3] === 0 && out[out.length - 2] === 0xff && out[out.length - 1] === 0xff) {
+    return out.subarray(0, out.length - 4);
+  }
+  return out;
+}
+
+/** RFC 7692 §7.2.2 raw inflate with strict `maxOutputLength` zip-bomb cap. */
+export function inflateWsPayload(compressed: Buffer, maxOutputBytes: number): Buffer {
+  return zlib.inflateRawSync(Buffer.concat([compressed, DEFLATE_TRAILER]), {
+    finishFlush: zlib.constants.Z_SYNC_FLUSH,
+    maxOutputLength: maxOutputBytes,
+  });
 }
 
 /** Computes the RFC 6455 `Sec-WebSocket-Accept` response header for a client key. */
@@ -89,9 +111,19 @@ export function upgradeWebSocket(
   }
 
   const accept = acceptKey(key);
-  socket.write(
-    ['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${accept}`, '', ''].join('\r\n'),
-  );
+  const clientExt = String(req.headers['sec-websocket-extensions'] ?? '');
+  const deflateEnabled = /\bpermessage-deflate\b/i.test(clientExt);
+  (socket as { setNoDelay?: (noDelay: boolean) => void }).setNoDelay?.(true);
+  const responseHeaders = [
+    'HTTP/1.1 101 Switching Protocols',
+    'Upgrade: websocket',
+    'Connection: Upgrade',
+    `Sec-WebSocket-Accept: ${accept}`,
+    ...(deflateEnabled ? ['Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover'] : []),
+    '',
+    '',
+  ];
+  socket.write(responseHeaders.join('\r\n'));
 
   const maxBytes = options?.maxMessageBytes ?? MAX_MESSAGE_BYTES;
   const heartbeatMs = options?.heartbeatMs ?? HEARTBEAT_MS;
@@ -104,6 +136,7 @@ export function upgradeWebSocket(
   let pendingBytes = 0;
   let buffer: Buffer = Buffer.alloc(0);
   let fragOpcode: number | null = null;
+  let fragCompressed = false;
   let fragChunks: Buffer[] = [];
   let fragBytes = 0;
 
@@ -183,7 +216,9 @@ export function upgradeWebSocket(
       let length = b1 & 0x7f;
       let offset = 2;
 
-      if (rsv !== 0) {
+      // RSV2/RSV3 are never supported; RSV1 is valid only on the initial data frame when permessage-deflate was negotiated
+      const rsv1 = (rsv & 0x40) !== 0;
+      if ((rsv & 0x30) !== 0 || (rsv1 && (!deflateEnabled || opcode === 0x0 || opcode >= 0x8))) {
         return fail(1002, 'Unsupported RSV bits');
       }
       // RFC 6455 section 5.1: client-to-server frames MUST be masked
@@ -264,10 +299,20 @@ export function upgradeWebSocket(
         }
         fragChunks.push(payload);
         if (fin) {
-          const text = Buffer.concat(fragChunks).toString('utf8');
+          let merged: Buffer = Buffer.concat(fragChunks);
+          const wasCompressed = fragCompressed;
           fragOpcode = null;
+          fragCompressed = false;
           fragChunks = [];
           fragBytes = 0;
+          if (wasCompressed) {
+            try {
+              merged = inflateWsPayload(merged, maxBytes);
+            } catch {
+              return fail(1007, 'Invalid compressed payload');
+            }
+          }
+          const text = merged.toString('utf8');
           for (const listener of [...messageListeners]) {
             try {
               listener(text);
@@ -281,7 +326,15 @@ export function upgradeWebSocket(
           return fail(1002, 'Interleaved data frame');
         }
         if (fin) {
-          const text = payload.toString('utf8');
+          let decoded: Buffer = payload;
+          if (rsv1) {
+            try {
+              decoded = inflateWsPayload(payload, maxBytes);
+            } catch {
+              return fail(1007, 'Invalid compressed payload');
+            }
+          }
+          const text = decoded.toString('utf8');
           for (const listener of [...messageListeners]) {
             try {
               listener(text);
@@ -291,6 +344,7 @@ export function upgradeWebSocket(
           }
         } else {
           fragOpcode = opcode;
+          fragCompressed = rsv1;
           fragChunks = [payload];
           fragBytes = payload.length;
         }
@@ -338,12 +392,23 @@ export function upgradeWebSocket(
     queueMicrotask(() => drain());
   }
 
+  const sendTextBuffer = (raw: Buffer) => {
+    if (deflateEnabled && raw.length >= DEFLATE_MIN_BYTES) {
+      const compressed = deflateWsPayload(raw);
+      if (compressed.length < raw.length) {
+        writeRaw(encodeFrame(0x1, compressed, true));
+        return;
+      }
+    }
+    writeRaw(encodeFrame(0x1, raw));
+  };
+
   return {
     send(text: string) {
-      writeRaw(encodeFrame(0x1, Buffer.from(text, 'utf8')));
+      sendTextBuffer(Buffer.from(text, 'utf8'));
     },
     sendJson(value: unknown) {
-      writeRaw(encodeFrame(0x1, Buffer.from(JSON.stringify(value), 'utf8')));
+      sendTextBuffer(Buffer.from(JSON.stringify(value), 'utf8'));
     },
     ping() {
       writeRaw(encodeFrame(0x9, Buffer.alloc(0)));

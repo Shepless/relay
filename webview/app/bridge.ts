@@ -32,6 +32,10 @@ export interface Bridge {
   close?(): void;
   /** Clears cached views and in-flight requests when switching projects in-place over a persistent WebSocket. */
   reset?(): void;
+  /** Returns the last-known snapshot for a view synchronously (stale-while-revalidate on tab switch). */
+  peekView?(view: string): unknown;
+  /** Monotonic counter bumped on `reset()` so per-bridge UI caches invalidate cleanly across project switches. */
+  readonly resetEpoch?: number;
   /**
    * Watches a view the host keeps current (src/runtime/views/ViewHub.ts): `listener` is called with its value now
    * (when it is already here) and each time it changes. One watch per view however many screens show it.
@@ -107,8 +111,11 @@ export function connect(line?: RelayAppApi): Bridge {
     }
   };
   let closed = false;
+  let resetEpoch = 0;
   /** Each view watched: the copy here, its version, and who shows it. */
   const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; shown?(value: unknown): boolean; done?: boolean }[] }>();
+  /** Last-known snapshots of recently unwatched views for 0 ms stale-while-revalidate tab switches. */
+  const staleViews = new Map<string, unknown>();
   /** What the screens are shown: the view, with what actions are expected to do laid over it. */
   const shownOf = (watched: { value: unknown; layers: { apply(value: unknown): unknown }[] }) => watched.layers.reduce((value, layer) => (value === undefined ? value : layer.apply(value)), watched.value);
   const tellView = (watched: { value: unknown; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown }[] }) => {
@@ -173,6 +180,14 @@ export function connect(line?: RelayAppApi): Bridge {
     if (raw.type === 'view') {
       if (typeof raw.view === 'string' && raw.view.length > 0 && typeof raw.version === 'number' && Number.isInteger(raw.version) && (raw.patch === undefined || Array.isArray(raw.patch))) {
         applyView(raw.view, raw.version, raw.value, raw.patch as { path: (string | number)[]; value?: unknown; remove?: true }[] | undefined);
+      }
+      return;
+    }
+    if (raw.type === 'response') {
+      // Fast-path RPC responses (e.g. 3,000-item session.transcript) to avoid expensive synchronous Zod tree traversal
+      if (typeof raw.id === 'number' && Number.isInteger(raw.id) && raw.response && typeof raw.response === 'object') {
+        waiting.get(raw.id)?.resolve(raw.response);
+        waiting.delete(raw.id);
       }
       return;
     }
@@ -330,6 +345,7 @@ export function connect(line?: RelayAppApi): Bridge {
       }
       waiting.clear();
       watchedViews.clear();
+      staleViews.clear();
     },
     onShowSlice(listener) {
       sliceListeners.add(listener);
@@ -339,11 +355,25 @@ export function connect(line?: RelayAppApi): Bridge {
       sayListeners.add(listener);
       return () => sayListeners.delete(listener);
     },
+    get resetEpoch() {
+      return resetEpoch;
+    },
+    peekView(view) {
+      const live = watchedViews.get(view);
+      if (live && live.value !== undefined) {
+        return shownOf(live);
+      }
+      return staleViews.get(view);
+    },
     watchView(view, listener) {
       let watched = watchedViews.get(view);
       if (!watched) {
-        watched = { value: undefined, version: 0, listeners: new Set(), layers: [] };
+        const stale = staleViews.get(view);
+        watched = { value: stale, version: 0, listeners: new Set(), layers: [] };
         watchedViews.set(view, watched);
+        if (stale !== undefined) {
+          listener(stale);
+        }
         post({ type: 'watch', view });
       } else if (watched.value !== undefined) {
         listener(shownOf(watched));
@@ -353,6 +383,15 @@ export function connect(line?: RelayAppApi): Bridge {
       return () => {
         mine.listeners.delete(listener);
         if (!mine.listeners.size) {
+          if (mine.value !== undefined) {
+            staleViews.set(view, mine.value);
+            if (staleViews.size > 24) {
+              const oldest = staleViews.keys().next().value;
+              if (oldest) {
+                staleViews.delete(oldest);
+              }
+            }
+          }
           watchedViews.delete(view);
           post({ type: 'unwatch', view });
         }
@@ -412,11 +451,13 @@ export function connect(line?: RelayAppApi): Bridge {
       post({ type: 'session', sessionId });
     },
     reset() {
+      resetEpoch += 1;
       for (const [, entry] of waiting) {
         entry.resolve({ ok: false, error: { code: 'cancelled', issues: ['Switched project.'] } });
       }
       waiting.clear();
       watchedViews.clear();
+      staleViews.clear();
       knownSessions.clear();
     },
   };

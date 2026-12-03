@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { resolveRelayFile } from '../app/main/relayFile';
 import type { ProjectEntry } from '../app/projectList';
@@ -276,6 +277,32 @@ self.addEventListener('notificationclick', (event) => {
 `.trim();
 }
 
+const COMPRESSIBLE_EXT = new Set(['.js', '.mjs', '.css', '.svg', '.json']);
+const gzipAssetCache = new Map<string, { mtimeMs: number; size: number; gz: Buffer }>();
+
+function getCachedGzip(filePath: string, stat: fs.Stats): Buffer | null {
+  if (stat.size < 1024 || stat.size > 4 * 1024 * 1024) {
+    return null;
+  }
+  const hit = gzipAssetCache.get(filePath);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+    return hit.gz;
+  }
+  try {
+    const gz = zlib.gzipSync(fs.readFileSync(filePath), { level: 6 });
+    if (gzipAssetCache.size >= 32) {
+      const oldest = gzipAssetCache.keys().next().value;
+      if (oldest) {
+        gzipAssetCache.delete(oldest);
+      }
+    }
+    gzipAssetCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, gz });
+    return gz;
+  } catch {
+    return null;
+  }
+}
+
 export function serveStaticFile(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -351,6 +378,21 @@ export function serveStaticFile(
     });
     stream.pipe(res);
     return;
+  }
+
+  const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] ?? ''));
+  if (acceptsGzip && COMPRESSIBLE_EXT.has(ext)) {
+    const gz = getCachedGzip(filePath, stat);
+    if (gz && gz.length < size) {
+      res.writeHead(200, {
+        ...baseHeaders,
+        'Content-Encoding': 'gzip',
+        Vary: 'Accept-Encoding',
+        'Content-Length': String(gz.length),
+      });
+      res.end(req.method === 'HEAD' ? undefined : gz);
+      return;
+    }
   }
 
   res.writeHead(200, { ...baseHeaders, 'Content-Length': String(size) });
