@@ -893,7 +893,12 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       }
       clients.clear();
       await supervisor.closeAll();
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeIdleConnections?.();
+        const forceTimer = setTimeout(() => httpServer.closeAllConnections?.(), 500);
+        forceTimer.unref();
+      });
     })();
     return closePromise;
   };
