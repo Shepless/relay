@@ -43,13 +43,14 @@ import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
 import { RemoveDrawer } from './Remove';
 import { AddProjectModal } from './AddProjectModal';
+import { HostTerminalPage } from './HostTerminal';
 import { hostCapabilities } from '../hostCapabilities';
 import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
 import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, tagOf, worksOn, type SliceEntry } from './model';
 import type { ReplyLink } from '../../../src/shared/touched';
 import type { LinkShown } from '../chat/Exchange';
 
-export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
+export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'agents' | 'usage' | 'knowledge' | 'git' | 'terminal' | 'settings';
 /**
  * The rail (the owner, 2026-11-29, docs/design/mockups/first-use-fixes.html): Project first, the one page with the
  * conversation with the agent in charge and where the project is; Run, where the product is started and stopped (its
@@ -142,6 +143,12 @@ const ICONS: Record<Section | 'collapse', ReactNode> = {
       <circle cx="18" cy="8" r="2" />
       <path d="M6 7v10" />
       <path d="M18 10c0 4-6 3-11.5 7.5" />
+    </>
+  ),
+  terminal: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M7 9l3 3-3 3M12 15h5" />
     </>
   ),
   settings: (
@@ -262,7 +269,7 @@ export function placeOf(open: string | undefined): Place {
     const tab = SLICE_TABS.find(([id]) => id === page)?.[0] ?? 'overview';
     return { ...START, section: 'slices', picked: { slices: { kind: 'slice', specPath: (open ?? '').split('/').slice(2).join('/'), tab } }, opened: true };
   }
-  return (SECTIONS.some(([id]) => id === section) || section === 'settings') ? { ...START, section: section as Section } : START;
+  return (SECTIONS.some(([id]) => id === section) || section === 'settings' || section === 'terminal') ? { ...START, section: section as Section } : START;
 }
 
 /** What was picked, without what was open in the panel over the Project page, the Roadmap or the Board. */
@@ -786,6 +793,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         // (running the product has its own section; nothing picked yet, its overview)
         return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => open({ kind: 'product', ...chosen })} act={productAct} />;
       }
+      if (place.section === 'terminal') {
+        return <HostTerminalPage />;
+      }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} core={plan.plan?.core} projectId={projectId} initialTab={settingsTab} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} onRemove={projectId ? () => openRemoving(projectId) : undefined}
         />;
@@ -1052,8 +1062,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   );
   // "Earlier chats" is a panel over the Project page only; a slice or a milestone opened there takes its place
   const earlierOpen = earlier && canvased && place.section === 'slices' && !every && !panelOf;
-  // (these fill the middle themselves: a chat with its message box at the foot, a file, a map, the Roadmap and the Board)
-  const fills = (canvased && !showAdding) || view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
+  // (these fill the middle themselves: a chat with its message box at the foot, a file, a map, the Roadmap, the Board and the host Terminal)
+  const fills = (canvased && !showAdding) || view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap' || place.section === 'terminal';
   // (the adding screen is a page of rows, as the Run page's start is)
   const centreClass = `rl-centre${fills ? ' rl-centre-fill' : ''}${showAdding ? ' add-centre' : ''}`;
   const said = feedback.said ?? plan.said ?? setup.said;
@@ -1215,6 +1225,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         {!isMobileWeb || mobileMenu ? (
           <nav className="rl-rail rl-rail-row" aria-label="Relay sections" onClick={() => isMobileWeb && setMobileMenu(false)}>
             {sectionButtons}
+            {caps.hasHostTerminal ? (
+              <RailButton icon="terminal" label="Terminal" current={place.section === 'terminal'} onClick={() => setPlace((current) => go.section(current, 'terminal'))} />
+            ) : null}
             <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
           </nav>
         ) : null}
@@ -1281,6 +1294,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         ) : null}
         {sectionButtons}
         <span className="k-grow" />
+        {caps.hasHostTerminal ? (
+          <RailButton icon="terminal" label="Terminal" current={place.section === 'terminal'} onClick={() => setPlace((current) => go.section(current, 'terminal'))} />
+        ) : null}
         <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
         {/* (an update from GitHub, downloaded and checked: said once, here, where the version is; nothing else asks) */}
         {update?.waiting ? (

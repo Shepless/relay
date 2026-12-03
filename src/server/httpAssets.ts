@@ -505,6 +505,19 @@ export function handleStaticAssetRoute(
     return true;
   }
 
+  if (url.pathname === '/terminal' || url.pathname.startsWith('/terminal/')) {
+    // Raw-host terminal is routed directly by Cloudflare Tunnel to homeserver (bypassing relay-dev VM).
+    // If relay-server receives /terminal/*, the tunnel route is not configured yet — never serve SPA recursively.
+    const msg = 'Host terminal is not routed to homeserver in Cloudflare Tunnel yet.';
+    if (url.pathname === '/terminal/health') {
+      writeJson(res, 503, { ok: false, configured: false, error: msg });
+    } else {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(msg);
+    }
+    return true;
+  }
+
   if (url.pathname === '/' || url.pathname === '/all' || url.pathname.startsWith('/p/')) {
     const listed = ctx.listProjects();
     const everyProject = url.pathname === '/all' || listed.length === 0;

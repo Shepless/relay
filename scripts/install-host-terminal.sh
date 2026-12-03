@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Installs the isolated raw-host terminal on homeserver (NOT inside relay-dev VM):
+#   1. ttyd (non-root user, writable, persistent tmux session, Unix domain socket 0600 only)
+#   2. host-terminal-proxy.py (Cloudflare Access RS256 JWT verification on cloudflare-net gateway IP)
+#
+# Preserves strict relay-dev VM isolation:
+#   - cloudflared routes /terminal* directly to http://<cloudflare-net-gw>:7681 on homeserver
+#   - relay-dev (10.99.0.10) has ZERO route, key, or token to reach this service.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROXY_SRC="${SCRIPT_DIR}/server/host-terminal-proxy.py"
+
+CF_TEAM_DOMAIN=""
+CF_AUDIENCE=""
+CF_EMAILS=""
+TERM_USER="${SUDO_USER:-$(id -un)}"
+BIND_HOST=""
+BIND_PORT="7681"
+ALLOW_CIDR=""
+DOCKER_NET="cloudflare-net"
+TMUX_SESSION="host"
+DRY_RUN_DIR=""
+
+usage() {
+  cat <<EOF
+Usage: sudo $0 --cf-team-domain <domain> --cf-audience <aud> [options]
+
+Required:
+  --cf-team-domain <domain>   Cloudflare Access team domain (e.g. solitary-leaf-5b0e.cloudflareaccess.com)
+  --cf-audience <aud>         Cloudflare Access Application Audience (AUD) tag
+
+Optional:
+  --cf-emails <csv>           Comma-separated allowed email addresses
+  --user <username>           Non-root Linux user for the shell (default: \$SUDO_USER)
+  --bind <ip>                 Bind IP (default: auto-detect gateway of Docker network '$DOCKER_NET', else 127.0.0.1)
+  --port <port>               Bind port (default: 7681)
+  --allow-cidr <cidr>         Source IP CIDR allowlist (default: subnet of '$DOCKER_NET' when auto-detected)
+  --docker-net <name>         Docker network where cloudflared runs (default: cloudflare-net)
+  --tmux-session <name>       Persistent tmux session name (default: host)
+  --dry-run <dir>             Render config & systemd units to <dir> without modifying host
+EOF
+  exit 1
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cf-team-domain) CF_TEAM_DOMAIN="$2"; shift 2 ;;
+    --cf-audience)    CF_AUDIENCE="$2"; shift 2 ;;
+    --cf-emails)      CF_EMAILS="$2"; shift 2 ;;
+    --user)           TERM_USER="$2"; shift 2 ;;
+    --bind)           BIND_HOST="$2"; shift 2 ;;
+    --port)           BIND_PORT="$2"; shift 2 ;;
+    --allow-cidr)     ALLOW_CIDR="$2"; shift 2 ;;
+    --docker-net)     DOCKER_NET="$2"; shift 2 ;;
+    --tmux-session)   TMUX_SESSION="$2"; shift 2 ;;
+    --dry-run)        DRY_RUN_DIR="$2"; shift 2 ;;
+    -h|--help)        usage ;;
+    *)                echo "Unknown argument: $1" >&2; usage ;;
+  esac
+done
+
+if [[ -z "$CF_TEAM_DOMAIN" || -z "$CF_AUDIENCE" ]]; then
+  echo "Error: --cf-team-domain and --cf-audience are required." >&2
+  usage
+fi
+
+if [[ "$TERM_USER" == "root" ]]; then
+  echo "Error: refusing to run terminal shell as root. Pass --user <non-root-user>." >&2
+  exit 1
+fi
+
+if [[ -z "$BIND_HOST" ]]; then
+  if [[ -z "$DRY_RUN_DIR" ]] && command -v docker >/dev/null 2>&1; then
+    BIND_HOST="$(docker network inspect "$DOCKER_NET" --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null || true)"
+    if [[ -z "$ALLOW_CIDR" ]]; then
+      ALLOW_CIDR="$(docker network inspect "$DOCKER_NET" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)"
+    fi
+  fi
+  BIND_HOST="${BIND_HOST:-127.0.0.1}"
+fi
+
+if [[ "$BIND_HOST" == "0.0.0.0" || "$BIND_HOST" == "::" ]]; then
+  echo "Error: refusing to bind host terminal proxy to wildcard address." >&2
+  exit 1
+fi
+
+TTYD_BIN="/usr/bin/ttyd"
+TMUX_BIN="/usr/bin/tmux"
+if [[ -z "$DRY_RUN_DIR" ]]; then
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "Error: run this installer with sudo." >&2
+    exit 1
+  fi
+  if [[ ! -f "$PROXY_SRC" ]]; then
+    echo "Error: missing proxy script at ${PROXY_SRC}" >&2
+    exit 1
+  fi
+  echo "==> Installing ttyd, tmux, and python3-cryptography (if missing)..."
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq ttyd tmux python3-cryptography
+  TTYD_BIN="$(command -v ttyd)"
+  TMUX_BIN="$(command -v tmux)"
+fi
+
+SOCKET_PATH="/run/homeserver-terminal/ttyd.sock"
+ENV_CONTENT="$(cat <<EOF
+TERMINAL_BIND_HOST=${BIND_HOST}
+TERMINAL_BIND_PORT=${BIND_PORT}
+TERMINAL_SOCKET=${SOCKET_PATH}
+TERMINAL_BASE_PATH=/terminal
+TERMINAL_ALLOW_CIDR=${ALLOW_CIDR}
+TERMINAL_TMUX_SESSION=${TMUX_SESSION}
+TERMINAL_CF_TEAM_DOMAIN=${CF_TEAM_DOMAIN}
+TERMINAL_CF_AUDIENCE=${CF_AUDIENCE}
+TERMINAL_CF_ALLOWED_EMAILS=${CF_EMAILS}
+EOF
+)"
+
+TTYD_UNIT="$(cat <<EOF
+[Unit]
+Description=Homeserver raw-host ttyd backend (Unix socket only)
+After=network-online.target
+
+[Service]
+Type=simple
+User=${TERM_USER}
+Group=${TERM_USER}
+WorkingDirectory=/home/${TERM_USER}
+RuntimeDirectory=homeserver-terminal
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/bin/rm -f ${SOCKET_PATH}
+ExecStart=${TTYD_BIN} -W -i ${SOCKET_PATH} -b /terminal -t fontSize=14 -t cursorBlink=true -t 'theme={"background":"#141416","foreground":"#e6e6eb","cursor":"#8b8cf8"}' ${TMUX_BIN} new-session -A -s ${TMUX_SESSION}
+ExecStopPost=/bin/rm -f ${SOCKET_PATH}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+)"
+
+PROXY_UNIT="$(cat <<EOF
+[Unit]
+Description=Homeserver raw-host terminal Cloudflare Access proxy
+After=network-online.target docker.service homeserver-terminal-ttyd.service
+Requires=homeserver-terminal-ttyd.service
+
+[Service]
+Type=simple
+User=${TERM_USER}
+Group=${TERM_USER}
+EnvironmentFile=/etc/relay-host-terminal/env
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 30); do ip -4 addr show | grep -q " ${BIND_HOST}/" && exit 0; sleep 1; done; exit 1'
+ExecStart=/usr/bin/python3 /usr/local/lib/relay-host-terminal/proxy.py
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+)"
+
+if [[ -n "$DRY_RUN_DIR" ]]; then
+  mkdir -p "$DRY_RUN_DIR"
+  printf '%s\n' "$ENV_CONTENT" > "${DRY_RUN_DIR}/env"
+  printf '%s\n' "$TTYD_UNIT" > "${DRY_RUN_DIR}/homeserver-terminal-ttyd.service"
+  printf '%s\n' "$PROXY_UNIT" > "${DRY_RUN_DIR}/homeserver-terminal-proxy.service"
+  echo "Dry-run rendered files into ${DRY_RUN_DIR}"
+  exit 0
+fi
+
+echo "==> Installing host-terminal proxy and config..."
+install -d -m 0755 /usr/local/lib/relay-host-terminal
+install -m 0755 "$PROXY_SRC" /usr/local/lib/relay-host-terminal/proxy.py
+install -d -m 0750 -o "$TERM_USER" -g "$TERM_USER" /etc/relay-host-terminal
+printf '%s\n' "$ENV_CONTENT" > /etc/relay-host-terminal/env
+chown "${TERM_USER}:${TERM_USER}" /etc/relay-host-terminal/env
+chmod 0640 /etc/relay-host-terminal/env
+
+echo "==> Installing and starting systemd services..."
+printf '%s\n' "$TTYD_UNIT" > /etc/systemd/system/homeserver-terminal-ttyd.service
+printf '%s\n' "$PROXY_UNIT" > /etc/systemd/system/homeserver-terminal-proxy.service
+systemctl daemon-reload
+systemctl enable --now homeserver-terminal-ttyd.service
+systemctl enable --now homeserver-terminal-proxy.service
+systemctl restart homeserver-terminal-ttyd.service homeserver-terminal-proxy.service
+
+for _ in $(seq 1 15); do
+  if ss -tln | grep -q "${BIND_HOST}:${BIND_PORT}"; then
+    break
+  fi
+  sleep 0.5
+done
+
+echo ""
+echo "Homeserver raw-host terminal is live on http://${BIND_HOST}:${BIND_PORT}/terminal/"
+echo "  - Running as non-root user: ${TERM_USER} (tmux session '${TMUX_SESSION}')"
+echo "  - Protected by Cloudflare Access RS256 JWT verification (AUD: ${CF_AUDIENCE:0:12}...)"
+echo ""
+echo "Next step in Cloudflare Zero Trust -> Networks -> Tunnels -> Public Hostnames:"
+echo "  Add a route ABOVE your catch-all relay.shepless.uk rule:"
+echo "    Hostname: relay.shepless.uk"
+echo "    Path:     terminal"
+echo "    Service:  HTTP -> ${BIND_HOST}:${BIND_PORT}"

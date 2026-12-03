@@ -17,6 +17,8 @@ export interface HostCapabilities {
   readonly usesServerFileUrls: boolean;
   /** Compact mobile bottom-tab navigation when viewport is narrow (< 600px). */
   readonly hasMobileNav: boolean;
+  /** Global raw-host terminal view routed via Cloudflare Tunnel (/terminal/*). */
+  readonly hasHostTerminal: boolean;
 }
 
 export function getHostKind(): HostKind {
@@ -40,5 +42,6 @@ export function hostCapabilities(): HostCapabilities {
     usesBrowserFileUpload: isWeb,
     usesServerFileUrls: isWeb,
     hasMobileNav: isWeb,
+    hasHostTerminal: isWeb,
   };
 }

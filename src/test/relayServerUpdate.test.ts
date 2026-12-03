@@ -655,10 +655,70 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       assert.equal(fs.readFileSync(dbFile, 'utf8'), 'CLEAN-V21-BACKUP');
       assert.equal(fs.existsSync(`${dbFile}-wal`), false);
       assert.equal(fs.existsSync(`${dbFile}-shm`), false);
+
+      // 4. /terminal/* on relay-server returns 503 (never recursive SPA HTML) when Cloudflare Tunnel isn't routing it
+      const termHealth = await httpReq(`http://127.0.0.1:${srv.port}/terminal/health`);
+      assert.equal(termHealth.status, 503);
+      assert.equal((JSON.parse(termHealth.body) as { ok: boolean; configured: boolean }).configured, false);
+      const termPage = await httpReq(`http://127.0.0.1:${srv.port}/terminal/`);
+      assert.equal(termPage.status, 503);
+      assert.ok(!termPage.body.includes('<html'), 'never serves Relay SPA recursively for /terminal/');
     } finally {
       await srv.close();
       await new Promise<void>((r) => mockUpdater.close(() => r()));
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('install-host-terminal.sh validates syntax, rejects root/wildcard binds, and renders hardened systemd units', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const installer = path.join(repoRoot, 'scripts', 'install-host-terminal.sh');
+    execFileSync('bash', ['-n', installer]);
+
+    const dryOut = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-host-term-dry-'));
+    try {
+      execFileSync('bash', [
+        installer,
+        '--cf-team-domain',
+        'solitary-leaf-5b0e.cloudflareaccess.com',
+        '--cf-audience',
+        'aud-test-123',
+        '--cf-emails',
+        'owner@example.com',
+        '--user',
+        'shep',
+        '--bind',
+        '172.19.0.1',
+        '--allow-cidr',
+        '172.19.0.0/16',
+        '--dry-run',
+        dryOut,
+      ]);
+      const envText = fs.readFileSync(path.join(dryOut, 'env'), 'utf8');
+      assert.match(envText, /^TERMINAL_BIND_HOST=172\.19\.0\.1$/m);
+      assert.match(envText, /^TERMINAL_ALLOW_CIDR=172\.19\.0\.0\/16$/m);
+      assert.match(envText, /^TERMINAL_CF_AUDIENCE=aud-test-123$/m);
+
+      const ttydUnit = fs.readFileSync(path.join(dryOut, 'homeserver-terminal-ttyd.service'), 'utf8');
+      assert.match(ttydUnit, /User=shep/);
+      assert.match(ttydUnit, /RuntimeDirectoryMode=0700/);
+      assert.match(ttydUnit, /ttyd -W -i \/run\/homeserver-terminal\/ttyd\.sock -b \/terminal/);
+      assert.match(ttydUnit, /tmux new-session -A -s host/);
+
+      const proxyUnit = fs.readFileSync(path.join(dryOut, 'homeserver-terminal-proxy.service'), 'utf8');
+      assert.match(proxyUnit, /User=shep/);
+      assert.match(proxyUnit, /NoNewPrivileges=true/);
+      assert.match(proxyUnit, /host-terminal-proxy|proxy\.py/);
+
+      // Rejects root user and wildcard bind
+      assert.throws(() =>
+        execFileSync('bash', [installer, '--cf-team-domain', 'a.cloudflareaccess.com', '--cf-audience', 'aud', '--user', 'root', '--dry-run', dryOut], { stdio: 'pipe' }),
+      );
+      assert.throws(() =>
+        execFileSync('bash', [installer, '--cf-team-domain', 'a.cloudflareaccess.com', '--cf-audience', 'aud', '--user', 'shep', '--bind', '0.0.0.0', '--dry-run', dryOut], { stdio: 'pipe' }),
+      );
+    } finally {
+      fs.rmSync(dryOut, { recursive: true, force: true });
     }
   });
 });
