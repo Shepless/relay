@@ -493,7 +493,11 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     };
   };
 
-  const triggerUpdaterApply = async (): Promise<{ ok: boolean; status: number; message: string; rolledBack?: boolean }> => {
+  const callUpdaterPost = async (
+    endpoint: '/apply' | '/restart',
+    okFallback: string,
+    failFallback: string,
+  ): Promise<{ ok: boolean; status: number; message: string; rolledBack?: boolean }> => {
     if (!updaterBase) {
       return { ok: false, status: 400, message: 'Relay updater sidecar is not configured (RELAY_UPDATER_URL unset).' };
     }
@@ -502,18 +506,21 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       if (updaterToken) {
         headers['X-Updater-Token'] = updaterToken;
       }
-      const res = await doFetch(`${updaterBase}/apply`, { method: 'POST', headers, signal: AbortSignal.timeout(180_000) });
+      const res = await doFetch(`${updaterBase}${endpoint}`, { method: 'POST', headers, signal: AbortSignal.timeout(180_000) });
       const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; rolledBack?: boolean };
       return {
         ok: Boolean(body.ok ?? res.ok),
         status: res.status,
-        message: body.message || (res.ok ? 'Update applied.' : 'Update failed.'),
+        message: body.message || (res.ok ? okFallback : failFallback),
         ...(typeof body.rolledBack === 'boolean' ? { rolledBack: body.rolledBack } : {}),
       };
     } catch (err) {
       return { ok: false, status: 502, message: err instanceof Error ? err.message : String(err) };
     }
   };
+
+  const triggerUpdaterApply = () => callUpdaterPost('/apply', 'Update applied.', 'Update failed.');
+  const triggerUpdaterRestart = () => callUpdaterPost('/restart', 'Restart started.', 'Restart failed.');
 
   const apiCtx = {
     homeDir,
@@ -523,11 +530,14 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     health: () => supervisor.health(),
     serverStatus,
     triggerUpdaterApply,
+    triggerUpdaterRestart,
     isUpdateInProgress: () => updateInProgress,
     setUpdateInProgress: (busy: boolean) => {
       updateInProgress = busy;
     },
     addProjectFolder: (folder: string) => supervisor.addProjectFolder(folder),
+    listProjectStoreBackups: (id: string) => supervisor.listProjectStoreBackups(id),
+    restoreProjectStoreBackup: (id: string, backupId: string) => supervisor.restoreProjectStoreBackup(id, backupId),
     getServerLogs: (limit: number) => serverLogRing.slice(-limit),
     webPush,
     log,

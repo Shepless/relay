@@ -10,6 +10,10 @@ export interface ServerStatusData {
   enginesUp: number;
   projects: number;
   freeDiskBytes: number | null;
+  disk?: { freeBytes: number | null; totalBytes: number | null };
+  cpuCount?: number;
+  memory?: { rss: number; freeSystem: number; availableSystem?: number; totalSystem: number };
+  loadAvg?: number[];
   updateAvailable?: boolean;
   latestTag?: string | null;
   updateInProgress?: boolean;
@@ -25,6 +29,7 @@ export interface WebServerUpdateSnapshot {
   status: ServerStatusData | null;
   checking: boolean;
   updating: boolean;
+  restarting: boolean;
   note?: string;
   lastResult?: { ok?: boolean; message?: string; rolledBack?: boolean } | null;
 }
@@ -33,6 +38,7 @@ export interface WebUpdateController {
   get(): WebUpdateShown | null;
   on(handler: (value: WebUpdateShown | null) => void): () => void;
   install(): Promise<{ ok: boolean; message?: string }>;
+  restart(): Promise<{ ok: boolean; message?: string }>;
   check(): Promise<ServerStatusData | null>;
   status(): WebServerUpdateSnapshot;
   onStatus(handler: (snap: WebServerUpdateSnapshot) => void): () => void;
@@ -43,6 +49,7 @@ export function createServerUpdateController(onSay: (text: string) => void): Web
   let serverStatus: ServerStatusData | null = null;
   let updateChecking = false;
   let updateBusy = false;
+  let restartBusy = false;
   let updateTriggered = false;
   let updateNote: string | undefined;
   let updateLastResult: { ok?: boolean; message?: string; rolledBack?: boolean } | null = null;
@@ -55,7 +62,8 @@ export function createServerUpdateController(onSay: (text: string) => void): Web
   const snapshotOf = (): WebServerUpdateSnapshot => ({
     status: serverStatus,
     checking: updateChecking,
-    updating: updateBusy || Boolean(serverStatus?.updateInProgress),
+    updating: updateBusy || Boolean(serverStatus?.updateInProgress && !restartBusy),
+    restarting: restartBusy,
     note: updateNote,
     lastResult: updateLastResult,
   });
@@ -113,6 +121,7 @@ export function createServerUpdateController(onSay: (text: string) => void): Web
         } else {
           clearUpdatePoll();
           updateBusy = false;
+          restartBusy = false;
           updateTriggered = false;
           if (data.updater?.lastResult?.ok === false && data.updater.lastResult.message) {
             updateNote = data.updater.lastResult.message;
@@ -172,6 +181,38 @@ export function createServerUpdateController(onSay: (text: string) => void): Web
     }
   };
 
+  const restartServer = async (): Promise<{ ok: boolean; message?: string }> => {
+    if (updateBusy || restartBusy || serverStatus?.updateInProgress) {
+      return { ok: false, message: 'An update or restart is already in progress.' };
+    }
+    restartBusy = true;
+    updateTriggered = true;
+    updateNote = 'Restarting Relay server — reconnecting automatically…';
+    notifyStatus();
+    try {
+      const res = await fetch('/api/server/restart', { method: 'POST', headers: { 'X-Relay-Action': '1' } });
+      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+      if (!res.ok) {
+        const message = body.message || 'Relay restart failed.';
+        restartBusy = false;
+        updateTriggered = false;
+        updateNote = message;
+        onSay(message);
+        notifyStatus();
+        return { ok: false, message };
+      }
+      updateNote = body.message || 'Restarting Relay server — reconnecting shortly…';
+      notifyStatus();
+      scheduleUpdatePoll(3000);
+      return { ok: true, message: updateNote };
+    } catch {
+      updateNote = 'Server restarting — reconnecting automatically…';
+      notifyStatus();
+      scheduleUpdatePoll(3000);
+      return { ok: true, message: updateNote };
+    }
+  };
+
   return {
     get: () => updateState,
     on(handler) {
@@ -179,6 +220,7 @@ export function createServerUpdateController(onSay: (text: string) => void): Web
       return () => updateHandlers.delete(handler);
     },
     install: installServerUpdate,
+    restart: restartServer,
     check: pollServerUpdate,
     status: snapshotOf,
     onStatus(handler) {

@@ -18,9 +18,12 @@ export interface ApiRoutesContext {
   health(): Record<string, unknown>;
   serverStatus(): Promise<Record<string, unknown>>;
   triggerUpdaterApply(): Promise<{ ok: boolean; status: number; message: string; rolledBack?: boolean }>;
+  triggerUpdaterRestart(): Promise<{ ok: boolean; status: number; message: string }>;
   isUpdateInProgress(): boolean;
   setUpdateInProgress(busy: boolean): void;
   addProjectFolder(folder: string): { ok: true; entry: ProjectEntry } | { ok: false; problem: string };
+  listProjectStoreBackups(id: string): { id: string; fromVersion: number; toVersion: number; at: number }[];
+  restoreProjectStoreBackup(id: string, backupId: string): Promise<{ ok: boolean; message: string }>;
   getServerLogs(limit: number): string[];
   webPush: WebPushManager;
   log(level: 'info' | 'warn', message: string, facts?: Record<string, unknown>): void;
@@ -60,6 +63,33 @@ export async function handleApiRoute(
       : path.join(ctx.homeDir, 'global', 'relay.log');
     const lines = readTailLines(logFile, limit);
     writeJson(res, 200, { ok: true, source: 'project', projectId: target?.id ?? null, projectName: target?.name ?? 'global', lines });
+    return true;
+  }
+
+  if (url.pathname === '/api/projects/backups' && req.method === 'GET') {
+    const pid = (url.searchParams.get('projectId') ?? '').trim();
+    if (!pid) {
+      writeJson(res, 400, { ok: false, error: 'Missing projectId.' });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, backups: ctx.listProjectStoreBackups(pid) });
+    return true;
+  }
+
+  if (url.pathname === '/api/projects/restore-backup' && req.method === 'POST') {
+    if (req.headers['x-relay-action'] !== '1') {
+      writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const pid = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
+    const backupId = typeof body?.backupId === 'string' ? body.backupId.trim() : '';
+    if (!pid || !backupId) {
+      writeJson(res, 400, { ok: false, error: 'Missing projectId or backupId.' });
+      return true;
+    }
+    const restored = await ctx.restoreProjectStoreBackup(pid, backupId);
+    writeJson(res, restored.ok ? 200 : 400, restored);
     return true;
   }
 
@@ -142,18 +172,18 @@ export async function handleApiRoute(
     return true;
   }
 
-  if (url.pathname === '/api/server/update' && req.method === 'POST') {
+  if ((url.pathname === '/api/server/update' || url.pathname === '/api/server/restart') && req.method === 'POST') {
     if (req.headers['x-relay-action'] !== '1') {
       writeJson(res, 403, { ok: false, message: 'Missing X-Relay-Action header.' });
       return true;
     }
     if (ctx.isUpdateInProgress()) {
-      writeJson(res, 409, { ok: false, message: 'An update is already in progress.' });
+      writeJson(res, 409, { ok: false, message: 'An update or restart is already in progress.' });
       return true;
     }
     ctx.setUpdateInProgress(true);
     try {
-      const result = await ctx.triggerUpdaterApply();
+      const result = url.pathname === '/api/server/restart' ? await ctx.triggerUpdaterRestart() : await ctx.triggerUpdaterApply();
       writeJson(res, result.status, result);
     } finally {
       ctx.setUpdateInProgress(false);

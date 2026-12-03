@@ -233,8 +233,21 @@ function formatServerSummary(status: ServerStatusData, lastResult?: { ok?: boole
   const hrs = Math.floor(mins / 60);
   parts.push(hrs > 0 ? `up ${hrs}h ${mins % 60}m` : `up ${mins}m`);
   parts.push(`${status.enginesUp}/${status.projects} engines`);
-  if (typeof status.freeDiskBytes === 'number' && Number.isFinite(status.freeDiskBytes)) {
-    parts.push(`${(status.freeDiskBytes / 1024 ** 3).toFixed(1)} GB free`);
+  if (Array.isArray(status.loadAvg) && typeof status.loadAvg[0] === 'number') {
+    const cores = typeof status.cpuCount === 'number' && status.cpuCount > 0 ? ` (${status.cpuCount}c)` : '';
+    parts.push(`CPU ${status.loadAvg[0].toFixed(2)}${cores}`);
+  }
+  if (status.memory && status.memory.totalSystem > 0) {
+    const avail = typeof status.memory.availableSystem === 'number' ? status.memory.availableSystem : status.memory.freeSystem;
+    const usedGb = Math.max(0, status.memory.totalSystem - avail) / 1024 ** 3;
+    const totalGb = status.memory.totalSystem / 1024 ** 3;
+    parts.push(`RAM ${usedGb.toFixed(1)}/${totalGb.toFixed(0)} GB`);
+  }
+  const freeDisk = status.disk?.freeBytes ?? status.freeDiskBytes;
+  const totalDisk = status.disk?.totalBytes;
+  if (typeof freeDisk === 'number' && Number.isFinite(freeDisk)) {
+    const freeGb = (freeDisk / 1024 ** 3).toFixed(1);
+    parts.push(typeof totalDisk === 'number' && totalDisk > 0 ? `Disk ${freeGb}/${(totalDisk / 1024 ** 3).toFixed(0)} GB free` : `${freeGb} GB free`);
   }
   if (status.updateAvailable) {
     parts.push(status.latestTag ? `Update available (${status.latestTag})` : 'Update available');
@@ -249,7 +262,8 @@ function formatServerSummary(status: ServerStatusData, lastResult?: { ok?: boole
 
 function ServerStatusRow() {
   const ctrl = webUpdateController();
-  const [snap, setSnap] = useState<WebServerUpdateSnapshot>(() => ctrl?.status() ?? { status: null, checking: false, updating: false, lastResult: null });
+  const [snap, setSnap] = useState<WebServerUpdateSnapshot>(() => ctrl?.status() ?? { status: null, checking: false, updating: false, restarting: false, lastResult: null });
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const [pushState, setPushState] = useState<{ supported: boolean; subscribed: boolean } | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushNote, setPushNote] = useState<string | undefined>();
@@ -287,7 +301,13 @@ function ServerStatusRow() {
   };
 
   const applyUpdate = () => {
+    setConfirmRestart(false);
     void ctrl?.install();
+  };
+
+  const restartNow = () => {
+    setConfirmRestart(false);
+    void ctrl?.restart();
   };
 
   const togglePush = () => {
@@ -343,20 +363,36 @@ function ServerStatusRow() {
   }
   const summary = status ? formatServerSummary(status, snap.lastResult) : undefined;
   const help = summary ? (snap.note ? `${summary} — ${snap.note}` : summary) : undefined;
-  const busy = snap.updating || snap.checking;
+  const busy = snap.updating || snap.restarting || snap.checking;
   return (
     <>
       {status ? (
         <Setting name="Relay server" help={help}>
           <div className="k-line">
             {status.updateAvailable ? (
-              <Button variant="primary" disabled={snap.updating} onClick={applyUpdate}>
+              <Button variant="primary" disabled={snap.updating || snap.restarting} onClick={applyUpdate}>
                 {snap.updating ? 'Updating…' : status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
               </Button>
             ) : null}
-            <Button variant="link" disabled={busy} onClick={checkNow}>
-              {snap.checking ? 'Checking…' : 'Check for updates'}
-            </Button>
+            {confirmRestart ? (
+              <>
+                <Button variant="danger" disabled={snap.updating || snap.restarting} onClick={restartNow}>
+                  {snap.restarting ? 'Restarting…' : 'Confirm restart'}
+                </Button>
+                <Button variant="quiet" disabled={snap.restarting} onClick={() => setConfirmRestart(false)}>
+                  Cancel
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button variant="link" disabled={busy} onClick={checkNow}>
+                  {snap.checking ? 'Checking…' : 'Check for updates'}
+                </Button>
+                <Button variant="quiet" disabled={busy} onClick={() => setConfirmRestart(true)}>
+                  {snap.restarting ? 'Restarting…' : 'Restart'}
+                </Button>
+              </>
+            )}
           </div>
         </Setting>
       ) : null}

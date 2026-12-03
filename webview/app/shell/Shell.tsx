@@ -964,6 +964,12 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           <>
             <b>{projectName ?? 'Project'} could not start</b>
             <p className="rl-muted">{currentProjectRow.problem}</p>
+            {caps.hasServerStatus && projectId ? (
+              <ProjectStoreBackupRestore
+                projectId={projectId}
+                onDone={(msg, bad) => (bad ? feedback.fail(msg) : feedback.done(msg))}
+              />
+            ) : null}
           </>
         ) : (
           <>
@@ -1312,6 +1318,76 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       {sideColumn && beside ? <aside className="rl-right">{sideColumn}</aside> : null}
       {bar}
       {overlays}
+    </div>
+  );
+}
+
+function ProjectStoreBackupRestore({ projectId, onDone }: { projectId: string; onDone(message: string, bad?: boolean): void }) {
+  const [backups, setBackups] = useState<{ id: string; fromVersion: number; toVersion: number; at: number }[]>([]);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetch(`/api/projects/backups?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? (res.json() as Promise<{ ok?: boolean; backups?: { id: string; fromVersion: number; toVersion: number; at: number }[] }>) : null))
+      .then((data) => {
+        if (active && data?.ok && Array.isArray(data.backups)) {
+          setBackups(data.backups);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [projectId]);
+
+  const latest = backups[0];
+  if (!latest) {
+    return null;
+  }
+
+  const restore = async () => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/projects/restore-backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+        body: JSON.stringify({ projectId, backupId: latest.id }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
+      if (!res.ok || !body.ok) {
+        onDone(body.message || body.error || 'Could not restore database backup.', true);
+      } else {
+        setConfirming(false);
+        onDone(body.message || 'Database backup restored. Restarting project…');
+      }
+    } catch (err) {
+      onDone(err instanceof Error ? err.message : 'Could not reach server.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="k-line">
+      {confirming ? (
+        <>
+          <Button variant="danger" disabled={busy} onClick={() => void restore()}>
+            {busy ? 'Restoring…' : `Confirm restore (v${latest.fromVersion})`}
+          </Button>
+          <Button variant="quiet" disabled={busy} onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        </>
+      ) : (
+        <Button variant="primary" disabled={busy} onClick={() => setConfirming(true)}>
+          {`Restore pre-migration backup (v${latest.fromVersion})`}
+        </Button>
+      )}
     </div>
   );
 }

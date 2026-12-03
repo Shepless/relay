@@ -125,6 +125,20 @@ No GitHub Releases, no GitHub Actions, no Watchtower, and no host deploy daemon:
 
 ---
 
-## Future Ideas (Parked)
+## Future Improvements (Documented for Later)
 
-- **Dual-Mode Client (`Local` ↔ `Remote`) + LAN Auto-Discovery:** Allow `Relay.app` to switch between self-contained local mode and remote server mode via a unified transport adapter in Settings, discover local Relay servers over Bonjour/mDNS (`_relay._tcp`), and provide an explicit atomic project handover flow (`Move to Server` / `Move to Mac` — git + `relay.db` snapshot) without two-way SQLite sync. Parked until the core 24/7 remote server is live and proven.
+### Shared Architecture (Web, Electron & VS Code)
+- **Unified `EngineSupervisorCore`:** Share one engine lifecycle supervisor across Electron (`src/app/main/main.ts`) and headless `relay-server` (`src/server/engineSupervisor.ts`), with thin transport adapters (`utilityProcess` vs. Node `fork()`), eliminating lifecycle drift forever.
+- **Single typed `RelayHostAdapter`:** Consolidate `window.relayHost`, `window.relayProjects`, `window.relayApp`, `window.relayUpdate`, and `hostCapabilities` into one typed host adapter (`ElectronAdapter` / `WebServerAdapter` / `VsCodeAdapter`) with explicit `platformLabel` (`"this Mac"` vs. `"this server"`) so desktop copy never leaks into server UI.
+- **Instant SPA project switching:** Keep one persistent WebSocket and switch `projectId` via React state + `history.pushState` + `{ ch: 'shell', type: 'switch', projectId }` instead of full `location.assign()` reloads (<20 ms switching, zero reconnect).
+- **Bundle code-splitting:** Lazy-load heavy views (`Viewer`, `Roadmap`, `Board`, `Settings`, `AddProjectModal`) via dynamic `import()` to cut mobile/remote initial JS download and parse time by ~60–70%.
+
+### Web App (`https://relay.shepless.uk` / PWA)
+- **Expanded Server Ops Dashboard:** Per-project engine memory/status + 1-click engine restart, safe Docker build-cache prune, ZFS cold backup status + *Backup Now*, and live CLI auth health checks (`gh`, `claude`, `codex`, `gemini`/`agy`) to catch expiring tokens before overnight builds fail.
+- **Live WebSocket Log Streaming + IndexedDB Offline Cache:** True `tail -f` over WebSocket (`ch: 'logs'`) with level/project filters, plus IndexedDB persistence of `projects`/`needs`/active chat so iOS PWA wakes instantaneously on weak signal.
+- **Mobile-first PWA Polish (`<600 px`):** Align bottom tabs to **Needs you**, **Projects**, and **Chat**, add sticky iOS visual-viewport composer handling, set live Home Screen / Dock icon badge via `navigator.setAppBadge(totalNeeds)`, and deep-link push notifications directly to the target question or slice.
+- **Active Preview Switcher:** Top-bar indicator showing which project currently owns `preview.shepless.uk` with 1-click switching across running project dev servers.
+
+### Electron Desktop App (`Relay.app`)
+- **Dual-Mode Client (`Local` ↔ `Remote Server`) + LAN Auto-Discovery:** Allow `Relay.app` to connect directly to `https://relay.shepless.uk` (or auto-discover a local server via Bonjour/mDNS `_relay._tcp`), delivering native macOS Dock badges, native notifications, multi-window support (one window per remote project), collision-free macOS shortcuts (`⌘K`, `⌘1–⌘9`, `⌘W`), optional *Open in VS Code / Cursor Remote-SSH*, and atomic project handover (`Move to Server` / `Move to Mac` via git + `relay.db` snapshot) without fragile two-way SQLite sync.
+- **macOS Menu Bar Companion:** Lightweight menu-bar popover showing live `Needs you` count and overnight build progress on `homeserver` when the main window is closed, with 1-click jump to answer questions.

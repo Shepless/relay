@@ -557,10 +557,36 @@ export function createUpdaterController(config, deps = {}) {
     }
   };
 
+  /** Cleanly stops and starts the service with the same 2-check health soak (no image pull). */
+  const restartService = async () => {
+    if (busy) {
+      return { ok: false, status: 409, message: 'An update or restart is already in progress.' };
+    }
+    busy = true;
+    try {
+      await runCmd('docker', ['compose', '-f', config.composeFile, 'stop', config.service], 35_000);
+      await runCmd('docker', ['compose', '-f', config.composeFile, 'up', '-d', '--no-deps', '--pull', 'never', config.service], 60_000);
+      const healthy = await waitHealthy();
+      if (!healthy) {
+        const message = 'Service restarted but did not pass health checks.';
+        lastResult = { ok: false, rolledBack: false, at: Date.now(), message };
+        return { ok: false, status: 500, message };
+      }
+      lastResult = { ok: true, rolledBack: false, at: Date.now(), message: 'Restarted and healthy.' };
+      return { ok: true, status: 200, message: 'Restarted and healthy.' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      lastResult = { ok: false, rolledBack: false, at: Date.now(), message };
+      return { ok: false, status: 500, message };
+    } finally {
+      busy = false;
+    }
+  };
+
   /** Starts update asynchronously (for HTTP callers about to be restarted by compose). */
   const startUpdateAsync = () => {
     if (busy) {
-      return { accepted: false, status: 409, message: 'An update is already in progress.' };
+      return { accepted: false, status: 409, message: 'An update or restart is already in progress.' };
     }
     activePromise = applyUpdate().finally(() => {
       activePromise = null;
@@ -568,7 +594,18 @@ export function createUpdaterController(config, deps = {}) {
     return { accepted: true, status: 202, message: 'Update started. The service will restart shortly.' };
   };
 
-  return { getStatus, applyUpdate, startUpdateAsync, waitForActive: () => activePromise };
+  /** Starts restart asynchronously (for HTTP callers about to be restarted by compose). */
+  const startRestartAsync = () => {
+    if (busy) {
+      return { accepted: false, status: 409, message: 'An update or restart is already in progress.' };
+    }
+    activePromise = restartService().finally(() => {
+      activePromise = null;
+    });
+    return { accepted: true, status: 202, message: 'Restart started. Reconnecting shortly.' };
+  };
+
+  return { getStatus, applyUpdate, startUpdateAsync, restartService, startRestartAsync, waitForActive: () => activePromise };
 }
 
 export function startUpdaterServer(config = createUpdaterConfig(), deps = {}) {
@@ -582,7 +619,7 @@ export function startUpdaterServer(config = createUpdaterConfig(), deps = {}) {
         res.end(JSON.stringify(status));
         return;
       }
-      if (url.pathname === '/apply' && req.method === 'POST') {
+      if ((url.pathname === '/apply' || url.pathname === '/restart') && req.method === 'POST') {
         const auth = verifyUpdaterToken(req, config.token);
         if (!auth.ok) {
           res.writeHead(auth.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -590,12 +627,13 @@ export function startUpdaterServer(config = createUpdaterConfig(), deps = {}) {
           return;
         }
         const sync = url.searchParams.get('sync') === '1';
+        const isRestart = url.pathname === '/restart';
         if (sync) {
-          const result = await ctrl.applyUpdate();
+          const result = isRestart ? await ctrl.restartService() : await ctrl.applyUpdate();
           res.writeHead(result.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify(result));
         } else {
-          const started = ctrl.startUpdateAsync();
+          const started = isRestart ? ctrl.startRestartAsync() : ctrl.startUpdateAsync();
           res.writeHead(started.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify({ ok: started.accepted, ...started }));
         }

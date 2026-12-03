@@ -470,4 +470,195 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       fs.rmSync(dryOut, { recursive: true, force: true });
     }
   });
+
+  test('app-updater POST /restart enforces token auth, stops/starts without pulling, and runs 2-check health soak', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-restart-test-'));
+    const esmImport = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
+    const updaterMod = (await esmImport(pathToFileURL(path.resolve(__dirname, '..', '..', 'scripts', 'server', 'app-updater.mjs')).href)) as {
+      startUpdaterServer(config: Record<string, unknown>, deps: Record<string, unknown>): Promise<{ port: number; close(): Promise<void> }>;
+    };
+    const commands: string[] = [];
+    let healthChecks = 0;
+    const updater = await updaterMod.startUpdaterServer(
+      {
+        host: '127.0.0.1',
+        port: 0,
+        token: 'restart-secret',
+        registry: '10.99.0.1:5000',
+        image: 'shepless/relay',
+        tag: 'latest',
+        fullImage: '10.99.0.1:5000/shepless/relay:latest',
+        composeFile: path.join(tmp, 'docker-compose.yml'),
+        service: 'relay-server',
+        container: 'relay-server',
+        healthUrl: 'http://127.0.0.1:4170/api/health',
+        healthTimeoutMs: 2000,
+        healthSoakMs: 25,
+        healthPollMs: 15,
+        healthConsecutive: 2,
+      },
+      {
+        runCmd: async (cmd: string, args: string[]) => {
+          commands.push(`${cmd} ${args.join(' ')}`);
+          return { stdout: '', stderr: '' };
+        },
+        fetchImpl: async () => {
+          healthChecks++;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+      },
+    );
+
+    try {
+      const noToken = await httpReq(`http://127.0.0.1:${updater.port}/restart`, 'POST');
+      assert.equal(noToken.status, 401);
+
+      const restarted = await httpReq(`http://127.0.0.1:${updater.port}/restart?sync=1`, 'POST', {
+        'X-Updater-Token': 'restart-secret',
+      });
+      assert.equal(restarted.status, 200);
+      const parsed = JSON.parse(restarted.body) as { ok: boolean; message: string };
+      assert.equal(parsed.ok, true);
+      assert.match(parsed.message, /Restarted and healthy/);
+      assert.ok(commands.some((c) => c.includes('stop relay-server')), 'stops service cleanly');
+      assert.ok(commands.some((c) => c.includes('up -d --no-deps --pull never relay-server')), 'starts without pulling');
+      assert.ok(healthChecks >= 2, 'runs 2-check health soak');
+    } finally {
+      await updater.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('server exposes VM telemetry, proxies POST /api/server/restart, and lists/restores pre-migration store backups', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-ops-'));
+    const installRoot = path.join(tmp, 'install');
+    const relayHome = path.join(tmp, 'relay-home');
+    const projRoot = path.join(tmp, 'proj-alpha');
+    fs.mkdirSync(path.join(installRoot, 'dist', 'app'), { recursive: true });
+    fs.writeFileSync(path.join(installRoot, 'package.json'), JSON.stringify({ version: '2.1.11' }));
+    fs.writeFileSync(path.join(installRoot, 'dist', 'app', 'app.js'), 'console.log("ok");');
+    fs.writeFileSync(path.join(installRoot, 'dist', 'app', 'app.css'), 'body{}');
+    fs.mkdirSync(projRoot, { recursive: true });
+
+    let restartCalls = 0;
+    const mockUpdater = http.createServer((req, res) => {
+      if (req.url === '/status' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, updateAvailable: false, busy: false }));
+        return;
+      }
+      if (req.url === '/restart' && req.method === 'POST') {
+        if (req.headers['x-updater-token'] !== 'tok-99') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, message: 'Unauthorized' }));
+          return;
+        }
+        restartCalls++;
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, accepted: true, message: 'Restart started.' }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => mockUpdater.listen(0, '127.0.0.1', () => r()));
+    const updAddr = mockUpdater.address() as { port: number };
+
+    const srv = await startRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      installRoot,
+      relayHome,
+      spawnEngines: false,
+      updaterUrl: `http://127.0.0.1:${updAddr.port}`,
+      updaterToken: 'tok-99',
+    });
+
+    try {
+      // 1. VM telemetry in /api/server/status
+      const statusRes = await httpReq(`http://127.0.0.1:${srv.port}/api/server/status`);
+      assert.equal(statusRes.status, 200);
+      const statusBody = JSON.parse(statusRes.body) as {
+        cpuCount: number;
+        loadAvg: number[];
+        memory: { availableSystem: number; totalSystem: number };
+        disk: { freeBytes: number | null; totalBytes: number | null };
+      };
+      assert.ok(statusBody.cpuCount >= 1);
+      assert.equal(statusBody.loadAvg.length, 3);
+      assert.ok(statusBody.memory.totalSystem > 0);
+      assert.ok(statusBody.memory.availableSystem > 0);
+      assert.ok(typeof statusBody.disk.freeBytes === 'number' && statusBody.disk.freeBytes > 0);
+      assert.ok(typeof statusBody.disk.totalBytes === 'number' && statusBody.disk.totalBytes > 0);
+
+      // 2. POST /api/server/restart enforces CSRF and proxies with updater token
+      const noCsrf = await httpReq(`http://127.0.0.1:${srv.port}/api/server/restart`, 'POST');
+      assert.equal(noCsrf.status, 403);
+      const restartOk = await httpReq(`http://127.0.0.1:${srv.port}/api/server/restart`, 'POST', {
+        'X-Relay-Action': '1',
+      });
+      assert.equal(restartOk.status, 202);
+      assert.equal(restartCalls, 1);
+
+      // 3. Pre-migration SQLite backup list & restore
+      const added = srv.addProjectFolder(projRoot);
+      assert.equal(added.ok, true);
+      if (!added.ok) {
+        return;
+      }
+      const pHome = path.join(relayHome, 'projects', added.entry.id);
+      const dbFile = path.join(pHome, 'relay.db');
+      const bakDir = path.join(pHome, 'store-backups', 'from-v21-to-v22');
+      fs.mkdirSync(bakDir, { recursive: true });
+      fs.writeFileSync(dbFile, 'CORRUPTED-AFTER-MIGRATION');
+      fs.writeFileSync(`${dbFile}-wal`, 'STALE-WAL');
+      fs.writeFileSync(`${dbFile}-shm`, 'STALE-SHM');
+      fs.writeFileSync(path.join(bakDir, 'relay.db'), 'CLEAN-V21-BACKUP');
+      fs.writeFileSync(
+        path.join(bakDir, 'meta.json'),
+        JSON.stringify({ fromVersion: 21, toVersion: 22, at: 1796250000000, files: ['relay.db'] }),
+      );
+
+      const listRes = await httpReq(`http://127.0.0.1:${srv.port}/api/projects/backups?projectId=${encodeURIComponent(added.entry.id)}`);
+      assert.equal(listRes.status, 200);
+      const listBody = JSON.parse(listRes.body) as { ok: boolean; backups: { id: string; fromVersion: number; toVersion: number }[] };
+      assert.equal(listBody.ok, true);
+      assert.equal(listBody.backups.length, 1);
+      assert.equal(listBody.backups[0].id, 'from-v21-to-v22');
+      assert.equal(listBody.backups[0].fromVersion, 21);
+
+      // Rejects missing CSRF header and unknown/traversal backupId
+      const noCsrfRestore = await httpReq(
+        `http://127.0.0.1:${srv.port}/api/projects/restore-backup`,
+        'POST',
+        { 'Content-Type': 'application/json' },
+        JSON.stringify({ projectId: added.entry.id, backupId: 'from-v21-to-v22' }),
+      );
+      assert.equal(noCsrfRestore.status, 403);
+
+      const badRestore = await httpReq(
+        `http://127.0.0.1:${srv.port}/api/projects/restore-backup`,
+        'POST',
+        { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+        JSON.stringify({ projectId: added.entry.id, backupId: '../../etc/passwd' }),
+      );
+      assert.equal(badRestore.status, 400);
+
+      // Restores cleanly, clears stale WAL/SHM, and preserves safety copy
+      const okRestore = await httpReq(
+        `http://127.0.0.1:${srv.port}/api/projects/restore-backup`,
+        'POST',
+        { 'Content-Type': 'application/json', 'X-Relay-Action': '1' },
+        JSON.stringify({ projectId: added.entry.id, backupId: 'from-v21-to-v22' }),
+      );
+      assert.equal(okRestore.status, 200);
+      assert.equal(fs.readFileSync(dbFile, 'utf8'), 'CLEAN-V21-BACKUP');
+      assert.equal(fs.existsSync(`${dbFile}-wal`), false);
+      assert.equal(fs.existsSync(`${dbFile}-shm`), false);
+    } finally {
+      await srv.close();
+      await new Promise<void>((r) => mockUpdater.close(() => r()));
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -8,6 +8,7 @@ import { addProject, forgetProjectData, listProjects, projectHome, projectId, re
 import { warmToClose, type WarmChat } from '../app/warmChats';
 import { freeDiskBytes } from '../runtime/core/diskGuard';
 import { runsAtOnce, SlotQueue } from '../runtime/core/testSlots';
+import { listStoreBackups, restoreStoreBackup } from '../runtime/store/storeBackups';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
 import { parseLoopbackTarget } from './previewProxy';
 
@@ -330,6 +331,28 @@ export class EngineSupervisor {
         const eng = this.engines.get(entry.id);
         return Boolean(eng && eng.up && eng.problem === null);
       });
+    const freeDisk = freeDiskBytes(this.opts.homeDir);
+    let totalDisk: number | null = null;
+    try {
+      const st = fs.statfsSync(this.opts.homeDir);
+      totalDisk = Number(st.blocks) * Number(st.bsize);
+    } catch {
+      totalDisk = null;
+    }
+    const totalSystem = os.totalmem();
+    const freeSystem = os.freemem();
+    let availableSystem = freeSystem;
+    if (process.platform === 'linux') {
+      try {
+        const meminfo = fs.readFileSync('/proc/meminfo', 'utf8');
+        const match = /^MemAvailable:\s+(\d+)\s+kB/m.exec(meminfo);
+        if (match) {
+          availableSystem = Number(match[1]) * 1024;
+        }
+      } catch {
+        // fallback to os.freemem()
+      }
+    }
     return {
       ok: enginesReady,
       version: this.opts.version,
@@ -337,14 +360,70 @@ export class EngineSupervisor {
       projects: listed.length,
       enginesUp,
       clients: this.opts.hooks.clientCount(),
-      freeDiskBytes: freeDiskBytes(this.opts.homeDir),
+      freeDiskBytes: freeDisk,
+      disk: {
+        freeBytes: freeDisk,
+        totalBytes: totalDisk,
+      },
+      cpuCount: os.cpus().length,
       memory: {
         rss: process.memoryUsage().rss,
-        freeSystem: os.freemem(),
-        totalSystem: os.totalmem(),
+        freeSystem,
+        availableSystem,
+        totalSystem,
       },
       loadAvg: os.loadavg(),
     };
+  }
+
+  listProjectStoreBackups(id: string): { id: string; fromVersion: number; toVersion: number; at: number }[] {
+    const listed = this.opts.withRelayHome(() => listProjects());
+    if (!listed.some((one) => one.id === id)) {
+      return [];
+    }
+    const storePath = path.join(this.opts.withRelayHome(() => projectHome(id)), 'relay.db');
+    return listStoreBackups(storePath).map((one) => ({
+      id: one.id,
+      fromVersion: one.fromVersion,
+      toVersion: one.toVersion,
+      at: one.at,
+    }));
+  }
+
+  async restoreProjectStoreBackup(id: string, backupId: string): Promise<{ ok: boolean; message: string }> {
+    const listed = this.opts.withRelayHome(() => listProjects());
+    const entry = listed.find((one) => one.id === id);
+    if (!entry) {
+      return { ok: false, message: 'Project not found.' };
+    }
+    const storePath = path.join(this.opts.withRelayHome(() => projectHome(id)), 'relay.db');
+    const target = listStoreBackups(storePath).find((one) => one.id === backupId);
+    if (!target) {
+      return { ok: false, message: 'Database backup not found.' };
+    }
+    const existing = this.engines.get(id);
+    if (existing) {
+      this.engines.delete(id);
+      await this.stopEngineChild(existing);
+    }
+    try {
+      restoreStoreBackup(storePath, target.dir);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (this.opts.spawnEngines && !this.closing) {
+        const restarted = this.startEngine(entry);
+        this.opts.hooks.onEngineRestarted(id, restarted);
+        this.opts.hooks.onProjectsChanged();
+      }
+      return { ok: false, message };
+    }
+    this.opts.log('info', 'restored project store backup', { project: entry.name, backupId: target.id });
+    if (this.opts.spawnEngines && !this.closing) {
+      const restarted = this.startEngine(entry);
+      this.opts.hooks.onEngineRestarted(id, restarted);
+    }
+    this.opts.hooks.onProjectsChanged();
+    return { ok: true, message: `Restored ${entry.name} database backup (v${target.fromVersion}). Restarting project…` };
   }
 
   addProjectFolder(folder: string): { ok: true; entry: ProjectEntry } | { ok: false; problem: string } {
