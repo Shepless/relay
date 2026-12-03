@@ -15,7 +15,17 @@ import { buildProjectsSnapshot, EngineCoordinator, recordEngineCrash } from '../
 import { type WarmChat } from '../warmChats';
 import { parseJsonc } from '../engine/jsonc';
 import { buildRemoteSshUri, normalizeRemoteServerUrl, readDesktopServerProfile, writeDesktopServerProfile, type DesktopServerProfile } from './remoteMode';
-import { executeAtomicHandover, inspectLocalGitForHandover, probeRemoteServerAuth, pushLocalBranchForHandover, type MoveToServerResult } from './moveToServer';
+import {
+  executeAtomicHandover,
+  inspectLocalGitForHandover,
+  measureProjectHandoverSizes,
+  probeRemoteServerAuth,
+  pushLocalBranchForHandover,
+  type MovePreflightData,
+  type MoveProgressEvent,
+  type MoveStartOptions,
+  type MoveToServerResult,
+} from './moveToServer';
 import { buildTrayCompanionMenu, formatTrayTitle, type TrayProjectSummary } from './trayCompanion';
 import { discoverRelayServers } from '../../server/mdns';
 
@@ -791,13 +801,70 @@ async function ensureRemoteServerSession(serverUrl: string): Promise<boolean> {
 }
 
 let movingProject = false;
+let activeMoveAbort: AbortController | null = null;
+
+/** Preflights a local project before showing the in-app Move to Server modal (zero OS popups). */
+async function preflightMoveToServer(id: string): Promise<MovePreflightData> {
+  const one = engines.get(id);
+  const entry = one?.entry;
+  if (!one || !entry) {
+    return {
+      ok: false,
+      error: 'Project is not currently loaded.',
+      projectName: 'Project',
+      remoteUrl: null,
+      branch: null,
+      uncommittedCount: 0,
+      unpushedCount: 0,
+      hasUpstream: false,
+      busy: false,
+      envFiles: [],
+      sizes: { dbBytes: 0, recordsBytes: 0, blobsBytes: 0 },
+      defaultServerUrl: 'https://relay.shepless.uk',
+      discoveredServers: [],
+    };
+  }
+  const [busySteps, gitInfo, discovered] = await Promise.all([
+    busyNow(),
+    inspectLocalGitForHandover(entry.root, shellEnv),
+    discoverRelayServers(800).catch(() => []),
+  ]);
+  const busy = busySteps.some((step) => step.project === path.basename(entry.root));
+  const current = readDesktopServerProfile(relayHome());
+  const defaultServerUrl = current.url || discovered[0]?.url || 'https://relay.shepless.uk';
+  const sizes = measureProjectHandoverSizes(projectHome(entry.id));
+  return {
+    ok: gitInfo.ok,
+    error: gitInfo.error,
+    projectName: entry.name,
+    remoteUrl: gitInfo.remoteUrl,
+    branch: gitInfo.branch,
+    uncommittedCount: gitInfo.uncommittedCount,
+    unpushedCount: gitInfo.unpushedCount,
+    hasUpstream: gitInfo.hasUpstream,
+    busy,
+    envFiles: gitInfo.envFiles,
+    sizes,
+    defaultServerUrl,
+    discoveredServers: discovered.map((s) => ({ name: s.name, url: s.url })),
+  };
+}
+
+/** Broadcasts live Move to Server progress events to every renderer window. */
+function emitMoveProgress(ev: MoveProgressEvent): void {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) {
+      w.webContents.send('relay-move-progress', ev);
+    }
+  }
+}
+
 /**
- * 1-click Local Mac -> Remote Relay Server handover:
- * verifies git remote/status, optionally pushes commits & includes `.env` files, authenticates via
- * `persist:relay-remote`, stops the local engine gracefully for a clean SQLite WAL flush, uploads
- * the atomic bundle to `POST /api/projects/import`, and optionally removes the local copy from Relay.
+ * In-app Move to Server execution: streams live progress back to the MoveToServerModal, supports
+ * clean cancellation via AbortController, uses zero OS popups (only opens Cloudflare Access login
+ * window if `persist:relay-remote` isn't signed in yet), and restarts local engine on failure/cancel.
  */
-async function moveProjectToServer(id: string): Promise<MoveToServerResult> {
+async function startMoveProjectToServer(id: string, opts: MoveStartOptions): Promise<MoveToServerResult> {
   if (movingProject) {
     return { ok: false, message: 'A project handover is already in progress.' };
   }
@@ -806,95 +873,45 @@ async function moveProjectToServer(id: string): Promise<MoveToServerResult> {
   if (!one || !entry) {
     return { ok: false, message: 'Project is not currently loaded.' };
   }
+  const cleanUrl = normalizeRemoteServerUrl(opts.serverUrl ?? '');
+  if (!cleanUrl) {
+    return { ok: false, message: 'Enter a valid https:// or http:// Relay Server URL.' };
+  }
   movingProject = true;
+  const ac = new AbortController();
+  activeMoveAbort = ac;
   try {
-    const win = showWindow();
     const busy = (await busyNow()).filter((step) => step.project === path.basename(entry.root));
     if (busy.length > 0) {
-      await dialog.showMessageBox(win, {
-        type: 'info',
-        message: `Wait for ${entry.name} agents to finish first`,
-        detail: 'An agent is mid-step in this project. Wait for it to finish before moving the project to your server.',
-        buttons: ['OK'],
-      });
-      return { ok: false, canceled: true, message: 'Agent is currently mid-step.' };
+      return { ok: false, message: 'Wait for the running agent step in this project to finish first.' };
     }
 
     const gitInfo = await inspectLocalGitForHandover(entry.root, shellEnv);
     if (!gitInfo.ok) {
-      await dialog.showMessageBox(win, {
-        type: 'warning',
-        message: `Cannot move ${entry.name} yet`,
-        detail: gitInfo.error ?? 'Push this repository to GitHub first.',
-        buttons: ['OK'],
-      });
       return { ok: false, message: gitInfo.error ?? 'Git remote check failed.' };
     }
 
-    if (gitInfo.uncommittedCount > 0) {
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'warning',
-        message: `${entry.name} has ${gitInfo.uncommittedCount} uncommitted change${gitInfo.uncommittedCount === 1 ? '' : 's'}`,
-        detail: 'Only committed and pushed git history is cloned on your Relay Server. Commit and push first if you want those edits on the server.',
-        buttons: ['Cancel', 'Continue Anyway'],
-        defaultId: 0,
-        cancelId: 0,
+    if (opts.pushCommits && gitInfo.unpushedCount > 0) {
+      emitMoveProgress({
+        phase: 'push',
+        label: `Pushing ${gitInfo.unpushedCount} commit${gitInfo.unpushedCount === 1 ? '' : 's'} to GitHub…`,
+        detail: gitInfo.branch ?? undefined,
+        percent: 3,
       });
-      if (response !== 1) {
-        return { ok: false, canceled: true, message: 'Canceled.' };
+      const pushed = await pushLocalBranchForHandover(entry.root, gitInfo.branch, gitInfo.hasUpstream, shellEnv, ac.signal);
+      if (!pushed.ok) {
+        return { ok: false, canceled: ac.signal.aborted, message: ac.signal.aborted ? 'Canceled.' : `git push failed: ${pushed.error}` };
       }
     }
 
-    if (gitInfo.unpushedCount > 0) {
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'question',
-        message: `Push ${gitInfo.unpushedCount} local commit${gitInfo.unpushedCount === 1 ? '' : 's'} to GitHub first?`,
-        detail: `Branch ${gitInfo.branch ?? 'current'} has commits not yet on GitHub. Pushing now ensures your server gets your latest code.`,
-        buttons: ['Push & Move', 'Move Without Pushing', 'Cancel'],
-        defaultId: 0,
-        cancelId: 2,
-      });
-      if (response === 2) {
-        return { ok: false, canceled: true, message: 'Canceled.' };
-      }
-      if (response === 0) {
-        const pushed = await pushLocalBranchForHandover(entry.root, gitInfo.branch, gitInfo.hasUpstream, shellEnv);
-        if (!pushed.ok) {
-          await dialog.showMessageBox(win, {
-            type: 'error',
-            message: 'git push failed',
-            detail: pushed.error,
-            buttons: ['OK'],
-          });
-          return { ok: false, message: `git push failed: ${pushed.error}` };
-        }
-      }
-    }
-
-    const serverUrl = await promptRemoteServerUrl(`Move ${entry.name} to Relay Server`);
-    if (!serverUrl) {
+    if (ac.signal.aborted) {
       return { ok: false, canceled: true, message: 'Canceled.' };
     }
-    writeDesktopServerProfile(relayHome(), { url: serverUrl });
 
-    let includeEnvFiles = false;
-    if (gitInfo.envFiles.length > 0) {
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'question',
-        message: `Copy ${gitInfo.envFiles.join(' and ')} to the server?`,
-        detail: 'Gitignored environment files are written on the server with 0600 permissions so tests and dev servers work right away.',
-        buttons: ['Include .env Files', 'Skip .env Files', 'Cancel'],
-        defaultId: 0,
-        cancelId: 2,
-      });
-      if (response === 2) {
-        return { ok: false, canceled: true, message: 'Canceled.' };
-      }
-      includeEnvFiles = response === 0;
-    }
-
-    const signedIn = await ensureRemoteServerSession(serverUrl);
-    if (!signedIn) {
+    writeDesktopServerProfile(relayHome(), { url: cleanUrl });
+    emitMoveProgress({ phase: 'auth', label: 'Checking Relay Server sign-in…', detail: cleanUrl, percent: 6 });
+    const signedIn = await ensureRemoteServerSession(cleanUrl);
+    if (!signedIn || ac.signal.aborted) {
       return { ok: false, canceled: true, message: 'Server sign-in was canceled.' };
     }
 
@@ -933,37 +950,29 @@ async function moveProjectToServer(id: string): Promise<MoveToServerResult> {
     const uploaded = await executeAtomicHandover({
       entry,
       projectHomeDir: projectHome(entry.id),
-      serverUrl,
-      includeEnvFiles,
+      serverUrl: cleanUrl,
+      includeEnvFiles: Boolean(opts.includeEnvFiles),
+      includeBlobs: opts.includeBlobs !== false,
       stopLocalEngine: stopLocal,
       restartLocalEngine: restartLocal,
       fetchFn,
+      signal: ac.signal,
+      onProgress: emitMoveProgress,
     });
 
     if (!uploaded.ok) {
-      await dialog.showMessageBox(win, {
-        type: 'error',
-        message: `Could not move ${entry.name} to server`,
-        detail: `${uploaded.error}\n\nYour local copy was left untouched and restarted.`,
-        buttons: ['OK'],
-      });
-      return { ok: false, message: uploaded.error };
+      return {
+        ok: false,
+        canceled: uploaded.canceled,
+        message: uploaded.canceled ? 'Move canceled. Your local project was restarted.' : uploaded.error,
+      };
     }
 
-    const remoteProjectUrl = `${serverUrl}${uploaded.url}`;
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'info',
-      message: `${entry.name} is now live on your Relay Server`,
-      detail: `Imported to ${remoteProjectUrl}.\n\nRemoving it from this Mac prevents two agents from working on the same repo at once. Your local folder on disk is never deleted.`,
-      buttons: ['Remove from Local Mac & Open', 'Keep Local Copy & Open', 'Done'],
-      defaultId: 0,
-      cancelId: 2,
-    });
-
-    if (response === 0) {
+    const remoteProjectUrl = `${cleanUrl}${uploaded.url}`;
+    if (opts.removeLocalAfter) {
       removeProject(entry.id);
       rememberRemoved(entry);
-      told = { at: Date.now(), text: `${entry.name} was moved to ${serverUrl}. Its folder on this Mac was kept.` };
+      told = { at: Date.now(), text: `${entry.name} was moved to ${cleanUrl}. Its folder on this Mac was kept.` };
       const left = listProjects().filter((candidate) => engines.has(candidate.id));
       if (!left.length) {
         place = { shown: 'all', project: null };
@@ -975,18 +984,14 @@ async function moveProjectToServer(id: string): Promise<MoveToServerResult> {
       }
       showTitle();
       tellProjects();
-      reloadWindows();
-      void shell.openExternal(remoteProjectUrl);
-      return { ok: true, removedLocal: true, serverProjectUrl: remoteProjectUrl, message: `Moved ${entry.name} to ${serverUrl}.` };
+      return { ok: true, removedLocal: true, serverProjectUrl: remoteProjectUrl, message: `${entry.name} is now live on ${cleanUrl}.` };
     }
 
     restartLocal();
-    if (response === 1) {
-      void shell.openExternal(remoteProjectUrl);
-    }
-    return { ok: true, removedLocal: false, serverProjectUrl: remoteProjectUrl, message: `Copied ${entry.name} to ${serverUrl}.` };
+    return { ok: true, removedLocal: false, serverProjectUrl: remoteProjectUrl, message: `${entry.name} was copied to ${cleanUrl}.` };
   } finally {
     movingProject = false;
+    activeMoveAbort = null;
   }
 }
 
@@ -1547,9 +1552,25 @@ app.whenReady().then(async () => {
   }
   ipcMain.on('relay-switch', (_event, to: unknown, open: unknown) => typeof to === 'string' && switchTo(to, typeof open === 'string' ? open : undefined));
   ipcMain.on('relay-add-project', () => void chooseProject());
-  ipcMain.handle('relay-move-to-server', (_event, id: unknown) =>
-    typeof id === 'string' ? moveProjectToServer(id) : { ok: false, message: 'Missing project id.' },
+  ipcMain.handle('relay-move-preflight', (_event, id: unknown) =>
+    typeof id === 'string' ? preflightMoveToServer(id) : { ok: false, error: 'Missing project id.' },
   );
+  ipcMain.handle('relay-move-start', (_event, id: unknown, opts: unknown) =>
+    typeof id === 'string' && opts && typeof opts === 'object'
+      ? startMoveProjectToServer(id, opts as MoveStartOptions)
+      : { ok: false, message: 'Invalid move options.' },
+  );
+  ipcMain.on('relay-move-cancel', () => {
+    activeMoveAbort?.abort();
+  });
+  ipcMain.on('relay-move-finish-reload', () => {
+    reloadWindows();
+  });
+  ipcMain.on('relay-move-open-url', (_event, target: unknown) => {
+    if (typeof target === 'string' && /^https?:\/\//.test(target)) {
+      void shell.openExternal(target);
+    }
+  });
   // "Add it again", for a project removed with its data kept: the same folder, so its data is found again
   ipcMain.on('relay-add-again', (_event, root: unknown) => typeof root === 'string' && removedProjects().some((entry) => entry.root === root) && void addFolder(root));
   // (Home across every project: a line of its own to each project's engine)

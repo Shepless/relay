@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
@@ -18,6 +19,28 @@ import { browseProjectsDir, createJailedFolder, parseGitHubCloneTarget, readTail
 import type { PushSubscriptionRecord, WebPushManager } from './webPush';
 
 const execFileAsync = promisify(execFile);
+
+interface HandoverImportJob {
+  id: string;
+  state: 'running' | 'done' | 'error';
+  stage: string;
+  label: string;
+  percent: number;
+  createdAt: number;
+  project?: ProjectEntry;
+  url?: string;
+  error?: string;
+}
+
+const handoverJobs = new Map<string, HandoverImportJob>();
+function pruneHandoverJobs(): void {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [id, job] of handoverJobs) {
+    if (job.state !== 'running' && job.createdAt < cutoff) {
+      handoverJobs.delete(id);
+    }
+  }
+}
 
 export interface ApiRoutesContext {
   homeDir: string;
@@ -197,6 +220,17 @@ export async function handleApiRoute(
     return true;
   }
 
+  if (url.pathname === '/api/projects/import-status' && req.method === 'GET') {
+    const jobId = (url.searchParams.get('jobId') ?? '').trim();
+    const job = jobId ? handoverJobs.get(jobId) : undefined;
+    if (!job) {
+      writeJson(res, 404, { ok: false, error: 'Import job not found.' });
+      return true;
+    }
+    writeJson(res, 200, { ok: true, job });
+    return true;
+  }
+
   if (url.pathname === '/api/projects/import' && req.method === 'POST') {
     if (req.headers['x-relay-action'] !== '1') {
       writeJson(res, 403, { ok: false, error: 'Missing X-Relay-Action header.' });
@@ -215,41 +249,96 @@ export async function handleApiRoute(
     }
     const stagedDbGzPath = rawUploadId ? stagedHandoverPath(ctx.homeDir, rawUploadId) : undefined;
     const archiveFormat = body?.archiveFormat === 'project-tar-gz' ? 'project-tar-gz' : 'db-gz';
-    let stoppedExistingId: string | null = null;
-    const imported = await importProjectHandover({
-      bundle,
-      projectsRoot: ctx.projectsRoot(),
-      targetRelayHome: ctx.homeDir,
-      stagedDbGzPath,
-      archiveFormat,
-      folderName: typeof body?.folderName === 'string' ? body.folderName : undefined,
-      resolveProjectHome: (dir) => ctx.projectHome(ctx.projectIdFor(dir)),
-      beforeWriteDb: async (dir) => {
-        const pid = ctx.projectIdFor(dir);
-        if (await ctx.stopProjectEngine(pid)) {
-          stoppedExistingId = pid;
+    const folderName = typeof body?.folderName === 'string' ? body.folderName : undefined;
+
+    const runImport = async (
+      onProgress?: (stage: string, label: string, percent: number) => void,
+    ): Promise<{ ok: true; project: ProjectEntry; url: string } | { ok: false; error: string }> => {
+      let stoppedExistingId: string | null = null;
+      const imported = await importProjectHandover({
+        bundle,
+        projectsRoot: ctx.projectsRoot(),
+        targetRelayHome: ctx.homeDir,
+        stagedDbGzPath,
+        archiveFormat,
+        folderName,
+        resolveProjectHome: (dir) => ctx.projectHome(ctx.projectIdFor(dir)),
+        onProgress,
+        beforeWriteDb: async (dir) => {
+          const pid = ctx.projectIdFor(dir);
+          if (await ctx.stopProjectEngine(pid)) {
+            stoppedExistingId = pid;
+          }
+        },
+      });
+      if (!imported.ok) {
+        if (stoppedExistingId) {
+          await ctx.restartProjectEngine(stoppedExistingId).catch(() => undefined);
         }
-      },
-    });
-    if (!imported.ok) {
-      if (stoppedExistingId) {
-        await ctx.restartProjectEngine(stoppedExistingId).catch(() => undefined);
+        return { ok: false, error: imported.error };
       }
-      writeJson(res, 400, { ok: false, error: imported.error });
+      onProgress?.('starting', 'Starting project engine on server…', 94);
+      const added = ctx.addProjectFolder(imported.targetDir);
+      if (!added.ok) {
+        if (stoppedExistingId) {
+          await ctx.restartProjectEngine(stoppedExistingId).catch(() => undefined);
+        }
+        return { ok: false, error: added.problem };
+      }
+      if (stoppedExistingId) {
+        await ctx.restartProjectEngine(added.entry.id).catch(() => undefined);
+      }
+      return { ok: true, project: added.entry, url: `/p/${encodeURIComponent(added.entry.id)}` };
+    };
+
+    if (body?.async === true) {
+      pruneHandoverJobs();
+      const jobId = crypto.randomBytes(16).toString('hex');
+      const job: HandoverImportJob = {
+        id: jobId,
+        state: 'running',
+        stage: 'queued',
+        label: 'Starting import on server…',
+        percent: 5,
+        createdAt: Date.now(),
+      };
+      handoverJobs.set(jobId, job);
+      void runImport((stage, label, percent) => {
+        job.stage = stage;
+        job.label = label;
+        job.percent = percent;
+      })
+        .then((result) => {
+          if (result.ok) {
+            job.state = 'done';
+            job.stage = 'done';
+            job.label = 'Project is live on server.';
+            job.percent = 100;
+            job.project = result.project;
+            job.url = result.url;
+          } else {
+            job.state = 'error';
+            job.stage = 'error';
+            job.label = result.error;
+            job.error = result.error;
+          }
+        })
+        .catch((err: unknown) => {
+          job.state = 'error';
+          job.stage = 'error';
+          job.error = err instanceof Error ? err.message : String(err);
+          job.label = job.error;
+        });
+      writeJson(res, 202, { ok: true, jobId });
       return true;
     }
-    const added = ctx.addProjectFolder(imported.targetDir);
-    if (!added.ok) {
-      if (stoppedExistingId) {
-        await ctx.restartProjectEngine(stoppedExistingId).catch(() => undefined);
-      }
-      writeJson(res, 400, { ok: false, error: added.problem });
+
+    const result = await runImport();
+    if (!result.ok) {
+      writeJson(res, 400, { ok: false, error: result.error });
       return true;
     }
-    if (stoppedExistingId) {
-      await ctx.restartProjectEngine(added.entry.id).catch(() => undefined);
-    }
-    writeJson(res, 200, { ok: true, project: added.entry, url: `/p/${encodeURIComponent(added.entry.id)}` });
+    writeJson(res, 200, { ok: true, project: result.project, url: result.url });
     return true;
   }
 

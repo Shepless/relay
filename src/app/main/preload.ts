@@ -76,6 +76,12 @@ ipcRenderer.on('relay-update', (_event, value: unknown) => {
   updateHandlers.forEach((handler) => handler(value));
 });
 
+// Live Move to Server progress updates streamed from main process to MoveToServerModal
+const moveProgressHandlers = new Set<(ev: unknown) => void>();
+ipcRenderer.on('relay-move-progress', (_event, ev: unknown) => {
+  moveProgressHandlers.forEach((handler) => handler(ev));
+});
+
 contextBridge.exposeInMainWorld('relayApp', {
   update: {
     get: () => update,
@@ -118,9 +124,27 @@ contextBridge.exposeInMainWorld('relayApp', {
     add() {
       ipcRenderer.send('relay-add-project');
     },
-    /** Moves a local Mac project (git + SQLite DB + records + optional .env) to a remote Relay Server. */
-    moveToServer(id: string) {
-      return ipcRenderer.invoke('relay-move-to-server', id) as Promise<{ ok: boolean; canceled?: boolean; removedLocal?: boolean; serverProjectUrl?: string; message: string }>;
+    /** In-app Move to Server handover API (preflight, start with live progress, cancel, open URL). */
+    move: {
+      preflight(id: string) {
+        return ipcRenderer.invoke('relay-move-preflight', id);
+      },
+      start(id: string, opts: unknown) {
+        return ipcRenderer.invoke('relay-move-start', id, opts);
+      },
+      cancel() {
+        ipcRenderer.send('relay-move-cancel');
+      },
+      onProgress(handler: (ev: unknown) => void) {
+        moveProgressHandlers.add(handler);
+        return () => moveProgressHandlers.delete(handler);
+      },
+      finishReload() {
+        ipcRenderer.send('relay-move-finish-reload');
+      },
+      openUrl(url: string) {
+        ipcRenderer.send('relay-move-open-url', url);
+      },
     },
     /** A line to one project's engine, as `relayApp` is to the project shown (messages out, messages in). */
     line(id: string) {

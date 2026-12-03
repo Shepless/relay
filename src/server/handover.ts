@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
-import type { ProjectEntry } from '../app/projectList';
+import { canonicalProjectRoot, type ProjectEntry } from '../app/projectList';
 import { parseGitHubCloneTarget } from './projectsFs';
 
 const execFileAsync = promisify(execFile);
@@ -144,25 +144,67 @@ export async function checkpointSqliteWal(dbPath: string): Promise<void> {
   }
 }
 
+/** Recursively computes total file size in bytes for a file or directory (best-effort, skips symlinks). */
+export function measurePathBytes(targetPath: string): number {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) {
+      return 0;
+    }
+    if (st.isFile()) {
+      return st.size;
+    }
+    if (!st.isDirectory()) {
+      return 0;
+    }
+    let total = 0;
+    for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+      const full = path.join(targetPath, entry.name);
+      if (entry.isFile()) {
+        try {
+          total += fs.statSync(full).size;
+        } catch {
+          // ignore
+        }
+      } else if (entry.isDirectory()) {
+        total += measurePathBytes(full);
+      }
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Packs `relay.db` (WAL-checkpointed), the entire `records/` directory (roadmap, milestones, slices,
  * knowledge packs, project agents, designs, reports, skills, workflows, settings, rules, run.json),
- * and `blobs/` into a single `.tar.gz` archive.
+ * and optionally `blobs/` into a single fast-gzipped `.tar.gz` archive.
  */
-export async function createProjectHandoverArchive(pHome: string, archivePath: string): Promise<boolean> {
+export async function createProjectHandoverArchive(
+  pHome: string,
+  archivePath: string,
+  opts?: { includeBlobs?: boolean; signal?: AbortSignal },
+): Promise<boolean> {
   const dbPath = path.join(pHome, 'relay.db');
   if (fs.existsSync(dbPath)) {
     await checkpointSqliteWal(dbPath);
   }
-  const entries = ['relay.db', 'records', 'blobs'].filter((name) => fs.existsSync(path.join(pHome, name)));
+  const want = opts?.includeBlobs === false ? ['relay.db', 'records'] : ['relay.db', 'records', 'blobs'];
+  const entries = want.filter((name) => fs.existsSync(path.join(pHome, name)));
   if (entries.length === 0) {
     return false;
   }
-  // COPYFILE_DISABLE=1 stops macOS bsdtar from emitting AppleDouble `._*` sidecar entries
+  // COPYFILE_DISABLE=1 stops macOS bsdtar from emitting AppleDouble `._*` sidecar entries;
+  // GZIP=-1 uses fast compression (3-4x faster on already-compressed PNG/JPG blobs).
   await execFileAsync('tar', ['-czf', archivePath, '-C', pHome, ...entries], {
     timeout: 300_000,
     maxBuffer: 8 * 1024 * 1024,
-    env: { ...process.env, COPYFILE_DISABLE: '1' },
+    signal: opts?.signal,
+    env: { ...process.env, COPYFILE_DISABLE: '1', GZIP: '-1' },
   });
   return true;
 }
@@ -467,10 +509,12 @@ export async function importProjectHandover(opts: {
   resolveProjectHome(targetDir: string): string;
   targetRelayHome?: string;
   beforeWriteDb?(targetDir: string): Promise<void>;
+  onProgress?(stage: string, label: string, percent: number): void;
   stagedDbGzPath?: string;
   archiveFormat?: HandoverArchiveFormat;
   folderName?: string;
 }): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
+  const report = (stage: string, label: string, percent: number) => opts.onProgress?.(stage, label, percent);
   const cleanupStaged = () => {
     if (opts.stagedDbGzPath) {
       try {
@@ -495,12 +539,15 @@ export async function importProjectHandover(opts: {
 
     fs.mkdirSync(opts.projectsRoot, { recursive: true });
     const targetDir = path.join(opts.projectsRoot, parsed.folderName);
+    const branch = opts.bundle.project.branch && /^[A-Za-z0-9._/-]+$/.test(opts.bundle.project.branch) ? opts.bundle.project.branch : null;
+    const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
     if (!fs.existsSync(targetDir)) {
+      report('cloning', `Cloning ${parsed.folderName} from GitHub…`, 15);
       const args = ['clone', '--', parsed.cloneUrl, targetDir];
       try {
-        await execFileAsync('git', args, { timeout: 180_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
-        if (opts.bundle.project.branch && /^[A-Za-z0-9._/-]+$/.test(opts.bundle.project.branch)) {
-          await execFileAsync('git', ['checkout', opts.bundle.project.branch], { cwd: targetDir, timeout: 15_000 }).catch(() => undefined);
+        await execFileAsync('git', args, { timeout: 180_000, maxBuffer: 8 * 1024 * 1024, env: gitEnv });
+        if (branch) {
+          await execFileAsync('git', ['checkout', branch], { cwd: targetDir, timeout: 15_000, env: gitEnv }).catch(() => undefined);
         }
       } catch (err) {
         try {
@@ -510,16 +557,34 @@ export async function importProjectHandover(opts: {
         }
         return { ok: false, error: err instanceof Error ? err.message : 'git clone failed during handover.' };
       }
+    } else if (fs.existsSync(path.join(targetDir, '.git'))) {
+      // Destination repo already exists on server: fast-forward safely when working tree is clean
+      report('cloning', `Updating existing ${parsed.folderName} repository…`, 18);
+      try {
+        const dirty = await execFileAsync('git', ['status', '--porcelain'], { cwd: targetDir, timeout: 10_000, env: gitEnv });
+        if (!dirty.stdout.trim()) {
+          await execFileAsync('git', ['fetch', '--quiet', 'origin'], { cwd: targetDir, timeout: 60_000, env: gitEnv }).catch(() => undefined);
+          if (branch) {
+            await execFileAsync('git', ['checkout', branch], { cwd: targetDir, timeout: 15_000, env: gitEnv }).catch(() => undefined);
+            await execFileAsync('git', ['pull', '--ff-only', 'origin', branch], { cwd: targetDir, timeout: 60_000, env: gitEnv }).catch(() => undefined);
+          }
+        }
+      } catch {
+        // never fail handover if remote pull is unavailable on an already-present repo
+      }
     }
 
+    const canonicalTarget = canonicalProjectRoot(targetDir);
     if (opts.beforeWriteDb) {
-      await opts.beforeWriteDb(targetDir);
+      report('stopping', 'Stopping existing server engine…', 30);
+      await opts.beforeWriteDb(canonicalTarget);
     }
 
-    const pHome = opts.resolveProjectHome(targetDir);
+    const pHome = opts.resolveProjectHome(canonicalTarget);
     fs.mkdirSync(pHome, { recursive: true });
     const dbPath = path.join(pHome, 'relay.db');
     if (opts.stagedDbGzPath) {
+      report('extracting', 'Extracting roadmap, slices, chats, and attachments…', 50);
       if (opts.archiveFormat === 'project-tar-gz') {
         const extracted = await extractProjectHandoverArchive(opts.stagedDbGzPath, pHome);
         if (!extracted.ok) {
@@ -538,6 +603,7 @@ export async function importProjectHandover(opts: {
         }
       }
     } else if (opts.bundle.dbBase64) {
+      report('extracting', 'Writing database snapshot…', 50);
       const dbBuf = Buffer.from(opts.bundle.dbBase64, 'base64');
       fs.writeFileSync(dbPath, dbBuf);
       fs.rmSync(`${dbPath}-wal`, { force: true });
@@ -555,7 +621,7 @@ export async function importProjectHandover(opts: {
       }
     }
 
-    // Remap absolute Mac paths inside relay.db to destination server paths so roadmaps, slices,
+    // Remap absolute Mac paths inside relay.db to canonical destination server paths so roadmaps, slices,
     // baselines, chats, and settings work seamlessly immediately after handover.
     const targetRelayHome = opts.targetRelayHome ?? path.resolve(pHome, '..', '..');
     const mappings: { from: string; to: string }[] = [];
@@ -563,12 +629,13 @@ export async function importProjectHandover(opts: {
       mappings.push({ from: opts.bundle.project.sourceProjectHome, to: pHome });
     }
     if (opts.bundle.project.sourceRoot) {
-      mappings.push({ from: opts.bundle.project.sourceRoot, to: targetDir });
+      mappings.push({ from: opts.bundle.project.sourceRoot, to: canonicalTarget });
     }
     if (opts.bundle.project.sourceRelayHome) {
       mappings.push({ from: opts.bundle.project.sourceRelayHome, to: targetRelayHome });
     }
     if (mappings.length > 0 && fs.existsSync(dbPath)) {
+      report('remapping', 'Remapping project paths in database…', 78);
       const remapped = await remapHandoverDatabasePaths(dbPath, mappings);
       if (!remapped.ok) {
         return remapped;
@@ -576,14 +643,15 @@ export async function importProjectHandover(opts: {
     }
 
     if (opts.bundle.envFiles && typeof opts.bundle.envFiles === 'object') {
+      report('env', 'Writing .env files (0600)…', 88);
       for (const name of HANDOVER_ENV_FILES) {
         const content = opts.bundle.envFiles[name];
         if (typeof content === 'string' && Buffer.byteLength(content, 'utf8') <= MAX_ENV_FILE_BYTES) {
-          fs.writeFileSync(path.join(targetDir, name), content, { mode: 0o600 });
+          fs.writeFileSync(path.join(canonicalTarget, name), content, { mode: 0o600 });
         }
       }
     }
-    return { ok: true, targetDir };
+    return { ok: true, targetDir: canonicalTarget };
   } finally {
     cleanupStaged();
   }
