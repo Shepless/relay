@@ -188,6 +188,7 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     tellProjects();
   } else if (message?.type === 'working' && typeof (message as { count?: unknown }).count === 'number') {
     from.working = (message as { count: number }).count;
+    recountNeeds();
     tellProjects();
     tellAttended();
   } else if (message?.type === 'warm' && Array.isArray((message as { chats?: unknown }).chats)) {
@@ -913,6 +914,7 @@ function withdrawNotices(which: (notice: { from: Engine; key?: string }) => bool
  * taken out, stopped, or up): only engines that are up count. A project taken out takes its notifications with it.
  */
 function recountNeeds(): void {
+  workingCount = [...engines.values()].reduce((sum, one) => sum + (one.up ? one.working : 0), 0);
   showNeeds(liveNeeds(engines.values()));
   withdrawNotices((notice) => ![...engines.values()].includes(notice.from));
 }
