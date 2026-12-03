@@ -1,14 +1,14 @@
 import { Button, IconButton } from '../Button';
-import { useEffect, useState, type ReactNode } from 'react';
-import { Feedback, useFeedback } from '../feedback';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Feedback, problemOf, useFeedback } from '../feedback';
 import { ActionBar, PageTitle } from '../inside';
 import { About, BarActions, Chip, Panel, Select } from '../kit';
 import { Markdown } from '../Markdown';
-import type { AgentEdit, EditScope, Team } from '../../../src/shared/contracts/team';
+import type { AgentEdit, AgentSource, EditScope, Team, TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
 import { useWantModels } from '../views';
 import { Icon } from '../ui';
-import { modelName, SOURCE_LABEL, useTeam } from './TeamTab';
+import { modelName, scopeOf, SOURCE_LABEL, useTeam } from './TeamTab';
 
 const list = (text: string | undefined) => (text ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
 const SCOPE_TITLE: Record<EditScope, string> = { shared: 'In every project', project_change: 'Changes for this project only', project: 'This project only' };
@@ -81,12 +81,17 @@ export function projectChanges(values: Record<string, string>, inherited: Record
 }
 
 /** The summary at the top of a project's changes: everything it changes at a glance, each with a way to take it back. */
-export function ChangeSummary({ changes, onReset }: { changes: ReturnType<typeof projectChanges>; onReset(key: string): void }) {
+export function ChangeSummary({ changes, onReset, onPromote, onClear, busy = false }: { changes: ReturnType<typeof projectChanges>; onReset?(key: string): void; onPromote?(): void; onClear?(): void; busy?: boolean }) {
   if (!changes.length) {
     return (
       <div className="change-summary none">
         <Icon name="info" />
         <span>This project changes nothing about this agent yet. It works exactly like the shared agent. Change any setting below to make it different here.</span>
+        {onClear ? (
+          <Button variant="quiet" disabled={busy} onClick={onClear}>
+            Clear project override
+          </Button>
+        ) : null}
       </div>
     );
   }
@@ -97,6 +102,17 @@ export function ChangeSummary({ changes, onReset }: { changes: ReturnType<typeof
         <b>
           This project changes {changes.length} {changes.length === 1 ? 'thing' : 'things'} about this agent
         </b>
+        <span className="spacer" />
+        {onPromote ? (
+          <Button variant="quiet" disabled={busy} onClick={onPromote}>
+            Promote to shared
+          </Button>
+        ) : null}
+        {onClear ? (
+          <Button variant="quiet" disabled={busy} onClick={onClear}>
+            Clear project override
+          </Button>
+        ) : null}
       </div>
       {changes.map((change) => (
         <div key={change.key} className="change-row">
@@ -112,7 +128,7 @@ export function ChangeSummary({ changes, onReset }: { changes: ReturnType<typeof
               </>
             )}
           </span>
-          <IconButton icon="discard" label={`Take back the change to ${change.label}`} title={`Take this change back: use the shared agent's ${change.label.toLowerCase()}`} onClick={() => onReset(change.key)} />
+          {onReset ? <IconButton icon="discard" label={`Take back the change to ${change.label}`} title={`Take this change back: use the shared agent's ${change.label.toLowerCase()}`} onClick={() => onReset(change.key)} /> : null}
         </div>
       ))}
     </div>
@@ -390,6 +406,155 @@ export function AgentRead({ edit, team, values, instructions }: { edit: AgentEdi
   );
 }
 
+/** Picks the effective scope to open an agent on unless a scope was explicitly requested. */
+export function effectiveScopeFor(startScope: EditScope | undefined, source: AgentSource | null | undefined, hasProjectChange = false): EditScope {
+  if (startScope) {
+    return startScope;
+  }
+  if (source === 'project') {
+    return 'project';
+  }
+  if (hasProjectChange || source === 'project_change') {
+    return 'project_change';
+  }
+  return source ? scopeOf(source) : 'shared';
+}
+
+/** Merges a project-level override on top of shared settings and instructions so it can be promoted to shared. */
+export function mergeOverrideIntoShared(sharedValues: Record<string, string>, sharedInstructions: string, overrideValues: Record<string, string>, overrideInstructions: string): { values: Record<string, string>; instructions: string } {
+  const values: Record<string, string> = {};
+  for (const key of Object.keys(SETTING_LABEL)) {
+    if (key === 'handoffs' || key === 'knowledge') {
+      const combined = [...new Set([...list(sharedValues[key]), ...list(overrideValues[key])])];
+      if (combined.length) {
+        values[key] = combined.join(', ');
+      }
+    } else {
+      const next = (overrideValues[key] ?? '').trim() || (sharedValues[key] ?? '').trim();
+      if (next) {
+        values[key] = next;
+      }
+    }
+  }
+  return {
+    values,
+    instructions: [sharedInstructions.trim(), overrideInstructions.trim()].filter(Boolean).join('\n\n'),
+  };
+}
+
+const ACCESS_TO_TEAM: Record<string, TeamAgent['access']> = { 'read-only': 'read', auto: 'auto', asks: 'ask' };
+const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((entry, index) => entry === b[index]);
+const sortAgents = (agents: TeamAgent[]) =>
+  [...agents].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || Number(b.handoffs.length > 0) - Number(a.handoffs.length > 0) || a.name.localeCompare(b.name));
+
+function buildTeamAgent(name: string, scope: EditScope, values: Record<string, string>, inherited: Record<string, string>, existing: TeamAgent | undefined, projectExperts: readonly string[]): TeamAgent {
+  const layered = scope === 'project_change';
+  const effective = (key: string) => (values[key] ?? '').trim() || (layered ? (inherited[key] ?? '').trim() : '');
+  const access = ACCESS_TO_TEAM[effective('access')] ?? null;
+  const baseHandoffs = layered ? [...new Set([...list(inherited.handoffs), ...list(values.handoffs)])].filter((entry) => entry !== name) : list(values.handoffs).filter((entry) => entry !== name);
+  const handoffs = baseHandoffs.length && projectExperts.length ? [...new Set([...baseHandoffs, ...projectExperts.filter((entry) => entry !== name)])] : baseHandoffs;
+  const knowledge = layered ? [...new Set([...list(inherited.knowledge), ...list(values.knowledge)])] : list(values.knowledge);
+  const source: AgentSource =
+    scope === 'project'
+      ? 'project'
+      : scope === 'project_change'
+        ? 'project_change'
+        : existing?.source === 'builtin' || existing?.source === 'builtin_changed'
+          ? 'builtin_changed'
+          : (existing?.source && existing.source !== 'project_change' ? existing.source : 'yours');
+  return {
+    name,
+    description: effective('description') || null,
+    icon: effective('icon') || null,
+    runsOn: effective('agent'),
+    model: effective('model') || null,
+    effort: effective('effort') || null,
+    mode: existing?.mode ?? null,
+    fallbacks: list(effective('fallbacks')),
+    handoffs,
+    knowledge,
+    maxRounds: Math.max(1, Number.parseInt(effective('max-rounds'), 10) || 3),
+    readOnly: access === 'read',
+    access,
+    isDefault: yes(effective('default'), false),
+    nativeSubagents: yes(effective('native-subagents'), true),
+    source,
+    canReset: existing?.canReset ?? false,
+    checks: existing?.checks ?? [],
+  };
+}
+
+/** Applies a saved agent edit onto the cached `team` view so AgentList updates immediately. */
+export function applySaveToTeam(team: Team, opts: { name: string; scope: EditScope; values: Record<string, string>; instructions?: string; edit?: AgentEdit }): Team {
+  // (a shared save while a project override exists leaves the project's effective settings shadowed until cleared)
+  if (opts.scope === 'shared' && opts.edit?.hasProjectChange) {
+    return team;
+  }
+  const existing = team.agents.find((candidate) => candidate.name === opts.name);
+  const inherited = opts.edit?.inherited ?? {};
+  const projectExperts = team.agents.filter((candidate) => candidate.source === 'project' && candidate.name !== opts.name).map((candidate) => candidate.name);
+  const updated = buildTeamAgent(opts.name, opts.scope, opts.values, inherited, existing, projectExperts);
+  const agents = sortAgents(existing ? team.agents.map((candidate) => (candidate.name === opts.name ? updated : candidate)) : [...team.agents, updated]);
+  return { ...team, agents };
+}
+
+/** Applies an agent removal or project-override clear onto the cached `team` view immediately. */
+export function applyRemoveFromTeam(team: Team, opts: { name: string; scope: EditScope; edit?: AgentEdit }): Team {
+  if (opts.scope === 'project_change') {
+    const existing = team.agents.find((candidate) => candidate.name === opts.name);
+    if (!existing || !opts.edit) {
+      return team;
+    }
+    const baseValues = opts.edit.scope === 'shared' ? opts.edit.own : opts.edit.inherited;
+    const projectExperts = team.agents.filter((candidate) => candidate.source === 'project' && candidate.name !== opts.name).map((candidate) => candidate.name);
+    const canReset = opts.edit.scope === 'shared' ? opts.edit.canReset : existing.canReset;
+    const revertedSource: AgentSource =
+      opts.edit.scope === 'shared'
+        ? canReset
+          ? 'builtin_changed'
+          : opts.edit.source && opts.edit.source !== 'project_change'
+            ? opts.edit.source
+            : existing.source === 'yours'
+              ? 'yours'
+              : 'builtin'
+        : canReset
+          ? 'builtin_changed'
+          : existing.source === 'yours'
+            ? 'yours'
+            : 'builtin';
+    const reverted: TeamAgent = {
+      ...buildTeamAgent(opts.name, 'shared', baseValues, {}, existing, projectExperts),
+      source: revertedSource,
+      canReset,
+    };
+    return { ...team, agents: sortAgents(team.agents.map((candidate) => (candidate.name === opts.name ? reverted : candidate))) };
+  }
+  return { ...team, agents: team.agents.filter((candidate) => candidate.name !== opts.name) };
+}
+
+/** Banner shown on the Shared tab when a project-level override shadows shared edits. */
+export function SharedOverrideBanner({ onEditOverride, onPromote, onClear, busy = false }: { onEditOverride(): void; onPromote(): void; onClear(): void; busy?: boolean }) {
+  return (
+    <section className="k-box k-box-tight k-box-needs" role="status">
+      <div className="k-line">
+        <Chip tone="needs">Project override active</Chip>
+        <span>This project overrides this agent in "{SCOPE_TITLE.project_change}". Edits here are shadowed in this project.</span>
+      </div>
+      <div className="k-line">
+        <Button variant="primary" disabled={busy} onClick={onEditOverride}>
+          Edit project override
+        </Button>
+        <Button disabled={busy} onClick={onPromote}>
+          Promote to shared
+        </Button>
+        <Button disabled={busy} onClick={onClear}>
+          Clear project override
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 /**
  * An agent's page. It opens read (see AgentRead); Edit turns the same page into the form, and Save or Cancel turn it
  * back. A new agent starts as the form. Saving writes the file; nothing else is kept.
@@ -401,13 +566,33 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
   const [isNew, setIsNew] = useState(!agentName);
   const [editing, setEditing] = useState(start === 'edit' || !agentName);
   const [name, setName] = useState(agentName ?? '');
-  const [scope, setScope] = useState<EditScope>(startScope ?? 'shared');
+  const initialListed = agentName ? team?.agents.find((candidate) => candidate.name === agentName) : undefined;
+  const [scope, setScope] = useState<EditScope>(() => (agentName ? effectiveScopeFor(startScope, initialListed?.source) : (startScope ?? 'shared')));
+  const pickedScope = useRef(Boolean(startScope));
   const [edit, setEdit] = useState<AgentEdit | undefined>();
   const [values, setValues] = useState<Record<string, string>>({});
   const [instructions, setInstructions] = useState('');
   const feedback = useFeedback();
   const [confirm, setConfirm] = useState<'reset' | 'remove' | undefined>();
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    if (isNew || pickedScope.current || !team) {
+      return;
+    }
+    const listed = team.agents.find((candidate) => candidate.name === name);
+    if (listed) {
+      const next = effectiveScopeFor(undefined, listed.source);
+      if (next !== scope) {
+        setEdit(undefined);
+        setValues({});
+        setInstructions('');
+        setScope(next);
+      }
+    }
+  }, [isNew, team, name, scope]);
 
   useEffect(() => {
     if (isNew) {
@@ -419,9 +604,21 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
         return;
       }
       if (answer.ok && answer.value.edit) {
-        setEdit(answer.value.edit);
-        setValues(answer.value.edit.own);
-        setInstructions(answer.value.edit.instructions);
+        const nextEdit = answer.value.edit;
+        if (!pickedScope.current) {
+          pickedScope.current = true;
+          const nextScope = effectiveScopeFor(undefined, nextEdit.source, nextEdit.hasProjectChange);
+          if (nextScope !== scope) {
+            setEdit(undefined);
+            setValues({});
+            setInstructions('');
+            setScope(nextScope);
+            return;
+          }
+        }
+        setEdit(nextEdit);
+        setValues(nextEdit.own);
+        setInstructions(nextEdit.instructions);
       } else {
         setEdit(undefined);
         feedback.fail((answer.ok && answer.value.problem) || 'This agent could not be read.');
@@ -433,6 +630,13 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
     // (the name is fixed once the agent exists)
   }, [bridge, isNew, scope, version]);
 
+  useEffect(() => {
+    if (isNew || editing) {
+      return;
+    }
+    return bridge.on?.('team', () => setVersion((n) => n + 1));
+  }, [bridge, isNew, editing]);
+
   if (!team) {
     return <p className="empty">Loading…</p>;
   }
@@ -440,20 +644,69 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
     setConfirm(undefined);
     return feedback.tell(answer, done, 'Relay could not do that.');
   };
+  const scopeReady = isNew || (!!edit && edit.scope === scope);
+  const saveShown = (trimmed: string, savedScope: EditScope, expected: TeamAgent | undefined) => (real: Team) => {
+    const actual = real.agents.find((candidate) => candidate.name === trimmed);
+    if (!actual || !expected) {
+      return false;
+    }
+    return (
+      actual.runsOn === expected.runsOn &&
+      actual.model === expected.model &&
+      actual.effort === expected.effort &&
+      actual.description === expected.description &&
+      actual.icon === expected.icon &&
+      actual.isDefault === expected.isDefault &&
+      actual.access === expected.access &&
+      actual.maxRounds === expected.maxRounds &&
+      actual.nativeSubagents === expected.nativeSubagents &&
+      sameList(actual.fallbacks, expected.fallbacks) &&
+      (savedScope !== 'project_change' || actual.source === 'project_change')
+    );
+  };
   const save = async () => {
-    const answer = await bridge.host('host.team.save', { name: name.trim(), scope, values, instructions, isNew });
-    if (said(answer, 'Saved. New chats use it; chats that are already open keep what they started with.')) {
-      setName(name.trim());
-      setIsNew(false);
-      setVersion((n) => n + 1);
-      // (saved: it is read again, as it now is)
-      setEditing(false);
+    if (busyRef.current || !scopeReady) {
+      return;
+    }
+    const trimmed = name.trim();
+    pickedScope.current = true;
+    busyRef.current = true;
+    setBusy(true);
+    let ok = false;
+    const shouldLayer = !(scope === 'shared' && edit?.hasProjectChange);
+    const expectedAgent = shouldLayer ? applySaveToTeam(team, { name: trimmed, scope, values, instructions, edit }).agents.find((candidate) => candidate.name === trimmed) : undefined;
+    const layer = shouldLayer ? bridge.layer?.('team', (current: Team) => applySaveToTeam(current, { name: trimmed, scope, values, instructions, edit }), saveShown(trimmed, scope, expectedAgent)) : undefined;
+    try {
+      const answer = await bridge.host('host.team.save', { name: trimmed, scope, values, instructions, isNew });
+      ok = said(answer, 'Saved. New chats use it; chats that are already open keep what they started with.');
+      if (ok) {
+        setName(trimmed);
+        setIsNew(false);
+        setVersion((n) => n + 1);
+        // (saved: it is read again, as it now is)
+        setEditing(false);
+      }
+    } catch {
+      feedback.fail('Relay could not do that.');
+    } finally {
+      layer?.settle(ok);
+      busyRef.current = false;
+      setBusy(false);
     }
   };
   const go = (next: EditScope) => {
+    if (busyRef.current) {
+      return;
+    }
+    pickedScope.current = true;
     feedback.clear();
     setConfirm(undefined);
-    setScope(next);
+    if (next !== scope) {
+      setEdit(undefined);
+      setValues({});
+      setInstructions('');
+      setScope(next);
+    }
   };
   // Cancel: what was typed is dropped, and the page shows what the file holds
   const cancel = () => {
@@ -470,17 +723,168 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
   // (what it is for, as it holds: this file's own, else the shared agent's)
   const of = (key: string) => (values[key] ?? '').trim() || (edit?.inherited[key] ?? '').trim();
 
-  const reset = () => void bridge.host('host.team.reset', { name }).then((answer) => said(answer, `${name} is back to its default.`) && setVersion((n) => n + 1));
-  const remove = () =>
-    void bridge.host('host.team.remove', { name, scope }).then((answer) => {
-      if (said(answer, scope === 'project_change' ? "This project's changes were removed." : `${name} was deleted.`)) {
+  const clearProjectOverride = async () => {
+    if (busyRef.current || isNew || !edit || edit.scope !== scope) {
+      return;
+    }
+    const trimmed = name.trim();
+    pickedScope.current = true;
+    busyRef.current = true;
+    setBusy(true);
+    let ok = false;
+    const layer = bridge.layer?.(
+      'team',
+      (current: Team) => applyRemoveFromTeam(current, { name: trimmed, scope: 'project_change', edit }),
+      (real: Team) => real.agents.find((candidate) => candidate.name === trimmed)?.source !== 'project_change',
+    );
+    try {
+      const answer = await bridge.host('host.team.remove', { name: trimmed, scope: 'project_change' });
+      ok = said(answer, "This project's override was cleared.");
+      if (ok) {
+        setEdit(undefined);
+        setValues({});
+        setInstructions('');
+        setScope('shared');
+        setEditing(false);
+        setVersion((n) => n + 1);
+      }
+    } catch {
+      feedback.fail('Relay could not do that.');
+    } finally {
+      layer?.settle(ok);
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const promoteToShared = async () => {
+    if (busyRef.current || isNew || !edit || edit.scope !== scope) {
+      return;
+    }
+    const trimmed = name.trim();
+    pickedScope.current = true;
+    busyRef.current = true;
+    setBusy(true);
+    let ok = false;
+    let layer: { settle(kept: boolean): void } | undefined;
+    try {
+      let sharedValues = edit.inherited;
+      let sharedInstructions = edit.baseInstructions;
+      let overrideValues = values;
+      let overrideInstructions = instructions;
+      if (scope === 'shared') {
+        const over = await bridge.host('host.team.read', { name: trimmed, scope: 'project_change' });
+        const readProblem = problemOf(over, "Relay could not read this project's changes.");
+        if (!over.ok || !over.value.edit || readProblem) {
+          feedback.fail(readProblem || "Relay could not read this project's changes.");
+          return;
+        }
+        sharedValues = values;
+        sharedInstructions = instructions;
+        overrideValues = over.value.edit.own;
+        overrideInstructions = over.value.edit.instructions;
+      }
+      const merged = mergeOverrideIntoShared(sharedValues, sharedInstructions, overrideValues, overrideInstructions);
+      const sharedEdit = { ...edit, scope: 'shared' as const, hasProjectChange: false };
+      const expectedAgent = applySaveToTeam(team, { name: trimmed, scope: 'shared', values: merged.values, instructions: merged.instructions, edit: sharedEdit }).agents.find((candidate) => candidate.name === trimmed);
+      layer = bridge.layer?.(
+        'team',
+        (current: Team) => applySaveToTeam(current, { name: trimmed, scope: 'shared', values: merged.values, instructions: merged.instructions, edit: sharedEdit }),
+        (real: Team) => {
+          const actual = real.agents.find((candidate) => candidate.name === trimmed);
+          return !!actual && actual.source !== 'project_change' && saveShown(trimmed, 'shared', expectedAgent)(real);
+        },
+      );
+      const saved = await bridge.host('host.team.save', { name: trimmed, scope: 'shared', values: merged.values, instructions: merged.instructions, isNew: false });
+      const saveProblem = problemOf(saved, 'Relay could not save the shared agent.');
+      if (saveProblem) {
+        feedback.fail(saveProblem);
+        return;
+      }
+      if (edit.hasProjectChange) {
+        const removed = await bridge.host('host.team.remove', { name: trimmed, scope: 'project_change' });
+        const removeProblem = problemOf(removed, "Relay could not clear this project's override.");
+        if (removeProblem) {
+          feedback.fail(removeProblem);
+          setVersion((n) => n + 1);
+          return;
+        }
+      }
+      ok = true;
+      setConfirm(undefined);
+      feedback.done('Promoted to shared for every project.');
+      setEdit(undefined);
+      setValues({});
+      setInstructions('');
+      setScope('shared');
+      setEditing(false);
+      setVersion((n) => n + 1);
+    } catch {
+      feedback.fail('Relay could not do that.');
+    } finally {
+      layer?.settle(ok);
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const reset = async () => {
+    if (busyRef.current || isNew || !edit || edit.scope !== scope) {
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const answer = await bridge.host('host.team.reset', { name });
+      if (said(answer, `${name} is back to its default.`)) {
+        setVersion((n) => n + 1);
+      }
+    } catch {
+      feedback.fail('Relay could not do that.');
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    if (busyRef.current || isNew || !edit || edit.scope !== scope) {
+      return;
+    }
+    const trimmed = name.trim();
+    busyRef.current = true;
+    setBusy(true);
+    let ok = false;
+    const layer = bridge.layer?.(
+      'team',
+      (current: Team) => applyRemoveFromTeam(current, { name: trimmed, scope, edit }),
+      scope === 'project_change'
+        ? (real: Team) => real.agents.find((candidate) => candidate.name === trimmed)?.source !== 'project_change'
+        : (real: Team) => !real.agents.some((candidate) => candidate.name === trimmed),
+    );
+    try {
+      const answer = await bridge.host('host.team.remove', { name: trimmed, scope });
+      ok = said(answer, scope === 'project_change' ? "This project's changes were removed." : `${name} was deleted.`);
+      if (ok) {
         if (scope === 'project_change') {
+          pickedScope.current = true;
+          setEdit(undefined);
+          setValues({});
+          setInstructions('');
+          setScope('shared');
+          setEditing(false);
           setVersion((n) => n + 1);
         } else {
           setEdit(undefined);
         }
       }
-    });
+    } catch {
+      feedback.fail('Relay could not do that.');
+    } finally {
+      layer?.settle(ok);
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="agent-editor">
@@ -510,16 +914,26 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
         <section className="k-box k-box-tight k-box-bad">
           <p>{confirm === 'reset' ? `This throws away your changes to ${name}.` : scope === 'project_change' ? `This removes this project's changes to ${name}.` : `This deletes ${name}.`}</p>
           <div className="k-line">
-            <Button variant="danger" onClick={() => (confirm === 'reset' ? reset() : remove())}>
+            <Button variant="danger" disabled={busy} onClick={() => void (confirm === 'reset' ? reset() : remove())}>
               {confirm === 'reset' ? 'Yes, reset' : `Yes, ${scope === 'project_change' ? 'remove them' : 'delete it'}`}
             </Button>
-            <Button onClick={() => setConfirm(undefined)}>{confirm === 'reset' ? 'Keep my changes' : 'Cancel'}</Button>
+            <Button disabled={busy} onClick={() => setConfirm(undefined)}>
+              {confirm === 'reset' ? 'Keep my changes' : 'Cancel'}
+            </Button>
           </div>
         </section>
       ) : null}
-      {scope === 'project_change' && edit && editing ? <ChangeSummary changes={changes} onReset={(key) => (key === 'instructions' ? setInstructions('') : setValues((old) => ({ ...old, [key]: '' })))} /> : null}
+      {scope === 'project_change' && edit && edit.scope === 'project_change' && (editing || edit.hasProjectChange || changes.length > 0) ? (
+        <ChangeSummary
+          changes={changes}
+          busy={busy}
+          onReset={editing ? (key) => (key === 'instructions' ? setInstructions('') : setValues((old) => ({ ...old, [key]: '' }))) : undefined}
+          onPromote={edit.hasProjectChange || changes.length > 0 ? () => void promoteToShared() : undefined}
+          onClear={edit.hasProjectChange ? () => void clearProjectOverride() : undefined}
+        />
+      ) : null}
       {scope === 'project_change' && edit && changed && editing ? <p className="hint">Not saved yet. Press Save to keep these changes.</p> : null}
-      {scope === 'shared' && edit?.hasProjectChange ? <p className="hint">This project also changes this agent. See "{SCOPE_TITLE.project_change}".</p> : null}
+      {scope === 'shared' && edit?.scope === 'shared' && edit.hasProjectChange ? <SharedOverrideBanner busy={busy} onEditOverride={() => go('project_change')} onPromote={() => void promoteToShared()} onClear={() => void clearProjectOverride()} /> : null}
       <Feedback said={feedback.said} />
 
       {!editing && edit ? <AgentRead edit={edit} team={team} values={values} instructions={instructions} /> : isNew || edit ? <AgentForm edit={edit} team={team} isNew={isNew} name={name} values={values} instructions={instructions} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
@@ -532,13 +946,21 @@ export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edi
                   !isNew && edit?.exists ? { label: 'Edit the file', icon: 'edit', rare: true, run: () => void bridge.host('host.team.openFile', { name, scope }) } : null,
                   // (back to reading, with nothing kept; a new agent has nothing to go back to)
                   !isNew && edit ? { label: 'Cancel', run: cancel } : null,
-                  { label: 'Save', primary: true, disabled: !name.trim() || (!isNew && !edit), run: () => void save() },
-                  edit?.canReset && scope === 'shared' ? { label: 'Reset to default', rare: true, run: () => setConfirm('reset') } : null,
-                  removable ? { label: scope === 'project_change' ? "Remove this project's changes" : 'Delete this agent', danger: true, run: () => setConfirm('remove') } : null,
+                  { label: 'Save', primary: true, disabled: busy || !name.trim() || !scopeReady, run: () => void save() },
+                  edit?.canReset && scope === 'shared' ? { label: 'Reset to default', rare: true, disabled: busy, run: () => setConfirm('reset') } : null,
+                  removable ? { label: scope === 'project_change' ? "Remove this project's changes" : 'Delete this agent', danger: true, disabled: busy, run: () => setConfirm('remove') } : null,
                 ]
               : [
                   onChat ? { label: 'Chat with it', icon: 'comment', title: `Starts a chat with ${name} alone. It is kept under Earlier chats.`, run: () => onChat(name) } : null,
-                  { label: 'Edit this agent', primary: true, disabled: !edit, run: () => setEditing(true) },
+                  {
+                    label: 'Edit this agent',
+                    primary: true,
+                    disabled: !scopeReady,
+                    run: () => {
+                      pickedScope.current = true;
+                      setEditing(true);
+                    },
+                  },
                 ]
           }
         />

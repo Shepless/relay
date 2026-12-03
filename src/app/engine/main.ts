@@ -24,6 +24,7 @@ import { globalScreenHandlers, screenRequests } from '../../plan/screenRequests'
 import { subscriptionsHost } from '../../plan/subscriptions';
 import { teamHost } from '../../plan/team';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
+import { invalidateAgentConfigs } from '../../config/AgentConfig';
 import { installBuiltins } from '../../config/Builtins';
 import { correctAgentFiles } from '../../config/agentWords';
 import { runtimeDeps } from '../../plan/runtimeDeps';
@@ -100,6 +101,8 @@ let closeWarm: (ids: string[]) => void = () => undefined;
 /** This engine's side of the app's one limit on Relay's own test runs at once: the main process keeps the queue (`SlotQueue`). */
 const testSlots = new EngineTestSlots((message) => parent?.postMessage(message));
 let takeReading: (reading: SharedReading) => void = () => undefined;
+/** Invalidates agent caches and refreshes `team` when another engine updates a shared agent. */
+let externalTeamChanged: () => void = () => undefined;
 /** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
 let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
 const watching = new Map<MessagePortLike, Map<string, () => void>>();
@@ -263,6 +266,8 @@ parent?.on('message', (event) => {
     attend((event.data as { attended?: unknown }).attended === true);
   } else if (message?.type === 'reading') {
     takeReading((event.data as { reading: SharedReading }).reading);
+  } else if (message?.type === 'sharedTeamChanged') {
+    void started.then(() => externalTeamChanged()).catch(() => undefined);
   } else if (message?.type === 'quit') {
     shutdownAndExit();
   }
@@ -309,7 +314,16 @@ async function startGlobalOnlyEngine(): Promise<void> {
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
   const env = engineHostEnv('', runtime, settings, out, questions, globalHome, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
-  const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
+  const team = teamHost(env, runtime, subs.catalogs, (shared) => {
+    tell('team');
+    if (shared) {
+      parent?.postMessage({ type: 'sharedTeamChanged' });
+    }
+  });
+  externalTeamChanged = () => {
+    invalidateAgentConfigs();
+    tell('team');
+  };
   const readings = watchReadings({
     reader: () => reader,
     working: () => 0,
@@ -562,7 +576,16 @@ async function main(): Promise<void> {
   added.watch();
   void (adding ? added.begin() : added.resume()).catch((error: unknown) => projectLog.warn('app.adding_failed', { message: error instanceof Error ? error.message : String(error) }));
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
-  const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
+  const team = teamHost(env, runtime, subs.catalogs, (shared) => {
+    tell('team');
+    if (shared) {
+      parent?.postMessage({ type: 'sharedTeamChanged' });
+    }
+  });
+  externalTeamChanged = () => {
+    invalidateAgentConfigs();
+    tell('team');
+  };
   const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
   const health = healthHost(env, runtime, () => tell('health'));
   noteHealth = (finding) => health.note(finding);

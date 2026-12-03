@@ -2,7 +2,10 @@ import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { AgentEdit, Team, TeamAgent } from '../../../src/shared/contracts/team';
-import { AgentForm, AgentRead, agentSentences, ChangeSummary, Choice, Fallbacks, parseFallback, projectChanges, YesNo } from './AgentEditor';
+import { connect } from '../bridge';
+import { chatCacheOf } from '../chat/ChatView';
+import { AgentList } from '../shell/Sections';
+import { AgentEditor, AgentForm, AgentRead, agentSentences, applyRemoveFromTeam, applySaveToTeam, ChangeSummary, Choice, effectiveScopeFor, Fallbacks, mergeOverrideIntoShared, parseFallback, projectChanges, SharedOverrideBanner, YesNo } from './AgentEditor';
 import { liveStates, modelName, scopeOf } from './TeamTab';
 import { TeamNode, teamPicture } from './TeamMap';
 
@@ -165,5 +168,215 @@ suite('The team map', () => {
     const shown = teamPicture(team, { fallbacks: true });
     assert.deepEqual(shown.nodes.filter((node) => node.data.kind === 'tool').map((node) => node.id), ['tool:Codex', 'tool:Antigravity']);
     assert.deepEqual(shown.edges.map((edge) => `${edge.from}>${edge.to}:${edge.kind}`), ['agent:Lead>tool:Codex:fallback', 'agent:Coder>tool:Antigravity:fallback'], 'one arrow per tool, however many of its models');
+  });
+});
+
+suite('AgentEditor effective scope, promote/clear, live team updates, and ChatView cache invalidation', () => {
+  test('effectiveScopeFor chooses project_change or project when opening without an explicit scope, and AgentEditor selects the override tab on mount', () => {
+    assert.equal(effectiveScopeFor(undefined, 'project_change'), 'project_change');
+    assert.equal(effectiveScopeFor(undefined, 'builtin', true), 'project_change');
+    assert.equal(effectiveScopeFor(undefined, 'project'), 'project');
+    assert.equal(effectiveScopeFor(undefined, 'builtin', false), 'shared');
+    assert.equal(effectiveScopeFor('shared', 'project_change', true), 'shared');
+
+    let deliver: (data: unknown) => void = () => undefined;
+    const bridge = connect({
+      postMessage: () => undefined,
+      onMessage: (handler) => {
+        deliver = handler;
+      },
+      getState: () => undefined,
+      setState: () => undefined,
+    });
+    const unwatch = bridge.watchView('team', () => undefined);
+    deliver({ type: 'view', view: 'team', version: 1, value: team });
+
+    const html = renderToStaticMarkup(<AgentEditor bridge={bridge} agentName="Coder" scope={undefined} start="read" />);
+    assert.match(html, /role="tab" aria-selected="false" class="k-tab">In every project<\/button>/);
+    assert.match(html, /role="tab" aria-selected="true" class="k-tab">Changes for this project only<\/button>/);
+    unwatch();
+  });
+
+  test('ChangeSummary renders one-click Promote to shared and Clear project override actions, and mergeOverrideIntoShared merges overrides onto shared defaults', () => {
+    const changes = projectChanges({ model: 'opus', handoffs: 'Loner' }, { agent: 'Claude Code', model: 'fable', handoffs: 'Coder' }, 'Be terse.');
+    const summary = renderToStaticMarkup(<ChangeSummary changes={changes} onPromote={() => undefined} onClear={() => undefined} />);
+    assert.match(summary, />Promote to shared<\/button>/);
+    assert.match(summary, />Clear project override<\/button>/);
+    assert.doesNotMatch(summary, /Take back the change to/, 'read-only diff omits per-row discard buttons when onReset is not passed');
+
+    const emptyWithClear = renderToStaticMarkup(<ChangeSummary changes={[]} onClear={() => undefined} />);
+    assert.match(emptyWithClear, />Clear project override<\/button>/);
+
+    const banner = renderToStaticMarkup(<SharedOverrideBanner onEditOverride={() => undefined} onPromote={() => undefined} onClear={() => undefined} />);
+    assert.match(banner, /Project override active/);
+    assert.match(banner, />Edit project override<\/button>/);
+    assert.match(banner, />Promote to shared<\/button>/);
+    assert.match(banner, />Clear project override<\/button>/);
+
+    const merged = mergeOverrideIntoShared(
+      { agent: 'Claude Code', model: 'fable', effort: 'medium', handoffs: 'Coder', knowledge: 'overview' },
+      'Base instructions.',
+      { model: 'opus', fallbacks: 'Antigravity/gemini-4-argon', handoffs: 'Loner, Coder', knowledge: 'parser' },
+      'Project rule.',
+    );
+    assert.deepEqual(merged.values, {
+      agent: 'Claude Code',
+      model: 'opus',
+      effort: 'medium',
+      fallbacks: 'Antigravity/gemini-4-argon',
+      handoffs: 'Coder, Loner',
+      knowledge: 'overview, parser',
+    });
+    assert.equal(merged.instructions, 'Base instructions.\n\nProject rule.');
+  });
+
+  test('saving or clearing an override updates the team view layer and AgentList immediately with the new effective model and fallbacks', () => {
+    let deliver: (data: unknown) => void = () => undefined;
+    const bridge = connect({
+      postMessage: () => undefined,
+      onMessage: (handler) => {
+        deliver = handler;
+      },
+      getState: () => undefined,
+      setState: () => undefined,
+    });
+    let latestTeam: Team | undefined;
+    const unwatch = bridge.watchView('team', (value) => {
+      latestTeam = value as Team;
+    });
+    deliver({ type: 'view', view: 'team', version: 1, value: team });
+
+    const edit: AgentEdit = {
+      name: 'Coder',
+      scope: 'project_change',
+      exists: true,
+      own: { model: 'opus' },
+      inherited: { agent: 'Claude Code', model: 'fable', fallbacks: 'Antigravity/gemini-4-argon' },
+      instructions: '',
+      baseInstructions: 'Write code.',
+      source: 'project_change',
+      canReset: false,
+      hasProjectChange: true,
+    };
+
+    const layer = bridge.layer('team', (current: Team) =>
+      applySaveToTeam(current, {
+        name: 'Coder',
+        scope: 'project_change',
+        values: { model: 'fable', fallbacks: 'Antigravity/gemini-4-argon' },
+        edit,
+      }),
+    );
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.model, 'fable');
+    assert.deepEqual(latestTeam?.agents.find((one) => one.name === 'Coder')?.fallbacks, ['Antigravity/gemini-4-argon']);
+    const listHtml = renderToStaticMarkup(<AgentList agents={latestTeam?.agents} catalog={latestTeam?.catalog ?? {}} dashboard={undefined} asking={new Set()} selected="Coder" onPick={() => undefined} onNew={() => undefined} onMap={() => undefined} />);
+    assert.match(listHtml, /<b>Coder<\/b><span class="rl-ago">Fable 5\.2<\/span>/);
+    layer.settle(false);
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.model, 'opus', 'failing save reverts optimistic layer');
+
+    // Clearing project override reverts to shared inherited model and fallbacks
+    const clearLayer = bridge.layer(
+      'team',
+      (current: Team) => applyRemoveFromTeam(current, { name: 'Coder', scope: 'project_change', edit }),
+      (real: Team) => real.agents.find((one) => one.name === 'Coder')?.source !== 'project_change',
+    );
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.model, 'fable');
+    assert.deepEqual(latestTeam?.agents.find((one) => one.name === 'Coder')?.fallbacks, ['Antigravity/gemini-4-argon']);
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.source, 'builtin');
+    clearLayer.settle(true);
+    // Real team arriving with builtin_changed retires the layer immediately via `shown`
+    deliver({
+      type: 'view',
+      view: 'team',
+      version: 2,
+      value: {
+        ...team,
+        agents: team.agents.map((one) => (one.name === 'Coder' ? { ...one, model: 'fable', fallbacks: ['Antigravity/gemini-4-argon'], source: 'builtin_changed' as const, canReset: true } : one)),
+      },
+    });
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.source, 'builtin_changed');
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.canReset, true);
+    unwatch();
+  });
+
+  test('clearing an override from a shared-scope edit keeps shared settings and canReset intact, and emptied project_change saves keep source=project_change', () => {
+    const sharedEditBuiltinChanged: AgentEdit = {
+      name: 'Coder',
+      scope: 'shared',
+      exists: true,
+      own: {
+        agent: 'Claude Code',
+        model: 'fable',
+        effort: 'high',
+        fallbacks: 'Antigravity/gemini-4-argon',
+        handoffs: 'Lead',
+      },
+      inherited: {},
+      instructions: 'Write clean code.',
+      baseInstructions: '',
+      source: 'project_change',
+      canReset: true,
+      hasProjectChange: true,
+    };
+
+    const revertedChanged = applyRemoveFromTeam(team, { name: 'Coder', scope: 'project_change', edit: sharedEditBuiltinChanged });
+    const coder = revertedChanged.agents.find((one) => one.name === 'Coder');
+    assert.equal(coder?.runsOn, 'Claude Code');
+    assert.equal(coder?.model, 'fable');
+    assert.equal(coder?.effort, 'high');
+    assert.deepEqual(coder?.fallbacks, ['Antigravity/gemini-4-argon']);
+    // Project-only expert 'Loner' is appended to handoffs when handoffs is non-empty, matching AgentDefinitions
+    assert.deepEqual(coder?.handoffs, ['Lead', 'Loner']);
+    assert.equal(coder?.source, 'builtin_changed');
+    assert.equal(coder?.canReset, true);
+
+    const sharedEditYours: AgentEdit = { ...sharedEditBuiltinChanged, canReset: false, source: 'yours' };
+    const revertedYours = applyRemoveFromTeam(team, { name: 'Coder', scope: 'project_change', edit: sharedEditYours });
+    assert.equal(revertedYours.agents.find((one) => one.name === 'Coder')?.source, 'yours');
+    assert.equal(revertedYours.agents.find((one) => one.name === 'Coder')?.canReset, false);
+
+    // Saving an emptied project_change override keeps source === 'project_change' (no ping-pong back to shared)
+    const emptiedOverrideEdit: AgentEdit = {
+      name: 'Coder',
+      scope: 'project_change',
+      exists: true,
+      own: { model: 'opus' },
+      inherited: { agent: 'Claude Code', model: 'fable' },
+      instructions: '',
+      baseInstructions: 'Write clean code.',
+      source: 'project_change',
+      canReset: false,
+      hasProjectChange: true,
+    };
+    const savedEmpty = applySaveToTeam(team, { name: 'Coder', scope: 'project_change', values: {}, instructions: '', edit: emptiedOverrideEdit });
+    const emptiedCoder = savedEmpty.agents.find((one) => one.name === 'Coder');
+    assert.equal(emptiedCoder?.source, 'project_change');
+    assert.equal(emptiedCoder?.model, 'fable');
+    assert.deepEqual(
+      savedEmpty.agents.map((one) => one.name),
+      ['Lead', 'Coder', 'Loner'],
+      'applySaveToTeam keeps buildTeam ordering (default first, then handoffs, then name)',
+    );
+  });
+
+  test('ChatView cache invalidates team and icons immediately when a team topic arrives, even while unmounted', () => {
+    let deliver: (data: unknown) => void = () => undefined;
+    const bridge = connect({
+      postMessage: () => undefined,
+      onMessage: (handler) => {
+        deliver = handler;
+      },
+      getState: () => undefined,
+      setState: () => undefined,
+    });
+    const cache = chatCacheOf(bridge);
+    cache.team = team;
+    cache.icons = new Map([['Lead', 'compass']]);
+    assert.ok(chatCacheOf(bridge).team);
+    assert.ok(chatCacheOf(bridge).icons);
+
+    deliver({ type: 'topic', topic: 'team' });
+    assert.equal(chatCacheOf(bridge).team, undefined);
+    assert.equal(chatCacheOf(bridge).icons, undefined);
   });
 });

@@ -1328,6 +1328,8 @@ body.vscode-high-contrast {
 }
 .change-summary.none {
   flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-2);
   border-color: var(--line);
   background: none;
@@ -1335,6 +1337,7 @@ body.vscode-high-contrast {
 }
 .change-summary-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-bottom: var(--s-1);

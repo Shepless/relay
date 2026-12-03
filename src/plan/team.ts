@@ -16,7 +16,7 @@ import type { HostEnv } from './hostEnv';
  * Every edit is a file write; the team is read again from the files afterwards, so a file changed
  * by hand shows the same way.
  */
-export function teamHost(env: HostEnv, runtime: Runtime, catalog: () => Team['catalog'], changed: () => void) {
+export function teamHost(env: HostEnv, runtime: Runtime, catalog: () => Team['catalog'], changed: (shared?: boolean) => void) {
   const places = (): TeamPlaces => ({
     relay: relayDir(),
     project: env.root(),
@@ -38,10 +38,10 @@ export function teamHost(env: HostEnv, runtime: Runtime, catalog: () => Team['ca
         : [];
     },
   });
-  const after = <T>(result: T): T => {
+  const after = <T>(result: T, shared = false): T => {
     if (typeof result !== 'string') {
       invalidateAgentConfigs();
-      changed();
+      changed(shared);
     }
     return result;
   };
@@ -81,10 +81,10 @@ export function teamHost(env: HostEnv, runtime: Runtime, catalog: () => Team['ca
       return answer(typeof edit === 'string' ? edit : { edit });
     },
     fileOf: (name: string, scope: EditScope) => agentFile(places(), name, scope),
-    save: (save: AgentSave) => answer(after(saveAgent(places(), save))),
-    remove: (name: string, scope: EditScope) => answer(after(removeAgent(places(), name, scope))),
+    save: (save: AgentSave) => answer(after(saveAgent(places(), save), save.scope === 'shared')),
+    remove: (name: string, scope: EditScope) => answer(after(removeAgent(places(), name, scope), scope === 'shared')),
     reset: (name: string) => {
-      const result = after(resetBuiltinAgent(env.installRoot, name));
+      const result = after(resetBuiltinAgent(env.installRoot, name), true);
       return answer(typeof result === 'string' ? result : { file: result.sharedFile });
     },
   };

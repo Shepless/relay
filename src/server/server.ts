@@ -339,6 +339,13 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           }
         }
       },
+      onSharedTeamChanged: (sourceEngineKey) => {
+        for (const client of clients) {
+          if (!client.ws.closed && client.mainProjectId !== sourceEngineKey && !client.mainPortId) {
+            client.ws.sendJson({ ch: 'main', data: { type: 'topic', topic: 'team' } });
+          }
+        }
+      },
       hasActiveClients: () => clients.size > 0,
       clientCount: () => clients.size,
     },

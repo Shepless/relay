@@ -604,4 +604,37 @@ suite('The screens’ parts, wherever Relay runs', () => {
     const stopped = (await ph['host.plan.stop']({ specPath: '.relay/milestones/m1/01-a.md', ask: true })) as { problem: string | null; cancelled?: boolean };
     assert.deepStrictEqual(stopped, { problem: null, cancelled: true });
   });
+
+  test('teamHost signals shared=true only for shared-agent save, remove, and reset', () => {
+    const prevHome = process.env.RELAY_HOME;
+    const relayHome = path.join(tmp, 'relay-home');
+    process.env.RELAY_HOME = relayHome;
+    try {
+      const { env } = inTheApp();
+      saved['agents'] = { 'Claude Code': { command: 'echo', args: [] } };
+      const signals: (boolean | undefined)[] = [];
+      const host = teamHost(env, runtime, () => ({}), (shared) => signals.push(shared));
+
+      // Project-local and project-override edits stay local (shared === false)
+      assert.strictEqual(host.save({ name: 'Helper', scope: 'project', values: { agent: 'Claude Code' }, instructions: 'Help.' }).problem, null);
+      assert.strictEqual(host.save({ name: 'SharedOne', scope: 'shared', values: { agent: 'Claude Code' }, instructions: 'Shared.', isNew: true }).problem, null);
+      assert.strictEqual(host.save({ name: 'SharedOne', scope: 'project_change', values: { model: 'opus' }, instructions: '' }).problem, null);
+      assert.strictEqual(host.remove('SharedOne', 'project_change').problem, null);
+      assert.strictEqual(host.remove('SharedOne', 'shared').problem, null);
+
+      // Failed edits must not signal
+      assert.ok(host.save({ name: 'MissingShared', scope: 'project_change', values: {}, instructions: '' }).problem);
+
+      // Resetting a built-in agent always signals shared === true
+      assert.strictEqual(host.reset('Coder').problem, null);
+
+      assert.deepStrictEqual(signals, [false, true, false, false, true, true]);
+    } finally {
+      if (prevHome === undefined) {
+        delete process.env.RELAY_HOME;
+      } else {
+        process.env.RELAY_HOME = prevHome;
+      }
+    }
+  });
 });

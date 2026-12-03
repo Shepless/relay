@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createNodeIpcParentPort, type VirtualPortEnvelope } from '../app/engine/parentTransport';
 import { createCfAccessVerifier } from '../server/cfAccess';
+import { EngineSupervisor, type ManagedEngine } from '../server/engineSupervisor';
 import { matchPreviewPath, parseLoopbackTarget, proxyPreviewHttp, sanitizePreviewSetCookies, stripSensitiveCookies } from '../server/previewProxy';
 import { startRelayServer } from '../server/server';
 import { parseGitHubCloneTarget } from '../server/projectsFs';
@@ -1065,6 +1066,70 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       } else {
         process.env.RELAY_HOME = prevRelayHome;
       }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('EngineSupervisor broadcasts sharedTeamChanged from one project engine to all other loaded engines', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-sup-team-'));
+    try {
+      const notified: string[] = [];
+      const supervisor = new EngineSupervisor({
+        installRoot: tmp,
+        engineEntry: path.join(tmp, 'unused.js'),
+        homeDir: tmp,
+        version: '2.2.0',
+        previewHost: '',
+        spawnEngines: false,
+        startedAt: Date.now(),
+        withRelayHome: (fn) => fn(),
+        readHomeSettings: () => ({}),
+        log: () => undefined,
+        hooks: {
+          onProjectsChanged: () => undefined,
+          onThemeChanged: () => undefined,
+          onOpenUrl: () => undefined,
+          onNotify: () => undefined,
+          onEngineRestarted: () => undefined,
+          onProjectAdded: () => undefined,
+          onProjectRemoved: () => undefined,
+          onSharedTeamChanged: (sourceKey) => notified.push(sourceKey),
+          hasActiveClients: () => false,
+          clientCount: () => 0,
+        },
+      });
+
+      const sentA: unknown[] = [];
+      const sentB: unknown[] = [];
+      const sentC: unknown[] = [];
+      const fakeEngine = (key: string, sink: unknown[]): ManagedEngine => ({
+        key,
+        entry: { id: key, name: key, root: path.join(tmp, key), addedAt: 0 },
+        child: { connected: true, killed: false, send: (msg: unknown) => (sink.push(msg), true) } as never,
+        up: true,
+        startingPhase: null,
+        needs: null,
+        kinds: {},
+        working: 0,
+        problem: null,
+        crashes: [],
+        ports: new Map(),
+      });
+
+      const engA = fakeEngine('proj-a', sentA);
+      const engB = fakeEngine('proj-b', sentB);
+      const engC = fakeEngine('proj-c', sentC);
+      supervisor.engines.set(engA.key, engA);
+      supervisor.engines.set(engB.key, engB);
+      supervisor.engines.set(engC.key, engC);
+
+      (supervisor as unknown as { handleEngineMessage(engine: ManagedEngine, raw: unknown): void }).handleEngineMessage(engA, { type: 'sharedTeamChanged' });
+
+      assert.deepStrictEqual(sentA, []);
+      assert.deepStrictEqual(sentB, [{ type: 'sharedTeamChanged' }]);
+      assert.deepStrictEqual(sentC, [{ type: 'sharedTeamChanged' }]);
+      assert.deepStrictEqual(notified, ['proj-a']);
+    } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

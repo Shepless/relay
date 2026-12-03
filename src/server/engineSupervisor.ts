@@ -136,6 +136,7 @@ export interface SupervisorHooks {
   onEngineRestarted(engineKey: string, engine: ManagedEngine): void;
   onProjectAdded(entry: ProjectEntry): void;
   onProjectRemoved(removedId: string, nextProjectId: string | null, nextUrl: string): void;
+  onSharedTeamChanged?(sourceEngineKey: string): void;
   hasActiveClients(): boolean;
   clientCount(): number;
 }
@@ -210,6 +211,18 @@ export class EngineSupervisor {
     const attended = this.opts.hooks.hasActiveClients() || anyWorking;
     for (const one of this.engines.values()) {
       this.safeSend(one, { type: 'attended', attended });
+    }
+  }
+
+  /** Propagates a shared-agent change (~/.relay/agents) to all other loaded project engines. */
+  broadcastSharedTeamChanged(source?: ManagedEngine): void {
+    for (const other of this.engines.values()) {
+      if (other !== source) {
+        this.safeSend(other, { type: 'sharedTeamChanged' });
+      }
+    }
+    if (source) {
+      this.opts.hooks.onSharedTeamChanged?.(source.key);
     }
   }
 
@@ -771,6 +784,8 @@ export class EngineSupervisor {
       this.broadcastAttended();
     } else if (msg.type === 'reading' && msg.reading && typeof msg.reading === 'object') {
       this.coordinator.shareReading(msg.reading as CachedReading, engine, this.engines.values());
+    } else if (msg.type === 'sharedTeamChanged') {
+      this.broadcastSharedTeamChanged(engine);
     } else if (msg.type === 'warm' && Array.isArray(msg.chats)) {
       const valid = (msg.chats as { id?: unknown; lastActivity?: unknown }[]).filter(
         (chat) => typeof chat.id === 'string' && typeof chat.lastActivity === 'number',

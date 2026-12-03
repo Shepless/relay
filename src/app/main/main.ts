@@ -210,6 +210,12 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     coordinator.handleTestSlot(from, asked.id, asked.op, String(asked.label ?? 'another test run'), from.entry?.name ?? '');
   } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
     coordinator.shareReading((message as { reading: CachedReading }).reading, from, engines.values(), true);
+  } else if (message?.type === 'sharedTeamChanged') {
+    for (const one of engines.values()) {
+      if (one.up && one !== from) {
+        sendToEngine(one, { type: 'sharedTeamChanged' });
+      }
+    }
   } else if (message?.type === 'removeProject' && from.entry) {
     // (the owner chose in the project's drawer, and its engine has done its part: it is taken out of Relay)
     const removing = message as { deleteData?: unknown; said?: unknown };

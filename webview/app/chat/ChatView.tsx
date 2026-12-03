@@ -62,14 +62,21 @@ interface BridgeChatCache {
   scrolls: Map<string, { top: number; stick: boolean }>;
   icons?: Map<string, string>;
   team?: Team;
+  offTopics?: () => void;
 }
 
 const chatCaches = new WeakMap<Bridge, BridgeChatCache>();
-function chatCacheOf(bridge: Bridge): BridgeChatCache {
+export function chatCacheOf(bridge: Bridge): BridgeChatCache {
   const epoch = bridge.resetEpoch ?? 0;
   let cache = chatCaches.get(bridge);
   if (!cache || cache.epoch !== epoch) {
-    cache = { epoch, transcripts: new Map(), helps: new Map(), scrolls: new Map() };
+    cache?.offTopics?.();
+    const next: BridgeChatCache = { epoch, transcripts: new Map(), helps: new Map(), scrolls: new Map() };
+    next.offTopics = bridge.on?.(['team', 'subs'], () => {
+      next.team = undefined;
+      next.icons = undefined;
+    });
+    cache = next;
     chatCaches.set(bridge, cache);
   }
   return cache;
@@ -117,33 +124,57 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const feedback = useFeedback();
   const [icons, setIcons] = useState<Map<string, string>>(() => chatCacheOf(bridge).icons ?? new Map());
   useEffect(() => {
-    const cache = chatCacheOf(bridge);
-    if (cache.icons) {
-      setIcons(cache.icons);
-      return;
-    }
-    void bridge.request('agents.list', {}).then((answer) => {
-      if (answer.ok) {
+    let active = true;
+    let gen = 0;
+    const readIcons = () => {
+      const myGen = ++gen;
+      void bridge.request('agents.list', {}).then((answer) => {
+        if (!active || myGen !== gen || !answer.ok) {
+          return;
+        }
         const nextIcons = new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])));
         chatCacheOf(bridge).icons = nextIcons;
         setIcons(nextIcons);
-      }
-    });
+      });
+    };
+    const cache = chatCacheOf(bridge);
+    if (cache.icons) {
+      setIcons(cache.icons);
+    } else {
+      readIcons();
+    }
+    const off = bridge.on('team', readIcons);
+    return () => {
+      active = false;
+      off();
+    };
   }, [bridge]);
   // (the team, for the AI tools a chat can be moved to in its picker; read again when the team or Subscriptions change)
   const [team, setTeam] = useState<Team | undefined>(() => chatCacheOf(bridge).team);
   useEffect(() => {
-    const read = () =>
+    let active = true;
+    let gen = 0;
+    const read = () => {
+      const myGen = ++gen;
       void bridge.host('host.team.get', {}).then((answer) => {
-        if (answer.ok) {
-          chatCacheOf(bridge).team = answer.value;
-          setTeam(answer.value);
+        if (!active || myGen !== gen || !answer.ok) {
+          return;
         }
+        chatCacheOf(bridge).team = answer.value;
+        setTeam(answer.value);
       });
-    if (!chatCacheOf(bridge).team) {
+    };
+    const cache = chatCacheOf(bridge);
+    if (cache.team) {
+      setTeam(cache.team);
+    } else {
       read();
     }
-    return bridge.on(['team', 'subs'], read);
+    const off = bridge.on(['team', 'subs'], read);
+    return () => {
+      active = false;
+      off();
+    };
   }, [bridge]);
   const scroller = useRef<HTMLDivElement>(null);
   /** The chat that was last put at its end on being opened. */
@@ -1015,24 +1046,32 @@ function Start({ bridge, projectId, onStarted }: { bridge: Bridge; projectId?: s
   const attached = useAttachments(bridge, setImages, images.length, projectId);
 
   useEffect(() => {
-    void bridge.request('agents.list', {}).then((answer) => {
-      if (answer.ok) {
-        // The one new chats start with first
-        setAgents([...answer.value].sort((a, b) => Number(b.isDefault ?? false) - Number(a.isDefault ?? false)));
-        setAgent((current) => current || (answer.value.find((candidate) => candidate.isDefault) ?? answer.value[0])?.name || '');
-      }
-    });
+    let active = true;
+    const readAgents = () =>
+      void bridge.request('agents.list', {}).then((answer) => {
+        if (active && answer.ok) {
+          // The one new chats start with first
+          setAgents([...answer.value].sort((a, b) => Number(b.isDefault ?? false) - Number(a.isDefault ?? false)));
+          setAgent((current) => current || (answer.value.find((candidate) => candidate.isDefault) ?? answer.value[0])?.name || '');
+        }
+      });
+    readAgents();
     void bridge.host('host.folders', {}).then((answer) => {
-      if (answer.ok) {
+      if (active && answer.ok) {
         setFolders(answer.value.folders);
         setFolder((current) => current || answer.value.folders[0]?.path || '');
       }
     });
     // (what each AI tool offers, for a plain chat's model and effort)
-    const offers = () => void bridge.host('host.team.get', {}).then((answer) => answer.ok && setCatalog(answer.value.catalog));
+    const offers = () => void bridge.host('host.team.get', {}).then((answer) => active && answer.ok && setCatalog(answer.value.catalog));
     offers();
-    const off = bridge.on(['team', 'subs'], offers);
-    return off;
+    const offTeam = bridge.on('team', readAgents);
+    const offOffers = bridge.on(['team', 'subs'], offers);
+    return () => {
+      active = false;
+      offTeam();
+      offOffers();
+    };
   }, [bridge]);
 
   const recall = useRecall(bridge, text, setText);
