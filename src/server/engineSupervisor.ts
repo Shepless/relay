@@ -3,11 +3,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { type VirtualPortEnvelope, isVirtualPortEnvelope } from '../app/engine/parentTransport';
-import { ReadingsCache } from '../app/main/readingsCache';
+import { type CachedReading } from '../app/main/readingsCache';
 import { addProject, forgetProjectData, listProjects, projectHome, projectId, rememberRemoved, removedProjects, removeProject, type ProjectEntry } from '../app/projectList';
-import { warmToClose, type WarmChat } from '../app/warmChats';
+import { buildProjectsSnapshot, EngineCoordinator, recordEngineCrash } from '../app/supervisorCore';
+import { type WarmChat } from '../app/warmChats';
 import { freeDiskBytes } from '../runtime/core/diskGuard';
-import { runsAtOnce, SlotQueue } from '../runtime/core/testSlots';
 import { listStoreBackups, restoreStoreBackup } from '../runtime/store/storeBackups';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
 import { parseLoopbackTarget } from './previewProxy';
@@ -159,25 +159,17 @@ export class EngineSupervisor {
   readonly recentSendIds = new RecentRequestIds(200);
   activePreviewProjectId: string | null;
 
-  private readonly readings = new ReadingsCache();
-  private readonly testSlots: SlotQueue;
-  private readonly warmByEngine = new Map<ManagedEngine, WarmChat[]>();
-  private readonly slotHolders = new Map<ManagedEngine, string>();
-  private slotPlaceSeq = 1;
+  private readonly coordinator: EngineCoordinator<ManagedEngine>;
   private nextPortSeq = 1;
-  private readerEngine: ManagedEngine | undefined;
   private lastSaid: { at: number; text: string } | undefined;
   private closing = false;
 
   constructor(private readonly opts: EngineSupervisorOptions) {
     this.activePreviewProjectId = opts.withRelayHome(() => listProjects())[0]?.id ?? null;
-    this.testSlots = new SlotQueue(() => {
-      try {
-        return runsAtOnce(opts.readHomeSettings()['tests.runsAtOnce']);
-      } catch {
-        return runsAtOnce(undefined);
-      }
-    });
+    this.coordinator = new EngineCoordinator<ManagedEngine>(
+      (engine, msg) => this.safeSend(engine, msg),
+      () => opts.readHomeSettings()['tests.runsAtOnce'],
+    );
   }
 
   startInitial(): void {
@@ -221,28 +213,16 @@ export class EngineSupervisor {
   }
 
   projectsSnapshot(shown: string) {
-    const listed = this.opts.withRelayHome(() => listProjects());
-    const rows = listed.map((entry) => {
-      const eng = this.engines.get(entry.id);
-      return {
-        id: entry.id,
-        name: entry.name,
-        root: entry.root,
-        up: eng?.up ?? false,
-        startingPhase: eng && !eng.up ? eng.startingPhase : null,
-        needs: eng?.needs ?? null,
-        kinds: eng?.kinds ?? {},
-        working: eng?.working ?? 0,
-        problem: eng?.problem ?? null,
-      };
-    });
-    return {
+    return buildProjectsSnapshot({
       shown,
       project: shown === 'all' ? null : shown,
-      projects: rows,
+      listed: this.opts.withRelayHome(() => listProjects()),
       removed: this.opts.withRelayHome(() => removedProjects()),
-      ...(this.lastSaid && Date.now() - this.lastSaid.at < 30_000 ? { said: this.lastSaid } : {}),
-    };
+      engineFor: (id) => this.engines.get(id),
+      includeMissing: true,
+      lastSaid: this.lastSaid,
+      saidTtlMs: 30_000,
+    });
   }
 
   findFallbackEngineId(): string | null {
@@ -509,28 +489,19 @@ export class EngineSupervisor {
       }
     });
     child.on('exit', (code, signal) => {
-      this.warmByEngine.delete(engine);
-      const place = this.slotHolders.get(engine);
-      if (place) {
-        this.testSlots.drop(place);
-        this.slotHolders.delete(engine);
-      }
+      this.coordinator.forgetEngine(engine);
       this.recentSendIds.clearPorts(engine.ports.keys());
       engine.ports.clear();
       engine.up = false;
       engine.startingPhase = null;
       engine.working = 0;
-      if (this.readerEngine === engine) {
-        this.readerEngine = undefined;
-        this.pickReader();
-      }
+      this.pickReader();
       if (this.closing || this.engines.get(engineKey) !== engine) {
         return;
       }
-      const now = Date.now();
-      engine.crashes = engine.crashes.filter((at) => now - at < 60_000);
-      engine.crashes.push(now);
-      if (engine.crashes.length > 3) {
+      const crash = recordEngineCrash(engine.crashes);
+      engine.crashes = crash.next;
+      if (crash.crashedOut) {
         engine.problem = `The engine stopped repeatedly (exit ${code ?? signal ?? 'unknown'}).`;
         this.opts.log('warn', 'engine crash-looped', { project: engineLabel, code, signal });
         this.opts.hooks.onProjectsChanged();
@@ -546,9 +517,7 @@ export class EngineSupervisor {
       }, 500);
     });
 
-    for (const reading of this.readings.replay()) {
-      this.safeSend(engine, { type: 'reading', reading });
-    }
+    this.coordinator.replayReadingsTo(engine);
     this.safeSend(engine, { type: 'shown', shown: this.opts.hooks.hasActiveClients() });
     this.broadcastAttended();
     return engine;
@@ -603,27 +572,9 @@ export class EngineSupervisor {
   }
 
   private pickReader(): void {
-    if (this.readerEngine && this.engines.get(this.readerEngine.key) === this.readerEngine && this.readerEngine.up) {
-      return;
-    }
-    this.readerEngine =
-      [...this.engines.values()].find((one) => one.up && one.entry !== null) ??
-      [...this.engines.values()].find((one) => one.up);
-    for (const one of this.engines.values()) {
-      this.safeSend(one, { type: 'reader', reader: one === this.readerEngine });
-    }
-  }
-
-  private trimWarm(): void {
-    const keys = new Map([...this.warmByEngine].map(([engine], n) => [String(n), engine]));
-    const close = warmToClose(new Map([...this.warmByEngine].map(([, chats], n) => [String(n), chats])));
-    for (const [key, ids] of close) {
-      const target = keys.get(key);
-      if (target && ids.length) {
-        this.safeSend(target, { type: 'closeWarm', ids });
-        this.warmByEngine.set(target, (this.warmByEngine.get(target) ?? []).filter((chat) => !ids.includes(chat.id)));
-      }
-    }
+    const all = [...this.engines.values()];
+    const preferred = all.filter((one) => one.entry !== null);
+    this.coordinator.pickReader(preferred, all);
   }
 
   private async stopEngineChild(engine: ManagedEngine): Promise<void> {
@@ -632,9 +583,7 @@ export class EngineSupervisor {
     }
     this.recentSendIds.clearPorts(engine.ports.keys());
     engine.ports.clear();
-    if (this.readerEngine === engine) {
-      this.readerEngine = undefined;
-    }
+    this.coordinator.forgetEngine(engine);
     if (engine.child.pid !== undefined && engine.child.exitCode === null && engine.child.signalCode === null) {
       await new Promise<void>((resolve) => {
         let settled = false;
@@ -660,12 +609,7 @@ export class EngineSupervisor {
         }
       });
     }
-    this.warmByEngine.delete(engine);
-    const place = this.slotHolders.get(engine);
-    if (place) {
-      this.testSlots.drop(place);
-      this.slotHolders.delete(engine);
-    }
+    this.coordinator.forgetEngine(engine);
   }
 
   private async takeOutEngine(engine: ManagedEngine, deleteData: boolean, said?: string): Promise<void> {
@@ -748,37 +692,15 @@ export class EngineSupervisor {
       this.opts.hooks.onProjectsChanged();
       this.broadcastAttended();
     } else if (msg.type === 'reading' && msg.reading && typeof msg.reading === 'object') {
-      const reading = msg.reading as Parameters<ReadingsCache['record']>[0];
-      this.readings.record(reading);
-      for (const other of this.engines.values()) {
-        if (other !== engine) {
-          this.safeSend(other, { type: 'reading', reading });
-        }
-      }
+      this.coordinator.shareReading(msg.reading as CachedReading, engine, this.engines.values());
     } else if (msg.type === 'warm' && Array.isArray(msg.chats)) {
       const valid = (msg.chats as { id?: unknown; lastActivity?: unknown }[]).filter(
         (chat) => typeof chat.id === 'string' && typeof chat.lastActivity === 'number',
       ) as WarmChat[];
-      this.warmByEngine.set(engine, valid);
-      this.trimWarm();
+      this.coordinator.recordWarm(engine, valid);
     } else if (msg.type === 'testSlot' && typeof msg.id === 'number') {
-      const id = msg.id;
-      const place = this.slotHolders.get(engine) ?? `engine-${this.slotPlaceSeq++}`;
-      this.slotHolders.set(engine, place);
-      const key = `${place}:${id}`;
-      if (msg.op === 'take') {
-        const label = typeof msg.label === 'string' ? msg.label : engineName;
-        this.testSlots.take(
-          key,
-          label,
-          engineName,
-          () => this.safeSend(engine, { type: 'testSlot', id, granted: true }),
-          (behind) => this.safeSend(engine, { type: 'testSlot', id, behind }),
-          place,
-        );
-      } else if (msg.op === 'give') {
-        this.testSlots.give(key);
-      }
+      const label = typeof msg.label === 'string' ? msg.label : engineName;
+      this.coordinator.handleTestSlot(engine, msg.id, msg.op, label, engineName);
     } else if (msg.type === 'prefs' && typeof msg.theme === 'string' && (THEMES as readonly string[]).includes(msg.theme)) {
       this.opts.hooks.onThemeChanged(msg.theme as Theme);
     } else if (msg.type === 'openExternal' && typeof msg.url === 'string') {

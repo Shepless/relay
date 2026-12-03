@@ -91,6 +91,7 @@ const appConfig = {
   output: {
     path: path.resolve(__dirname, "dist", "app"),
     filename: "app.js",
+    chunkFilename: "[name].[contenthash:8].chunk.js",
   },
 };
 

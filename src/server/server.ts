@@ -744,7 +744,8 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           client.extraPorts.delete(parsed.projectId);
           supervisor.closeVirtualPort(supervisor.engines.get(parsed.projectId), pid);
         } else if (ch === 'projects:switch' && typeof parsed.to === 'string') {
-          const to = parsed.to;
+          const listedNow = withRelayHome(() => listProjects());
+          const to = parsed.to === 'all' ? 'all' : listedNow.find((p) => p.id === parsed.to)?.id ?? listedNow[0]?.id ?? 'all';
           client.shown = to;
           attachClientMain(client, to === 'all' ? supervisor.findFallbackEngineId() : to);
           ws.sendJson({ ch: 'projects', value: supervisor.projectsSnapshot(client.shown) });

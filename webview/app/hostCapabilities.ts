@@ -21,27 +21,12 @@ export interface HostCapabilities {
   readonly hasHostTerminal: boolean;
 }
 
+import { hostAdapter } from './hostAdapter';
+
 export function getHostKind(): HostKind {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.relayWeb === '1') {
-    return 'web';
-  }
-  if (typeof window !== 'undefined' && typeof (window as unknown as { acquireVsCodeApi?: unknown }).acquireVsCodeApi === 'function') {
-    return 'vscode';
-  }
-  return 'electron';
+  return hostAdapter().kind;
 }
 
 export function hostCapabilities(): HostCapabilities {
-  const kind = getHostKind();
-  const isWeb = kind === 'web';
-  return {
-    kind,
-    isWeb,
-    hasServerLogs: isWeb,
-    hasServerStatus: isWeb,
-    usesBrowserFileUpload: isWeb,
-    usesServerFileUrls: isWeb,
-    hasMobileNav: isWeb,
-    hasHostTerminal: isWeb,
-  };
+  return hostAdapter().capabilities;
 }

@@ -1,18 +1,53 @@
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { appBootSchema } from '../../src/shared/contracts/appBoot';
 import { validate } from '../../src/shared/validate';
-import { connect } from './bridge';
+import { connect, type Bridge } from './bridge';
+import { hostAdapter, type HostRoute } from './hostAdapter';
 import { installWebClient } from './webClient';
 import { DialogHost } from './dialogs';
 import { pressTiming } from './kit/Button';
-import { RunView } from './board/RunView';
 import { ChatView } from './chat/ChatView';
 import { RelayRoot } from './shell/Shell';
-import { AgentEditor } from './team/AgentEditor';
-import { TopicEditor } from './cockpit/TopicEditor';
 import { ScreenGuard, factsOf, type FailureFacts } from './failures';
-import { TeamMap } from './team/TeamMap';
 import { Viewer } from './viewer/Viewer';
+
+const RunView = lazy(() => import(/* webpackChunkName: "run-view" */ './board/RunView').then((m) => ({ default: m.RunView })));
+const AgentEditor = lazy(() => import(/* webpackChunkName: "agent-editor" */ './team/AgentEditor').then((m) => ({ default: m.AgentEditor })));
+const TopicEditor = lazy(() => import(/* webpackChunkName: "topic-editor" */ './cockpit/TopicEditor').then((m) => ({ default: m.TopicEditor })));
+const TeamMap = lazy(() => import(/* webpackChunkName: "team-map" */ './team/TeamMap').then((m) => ({ default: m.TeamMap })));
+
+function CockpitHost({
+  bridge,
+  popped,
+  version,
+  initial,
+}: {
+  bridge: Bridge;
+  popped: boolean;
+  version?: string;
+  initial: HostRoute;
+}) {
+  const [route, setRoute] = useState<HostRoute & { seq: number }>(() => ({ ...initial, seq: 0 }));
+  useEffect(() => {
+    return hostAdapter().onRouteChange?.((next) => {
+      bridge.reset?.();
+      setRoute((prev) => ({ ...next, seq: prev.seq + 1 }));
+    });
+  }, [bridge]);
+  const key = `${route.everyProject ? 'all' : route.projectId ?? 'none'}:${route.seq}`;
+  return (
+    <RelayRoot
+      key={key}
+      bridge={bridge}
+      popped={popped}
+      version={version}
+      open={route.open}
+      projectId={route.projectId}
+      everyProject={route.everyProject}
+    />
+  );
+}
 
 /** The one webview application for every Relay surface (brief, section 11.1), routed by what the host booted it with. */
 const container = document.getElementById('root');
@@ -54,10 +89,16 @@ if (container) {
     window.addEventListener('unhandledrejection', (event) => report(factsOf(event.reason), false));
     root.render(
       <ScreenGuard report={report}>
+      <Suspense fallback={<p className="rl-muted rl-mid">Loading…</p>}>
       {route === 'viewer' && file && src ? (
         <Viewer bridge={bridge} file={file} src={src} line={line} sessionId={sessionId} pdfWorker={pdfWorker} />
       ) : route === 'cockpit' ? (
-        <RelayRoot bridge={bridge} popped={popped === true} version={version} open={checked.value.open} projectId={checked.value.projectId} everyProject={checked.value.everyProject === true} />
+        <CockpitHost
+          bridge={bridge}
+          popped={popped === true}
+          version={version}
+          initial={{ open: checked.value.open, projectId: checked.value.projectId, everyProject: checked.value.everyProject === true }}
+        />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />
       ) : route === 'teammap' ? (
@@ -70,6 +111,7 @@ if (container) {
         // A tab that is shown again goes back to the chat it had, not to "New chat"
         <ChatView bridge={bridge} sessionId={sessionId ?? bridge.remembered} />
       )}
+      </Suspense>
       <DialogHost bridge={bridge} />
       </ScreenGuard>,
     );

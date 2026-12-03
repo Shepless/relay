@@ -478,7 +478,7 @@ export function handleStaticAssetRoute(
       res.end('Forbidden');
       return true;
     }
-    const versioned = url.searchParams.get('v') === ctx.assetTag;
+    const versioned = url.searchParams.get('v') === ctx.assetTag || /\.chunk\.js$/.test(url.pathname);
     serveStaticFile(req, res, target, {
       cacheControl: versioned ? 'private, max-age=31536000, immutable' : 'no-cache',
     });

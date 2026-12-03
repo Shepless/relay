@@ -7,6 +7,7 @@
  * - Owns bundle-update reload detection in ONE place (`shell:hello` comparing `assetTag`).
  */
 
+import { buildCapabilities, registerHostAdapter, type HostRoute } from './hostAdapter';
 import { hostCapabilities } from './hostCapabilities';
 import {
   createServerUpdateController,
@@ -124,6 +125,11 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
   let projectsValue: unknown = null;
   const projectHandlers = new Set<(value: unknown) => void>();
   const addRequestHandlers = new Set<() => void>();
+  const routeHandlers = new Set<(next: HostRoute) => void>();
+  let currentRoute: HostRoute = {
+    projectId: boot?.projectId,
+    everyProject: boot?.everyProject === true,
+  };
   const extraPorts = new Map<
     string,
     {
@@ -327,9 +333,57 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     mainHandlers.forEach((h) => h({ type: 'say', text }));
   });
 
+  const parseSpaUrl = (rawUrl: string): { to: string; open?: string } | null => {
+    try {
+      const parsed = new URL(rawUrl, location.origin);
+      if (parsed.origin !== location.origin) {
+        return null;
+      }
+      const open = parsed.searchParams.get('open') || undefined;
+      if (parsed.pathname === '/all' || parsed.pathname === '/') {
+        return { to: 'all', open };
+      }
+      if (parsed.pathname.startsWith('/p/')) {
+        const id = decodeURIComponent(parsed.pathname.slice(3).split('/')[0] ?? '').trim();
+        if (id) {
+          return { to: id, open };
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const applySpaRoute = (to: string, open?: string, pushHistory = true) => {
+    const everyProject = to === 'all';
+    const projectId = everyProject ? undefined : to;
+    const query = open ? `?open=${encodeURIComponent(open)}` : '';
+    const targetUrl = everyProject ? `/all${query}` : `/p/${encodeURIComponent(to)}${query}`;
+    currentRoute = { projectId, everyProject, open };
+    for (const entry of mainInFlight.values()) {
+      if (entry.timer !== null) {
+        clearTimeout(entry.timer);
+      }
+    }
+    mainInFlight.clear();
+    mainQueued.length = 0;
+    mainWatched.clear();
+    sendRaw({ ch: 'projects:switch', to });
+    if (pushHistory && typeof history !== 'undefined' && typeof history.pushState === 'function') {
+      try {
+        history.pushState({ to, open }, '', targetUrl);
+      } catch {
+        // ignore history error
+      }
+    }
+    const next: HostRoute = { ...currentRoute };
+    routeHandlers.forEach((handler) => handler(next));
+  };
+
   const wsUrl = () => {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const proj = boot?.everyProject ? 'all' : boot?.projectId;
+    const proj = currentRoute.everyProject ? 'all' : currentRoute.projectId;
     return `${proto}//${location.host}/ws${proj ? `?project=${encodeURIComponent(proj)}` : ''}`;
   };
 
@@ -461,8 +515,13 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
             }
           }
         } else if (parsed.type === 'navigate' && typeof parsed.url === 'string' && parsed.url.startsWith('/') && !parsed.url.startsWith('//')) {
-          navigating = true;
-          location.assign(parsed.url);
+          const spa = parseSpaUrl(parsed.url);
+          if (spa) {
+            applySpaRoute(spa.to, spa.open, true);
+          } else {
+            navigating = true;
+            location.assign(parsed.url);
+          }
           return;
         } else if (parsed.type === 'theme' && typeof parsed.theme === 'string') {
           document.documentElement.dataset.relayTheme = parsed.theme;
@@ -543,6 +602,12 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
   };
   document.addEventListener('visibilitychange', probeOnWake);
   window.addEventListener('online', probeOnWake);
+  window.addEventListener('popstate', () => {
+    const spa = parseSpaUrl(location.pathname + location.search);
+    if (spa) {
+      applySpaRoute(spa.to, spa.open, false);
+    }
+  });
 
   if ('serviceWorker' in navigator) {
     void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
@@ -567,8 +632,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         return () => projectHandlers.delete(handler);
       },
       switchTo(to: string, open?: string) {
-        const query = open ? `?open=${encodeURIComponent(open)}` : '';
-        location.assign(to === 'all' ? `/all${query}` : `/p/${encodeURIComponent(to)}${query}`);
+        applySpaRoute(to, open, true);
       },
       add() {
         addRequestHandlers.forEach((fn) => fn());
@@ -631,10 +695,22 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
       }
     },
   };
+  registerHostAdapter({
+    kind: 'web',
+    platformLabel: 'this server',
+    capabilities: buildCapabilities('web'),
+    isStandaloneApp: true,
+    webUpdater: updateController,
+    onRouteChange(handler) {
+      routeHandlers.add(handler);
+      return () => routeHandlers.delete(handler);
+    },
+  });
+
   return true;
 }
 
-/** Reads the consolidated web update controller installed on `window.relayApp.update`, if present. */
+/** Reads the consolidated web update controller from the registered host adapter (or `window.relayApp.update`). */
 export function webUpdateController(): WebUpdateController | undefined {
   if (typeof window === 'undefined') {
     return undefined;

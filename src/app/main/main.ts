@@ -8,11 +8,11 @@ import { BUSY_ANSWER_MS, midStepOf, QuitWaiter, type EngineAnswer, type MidStep 
 import { UPDATE_SCHEDULE, Updater, type UpdateState } from './updater';
 import { keepOffKeychain } from './keychain';
 import { liveNeeds } from './needs';
-import { ReadingsCache, type CachedReading } from './readingsCache';
+import { type CachedReading } from './readingsCache';
 import { relayFileCorsDecision, resolveRelayFile } from './relayFile';
 import { captureShellEnvAsync, fallbackShellEnv, readCachedShellEnv, writeCachedShellEnv } from './shellEnv';
-import { warmToClose, type WarmChat } from '../warmChats';
-import { runsAtOnce, SlotQueue } from '../../runtime/core/testSlots';
+import { buildProjectsSnapshot, EngineCoordinator, recordEngineCrash } from '../supervisorCore';
+import { type WarmChat } from '../warmChats';
 import { parseJsonc } from '../engine/jsonc';
 
 /**
@@ -43,33 +43,6 @@ interface Engine {
   restarts: number[];
 }
 const engines = new Map<string, Engine>();
-/** What each engine last said it keeps warm (its idle open chats), for the app's one limit. */
-const warm = new Map<Engine, WarmChat[]>();
-/**
- * The app's one limit on Relay's own test runs at once, for every project (`SlotQueue`): each engine asks here for a
- * slot for each run (src/app/engine/testSlots.ts). How many: the setting `tests.runsAtOnce` in Relay's settings, read
- * as each run asks; 0 or none is decided by the computer (`runsAtOnce`: one up to 12 cores).
- */
-const testSlots = new SlotQueue(() => {
-  try {
-    const home = process.env.RELAY_HOME ?? path.join(app.getPath('home'), '.relay');
-    return runsAtOnce((parseJsonc(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')) as Record<string, unknown> | null)?.['tests.runsAtOnce']);
-  } catch {
-    return runsAtOnce(undefined);
-  }
-});
-/** Each engine's place in that queue: a monotonic number of its own, so its runs are told apart from another engine's. */
-let nextSlotPlace = 1;
-const slotPlaces = new Map<Engine, string>();
-const slotPlace = (engine: Engine): string => {
-  let place = slotPlaces.get(engine);
-  if (!place) {
-    place = `${nextSlotPlace++}`;
-    slotPlaces.set(engine, place);
-  }
-  return place;
-};
-
 /** Posts a message to a live engine process, returning false if it has already exited. */
 function sendToEngine(one: Engine | undefined, message: unknown): boolean {
   if (!one || one.child.pid === undefined) {
@@ -82,6 +55,15 @@ function sendToEngine(one: Engine | undefined, message: unknown): boolean {
     return false;
   }
 }
+
+/** Shared multi-engine coordinator (readings cache, timer reader election, warm-chat LRU, test-slot queue). */
+const coordinator = new EngineCoordinator<Engine>(
+  (one, message) => sendToEngine(one, message),
+  () => {
+    const home = process.env.RELAY_HOME ?? path.join(app.getPath('home'), '.relay');
+    return (parseJsonc(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')) as Record<string, unknown> | null)?.['tests.runsAtOnce'];
+  },
+);
 
 /** Whether `text` contains any ASCII control character (`\r`, `\n`, `\0`, etc.). */
 function hasControlChars(text: string): boolean {
@@ -176,10 +158,8 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     showTitle();
     tellProjects();
     // (what the other projects already read, for this one to show at once; then who reads for all)
-    for (const reading of readings.replay()) {
-      sendToEngine(from, { type: 'reading', reading });
-    }
-    if (reader && reader !== from) {
+    coordinator.replayReadingsTo(from);
+    if (coordinator.currentReader() && coordinator.currentReader() !== from) {
       sendToEngine(from, { type: 'reader', reader: false });
     }
     tellAttended(from);
@@ -208,29 +188,13 @@ function doForEngine(message: EngineMessage, from: Engine): void {
     tellProjects();
     tellAttended();
   } else if (message?.type === 'warm' && Array.isArray((message as { chats?: unknown }).chats)) {
-    // The app's one warm-chat limit: of every engine's idle open chats, the most recently used stay open; each engine
-    // is told which of its own to close (`warmToClose`)
-    warm.set(from, ((message as { chats: unknown[] }).chats as { id?: unknown; lastActivity?: unknown }[]).filter((chat) => typeof chat.id === 'string' && typeof chat.lastActivity === 'number') as WarmChat[]);
-    const keys = new Map([...warm].map(([engine], n) => [String(n), engine]));
-    const close = warmToClose(new Map([...warm].map(([, chats], n) => [String(n), chats])));
-    for (const [key, ids] of close) {
-      const target = keys.get(key);
-      sendToEngine(target, { type: 'closeWarm', ids });
-      if (target) {
-        warm.set(target, (warm.get(target) ?? []).filter((chat) => !ids.includes(chat.id)));
-      }
-    }
+    const chats = ((message as { chats: unknown[] }).chats as { id?: unknown; lastActivity?: unknown }[]).filter((chat) => typeof chat.id === 'string' && typeof chat.lastActivity === 'number') as WarmChat[];
+    coordinator.recordWarm(from, chats);
   } else if (message?.type === 'testSlot' && typeof message.id === 'number') {
-    // The app's one limit on Relay's own test runs at once (`SlotQueue`): first asked, first served, across every project
     const asked = message as { id: number; op?: unknown; label?: unknown };
-    const key = `${slotPlace(from)}:${asked.id}`;
-    if (asked.op === 'take') {
-      testSlots.take(key, String(asked.label ?? 'another test run'), from.entry?.name ?? '', () => sendToEngine(from, { type: 'testSlot', id: asked.id, granted: true }), (behind) => sendToEngine(from, { type: 'testSlot', id: asked.id, behind }), slotPlace(from));
-    } else if (asked.op === 'give') {
-      testSlots.give(key);
-    }
+    coordinator.handleTestSlot(from, asked.id, asked.op, String(asked.label ?? 'another test run'), from.entry?.name ?? '');
   } else if (message?.type === 'reading' && (message as { reading?: unknown }).reading && typeof (message as { reading?: unknown }).reading === 'object') {
-    shareReading((message as { reading: { kind?: unknown } }).reading, from);
+    coordinator.shareReading((message as { reading: CachedReading }).reading, from, engines.values(), true);
   } else if (message?.type === 'removeProject' && from.entry) {
     // (the owner chose in the project's drawer, and its engine has done its part: it is taken out of Relay)
     const removing = message as { deleteData?: unknown; said?: unknown };
@@ -304,23 +268,11 @@ function doForEngine(message: EngineMessage, from: Engine): void {
  * first to be up, kept while it runs (so a start never reads twice), then the first in the list that is up. Every reading any engine makes is passed to the others, and the newest of
  * each is kept here for an engine that starts later.
  */
-let reader: Engine | undefined;
-const readings = new ReadingsCache();
 function chooseReader(): void {
-  const first = reader?.up && [...engines.values()].includes(reader)
-    ? reader
-    : listProjects()
-        .map((entry) => engines.get(entry.id))
-        .find((one) => one?.up);
-  if (first === reader) {
-    return;
-  }
-  reader = first;
-  for (const one of engines.values()) {
-    if (one.up) {
-      sendToEngine(one, { type: 'reader', reader: one === reader });
-    }
-  }
+  const preferred = listProjects()
+    .map((entry) => engines.get(entry.id))
+    .filter((one): one is Engine => Boolean(one));
+  coordinator.pickReader(preferred, engines.values(), true);
 }
 /**
  * Whether the window is showing or any project's agents are at work. The engines read the AI tools' usage and models
@@ -358,15 +310,6 @@ function tellShown(to?: Engine): void {
   }
   sendToEngine(to, { type: 'shown', shown: now });
 }
-function shareReading(reading: CachedReading, from: Engine): void {
-  readings.record(reading);
-  for (const one of engines.values()) {
-    if (one !== from && one.up) {
-      sendToEngine(one, { type: 'reading', reading });
-    }
-  }
-}
-
 
 /**
  * Takes a project out of Relay (A.12): its engine stops as on quitting (agents frozen where they are, carried on if
@@ -398,12 +341,7 @@ async function takeOut(one: Engine, deleteData = false, said?: string): Promise<
       }
     });
   }
-  warm.delete(one);
-  const hadSlot = slotPlaces.get(one);
-  if (hadSlot) {
-    testSlots.drop(hadSlot);
-    slotPlaces.delete(one);
-  }
+  coordinator.forgetEngine(one);
   removeProject(entry.id);
   // (Relay's data for it goes only now, with its engine gone; kept, it is listed to be added again)
   if (deleteData) {
@@ -457,12 +395,7 @@ function startEngine(entry: ProjectEntry | null, /** A folder the owner has just
   // loads again on a new line to it (A.10). Agents carry on as they do after a restart.
   child.on('exit', (code) => {
     // (what it kept warm went with it, and the test slots it held or waited for)
-    warm.delete(one);
-    const hadSlot = slotPlaces.get(one);
-    if (hadSlot) {
-      testSlots.drop(hadSlot);
-      slotPlaces.delete(one);
-    }
+    coordinator.forgetEngine(one);
     if (engines.get(key) !== one || quitting) {
       return;
     }
@@ -471,8 +404,9 @@ function startEngine(entry: ProjectEntry | null, /** A folder the owner has just
     chooseReader();
     console.error(`Relay engine for ${entry?.name ?? 'no project'} stopped (${code}); starting it again`);
     // (one that keeps stopping is not started over and over: after three in a minute it says why, and waits)
-    one.restarts = [...one.restarts.filter((at) => Date.now() - at < 60_000), Date.now()];
-    if (one.restarts.length > 3) {
+    const crash = recordEngineCrash(one.restarts);
+    one.restarts = crash.next;
+    if (crash.crashedOut) {
       one.problem = `It stopped ${one.restarts.length} times in a minute (the last time with exit code ${code}).`;
       tellProjects();
       if (one === focused()) {
@@ -529,18 +463,16 @@ function showTitle(): void {
 let told: { at: number; text: string } | undefined;
 const TOLD_MS = 15_000;
 function projectsNow() {
-  return {
+  return buildProjectsSnapshot({
     shown: place.shown,
     project: place.project,
-    removed: removedProjects().map((entry) => ({ id: entry.id, name: entry.name, root: entry.root })),
-    ...(told && Date.now() - told.at < TOLD_MS ? { said: told } : {}),
-    projects: listProjects()
-      .filter((entry) => engines.has(entry.id))
-      .map((entry) => {
-        const one = engines.get(entry.id) as Engine;
-        return { id: entry.id, name: entry.name, root: entry.root, up: one.up, needs: one.needs, kinds: one.kinds, working: one.working, problem: one.problem };
-      }),
-  };
+    listed: listProjects(),
+    removed: removedProjects(),
+    engineFor: (id) => engines.get(id),
+    includeMissing: false,
+    lastSaid: told,
+    saidTtlMs: TOLD_MS,
+  });
 }
 function tellProjects(): void {
   const now = projectsNow();

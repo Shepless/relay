@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ActionBar, PageTitle } from '../inside';
+import { hostAdapter } from '../hostAdapter';
 import { Button, Field, FoundList, FoundRow, Label, Segmented, Spinner, StepClock, StepMark, StepRow, StepRows, StepSub, said } from '../kit';
 import { clockSaid, countsSaid, foundOf, LOOK_NAME, lookLine, provingSteps, stepTime } from '../../../src/shared/adding';
 import type { AddingAction, AddingView } from '../../../src/shared/contracts/adding';
@@ -58,7 +59,7 @@ function Looking({ view, now, act }: { view: AddingView; now: number; act: Addin
       </p>
       <StepRows label="What Relay looks at">
         {view.rows.map((row) => (
-          <StepRow key={row.id} state={row.state} name={LOOK_NAME[row.id]} time={row.state === 'done' ? stepTime(row.ms) : row.state === 'now' && row.since ? stepTime(now - row.since, true) : ''}>
+          <StepRow key={row.id} state={row.state} name={row.id === 'tools' ? `The AI tools on ${hostAdapter().platformLabel}` : LOOK_NAME[row.id]} time={row.state === 'done' ? stepTime(row.ms) : row.state === 'now' && row.since ? stepTime(now - row.since, true) : ''}>
             {row.state === 'done' ? <StepSub text={lookLine(row, view.look)} /> : row.state === 'now' ? <StepSub line={row.reading} wait={lookLine(row, view.look)} /> : null}
           </StepRow>
         ))}

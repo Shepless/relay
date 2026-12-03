@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Bridge, HostResult } from '../bridge';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import { useView, useWantModels } from '../views';
 import { Button, IconButton } from '../Button';
-import { RunView } from '../board/RunView';
 import { ChatView } from '../chat/ChatView';
-import { TopicEditor } from '../cockpit/TopicEditor';
 import { useHealth } from '../cockpit/Health';
 import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
@@ -22,15 +20,12 @@ import { useRunning } from '../next/RunControl';
 import { ProductPage, type ProductActions, type ProductPick } from './Product';
 import type { ProductService } from '../../../src/shared/contracts/product';
 import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
-import { AgentEditor } from '../team/AgentEditor';
-import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { ClockProvider, useClock } from '../ui';
 import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, topicStanding, type SettingsTab } from './Sections';
 import { NeedPage, Num, SLICE_TABS, SliceCard, SlicePage, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { PaneBar, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
-import { RoadmapMap } from './Roadmap';
-import { Board, type BoardOutcome } from './Board';
+import type { BoardOutcome } from './Board';
 import { homeActions } from './Home';
 import { ProjectPage } from './Project';
 import { HelpersPillFor } from '../chat/HelpersPill';
@@ -42,9 +37,16 @@ import { AllHome } from './AllHome';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
 import { RemoveDrawer } from './Remove';
-import { AddProjectModal } from './AddProjectModal';
-import { HostTerminalPage } from './HostTerminal';
 import { hostCapabilities } from '../hostCapabilities';
+
+const RunView = lazy(() => import(/* webpackChunkName: "run-view" */ '../board/RunView').then((m) => ({ default: m.RunView })));
+const TopicEditor = lazy(() => import(/* webpackChunkName: "topic-editor" */ '../cockpit/TopicEditor').then((m) => ({ default: m.TopicEditor })));
+const AgentEditor = lazy(() => import(/* webpackChunkName: "agent-editor" */ '../team/AgentEditor').then((m) => ({ default: m.AgentEditor })));
+const TeamMap = lazy(() => import(/* webpackChunkName: "team-map" */ '../team/TeamMap').then((m) => ({ default: m.TeamMap })));
+const RoadmapMap = lazy(() => import(/* webpackChunkName: "roadmap" */ './Roadmap').then((m) => ({ default: m.RoadmapMap })));
+const Board = lazy(() => import(/* webpackChunkName: "board" */ './Board').then((m) => ({ default: m.Board })));
+const AddProjectModal = lazy(() => import(/* webpackChunkName: "add-project-modal" */ './AddProjectModal').then((m) => ({ default: m.AddProjectModal })));
+const HostTerminalPage = lazy(() => import(/* webpackChunkName: "host-terminal" */ './HostTerminal').then((m) => ({ default: m.HostTerminalPage })));
 import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
 import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, tagOf, worksOn, type SliceEntry } from './model';
 import type { ReplyLink } from '../../../src/shared/touched';
@@ -1116,17 +1118,23 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         />
       ) : null}
       {addModalOpen ? (
-        <AddProjectModal
-          onClose={() => setAddModalOpen(false)}
-          onSelectFolder={(fullPath) => {
-            setAddModalOpen(false);
-            projectsApi()?.addFolder?.(fullPath);
-          }}
-          onCloned={(url) => {
-            setAddModalOpen(false);
-            location.assign(url);
-          }}
-        />
+        <Suspense fallback={null}>
+          <AddProjectModal
+            onClose={() => setAddModalOpen(false)}
+            onSelectFolder={(fullPath) => {
+              setAddModalOpen(false);
+              projectsApi()?.addFolder?.(fullPath);
+            }}
+            onCloned={(url) => {
+              setAddModalOpen(false);
+              if (url.startsWith('/p/')) {
+                switchTo(decodeURIComponent(url.slice(3)));
+              } else {
+                location.assign(url);
+              }
+            }}
+          />
+        </Suspense>
       ) : null}
     </>
   );
@@ -1141,7 +1149,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         <div className="k-pagebar-title" ref={setTitleSlot} />
         <div className="k-pagebar-do" ref={setActionsSlot} />
       </header>
-      {canvased ? canvas : middle}
+      <Suspense fallback={<p className="rl-muted rl-mid">Loading…</p>}>
+        {canvased ? canvas : middle}
+      </Suspense>
       {earlierOpen ? (
         <SlideOver key="earlier" label="Earlier chats" onClose={() => setEarlier(false)}>
           {(slots) => (
@@ -1165,7 +1175,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         <SlideOver key={`detail:${detail.kind}:${'specPath' in detail ? detail.specPath : 'id' in detail ? detail.id : 'runId' in detail ? detail.runId : detail.name}`} label={DETAIL_LABEL[detail.kind]} onClose={() => setDetail(null)}>
           {(slots) => (
             <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => (setDetail(null), open({ kind: 'agentEdit', name })), openFile: (path, from) => showDetail({ kind: 'file', path, ...from }), openChat: (id) => (setDetail(null), showChat(id)) }}>
-              {detailBody}
+              <Suspense fallback={<p className="rl-muted rl-mid">Loading…</p>}>{detailBody}</Suspense>
             </InsideRelay.Provider>
           )}
         </SlideOver>

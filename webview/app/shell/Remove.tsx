@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { sizeSaid, type RemovalView, type RemoveData, type RemoveWork } from '../../../src/shared/removal';
 import type { Bridge } from '../bridge';
+import { hostAdapter } from '../hostAdapter';
 import { Button, Label, SlideOver } from '../kit';
 
 /**
@@ -157,7 +158,7 @@ export function RemoveChoices({ view, problem, onClose, onGo, initial }: { view:
                 <Item title="Logs" size={sizeSaid(sizes.logs)} />
               </div>
               <div className="rm-choices" role="radiogroup" aria-label="Relay’s own data">
-                <Choice on={!del} onPick={() => pickData('keep')} title="Keep Relay’s data" says={`${view.name} leaves the project list and nothing else changes. Add the same folder again and everything is back exactly as it was. ${sizeSaid(sizes.data)} stays on this Mac.`} />
+                <Choice on={!del} onPick={() => pickData('keep')} title="Keep Relay’s data" says={`${view.name} leaves the project list and nothing else changes. Add the same folder again and everything is back exactly as it was. ${sizeSaid(sizes.data)} stays on ${hostAdapter().platformLabel}.`} />
                 <Choice on={del} onPick={() => pickData('delete')} title="Delete Relay’s data too" says={`Cannot be undone. The plan, the chats and the history are gone for good. With the build copies, ${sizeSaid(sizes.total)} is freed.`} />
               </div>
               {del ? (

@@ -30,6 +30,8 @@ export interface Bridge {
   onShowSection?(listener: (section: 'git' | 'settings') => void): () => void;
   /** Closes this bridge's port when it is a cross-project line no longer shown. */
   close?(): void;
+  /** Clears cached views and in-flight requests when switching projects in-place over a persistent WebSocket. */
+  reset?(): void;
   /**
    * Watches a view the host keeps current (src/runtime/views/ViewHub.ts): `listener` is called with its value now
    * (when it is already here) and each time it changes. One watch per view however many screens show it.
@@ -408,6 +410,14 @@ export function connect(line?: RelayAppApi): Bridge {
       rememberSession(sessionId);
       vscode.setState({ sessionId });
       post({ type: 'session', sessionId });
+    },
+    reset() {
+      for (const [, entry] of waiting) {
+        entry.resolve({ ok: false, error: { code: 'cancelled', issues: ['Switched project.'] } });
+      }
+      waiting.clear();
+      watchedViews.clear();
+      knownSessions.clear();
     },
   };
 }
