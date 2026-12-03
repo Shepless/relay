@@ -7,7 +7,7 @@ import { runnerCatalogSchema } from './subscriptions';
  */
 
 /** Where an agent comes from. Shown on its card as a mark. */
-export const AGENT_SOURCES = ['builtin', 'builtin_changed', 'yours', 'project', 'project_change'] as const;
+export const AGENT_SOURCES = ['builtin', 'builtin_changed', 'yours'] as const;
 export type AgentSource = (typeof AGENT_SOURCES)[number];
 
 export const teamAgentSchema = z.object({
@@ -43,8 +43,6 @@ export const teamSchema = z.object({
   runners: z.array(z.string()),
   /** Problems with the team as a whole, and agent files that could not be read. */
   problems: z.array(z.string()),
-  /** Whether a project folder is open, so an agent can be changed for this project only. */
-  hasProject: z.boolean(),
   /** What each AI tool offers, for the editor's choices. */
   catalog: z.record(z.string(), runnerCatalogSchema),
   /** The knowledge topics an agent can be given. */
@@ -52,8 +50,8 @@ export const teamSchema = z.object({
 });
 export type Team = z.infer<typeof teamSchema>;
 
-/** Which file an edit is for: the shared agent, this project's changes on top of it, or an agent of this project only. */
-export const EDIT_SCOPES = ['shared', 'project_change', 'project'] as const;
+/** Agents are purely global across every project. */
+export const EDIT_SCOPES = ['shared'] as const;
 export type EditScope = (typeof EDIT_SCOPES)[number];
 
 /** The keys of an agent file the editor edits, as text. Lists are comma separated. */
@@ -62,25 +60,19 @@ export const EDIT_KEYS = ['description', 'icon', 'agent', 'model', 'effort', 'ac
 export const agentEditSchema = z.object({
   name: z.string(),
   scope: z.enum(EDIT_SCOPES),
-  /** False for a file that does not exist yet (a new agent, or a first change for this project). */
+  /** False for a file that does not exist yet (a new agent). */
   exists: z.boolean(),
   /** What this file itself says. A key it leaves out is absent. */
   own: z.record(z.string(), z.string()),
-  /** What the agent gets from the file underneath, shown where this file says nothing. */
-  inherited: z.record(z.string(), z.string()),
   instructions: z.string(),
-  /** For a project's changes: the instructions underneath, which this file's text is added after. */
-  baseInstructions: z.string(),
   source: z.enum(AGENT_SOURCES).nullable(),
   canReset: z.boolean(),
-  /** Whether this project already changes the agent. */
-  hasProjectChange: z.boolean(),
 });
 export type AgentEdit = z.infer<typeof agentEditSchema>;
 
 export const agentSaveSchema = z.object({
   name: z.string().min(1),
-  scope: z.enum(EDIT_SCOPES),
+  scope: z.enum(EDIT_SCOPES).optional(),
   values: z.record(z.string(), z.string()),
   instructions: z.string(),
   /** A new agent: refused when one of that name already exists. */

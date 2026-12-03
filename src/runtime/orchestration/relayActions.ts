@@ -81,7 +81,7 @@ export interface RelayActions {
   agents(who: Who, input: { name?: string }): Promise<Said>;
   saveAgent(who: Who, input: AgentInput): Promise<Said>;
   /** A card: only the owner's click removes them. Lead, Coder and Reviewer are never removed. */
-  removeAgents(who: Who, input: { agents: string[]; where?: 'project' | 'app' | 'project_change' }): Promise<Said>;
+  removeAgents(who: Who, input: { agents: string[]; where?: string }): Promise<Said>;
   /** A card: a built-in put back to the file Relay ships. */
   resetAgent(who: Who, input: { name: string }): Promise<Said>;
   saveTopic(who: Who, input: TopicInput): Promise<Said>;
@@ -111,7 +111,7 @@ export interface RelayActions {
 
 export interface AgentInput {
   name: string;
-  where?: 'project' | 'app' | 'project_change';
+  where?: string;
   new?: boolean;
   rename_to?: string;
   instructions?: string;

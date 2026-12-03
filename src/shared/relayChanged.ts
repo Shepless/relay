@@ -44,8 +44,8 @@ export type RelayChange =
   | { kind: 'card_done'; did: string; problem: string | null }
   | { kind: 'card_kept'; what: string };
 
-/** Where an agent is kept: this project only, every project, or this project's changes to a shared agent. */
-export type AgentWhere = 'project' | 'app' | 'project_change';
+/** Agents are purely global across every project. */
+export type AgentWhere = 'app';
 
 const listed = (fields: string[]) => (fields.length > 2 ? `${fields.slice(0, -1).join(', ')} and ${fields.at(-1)}` : fields.join(' and '));
 const seconds = (ms: number | undefined) => (ms === undefined ? '' : ` in ${Math.max(1, Math.round(ms / 1000))} s`);
@@ -66,7 +66,7 @@ export function changeSaid(change: RelayChange): string {
     case 'slice_revert':
       return `Lead started "Revert ${change.title}": it takes what that slice added back out, through the usual build, tests and check.`;
     case 'setting':
-      return `Lead set ${change.agent ? `${change.agent}'s ${change.label} for this project` : change.label} to ${change.value}.`;
+      return `Lead set ${change.agent ? `${change.agent}'s ${change.label}` : change.label} to ${change.value}.`;
     case 'restore_asked':
       return `Lead asked you whether to restore ${change.project}'s data to the backup of ${change.at}.`;
     case 'restored':
@@ -80,11 +80,10 @@ export function changeSaid(change: RelayChange): string {
     case 'release_not_yet':
       return `${change.what} is not released yet, as you said.`;
     case 'agent_saved': {
-      const where = change.where === 'project' ? 'for this project' : change.where === 'app' ? 'for every project' : 'for this project, over the shared one';
       if (change.renamedFrom) {
         return `Lead renamed the agent ${change.renamedFrom} to ${change.name}${change.fields.length ? ` and changed ${listed(change.fields)}` : ''}.`;
       }
-      return change.added ? `Lead made the agent ${change.name}, ${where}.` : `Lead changed ${change.name}'s ${listed(change.fields)} ${where}.`;
+      return change.added ? `Lead made the agent ${change.name}, for every project.` : `Lead changed ${change.name}'s ${listed(change.fields)} for every project.`;
     }
     case 'topic_saved':
       return change.added ? `Lead made the knowledge topic "${change.title}".` : `Lead changed the knowledge topic "${change.title}": ${listed(change.fields)}.`;

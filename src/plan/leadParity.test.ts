@@ -112,8 +112,8 @@ suite('Lead can do everything the owner can do in Relay: one table, and nothing 
 
   test('each line is said from one place', () => {
     assert.equal(changeSaid({ kind: 'agent_saved', name: 'Coder', where: 'app', added: false, fields: ['fallbacks'] }), 'Lead changed Coder\'s fallbacks for every project.');
-    assert.equal(changeSaid({ kind: 'agent_saved', name: 'Scout', where: 'project', added: true, fields: [] }), 'Lead made the agent Scout, for this project.');
-    assert.equal(changeSaid({ kind: 'agent_saved', name: 'Shop', where: 'project', added: false, fields: [], renamedFrom: 'TikTok' }), 'Lead renamed the agent TikTok to Shop.');
+    assert.equal(changeSaid({ kind: 'agent_saved', name: 'Scout', where: 'app', added: true, fields: [] }), 'Lead made the agent Scout, for every project.');
+    assert.equal(changeSaid({ kind: 'agent_saved', name: 'Shop', where: 'app', added: false, fields: [], renamedFrom: 'TikTok' }), 'Lead renamed the agent TikTok to Shop.');
     assert.equal(changeSaid({ kind: 'asked', what: 'remove the agents A, B from tiktok' }), 'Lead asked you whether to remove the agents A, B from tiktok.');
     assert.equal(changeSaid({ kind: 'card_done', did: 'The agents A, B are removed from tiktok', problem: null }), 'The agents A, B are removed from tiktok, as you said.');
     assert.equal(changeSaid({ kind: 'rules', scope: 'project', note: 'Never touch the payments schema without a backup.' }), 'Lead changed the house rules for this project: Never touch the payments schema without a backup.');
@@ -154,7 +154,7 @@ suite('Lead managing a project, at work', function () {
     }
   };
   const agents = () => team.get().agents.map((agent) => agent.name);
-  const agentFile = (name: string) => path.join(records, 'agents', `${name}.agent.md`);
+  const agentFile = (name: string) => path.join(home, 'agents', `${name}.agent.md`);
 
   setup(async () => {
     world = new TestWorld();
@@ -236,42 +236,49 @@ suite('Lead managing a project, at work', function () {
     }
   });
 
-  test('tiktok\'s five specialist agents are made, then removed through ONE card that does nothing until the owner clicks; Lead, Coder and Reviewer are never removed', async () => {
+  test('five global specialist agents are made, then removed through ONE card that does nothing until the owner clicks; Lead, Coder and Reviewer are never removed', async () => {
+    const legacyFile = path.join(records, 'agents', 'LegacyOnly.agent.md');
+    fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
+    fs.writeFileSync(legacyFile, '---\nagent: Claude Code\n---\nLegacy.\n');
+
     const five = ['TikTok', 'Instagram', 'UniFi', 'Signer-Transport', 'Frontend-UX'];
     for (const name of five) {
       const made = await call('agent_save', { name, new: true, runs_on: 'Claude Code', description: `${name} work`, instructions: `You handle ${name}.` });
       assert.equal(made.isError, false, made.text);
     }
-    assert.equal(lines().at(-1), 'Lead made the agent Frontend-UX, for this project.');
-    assert.ok(five.every((name) => agents().includes(name) && fs.existsSync(agentFile(name))), 'the Agents page shows them at once, kept in the project');
+    assert.equal(lines().at(-1), 'Lead made the agent Frontend-UX, for every project.');
+    assert.ok(five.every((name) => agents().includes(name) && fs.existsSync(agentFile(name))), 'the Agents page shows them at once, kept globally');
+    assert.equal(agents().includes('LegacyOnly'), false, 'legacy project/records agent files are ignored');
+    assert.equal(fs.readFileSync(legacyFile, 'utf8'), '---\nagent: Claude Code\n---\nLegacy.\n');
     // Refusals, with the reason, and nothing asked
     assert.match((await call('agent_remove', { agents: ['Coder'] })).text, /^Refused: Coder is never removed: Relay runs every project with Lead, Coder and Reviewer/);
     assert.match((await call('agent_remove', { agents: ['TikTok', 'Lead'] })).text, /^Refused: Lead is never removed/);
     assert.match((await call('agent_remove', { agents: ['Architect'] })).text, /^Refused: Architect is built in, so it is not removed: it can be put back to the file Relay ships with agent_reset/);
     assert.match((await call('agent_remove', { agents: ['Nobody'] })).text, /^Refused: there is no agent called Nobody\./);
+    assert.match((await call('agent_remove', { agents: ['TikTok'], where: 'project' })).text, /^Refused: agents are global across every project; per-project agent scope "project" is retired/);
     assert.equal(card(), undefined, 'a refusal puts no card up');
     // One card for the five
     const asked = await call('agent_remove', { agents: five });
     assert.equal(asked.isError, false, asked.text);
-    assert.equal(card().payload.title, 'Remove the agents TikTok, Instagram, UniFi, Signer-Transport, Frontend-UX from tiktok?');
+    assert.equal(card().payload.title, 'Remove the agents TikTok, Instagram, UniFi, Signer-Transport, Frontend-UX from every project?');
     assert.deepEqual((card().payload.options as { label: string }[]).map((option) => option.label), ['Remove them', 'Keep them']);
-    assert.equal(lines().at(-1), 'Lead asked you whether to remove the agents TikTok, Instagram, UniFi, Signer-Transport, Frontend-UX from tiktok.');
+    assert.equal(lines().at(-1), 'Lead asked you whether to remove the agents TikTok, Instagram, UniFi, Signer-Transport, Frontend-UX from every project.');
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.ok(five.every((name) => fs.existsSync(agentFile(name)) && agents().includes(name)), 'nothing is removed before the click');
     // "Keep them": nothing removed
     click('Keep them');
-    await waitFor('"kept" to be said', () => lines().at(-1) === 'Nothing was done: you chose not to remove the agents TikTok, Instagram, UniFi, Signer-Transport, Frontend-UX from tiktok.');
+    await waitFor('"kept" to be said', () => lines().at(-1) === 'Nothing was done: you chose not to remove the agents TikTok, Instagram, UniFi, Signer-Transport, Frontend-UX from every project.');
     assert.ok(five.every((name) => agents().includes(name)));
     // "Remove them": all five go, the Agents page shows it at once, and Lead is told
     await call('agent_remove', { agents: five });
     click('Remove them');
-    await waitFor('the line', () => lines().at(-1) === 'The agents TikTok, Instagram, UniFi, Signer-Transport, Frontend-UX are removed from tiktok, as you said.');
+    await waitFor('the line', () => lines().at(-1) === 'The agents TikTok, Instagram, UniFi, Signer-Transport, Frontend-UX are removed from every project, as you said.');
     assert.deepEqual(five.filter((name) => agents().includes(name) || fs.existsSync(agentFile(name))), []);
     assert.ok(['Lead', 'Coder', 'Reviewer'].every((name) => agents().includes(name)));
     await waitFor('Lead to be told', () => runtime.journal.listItems(lead.id).some((item) => item.kind === 'user_message' && /^The user said "Remove them": The agents TikTok/.test(String(item.payload.text))));
   });
 
-  test('Lead edits Coder\'s fallbacks (every project, or for this project only), renames a project agent, and asks before a built-in is reset', async () => {
+  test('Lead edits Coder\'s fallbacks globally, rejects legacy project scopes, renames a custom agent, and asks before a built-in is reset', async () => {
     assert.match((await call('agent_save', { name: 'Coder', fallbacks: ['Codex/gpt-6'] })).text, /^Refused: "Codex\/gpt-6" is not an AI tool and a model this computer has set up/);
     assert.match((await call('agent_save', { name: 'Coder' })).text, /^Refused: say what changes/);
     const saved = await call('agent_save', { name: 'Coder', fallbacks: ['Antigravity/gemini-4-argon', 'Claude Code/opus'] });
@@ -279,11 +286,10 @@ suite('Lead managing a project, at work', function () {
     assert.equal(lines().at(-1), 'Lead changed Coder\'s fallbacks for every project.');
     assert.deepEqual(team.get().agents.find((agent) => agent.name === 'Coder')?.fallbacks, ['Antigravity/gemini-4-argon', 'Claude Code/opus']);
     assert.match(fs.readFileSync(path.join(home, 'agents', 'Coder.agent.md'), 'utf8'), /fallbacks: \[Antigravity\/gemini-4-argon, Claude Code\/opus\]/);
-    // For this project only, over the shared one
-    assert.equal((await call('agent_save', { name: 'Coder', where: 'project_change', fallbacks: ['Claude Code/opus'], model: 'opus' })).isError, false);
-    assert.equal(lines().at(-1), 'Lead changed Coder\'s model and fallbacks for this project, over the shared one.');
-    assert.equal(team.get().agents.find((agent) => agent.name === 'Coder')?.model, 'opus');
-    // A built-in is reset only by the owner's click; a project agent is renamed
+    // Legacy per-project scopes are rejected clearly
+    assert.match((await call('agent_save', { name: 'Coder', where: 'project_change', fallbacks: ['Claude Code/opus'], model: 'opus' })).text, /^Refused: agents are global across every project; per-project agent scope "project_change" is retired/);
+    assert.match((await call('agent_save', { name: 'Scout', new: true, where: 'project', runs_on: 'Claude Code' })).text, /^Refused: agents are global across every project; per-project agent scope "project" is retired/);
+    // A built-in is reset only by the owner's click; a custom global agent is renamed
     assert.match((await call('agent_save', { name: 'Coder', rename_to: 'Builder' })).text, /^Refused: Coder is built in: Relay knows it by that name/);
     assert.equal((await call('agent_save', { name: 'TikTok', new: true, runs_on: 'Claude Code' })).isError, false);
     assert.equal((await call('agent_save', { name: 'TikTok', rename_to: 'Shop' })).isError, false);

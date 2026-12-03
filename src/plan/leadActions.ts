@@ -29,7 +29,7 @@ import type { createPlan } from './PlanService';
 export interface LeadParts {
   /** The Agents page (`teamHost`): the team as it shows it, and its edits. Every edit tells the page at once. */
   team?: {
-    read(name: string, scope: 'project_change' | EditScope): { problem: string } | { problem: null; edit: AgentEdit };
+    read(name: string, scope: EditScope): { problem: string } | { problem: null; edit: AgentEdit };
     save(save: AgentSave): { problem: string | null };
     get?(): Team;
     remove?(name: string, scope: EditScope): { problem: string | null };
@@ -108,7 +108,8 @@ const refused = (problem: string): Said => ({ problem });
 const names = (list: string[]) => list.join(', ');
 const AGENT_FIELDS: Record<string, string> = { instructions: 'instructions', description: 'description', icon: 'icon', runs_on: 'AI tool', model: 'model', effort: 'effort', access: 'access', fallbacks: 'fallbacks', handoffs: 'hand-offs', knowledge: 'knowledge', max_rounds: 'tries', default: 'default', native_subagents: 'own helpers' };
 const AGENT_KEYS: Record<string, string> = { description: 'description', icon: 'icon', runs_on: 'agent', model: 'model', effort: 'effort', access: 'access', fallbacks: 'fallbacks', handoffs: 'handoffs', knowledge: 'knowledge', max_rounds: 'max-rounds', default: 'default', native_subagents: 'native-subagents' };
-const SCOPE_OF: Record<AgentWhere, EditScope> = { project: 'project', app: 'shared', project_change: 'project_change' };
+const legacyWhereProblem = (where: string | undefined): string | null =>
+  where && where !== 'app' ? `agents are global across every project; per-project agent scope "${where}" is retired` : null;
 const TOPIC_FIELDS: Record<string, string> = { title: 'its name', description: 'what it covers', covers: 'the files it points at', everyone: 'who gets it', review_every: 'how often it is confirmed', min_effort: 'the least effort', reviewers: 'who must review' };
 
 /** A fallback list is checked as `project_setting_set` checks one: each an AI tool this computer has set up, and a model. */
@@ -253,9 +254,8 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
   const team = () => parts?.team?.get?.();
   const agentOf = (name: string): TeamAgent | undefined => team()?.agents.find((agent) => agent.name === name) ?? team()?.agents.find((agent) => agent.name.toLowerCase() === name.trim().toLowerCase());
   const builtIn = (agent: TeamAgent) => agent.source === 'builtin' || agent.source === 'builtin_changed';
-  const whereOf = (agent: TeamAgent): AgentWhere => (agent.source === 'project' ? 'project' : agent.source === 'project_change' ? 'project_change' : 'app');
   const noAgent = (name: string) => refused(`there is no agent called ${name}. The agents: ${names(team()?.agents.map((agent) => agent.name) ?? [])}`);
-  const agentLine = (agent: TeamAgent) => `- ${agent.name}${agent.isDefault ? ' (in charge)' : ''}: ${agent.source === 'project' ? 'this project only' : agent.source === 'project_change' ? 'changed for this project' : builtIn(agent) ? `built in${agent.source === 'builtin_changed' ? ', changed' : ''}` : 'every project'}. Runs on ${agent.runsOn}${agent.model ? ` · ${agent.model}` : ''}${agent.effort ? ` · ${agent.effort}` : ''}; access ${agent.access === 'read' ? 'read only' : agent.access === 'ask' ? 'asks' : agent.access === 'auto' ? 'auto' : 'Relay\'s own'}${agent.fallbacks.length ? `; fallbacks ${names(agent.fallbacks)}` : ''}${agent.handoffs.length ? `; hands to ${names(agent.handoffs)}` : ''}${agent.knowledge.length ? `; knowledge ${names(agent.knowledge)}` : ''}.${agent.description ? ` ${agent.description}` : ''}${agent.checks.length ? ` Will not work as written: ${agent.checks.join(' ')}` : ''}`;
+  const agentLine = (agent: TeamAgent) => `- ${agent.name}${agent.isDefault ? ' (in charge)' : ''}: ${builtIn(agent) ? `built in${agent.source === 'builtin_changed' ? ', changed' : ''}` : 'every project'}. Runs on ${agent.runsOn}${agent.model ? ` · ${agent.model}` : ''}${agent.effort ? ` · ${agent.effort}` : ''}; access ${agent.access === 'read' ? 'read only' : agent.access === 'ask' ? 'asks' : agent.access === 'auto' ? 'auto' : 'Relay\'s own'}${agent.fallbacks.length ? `; fallbacks ${names(agent.fallbacks)}` : ''}${agent.handoffs.length ? `; hands to ${names(agent.handoffs)}` : ''}${agent.knowledge.length ? `; knowledge ${names(agent.knowledge)}` : ''}.${agent.description ? ` ${agent.description}` : ''}${agent.checks.length ? ` Will not work as written: ${agent.checks.join(' ')}` : ''}`;
 
   // ---- The Knowledge page --------------------------------------------------------------------------------
   const topicOf = (name: string): KnowledgeArea | undefined => {
@@ -320,13 +320,17 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       if (!agent) {
         return noAgent(input.name);
       }
-      const read = parts?.team?.read(agent.name, SCOPE_OF[whereOf(agent)]);
+      const read = parts?.team?.read(agent.name, 'shared');
       const edit = read && read.problem === null ? read.edit : undefined;
-      return said([agentLine(agent), '', 'Its instructions:', '', (edit ? [edit.baseInstructions, edit.instructions].filter(Boolean).join('\n\n') : '') || '(none)'].join('\n'));
+      return said([agentLine(agent), '', 'Its instructions:', '', edit?.instructions || '(none)'].join('\n'));
     },
     async saveAgent(who, input) {
       if (!parts?.team?.get || !parts.team.remove) {
         return refused('agents cannot be changed from a chat here');
+      }
+      const scopeProblem = legacyWhereProblem(input.where);
+      if (scopeProblem) {
+        return refused(scopeProblem);
       }
       const name = input.name.trim();
       const existing = agentOf(name);
@@ -336,15 +340,12 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       if (!input.new && !existing) {
         return refused(`there is no agent called ${name}. Give new: true to make one. The agents: ${names(team()?.agents.map((agent) => agent.name) ?? [])}`);
       }
-      const where: AgentWhere = input.where ?? (existing ? whereOf(existing) : 'project');
-      const scope = SCOPE_OF[where];
+      const where: AgentWhere = 'app';
+      const scope: EditScope = 'shared';
       const real = existing?.name ?? name;
       if (input.rename_to !== undefined) {
         if (existing && (builtIn(existing) || KEPT_AGENTS.includes(existing.name))) {
           return refused(`${existing.name} is built in: Relay knows it by that name, so it cannot be renamed. Make a new agent instead`);
-        }
-        if (where === 'project_change') {
-          return refused('a change for this project to a shared agent takes that agent\'s name; rename the shared agent itself (where: "app")');
         }
         if (agentOf(input.rename_to)) {
           return refused(`there is already an agent called ${input.rename_to}`);
@@ -410,36 +411,32 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       if (!parts?.team?.get || !parts.team.remove) {
         return refused('agents cannot be removed from a chat here');
       }
+      const scopeProblem = legacyWhereProblem(input.where);
+      if (scopeProblem) {
+        return refused(scopeProblem);
+      }
       const steps: Step[] = [];
-      const here: string[] = [];
-      const everywhere: string[] = [];
-      const changes: string[] = [];
+      const removedNames: string[] = [];
       for (const asked of [...new Set(input.agents.map((name) => name.trim()).filter(Boolean))]) {
         const agent = agentOf(asked);
         if (!agent) {
           return noAgent(asked);
         }
-        const where = input.where ?? whereOf(agent);
-        if (where !== 'project_change' && (KEPT_AGENTS.includes(agent.name) || agent.isDefault)) {
+        if (KEPT_AGENTS.includes(agent.name) || agent.isDefault) {
           return refused(`${agent.name} is never removed: Relay runs every project with Lead, Coder and Reviewer (Lead leads, Coder builds each slice, Reviewer checks it). Nothing was asked`);
         }
-        if (where !== 'project_change' && builtIn(agent)) {
+        if (builtIn(agent)) {
           return refused(`${agent.name} is built in, so it is not removed: it can be put back to the file Relay ships with agent_reset. Nothing was asked`);
         }
-        if (where === 'project_change' && agent.source !== 'project_change') {
-          return refused(`this project does not change ${agent.name}, so there is no change of this project's to remove`);
-        }
-        steps.push({ do: 'agent_remove', name: agent.name, scope: SCOPE_OF[where] });
-        (where === 'project' ? here : where === 'app' ? everywhere : changes).push(agent.name);
+        steps.push({ do: 'agent_remove', name: agent.name, scope: 'shared' });
+        removedNames.push(agent.name);
       }
       if (!steps.length) {
         return refused('say which agents to remove');
       }
       const one = steps.length === 1;
-      const parts1 = [here.length ? `${names(here)} from ${project()}` : '', everywhere.length ? `${names(everywhere)} from every project` : '', changes.length ? `this project's changes to ${names(changes)}` : ''].filter(Boolean);
-      const what = `remove ${here.length + everywhere.length ? `the agent${one ? '' : 's'} ` : ''}${parts1.join(', and ')}`;
-      const removed = (list: string[], from: string) => `The agent${list.length === 1 ? '' : 's'} ${names(list)} ${list.length === 1 ? 'is' : 'are'} removed from ${from}`;
-      const did = [here.length ? removed(here, project()) : '', everywhere.length ? removed(everywhere, 'every project') : '', changes.length ? `This project's changes to ${names(changes)} are removed` : ''].filter(Boolean).join('; ');
+      const what = `remove the agent${one ? '' : 's'} ${names(removedNames)} from every project`;
+      const did = `The agent${one ? '' : 's'} ${names(removedNames)} ${one ? 'is' : 'are'} removed from every project`;
       return card(who, { steps, what, did, yes: one ? 'Remove it' : 'Remove them', no: one ? 'Keep it' : 'Keep them' }, `${what.charAt(0).toUpperCase()}${what.slice(1)}?`);
     },
     async resetAgent(who, input) {
@@ -447,15 +444,11 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       if (!agent) {
         return noAgent(input.name);
       }
-      if (!builtIn(agent) && agent.source !== 'project_change') {
+      if (!builtIn(agent)) {
         return refused(`${agent.name} is not built in, so there is no file Relay ships to put it back to`);
       }
-      // (a built-in changed for every project is put back; one only this project changes has that change removed)
       const shared = parts?.team?.read(agent.name, 'shared');
       const sharedChanged = !!shared && shared.problem === null && shared.edit.canReset;
-      if (!sharedChanged && agent.source === 'project_change') {
-        return this.removeAgents(who, { agents: [agent.name], where: 'project_change' });
-      }
       if (!sharedChanged) {
         return refused(`${agent.name} is already as Relay ships it`);
       }

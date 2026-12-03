@@ -5,7 +5,7 @@ import type { PlanMilestone, PlanSlice } from '../shared/contracts/plan';
 import { MAIN_TARGET, type RunRecipe } from '../shared/contracts/product';
 import type { HealthReport } from '../shared/contracts/health';
 import type { KnowledgeMap } from '../shared/contracts/knowledge';
-import type { AgentEdit, AgentSave } from '../shared/contracts/team';
+import type { AgentEdit, AgentSave, EditScope } from '../shared/contracts/team';
 import { releaseWaits } from '../shared/needs';
 import { sliceStands } from '../shared/planStatus';
 import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayChanged';
@@ -22,9 +22,9 @@ import { THEMES } from '../shared/contracts/webviewProtocol';
 export interface LeadSettings extends Omit<LeadParts, 'team'> {
   /** Any of Relay's settings, as Settings writes it: the project's own file for a project's key, Relay's for the rest. */
   write(key: SettingKey | 'theme' | 'startAtLogin' | 'notify', value: unknown): Promise<void>;
-  /** The Team page's "change for this project": an agent's own settings here, over the shared agent's. */
+  /** The Team page's global agent settings (`~/.relay/agents`). */
   team?: LeadParts['team'] & {
-    read(name: string, scope: 'project_change' | 'project' | 'shared'): { problem: string } | { problem: null; edit: AgentEdit };
+    read(name: string, scope: EditScope): { problem: string } | { problem: null; edit: AgentEdit };
     save(save: AgentSave): { problem: string | null };
   };
   /** The AI tools that are set up, by name (what a fallback may name). */
@@ -768,11 +768,14 @@ export function agentTools(
         }
         text = entries.join(', ');
       }
-      const read = settings.team.read(agent, 'project_change');
+      const read = settings.team.read(agent, 'shared');
       if (read.problem !== null) {
         return refused(read.problem);
       }
-      const saved = settings.team.save({ name: agent, scope: 'project_change', values: { ...read.edit.own, [setting]: text }, instructions: read.edit.instructions });
+      if (!read.edit.exists) {
+        return refused(`There is no agent called ${agent}.`);
+      }
+      const saved = settings.team.save({ name: agent, scope: 'shared', values: { ...read.edit.own, [setting]: text }, instructions: read.edit.instructions });
       if (saved.problem) {
         return refused(saved.problem);
       }

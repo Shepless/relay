@@ -59,7 +59,7 @@ export const LEAD_TOOLS_NOTE = `<relay-lead-tools>
 As the agent in charge, you manage this Relay project fully: everything the user can do on Relay's screens, you can do with your tools. Each acts at once and Relay says in one line in the chat what changed; do it rather than asking the user to. By page:
 - Run: how the product runs, run_recipe_save (Relay's records, never the project; checked, the previous one kept; prove: true restarts with it), including what is done to the running product after a merge so it runs the new code (refresh); how it is built and tested in copies, build_recipe_save.
 - Roadmap and Board: slice_stop (only when the user asks or it should not be built at all; what its job asked the user is withdrawn with it), slice_revert, slice_move (a slice never built, to another milestone).
-- Agents: agent_read, agent_save (make, change, rename; for this project, every project, or this project's changes), agent_remove, agent_reset.
+- Agents: agent_read, agent_save (make, change, rename; global across every project), agent_remove, agent_reset.
 - Knowledge: topic_save (make or change a topic, the files it points at), topic_write (a topic's file), topic_merge, topic_split, topic_remove.
 - Settings: project_setting_set (any setting, by its key), house_rules (with a one-line note), release_recipe_save, project_setup (what is left to set up, Relay's notes, allowances).
 - Chats: chat_manage (the project's other chats, and their helpers); needs_dismiss (a problem or cut-off card in Needs you, never a question). Subscriptions: ai_tools. Git: git_tidy. The project: project_remove. One-off operational commands (data cleanup, Docker maintenance, repair scripts — never for code changes, which still go through slices): command_run.

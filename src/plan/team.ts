@@ -6,7 +6,6 @@ import type { Runtime } from '../runtime/Runtime';
 import type { AgentSave, EditScope, Team } from '../shared/contracts/team';
 import { projectAreas } from '../team/AgentKnowledge';
 import { agentFile, buildTeam, readAgentForEdit, removeAgent, saveAgent, type TeamPlaces } from '../team/TeamModel';
-import { recordsRoot } from '../runtime/records';
 import { relayDir } from '../utils/RelayHome';
 import { onRelaySettingsChange, relayAgentsSetting } from '../utils/Workspace';
 import type { HostEnv } from './hostEnv';
@@ -19,7 +18,6 @@ import type { HostEnv } from './hostEnv';
 export function teamHost(env: HostEnv, runtime: Runtime, catalog: () => Team['catalog'], changed: (shared?: boolean) => void) {
   const places = (): TeamPlaces => ({
     relay: relayDir(),
-    project: env.root(),
     runners: Object.keys(relayAgentsSetting()),
     builtins: listBuiltinAgentStatuses(env.installRoot).map((status) => ({ name: status.name, state: status.state })),
     catalog: catalog(),
@@ -47,22 +45,20 @@ export function teamHost(env: HostEnv, runtime: Runtime, catalog: () => Team['ca
   };
   const answer = <T extends object>(result: T | string) => (typeof result === 'string' ? { problem: result } : { problem: null, ...result });
 
-  // Agent files changed outside the editor (by hand, by git) show too
+  // Global agent files changed outside the editor (by hand, by git) show too
   const watch = () => {
-    for (const dir of [path.join(relayDir(), 'agents'), ...env.folders().map((folder) => path.join(recordsRoot(folder), 'agents'))]) {
-      try {
-        let timer: NodeJS.Timeout | undefined;
-        const watcher = fs.watch(dir, () => {
-          timer ??= setTimeout(() => {
-            timer = undefined;
-            invalidateAgentConfigs();
-            changed();
-          }, 200);
-        });
-        env.onDispose(() => watcher.close());
-      } catch {
-        // (the folder does not exist yet: the editor's own writes still refresh the view)
-      }
+    try {
+      let timer: NodeJS.Timeout | undefined;
+      const watcher = fs.watch(path.join(relayDir(), 'agents'), () => {
+        timer ??= setTimeout(() => {
+          timer = undefined;
+          invalidateAgentConfigs();
+          changed();
+        }, 200);
+      });
+      env.onDispose(() => watcher.close());
+    } catch {
+      // (the folder does not exist yet: the editor's own writes still refresh the view)
     }
   };
   watch();
@@ -76,13 +72,13 @@ export function teamHost(env: HostEnv, runtime: Runtime, catalog: () => Team['ca
 
   return {
     get: () => buildTeam(places()),
-    read: (name: string, scope: EditScope) => {
+    read: (name: string, scope: EditScope = 'shared') => {
       const edit = readAgentForEdit(places(), name, scope);
       return answer(typeof edit === 'string' ? edit : { edit });
     },
-    fileOf: (name: string, scope: EditScope) => agentFile(places(), name, scope),
-    save: (save: AgentSave) => answer(after(saveAgent(places(), save), save.scope === 'shared')),
-    remove: (name: string, scope: EditScope) => answer(after(removeAgent(places(), name, scope), scope === 'shared')),
+    fileOf: (name: string, scope: EditScope = 'shared') => agentFile(places(), name, scope),
+    save: (save: AgentSave) => answer(after(saveAgent(places(), { ...save, scope: save.scope ?? 'shared' }), (save.scope ?? 'shared') === 'shared')),
+    remove: (name: string, scope: EditScope = 'shared') => answer(after(removeAgent(places(), name, scope), scope === 'shared')),
     reset: (name: string) => {
       const result = after(resetBuiltinAgent(env.installRoot, name), true);
       return answer(typeof result === 'string' ? result : { file: result.sharedFile });

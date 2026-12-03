@@ -17,7 +17,6 @@ import { milestoneProgress } from '../shared/needs';
 import { SIDE_REQUESTS } from '../shared/contracts/slices';
 import type { AgentSave, EditScope } from '../shared/contracts/team';
 import type { HostRequestName, UpdateTopic } from '../shared/contracts/webviewProtocol';
-import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
 import { ADDED_NOTE, type addingHost } from './adding';
 import type { healthHost } from './health';
 import type { HostEnv } from './hostEnv';
@@ -70,11 +69,11 @@ export function globalScreenHandlers({
     'host.subs.edit': async () => (await subs.edit(), {}),
     'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),
     'host.team.get': async () => team.get(),
-    'host.team.read': async ({ name, scope }: { name: string; scope: EditScope }) => team.read(name, scope),
+    'host.team.read': async ({ name, scope }: { name: string; scope?: EditScope }) => team.read(name, scope),
     'host.team.save': async (save: AgentSave) => team.save(save),
-    'host.team.remove': async ({ name, scope }: { name: string; scope: EditScope }) => team.remove(name, scope),
+    'host.team.remove': async ({ name, scope }: { name: string; scope?: EditScope }) => team.remove(name, scope),
     'host.team.reset': async ({ name }: { name: string }) => team.reset(name),
-    'host.team.openFile': async ({ name, scope }: { name: string; scope: EditScope }) => {
+    'host.team.openFile': async ({ name, scope }: { name: string; scope?: EditScope }) => {
       const file = team.fileOf(name, scope);
       if (file) {
         // ("Edit the file": the one way into an agent's source)
@@ -125,10 +124,8 @@ export function screenRequests(parts: ScreenParts) {
     if (setupCache && setupCache.root === project && setupCache.proved === proved && Date.now() - setupCache.at < 20_000) {
       return setupCache;
     }
-    // (only this project's own agent files: a problem in the shared ones is not this project's to set up)
-    const own = path.join(recordsRoot(project), 'agents');
-    const agentErrors = loadAgentDefinitions(agentDefinitionLayers([project])).errors.filter((error) => error.includes(own));
-    const items = await inspectProject(project, { agentErrors, buildAtOnce: settings.buildAtOnce(), proved });
+    // Agents are purely global; legacy per-project agent folders are ignored.
+    const items = await inspectProject(project, { agentErrors: [], buildAtOnce: settings.buildAtOnce(), proved });
     setupCache = { root: project, at: Date.now(), items, left: items.filter((item) => item.state === 'todo').map((item) => item.id).join(','), proved };
     return setupCache;
   };

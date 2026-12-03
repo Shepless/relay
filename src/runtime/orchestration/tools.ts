@@ -387,7 +387,7 @@ export const TOOLS: readonly Tool[] = [
     name: 'project_setting_set',
     audience: 'lead',
     description:
-      'Change one of Relay\'s settings, as the Settings pages do: any of them, by its key. For an agent here: access (read-only, auto or asks), model, fallbacks (in order, "Antigravity/gemini-4-argon, Claude Code/opus"), with agent. This project\'s: plan.buildAtOnce, plan.tickWhenDone, release.byItself, merge.pullRequests (refused while pull requests cannot be opened), review.effortFollowsSize, tests.fullRunBudget (minutes), new_core (refused while a slice is between building and merged). The app\'s: theme (original, graphite, midnight, carbon), startAtLogin, notify, permissions (auto or ask), fallbacks.switchAtPercent, chats.doneAfterDays, health.watch, knowledge.checkSources, knowledge.deepWhenShareFlagged, knowledge.deepPerDay, knowledge.deepBelowUsagePercent, knowledge.quickRunsOn and knowledge.deepRunsOn ("Claude Code/opus", or "usual"). On and off are "on" and "off". Each value is checked; secrets and sign-ins are never reached.',
+      'Change one of Relay\'s settings, as the Settings pages do: any of them, by its key. For a global agent (applies across every project): access (read-only, auto or asks), model, fallbacks (in order, "Antigravity/gemini-4-argon, Claude Code/opus"), with agent. This project\'s: plan.buildAtOnce, plan.tickWhenDone, release.byItself, merge.pullRequests (refused while pull requests cannot be opened), review.effortFollowsSize, tests.fullRunBudget (minutes), new_core (refused while a slice is between building and merged). The app\'s: theme (original, graphite, midnight, carbon), startAtLogin, notify, permissions (auto or ask), fallbacks.switchAtPercent, chats.doneAfterDays, health.watch, knowledge.checkSources, knowledge.deepWhenShareFlagged, knowledge.deepPerDay, knowledge.deepBelowUsagePercent, knowledge.quickRunsOn and knowledge.deepRunsOn ("Claude Code/opus", or "usual"). On and off are "on" and "off". Each value is checked; secrets and sign-ins are never reached.',
     input: z.object({
       setting: z.enum(SETTINGS).describe('The setting, by its key.'),
       agent: z.string().min(1).optional().describe('For access, model and fallbacks: the agent, by name.'),
@@ -420,7 +420,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'agent_read',
     audience: 'lead',
-    description: 'The Agents page: every agent with where it is kept, what it runs on, its access, fallbacks, hand-offs and knowledge; with name, that agent in full with its instructions. It only reads.',
+    description: 'The Agents page: every global agent (shared across every project) with whether it is built in or yours, what it runs on, its access, fallbacks, hand-offs and knowledge; with name, that agent in full with its instructions. It only reads.',
     input: z.object({ name: z.string().min(1).optional().describe('One agent, by name.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.agents(who, args)),
   }),
@@ -428,13 +428,13 @@ export const TOOLS: readonly Tool[] = [
     name: 'agent_save',
     audience: 'lead',
     description:
-      'Make an agent, or change one, as the agent editor does: give only what changes. where: "project" (this project only, the default for a new one), "app" (every project; a built-in is changed there) or "project_change" (this project\'s own changes over a shared agent). rename_to renames one (never a built-in). The Agents page shows it at once.',
+      'Make a global agent, or change one across every project, as the agent editor does: give only what changes. rename_to renames one (never a built-in). The Agents page shows it at once.',
     input: z.object({
       name: id('The agent, by name.'),
       new: z.boolean().optional().describe('Make a new agent of this name.'),
-      where: z.enum(['project', 'app', 'project_change']).optional(),
+      where: z.string().optional(),
       rename_to: z.string().min(1).max(40).optional(),
-      instructions: z.string().optional().describe('Its whole instructions, replacing what is there (for project_change: what is added after the shared ones).'),
+      instructions: z.string().optional().describe('Its whole instructions, replacing what is there.'),
       description: z.string().max(300).optional(),
       icon: z.string().max(40).optional(),
       runs_on: z.string().min(1).optional().describe('The AI tool it runs on, as set up ("Claude Code"). Needed for a new one.'),
@@ -453,14 +453,14 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'agent_remove',
     audience: 'lead',
-    description: 'Ask the user to remove agents: one card for all of them ("Remove the agents A, B from tiktok?"); only their click removes them. A project\'s own agents are removed from it, the user\'s shared ones from every project; with where "project_change", only this project\'s changes to one. Lead, Coder and Reviewer are never removed, and a built-in is reset (agent_reset), not removed. Returns at once: end your turn.',
-    input: z.object({ agents: z.array(z.string().min(1)).min(1).max(30), where: z.enum(['project', 'app', 'project_change']).optional() }),
+    description: 'Ask the user to remove global agents: one card for all of them ("Remove the agents A, B from every project?"); only their click removes them. Lead, Coder and Reviewer are never removed, and a built-in is reset (agent_reset), not removed. Returns at once: end your turn.',
+    input: z.object({ agents: z.array(z.string().min(1)).min(1).max(30), where: z.string().optional() }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.removeAgents(who, args)),
   }),
   tool({
     name: 'agent_reset',
     audience: 'lead',
-    description: 'Ask the user to put a built-in agent back to the file Relay ships (their changes to it are lost), as a card: only their click does it. For an agent this project changes, it asks to remove that change. Returns at once: end your turn.',
+    description: 'Ask the user to put a built-in agent back to the file Relay ships (their changes to it are lost), as a card: only their click does it. Returns at once: end your turn.',
     input: z.object({ name: id('The agent, by name.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.resetAgent(who, args)),
   }),

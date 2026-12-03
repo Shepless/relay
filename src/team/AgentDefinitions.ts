@@ -3,7 +3,6 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { unquote, yamlValue } from '../utils/FrontMatter';
 import { relayDir } from '../utils/RelayHome';
-import { recordsRoot } from '../runtime/records';
 
 /**
  * An agent defined in a `*.agent.md` file: a named role that runs on one of the
@@ -29,12 +28,8 @@ import { recordsRoot } from '../runtime/records';
  *   ---
  *   You review diffs for bugs...
  *
- * Layers: `~/.relay/agents` holds the team shared by every project; a project's
- * `.relay/agents` adds its own experts. A project file with `extends: Lead` changes the
- * shared Lead for that project only: the fields it sets replace Lead's, its hand-offs are
- * added to Lead's and its text comes after Lead's instructions (the shared file is never
- * changed). A project's new agents (experts) join the hand-offs of every agent that hands
- * off, so the Lead can ask them without an edit.
+ * Agents are purely global across every project: `~/.relay/agents` holds the shared team.
+ * Legacy per-project agent directories are ignored.
  */
 export interface AgentDefinition {
   name: string;
@@ -90,16 +85,13 @@ export interface AgentDefinitionLayer {
   scope: 'shared' | 'project';
 }
 
-/** `~/.relay/agents` (the shared team), then `.relay/agents` in each workspace folder (the project's). */
-export function agentDefinitionLayers(workspaceFolders: string[], home = os.homedir()): AgentDefinitionLayer[] {
-  return [
-    { dir: nodePath.join(relayDir(home), 'agents'), scope: 'shared' },
-    ...workspaceFolders.map(ws => ({ dir: nodePath.join(recordsRoot(ws), 'agents'), scope: 'project' as const })),
-  ];
+/** `~/.relay/agents`: the global team used by every project. Legacy project agent folders are ignored. */
+export function agentDefinitionLayers(_workspaceFolders: string[] = [], home = os.homedir()): AgentDefinitionLayer[] {
+  return [{ dir: nodePath.join(relayDir(home), 'agents'), scope: 'shared' }];
 }
 
 /** The folders agent files are read from (watched for changes). */
-export function agentDefinitionDirs(workspaceFolders: string[], home = os.homedir()): string[] {
+export function agentDefinitionDirs(workspaceFolders: string[] = [], home = os.homedir()): string[] {
   return agentDefinitionLayers(workspaceFolders, home).map(l => l.dir);
 }
 

@@ -637,30 +637,39 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.deepStrictEqual(stopped, { problem: null, cancelled: true });
   });
 
-  test('teamHost signals shared=true only for shared-agent save, remove, and reset', () => {
+  test('teamHost signals shared=true on global save, remove, and reset, and ignores legacy project agent files', () => {
     const prevHome = process.env.RELAY_HOME;
     const relayHome = path.join(tmp, 'relay-home');
     process.env.RELAY_HOME = relayHome;
     try {
-      const { env } = inTheApp();
+      const { env, root, records } = inTheApp();
       saved['agents'] = { 'Claude Code': { command: 'echo', args: [] } };
+      // Legacy project and records agent directories must be ignored without deletion or mutation
+      const legacyProjectFile = path.join(root, '.relay', 'agents', 'LegacyProject.agent.md');
+      const legacyRecordsFile = path.join(records, 'agents', 'LegacyRecord.agent.md');
+      fs.mkdirSync(path.dirname(legacyProjectFile), { recursive: true });
+      fs.mkdirSync(path.dirname(legacyRecordsFile), { recursive: true });
+      fs.writeFileSync(legacyProjectFile, '---\nagent: Claude Code\n---\nLegacy project.\n');
+      fs.writeFileSync(legacyRecordsFile, '---\nagent: Claude Code\n---\nLegacy record.\n');
+
       const signals: (boolean | undefined)[] = [];
       const host = teamHost(env, runtime, () => ({}), (shared) => signals.push(shared));
 
-      // Project-local and project-override edits stay local (shared === false)
-      assert.strictEqual(host.save({ name: 'Helper', scope: 'project', values: { agent: 'Claude Code' }, instructions: 'Help.' }).problem, null);
+      assert.strictEqual(host.get().agents.some((agent) => agent.name === 'LegacyProject' || agent.name === 'LegacyRecord'), false);
+
+      // Legacy project and project_change scopes are refused and do not signal
+      assert.ok(host.save({ name: 'Helper', scope: 'project' as never, values: { agent: 'Claude Code' }, instructions: 'Help.' }).problem);
+      assert.ok(host.save({ name: 'Coder', scope: 'project_change' as never, values: { model: 'opus' }, instructions: '' }).problem);
+      assert.ok(host.remove('Coder', 'project_change' as never).problem);
+
+      // Global save, remove, and reset signal shared === true
       assert.strictEqual(host.save({ name: 'SharedOne', scope: 'shared', values: { agent: 'Claude Code' }, instructions: 'Shared.', isNew: true }).problem, null);
-      assert.strictEqual(host.save({ name: 'SharedOne', scope: 'project_change', values: { model: 'opus' }, instructions: '' }).problem, null);
-      assert.strictEqual(host.remove('SharedOne', 'project_change').problem, null);
       assert.strictEqual(host.remove('SharedOne', 'shared').problem, null);
-
-      // Failed edits must not signal
-      assert.ok(host.save({ name: 'MissingShared', scope: 'project_change', values: {}, instructions: '' }).problem);
-
-      // Resetting a built-in agent always signals shared === true
       assert.strictEqual(host.reset('Coder').problem, null);
 
-      assert.deepStrictEqual(signals, [false, true, false, false, true, true]);
+      assert.deepStrictEqual(signals, [true, true, true]);
+      assert.strictEqual(fs.readFileSync(legacyProjectFile, 'utf8'), '---\nagent: Claude Code\n---\nLegacy project.\n');
+      assert.strictEqual(fs.readFileSync(legacyRecordsFile, 'utf8'), '---\nagent: Claude Code\n---\nLegacy record.\n');
     } finally {
       if (prevHome === undefined) {
         delete process.env.RELAY_HOME;

@@ -3,16 +3,16 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { EDIT_KEYS, type AgentEdit, type AgentSave, type AgentSource, type EditScope, type Team, type TeamAgent } from '../shared/contracts/team';
 import { ACCESS_WORDS, AGENT_FILE_KEYS, agentFileText, loadAgentDefinitions, parseList, readRaw, unquote, type AgentDefinition, type RawAgentFile } from './AgentDefinitions';
-import { recordsRoot } from '../runtime/records';
 
 /**
- * The team behind the Team tab and the agent editor: read from the agent files, written back to
- * them. Nothing here knows VS Code; every folder is passed in, so the tests use temporary ones.
+ * The team behind the Team tab and the agent editor: read from the global agent files (`~/.relay/agents`),
+ * written back to them. Legacy per-project agent directories are safely ignored without deleting them.
+ * Nothing here knows VS Code; every folder is passed in, so the tests use temporary ones.
  */
 export interface TeamPlaces {
-  /** Relay's own folder (`~/.relay`): the team shared by every project is in its `agents`. */
+  /** Relay's own folder (`~/.relay`): the global team shared by every project is in its `agents`. */
   relay: string;
-  /** The open project's folder, if any: its own agents are in `.relay/agents`. */
+  /** Optional project path kept for caller compatibility; legacy project agent folders are ignored. */
   project?: string;
   /** The AI tools that are set up (`relay.agents`). */
   runners: string[];
@@ -28,19 +28,12 @@ const SUFFIX = '.agent.md';
 /** How each level is written in an agent file. */
 const ACCESS_FILE = { read: 'read-only', auto: 'auto', ask: 'asks' } as const;
 const MANY_TOPICS = 6;
+const GLOBAL_ONLY_PROBLEM = 'Agents are global across every project; per-project agent overrides are retired.';
 const sharedDir = (places: TeamPlaces) => nodePath.join(places.relay, 'agents');
-const projectDir = (places: TeamPlaces) => (places.project ? nodePath.join(recordsRoot(places.project), 'agents') : undefined);
-const load = (places: TeamPlaces) => loadAgentDefinitions([{ dir: sharedDir(places), scope: 'shared' }, ...(places.project ? [{ dir: projectDir(places) as string, scope: 'project' as const }] : [])]);
-const inside = (dir: string | undefined, file: string) => !!dir && nodePath.dirname(file) === dir;
+const load = (places: TeamPlaces) => loadAgentDefinitions([{ dir: sharedDir(places), scope: 'shared' }]);
 
 function sourceOf(definition: AgentDefinition, places: TeamPlaces): AgentSource {
   const builtin = places.builtins.find((entry) => entry.name === definition.name);
-  if (definition.extends === definition.name && inside(projectDir(places), definition.file)) {
-    return 'project_change';
-  }
-  if (definition.scope === 'project') {
-    return 'project';
-  }
   return builtin ? (builtin.state === 'modified' ? 'builtin_changed' : 'builtin') : 'yours';
 }
 
@@ -91,7 +84,6 @@ export function buildTeam(places: TeamPlaces): Team {
       missing.length ? `Built-in agents that were deleted: ${missing.join(', ')}.` : '',
       ...errors.map((error) => `An agent file was skipped: ${error}`),
     ].filter(Boolean),
-    hasProject: !!places.project,
     catalog: places.catalog ?? {},
     topics: places.topics ?? [],
   };
@@ -118,26 +110,6 @@ function rawFiles(dir: string | undefined): (RawAgentFile & { name: string })[] 
   });
 }
 
-const asText = (definition: AgentDefinition | undefined): Record<string, string> =>
-  definition
-    ? Object.fromEntries(
-        Object.entries({
-          description: definition.description ?? '',
-          icon: definition.icon ?? '',
-          agent: definition.agent,
-          model: definition.model ?? '',
-          effort: definition.effort ?? '',
-          access: definition.access ? ACCESS_FILE[definition.access] : '',
-          fallbacks: definition.fallbacks.join(', '),
-          handoffs: definition.handoffs.join(', '),
-          knowledge: definition.knowledge.join(', '),
-          'max-rounds': String(definition.maxRounds),
-          default: String(definition.isDefault),
-          'native-subagents': String(definition.nativeSubagents),
-        }).filter(([, value]) => value !== ''),
-      )
-    : {};
-
 const LISTS = new Set(['fallbacks', 'handoffs', 'knowledge']);
 const ownText = (raw: RawAgentFile | undefined): Record<string, string> => ({
   // (a file that still says `read-only: true` is shown as the level it means)
@@ -159,58 +131,50 @@ const ownText = (raw: RawAgentFile | undefined): Record<string, string> => ({
   ),
 });
 
-/** The file a scope's edit of an agent is kept in, whether or not it exists yet. */
-function fileFor(places: TeamPlaces, name: string, scope: EditScope): { raw: (RawAgentFile & { name: string }) | undefined; path: string } | string {
-  const dir = scope === 'shared' ? sharedDir(places) : projectDir(places);
-  if (!dir) {
-    return 'Open a project folder first: this change is kept in the project.';
+/** The global file an agent is kept in, whether or not it exists yet. */
+function fileFor(places: TeamPlaces, name: string, scope: EditScope = 'shared'): { raw: (RawAgentFile & { name: string }) | undefined; path: string } | string {
+  if (scope !== 'shared') {
+    return GLOBAL_ONLY_PROBLEM;
   }
+  const dir = sharedDir(places);
   const raw = rawFiles(dir).find((file) => file.name === name);
   return { raw, path: raw?.file ?? nodePath.join(dir, `${name}${SUFFIX}`) };
 }
 
-/** The path of an agent's file in a scope, when it exists. */
-export function agentFile(places: TeamPlaces, name: string, scope: EditScope): string | undefined {
+/** The path of a global agent's file, when it exists. */
+export function agentFile(places: TeamPlaces, name: string, scope: EditScope = 'shared'): string | undefined {
   const found = fileFor(places, name, scope);
   return typeof found === 'string' || !found.raw ? undefined : found.path;
 }
 
-/** What the editor shows for an agent in a scope: what that file says, and what it gets from underneath. */
-export function readAgentForEdit(places: TeamPlaces, name: string, scope: EditScope): AgentEdit | string {
+/** What the editor shows for a global agent: what its file says. */
+export function readAgentForEdit(places: TeamPlaces, name: string, scope: EditScope = 'shared'): AgentEdit | string {
   const found = fileFor(places, name, scope);
   if (typeof found === 'string') {
     return found;
   }
   const resolved = load(places).definitions.get(name);
-  // What is underneath a project's changes: the shared agent as it stands without this project
-  const underneath = scope === 'project_change' ? loadAgentDefinitions([{ dir: sharedDir(places), scope: 'shared' }]).definitions.get(name) : undefined;
-  if (scope === 'project_change' && !underneath) {
-    return `There is no shared agent called ${name} to change for this project.`;
-  }
   const builtin = places.builtins.find((entry) => entry.name === name);
   return {
     name,
-    scope,
+    scope: 'shared',
     exists: !!found.raw,
     own: ownText(found.raw),
-    inherited: asText(underneath),
     instructions: found.raw?.instructions ?? '',
-    baseInstructions: underneath?.instructions ?? '',
     source: resolved ? sourceOf(resolved, places) : null,
-    canReset: scope === 'shared' && builtin?.state === 'modified',
-    hasProjectChange: rawFiles(projectDir(places)).some((file) => file.name === name && unquote(file.meta.extends ?? '') === name),
+    canReset: builtin?.state === 'modified',
   };
 }
 
 const NAME = /^[A-Za-z][A-Za-z0-9 _-]{0,39}$/;
 
-/** Writes an agent's file from the editor's fields. Keys Relay does not know are kept as they were. Returns what went wrong. */
+/** Writes a global agent's file from the editor's fields. Keys Relay does not know are kept as they were. Returns what went wrong. */
 export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string } | string {
   const name = save.name.trim();
   if (!NAME.test(name) || /#\d+$/.test(name)) {
     return 'A name starts with a letter and has letters, numbers, spaces, - or _ (40 at most).';
   }
-  const found = fileFor(places, name, save.scope);
+  const found = fileFor(places, name, save.scope ?? 'shared');
   if (typeof found === 'string') {
     return found;
   }
@@ -218,19 +182,10 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
   if (save.isNew && (found.raw || known.has(name))) {
     return `There is already an agent called ${name}.`;
   }
-  if (save.scope === 'project_change' && !loadAgentDefinitions([{ dir: sharedDir(places), scope: 'shared' }]).definitions.has(name)) {
-    return `There is no shared agent called ${name} to change for this project.`;
-  }
-  if (found.raw && save.scope !== 'shared') {
-    const extending = unquote(found.raw.meta.extends ?? '') === name;
-    if ((save.scope === 'project_change') !== extending) {
-      return save.scope === 'project_change' ? `${name} is an agent of this project's own, not a change to a shared one.` : `${name} here is a change to a shared agent, not an agent of its own.`;
-    }
-  }
   const values = Object.fromEntries(Object.entries(save.values).map(([key, value]) => [key.toLowerCase(), value.trim()]));
   const baseName = found.raw ? unquote(found.raw.meta.extends ?? '') : '';
   const inheritedBase = baseName ? known.get(baseName) : undefined;
-  if (save.scope !== 'project_change' && !values.agent && !inheritedBase?.agent) {
+  if (!values.agent && !inheritedBase?.agent) {
     return 'Choose the AI tool this agent runs on.';
   }
   if (values.agent && !places.runners.includes(values.agent)) {
@@ -246,9 +201,6 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
   for (const key of EDIT_KEYS as readonly string[]) {
     const value = values[key] ?? '';
     meta[key] = LISTS.has(key) ? parseList(value) : value;
-  }
-  if (save.scope === 'project_change') {
-    meta.extends = name;
   }
   if (values.access) {
     const level = ACCESS_WORDS[values.access.toLowerCase()];
@@ -295,11 +247,13 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
 }
 
 /**
- * Removes an agent's file in a scope: this project's changes to a shared agent, an agent of this
- * project only, or a shared agent of the user's own. A built-in is reset, never removed.
+ * Removes a global agent's file (`~/.relay/agents`). A built-in is reset, never removed.
  */
-export function removeAgent(places: TeamPlaces, name: string, scope: EditScope): { file: string } | string {
-  if (scope === 'shared' && places.builtins.some((entry) => entry.name === name)) {
+export function removeAgent(places: TeamPlaces, name: string, scope: EditScope = 'shared'): { file: string } | string {
+  if (scope !== 'shared') {
+    return GLOBAL_ONLY_PROBLEM;
+  }
+  if (places.builtins.some((entry) => entry.name === name)) {
     return `${name} is built in: it can be reset to its default, not deleted.`;
   }
   const found = fileFor(places, name, scope);
@@ -308,10 +262,6 @@ export function removeAgent(places: TeamPlaces, name: string, scope: EditScope):
   }
   if (!found.raw) {
     return `${name} has no file to remove here.`;
-  }
-  const extending = unquote(found.raw.meta.extends ?? '') === name;
-  if ((scope === 'project_change') !== extending) {
-    return scope === 'project_change' ? `This project does not change ${name}.` : `${name} here is a change to a shared agent, not an agent of its own.`;
   }
   try {
     fs.unlinkSync(found.path);

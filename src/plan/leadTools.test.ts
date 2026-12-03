@@ -88,7 +88,7 @@ suite('The agent in charge\'s own tools: who is given them, and how each one is 
 
   test('every line is said from one place, in plain words', () => {
     assert.equal(changeSaid({ kind: 'run_recipe', fields: ['its start command', 'its stop command'] }), 'Lead changed how the product runs: its start command and its stop command.');
-    assert.equal(changeSaid({ kind: 'setting', label: 'model', value: 'opus', agent: 'Coder' }), 'Lead set Coder\'s model for this project to opus.');
+    assert.equal(changeSaid({ kind: 'setting', label: 'model', value: 'opus', agent: 'Coder' }), 'Lead set Coder\'s model to opus.');
     assert.equal(changeSaid({ kind: 'restored', project: 'tiktok', at: '09:34', problem: null }), 'tiktok\'s data is restored to the backup of 09:34. Your data as it was just before is backed up too.');
   });
 });
@@ -134,7 +134,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     };
   };
   const team: LeadSettings['team'] = {
-    read: (name) => (['Lead', 'Coder', 'Reviewer'].includes(name) ? { problem: null, edit: { name, scope: 'project_change', exists: false, own: (name === 'Coder' ? { effort: 'low' } : {}) as Record<string, string>, inherited: {}, instructions: '', baseInstructions: '', source: null, canReset: false, hasProjectChange: false } satisfies AgentEdit } : { problem: `There is no shared agent called ${name} to change for this project.` }),
+    read: (name) => (['Lead', 'Coder', 'Reviewer'].includes(name) ? { problem: null, edit: { name, scope: 'shared', exists: true, own: (name === 'Coder' ? { effort: 'low' } : {}) as Record<string, string>, instructions: '', source: 'builtin', canReset: false } satisfies AgentEdit } : { problem: null, edit: { name, scope: 'shared', exists: false, own: {}, instructions: '', source: null, canReset: false } satisfies AgentEdit }),
     save: (save) => (saved.push(save), { problem: null }),
   };
   const open = async (): Promise<Session> => {
@@ -370,7 +370,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.match((await call('project_setting_set', { setting: 'colour', value: 'dark' })).text, /^Refused: the arguments are not valid \(setting: invalid_value/);
     assert.deepEqual(await call('project_setting_set', { setting: 'release_by_itself', value: 'maybe' }), { text: 'Refused: release_by_itself is "on" or "off", not "maybe"', isError: true });
     assert.deepEqual(await call('project_setting_set', { setting: 'access', agent: 'Coder', value: 'root' }), { text: 'Refused: access is one of read-only, auto or asks, not "root"', isError: true });
-    assert.deepEqual(await call('project_setting_set', { setting: 'model', agent: 'Nobody', value: 'opus' }), { text: 'Refused: There is no shared agent called Nobody to change for this project.', isError: true });
+    assert.deepEqual(await call('project_setting_set', { setting: 'model', agent: 'Nobody', value: 'opus' }), { text: 'Refused: There is no agent called Nobody.', isError: true });
     assert.match((await call('project_setting_set', { setting: 'fallbacks', agent: 'Coder', value: 'Codex/gpt-6' })).text, /^Refused: "Codex\/gpt-6" is not an AI tool and a model this computer has set up/);
     assert.deepEqual([written, saved], [[], []], 'nothing refused was written');
     assert.equal((await call('project_setting_set', { setting: 'release_by_itself', value: 'on' })).isError, false);
@@ -379,9 +379,9 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.equal((await call('project_setting_set', { setting: 'access', agent: 'Coder', value: 'Read only' })).isError, false);
     assert.deepEqual(written, [{ key: 'release.byItself', value: true }]);
     assert.deepEqual(saved.map((one) => [one.name, one.scope, one.values]), [
-      ['Coder', 'project_change', { effort: 'low', model: 'opus' }],
-      ['Coder', 'project_change', { effort: 'low', fallbacks: 'Antigravity/gemini-4-argon, Claude Code/opus' }],
-      ['Coder', 'project_change', { effort: 'low', access: 'read-only' }],
+      ['Coder', 'shared', { effort: 'low', model: 'opus' }],
+      ['Coder', 'shared', { effort: 'low', fallbacks: 'Antigravity/gemini-4-argon, Claude Code/opus' }],
+      ['Coder', 'shared', { effort: 'low', access: 'read-only' }],
     ]);
     // Stopped but still on the new core: put back to Planned first, then the new core can be turned off (SSOT with Settings)
     assert.equal(await plan.putBack(S), null);
@@ -389,7 +389,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     const off = await call('project_setting_set', { setting: 'new_core', value: 'off' });
     assert.equal(off.isError, false, off.text);
     assert.deepEqual([runtime.newCore.on(repo), core], [false, [false]]);
-    assert.deepEqual(lines().slice(-5), ['Lead set releasing by itself to on.', 'Lead set Coder\'s model for this project to opus.', 'Lead set Coder\'s fallbacks for this project to Antigravity/gemini-4-argon, Claude Code/opus.', 'Lead set Coder\'s access for this project to read-only.', 'Lead set Relay\'s new core to off.']);
+    assert.deepEqual(lines().slice(-5), ['Lead set releasing by itself to on.', 'Lead set Coder\'s model to opus.', 'Lead set Coder\'s fallbacks to Antigravity/gemini-4-argon, Claude Code/opus.', 'Lead set Coder\'s access to read-only.', 'Lead set Relay\'s new core to off.']);
   });
 
   test('backup_restore: a card to the owner; nothing is restored until they click "Restore it", which restores through the Run page\'s own path with a fresh backup first', async () => {

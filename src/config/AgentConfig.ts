@@ -1,8 +1,9 @@
 
 import { AgentDefinition, agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
 import { logError } from '../utils/Logger';
+import { relayDir } from '../utils/RelayHome';
 import { stripInstance } from './AgentNames';
-import { onRelaySettingsChange, onWorkspaceFoldersChange, relayAgentsSetting, workspaceFolders } from '../utils/Workspace';
+import { onRelaySettingsChange, relayAgentsSetting } from '../utils/Workspace';
 
 /**
  * Configuration for a single agent.
@@ -43,12 +44,11 @@ export function invalidateAgentConfigs(): void {
   configsCache = undefined;
 }
 
-/** Agent files of `~/.relay/agents` and each workspace's `.relay/agents`. */
+/** Global agent files from `~/.relay/agents`. */
 export function getAgentDefinitions(): Map<string, AgentDefinition> {
-  const folders = workspaceFolders();
-  const key = folders.join('\n');
+  const key = relayDir();
   if (defsCache && defsCache.key === key && Date.now() - defsCache.at < MAX_AGE_MS) { return defsCache.defs; }
-  const { definitions, errors } = loadAgentDefinitions(agentDefinitionLayers(folders));
+  const { definitions, errors } = loadAgentDefinitions(agentDefinitionLayers());
   errors.forEach(reportOnce);
   defsCache = { key, at: Date.now(), defs: definitions };
   return definitions;
@@ -63,7 +63,6 @@ export function getAgentConfigs(): Record<string, AgentConfigEntry> {
   if (!watchingSettings) {
     watchingSettings = true;
     onRelaySettingsChange(() => invalidateAgentConfigs());
-    onWorkspaceFoldersChange(() => invalidateAgentConfigs());
   }
   const defs = getAgentDefinitions();
   if (configsCache && defsCache && configsCache.at >= defsCache.at && Date.now() - configsCache.at < MAX_AGE_MS) { return { ...configsCache.configs }; }
