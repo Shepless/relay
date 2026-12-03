@@ -303,8 +303,8 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
     } else if (item.kind === 'question') {
       if (item.payload.state === 'open') {
         target.questions.push(item);
-      } else if (item.payload.questionKind !== 'permission' && (item.payload.inChat === true || (item.payload.state === 'answered' && !item.payload.automatic))) {
-        // (a permission is never answered by what the owner says next: only by its card's buttons, or by Relay)
+      } else if (item.payload.questionKind !== 'permission' && item.payload.inChat === true) {
+        // (only a question answered in the chat itself is answered by the owner's next plain message; card and deck answers carry their own attribution)
         asked = String(item.payload.title ?? '');
       }
     } else if (item.kind === 'notice') {
