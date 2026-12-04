@@ -1,7 +1,5 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
-import { createHash } from 'node:crypto';
 import { cutOffByUsage } from './limits';
 import { carryOnAsk, carryOnSaid, toolErrorIn, toolNameOf, type CarryOn, type CarryOnOutcome } from './toolError';
 import { FRESH_KIND } from './history';
@@ -12,274 +10,24 @@ import { headsUpItemId, headsUpSaid, HEADS_UP_NOTICE, installedAppOf, type Step 
 import { commandOf } from '../acp/requests/PermissionRequests';
 import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload, QuestionUpload, UploadedFileRef } from '../../shared/contracts/items';
-import type { Item, Session, Turn, TurnSource, TurnTokens } from '../../shared/contracts/journal';
+import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import { FRESH_PERCENT } from '../../shared/limits';
 import { DISMISS } from '../../shared/needs';
 import { linkOf, ownQuestion } from '../../shared/questions';
 import { splitSummary } from '../../shared/summary';
-import { relativeInside, type FileChange } from '../../shared/contracts/changes';
-import type { StreamDelta } from '../../shared/contracts/runtimeApi';
-import type { Changes } from '../changes/Changes';
+import { relativeInside } from '../../shared/contracts/changes';
 import { NO_HOOKS } from '../core/folder';
 import { git as defaultGit, type GitRunner } from '../git/Git';
 import type { Tier } from '../review/risk';
-import type { ProcessRegistry } from '../processes/ProcessRegistry';
-import { SignInNeededError, type McpServerSpec, type PromptPart, type RunnerAdapter, type RunnerOption, type SessionSink, type TurnEnd } from '../runners/RunnerAdapter';
-import type { JournalStore } from '../store/JournalStore';
-import { ok, refuse, type Clock, type Outcome, type RuntimeLog } from '../store/StoreCore';
+import { SignInNeededError, type RunnerAdapter, type RunnerOption, type SessionSink, type TurnEnd } from '../runners/RunnerAdapter';
+import { ok, refuse, type Outcome } from '../store/StoreCore';
+import type { Live, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
+import { recordTokens, tokensFromUsage } from './turnTokens';
+import { partsOf, promptFor } from './promptParts';
 
-export interface SessionManagerDeps {
-  journal: JournalStore;
-  /** The words a reply or a thought grew by, as they arrive: for the open chat, ahead of the store (`Runtime.onStream`). */
-  onDelta?(delta: StreamDelta): void;
-  /**
-   * An agent changed files it may not (read only, or outside its copy) and Relay put them back or moved them: noted in
-   * Health, not said in the chat, where there is nothing for the owner to do about it (the owner, 2026-11-27).
-   */
-  guarded?(sessionId: string): void;
-  registry: ProcessRegistry;
-  clock: Clock;
-  log: RuntimeLog;
-  /** Makes the adapter for a session's runner. */
-  adapterFor(session: Session, sink: SessionSink): RunnerAdapter;
-  /**
-   * What a session is told once, ahead of its first turn: role instructions, rules, the knowledge
-   * index (brief, sections 8.3 and 12). Asked again only when the runner starts without the earlier
-   * conversation.
-   */
-  preambleFor?(session: Session): string | undefined;
-  /**
-   * The part of the preamble the owner edits (house rules and the agent's instructions): kept on the chat as a hash
-   * when sent, and a resumed chat whose instructions changed since is sent the new ones once.
-   */
-  instructionsFor?(session: Session): string | undefined;
-  /** For an agent working in a job's own copy of the project: the project folder the copy was made from. */
-  projectOf?(session: Session): string | undefined;
-  /**
-   * The new core (docs/plans/relay-core.md, rule 1): no agent writes in the project folder. `looksOnly` says a chat
-   * is held to read only because its folder is the project folder; `watch`, called before each of its replies,
-   * gives what puts back after it the files its own steps changed there (`runtime/core/seal.ts`).
-   */
-  projectFolder?: {
-    looksOnly(session: Session): boolean;
-    watch(session: Session, folder: string): Promise<((input: { before: string; files: FileChange[]; steps: string[] }) => Promise<{ back: string[]; left: FileChange[] }>) | undefined>;
-  };
-  mcpServersFor?(session: Session): McpServerSpec[];
-  /**
-   * What the session's agent file asks for: the model, effort and mode to run on, and whether the
-   * agent may only look. Applied when the runner is up, from the options the runner reports.
-   */
-  settingsFor?(session: Session): AgentSettings | undefined;
-  /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; round?: number; /** A builder's turn: `fix` is the small fixes after an approval. */ step?: 'build' | 'fix' }): SessionRoute | undefined;
-  /**
-   * Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order, the
-   * first option after the one it is on that has room (`tried`: options already cut off for this message, passed over).
-   */
-  nextRouteFor?(session: Session, tried?: { runner: string; model?: string }[]): NextRoute | undefined;
-  /** Where a chat runs when the owner picks another AI tool for it in its picker; nothing when that tool is not set up. */
-  routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
-  /** Told when a reply was cut off by a usage limit, so the figures can be read again at once. */
-  onUsageLimit?(session: Session): void;
-  /** Current reset time (epoch ms) for a runner kind's reached usage limit, if known: persisted in `runner.limited`. */
-  resetsAtFor?(runnerKind: string): number | null;
-  /** Told when a chat's agent is about to start an installed app, as its card is put in the chat (the window's toast). */
-  onHeadsUp?(input: { sessionId: string; app: string; text: string }): void;
-  /**
-   * 'auto' (the default): agents get on with the work. A chat starts in its runner's automatic mode
-   * unless its agent file names one, and a permission request that still arrives is allowed at once
-   * and recorded. 'ask': each request is a card for the user. Read-only agents are refused either way.
-   */
-  permissions?(): 'auto' | 'ask';
-  /** Reads what turns change from git. Without it, turns carry no edits. */
-  changes?: Changes;
-  /** Runs git for workspace checks. Defaults to the standard Node git runner. */
-  git?: GitRunner;
-  /**
-   * Something Relay has to say to a chat's agent at the start of its next prompt, once (what Relay left the owner in
-   * the project's chat): never a message of its own, and no reply is asked for.
-   */
-  asideFor?(session: Session): string | undefined;
-  /**
-   * The project as it stands, from its records (its roadmap and where each slice is), for an agent that is started
-   * fresh in a chat: said with its hand-over note, ahead of the first thing it reads.
-   */
-  stateFor?(session: Session): string | undefined;
-  /** After a restart, queued messages are sent when their chat is continued, instead of waiting for the user. */
-  continueAfterRestart?: boolean;
-  /** How long a stopped turn may take to return before its runner is closed. */
-  stopGraceMs?: number;
-  /**
-   * The other open records of the same question (`SliceQuestions.twins`): a slice's question is one question,
-   * however many cards show it, and answering one answers them all.
-   */
-  twinsOf?(sessionId: string, item: Item): { sessionId: string; item: Item }[];
-  /**
-   * Whether Relay can hold a chat on this AI tool to read only: it asks Relay before it writes, so a write can be
-   * refused. For standard `agy acp`, Relay isolates read-only chats via `--cli_dir_name relay-read-only`; otherwise
-   * falls back to checking Antigravity's settings file (`antigravitySettings.ts`).
-   * Left out: every tool can.
-   */
-  keepsReadOnly?(runnerKind: string, session?: Session): boolean;
-  /**
-   * The Relay home this is (`RELAY_HOME`, else ~/.relay), kept on every chat as its runner starts; and whether a chat
-   * is this home's: its AI tool's conversation is picked up again only then. A chat of another home's, in a store
-   * copied from it, starts a conversation of its own from Relay's notes: the other's is never sent to (2026-12-01).
-   * Left out: every chat is, and none is marked.
-   */
-  home?: {
-    home: string;
-    owns(session: Session): boolean;
-    /** Whether a folder is inside a copy of a project that another Relay home made: an agent is never started there. */
-    othersCopy?(folder: string): boolean;
-  };
-  /**
-   * The AI tool a chat's runner is started on now (`launchFor`'s, by the same reading of its agent): it differs from
-   * the chat's recorded one when its agent was moved to another tool since the chat was made. Left out: never moved.
-   */
-  launchKindFor?(session: Session): string | undefined;
-  /** Optional per-project staged uploads directory exposed to runners (`additionalDirectories`). */
-  uploadsDir?: string;
-  /**
-   * Antigravity's own folder (`~/.gemini/antigravity-cli`), where each conversation keeps its steps with their token
-   * counts (`brain/<runnerSessionId>/.system_generated/logs/transcript.jsonl`): read once as a reply settles, for what
-   * it cost when its AI tool reported nothing itself. Left out: the owner's own.
-   */
-  antigravityDir?: string;
-}
+export type { AgentSettings, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
+export { antigravityTurnTokens, tokensFromUsage } from './turnTokens';
 
-const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined);
-
-/**
- * A reply's token counts from what an AI tool sent: an ACP `usage` object (`inputTokens`, `outputTokens`,
- * `cachedReadTokens`), the same in snake case, or an update carrying one under `usage`. Nothing without input or output.
- */
-export function tokensFromUsage(value: unknown): TurnTokens | undefined {
-  if (typeof value !== 'object' || value === null) {
-    return undefined;
-  }
-  const usage = value as Record<string, unknown>;
-  if (typeof usage.usage === 'object' && usage.usage !== null) {
-    return tokensFromUsage(usage.usage);
-  }
-  const input = count(usage.inputTokens ?? usage.input_tokens);
-  const output = count(usage.outputTokens ?? usage.output_tokens);
-  if (input === undefined && output === undefined) {
-    return undefined;
-  }
-  const cacheRead = count(usage.cachedReadTokens ?? usage.cacheReadTokens ?? usage.cache_read_tokens ?? usage.cache_read_input_tokens) ?? 0;
-  return { input: input ?? 0, cacheRead, output: output ?? 0 };
-}
-
-/**
- * The tokens an Antigravity reply cost, from its conversation's `transcript.jsonl`: the sum over its model steps after
- * `after` (the last step already counted for the conversation). Not known (the first reply Relay sees of it), the
- * reply's steps are those after the conversation's last message from the owner. `last`: the newest step read.
- *
- * That fallback is approximate: a message steered into the running reply is a `USER_INPUT` step of its own, so on the
- * first reply Relay sees of a conversation (after Relay or its runner restarted) the steps before it are not counted.
- * Shape measured on agy 1.5.24's `transcript.jsonl` (2026-12-04): one JSON object per line with `step_index` and `type`
- * (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`), and on each model step top-level `input_tokens`, `cache_read_tokens`
- * and `output_tokens` (`cache_read_tokens` not part of `input_tokens`).
- */
-export function antigravityTurnTokens(text: string, after: number | undefined): { tokens: TurnTokens | undefined; last: number | undefined } {
-  const steps: { index: number; asked: boolean; tokens: TurnTokens | undefined }[] = [];
-  for (const line of text.split('\n')) {
-    if (!line.trim()) {
-      continue;
-    }
-    let step: Record<string, unknown>;
-    try {
-      step = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      continue; // (a line still being written)
-    }
-    const index = count(step.step_index);
-    if (index === undefined) {
-      continue;
-    }
-    steps.push({ index, asked: step.type === 'USER_INPUT', tokens: tokensFromUsage(step) });
-  }
-  const last = steps.reduce<number | undefined>((max, step) => (max === undefined || step.index > max ? step.index : max), undefined);
-  const from = after ?? [...steps].reverse().find((step) => step.asked)?.index ?? -1;
-  let tokens: TurnTokens | undefined;
-  for (const step of steps) {
-    if (step.index > from && step.tokens) {
-      tokens = { input: (tokens?.input ?? 0) + step.tokens.input, cacheRead: (tokens?.cacheRead ?? 0) + step.tokens.cacheRead, output: (tokens?.output ?? 0) + step.tokens.output };
-    }
-  }
-  return { tokens, last: last ?? after };
-}
-
-/** Where a chat runs when that is not simply its agent's own AI tool and model, and why. */
-export interface SessionRoute {
-  /** The AI tool, as the host names it. */
-  runner: string;
-  runnerKind: string;
-  model?: string;
-  effort?: string;
-  /** One sentence for the chat. */
-  why: string;
-  /** A few words for the agent's card. */
-  tag: string;
-  /** The builder's step Relay chose it for (`fix`: the small fixes after an approval), kept as the chat's route need. */
-  step?: 'build' | 'fix';
-}
-
-/** The next option for a chat a usage limit cut off: whether it is on the same AI tool, whether it has room, and what it ran out on. */
-export type NextRoute = SessionRoute & { sameTool: boolean; room?: boolean; from?: { runner: string; model?: string } };
-
-export interface AgentSettings {
-  model?: string;
-  effort?: string;
-  /** What the agent may do (see `Access`). Left out: Relay's own setting decides between auto and ask. */
-  access?: Access;
-  /** The older way to say `access: 'read'`. */
-  readOnly?: boolean;
-}
-
-export interface TurnEnded {
-  session: Session;
-  turn: Turn;
-}
-
-interface Live {
-  adapter: RunnerAdapter;
-  /** The turn the adapter is working on. */
-  turnId: string | undefined;
-  stopRequested: boolean;
-  /** The stop under way is an interruption: the user is redirecting the agent, not ending its work. */
-  steering?: boolean;
-  /** Set by a stop: queued turns wait until the user sends something or asks to continue. */
-  held: boolean;
-  /** The agent can look, but must not change anything. */
-  readOnly: boolean;
-  /** What the agent may do; every permission request is decided from this. */
-  access: Access;
-  /** The preamble has not reached this runner session yet. */
-  preambleDue: boolean;
-  /**
-   * Token counts its runner reported in a `usage_update` during the running turn: the newest is kept, and used only
-   * when the turn's end (the prompt response's `usage`, the per-turn figure) carries none.
-   */
-  tokens?: TurnTokens;
-  /** Its Antigravity conversation's last transcript step already counted in a reply's tokens (gone with the runner). */
-  antigravityStep?: number;
-  /** A reply the owner is not shown is under way (the hand-over note, asked for a fresh start): what it writes is kept unseen. */
-  quiet?: boolean;
-  /** Relay tried to start this agent fresh by itself and could not: not tried again by itself in this session of it. */
-  freshTried?: boolean;
-  /** Files it wrote in the project folder in its last reply, moved into its own copy: it is told at the start of its next prompt. */
-  wroteOutside?: { project: string; files: string[] };
-  pumping: Promise<void> | undefined;
-  closing: boolean;
-  /** The runner's process has ended. */
-  gone: boolean;
-  lastActivity: number;
-}
-
-/** How much of the project's state an agent started fresh is given at most; the rest it reads with its tools. */
-const STATE_CHARS = 8000;
 /** How much of a chat a hand-over note Relay writes from its records holds at most, and of any one message in it. */
 const NOTE_CHARS = 12000;
 const NOTE_ONE_CHARS = 1500;
@@ -302,27 +50,6 @@ export const HAND_OVER_ASK = [
 
 const delay = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms).unref());
 
-/**
- * The session layer (brief, section 8.3): opens sessions on runners, runs their turns one at a time,
- * queues what arrives mid-turn, passes questions and answers, and closes what it opened. Everything
- * it knows is in the journal; what it holds in memory is only the live connection to each runner.
- */
-function formatUploadBytes(bytes: number | undefined): string {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
-    return '';
-  }
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
 function normalizeFileRef(file: UploadedFileRef): UploadedFileRef {
   return {
     path: file.path,
@@ -333,77 +60,12 @@ function normalizeFileRef(file: UploadedFileRef): UploadedFileRef {
   };
 }
 
-/** What one message is, as the AI tool is sent it: its text (with who it is from), pictures and attached files. */
-function partsOf(payload: Record<string, unknown>): PromptPart[] {
-  const parts: PromptPart[] = [];
-  const from = typeof payload.from === 'string' ? `[Message from ${payload.from}]\n` : '';
-  parts.push({ type: 'text', text: `${from}${String(payload.text ?? '')}` });
-  for (const image of Array.isArray(payload.images) ? (payload.images as { mimeType: string; data: string }[]) : []) {
-    parts.push({ type: 'image', mimeType: image.mimeType, data: image.data });
-  }
-  const files = Array.isArray(payload.files) ? (payload.files as UploadedFileRef[]) : [];
-  // Staged uploads (uploadId present): emit metadata block ONLY — NEVER `{ type: 'file' }` / ACP resource_link,
-  // so runners never attempt to auto-inline large binaries (APKs) or private secret files into LLM context.
-  const staged = files.filter((file) => Boolean(file.uploadId));
-  const local = files.filter((file) => !file.uploadId);
-  if (staged.length) {
-    const lines = staged.map((file) => {
-      const details = [formatUploadBytes(file.size), file.sha256 ? `sha256 \`${file.sha256}\`` : ''].filter(Boolean).join(', ');
-      return `- \`${file.name}\`${details ? ` (${details})` : ''} — \`${file.path}\``;
-    });
-    parts.push({ type: 'text', text: `Uploaded file${staged.length === 1 ? '' : 's'} (staged outside git, mode 0600):\n${lines.join('\n')}` });
-  }
-  if (local.length) {
-    parts.push({ type: 'text', text: `Attached file${local.length === 1 ? '' : 's'} (read ${local.length === 1 ? 'it' : 'them'} from disk):\n${local.map((file) => `- ${file.path}`).join('\n')}` });
-    for (const file of local) {
-      parts.push({ type: 'file', path: file.path, name: file.name });
-    }
-  }
-  return parts;
-}
-
-/** The owner's answer to one of an agent's own questions: the option's id or their words; undefined when they skipped it. */
-export interface OwnAnswer {
-  question: Item;
-  answer: string | undefined;
-  files?: UploadedFileRef[];
-}
-
-/** What a chat is made from. */
-export interface OpenInput {
-  id?: string;
-  agentName: string;
-  runnerKind: string;
-  cwd: string;
-  worktreeId?: string | null;
-  parentSessionId?: string | null;
-  dispatchId?: string | null;
-  internal?: boolean;
-  differFromSession?: string;
-  secondOpinion?: boolean;
-  tier?: Tier;
-  round?: number;
-  /** A builder's turn: `fix` is the small fixes after an approval (the Fast tier, when the tiers are set). */
-  step?: 'build' | 'fix';
-  route?: SessionRoute;
-  lookOnly?: boolean;
-  mayChange?: boolean;
-  /** Folders outside `cwd` it may work in too, told to its AI tool each time it starts. */
-  folders?: string[];
-}
-
-/** One message to a chat, whatever it is from. */
-export interface SendInput {
-  source: TurnSource;
-  text: string;
-  from?: string;
-  images?: { mimeType: string; data: string }[];
-  files?: UploadedFileRef[];
-  /** The owner's answers this message carries, one per question (null: skipped), for the chat to show a line each. */
-  answers?: { question: string; answer: string | null }[];
-}
-
-export class SessionManager {
+/**
+ * The session layer (brief, section 8.3): opens sessions on runners, runs their turns one at a time,
+ * queues what arrives mid-turn, passes questions and answers, and closes what it opened. Everything
+ * it knows is in the journal; what it holds in memory is only the live connection to each runner.
+ */
+export class SessionManager implements SessionHost {
   private readonly live = new Map<string, Live>();
   private readonly turnListeners = new Set<(ended: TurnEnded) => void>();
   private readonly openListeners = new Set<(session: Session) => void>();
@@ -414,7 +76,7 @@ export class SessionManager {
   /** Sessions closed only to free memory: mail may start them again without the user. */
   private readonly retired = new Set<string>();
 
-  constructor(private readonly deps: SessionManagerDeps) {}
+  constructor(readonly deps: SessionManagerDeps) {}
 
   /** Called after every turn reaches its terminal state. Returns the function that stops listening. */
   onTurnEnded(listener: (ended: TurnEnded) => void): () => void {
@@ -1989,7 +1651,7 @@ export class SessionManager {
           }
         }
       }
-      await this.recordTokens(sessionId, live, next.id, end);
+      await recordTokens(this, sessionId, live, next.id, end);
       const final = this.finishTurn(sessionId, live, next, end);
       if (final.state === 'stopped') {
         continue;
@@ -2616,128 +2278,8 @@ export class SessionManager {
     log.warn('session.wrote_outside_copy', { sessionId, turnId, files: moved.length });
   }
 
-  private promptFor(sessionId: string, turn: Turn, live: Live): { parts: PromptPart[]; sentChars: number; preambleChars: number } {
-    const parts: PromptPart[] = [];
-    const session = this.deps.journal.getSession(sessionId) as Session;
-    const preamble = live.preambleDue ? this.deps.preambleFor?.(session) : undefined;
-    const changed = this.instructionsChanged(session, preamble !== undefined || live.preambleDue);
-    for (const item of this.deps.journal.listTurnItems(turn.id)) {
-      // (a steer the AI tool did not take is kept, unseen, and never sent)
-      if (item.kind !== 'user_message' || item.hidden) {
-        continue;
-      }
-      // (its pictures read back from their files: the AI tool is sent the message whole)
-      parts.push(...partsOf(this.deps.journal.full(item).payload));
-    }
-    // (what Relay has to say beside the message: only ahead of the owner's own words, and not with the preamble, which says it all)
-    const aside = !preamble && turn.source === 'user' ? this.deps.asideFor?.(session) : undefined;
-    if (aside) {
-      parts.unshift({ type: 'text', text: aside });
-    }
-    // A fresh start of this chat's agent: the hand-over note the one before it left, and the project as it stands,
-    // right after what every agent is told first. (Said again whenever the agent starts with no memory of the chat.)
-    const brief = preamble !== undefined || live.preambleDue ? this.briefFor(session) : undefined;
-    if (brief) {
-      parts.unshift({ type: 'text', text: brief });
-    }
-    if (preamble) {
-      parts.unshift({ type: 'text', text: preamble });
-    } else if (changed) {
-      parts.unshift({ type: 'text', text: `<instructions-changed>\nYour instructions changed: these replace the ones you were given when this conversation started.\n\n${changed}\n</instructions-changed>` });
-    }
-    // (said once, at the start of the next prompt: no reply of its own is asked for)
-    if (live.wroteOutside) {
-      const { project, files } = live.wroteOutside;
-      parts.unshift({ type: 'text', text: `[From Relay] In your last reply you wrote ${files.join(', ')} in the project folder (${project}). You work in your own copy of the project, ${session.cwd}: write only there, and give tools paths inside it. Relay moved what you wrote into your copy, and put the project folder back as it was.` });
-      live.wroteOutside = undefined;
-    }
-    const sentChars = parts.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0);
-    return { parts, sentChars, preambleChars: (preamble?.length ?? 0) + (brief?.length ?? 0) };
-  }
-
-  /**
-   * Keeps on the chat a hash of the instructions its agent was given. A chat sent the whole preamble (`fresh`) just
-   * records it; a resumed one whose instructions differ from what it was given is sent the new ones, once.
-   * (A chat from before the hash was kept records it and is sent nothing.)
-   */
-  private instructionsChanged(session: Session, fresh: boolean): string | undefined {
-    if (!this.deps.instructionsFor || this.deps.journal.isInternal(session.id)) {
-      return undefined;
-    }
-    const now = this.deps.instructionsFor(session) ?? '';
-    const hash = createHash('sha256').update(now).digest('hex').slice(0, 16);
-    const given = session.runner?.instructionsHash;
-    if (given === hash) {
-      return undefined;
-    }
-    this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), instructionsHash: hash } });
-    return !fresh && typeof given === 'string' && now.trim() ? now : undefined;
-  }
-
-  /** What an agent started fresh in a chat is told of what came before: the hand-over note, and the project's state. */
-  private briefFor(session: Session): string | undefined {
-    const handover = session.runner?.handover as { note?: unknown } | undefined;
-    if (!handover || typeof handover.note !== 'string' || !handover.note.trim()) {
-      return undefined;
-    }
-    const state = this.deps.stateFor?.(session)?.trim();
-    return [
-      '<fresh-start>',
-      `You are carrying on a conversation with the user that is already under way, from a fresh start: the agent before you in this chat (the same role as you) ${(handover as { from?: unknown }).from === 'records' ? 'could not carry on, and Relay wrote you the hand-over note below from its records of the chat' : 'was running out of room, and wrote you the hand-over note below'}. Everything said earlier is still in the chat for the user to read. You can read it back with the chat_history tool: by words, or the last messages before the fresh start. When the user refers to something said earlier, look it up; never ask them to repeat themselves.`,
-      'Knowledge packs you were given before went with the old conversation: read one again with knowledge_get and again: true when you need it.',
-      '',
-      '<hand-over-note>',
-      handover.note.trim(),
-      '</hand-over-note>',
-      ...(state ? ['', '<project-state>', 'The project as it stands now, from Relay\'s records (newer than the note where they differ):', state.length > STATE_CHARS ? `${state.slice(0, STATE_CHARS)}\n… (cut: read the rest with roadmap_status)` : state, '</project-state>'] : []),
-      '</fresh-start>',
-    ].join('\n');
-  }
-
-  /**
-   * Records what a reply cost in tokens, once, as it settles: what its runner reported during it or with its end, else
-   * (Antigravity, which reports none) one read of its conversation's transcript. Nothing is polled, and a reply
-   * nothing can be learned of keeps none (its columns stay null).
-   */
-  private async recordTokens(sessionId: string, live: Live, turnId: string, end: TurnEnd): Promise<void> {
-    try {
-      const tokens = tokensFromUsage(end.usage) ?? live.tokens ?? (await this.antigravityTokens(sessionId, live));
-      if (tokens) {
-        this.deps.journal.setTurnTokens(turnId, tokens);
-      }
-    } catch (error) {
-      this.deps.log.warn('turn.tokens_unread', { sessionId, turnId, error: error instanceof Error ? error.message : String(error) });
-    }
-  }
-
-  /**
-   * Read from `<antigravity-cli>/brain/<conversation>/…/transcript.jsonl`, or the same under `relay-read-only` (the
-   * read-only chats' `--cli_dir_name`). An Antigravity started with another `--cli_dir_name` keeps its transcripts
-   * elsewhere: its replies record no tokens.
-   */
-  private async antigravityTokens(sessionId: string, live: Live): Promise<TurnTokens | undefined> {
-    const session = this.deps.journal.getSession(sessionId);
-    const conversation = session?.runnerSessionId;
-    if (session?.runnerKind !== 'antigravity' || !conversation || !/^[\w-]+$/.test(conversation)) {
-      return undefined;
-    }
-    const root = this.deps.antigravityDir ?? path.join(os.homedir(), '.gemini', 'antigravity-cli');
-    const where = path.join('brain', conversation, '.system_generated', 'logs', 'transcript.jsonl');
-    let text: string | undefined;
-    for (const file of [path.join(root, where), path.join(root, 'relay-read-only', where)]) {
-      text = await fs.promises.readFile(file, 'utf8').catch(() => undefined);
-      if (text !== undefined) {
-        break;
-      }
-    }
-    if (text === undefined) {
-      return undefined;
-    }
-    const read = antigravityTurnTokens(text, live.antigravityStep);
-    if (read.last !== undefined) {
-      live.antigravityStep = read.last;
-    }
-    return read.tokens;
+  private promptFor(sessionId: string, turn: Turn, live: Live): ReturnType<typeof promptFor> {
+    return promptFor(this, sessionId, turn, live);
   }
 
   private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): TurnEnd {
