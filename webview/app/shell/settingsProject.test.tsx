@@ -1,8 +1,11 @@
 // Project Settings: General, Approvals, Tests and Logs.
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { Bridge } from '../bridge';
 import { registerHostAdapter } from '../hostAdapter';
 import { ClockProvider } from '../ui';
 import {
@@ -456,5 +459,172 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     assert.ok(container.textContent.includes('[info] proj-2 log'));
     assert.ok(!container.textContent.includes('[info] proj-1 log'));
     assert.ok(fetchUrls.some((u) => u.includes('/api/logs?source=project&lines=250&projectId=proj-2')));
+  });
+});
+
+suite('Project Settings (Approach B): hairline field rows, disclosures and a phone-sized tab bar', () => {
+  let dom: FakeDom;
+  let container: FakeNode;
+  let root: Root;
+
+  setup(() => {
+    ({ dom, container, root } = mountFakeRoot());
+  });
+
+  teardown(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    registerHostAdapter(null);
+    dom.restore();
+  });
+
+  const render = async (bridge: Bridge, activeTab: ProjectSettingsTab, onRemove: () => void = noop) => {
+    await act(async () => {
+      root.render(
+        <ClockProvider>
+          <ProjectSettingsSection bridge={bridge} setup={undefined} core={sampleCore} now={NOW} projectId="proj-1" activeTab={activeTab} onSetupFix={noop} onSetupHide={noop} onRemove={onRemove} />
+        </ClockProvider>,
+      );
+      await flushMicrotasks();
+    });
+  };
+  const fields = () => container.findAll((node) => /\bps-field\b/.test(node.getAttribute('class') ?? ''));
+  const fieldNamed = (name: string) => fields().find((node) => node.findAll((b) => b.tagName?.toLowerCase() === 'b' && b.textContent === name).length > 0);
+  const buttonIn = (node: FakeNode, label: string) => node.findAll((b) => b.tagName?.toLowerCase() === 'button' && b.textContent === label)[0];
+
+  test('General: one hairline field row a setting; what the new core does and Remove wait behind disclosures, and Remove still removes', async () => {
+    setElectronAdapter();
+    let removed = 0;
+    const sets: Record<string, unknown>[] = [];
+    const bridge = createBridge({
+      'host.app.get': () => ({ startAtLogin: true, notify: true, newCore: true }),
+      'host.app.set': (change: Record<string, unknown>) => (sets.push(change), {}),
+    });
+    await render(bridge, 'general', () => {
+      removed += 1;
+    });
+    assert.equal(container.findAll((node) => (node.getAttribute('class') ?? '').split(' ').includes('ps-fields')).length, 1);
+    assert.equal(container.findAll((node) => (node.getAttribute('class') ?? '').includes('k-settings')).length, 0, 'no boxed kit settings group');
+    const core = fieldNamed('Relay’s new core');
+    assert.ok(core, 'the new core is a field row');
+    assert.match(core.getAttribute('class') ?? '', /^field ps-field$/);
+    const ready = fields().find((node) => node.textContent.includes('Ready to build'));
+    assert.ok(ready, 'Ready to build is a field row');
+    assert.ok(buttonIn(ready, 'Check again'), 'and holds its own Check again');
+
+    // (the long help is folded away until asked for)
+    assert.ok(!container.textContent.includes('only Relay’s merge writes to the project folder'));
+    await act(async () => {
+      click(buttonIn(core, 'What it does'));
+    });
+    assert.ok(container.textContent.includes('only Relay’s merge writes to the project folder'));
+
+    // (the switch still saves only newCore)
+    const coreSwitch = core.findAll((node) => node.getAttribute('role') === 'switch')[0];
+    await act(async () => {
+      click(coreSwitch);
+      await flushMicrotasks();
+    });
+    assert.deepEqual(sets, [{ newCore: false }]);
+
+    // (Remove is rare: hidden behind Show, then the same drawer opens)
+    const remove = fieldNamed('Remove this project from Relay');
+    assert.ok(remove);
+    assert.equal(buttonIn(remove, 'Remove…'), undefined);
+    await act(async () => {
+      click(buttonIn(remove, 'Show'));
+    });
+    const removeButton = buttonIn(remove, 'Remove…');
+    assert.ok(removeButton);
+    assert.match(removeButton.getAttribute('class') ?? '', /k-btn-danger/);
+    assert.ok(buttonIn(remove, 'Hide'));
+    await act(async () => {
+      click(removeButton);
+      await flushMicrotasks();
+    });
+    assert.equal(removed, 1);
+  });
+
+  test('Approvals: field rows whose switches save as before, and what you have allowed folded behind Show', async () => {
+    setElectronAdapter();
+    const sets: Record<string, unknown>[] = [];
+    const removed: unknown[] = [];
+    const bridge = {
+      ...createBridge({
+        'host.release.settings': () => ({ byItself: false, pullRequests: false, recipe: 'Tag the version and push', proved: '', saved: { kind: 'tag' }, suggestion: null }),
+        'host.release.set': (change: Record<string, unknown>) => (sets.push(change), {}),
+      }),
+      peekView: () => ({ answers: [{ key: 'gh', label: 'Run gh pr create', value: 'allow' }] }),
+      request: async (name: string, params: unknown) => (removed.push([name, params]), { ok: true, value: {} }),
+    } as unknown as Bridge;
+    await render(bridge, 'approvals');
+    for (const name of ['Release by itself', 'Open pull requests instead of merging', 'How this project is released', 'Things you have allowed']) {
+      assert.ok(fieldNamed(name), `${name} is a field row`);
+    }
+    const release = fieldNamed('Release by itself')!;
+    await act(async () => {
+      click(release.findAll((node) => node.getAttribute('role') === 'switch')[0]);
+      await flushMicrotasks();
+    });
+    assert.deepEqual(sets, [{ byItself: true }]);
+
+    const allowed = fieldNamed('Things you have allowed')!;
+    assert.ok(!allowed.textContent.includes('Run gh pr create'));
+    await act(async () => {
+      click(buttonIn(allowed, 'Show 1'));
+    });
+    assert.ok(allowed.textContent.includes('Run gh pr create'));
+    await act(async () => {
+      click(buttonIn(allowed, 'Remove'));
+      await flushMicrotasks();
+    });
+    assert.deepEqual(removed, [['answers.remove', { key: 'gh' }]]);
+  });
+
+  test('Tests: field rows, the bar across its column, and what happens over the budget behind a disclosure', async () => {
+    setElectronAdapter();
+    const bridge = createBridge({ 'host.tests.get': () => ({ last: null, budgetMinutes: 3, command: 'npm test', over: false }) });
+    await render(bridge, 'tests');
+    for (const name of ['Test command', 'Full test run: not timed yet, of 3 min', 'Time budget for the full run']) {
+      assert.ok(fieldNamed(name), `${name} is a field row`);
+    }
+    const budget = fieldNamed('Time budget for the full run')!;
+    assert.ok(!budget.textContent.includes('files a Side Request'));
+    await act(async () => {
+      click(buttonIn(budget, 'What happens over it'));
+    });
+    assert.ok(budget.textContent.includes('files a Side Request'));
+  });
+
+  test('Logs: the project log viewer stays as it is, inside the page whose tab bar wraps', async () => {
+    setWebAdapter(true);
+    (globalThis as any).fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, lines: ['[info] a log line'], projectName: 'demo' }) });
+    await render(createBridge(), 'logs');
+    const page = container.findAll((node) => (node.getAttribute('class') ?? '').split(' ').includes('ps-page'))[0];
+    assert.ok(page, 'the logs tab renders inside ps-page');
+    assert.ok(page.findAll((node) => node.getAttribute('class') === 'k-tabs').length > 0, 'with its tab bar');
+    assert.ok(page.textContent.includes('[info] a log line'));
+  });
+
+  test('the stylesheet: a 220px name column on a desktop, one column and 44px touch targets on a phone, a tab bar that wraps', () => {
+    const css = fs.readFileSync(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'webview', 'app', 'app.css'), 'utf8');
+    const block = (selector: string, from = 0) => {
+      const at = css.indexOf(`${selector} {`, from);
+      assert.ok(at >= 0, `${selector} has a rule`);
+      return css.slice(at, css.indexOf('}', at));
+    };
+    assert.match(block('.field.ps-field'), /grid-template-columns: 220px minmax\(0, 1fr\);[\s\S]*border-bottom: 1px solid var\(--k-line\)/);
+    assert.match(block('.ps-page .k-tabs'), /flex-wrap: wrap;/);
+    const phone = css.indexOf('@media (max-width: 899px) {', css.indexOf('Project Settings (Approach B)'));
+    assert.ok(phone > 0);
+    assert.match(block('  .field.ps-field', phone), /grid-template-columns: minmax\(0, 1fr\);/);
+    assert.match(css.slice(phone), /\.ps-page \.k-tab,[\s\S]*?min-height: 44px;/);
+    assert.match(block('.sf-mobile .field.ps-field'), /grid-template-columns: minmax\(0, 1fr\);/);
+    assert.match(css, /\.sf-mobile \.ps-page \.k-tab,[\s\S]*?min-height: 44px;/);
+    // (only tokens: no corner or text size written by hand in the new block)
+    const ours = css.slice(css.indexOf('Project Settings (Approach B)'));
+    assert.doesNotMatch(ours, /font-size: (?!var\(--k-)/);
+    assert.doesNotMatch(ours, /border-radius:/);
   });
 });

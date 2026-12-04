@@ -7423,3 +7423,133 @@ body.vscode-high-contrast .gg-l1 {
 .sf-mobile .sd-details .k-btn {
   min-height: 44px;
 }
+
+/* ── Project Settings (Approach B): hairline field rows, secondary detail behind disclosures, a tab bar that wraps ── */
+/* (the page wrapper lays nothing out itself: it only scopes the look below) */
+.ps-page {
+  display: contents;
+}
+.ps-page .rl-narrowcol {
+  max-width: 760px;
+  min-width: 0;
+}
+.ps-page .k-tabs {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ps-fields {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-top: 1px solid var(--k-line);
+}
+/* (one setting a row: its name and a short line of help in a 220px column, its control beside it) */
+.field.ps-field {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: var(--k-s-2) var(--k-s-4);
+  align-items: start;
+  padding: var(--k-s-4) 0;
+  border-bottom: 1px solid var(--k-line);
+  min-width: 0;
+}
+.ps-field > * {
+  grid-column: 2;
+  min-width: 0;
+}
+.ps-field > .fl {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ps-field .fl b {
+  display: block;
+  font-weight: 500;
+}
+.ps-field .fl span {
+  display: block;
+  margin-top: 2px;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.ps-ctl {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--k-s-1);
+  min-width: 0;
+}
+.ps-field .k-line {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ps-field code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ps-field .k-bar {
+  width: 100%;
+}
+/* (what a disclosure unfolds: quieter text, and the rare action under it) */
+.ps-more {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  margin: 0;
+  max-width: 60ch;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.ps-more p {
+  margin: 0;
+}
+.ps-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border-top: 1px solid var(--k-line);
+}
+.ps-item {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  min-width: 0;
+  padding: var(--k-s-1) 0;
+  border-bottom: 1px solid var(--k-line);
+  overflow-wrap: anywhere;
+}
+/* (on a phone: one column, and every tab, button and disclosure at least 44px tall) */
+@media (max-width: 899px) {
+  .field.ps-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ps-field > *,
+  .ps-field > .fl {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .ps-page .k-tab,
+  .ps-field .k-btn,
+  .ps-field .k-disc,
+  .ps-field .k-select-btn,
+  .ps-field .k-input {
+    min-height: 44px;
+  }
+}
+.sf-mobile .field.ps-field {
+  grid-template-columns: minmax(0, 1fr);
+}
+.sf-mobile .ps-field > *,
+.sf-mobile .ps-field > .fl {
+  grid-column: 1;
+  grid-row: auto;
+}
+.sf-mobile .ps-page .k-tab,
+.sf-mobile .ps-field .k-btn,
+.sf-mobile .ps-field .k-disc,
+.sf-mobile .ps-field .k-select-btn,
+.sf-mobile .ps-field .k-input {
+  min-height: 44px;
+}

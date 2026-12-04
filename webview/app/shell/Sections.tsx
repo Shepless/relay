@@ -221,20 +221,42 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
  * as one row under "Relay's new core". Its words are THE sentence (`readySaid`), which Relay's note in the project's
  * chat is made from too; what can be done about it is beside it. Nothing is shown while the new core is off.
  */
-export function ReadyRow({ core, now, onDo }: { core: CoreView | undefined; now: number; onDo(what: 'run' | 'fix'): void }) {
+export function ReadyRow({ core, now, onDo, field }: { core: CoreView | undefined; now: number; onDo(what: 'run' | 'fix'): void; /** As a hairline `field` row (Project Settings, Approach B) rather than a kit setting. */ field?: boolean }) {
   const ready = readySaid(core, now);
   if (!ready) {
     return null;
   }
+  const Each = field ? FieldRow : Setting;
   return (
-    <Setting name={ready.head} help={ready.rest || undefined}>
+    <Each name={ready.head} help={ready.rest || undefined}>
       <div className="k-line">
         {ready.working ? <Spinner label="Checking" /> : null}
         {ready.state === 'not_ready' && !ready.working ? <Button onClick={() => onDo('fix')}>Ask Lead to fix it</Button> : null}
         {ready.state !== 'checking' && !ready.working ? <Button onClick={() => onDo('run')}>Check again</Button> : null}
       </div>
-    </Setting>
+    </Each>
   );
+}
+
+/**
+ * Project Settings (Approach B): one hairline row a setting, its name and a short line of help in a 220px column
+ * beside its control; one column on a phone. Longer help and rare actions go behind a `Disclosure` under the control.
+ */
+function FieldRow({ name, help, children }: { name: string; help?: string; children?: ReactNode }) {
+  return (
+    <div className="field ps-field">
+      <div className="fl">
+        <b>{name}</b>
+        {help ? <span>{help}</span> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** The rows of a Project Settings tab, edge to edge between hairlines. */
+function FieldRows({ children }: { children: ReactNode }) {
+  return <div className="ps-fields">{children}</div>;
 }
 
 /** Settings: what is left to set up in this project and what Relay noticed about itself, and what the owner has allowed. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
@@ -545,8 +567,8 @@ function StagedUploadsRow({ projectId, now }: { projectId: string; now: number }
         : `${count} staged file${count === 1 ? '' : 's'} (${formatBytes(totalBytes)}). Kept for 14 days or until deleted.`;
 
   return (
-    <>
-      <Setting name="Staged uploads" help={help}>
+    <FieldRow name="Staged uploads" help={help}>
+      <div className="ps-ctl">
         <div className="k-line">
           {count > 0 ? (
             <>
@@ -559,26 +581,26 @@ function StagedUploadsRow({ projectId, now }: { projectId: string; now: number }
             </>
           ) : null}
         </div>
-      </Setting>
-      {expanded && files && files.length > 0 ? (
-        <div className="rl-up-mgr">
-          {files.map((file) => (
-            <div key={file.uploadId} className="rl-up-mgr-row">
-              <span className="rl-up-name" title={file.path}>
-                {file.name}
-              </span>
-              <span className="k-grow" />
-              <span className="rl-muted rl-up-mgr-meta">
-                {formatBytes(file.size)} · {agoOf(file.createdAt, now)}
-              </span>
-              <Button variant="quiet" size="sm" disabled={busyId !== null} onClick={() => void removeOne(file.uploadId)}>
-                {busyId === file.uploadId ? 'Deleting…' : 'Delete'}
-              </Button>
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </>
+        {expanded && files && files.length > 0 ? (
+          <div className="rl-up-mgr">
+            {files.map((file) => (
+              <div key={file.uploadId} className="rl-up-mgr-row">
+                <span className="rl-up-name" title={file.path}>
+                  {file.name}
+                </span>
+                <span className="k-grow" />
+                <span className="rl-muted rl-up-mgr-meta">
+                  {formatBytes(file.size)} · {agoOf(file.createdAt, now)}
+                </span>
+                <Button variant="quiet" size="sm" disabled={busyId !== null} onClick={() => void removeOne(file.uploadId)}>
+                  {busyId === file.uploadId ? 'Deleting…' : 'Delete'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </FieldRow>
   );
 }
 
@@ -1324,16 +1346,33 @@ function ProjectGeneralRows({ core, now, projectId, usesBrowserFileUpload, appPr
     <>
       {appPrefs && typeof appPrefs.newCore === 'boolean' ? (
         // (for this project only: docs/plans/relay-core.md. Off, the project is built and merged as before)
-        <Setting name="Relay’s new core" help="For this project. On: every change is built in a copy, only Relay’s merge writes to the project folder, and nothing is built until the project installs and its tests run in a fresh copy.">
-          <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={onToggleNewCore} />
-        </Setting>
+        <FieldRow name="Relay’s new core" help="For this project only">
+          <div className="ps-ctl">
+            <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={onToggleNewCore} />
+            <Disclosure label="What it does">
+              <p className="ps-more">On: every change is built in a copy, only Relay’s merge writes to the project folder, and nothing is built until the project installs and its tests run in a fresh copy.</p>
+            </Disclosure>
+          </div>
+        </FieldRow>
       ) : null}
-      {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={onBaseline} /> : null}
+      {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={onBaseline} field /> : null}
       {usesBrowserFileUpload && projectId ? <StagedUploadsRow key={projectId} projectId={projectId} now={now} /> : null}
       {appPrefs && onRemove ? (
-        <Setting name="Remove this project from Relay" help="Its folder isn’t touched, and its chats, roadmap and records are kept: adding the folder again brings them back.">
-          <Button onClick={onRemove}>Remove…</Button>
-        </Setting>
+        // (rare, and it cannot be undone from here: the button waits behind Show)
+        <FieldRow name="Remove this project from Relay" help="Rare. Its folder isn’t touched">
+          <div className="ps-ctl">
+            <Disclosure label="Show" openLabel="Hide">
+              <div className="ps-more">
+                <p>Its chats, roadmap and records are kept: adding the folder again brings them back.</p>
+                <div className="k-line">
+                  <Button variant="danger" onClick={onRemove}>
+                    Remove…
+                  </Button>
+                </div>
+              </div>
+            </Disclosure>
+          </div>
+        </FieldRow>
       ) : null}
     </>
   );
@@ -1433,17 +1472,17 @@ function ApprovalsTab({ bridge, initialApprovals }: { bridge: Bridge; initialApp
   // What the tables are made from: read when its tab is opened, and again as things change
   const data = useView<{ answers: RuntimeResult<'answers.list'> }>(bridge, 'settingsTables');
   return (
-    <div className="k-stack rl-narrowcol">
+    <div className="k-stack rl-narrowcol ps-tab">
       {/* (each setting one row, as in General: the help says what the switch means) */}
       {leaving ? (
-        <Settings>
-          <Setting name="Release by itself" help={leaving.byItself ? 'A milestone is released as soon as its last slice is merged. Relay tells you afterwards, in the project’s chat.' : 'A finished milestone is ready to release, and waits for your go under Needs you.'}>
+        <FieldRows>
+          <FieldRow name="Release by itself" help={leaving.byItself ? 'A milestone is released as soon as its last slice is merged. Relay tells you afterwards, in the project’s chat.' : 'A finished milestone is ready to release, and waits for your go under Needs you.'}>
             <Switch label="Release by itself" on={leaving.byItself} onChange={(on) => setLeave({ byItself: on })} />
-          </Setting>
-          <Setting name="Open pull requests instead of merging" help={leavingSaid.pullRequests ?? (leaving.pullRequests ? 'A slice that passed its tests and its check is put up as a pull request. The project’s own checks decide the merge; Relay watches it.' : 'A slice that passed its tests and its check is merged by Relay.')}>
+          </FieldRow>
+          <FieldRow name="Open pull requests instead of merging" help={leavingSaid.pullRequests ?? (leaving.pullRequests ? 'A slice that passed its tests and its check is put up as a pull request. The project’s own checks decide the merge; Relay watches it.' : 'A slice that passed its tests and its check is merged by Relay.')}>
             <Switch label="Open pull requests instead of merging" on={leaving.pullRequests} onChange={(on) => setLeave({ pullRequests: on })} />
-          </Setting>
-          <Setting name="How this project is released" help={leavingSaid.recipe ?? (leaving.recipe ? `Now: ${leaving.recipe}.${leaving.proved ? ` ${leaving.proved}` : ''}` : 'Not said yet. Relay asks in the project’s chat when a milestone is finished.')}>
+          </FieldRow>
+          <FieldRow name="How this project is released" help={leavingSaid.recipe ?? (leaving.recipe ? `Now: ${leaving.recipe}.${leaving.proved ? ` ${leaving.proved}` : ''}` : 'Not said yet. Relay asks in the project’s chat when a milestone is finished.')}>
             <Select
               label="How this project is released"
               value=""
@@ -1468,9 +1507,9 @@ function ApprovalsTab({ bridge, initialApprovals }: { bridge: Bridge; initialApp
                 { value: 'releaseNone', label: 'This project is not released' },
               ]}
             />
-          </Setting>
+          </FieldRow>
           {savedRegistry && !editingRegistry ? (
-            <Setting
+            <FieldRow
               name="Local Docker registry"
               help={`Builds ${savedRegistry.dockerfile || 'Dockerfile'} and pushes ${savedRegistry.registry}/${savedRegistry.image} (+ :latest) with a git tag backup.`}
             >
@@ -1480,10 +1519,10 @@ function ApprovalsTab({ bridge, initialApprovals }: { bridge: Bridge; initialApp
                   Edit
                 </Button>
               </div>
-            </Setting>
+            </FieldRow>
           ) : null}
           {editingRegistry ? (
-            <Setting
+            <FieldRow
               name="Local Docker registry"
               help={registryError ?? 'Builds the Dockerfile, tags and pushes git backup, and pushes :<version> and :latest to the local registry.'}
             >
@@ -1510,27 +1549,37 @@ function ApprovalsTab({ bridge, initialApprovals }: { bridge: Bridge; initialApp
                   </Button>
                 </div>
               </div>
-            </Setting>
+            </FieldRow>
           ) : null}
-        </Settings>
+        </FieldRows>
       ) : null}
-      <Label end={<b>{data?.answers.length || ''}</b>}>Things you have allowed</Label>
-      <p className="rl-muted">Allowed once for this workspace, so Relay does not ask each time. Remove one and it asks again next time.</p>
-      {data?.answers.length ? (
-        <div className="rl-rows">
-          {data.answers.map((answer) => (
-            <div key={answer.key} className="rl-rowline">
-              <span className="k-grow">{answer.label}</span>
-              <span className="k-chip k-chip-quiet">{answer.value === 'allow' ? 'Allowed' : answer.value}</span>
-              <Button variant="link" onClick={() => void bridge.request('answers.remove', { key: answer.key })}>
-                Remove
-              </Button>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <Empty>{data === undefined ? 'Reading…' : 'Nothing yet.'}</Empty>
-      )}
+      {/* (rarely looked at: what the owner has allowed, behind a disclosure; each can be removed) */}
+      <FieldRows>
+        <FieldRow name="Things you have allowed" help="Allowed once for this workspace, so Relay does not ask each time">
+          <div className="ps-ctl">
+            {data === undefined ? (
+              <Empty>Reading…</Empty>
+            ) : !data.answers.length ? (
+              <span className="rl-muted">Nothing yet.</span>
+            ) : (
+              <Disclosure label={`Show ${data.answers.length}`} openLabel="Hide">
+                <p className="ps-more rl-muted">Remove one and Relay asks again next time.</p>
+                <div className="ps-list">
+                  {data.answers.map((answer) => (
+                    <div key={answer.key} className="ps-item">
+                      <span className="k-grow">{answer.label}</span>
+                      <span className="k-chip k-chip-quiet">{answer.value === 'allow' ? 'Allowed' : answer.value}</span>
+                      <Button variant="link" onClick={() => void bridge.request('answers.remove', { key: answer.key })}>
+                        Remove
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </Disclosure>
+            )}
+          </div>
+        </FieldRow>
+      </FieldRows>
     </div>
   );
 }
@@ -1610,7 +1659,8 @@ export function ProjectSettingsSection({
   const hasGeneralRows = showNewCore || showReady || showUploads || showRemove;
 
   return (
-    <>
+    // (Approach B: hairline field rows; `ps-page` lays out nothing itself, it scopes the rows' and the tab bar's look)
+    <div className="ps-page">
       <PageTitle>Project Settings</PageTitle>
       {hasSetupTodo ? (
         <div className="k-stack rl-narrowcol">
@@ -1619,13 +1669,13 @@ export function ProjectSettingsSection({
       ) : null}
       <Tabs<ProjectSettingsTab> label="Project Settings" tabs={visibleTabs.map(([id, label]) => ({ id, label }))} value={currentTab} onChange={selectTab} />
       {currentTab === 'general' ? (
-        <div className="rl-narrowcol">
+        <div className="rl-narrowcol ps-tab">
           {appPrefs === undefined && !hasGeneralRows ? (
             <Empty>Reading…</Empty>
           ) : !hasGeneralRows ? (
             <Empty>No project-specific general settings here.</Empty>
           ) : (
-            <Settings>
+            <FieldRows>
               <ProjectGeneralRows
                 core={core}
                 now={now}
@@ -1636,7 +1686,7 @@ export function ProjectSettingsSection({
                 onBaseline={baseline}
                 onRemove={onRemove}
               />
-            </Settings>
+            </FieldRows>
           )}
           <Feedback said={feedback.said} />
         </div>
@@ -1647,7 +1697,7 @@ export function ProjectSettingsSection({
       ) : currentTab === 'logs' && caps.hasServerLogs && projectId ? (
         <ServerLogsTab key={projectId} projectId={projectId} fixedSource="project" />
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -1807,6 +1857,7 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
           {!caps.hasServerStatus && theme === undefined && !appPrefs ? (
             <Empty>Reading…</Empty>
           ) : (
+            <>
             <Settings>
               <GlobalGeneralRows
                 hasServerStatus={caps.hasServerStatus}
@@ -1815,17 +1866,23 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
                 onChooseTheme={(value) => void chooseTheme(value)}
                 onTogglePref={(key, on) => void choosePref(key, on)}
               />
-              <ProjectGeneralRows
-                core={core}
-                now={now}
-                projectId={projectId}
-                usesBrowserFileUpload={caps.usesBrowserFileUpload}
-                appPrefs={appPrefs}
-                onToggleNewCore={(on) => void choosePref('newCore', on)}
-                onBaseline={baseline}
-                onRemove={onRemove}
-              />
             </Settings>
+            {/* (the project's rows are hairline field rows: kept out of the kit box so each look stays whole) */}
+            <div className="ps-page">
+              <FieldRows>
+                <ProjectGeneralRows
+                  core={core}
+                  now={now}
+                  projectId={projectId}
+                  usesBrowserFileUpload={caps.usesBrowserFileUpload}
+                  appPrefs={appPrefs}
+                  onToggleNewCore={(on) => void choosePref('newCore', on)}
+                  onBaseline={baseline}
+                  onRemove={onRemove}
+                />
+              </FieldRows>
+            </div>
+            </>
           )}
           <Feedback said={feedback.said} />
         </div>
@@ -1914,9 +1971,9 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
   const says = took !== null ? `${lengthOf(took)} of ${budget} min` : `not timed yet, of ${budget} min`;
   const counts = last && last.passed !== null ? `: ${last.passed} passed${last.failed ? `, ${last.failed} failed` : ''}` : '';
   return (
-    <div className="k-stack rl-narrowcol">
-      <Settings>
-        <Setting
+    <div className="k-stack rl-narrowcol ps-tab">
+      <FieldRows>
+        <FieldRow
           name="Test command"
           help={tests?.command ? `Runs before each slice merges: ${tests.command}` : 'Relay knows no command that runs this project’s tests yet.'}
         >
@@ -1961,22 +2018,27 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
               </Button>
             </div>
           )}
-        </Setting>
-        <Setting
+        </FieldRow>
+        <FieldRow
           name={`Full test run: ${says}`}
           help={`Timed by Relay when nothing is being built, at most once a day and after each milestone is done.${last ? ` Last timed ${agoOf(last.startedAt, now)}, with ${last.command}${counts}.` : tests?.command ? ` It runs ${tests.command}.` : ' Relay knows no command that runs this project’s tests.'}`}
         >
           <Bar value={took ?? 0} of={budget * 60_000} tone={tests?.over ? 'bad' : undefined} says={says} />
-        </Setting>
-        <Setting name="Time budget for the full run" help="Over it, Relay files a Side Request by itself to bring the run back under: duplicates merged, the slowest made faster, tests that prove nothing new removed.">
-          <Select
-            label="Time budget for the full run"
-            value={String(budget)}
-            onChange={(value) => void set({ fullRunBudget: Number(value) })}
-            options={[...new Set([...BUDGETS, budget])].sort((a, b) => a - b).map((minutes) => ({ value: String(minutes), label: `${minutes} minute${minutes === 1 ? '' : 's'}` }))}
-          />
-        </Setting>
-      </Settings>
+        </FieldRow>
+        <FieldRow name="Time budget for the full run" help="How long the whole run may take">
+          <div className="ps-ctl">
+            <Select
+              label="Time budget for the full run"
+              value={String(budget)}
+              onChange={(value) => void set({ fullRunBudget: Number(value) })}
+              options={[...new Set([...BUDGETS, budget])].sort((a, b) => a - b).map((minutes) => ({ value: String(minutes), label: `${minutes} minute${minutes === 1 ? '' : 's'}` }))}
+            />
+            <Disclosure label="What happens over it">
+              <p className="ps-more">Over it, Relay files a Side Request by itself to bring the run back under: duplicates merged, the slowest made faster, tests that prove nothing new removed.</p>
+            </Disclosure>
+          </div>
+        </FieldRow>
+      </FieldRows>
     </div>
   );
 }
