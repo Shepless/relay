@@ -8,14 +8,14 @@ import { planStore } from '../../plan/PlanStore';
 import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
 import { hostRequests, THEMES, webviewToHostSchema, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
-import type { NotificationEventPrefs } from '../../shared/notifications';
+import { type NotificationEventPrefs } from '../../shared/notifications';
 import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
 import { windowRequests } from './windowRequests';
 import { restoreKept } from './removal';
 import { NodeGitRunner } from '../../runtime/git/Git';
 import { Questions } from './questions';
-import { watchNeeds } from './needsWatch';
+import { shouldNotifyNotice, watchNeeds } from './needsWatch';
 import { screenViews } from '../../plan/views';
 import { watchGit } from './gitWatch';
 import type { ViewHub } from '../../runtime/views/ViewHub';
@@ -701,7 +701,7 @@ async function main(): Promise<void> {
   broadcastAppPrefs(settings, (msg) => parent?.postMessage(msg));
 
   // The screens' views, made once here for every window and kept current (A.6)
-  views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
+  views = screenViews({ runtime, handler: (name) => screenHandlers[name], productView: () => runtime.product.view(entry.root) }, projectLog);
   views.setShown(windowShown);
   // (what git holds changes outside Relay too: its views are told when the project's HEAD or refs change, not polled)
   const stopGit = watchGit(entry.root, () => views?.told('git'));
@@ -711,8 +711,14 @@ async function main(): Promise<void> {
   // agree or thing agents couldn't settle (A.10), unless they are turned off
   const stopNeeds = watchNeeds(views, path.basename(entry.root), {
     count: (count, kinds) => parent?.postMessage({ type: 'needs', count, kinds }),
-    notify: (notice) => appPrefsFrom(settings).notify && parent?.postMessage({ type: 'notify', ...notice }),
+    notify: (notice) => {
+      settings.reload();
+      if (shouldNotifyNotice(appPrefsFrom(settings), notice)) {
+        parent?.postMessage({ type: 'notify', ...notice });
+      }
+    },
     withdraw: (keys) => parent?.postMessage({ type: 'withdraw', keys }),
+    probeProduct: () => runtime.product.standing(entry.root),
   });
   // (how many agents are mid-step: quitting waits for them when asked to)
   busyNow = () => runtime.journal.countWorking();

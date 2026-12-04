@@ -1,5 +1,6 @@
 import type { Runtime } from '../runtime/Runtime';
 import { ViewHub, type ViewDef } from '../runtime/views/ViewHub';
+import type { ProductView } from '../shared/contracts/product';
 import type { StoreTable } from '../shared/contracts/runtimeApi';
 import type { HostRequestName } from '../shared/contracts/webviewProtocol';
 
@@ -33,7 +34,7 @@ export const PLAN_TABLES: readonly StoreTable[] = ['sessions', 'items', 'runs', 
  * Each is made by the very handler that answers the screen's request for it, so nothing about what a screen says
  * moves here: only how often it is made (once, for every window) and how much of it is sent (what changed).
  */
-export function screenViews(parts: { runtime: Runtime; handler(name: HostRequestName): ((params: object) => Promise<unknown>) | undefined }, log?: { warn(event: string, facts?: unknown): void; info?(event: string, facts?: unknown): void }): ViewHub {
+export function screenViews(parts: { runtime: Runtime; handler(name: HostRequestName): ((params: object) => Promise<unknown>) | undefined; productView?: () => ProductView | undefined }, log?: { warn(event: string, facts?: unknown): void; info?(event: string, facts?: unknown): void }): ViewHub {
   const { runtime } = parts;
   const runtimeValue = async (name: 'dashboard.get' | 'proposals.list' | 'sessions.list') => {
     const answer = await runtime.request(name, {});
@@ -91,6 +92,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     },
     // (whether it is up changes with no word to Relay, started or stopped outside it: looked at again every few seconds while shown)
     product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'], everyMs: 1000, refreshMs: 10_000 },
+    // Store-backed product state (no `lsof` or `docker compose` probes, no timer) for background engine notification watches
+    ...(parts.productView ? { productState: { build: () => parts.productView?.(), tables: ['product_runs'], everyMs: 250 } } : {}),
     // (the product's services change by themselves, a container stopping: looked at again every few seconds while shown)
     productServices: { build: host('host.run.services'), tables: ['product_runs'], everyMs: 1000, refreshMs: 5000 },
     // (a service's log, followed while shown)

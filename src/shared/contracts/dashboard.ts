@@ -104,6 +104,8 @@ export const workSchema = z.object({
   /** When the first thing was asked in this chat, and when the work came to rest (null while it is under way). */
   startedAt: z.number(),
   endedAt: z.number().nullable(),
+  /** Latest ended non-queued root turn ID in this chat, or null when none has ended cleanly. */
+  lastCompletedTurnId: z.string().nullable().optional(),
 });
 export type Work = z.infer<typeof workSchema>;
 

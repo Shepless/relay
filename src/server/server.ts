@@ -9,7 +9,7 @@ import { withSetting } from '../app/engine/jsonc';
 import { readNotificationPrefs } from '../app/engine/settings';
 import { listProjects, projectHome, projectId, type ProjectEntry } from '../app/projectList';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
-import { normalizeNotificationPrefs } from '../shared/notifications';
+import { normalizeNotificationPrefs, shouldNotify, type NotificationEvent } from '../shared/notifications';
 import { relayDir } from '../utils/RelayHome';
 import { handleApiRoute } from './apiRoutes';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
@@ -54,6 +54,8 @@ export interface RelayServerOptions {
   updaterUrl?: string;
   /** Optional shared secret sent as `X-Updater-Token` on `POST ${updaterUrl}/apply`. */
   updaterToken?: string;
+  /** Optional polling interval in ms for `updaterUrl` `/status` checks (defaults to 5 minutes; `0` disables background polling). */
+  updaterPollMs?: number;
   /** Optional VAPID `sub` contact URL/email for Web Push (e.g. `mailto:you@example.com` or `https://relay.example.com`). */
   vapidSubject?: string;
   /** Optional custom fetch implementation (for tests). */
@@ -216,6 +218,108 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     'https://relay.example.com';
   const webPush = createWebPushManager(homeDir, { subject: vapidSubject, fetchImpl: doFetch });
 
+  const updateDigestFile = path.join(homeDir, 'last-update-digest');
+  const readLastUpdateDigest = (): string | null => {
+    try {
+      const value = fs.readFileSync(updateDigestFile, 'utf8').trim();
+      return value || null;
+    } catch {
+      return null;
+    }
+  };
+  const writeLastUpdateDigest = (digest: string): void => {
+    try {
+      fs.mkdirSync(homeDir, { recursive: true });
+      const tmp = `${updateDigestFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+      fs.writeFileSync(tmp, `${digest}\n`);
+      fs.renameSync(tmp, updateDigestFile);
+    } catch {
+      // ignore persistence failure
+    }
+  };
+
+  let lastUpdateDigest: string | null = readLastUpdateDigest();
+  let pendingUpdaterCheck: Promise<Record<string, unknown> | null> | null = null;
+
+  const dispatchNotification = (payload: {
+    title: string;
+    body: string;
+    tag: string;
+    url: string;
+    event?: NotificationEvent;
+  }): boolean => {
+    if (!payload.event) {
+      return false;
+    }
+    const { notify, notifyEvents } = readNotificationPrefs(readHomeSettings());
+    if (!shouldNotify(notify, notifyEvents, payload.event)) {
+      return false;
+    }
+    void webPush.sendAll({
+      title: payload.title,
+      body: payload.body,
+      url: payload.url,
+      tag: payload.tag,
+    });
+    for (const client of clients) {
+      if (!client.ws.closed) {
+        client.ws.sendJson({
+          ch: 'shell',
+          type: 'notify',
+          title: payload.title,
+          body: payload.body,
+          tag: payload.tag,
+          url: payload.url,
+          event: payload.event,
+        });
+      }
+    }
+    return true;
+  };
+
+  const checkUpdaterStatus = async (): Promise<Record<string, unknown> | null> => {
+    if (!updaterBase) {
+      return null;
+    }
+    if (pendingUpdaterCheck) {
+      return pendingUpdaterCheck;
+    }
+    pendingUpdaterCheck = (async () => {
+      let updater: Record<string, unknown> | null = null;
+      try {
+        const res = await doFetch(`${updaterBase}/status`, { signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          updater = (await res.json()) as Record<string, unknown>;
+        }
+      } catch {
+        updater = { ok: false, updateAvailable: false, error: 'Updater sidecar unreachable' };
+      }
+      if (updater && updater.updateAvailable === true) {
+        const digest =
+          typeof updater.latestDigest === 'string' && updater.latestDigest.trim() ? updater.latestDigest.trim() : null;
+        if (digest && digest !== lastUpdateDigest) {
+          lastUpdateDigest = digest;
+          writeLastUpdateDigest(digest);
+          const latestTag =
+            typeof updater.latestTag === 'string' && updater.latestTag.trim() ? updater.latestTag.trim() : null;
+          dispatchNotification({
+            title: 'Relay · Update available',
+            body: latestTag
+              ? `A newer version of Relay (${latestTag}) is ready to install.`
+              : 'A newer version of Relay is ready to install.',
+            tag: `relay:update:${digest}`,
+            url: '/settings/server',
+            event: 'updateAvailable',
+          });
+        }
+      }
+      return updater;
+    })().finally(() => {
+      pendingUpdaterCheck = null;
+    });
+    return pendingUpdaterCheck;
+  };
+
   const broadcastProjects = () => {
     for (const client of clients) {
       if (!client.ws.closed) {
@@ -280,7 +384,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         }
       },
       onNotify: (payload) => {
-        void webPush.sendAll(payload);
+        dispatchNotification(payload);
       },
       onEngineRestarted: (engineKey, restarted: ManagedEngine) => {
         for (const client of clients) {
@@ -490,17 +594,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   };
 
   const serverStatus = async () => {
-    let updater: Record<string, unknown> | null = null;
-    if (updaterBase) {
-      try {
-        const res = await doFetch(`${updaterBase}/status`, { signal: AbortSignal.timeout(4000) });
-        if (res.ok) {
-          updater = (await res.json()) as Record<string, unknown>;
-        }
-      } catch {
-        updater = { ok: false, updateAvailable: false, error: 'Updater sidecar unreachable' };
-      }
-    }
+    const updater = await checkUpdaterStatus();
     return {
       ...supervisor.health(),
       hostname: os.hostname(),
@@ -913,11 +1007,24 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const mdns = process.env.RELAY_MDNS === '1' ? startMdnsAdvertiser({ port: actualPort, version }) : null;
   log('info', 'listening', { host, port: actualPort, projects: withRelayHome(() => listProjects()).length });
 
+  const updaterPollMs =
+    typeof options.updaterPollMs === 'number' && options.updaterPollMs > 0 ? options.updaterPollMs : 5 * 60_000;
+  const updaterTimer =
+    updaterBase && options.updaterPollMs !== 0
+      ? setInterval(() => {
+          void checkUpdaterStatus();
+        }, updaterPollMs)
+      : null;
+  updaterTimer?.unref();
+
   const close = (): Promise<void> => {
     if (closePromise) {
       return closePromise;
     }
     closePromise = (async () => {
+      if (updaterTimer) {
+        clearInterval(updaterTimer);
+      }
       uploads.dispose();
       mdns?.close();
       for (const client of [...clients]) {

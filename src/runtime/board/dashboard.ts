@@ -241,8 +241,8 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     askedAt.set(need, at);
   };
 
-  const node = (session: Session, attempt: { dispatch: Dispatch; task: Task } | undefined, seen: Set<string>): WorkNode => {
-    const turns = journal.listTurns(session.id);
+  const node = (session: Session, attempt: { dispatch: Dispatch; task: Task } | undefined, seen: Set<string>, prefetchedTurns?: Turn[]): WorkNode => {
+    const turns = prefetchedTurns ?? journal.listTurns(session.id);
     const items = nowItems(journal, session.id, turns);
     // (a card that shows another chat's question, `linkedTo`, is that question: listed once, where it was asked)
     const questions = items.filter((item) => item.kind === 'question' && item.payload.state === 'open' && !item.payload.linkedTo);
@@ -369,7 +369,9 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       const mineRuns = runs.filter((run) => run.coordinatorSessionId === session.id);
       const latest = mineRuns.at(-1);
       const before = needsYou.length;
-      const root = node(session, undefined, new Set([session.id]));
+      const rootTurns = journal.listTurns(session.id);
+      const lastCompletedTurnId = rootTurns.filter((turn) => turn.state === 'ended').at(-1)?.id ?? null;
+      const root = node(session, undefined, new Set([session.id]), rootTurns);
       for (const run of mineRuns) {
         for (const gate of store.listRunGates(run.id).filter((candidate) => candidate.state === 'open')) {
           ask({ chatId: session.id, kind: 'decision', text: firstLine(gate.question, 160), agent: session.agentName, sessionId: session.id, runId: run.id, questionId: null, gateId: gate.id, options: gate.options.map((option) => ({ id: option, label: option })) }, gate.createdAt);
@@ -394,6 +396,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         updatedAt: Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt)),
         startedAt: root.startedAt ?? session.createdAt,
         endedAt: anyActive(root) ? null : Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt)),
+        lastCompletedTurnId,
         ...stageOf(session, root, needsYou.slice(before), Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt))),
       };
     })

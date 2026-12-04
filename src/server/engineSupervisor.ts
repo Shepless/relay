@@ -10,6 +10,7 @@ import { type WarmChat } from '../app/warmChats';
 import { freeDiskBytes } from '../runtime/core/diskGuard';
 import { listStoreBackups, restoreStoreBackup } from '../runtime/store/storeBackups';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
+import { NOTIFICATION_EVENT_KEYS, type NotificationEvent } from '../shared/notifications';
 import { parseLoopbackTarget, readProjectPreviewUrl } from './previewProxy';
 import { readProcessRssBytes } from './serverOps';
 
@@ -132,7 +133,7 @@ export interface SupervisorHooks {
   onProjectsChanged(): void;
   onThemeChanged(theme: Theme): void;
   onOpenUrl(engineKey: string, url: string): void;
-  onNotify(payload: { title: string; body: string; tag: string; url: string }): void;
+  onNotify(payload: { title: string; body: string; tag: string; url: string; event?: NotificationEvent }): void;
   onEngineRestarted(engineKey: string, engine: ManagedEngine): void;
   onProjectAdded(entry: ProjectEntry): void;
   onProjectRemoved(removedId: string, nextProjectId: string | null, nextUrl: string): void;
@@ -821,21 +822,30 @@ export class EngineSupervisor {
       const title = msg.title;
       const body = typeof msg.body === 'string' ? msg.body : '';
       const key = typeof msg.key === 'string' ? msg.key : undefined;
+      const event =
+        typeof msg.event === 'string' && (NOTIFICATION_EVENT_KEYS as readonly string[]).includes(msg.event)
+          ? (msg.event as NotificationEvent)
+          : undefined;
       let notifyUrl = engine.entry ? `/p/${encodeURIComponent(engine.entry.id)}` : '/';
       const open =
         msg.open && typeof msg.open === 'object'
-          ? (msg.open as { kind?: unknown; sessionId?: unknown; specPath?: unknown })
+          ? (msg.open as { kind?: unknown; sessionId?: unknown; specPath?: unknown; milestoneId?: unknown })
           : undefined;
       if (engine.entry && open?.kind === 'chat' && typeof open.sessionId === 'string' && open.sessionId) {
-        notifyUrl += `?open=${encodeURIComponent(`chat/${open.sessionId}`)}`;
+        notifyUrl = `/p/${encodeURIComponent(engine.entry.id)}/chats/${encodeURIComponent(open.sessionId)}`;
       } else if (engine.entry && open?.kind === 'slice' && typeof open.specPath === 'string' && open.specPath) {
-        notifyUrl += `?open=${encodeURIComponent(`slice/overview/${open.specPath}`)}`;
+        notifyUrl = `/p/${encodeURIComponent(engine.entry.id)}/roadmap?slice=${encodeURIComponent(open.specPath)}&tab=overview`;
+      } else if (engine.entry && open?.kind === 'preview') {
+        notifyUrl = `/p/${encodeURIComponent(engine.entry.id)}/preview`;
+      } else if (engine.entry && open?.kind === 'milestone' && typeof open.milestoneId === 'string' && open.milestoneId) {
+        notifyUrl = `/p/${encodeURIComponent(engine.entry.id)}/roadmap?milestone=${encodeURIComponent(open.milestoneId)}`;
       }
       this.opts.hooks.onNotify({
         title,
         body,
         tag: key ? `relay:${engine.key}:${key}` : `relay:${engine.key}`,
         url: notifyUrl,
+        ...(event ? { event } : {}),
       });
     }
   }
