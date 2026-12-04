@@ -43,12 +43,12 @@ const label = (route: Route) => `${route.runner} · ${route.model ?? "the tool's
 export function pickRoute(question: RouteQuestion): RoutePick | undefined {
   const { agent } = question;
   const set = routeOrder(agent, question.runners).filter((route) => question.runners.includes(route.runner));
-  // A second opinion leaves out the first reviewer's model family, when that still leaves something
-  const others = question.avoid ? set.filter((route) => modelProviderOf(route) !== modelProviderOf(question.avoid as Route)) : set;
-  const routes = others.length ? others : set;
-  if (!routes.length) {
+  if (!set.length) {
     return undefined;
   }
+  // A second opinion prefers a different model family from the first reviewer when at least one has quota; never force an exhausted tool over a healthy same-family route
+  const others = question.avoid ? set.filter((route) => modelProviderOf(route) !== modelProviderOf(question.avoid as Route)) : set;
+  const routes = others.some((route) => !blockerOf(question, route)) ? others : set;
   const choice = planRoute(routes, (route) => blockerOf(question, route), question.differFrom ? { diverseFrom: question.differFrom } : {}, { defaultEffort: agent.effort });
   const own = routeKey(choice.route) === routeKey(set[0]);
   const skipped = choice.skipped.filter((entry, index, all) => all.findIndex((other) => routeKey(other.route) === routeKey(entry.route)) === index);
@@ -58,7 +58,7 @@ export function pickRoute(question: RouteQuestion): RoutePick | undefined {
   if (skipped.some((entry) => routeKey(entry.route) === routeKey(choice.route))) {
     return { ...pick, why: `Every option for ${agent.name} is at its usage limit: ${said.join('; ')}. Trying ${label(choice.route)} anyway.`, tag: 'every option is at its usage limit' };
   }
-  if (question.avoid && !own && !skipped.length) {
+  if (question.avoid && !own && !skipped.length && modelProviderOf(choice.route) !== modelProviderOf(question.avoid)) {
     return { ...pick, why: `${agent.name} runs on ${label(choice.route)} here: a second opinion from a different model family than the first reviewer.`, tag: 'a second opinion from another model family' };
   }
   if (choice.reason && question.differFrom) {

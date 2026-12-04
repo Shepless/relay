@@ -13,9 +13,20 @@ export function limitLabel(label: string): string {
   return weekly ? `Weekly ${weekly[1]} limit` : label;
 }
 
-/** "Oct 7, 3:00 PM GMT+7" (no year) → epoch ms of the next such moment. */
-function parseReset(text: string): number | undefined {
-  const now = new Date();
+/** "Oct 7, 3:00 PM GMT+7" (no year) or "5 PM" (today/tomorrow) → epoch ms of the next such moment. */
+function parseReset(text: string, now = new Date()): number | undefined {
+  const timeOnly = /^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)$/i.exec(text.trim());
+  if (timeOnly) {
+    const rawHour = Number(timeOnly[1]);
+    const minute = Number(timeOnly[2] ?? '0');
+    if (rawHour < 1 || rawHour > 12 || minute > 59) { return undefined; }
+    const hour = (rawHour % 12) + (timeOnly[3].toUpperCase() === 'PM' ? 12 : 0);
+    const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0);
+    if (target.getTime() <= now.getTime()) {
+      target.setDate(target.getDate() + 1);
+    }
+    return target.getTime();
+  }
   const at = Date.parse(text.replace(/^(\w{3} \d{1,2}),/, `$1, ${now.getFullYear()},`));
   if (Number.isNaN(at)) { return undefined; }
   // A reset is in the future: a date that looks past belongs to next year

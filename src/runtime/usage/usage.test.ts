@@ -5,7 +5,7 @@ import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { claudeRateLimitEvent } from './claudeUsage';
-import { limitIsCurrent } from './UsageService';
+import { limitIsCurrent, RESET_APPROACH_MS, UsageService } from './UsageService';
 
 const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps });
 async function waitFor(what: string, check: () => boolean, ms = 8000): Promise<void> {
@@ -283,5 +283,85 @@ suite('Usage, sign-in and what a job costs', function () {
     await runtime.carryOnWhenLimitsReset();
     await runtime.sessions.settled(session.id);
     assert.equal(runtime.limitStops().length, 0, 'auto-resumed across restart using persisted resetsAt');
+  });
+
+  test('automatic probes back off when a tool is exhausted with a future resetsAt, resume near reset, and yield to manual refresh', async () => {
+    world.agents = { Lead: { onMail: [] } };
+    const exhaustedAgy = 'Gemini Models\tFive Hour Limit Remaining\t0%\t2026-12-04T16:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t0%\t2026-12-04T18:00:00Z\n';
+    const commands = (world.commands = new ScriptedCommands([
+      { code: 0, tail: exhaustedAgy },
+      { code: 0, tail: exhaustedAgy },
+      { code: 0, tail: 'Gemini Models\tFive Hour Limit Remaining\t100%\t2026-12-04T21:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t2026-12-04T21:00:00Z\n' },
+    ]));
+    runtime = await world.start();
+
+    let claudeProbes = 0;
+    let claudeReply = 'Current week (all models): 100% used · resets Nov 20 at 4:59pm (UTC)';
+    const claudeUsage = new UsageService({
+      core: runtime.usage['deps'].core,
+      commands,
+      log: { info: () => undefined, warn: () => undefined },
+      askRunner: async () => {
+        claudeProbes += 1;
+        return claudeReply;
+      },
+    });
+
+    // Seed Claude at 100% with a reset 2 hours in the future
+    world.time = 10_000_000;
+    const resetsAt = world.time + 2 * 3_600_000;
+    claudeUsage.note('claude', [{ label: 'Weekly limit', usedPercent: 100, resetsAt }], { full: true });
+
+    // Background and post-turn automatic probes skip while reset is far away
+    world.time += 5 * 60_000;
+    await claudeUsage.refresh('claude', { background: true });
+    await claudeUsage.refresh('claude');
+    assert.equal(claudeProbes, 0);
+
+    // Manual refresh (force: true) runs immediately even while backed off
+    claudeReply = 'Current week (all models): 80% used · resets Nov 20 at 4:59pm (UTC)';
+    await claudeUsage.refresh('claude', { force: true });
+    assert.equal(claudeProbes, 1);
+
+    // Seed rejected limit without 100% utilization: still backs off until resetsAt approaches
+    claudeUsage.note('claude', [{ label: '5-hour limit', usedPercent: 95, status: 'rejected', resetsAt }], { full: false });
+    world.time += 30 * 60_000;
+    await claudeUsage.refresh('claude', { background: true });
+    assert.equal(claudeProbes, 1);
+
+    // Once resetsAt approaches (within RESET_APPROACH_MS), automatic probes resume
+    world.time = resetsAt - RESET_APPROACH_MS;
+    claudeReply = 'Current week (all models): 0% used · resets Nov 20 at 4:59pm (UTC)';
+    await claudeUsage.refresh('claude', { background: true });
+    assert.equal(claudeProbes, 2);
+
+    // A model-only limit at 100% while the tool-wide limit has room does NOT suppress probes
+    world.time += 20 * 60_000;
+    claudeUsage.note('claude', [
+      { label: 'Weekly limit', usedPercent: 81, resetsAt: world.time + 4 * 86_400_000 },
+      { label: 'Weekly Fable limit', usedPercent: 100, resetsAt: world.time + 4 * 86_400_000 },
+    ], { full: true });
+    await claudeUsage.refresh('claude', { background: true });
+    assert.equal(claudeProbes, 3);
+
+    // Provider-grouped tools (Antigravity) back off when every group is exhausted until the earliest reset approaches, and manual usage.refresh bypasses
+    world.time = Date.parse('2026-12-04T14:00:00Z');
+    await runtime.request('usage.refresh', { runnerKind: 'antigravity' });
+    assert.equal(commands.calls.length, 1);
+    world.time = Date.parse('2026-12-04T15:00:00Z');
+    await runtime.usage.refresh('antigravity', { background: true });
+    assert.equal(commands.calls.length, 1, 'Antigravity backed off while both groups are exhausted');
+    // Manual usage.refresh runs immediately even while backed off
+    const manual = await runtime.request('usage.refresh', { runnerKind: 'antigravity' });
+    assert.equal(manual.ok, true);
+    assert.equal(commands.calls.length, 2, 'manual usage.refresh bypasses backoff');
+    // Still exhausted: subsequent background probe stays backed off until earliest reset approaches
+    world.time = Date.parse('2026-12-04T15:10:00Z');
+    await runtime.usage.refresh('antigravity', { background: true });
+    assert.equal(commands.calls.length, 2);
+    // Earliest group reset is 16:00:00Z; within RESET_APPROACH_MS background probing resumes
+    world.time = Date.parse('2026-12-04T15:58:00Z');
+    await runtime.usage.refresh('antigravity', { background: true });
+    assert.equal(commands.calls.length, 3, 'Antigravity resumes probing as earliest group reset approaches');
   });
 });

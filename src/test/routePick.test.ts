@@ -76,6 +76,28 @@ suite('Route pick: which AI tool and model a new chat starts on', () => {
     assert.strictEqual(ask({ agent: { ...reviewer, fallbacks: [] }, differFrom: { runner: 'Codex', model: 'gpt-6' }, avoid: { runner: 'Claude Code', model: 'fable' } }), undefined);
   });
 
+  test('a second opinion evaluates quota before enforcing avoid: prefers unblocked different-family, else falls back to unblocked same-family instead of forcing an exhausted tool', () => {
+    const reviewer = { name: 'Reviewer', agent: 'Claude Code', model: 'fable', effort: 'high', fallbacks: ['Antigravity/gemini-4-argon', 'Codex/gpt-6'] };
+    // First different-family option is exhausted, another different-family option has quota: prefer the healthy different-family route
+    limits.Antigravity = [{ label: 'Weekly limit', usedPercent: 100, resetsAt: NOW + 60_000 }];
+    const cross = ask({ agent: reviewer, runners: ['Claude Code', 'Antigravity', 'Codex'], modelsOf: () => ['fable', 'gemini-4-argon', 'gpt-6'], differFrom: { runner: 'Codex', model: 'gpt-6' }, avoid: { runner: 'Claude Code', model: 'fable' } });
+    assert.deepStrictEqual([cross?.runner, cross?.model], ['Codex', 'gpt-6']);
+
+    // Every different-family option is exhausted, while the same-family option has quota: fall back to the healthy same-family route
+    limits.Codex = [{ label: 'Weekly limit', usedPercent: 100, resetsAt: NOW + 60_000 }];
+    assert.strictEqual(ask({ agent: reviewer, runners: ['Claude Code', 'Antigravity', 'Codex'], modelsOf: () => ['fable', 'gemini-4-argon', 'gpt-6'], differFrom: { runner: 'Codex', model: 'gpt-6' }, avoid: { runner: 'Claude Code', model: 'fable' } }), undefined);
+
+    // Same when the exhausted cross-family tool is listed first and the healthy same-family option is a fallback
+    const agyFirst = { name: 'Reviewer', agent: 'Antigravity', model: 'gemini-4-argon', effort: 'medium', fallbacks: ['Claude Code/fable'] };
+    const picked = ask({ agent: agyFirst, avoid: { runner: 'Claude Code', model: 'fable' } });
+    assert.deepStrictEqual([picked?.runner, picked?.model, picked?.effort, picked?.tag], ['Claude Code', 'fable', undefined, "Antigravity's weekly limit used up"]);
+
+    // When every option (both different-family and same-family) is exhausted, report all options at limit
+    limits['Claude Code'] = [{ label: 'Current session', usedPercent: 100, resetsAt: NOW + 60_000 }];
+    const allOut = ask({ agent: { name: 'Reviewer', agent: 'Claude Code', model: 'fable', effort: 'high', fallbacks: ['Antigravity/gemini-4-argon'] }, differFrom: { runner: 'Codex', model: 'gpt-6' }, avoid: { runner: 'Claude Code', model: 'fable' } });
+    assert.deepStrictEqual([allOut?.runner, allOut?.model, allOut?.tag], ['Claude Code', 'fable', 'every option is at its usage limit']);
+  });
+
   test('after a usage limit cuts a reply off, the chat\'s next option is the first other one with room, and whether it is the same AI tool', () => {
     const question: RouteQuestion = { agent: { name: 'Lead', agent: 'Claude Code', model: 'fable', effort: 'high', fallbacks: ['opus', 'Antigravity/gemini-4-argon'] }, runners: ['Claude Code', 'Antigravity'], limitsOf: (runner) => limits[runner] ?? [], switchAtPercent: 95, modelsOf: () => ['fable', 'opus', 'gemini-4-argon'], now: NOW };
     const from = { runner: 'Claude Code', model: 'fable' };

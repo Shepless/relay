@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { UsageLimit, UsageRow } from '../../shared/contracts/usage';
+import { limitStanding } from '../../shared/limits';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import { parseAntigravityUsage } from './antigravityUsage';
@@ -12,6 +13,8 @@ import { readCodexRateLimits } from './codexUsage';
 export const PUSHED_FRESH_MS = 5 * 60_000;
 /** …unless its last full reading is older than this: what it says by itself is one limit at a time. */
 export const FULL_READ_MS = 15 * 60_000;
+/** Automatic probes back off on an exhausted tool until its reset is this close. */
+export const RESET_APPROACH_MS = 2 * 60_000;
 
 export interface UsageDeps {
   core: StoreCore;
@@ -60,6 +63,16 @@ export function limitIsCurrent(row: Pick<KeptLimit, 'updatedAt' | 'readAt' | 're
 }
 
 const READ_GRACE_MS = 1000;
+
+/** Group name for provider-grouped limits (e.g. `Gemini · Weekly limit`), else empty for tool-wide or model-only limits. */
+function groupScope(label: string): string {
+  const sep = label.indexOf(' · ');
+  return sep >= 0 ? label.slice(0, sep) : '';
+}
+
+function isModelScopedLimit(label: string): boolean {
+  return /^Weekly (?!limit\b)/i.test(label);
+}
 
 /** The kept limits that are current (`limitIsCurrent`), each tool's newest full reading worked out from them. */
 function currentRows(rows: KeptLimit[], now: number): KeptLimit[] {
@@ -209,6 +222,12 @@ export class UsageService {
     if (!options.force && now - last < (this.deps.minIntervalMs ?? 60_000)) {
       return Promise.resolve();
     }
+    if (!options.force) {
+      const until = this.backoffUntil(runnerKind, now);
+      if (until !== undefined && now < until) {
+        return Promise.resolve();
+      }
+    }
     if (!options.force && options.background && now - (this.lastPushed.get(runnerKind) ?? -Infinity) < PUSHED_FRESH_MS && now - last < FULL_READ_MS) {
       return Promise.resolve();
     }
@@ -218,6 +237,45 @@ export class UsageService {
       .finally(() => this.reading.delete(runnerKind));
     this.reading.set(runnerKind, read);
     return read;
+  }
+
+  /**
+   * Earliest time automatic probes for `runnerKind` should resume when the tool is already
+   * exhausted with known future `resetsAt` timestamps; undefined when probing should run normally.
+   */
+  private backoffUntil(runnerKind: string, now: number): number | undefined {
+    const rows = this.list().filter((row) => row.runnerKind === runnerKind);
+    if (!rows.length) {
+      return undefined;
+    }
+    const reachedReset = (group: UsageRow[]): number | undefined => {
+      const reached = group.filter((row) => limitStanding(row, now) === 'reached');
+      if (!reached.length || reached.some((row) => typeof row.resetsAt !== 'number' || row.resetsAt <= now)) {
+        return undefined;
+      }
+      return Math.max(...reached.map((row) => row.resetsAt as number));
+    };
+    const toolWide = rows.filter((row) => !groupScope(row.label) && !isModelScopedLimit(row.label));
+    if (toolWide.length) {
+      const reset = reachedReset(toolWide);
+      return reset === undefined ? undefined : reset - RESET_APPROACH_MS;
+    }
+    // Provider-grouped tools (e.g. Antigravity) have no tool-wide row: back off only when every group is exhausted, until the first resets.
+    const groups = new Map<string, UsageRow[]>();
+    for (const row of rows) {
+      const scope = groupScope(row.label);
+      if (!scope) {
+        continue;
+      }
+      const list = groups.get(scope) ?? [];
+      list.push(row);
+      groups.set(scope, list);
+    }
+    if (!groups.size) {
+      return undefined;
+    }
+    const resets = [...groups.values()].map(reachedReset);
+    return resets.every((reset): reset is number => reset !== undefined) ? Math.min(...resets) - RESET_APPROACH_MS : undefined;
   }
 
   private async read(runnerKind: string): Promise<void> {

@@ -27,4 +27,11 @@ suite('Claude /usage parsing', () => {
   test('percentage lines in the "contributing" breakdown are not limits', () => {
     assert.strictEqual(parseUsageMarkdown('  93%  Review sessions active over many hours').length, 0);
   });
+
+  test('time-only session resets produce a future resetsAt timestamp', () => {
+    const before = Date.now();
+    const limits = parseUsageMarkdown('Current session: 100% used · resets 5pm (Europe/London)');
+    assert.deepStrictEqual(limits.map(l => [l.label, l.usedPercent]), [['5-hour limit', 100]]);
+    assert.ok(typeof limits[0].resetsAt === 'number' && limits[0].resetsAt > before && limits[0].resetsAt <= before + 25 * 3_600_000);
+  });
 });

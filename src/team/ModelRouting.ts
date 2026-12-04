@@ -79,7 +79,7 @@ export interface RouteChoice {
 export function chooseRoute(routes: Route[], blockedBy: (route: Route) => UsageLimit | undefined): RouteChoice {
   const skipped: RouteChoice['skipped'] = [];
   for (const [index, route] of routes.entries()) {
-    const limit = route.model || index > 0 ? blockedBy(route) : undefined;
+    const limit = blockedBy(route);
     if (!limit) { return { index, route, skipped }; }
     skipped.push({ route, limit });
   }
@@ -271,7 +271,7 @@ export function planRoute(routes: Route[], blockedBy: (route: Route) => UsageLim
     const effort = effortAtLeast(opts.defaultEffort, need.minEffort, opts.effortsLookup?.(choice.route.runner));
     return { ...choice, index: Math.max(0, routes.findIndex(r => routeKey(r) === routeKey(choice.route))), provider: modelProviderOf(choice.route, opts.catalogLookup), ...(effort ? { effort } : {}), ...extra };
   };
-  const blocked = (r: Route, i: number) => (r.model || i > 0 ? blockedBy(r) : undefined);
+  const blocked = (r: Route) => blockedBy(r);
   if (need.diverseFrom && (need.thoroughness ?? 'balanced') !== 'fast') {
     const gen = modelProviderOf(need.diverseFrom, opts.catalogLookup);
     const seen = new Set<string>();
@@ -284,10 +284,10 @@ export function planRoute(routes: Route[], blockedBy: (route: Route) => UsageLim
       skipped.push({ route: r, limit });
     }
     const fallbackReason = rivals.length ? 'rival-family routes out of quota' : 'single model family available';
-    const choice = chooseRoute(ordered, r => blocked(r, routes.indexOf(r)));
+    const choice = chooseRoute(ordered, blocked);
     return finish({ ...choice, skipped: uniqueSkipped([...skipped, ...choice.skipped]) }, { fallbackReason });
   }
-  const choice = chooseRoute(ordered, r => blocked(r, routes.indexOf(r)));
+  const choice = chooseRoute(ordered, blocked);
   // (a fast model put ahead of the agent's own: say so, so a later route is never read as a quota skip)
   const promoted = fast && isFastTierModel(choice.route.model) && !!routes[0] && routeKey(choice.route) !== routeKey(routes[0]) && !isFastTierModel(routes[0].model);
   return finish(choice, promoted ? { reason: 'fast tier' } : {});
