@@ -2,7 +2,7 @@ import { Button } from '../Button';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Chip, Panel, SegControl, Select } from '../kit';
+import { About, BarActions, Chip, Disclosure, SegControl, Select } from '../kit';
 import { Markdown } from '../Markdown';
 import type { AgentEdit, AgentSource, Team, TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
@@ -114,8 +114,12 @@ export function formValuesOf(own: Record<string, string>): Record<string, string
   return Object.fromEntries(Object.entries(own).filter(([key]) => !DEAD_KEYS.includes(key)));
 }
 
-/** The form itself, drawn from the team and the agent's own fields; it holds no file knowledge of its own. */
-export function AgentForm({ team, isNew, name, values, instructions, onName, onValue, onInstructions }: { team: Team; isNew: boolean; name: string; values: Record<string, string>; instructions: string; onName(name: string): void; onValue(key: string, value: string): void; onInstructions(text: string): void }) {
+/**
+ * The form itself (Approach B): flat hairline rows, a label column of 220px beside its control (one column on a phone).
+ * What most edits touch shows: name, what it is for, its tier, how hard it thinks and its instructions. The rest sits
+ * behind a closed **More details**; what it holds is kept and saved whether it is open or not. It holds no file knowledge.
+ */
+export function AgentForm({ team, isNew, name, values, instructions, onName, onValue, onInstructions, detailsOpen = false }: { team: Team; isNew: boolean; name: string; values: Record<string, string>; instructions: string; onName(name: string): void; onValue(key: string, value: string): void; onInstructions(text: string): void; /** More details starts open (it starts closed). */ detailsOpen?: boolean }) {
   const named = (ids: string[]) => ids.map((id) => ({ id, label: id }));
   const ticks = (key: string, all: { name: string; label: string; icon?: string; title?: string }[]) => {
     const chosen = new Set(list(values[key]));
@@ -143,80 +147,67 @@ export function AgentForm({ team, isNew, name, values, instructions, onName, onV
   const own = team.topics.filter((topic) => !topic.everyone);
   const tierChoice = tierChoiceOf(values, isNew ? null : team.agents.find((agent) => agent.name === name)?.tier);
   return (
-    <>
-      <Panel title="Who it is" open>
-        <div className="form-body">
-        <Field label="Name">
-          <input type="text" value={name} disabled={!isNew} onChange={(event) => onName(event.target.value)} />
-        </Field>
-        <Field label="What it is for" hint="One line. Other agents read this to decide who to give work to.">
-          <input type="text" value={values.description ?? ''} placeholder="For example: writes and fixes code" onChange={(event) => onValue('description', event.target.value)} />
-        </Field>
-        <Field label="Icon">
-          <span className="field-row">
-            <span className="agent-face" aria-hidden="true">
-              <Icon name={values.icon || 'person'} />
-            </span>
-            <Choice label="Icon" value={values.icon} options={named(ICONS)} empty="person" free={false} onChange={(value) => onValue('icon', value)} />
-          </span>
-        </Field>
-        <Field label="New chats start with this agent">
-          <YesNo value={values.default} fallback={false} onChange={(value) => onValue('default', value)} />
-        </Field>
-        </div>
-      </Panel>
+    <div className="ag-form">
+      <Field label="Name">
+        <input type="text" value={name} disabled={!isNew} onChange={(event) => onName(event.target.value)} />
+      </Field>
+      <Field label="What it is for" hint="One line. Other agents read this to decide who to give work to.">
+        <input type="text" value={values.description ?? ''} placeholder="For example: writes and fixes code" onChange={(event) => onValue('description', event.target.value)} />
+      </Field>
+      <div className="field">
+        <span className="k-field-name">Tier</span>
+        <SegControl<TierChoice | ''> label="Tier" full value={tierChoice} options={TIER_CHOICES} onChange={(picked) => onValue('tier', picked)} />
+        <span className="hint">What each tier runs on is set once for every agent, in Global Settings under Model tiers.</span>
+      </div>
+      <Field label="How hard it thinks">
+        <Choice label="How hard it thinks" value={values.effort} options={named(EFFORTS)} empty="Its tier's effort" free={false} onChange={(value) => onValue('effort', value)} />
+      </Field>
+      <div className="field">
+        <span className="k-field-name">Instructions</span>
+        <textarea className="instructions" rows={14} value={instructions} placeholder="How this agent should work, in plain words." aria-label="Instructions" onChange={(event) => onInstructions(event.target.value)} />
+        <span className="hint">What this agent is and how it works.</span>
+      </div>
 
-      <Panel title="What it runs on" open>
-        <div className="form-body">
-        <div className="field">
-          <span className="k-field-name">Tier</span>
-          <SegControl<TierChoice | ''> label="Tier" full value={tierChoice} options={TIER_CHOICES} onChange={(picked) => onValue('tier', picked)} />
-          <span className="hint">What each tier runs on is set once for every agent, in Global Settings under Model tiers.</span>
-        </div>
-        <Field label="How hard it thinks">
-          <Choice label="How hard it thinks" value={values.effort} options={named(EFFORTS)} empty="Its tier's effort" free={false} onChange={(value) => onValue('effort', value)} />
-        </Field>
-        <Field label="May use its AI tool's own helpers" hint="Some tools can start helpers of their own. No keeps it to this team.">
-          <YesNo value={values['native-subagents']} fallback={true} onChange={(value) => onValue('native-subagents', value)} />
-        </Field>
-        </div>
-      </Panel>
-
-      <Panel title="Its place in the team" open>
-        <div className="form-body">
-        <div className="field">
-          <span className="k-field-name">May give work to</span>
-          {ticks(
-            'handoffs',
-            team.agents.filter((other) => other.name !== name).map((other) => ({ name: other.name, label: other.name, icon: other.icon ?? 'person', title: other.description ?? '' })),
-          )}
-          <span className="hint">Nobody ticked means it does the work itself.</span>
-        </div>
-        <Field label="Tries for a build, check and review" hint="How many times work it starts may be built, tested and reviewed before it stops and asks you.">
-          <Choice label="Tries" value={values['max-rounds']} options={named(['1', '2', '3', '4', '5', '6', '8', '10'])} empty="3 (the usual)" free={false} onChange={(value) => onValue('max-rounds', value)} />
-        </Field>
-        <Field label="What it may do" hint="Read only suits reviewers and researchers. Relay enforces this itself, the same way on every AI tool, and checks after every reply that a read-only agent changed nothing.">
-          <Choice label="What it may do" value={values.access} options={ACCESS_CHOICES} empty="Relay's usual (Auto, unless you set Relay to ask)" free={false} onChange={(value) => onValue('access', value)} />
-        </Field>
-        </div>
-      </Panel>
-
-      <Panel title="What it knows" open>
-        <div className="form-body">
-        <div className="field">
-          <span className="k-field-name">Knowledge topics it is given</span>
-          {own.length || list(values.knowledge).length ? ticks('knowledge', own.map((topic) => ({ name: topic.name, label: topic.name, title: topic.title }))) : <span className="hint">This project has no knowledge topics of its own yet.</span>}
-          {everyone.length ? <span className="hint">Every agent is given anyway: {everyone.map((topic) => topic.name).join(', ')}.</span> : null}
-        </div>
-        </div>
-      </Panel>
-
-      <Panel title="Its instructions" open>
-        <div className="form-body">
-        <textarea className="instructions" rows={18} value={instructions} placeholder="How this agent should work, in plain words." aria-label="Instructions" onChange={(event) => onInstructions(event.target.value)} />
-        </div>
-      </Panel>
-    </>
+      <div className="ag-more">
+        <Disclosure label="More details" defaultOpen={detailsOpen}>
+          <div className="ag-more-body">
+            <Field label="Icon">
+              <span className="field-row">
+                <span className="agent-face" aria-hidden="true">
+                  <Icon name={values.icon || 'person'} />
+                </span>
+                <Choice label="Icon" value={values.icon} options={named(ICONS)} empty="person" free={false} onChange={(value) => onValue('icon', value)} />
+              </span>
+            </Field>
+            <Field label="New chats start with this agent">
+              <YesNo value={values.default} fallback={false} onChange={(value) => onValue('default', value)} />
+            </Field>
+            <Field label="May use its AI tool's own helpers" hint="Some tools can start helpers of their own. No keeps it to this team.">
+              <YesNo value={values['native-subagents']} fallback={true} onChange={(value) => onValue('native-subagents', value)} />
+            </Field>
+            <div className="field">
+              <span className="k-field-name">May give work to</span>
+              {ticks(
+                'handoffs',
+                team.agents.filter((other) => other.name !== name).map((other) => ({ name: other.name, label: other.name, icon: other.icon ?? 'person', title: other.description ?? '' })),
+              )}
+              <span className="hint">Nobody ticked means it does the work itself.</span>
+            </div>
+            <Field label="Tries for a build, check and review" hint="How many times work it starts may be built, tested and reviewed before it stops and asks you.">
+              <Choice label="Tries" value={values['max-rounds']} options={named(['1', '2', '3', '4', '5', '6', '8', '10'])} empty="3 (the usual)" free={false} onChange={(value) => onValue('max-rounds', value)} />
+            </Field>
+            <Field label="What it may do" hint="Read only suits reviewers and researchers. Relay enforces this itself, the same way on every AI tool, and checks after every reply that a read-only agent changed nothing.">
+              <Choice label="What it may do" value={values.access} options={ACCESS_CHOICES} empty="Relay's usual (Auto, unless you set Relay to ask)" free={false} onChange={(value) => onValue('access', value)} />
+            </Field>
+            <div className="field">
+              <span className="k-field-name">Knowledge topics it is given</span>
+              {own.length || list(values.knowledge).length ? ticks('knowledge', own.map((topic) => ({ name: topic.name, label: topic.name, title: topic.title }))) : <span className="hint">This project has no knowledge topics of its own yet.</span>}
+              {everyone.length ? <span className="hint">Every agent is given anyway: {everyone.map((topic) => topic.name).join(', ')}.</span> : null}
+            </div>
+          </div>
+        </Disclosure>
+      </div>
+    </div>
   );
 }
 

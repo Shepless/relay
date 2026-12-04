@@ -49,6 +49,10 @@ suite('The team map', () => {
     const page = renderToStaticMarkup(<TeamMap bridge={bridge} agentName="Lead" />);
     assert.doesNotMatch(page, /Show fallbacks|falls back|usage runs out|graph-line kind-fallback|job-key kind-fallback|type="checkbox"|Claude Code|fable|Codex/);
     assert.match(page, /Runs on the Deep tier, thinking at high\. Hands work to Coder\./);
+    // Approach B: the canvas first, its key under it, then the picked agent as a hairline section (never a box in a box)
+    assert.match(page, /^<div class="run map-page tm-page">/);
+    assert.ok(page.indexOf('job-legend hint tm-legend') > page.indexOf('The team: who hands work to whom'), 'the key sits under the map');
+    assert.match(page, /<section class="plan-map-picked tm-picked" aria-label="Lead, picked">/);
 
     // On a phone: the detail wraps rather than scrolling sideways, and its Edit button is a full touch target
     const css = fs.readFileSync(path.join(process.cwd(), 'webview', 'app', 'app.css'), 'utf8');
@@ -56,5 +60,7 @@ suite('The team map', () => {
     assert.match(css, /@media \(max-width: 899px\) \{\s*\.run\.map-page \.plan-map-milestone \.k-btn \{\s*min-height: 44px;/);
     assert.match(css, /\.sf-mobile \.run\.map-page \.plan-map-milestone \.k-btn \{\s*min-height: 44px;/);
     assert.doesNotMatch(css, /team-map-toggle|team-node\.tool|kind-fallback/);
+    assert.match(css, /\.tm-page \.graph-canvas \{[^}]*border-radius: var\(--k-r-md\);[^}]*background: color-mix\(in srgb, var\(--r-rail\) 45%, transparent\);/);
+    assert.match(css, /\.run\.map-page \.tm-picked \{[^}]*border: 0;[^}]*border-top: 1px solid var\(--r-line\);[^}]*border-radius: 0;/);
   });
 });

@@ -7202,3 +7202,163 @@ body.vscode-high-contrast .gg-l1 {
     animation: none;
   }
 }
+
+/* ── Global Agents (Approach B): a full-bleed hairline list, a calm editor and the team map ── */
+/* (the list: rows edge to edge, split by hairlines, no boxes; a dot, the name over one line of what it is for, its tier) */
+.ag-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--r-line);
+}
+.ag-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--k-s-2) 10px;
+  min-height: 48px;
+  width: 100%;
+  min-width: 0;
+  padding: var(--k-s-2) var(--k-s-2);
+  border: 0;
+  border-bottom: 1px solid var(--r-line);
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.ag-row:hover {
+  background: var(--r-hover);
+}
+.ag-row[aria-current='true'] {
+  background: var(--r-sel);
+}
+.ag-row:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: -2px;
+}
+.ag-row .rl-dot {
+  margin: 0 2px;
+}
+.ag-row-t {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ag-row-t b,
+.ag-row-t span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ag-row-t b {
+  font-weight: 600;
+}
+.ag-row-t span {
+  font-size: var(--k-t-sm);
+  color: var(--r-muted);
+}
+/* (beside an agent: what it is working on, as hairline rows) */
+.ag-side-rows {
+  border-top: 1px solid var(--r-line);
+}
+.ag-side-row {
+  padding: var(--k-s-2) 0;
+  border-bottom: 1px solid var(--r-line);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* (the editor's form: one hairline row a setting, its name in a 220px column beside the control; one column on a phone) */
+.agent-editor .ag-form {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-top: 1px solid var(--r-line);
+}
+.agent-editor .ag-form .field {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: var(--k-s-1) var(--k-s-4);
+  align-items: start;
+  padding: var(--k-s-4) 0;
+  border-bottom: 1px solid var(--r-line);
+  min-width: 0;
+}
+.agent-editor .ag-form .field > * {
+  grid-column: 2;
+  min-width: 0;
+}
+.agent-editor .ag-form .field > .k-field-name {
+  grid-column: 1;
+  grid-row: 1;
+  white-space: normal;
+  padding-top: 6px;
+}
+.agent-editor .ag-form .field input[type='text'] {
+  min-height: 32px;
+}
+.agent-editor .ag-more {
+  padding: var(--k-s-3) 0;
+}
+.agent-editor .ag-more-body {
+  margin-top: var(--k-s-2);
+  border-top: 1px solid var(--r-line);
+}
+@media (max-width: 899px) {
+  .agent-editor .ag-form .field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-editor .ag-form .field > *,
+  .agent-editor .ag-form .field > .k-field-name {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .ag-row,
+  .agent-editor .k-disc,
+  .agent-editor .ag-form .k-seg button,
+  .agent-editor .ag-form .field input[type='text'],
+  .agent-editor .ag-form .check {
+    min-height: 44px;
+  }
+}
+.sf-mobile .agent-editor .ag-form .field {
+  grid-template-columns: minmax(0, 1fr);
+}
+.sf-mobile .agent-editor .ag-form .field > *,
+.sf-mobile .agent-editor .ag-form .field > .k-field-name {
+  grid-column: 1;
+  grid-row: auto;
+}
+.sf-mobile .ag-row,
+.sf-mobile .agent-editor .k-disc,
+.sf-mobile .agent-editor .ag-form .k-seg button,
+.sf-mobile .agent-editor .ag-form .field input[type='text'],
+.sf-mobile .agent-editor .ag-form .check {
+  min-height: 44px;
+}
+
+/* (the team map: one calm canvas tinted like the rail, the key under it, the picked agent below a hairline) */
+.tm-page .graph-canvas {
+  border-color: var(--r-line);
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--r-rail) 45%, transparent);
+}
+.tm-page .tm-legend {
+  margin: var(--k-s-2) 0 0;
+}
+.run.map-page .tm-picked {
+  margin-top: var(--k-s-3);
+  padding: var(--k-s-3) 0 0;
+  border: 0;
+  border-top: 1px solid var(--r-line);
+  border-radius: 0;
+}
+.tm-picked .plan-map-milestone {
+  margin: 0 0 var(--k-s-1);
+}
+.tm-about {
+  margin-bottom: var(--k-s-1);
+}

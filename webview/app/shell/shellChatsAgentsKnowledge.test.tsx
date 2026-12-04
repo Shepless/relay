@@ -252,16 +252,16 @@ suite('The full layout: chats, agents and knowledge', () => {
     const catalog = { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }], efforts: [], modes: [] }, Antigravity: { models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }], efforts: [], modes: [] } };
     const live = dashboard({ now: [work('s1', 'Lead', 'working', [{ agent: 'Coder', state: 'working', children: [] }])] });
     const html = renderToStaticMarkup(<AgentList agents={agents} catalog={catalog} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
-    // (one line each, the owner 2026-11-29: a dot for whether it is at work, its name, its tier; what it is for on hover; those at work first)
-    assert.match(html, /title="Working: Plans the work"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Lead<\/b><span class="rl-ago">Deep tier<\/span><\/button>.*aria-current="true" title="Working"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Coder<\/b><span class="rl-ago">Standard tier<\/span>.*title="Reviews"><span class="rl-dot rl-dot-idle" aria-hidden="true"><\/span><b>Critic<\/b><\/button>/);
-    // (no agent's own model or AI tool is named: the tiers alone decide what it runs on)
+    // (Approach B: one full-bleed hairline list; a row is a dot, its name over one line of what it is for, and its tier; those at work first)
+    assert.match(html, /<div class="ag-list"><button type="button" class="ag-row" title="Working: Plans the work"><span class="k-spin rl-dot" aria-hidden="true"><\/span><span class="ag-row-t"><b>Lead<\/b><span>Plans the work<\/span><\/span><span class="k-chip">Deep tier<\/span><\/button><button type="button" class="ag-row" aria-current="true" title="Working"><span class="k-spin rl-dot" aria-hidden="true"><\/span><span class="ag-row-t"><b>Coder<\/b><\/span><span class="k-chip">Standard tier<\/span><\/button><button type="button" class="ag-row" title="Reviews"><span class="rl-dot rl-dot-idle" aria-hidden="true"><\/span><span class="ag-row-t"><b>Critic<\/b><span>Reviews<\/span><\/span><\/button><\/div>$/);
+    // (no agent's own model or AI tool is named: the tiers alone decide what it runs on; no boxed list items, no letter badges)
     assert.doesNotMatch(html, /Gemini 4 Neon|Fable 5\.2|Antigravity|Claude Code/);
-    assert.doesNotMatch(html, /rl-ico|rl-sub|k-chip|Asks you/, 'no letter badges and no second line');
+    assert.doesNotMatch(html, /rl-ico|rl-item|rl-sub|Asks you/);
     // One Team map button, in the list's bar beside New agent
     assert.match(html, /^<header class="k-pagebar"><h2>Agents<\/h2><button[^>]*>Team map<\/button><button[^>]*>New agent<\/button><\/header>/);
     assert.equal(html.split('Team map').length - 1, 1);
     const asks = renderToStaticMarkup(<AgentList agents={agents} catalog={catalog} dashboard={live} asking={new Set(['Critic'])} selected={undefined} onPick={noop} onNew={noop} onMap={noop} />);
-    assert.match(asks, /^.*?title="Asks you something: Reviews"><span class="rl-dot rl-dot-needs" aria-hidden="true"><\/span><b>Critic<\/b>.*<b>Lead<\/b>/, 'one that asks the owner comes first');
+    assert.match(asks, /^.*?title="Asks you something: Reviews"><span class="rl-dot rl-dot-needs" aria-hidden="true"><\/span><span class="ag-row-t"><b>Critic<\/b>.*<b>Lead<\/b>/, 'one that asks the owner comes first');
     assert.deepEqual([worksOn(live, 'Coder'), worksOn(live, 'Critic')], [['Work in s1'], []]);
     const topics = [{ name: 'queue', title: 'Queue and jobs', toCheck: [], upkeep: { state: 'none' }, verified: '2026-11-20' }, { name: 'prompts', title: 'Prompt blocks', toCheck: [{ kind: 'changed-ref', text: 'prompts.ts changed.', file: null }], upkeep: { state: 'none' }, verified: null }] as never;
     const list = renderToStaticMarkup(<TopicList topics={topics} selected="queue" onPick={noop} onNew={noop} suggestions={2} />);
@@ -281,7 +281,8 @@ suite('The full layout: chats, agents and knowledge', () => {
     // (an agent's own page is the same page read and edited: see the team's tests, AgentRead)
     // (beside them is only what the middle does not say: what an agent is doing now; how much a topic is used and where it is kept)
     const agentSide = renderToStaticMarkup(<AgentSide working={['Work in s1']} />);
-    assert.match(agentSide, /<span>Working on<\/span><b>1<\/b>.*Work in s1/);
+    assert.match(agentSide, /^<section class="ag-side"><div class="k-label"><span>Working on<\/span><b>1<\/b><\/div><div class="ag-side-rows"><div class="ag-side-row"><span>Work in s1<\/span><\/div><\/div><\/section>$/);
+    assert.match(renderToStaticMarkup(<AgentSide working={[]} />), /<p class="k-empty">Nothing right now\.<\/p>/);
     assert.doesNotMatch(agentSide, /Hands work to|Knows/);
     // (a topic has nothing beside it: how much it is used is in its page's sentences, the owner 2026-11-29)
     assert.deepEqual(topicStanding({ upkeep: { state: 'none' }, toCheck: [], verified: null } as never), { word: 'Up to date', tone: 'done' });

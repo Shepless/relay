@@ -1,4 +1,6 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { act } from 'react';
 import type { createRoot as CreateRootFn } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -231,7 +233,7 @@ suite('Team tab and agent editor', () => {
   });
 
   test('the global agent form renders all fields cleanly with no project-override or scope chrome', () => {
-    const html = renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Lead" values={{ agent: 'Claude Code', model: 'fable', handoffs: 'Loner', knowledge: 'parser, gone', access: 'read-only' }} instructions="You lead." onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
+    const html = renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Lead" values={{ agent: 'Claude Code', model: 'fable', handoffs: 'Loner', knowledge: 'parser, gone', access: 'read-only' }} instructions="You lead." onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} detailsOpen />);
     assert.match(html, /<input type="text" disabled="" value="Lead"\/>/);
     assert.match(html, /<input type="checkbox" checked=""\/>.*Loner<\/label>/);
     assert.match(html, /<label class="check" title="The parser"><input type="checkbox" checked=""\/> parser<\/label><label class="check" title=""><input type="checkbox" checked=""\/> gone \(not found\)<\/label>/);
@@ -260,9 +262,39 @@ suite('Team tab and agent editor', () => {
     assert.equal(tierChoiceOf({}, null), '');
   });
 
+  test('global-agent-editor-spatial: flat hairline rows, 220px | 1fr on desktop and one column on a phone, advanced fields behind a closed More details', () => {
+    const html = renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Coder" values={{ description: 'Codes', handoffs: 'Lead' }} instructions="Code." onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
+    assert.match(html, /^<div class="ag-form">/);
+    assert.doesNotMatch(html, /k-panel|form-body/, 'no panels: one level of surface');
+    const names = [...html.matchAll(/<span class="k-field-name">([^<]+)<\/span>/g)].map((match) => match[1]);
+    assert.deepEqual(names, ['Name', 'What it is for', 'Tier', 'How hard it thinks', 'Instructions'], 'what most edits touch shows; the rest waits behind More details');
+    assert.match(html, /<div class="ag-more"><button type="button" class="k-disc" aria-expanded="false">.*<span>More details<\/span><\/button><\/div><\/div>$/);
+    assert.doesNotMatch(html, /type="checkbox"|May give work to|What it may do|Tries for a build/);
+    const open = renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Coder" values={{ handoffs: 'Lead' }} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} detailsOpen />);
+    const more = open.slice(open.indexOf('class="ag-more"'));
+    assert.deepEqual([...more.matchAll(/<span class="k-field-name">([^<]+)<\/span>/g)].map((match) => match[1]), ['Icon', 'New chats start with this agent', "May use its AI tool&#x27;s own helpers", 'May give work to', 'Tries for a build, check and review', 'What it may do', 'Knowledge topics it is given']);
+    assert.match(more, /aria-expanded="true"/);
+
+    const css = fs.readFileSync(path.join(process.cwd(), 'webview', 'app', 'app.css'), 'utf8');
+    const rule = (selector: string, from = 0) => {
+      const at = css.indexOf(`${selector} {`, from);
+      assert.ok(at >= 0, `a rule for ${selector}`);
+      return css.slice(at, css.indexOf('}', at));
+    };
+    assert.match(rule('.agent-editor .ag-form .field'), /grid-template-columns: 220px minmax\(0, 1fr\);[\s\S]*border-bottom: 1px solid var\(--r-line\);[\s\S]*min-width: 0;/);
+    const phone = css.indexOf('@media (max-width: 899px) {\n  .agent-editor .ag-form .field {');
+    assert.ok(phone >= 0, 'a phone rule for the form');
+    assert.match(rule('.agent-editor .ag-form .field', phone), /grid-template-columns: minmax\(0, 1fr\);/);
+    assert.match(rule('.sf-mobile .agent-editor .ag-form .field'), /grid-template-columns: minmax\(0, 1fr\);/);
+    assert.match(css.slice(phone, css.indexOf('.sf-mobile .agent-editor .ag-form .field {')), /\.ag-row,\n  \.agent-editor \.k-disc,\n  \.agent-editor \.ag-form \.k-seg button,\n  \.agent-editor \.ag-form \.field input\[type='text'\],\n  \.agent-editor \.ag-form \.check \{\n    min-height: 44px;/, 'touch targets of 44px on a phone');
+    assert.match(rule('.ag-row'), /grid-template-columns: auto minmax\(0, 1fr\) auto;[\s\S]*min-height: 48px;[\s\S]*min-width: 0;[\s\S]*border-bottom: 1px solid var\(--r-line\);/, 'the list: full-bleed hairline rows that never push sideways');
+    assert.match(css, /\n\.ag-row-t span \{\n  font-size: var\(--k-t-sm\);/, 'what it is for: one quiet line');
+  });
+
   test('no-model-fields: no AI tool, model or fallbacks; how hard it thinks is its tier\'s effort, low, medium or high', () => {
     const html = renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Coder" values={{ agent: 'Claude Code', model: 'opus', fallbacks: 'Antigravity/gemini-4-argon' }} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
-    assert.doesNotMatch(html, /aria-label="AI tool"|aria-label="Model"|>AI tool<|>Model<|If its usage runs out|Model and fallbacks|Add a fallback|class="k-disc"|Claude Code|opus|Antigravity/);
+    assert.doesNotMatch(html, /aria-label="AI tool"|aria-label="Model"|>AI tool<|>Model<|If its usage runs out|Model and fallbacks|Add a fallback|Claude Code|opus|Antigravity/);
+    assert.deepEqual([...html.matchAll(/class="k-disc" aria-expanded="(true|false)">.*?<span>([^<]+)<\/span><\/button>/g)].map((match) => `${match[2]}:${match[1]}`), ['More details:false'], 'one disclosure, More details, closed: never a model or fallbacks fold');
     const efforts = (values: Record<string, string>) => {
       const list = renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Coder" values={values} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />).match(/role="listbox" aria-label="How hard it thinks"[^>]*>(.*?)<\/ul>/)?.[1] ?? '';
       return [...list.matchAll(/aria-selected="(true|false)"[^>]*><span class="k-select-tick" aria-hidden="true">✓?<\/span><span>([^<]+)<\/span>/g)].map((match) => (match[1] === 'true' ? `[${match[2]}]` : match[2]));
@@ -289,7 +321,7 @@ suite('Team tab and agent editor', () => {
       };
       const saves: { values: Record<string, string> }[] = [];
       // (a built-in file as Relay once shipped it: an AI tool, model and fallbacks of its own, and no tier)
-      const edit: AgentEdit = { name: 'Coder', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'opus', fallbacks: 'Antigravity/gemini-4-argon', effort: 'medium', description: 'Codes' }, instructions: 'Code.', source: 'builtin', canReset: false };
+      const edit: AgentEdit = { name: 'Coder', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'opus', fallbacks: 'Antigravity/gemini-4-argon', effort: 'medium', description: 'Codes', handoffs: 'Loner' }, instructions: 'Code.', source: 'builtin', canReset: false };
       const bridge = {
         host: async (name: string, params: { values: Record<string, string> }) => {
           if (name === 'host.team.read') {
@@ -323,14 +355,17 @@ suite('Team tab and agent editor', () => {
 
       await open();
       assert.equal(seg('Standard').getAttribute('aria-pressed'), 'true', 'the resolved tier is pressed');
+      // (what sits behind the closed More details, its hand-offs here, is kept and saved just as it was)
+      assert.equal(container.findAll((node) => node.getAttribute('aria-label') === 'Instructions').length, 1);
+      assert.equal(container.findAll((node) => node.getAttribute('type') === 'checkbox').length, 0, 'More details starts closed');
       await save();
-      assert.deepEqual(saves[0].values, { effort: 'medium', description: 'Codes' });
+      assert.deepEqual(saves[0].values, { effort: 'medium', description: 'Codes', handoffs: 'Loner' });
 
       await open();
       await act(async () => click(seg('Deep')));
       assert.equal(seg('Deep').getAttribute('aria-pressed'), 'true');
       await save();
-      assert.deepEqual(saves[1].values, { effort: 'medium', description: 'Codes', tier: 'deep' });
+      assert.deepEqual(saves[1].values, { effort: 'medium', description: 'Codes', handoffs: 'Loner', tier: 'deep' });
     } finally {
       await act(async () => root.unmount());
       dom.restore();

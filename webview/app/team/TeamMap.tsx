@@ -119,7 +119,10 @@ export function TeamNode({ box }: { box: TeamBox }) {
   );
 }
 
-/** The team map page: who hands work to whom, kept up to date, with the picked agent's details below. */
+/**
+ * The team map page (Approach B): who hands work to whom on one calm canvas, the key under it, and the picked agent's
+ * details below as a hairline section, never a box in a box. Kept up to date.
+ */
 export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: string }) {
   const inside = useContext(InsideRelay);
   const team = useTeam(bridge);
@@ -144,7 +147,7 @@ export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: str
     ...(picture.loose.length ? [`Nothing hands work to ${picture.loose.join(', ')}. ${picture.loose.length === 1 ? 'It is' : 'They are'} only used when picked for a chat yourself.`] : []),
   ];
   return (
-    <div className="run map-page">
+    <div className="run map-page tm-page">
       <PageTitle after={<span className="hint">{team.agents.length} agent{team.agents.length === 1 ? '' : 's'}</span>}>Team map</PageTitle>
       <ActionBar>
         <Button icon="person-add" onClick={() => openAgent()}>
@@ -176,7 +179,8 @@ export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: str
           ))}
         </ul>
       ) : null}
-      <div className="job-legend hint">
+      <Graph wheel="zoom" label="The team: who hands work to whom" placed={placed} picked={picked} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(box) => <TeamNode box={box} />} />
+      <div className="job-legend hint tm-legend">
         <span>
           <i className="job-key kind-then" /> hands work to
         </span>
@@ -185,9 +189,8 @@ export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: str
         </span>
         <span>The agent in charge is at the top. Drag to move around, scroll to zoom. Click an agent.</span>
       </div>
-      <Graph wheel="zoom" label="The team: who hands work to whom" placed={placed} picked={picked} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(box) => <TeamNode box={box} />} />
       {agent ? (
-        <div className="plan-map-picked">
+        <section className="plan-map-picked tm-picked" aria-label={`${agent.name}, picked`}>
           <div className="plan-map-milestone">
             <Icon name={agent.icon ?? 'person'} />
             <b>{agent.name}</b>
@@ -197,7 +200,7 @@ export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: str
               Edit
             </Button>
           </div>
-          {agent.description ? <div>{agent.description}</div> : null}
+          {agent.description ? <div className="tm-about">{agent.description}</div> : null}
           <div className="hint">
             {[
               agent.tier ? `Runs on the ${TIER_LABEL[agent.tier]} tier${agent.effort ? `, thinking at ${agent.effort}` : ''}.` : '',
@@ -209,9 +212,9 @@ export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: str
               .join(' ')}
           </div>
           {agent.checks.length ? <div className="hint bad">{agent.checks.join(' ')}</div> : null}
-        </div>
+        </section>
       ) : (
-        <p className="hint">Click an agent to see who it works with.</p>
+        <p className="hint tm-picked tm-picked-none">Click an agent to see who it works with.</p>
       )}
     </div>
   );

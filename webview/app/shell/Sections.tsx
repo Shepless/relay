@@ -83,9 +83,9 @@ export function dayOf(at: number, now: number): string {
 }
 
 /**
- * Agents: one list (the owner, 2026-11-28), one line each (2026-11-29): a dot for whether it is at work (or asks the
- * owner something), its name, and its tier (the tiers alone decide what it runs on); what it is for is on the row's hover.
- * One that asks the owner something first, then those at work, then the rest, each in the team's own order.
+ * Agents (Approach B): one full-bleed list of hairline rows, no boxes. A row is a dot for whether it is at work (or asks
+ * the owner something), its name with what it is for on one line under it, and its tier (the tiers alone decide what it
+ * runs on). One that asks the owner something first, then those at work, then the rest, each in the team's own order.
  */
 export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, onMap }: { /** Undefined until the team has been read. */ agents: TeamAgent[] | undefined; /** What each AI tool offers (no longer read here: the line says the tier). */ catalog: Team['catalog']; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
   const live = liveStates(dashboard);
@@ -103,12 +103,15 @@ export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, 
           </>
         }
       />
-      <div className="rl-agents">
+      <div className="ag-list">
         {ordered.map(({ agent, now }) => (
-          <button type="button" key={agent.name} className="rl-item rl-item-one" aria-current={selected === agent.name ? 'true' : undefined} title={[now === 'needs' ? 'Asks you something' : now === 'work' ? 'Working' : '', agent.description ?? ''].filter(Boolean).join(': ') || agent.name} onClick={() => onPick(agent.name)}>
+          <button type="button" key={agent.name} className="ag-row" aria-current={selected === agent.name ? 'true' : undefined} title={[now === 'needs' ? 'Asks you something' : now === 'work' ? 'Working' : '', agent.description ?? ''].filter(Boolean).join(': ') || agent.name} onClick={() => onPick(agent.name)}>
             <StatusDot tone={now ?? 'idle'} />
-            <b>{agent.name}</b>
-            {agent.tier ? <span className="rl-ago">{`${TIER_LABEL[agent.tier]} tier`}</span> : null}
+            <span className="ag-row-t">
+              <b>{agent.name}</b>
+              {agent.description ? <span>{agent.description}</span> : null}
+            </span>
+            {agent.tier ? <Chip>{`${TIER_LABEL[agent.tier]} tier`}</Chip> : null}
           </button>
         ))}
         {/* (never "no agents" before the team has been read: the engine may be busy starting) */}
@@ -118,28 +121,26 @@ export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, 
   );
 }
 
-const listed = (title: string, items: string[], none: string) => (
-  <section>
-    <div className="k-label">
-      <span>{title}</span>
-      <b>{items.length || ''}</b>
-    </div>
-    {items.map((item) => (
-      <div key={item} className="rl-task">
-        <span>{item}</span>
-      </div>
-    ))}
-    {!items.length ? <p className="k-empty">{none}</p> : null}
-  </section>
-);
-
-/** Beside an agent: what it is working on now, who it hands work to, and what it knows. */
+/** Beside an agent: what it is working on now, as hairline rows under a label (who it hands work to and what it knows are on its page). */
 export function AgentSide({ working }: { working: string[] }) {
   return (
-    <>
-      {/* (who it hands work to and what it knows are on its page, in the middle: here is only what it is doing now) */}
-      {listed('Working on', working, 'Nothing right now.')}
-    </>
+    <section className="ag-side">
+      <div className="k-label">
+        <span>Working on</span>
+        <b>{working.length || ''}</b>
+      </div>
+      {working.length ? (
+        <div className="ag-side-rows">
+          {working.map((item) => (
+            <div key={item} className="ag-side-row">
+              <span>{item}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="k-empty">Nothing right now.</p>
+      )}
+    </section>
   );
 }
 
