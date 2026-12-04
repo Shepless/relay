@@ -75,6 +75,20 @@ suite('The new core: a slice read from its event list (pure rules)', () => {
     assert.equal(triesOf(rounds).round, 2);
   });
 
+  test('triesOf resets testsFailed after each closed review round (changes or fixes) so post-review fixes get a fresh test budget', () => {
+    const preReview = list(begun, ['state', { to: 'building' }], started('build'), ended(), diff(1), ['state', { to: 'testing' }], ran(1), ran(1), ran(0), ['state', { to: 'checking' }]);
+    assert.equal(triesOf(preReview).testsFailed, 2);
+    const afterChanges = list(...preReview.map((event) => [event.kind, event.data] as never), ['round', { round: 1, outcome: 'changes' }], ['state', { to: 'building', why: 'review' }]);
+    assert.equal(triesOf(afterChanges).testsFailed, 0);
+    const postChangesFail = list(...afterChanges.map((event) => [event.kind, event.data] as never), ran(1));
+    assert.equal(triesOf(postChangesFail).testsFailed, 1);
+    assert.equal(afterTestsFailed(triesOf(postChangesFail)), 'builder');
+
+    const afterFixes = list(...postChangesFail.map((event) => [event.kind, event.data] as never), ran(0), ['state', { to: 'checking' }], ['round', { round: 2, outcome: 'fixes' }], ['state', { to: 'building', why: 'small' }]);
+    assert.equal(triesOf(afterFixes).testsFailed, 0);
+    assert.equal(triesOf(list(...afterFixes.map((event) => [event.kind, event.data] as never), ran(1), ran(1))).testsFailed, 2);
+  });
+
   test('every move is a rule of its own: nothing changed, the tests failed, changes asked for, no verdict given', () => {
     assert.equal(afterNoChange({ noChange: 1, replans: 0 }), 'again');
     assert.equal(afterNoChange({ noChange: 2, replans: 0 }), 'replan');
@@ -1326,5 +1340,58 @@ suite('The new core: the slice pipeline', function () {
     await runtime.request('session.answer', { sessionId: question.sessionId, questionId: question.itemId, answer: { optionId: 'again' } });
     await merged();
     assert.equal(read('a.txt'), 'settled together\n');
+  });
+
+  test('buildBrief instructs builders to run fast targeted self-checks before ending their turn while leaving the full suite to Relay', async () => {
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    tests.results = [{ code: 0 }, { code: 1, tail: '1 failing: test_a\n' }, { code: 0 }];
+    await startOn();
+    await build();
+    await merged();
+    const briefs = events()
+      .filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'build')
+      .map((event) => event.data.brief ?? '');
+    assert.equal(briefs.length, 2);
+    for (const brief of briefs) {
+      assert.match(brief, /full test suite/i);
+      assert.match(brief, /Do not run the whole suite yourself/i);
+      assert.match(brief, /before ending your turn, run fast targeted checks/i);
+      assert.match(brief, /type-check, lint, and the specific test files/i);
+    }
+
+    // Also verify no-tests projects get targeted check guidance
+    const OTHER = '.relay/milestones/m1/02-other.md';
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'scratch' }));
+    git('add', '-A');
+    git('commit', '-q', '-m', 'no tests script');
+    await runtime.newCore.runBaseline(repo);
+    assert.equal(runtime.newCore.testCommand(repo), 'none');
+    world.agents.Coder.onDispatch = steps({ write: { path: 'b.txt', text: 'built other\n' }, unless: NOT_ASKED }, { say: 'It writes b.', only: NOT_ASKED });
+    tests.results = [{ code: 0 }];
+    await build(OTHER);
+    await merged(OTHER);
+    const noTestsBrief = events(OTHER).find((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'build')?.data.brief ?? '';
+    assert.match(noTestsBrief, /Before ending your turn, run fast targeted checks \(type-check, lint/i);
+  });
+
+  test('post-review test failures get a fresh retry budget after a closed review round without prematurely halting on LIMITS.tests', async () => {
+    const count = marker('review-round-count');
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'a.txt', text: 'try $dispatch\n' }, unless: NOT_ASKED },
+      { say: 'The parser works.', only: NOT_ASKED },
+    );
+    world.agents.Critic.onDispatch = steps(
+      { ...verdictOf('changes_needed', [{ text: 'Handle edge case.', severity: 'must', file: 'a.txt', line: 1 }]), nth: { file: count, is: [1] } },
+      { ...verdictOf('approve'), nth: { file: count, is: [2] } },
+    );
+    // Baseline passes, 2 initial build failures + pass, round 1 changes_needed, then 1 post-review test failure + pass, then merged pass
+    tests.results = [{ code: 0 }, { code: 1, tail: 'early 1\n' }, { code: 1, tail: 'early 2\n' }, { code: 0 }, { code: 1, tail: 'post-review 1\n' }, { code: 0 }];
+    await startOn();
+    await build();
+    await merged();
+    assert.deepEqual(questions(), []);
+    const failedRuns = events().filter((event) => event.kind === 'test' && !event.data.merged && event.data.exit !== 0);
+    assert.equal(failedRuns.length, 3, 'two early failures plus one post-review failure were all retried cleanly');
+    assert.equal(triesOf(events()).testsFailed, 1, 'triesOf counts only the single failure since the closed review round');
   });
 });

@@ -1076,7 +1076,10 @@ export class Pipeline {
   private buildBrief(at: At, reason: BuildReason, clash: string[] = []): string {
     const { begun, events, project } = at;
     const test = this.deps.newCore.testCommand(project);
-    const tests = test && test !== 'none' ? `Relay runs the project's tests itself (\`${test}\`) on exactly what you leave in this folder, as soon as your reply ends. Do not run the whole suite yourself; run only what you need while working.` : 'This project has no tests Relay can run. Run whatever proves your change yourself.';
+    const tests =
+      test && test !== 'none'
+        ? `Relay runs the project's full test suite itself (\`${test}\`) on exactly what you leave in this folder, as soon as your reply ends. Do not run the whole suite yourself; before ending your turn, run fast targeted checks for the area you modified (type-check, lint, and the specific test files you touched or added).`
+        : 'This project has no tests Relay can run. Before ending your turn, run fast targeted checks (type-check, lint, and whatever tests or commands prove the area you modified).';
     const where = `The slice's plan, as it is now, is at ${recordPath(project, begun.data.specPath)}. Read it there.`;
     const lanes = begun.data.lanes.length ? `You may change files only under: ${begun.data.lanes.join(', ')}.` : '';
     const doesNow = 'If you call report_done, give doesNow: one plain sentence for the owner on what the project does now ("Each note has a Delete button, and Undo brings it back for 8 seconds"). Say what it does, not what you did.';

@@ -737,6 +737,10 @@ export class NewCore {
         }
         failed = tried;
         last = recipe;
+        // (an explicitly saved recipe whose install passed and whose tests ran and failed reports main's test failure at once, without falling back to manifests or asking Lead)
+        if (recipe.source === 'set' && tried.testsFailed) {
+          return fail([tried.missing], recipe, tried.output.slice(-4000), hooks);
+        }
       }
       // An agent works it out in the copy (left as the failed try left it), and Relay runs what it reports
       const reply = this.stopped || only ? undefined : await this.deps.ask?.(copy, recipeAsk(manifests, failed ? { command: failed.command, output: failed.output } : undefined)).catch(() => undefined);
@@ -811,8 +815,9 @@ export class NewCore {
     if (tested.code === 0) {
       return { ok: true, state: 'passed' };
     }
-    const why = couldNotStart(tested.code, tested.tail) ? 'could not start on this computer' : tested.timedOut ? 'did not finish in 30 minutes' : `ended with exit code ${tested.code ?? 'none'} on the project as it is, before any slice`;
-    return { ok: false, command: recipe.test, output: tested.tail, missing: `Its tests do not pass in a fresh copy: \`${recipe.test}\` ${why}.` };
+    const notStarted = couldNotStart(tested.code, tested.tail);
+    const why = notStarted ? 'could not start on this computer' : tested.timedOut ? 'did not finish in 30 minutes' : `ended with exit code ${tested.code ?? 'none'} on the project as it is, before any slice`;
+    return { ok: false, command: recipe.test, output: tested.tail, missing: `Its tests do not pass in a fresh copy: \`${recipe.test}\` ${why}.`, testsFailed: !notStarted && !tested.timedOut && tested.code !== null };
   }
 
   /**
@@ -1160,7 +1165,7 @@ export interface Readiness {
 }
 
 /** How one go at a recipe went. */
-type Tried = { ok: true; state: 'passed' | 'no_tests' } | { ok: false; command: string; output: string; missing: string };
+type Tried = { ok: true; state: 'passed' | 'no_tests' } | { ok: false; command: string; output: string; missing: string; testsFailed?: boolean };
 
 /** A recipe with the test command the owner named in the project's rules (`check-command:`, or `none`), when they named one: theirs wins. */
 function ruled(project: string, recipe: Recipe): Recipe {

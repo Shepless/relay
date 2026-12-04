@@ -223,7 +223,7 @@ export function planOf(events: readonly LogEvent[]): LogEvent[] {
 export interface Tries {
   /** Times its builder's turn ended with the copy as it started. */
   noChange: number;
-  /** Runs of the tests that failed (a run that could not start is the recipe's, and is not counted). */
+  /** Runs of the tests that failed in this review round (a run that could not start is the recipe's, and is not counted). */
   testsFailed: number;
   /** The round of the check it is in: 1, then 2. */
   round: number;
@@ -234,9 +234,16 @@ export interface Tries {
 }
 export function triesOf(events: readonly LogEvent[]): Tries {
   const plan = planOf(events);
+  // (a closed review round that sends the slice back for changes or small fixes opens a fresh test budget)
+  let testFrom = 0;
+  plan.forEach((event, at) => {
+    if (event.kind === 'round' && (event.data.outcome === 'changes' || event.data.outcome === 'fixes')) {
+      testFrom = at + 1;
+    }
+  });
   return {
     noChange: of(plan, 'diff').filter((event) => (event.data.reason === 'build' || event.data.reason === 'nochange' || event.data.reason === 'replanned') && event.data.files === 0).length,
-    testsFailed: of(plan, 'test').filter((event) => event.data.exit !== 0 && !event.data.cannotStart && !event.data.none && !event.data.merged && !event.data.rerun).length,
+    testsFailed: of(plan.slice(testFrom), 'test').filter((event) => event.data.exit !== 0 && !event.data.cannotStart && !event.data.none && !event.data.merged && !event.data.rerun).length,
     round: Math.min(LIMITS.rounds, of(plan, 'round').filter((event) => event.data.outcome === 'changes').length + 1),
     replans: of(goOf(events), 'replan').filter((event) => event.data.step === 'done' || event.data.step === 'unavailable').length,
     builds: of(events, 'agent_started').filter((event) => event.data.role === 'build').length,

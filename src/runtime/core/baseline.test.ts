@@ -636,4 +636,45 @@ suite('The new core: the baseline', function () {
     assert.deepEqual(again.missing, ['Its tests do not pass in a fresh copy: `sh run-tests.sh` ended with exit code 3 on the project as it is, before any slice.']);
     assert.match(again.tail ?? '', /0 passing, 1 failing: the parser/);
   });
+
+  test('an explicitly saved source: set recipe whose install succeeds and test command runs and fails stops immediately without manifest fallback or Lead rediscovery', async () => {
+    nodeProject();
+    await startOn();
+    const saved = await runtime.newCore.saveRecipe(repo, { install: ['npm ci'], test: 'npm run test:fast', link: [], copy: ['.env'], ports: [{ name: 'PORT', port: 3000 }], data: [] });
+    assert.equal(saved.problem, null);
+    assert.equal(runtime.newCore.baselineOf(repo)?.recipe?.source, 'set');
+
+    const asked: string[] = [];
+    agentSays = (_folder, text) => (asked.push(text), 'install: npm ci\ntest: npm test');
+    ran = [];
+    answer = (one) => (one.command === 'npm run test:fast' ? { code: 1, tail: '2 passing\n1 failing: main broken\n' } : {});
+    const failed = await runtime.newCore.runBaseline(repo);
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.recipe?.source, 'set');
+    assert.equal(failed.recipe?.test, 'npm run test:fast');
+    assert.deepEqual(failed.missing, ['Its tests do not pass in a fresh copy: `npm run test:fast` ended with exit code 1 on the project as it is, before any slice.']);
+    assert.match(failed.tail ?? '', /1 failing: main broken/);
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci', 'npm run test:fast'], 'explicit recipe installed and tested once; manifest npm test was never retried');
+    assert.deepEqual(asked, [], 'Lead recipe discovery was never spawned for failing tests on main');
+
+    // Boundary: when the explicit recipe's test command cannot start (exit 127), Relay still falls back to manifests/discovery
+    ran = [];
+    answer = (one) => (one.command === 'npm run test:fast' ? { code: 127, tail: 'sh: fast: command not found\n' } : {});
+    const fallback = await runtime.newCore.runBaseline(repo);
+    assert.equal(fallback.state, 'passed');
+    assert.equal(fallback.recipe?.source, 'manifests');
+    assert.equal(fallback.recipe?.test, 'npm test');
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci', 'npm run test:fast', 'npm ci', 'npm test']);
+
+    // Boundary: when an explicit recipe's install step fails, Relay still falls back instead of halting on the set recipe
+    answer = () => ({});
+    const withCustomInstall = await runtime.newCore.saveRecipe(repo, { install: ['npm ci --custom'], test: 'npm run test:fast', link: [], copy: ['.env'], ports: [{ name: 'PORT', port: 3000 }], data: [] });
+    assert.equal(withCustomInstall.problem, null);
+    ran = [];
+    answer = (one) => (one.command === 'npm ci --custom' ? { code: 1, tail: 'custom install failed\n' } : {});
+    const installFallback = await runtime.newCore.runBaseline(repo);
+    assert.equal(installFallback.state, 'passed');
+    assert.equal(installFallback.recipe?.source, 'manifests');
+    assert.deepEqual(ran.map((one) => one.command), ['npm ci --custom', 'npm ci', 'npm test']);
+  });
 });
