@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { EDIT_KEYS, type AgentEdit, type AgentSave, type AgentSource, type EditScope, type Team, type TeamAgent } from '../shared/contracts/team';
+import { defaultTierOf } from './ModelTiers';
 import { ACCESS_WORDS, AGENT_FILE_KEYS, agentFileText, loadAgentDefinitions, parseList, readRaw, tierOf, unquote, type AgentDefinition, type RawAgentFile } from './AgentDefinitions';
 
 /**
@@ -37,16 +38,14 @@ function sourceOf(definition: AgentDefinition, places: TeamPlaces): AgentSource 
   return builtin ? (builtin.state === 'modified' ? 'builtin_changed' : 'builtin') : 'yours';
 }
 
-/** Every agent with what it runs on, who it may give work to, where it comes from, and what will not work as written. */
+/** Every agent with its tier, who it may give work to, where it comes from, and what will not work as written. */
 export function buildTeam(places: TeamPlaces): Team {
   const { definitions, errors } = load(places);
   const names = new Set(definitions.keys());
   const agents: TeamAgent[] = [...definitions.values()].map((definition) => {
     const source = sourceOf(definition, places);
     const checks = [
-      places.runners.includes(definition.agent) ? '' : `Runs on "${definition.agent}", which is not set up. Set up: ${places.runners.join(', ') || 'nothing'}.`,
       ...definition.handoffs.filter((name) => !names.has(name)).map((name) => `May give work to "${name}", but there is no agent of that name.`),
-      ...definition.fallbacks.filter((entry) => entry.includes('/') && !places.runners.some((runner) => entry.startsWith(`${runner}/`))).map((entry) => `Falls back to "${entry}", which names an AI tool that is not set up.`),
       definition.mode ? `Its file sets mode "${definition.mode}", which is no longer used: Relay picks the AI tool's mode from what the agent may do.` : '',
       definition.knowledge.length > MANY_TOPICS ? `Owns ${definition.knowledge.length} knowledge topics. More than ${MANY_TOPICS} makes every start slower.` : '',
       ...(places.notOffered?.(definition.name) ?? []),
@@ -60,7 +59,8 @@ export function buildTeam(places: TeamPlaces): Team {
       effort: definition.effort ?? null,
       mode: definition.mode ?? null,
       fallbacks: definition.fallbacks,
-      tier: definition.tier ?? null,
+      // (where it runs is the tier's pool, never its own AI tool: one rule, `defaultTierOf`)
+      tier: defaultTierOf(definition),
       handoffs: definition.handoffs,
       knowledge: definition.knowledge,
       maxRounds: definition.maxRounds,
@@ -184,14 +184,6 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
     return `There is already an agent called ${name}.`;
   }
   const values = Object.fromEntries(Object.entries(save.values).map(([key, value]) => [key.toLowerCase(), value.trim()]));
-  const baseName = found.raw ? unquote(found.raw.meta.extends ?? '') : '';
-  const inheritedBase = baseName ? known.get(baseName) : undefined;
-  if (!values.agent && !inheritedBase?.agent) {
-    return 'Choose the AI tool this agent runs on.';
-  }
-  if (values.agent && !places.runners.includes(values.agent)) {
-    return `"${values.agent}" is not an AI tool that is set up (${places.runners.join(', ')}).`;
-  }
   if (values.tier && !tierOf(values.tier)) {
     // (a word the file already held, which reads as no tier, is dropped rather than refusing a save that did not touch it)
     if (found.raw && unquote(found.raw.meta.tier ?? '') === values.tier) {

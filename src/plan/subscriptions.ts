@@ -4,9 +4,10 @@ import { fetchRegistry } from '../config/RegistryClient';
 import { signInCli } from '../config/RunnerKind';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import type { Runtime } from '../runtime/Runtime';
-import { relayAgentsSetting } from '../utils/Workspace';
+import { readSettings } from '../shared/settings';
+import { relayAgentsSetting, relaySetting } from '../utils/Workspace';
 import type { HostEnv } from './hostEnv';
-import { buildSubscriptions, commandOfListed, listedVersions, packageOf, runnerCatalogs, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
+import { buildSubscriptions, commandOfListed, listedVersions, packageOf, runnerCatalogs, tiersUsing, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
 
 type RunnerConfig = { command: string; args?: string[]; env?: Record<string, string> };
 
@@ -27,6 +28,18 @@ export function forgetBefore(memory: ToolMemory, name: string, at: number): void
     memory.noteAt.delete(name);
   }
 }
+const TIER_NAME = { fast: 'Fast', standard: 'Standard', deep: 'Deep' } as const;
+
+/** What removing a tool means: the tiers whose pool names it lose that entry (their other entries still run). */
+export function removalDetail(tiers: (keyof typeof TIER_NAME)[]): string {
+  if (!tiers.length) {
+    return 'No model tier uses it.';
+  }
+  const names = tiers.map((tier) => TIER_NAME[tier]);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  return `The ${list} ${names.length === 1 ? 'tier uses' : 'tiers use'} it: ${names.length === 1 ? 'its pool loses' : 'their pools lose'} it, and a tier with nothing else set up has nowhere to run until another AI tool is added to it.`;
+}
+
 const WORKING = new Set(['starting', 'working']);
 
 /** The Subscriptions tab's side of the host: the AI tools in `relay.agents`, and adding and removing them. */
@@ -40,6 +53,8 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
   const fail = (name: string) => (failed.add(name), memory.failedAt.set(name, Date.now()));
   let listed: Record<string, string> = {};
   const runners = () => relayAgentsSetting<RunnerConfig>();
+  // (the tiers' pools, read where every other setting is: `relay.modelTiers.*`; none set: no tier uses any tool)
+  const tierPools = () => readSettings((key) => relaySetting(key)).modelTiers();
   const facts = (): SubscriptionFacts => {
     const set = runners();
     const sessions = runtime.journal.listSessions();
@@ -53,6 +68,7 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
       runners: set,
       kindOf: (runner) => runnerKindOfCommand(set[runner]?.command ?? '', set[runner]?.args ?? []),
       agents: [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf),
+      tierPools: tierPools(),
       sessions: sessions.map((session) => ({
         runnerKind: session.runnerKind,
         working: WORKING.has(session.state),
@@ -236,8 +252,10 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
       if (!set[name]) {
         return;
       }
-      const users = [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf && definition.agent === name).map((definition) => definition.name);
-      const detail = users.length ? `${users.join(', ')} ${users.length === 1 ? 'runs' : 'run'} on it and will not start until ${users.length === 1 ? 'it is' : 'they are'} moved to another AI tool.` : 'No agent runs on it.';
+      // (with no tier pool set up, agents still run on their own AI tool: the old warning stands until the legacy path goes)
+      const pools = tierPools();
+      const users = pools ? [] : [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf && definition.agent === name).map((definition) => definition.name);
+      const detail = pools ? removalDetail(tiersUsing({ tierPools: pools }, name)) : users.length ? `${users.join(', ')} ${users.length === 1 ? 'runs' : 'run'} on it and will not start until ${users.length === 1 ? 'it is' : 'they are'} moved to another AI tool.` : 'No agent runs on it.';
       if (asked || (await env.confirm({ message: `Remove the subscription "${name}"?`, detail, action: 'Remove' }))) {
         delete set[name];
         await save(set);

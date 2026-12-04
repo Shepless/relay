@@ -449,8 +449,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.deepEqual(await call('agent_save', { name: 'Scout', tier: 'turbo' }), { text: 'Refused: the model tier is fast, standard or deep, or none to clear it, not "turbo"', isError: true });
     assert.equal((await call('agent_save', { name: 'Scout', tier: 'none' })).isError, false);
     const read = (await call('agent_read', { name: 'Scout' })).text;
-    assert.match(read, /^- Scout: every project\. Runs on Claude Code · opus; access Relay's own\./);
-    assert.doesNotMatch(read, /tier/);
+    assert.match(read, /^- Scout: every project\. Runs on Claude Code · opus; access Relay's own; tier standard\./);
   });
 
   test('backup_restore: a card to the owner; nothing is restored until they click "Restore it", which restores through the Run page\'s own path with a fresh backup first', async () => {

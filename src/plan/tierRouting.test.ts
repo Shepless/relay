@@ -237,11 +237,11 @@ suite('Routing runs on the tiers alone: agent files and the AI tool a chat start
     assert.ok(typeof saved !== 'string', String(saved));
     assert.match(fs.readFileSync(saved.file, 'utf8'), /\ntier: deep\n/);
     assert.equal(buildTeam(places).agents.find((agent) => agent.name === 'Scout')?.tier, 'deep');
-    // A word that is not a tier, written by hand, reads as no tier and does not stop a save of something else
+    // A word that is not a tier, written by hand, reads as the agent's default tier and does not stop a save of something else
     fs.writeFileSync(saved.file, fs.readFileSync(saved.file, 'utf8').replace('tier: deep', 'tier: turbo'));
     const edit = readAgentForEdit(places, 'Scout');
     assert.ok(typeof edit !== 'string');
-    assert.equal(buildTeam(places).agents.find((agent) => agent.name === 'Scout')?.tier, null);
+    assert.equal(buildTeam(places).agents.find((agent) => agent.name === 'Scout')?.tier, 'standard');
     const again = saveAgent(places, { name: 'Scout', scope: 'shared', values: { ...edit.own, model: 'opus' }, instructions: 'Look.' });
     assert.ok(typeof again !== 'string', String(again));
     assert.doesNotMatch(fs.readFileSync(again.file, 'utf8'), /tier:/);

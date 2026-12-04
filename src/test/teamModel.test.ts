@@ -43,9 +43,12 @@ suite('Team model: the global roster, and edits written back to global agent fil
       ['Mine', 'yours', 'Cursor', null, false],
     ]);
     assert.deepStrictEqual(team.agents[0].handoffs, ['Coder', 'Ghost']);
-    assert.deepStrictEqual(team.agents[0].checks, ['May give work to "Ghost", but there is no agent of that name.', 'Falls back to "Codex/gpt", which names an AI tool that is not set up.']);
+    // Where an agent runs is its tier: no line about an AI tool or fallback that is not set up
+    assert.deepStrictEqual(team.agents[0].checks, ['May give work to "Ghost", but there is no agent of that name.']);
     assert.deepStrictEqual(team.agents[1].checks, ['Last time it started, its AI tool did not offer model "opus".']);
-    assert.match(team.agents[2].checks[0], /^Runs on "Cursor", which is not set up\. Set up: Claude Code, Antigravity\.$/);
+    assert.deepStrictEqual(team.agents[2].checks, []);
+    // Each agent carries its resolved tier: the default agent is Deep, the rest Standard unless their file says
+    assert.deepStrictEqual(team.agents.map((agent) => agent.tier), ['deep', 'standard', 'standard']);
     assert.deepStrictEqual(team.problems, ['Built-in agents that were deleted: Writer.']);
 
     // Legacy project files remain completely untouched on disk
@@ -101,14 +104,12 @@ suite('Team model: the global roster, and edits written back to global agent fil
     assert.match(String(saveAgent(places, { name: 'Old', scope: 'shared', values: { agent: 'Claude Code', access: 'sometimes' }, instructions: '' })), /one of: read-only, auto, asks/);
   });
 
-  test('a new agent is refused when its name is taken or unsafe, or it names no AI tool; a built-in cannot be deleted', () => {
+  test('a new agent is refused when its name is taken or unsafe; a built-in cannot be deleted', () => {
     const fresh = { scope: 'shared' as const, values: { agent: 'Antigravity', description: 'Tests things' }, instructions: 'You test.', isNew: true };
     assert.match(String(saveAgent(places, { ...fresh, name: 'Lead' })), /already an agent called Lead/);
     for (const bad of ['../evil', 'a/b', 'Lead@Codex', 'Coder#2', '', '9lives']) {
       assert.match(String(saveAgent(places, { ...fresh, name: bad })), /A name starts with a letter/, bad);
     }
-    assert.match(String(saveAgent(places, { ...fresh, name: 'Probe', values: {} })), /Choose the AI tool/);
-    assert.match(String(saveAgent(places, { ...fresh, name: 'Probe', values: { agent: 'Cursor' } })), /"Cursor" is not an AI tool that is set up/);
     assert.match(String(saveAgent(places, { ...fresh, name: 'Probe', values: { agent: 'Antigravity', 'max-rounds': 'lots' } })), /whole number/);
     ok(saveAgent(places, { ...fresh, name: 'Probe' }));
     assert.strictEqual(fs.readFileSync(shared('Probe'), 'utf8'), '---\ndescription: Tests things\nagent: Antigravity\n---\nYou test.\n');
@@ -121,6 +122,13 @@ suite('Team model: the global roster, and edits written back to global agent fil
     // Works with no project open too
     ok(saveAgent({ ...places, project: undefined }, { ...fresh, name: 'Probe' }));
     assert.strictEqual(fs.existsSync(shared('Probe')), true);
+  });
+
+  test('an agent is saved with no AI tool named, and a tool that is not set up is not refused', () => {
+    ok(saveAgent(places, { name: 'Tierless', scope: 'shared', values: { description: 'Runs on its tier', tier: 'deep' }, instructions: 'Tiers only.', isNew: true }));
+    assert.strictEqual(fs.readFileSync(shared('Tierless'), 'utf8'), '---\ndescription: Runs on its tier\ntier: deep\n---\nTiers only.\n');
+    ok(saveAgent(places, { name: 'Mine', scope: 'shared', values: { agent: 'Cursor', effort: 'high' }, instructions: 'Mine.' }));
+    assert.match(fs.readFileSync(shared('Mine'), 'utf8'), /agent: Cursor\neffort: high/);
   });
 
   test('all agent fields and custom prompts round-trip losslessly in global scope and restart reloads', () => {

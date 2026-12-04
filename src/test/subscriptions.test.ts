@@ -1,5 +1,6 @@
 import * as assert from 'assert';
-import { buildSubscriptions, commandOfListed, laterThan, listedVersions, packageOf, runnerCatalogs, versionOf, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
+import { removalDetail } from '../plan/subscriptions';
+import { buildSubscriptions, commandOfListed, laterThan, listedVersions, packageOf, runnerCatalogs, tiersUsing, versionOf, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
 
 suite('Subscriptions: the AI tools that are set up, and what each offers', () => {
   const facts: SubscriptionFacts = {
@@ -30,6 +31,25 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
         ['Mine', 'generic', 'my-agent', 0, false, [], [], [], []],
       ],
     );
+  });
+
+  test('each subscription names the tiers whose pool uses it, fastest first, and still lists its agents and fallbacks', () => {
+    const pools = { ...facts, tierPools: { fast: ['Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'], standard: ['Claude Code/opus'], deep: ['Claude Code/fable', 'Antigravity/gemini-4-argon', 'Gone/x'] } };
+    assert.deepStrictEqual(buildSubscriptions(pools).map((sub) => [sub.name, sub.tiers, sub.agents, sub.fallbacks]), [
+      ['Claude Code', ['fast', 'standard', 'deep'], ['Lead'], ['Reviewer']],
+      ['Antigravity', ['fast', 'deep'], ['Reviewer'], ['Lead']],
+      ['Mine', [], [], []],
+    ]);
+    // No tier set up: no tier uses any tool
+    assert.deepStrictEqual(buildSubscriptions(facts).map((sub) => sub.tiers), [[], [], []]);
+    // A name that only starts like another tool's does not count
+    assert.deepStrictEqual(tiersUsing({ tierPools: { fast: ['Claude Code Pro/x'] } }, 'Claude Code'), []);
+  });
+
+  test('removing a subscription names the tiers that use it', () => {
+    assert.strictEqual(removalDetail([]), 'No model tier uses it.');
+    assert.match(removalDetail(['deep']), /^The Deep tier uses it: its pool loses it/);
+    assert.match(removalDetail(['fast', 'standard', 'deep']), /^The Fast, Standard and Deep tiers use it: their pools lose it/);
   });
 
   test('what a tool answered when Relay asked it directly wins over a chat on a tool of the same kind', () => {

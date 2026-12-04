@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MODEL_TIERS } from '../settings';
 import { usageRowSchema } from './usage';
 
 /**
@@ -40,6 +41,8 @@ export const subscriptionSchema = z.object({
   agents: z.array(z.string()),
   /** The agents that run on another tool and fall back to this one when theirs runs out. */
   fallbacks: z.array(z.string()).optional(),
+  /** The global model tiers whose pool names this tool (`relay.modelTiers`), fastest first. */
+  tiers: z.array(z.enum(MODEL_TIERS)).optional(),
 });
 export type Subscription = z.infer<typeof subscriptionSchema>;
 

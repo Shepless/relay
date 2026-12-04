@@ -1,5 +1,6 @@
 import type { RunnerCatalog, Subscription } from '../shared/contracts/subscriptions';
 import type { UsageRow } from '../shared/contracts/usage';
+import { MODEL_TIERS, type ModelTier } from '../shared/settings';
 
 /**
  * The Subscriptions tab's model and the agent editor's choices, worked out from what is set up
@@ -11,6 +12,8 @@ export interface SubscriptionFacts {
   kindOf(runner: string): string;
   /** The team: who runs on what, and who falls back to what. */
   agents: { name: string; agent: string; model?: string; fallbacks: string[] }[];
+  /** Each global model tier's ordered pool of "Tool/model" entries (`relay.modelTiers`); none set up: no tier uses any tool. */
+  tierPools?: Partial<Record<ModelTier, string[]>>;
   /** Every chat Relay knows, oldest first: which tool it is on, whether it is open, and what the tool offered. */
   sessions: { runnerKind: string; working: boolean; options: { category: string; values: { id: string; label: string }[] }[] }[];
   /** What each tool said it offers when Relay asked it directly, by the tool's name. */
@@ -59,6 +62,11 @@ function named(facts: SubscriptionFacts, runner: string): string[] {
   ].filter((model): model is string => !!model);
 }
 
+/** The tiers whose pool names a tool ("Tool/model"), fastest first. */
+export function tiersUsing(facts: Pick<SubscriptionFacts, 'tierPools'>, runner: string): ModelTier[] {
+  return MODEL_TIERS.filter((tier) => (facts.tierPools?.[tier] ?? []).some((entry) => entry.startsWith(`${runner}/`)));
+}
+
 export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
   return Object.entries(facts.runners).map(([name, config]) => {
     const kind = facts.kindOf(name);
@@ -77,6 +85,7 @@ export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
       // (those that run on it, and, apart, those that only fall back to it when their own runs out: the owner, 2026-11-29)
       agents: facts.agents.filter((agent) => agent.agent === name).map((agent) => agent.name),
       fallbacks: facts.agents.filter((agent) => agent.agent !== name && agent.fallbacks.some((entry) => entry.startsWith(`${name}/`))).map((agent) => agent.name),
+      tiers: tiersUsing(facts, name),
     };
   });
 }
