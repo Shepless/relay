@@ -2,7 +2,7 @@ import { Button, IconButton } from '../Button';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Chip, Panel, Select } from '../kit';
+import { About, BarActions, Chip, Disclosure, Panel, SegControl, Select } from '../kit';
 import { Markdown } from '../Markdown';
 import type { AgentEdit, AgentSource, Team, TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
@@ -122,8 +122,52 @@ export function Fallbacks({ value, own, team, onChange }: { value: string; own: 
   );
 }
 
+/** An agent's default tier: one of the global model tiers, a model of its own ("Custom pin"), or neither (''): the step decides. */
+export type TierChoice = 'fast' | 'standard' | 'deep' | 'custom' | '';
+export const TIER_CHOICES: { value: Exclude<TierChoice, ''>; label: string }[] = [
+  { value: 'fast', label: 'Fast' },
+  { value: 'standard', label: 'Standard' },
+  { value: 'deep', label: 'Deep' },
+  { value: 'custom', label: 'Custom pin' },
+];
+const TIER_WORDS = ['fast', 'standard', 'deep'] as const;
+const tierWordOf = (value: string | undefined): (typeof TIER_WORDS)[number] | null => {
+  const word = (value ?? '').trim().toLowerCase();
+  return (TIER_WORDS as readonly string[]).includes(word) ? (word as (typeof TIER_WORDS)[number]) : null;
+};
+
+/**
+ * Whether Relay keeps an agent on its own model and fallbacks over the model tiers, by the runtime's one rule
+ * (`pinned` in src/plan/runtimeDeps.ts), as far as where the agent comes from tells it: an agent of your own (or a new
+ * one) always is; a built-in as Relay ships it never is; a built-in you changed is only when its AI tool, model, effort
+ * or fallbacks differ from what Relay ships, which the form cannot see (undefined).
+ */
+export function routePinned(source: AgentSource | null | undefined): boolean | undefined {
+  return !source || source === 'yours' ? true : source === 'builtin' ? false : undefined;
+}
+
+/** Which default tier the form shows: the file's tier, else Custom pin once it was picked or while Relay keeps the agent on its own route. */
+export function tierChoiceOf(values: Record<string, string>, customPicked: boolean, pinned: boolean | undefined): TierChoice {
+  return tierWordOf(values.tier) ?? (customPicked || pinned === true ? 'custom' : '');
+}
+
+/** What the Default tier hint says, true for where the agent comes from. */
+export function tierHintOf(pinned: boolean | undefined): string {
+  const tiers = 'Fast, Standard and Deep run on the model tiers in Settings.';
+  return pinned === true
+    ? `${tiers} With none of them, an agent of your own runs on its own model and fallbacks (Custom pin).`
+    : pinned === false
+      ? `${tiers} With none chosen, each step picks its tier. Custom pin keeps it on the model and fallbacks below once they differ from what Relay ships.`
+      : `${tiers} With none chosen, each step picks its tier, unless its AI tool, model, effort or fallbacks differ from what Relay ships: then it runs on those (Custom pin).`;
+}
+
+/** What picking a default tier writes: the tier's word, or nothing (`tier` cleared, as "none") for Custom pin. */
+export function tierValueOf(choice: TierChoice): string {
+  return choice === 'fast' || choice === 'standard' || choice === 'deep' ? choice : '';
+}
+
 /** The form itself, drawn from the team and the agent's own fields; it holds no file knowledge of its own. */
-export function AgentForm({ team, isNew, name, values, instructions, onName, onValue, onInstructions }: { team: Team; isNew: boolean; name: string; values: Record<string, string>; instructions: string; onName(name: string): void; onValue(key: string, value: string): void; onInstructions(text: string): void }) {
+export function AgentForm({ team, isNew, name, values, instructions, source, onName, onValue, onInstructions }: { team: Team; isNew: boolean; name: string; values: Record<string, string>; instructions: string; /** Where the agent comes from (none: a new one), which decides whether Relay keeps it on its own route. */ source?: AgentSource | null; onName(name: string): void; onValue(key: string, value: string): void; onInstructions(text: string): void }) {
   const runner = values.agent || '';
   const catalog = team.catalog[runner] ?? { models: [], efforts: [], modes: [] };
   const named = (ids: string[]) => ids.map((id) => ({ id, label: id }));
@@ -151,6 +195,24 @@ export function AgentForm({ team, isNew, name, values, instructions, onName, onV
   };
   const everyone = team.topics.filter((topic) => topic.everyone);
   const own = team.topics.filter((topic) => !topic.everyone);
+  const [customPicked, setCustomPicked] = useState(false);
+  const pinnedRoute = routePinned(isNew ? null : source);
+  const tierChoice = tierChoiceOf(values, customPicked, pinnedRoute);
+  // (the agent's own model and fallbacks are open when it runs on them, or may: decided once, when the form opens, then
+  // only by the owner (opening it, or picking Custom pin), so the fields never move while they are being typed in)
+  const [unfolded, setUnfolded] = useState(() => tierChoice === 'custom' || (pinnedRoute === undefined && Boolean((values.model ?? '').trim() || (values.fallbacks ?? '').trim())));
+  const pinFields = (
+    <>
+      <Field label="Model" hint={catalog.models.length ? undefined : 'Relay has not been able to ask this tool for its models yet. See Subscriptions.'}>
+        <Choice label="Model" value={values.model} options={catalog.models} empty="The tool's own choice" onChange={(value) => onValue('model', value)} />
+      </Field>
+      <div className="field">
+        <span className="k-field-name">If its usage runs out, use instead</span>
+        <Fallbacks value={values.fallbacks ?? ''} own={runner} team={team} onChange={(value) => onValue('fallbacks', value)} />
+        <span className="hint">Tried in this order. With none, it waits for its usage to start again.</span>
+      </div>
+    </>
+  );
   return (
     <>
       <Panel title="Who it is" open>
@@ -177,7 +239,8 @@ export function AgentForm({ team, isNew, name, values, instructions, onName, onV
 
       <Panel title="What it runs on" open>
         <div className="form-body">
-        <Field label="AI tool" hint="One of your subscriptions.">
+        {/* (while the model is folded away, that its models could not be read is said here, where the tool is chosen) */}
+        <Field label="AI tool" hint={!unfolded && !catalog.models.length ? 'One of your subscriptions. Relay has not been able to ask this tool for its models yet. See Subscriptions.' : 'One of your subscriptions.'}>
           <Select
             label="AI tool"
             value={values.agent ?? ''}
@@ -185,17 +248,29 @@ export function AgentForm({ team, isNew, name, values, instructions, onName, onV
             options={[{ value: '', label: 'Choose…' }, ...(values.agent && !team.runners.includes(values.agent) ? [{ value: values.agent, label: `${values.agent} (not set up)` }] : []), ...team.runners.map((entry) => ({ value: entry, label: entry }))]}
           />
         </Field>
-        <Field label="Model" hint={catalog.models.length ? undefined : 'Relay has not been able to ask this tool for its models yet. See Subscriptions.'}>
-          <Choice label="Model" value={values.model} options={catalog.models} empty="The tool's own choice" onChange={(value) => onValue('model', value)} />
-        </Field>
+        <div className="field">
+          <span className="k-field-name">Default tier</span>
+          <SegControl<TierChoice>
+            label="Default tier"
+            full
+            value={tierChoice}
+            options={TIER_CHOICES}
+            onChange={(picked) => {
+              setCustomPicked(picked === 'custom');
+              if (picked === 'custom') {
+                setUnfolded(true);
+              }
+              onValue('tier', tierValueOf(picked));
+            }}
+          />
+          <span className="hint">{tierHintOf(pinnedRoute)}</span>
+        </div>
+        <Disclosure label="Model and fallbacks" open={unfolded} onToggle={setUnfolded}>
+          {pinFields}
+        </Disclosure>
         <Field label="How hard it thinks">
           <Choice label="How hard it thinks" value={values.effort} options={named(catalog.efforts)} empty="The tool's own choice" onChange={(value) => onValue('effort', value)} />
         </Field>
-        <div className="field">
-          <span className="k-field-name">If its usage runs out, use instead</span>
-          <Fallbacks value={values.fallbacks ?? ''} own={runner} team={team} onChange={(value) => onValue('fallbacks', value)} />
-          <span className="hint">Tried in this order. With none, it waits for its usage to start again.</span>
-        </div>
         <Field label="May use its AI tool's own helpers" hint="Some tools can start helpers of their own. No keeps it to this team.">
           <YesNo value={values['native-subagents']} fallback={true} onChange={(value) => onValue('native-subagents', value)} />
         </Field>
@@ -259,6 +334,7 @@ export function agentSentences(team: Team, values: Record<string, string>): stri
   const handoffs = list(of('handoffs'));
   return [
     (runner ? `Runs on ${team.runners.includes(runner) ? runner : `${runner} (not set up)`}` : 'No AI tool chosen') + (model ? ` · ${modelName(team.catalog, runner, model)}` : '') + (of('effort') ? `, thinking at ${of('effort')}` : ''),
+    tierWordOf(of('tier')) ? `uses the ${TIER_CHOICES.find((choice) => choice.value === tierWordOf(of('tier')))?.label} tier` : '',
     fallbacks.length ? `if its usage runs out: ${fallbacks.map((entry) => `${entry.runner} · ${entry.model ? modelName(team.catalog, entry.runner, entry.model) : "the tool's own choice"}`).join(', then ')}` : '',
     yes(of('default'), false) ? 'starts new chats' : '',
     yes(of('native-subagents'), true) ? "may use its AI tool's own helpers" : '',
@@ -301,6 +377,7 @@ function buildTeamAgent(name: string, values: Record<string, string>, existing: 
     effort: value('effort') || null,
     mode: existing?.mode ?? null,
     fallbacks: list(value('fallbacks')),
+    tier: tierWordOf(value('tier')),
     handoffs: list(value('handoffs')).filter((entry) => entry !== name),
     knowledge: list(value('knowledge')),
     maxRounds: Math.max(1, Number.parseInt(value('max-rounds'), 10) || 3),
@@ -401,6 +478,7 @@ export function AgentEditor({ bridge, agentName, start = 'edit', onChat }: { bri
       actual.access === expected.access &&
       actual.maxRounds === expected.maxRounds &&
       actual.nativeSubagents === expected.nativeSubagents &&
+      (actual.tier ?? null) === (expected.tier ?? null) &&
       sameList(actual.fallbacks, expected.fallbacks)
     );
   };
@@ -510,7 +588,7 @@ export function AgentEditor({ bridge, agentName, start = 'edit', onChat }: { bri
       ) : null}
       <Feedback said={feedback.said} />
 
-      {!editing && edit ? <AgentRead team={team} values={values} instructions={instructions} /> : isNew || edit ? <AgentForm team={team} isNew={isNew} name={name} values={values} instructions={instructions} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
+      {!editing && edit ? <AgentRead team={team} values={values} instructions={instructions} /> : isNew || edit ? <AgentForm team={team} isNew={isNew} name={name} values={values} instructions={instructions} source={edit?.source} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
 
       <ActionBar>
         <BarActions

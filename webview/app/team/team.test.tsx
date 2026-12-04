@@ -1,11 +1,14 @@
 import * as assert from 'node:assert/strict';
+import { act, useState } from 'react';
+import type { createRoot as CreateRootFn } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { Bridge } from '../bridge';
 import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { AgentEdit, Team, TeamAgent } from '../../../src/shared/contracts/team';
 import { connect } from '../bridge';
 import { chatCacheOf } from '../chat/ChatView';
 import { AgentList } from '../shell/Sections';
-import { AgentEditor, AgentForm, AgentRead, agentSentences, applyRemoveFromTeam, applySaveToTeam, Choice, Fallbacks, parseFallback, YesNo } from './AgentEditor';
+import { AgentEditor, AgentForm, AgentRead, agentSentences, applyRemoveFromTeam, applySaveToTeam, Choice, Fallbacks, parseFallback, routePinned, TIER_CHOICES, tierChoiceOf, tierValueOf, YesNo } from './AgentEditor';
 import { liveStates, modelName, SOURCE_LABEL } from './TeamTab';
 import { TeamNode, teamPicture } from './TeamMap';
 
@@ -17,6 +20,189 @@ const team: Team = {
   catalog: { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'medium', 'high'], modes: ['auto', 'plan'] }, Antigravity: { models: [{ id: 'gemini-4-argon', label: 'gemini-4-argon' }], efforts: ['low', 'medium', 'high'], modes: [] } },
   topics: [{ name: 'overview', title: 'Overview', everyone: true }, { name: 'parser', title: 'The parser', everyone: false }],
 };
+
+// A small DOM, enough for React to render and for clicks, mouse-downs and typing to reach it in plain Node
+class FakeNode {
+  nodeType: number;
+  nodeName: string;
+  tagName: string;
+  parentNode: FakeNode | null = null;
+  childNodes: FakeNode[] = [];
+  ownerDocument: FakeDocument;
+  style: Record<string, string> = {};
+  attrs = new Map<string, string>();
+  listeners = new Map<string, { fn: (event: any) => void; capture: boolean }[]>();
+  private text = '';
+  constructor(tag: string, doc: FakeDocument, nodeType = 1) {
+    this.nodeType = nodeType;
+    this.nodeName = nodeType === 3 ? '#text' : nodeType === 8 ? '#comment' : tag.toUpperCase();
+    this.tagName = this.nodeName;
+    this.ownerDocument = doc;
+  }
+  get namespaceURI(): string {
+    return 'http://www.w3.org/1999/xhtml';
+  }
+  /** (React only reads an input event as a change on a text box) */
+  get type(): string {
+    return this.attrs.get('type') ?? '';
+  }
+  set type(next: string) {
+    this.attrs.set('type', String(next));
+  }
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get nextSibling(): FakeNode | null {
+    const at = this.parentNode ? this.parentNode.childNodes.indexOf(this) : -1;
+    return at >= 0 ? (this.parentNode?.childNodes[at + 1] ?? null) : null;
+  }
+  get nodeValue(): string {
+    return this.text;
+  }
+  set nodeValue(next: string) {
+    this.text = next ?? '';
+  }
+  get textContent(): string {
+    return this.nodeType === 3 || this.nodeType === 8 ? this.text : this.childNodes.map((child) => child.textContent).join('');
+  }
+  set textContent(next: string) {
+    if (this.nodeType === 3 || this.nodeType === 8) {
+      this.text = String(next ?? '');
+      return;
+    }
+    this.childNodes.forEach((child) => (child.parentNode = null));
+    this.childNodes = next ? [Object.assign(this.ownerDocument.createTextNode(String(next)), { parentNode: this })] : [];
+  }
+  appendChild(child: FakeNode): FakeNode {
+    return this.insertBefore(child, null);
+  }
+  insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+    child.parentNode?.removeChild(child);
+    child.parentNode = this;
+    const at = ref ? this.childNodes.indexOf(ref) : -1;
+    if (at >= 0) {
+      this.childNodes.splice(at, 0, child);
+    } else {
+      this.childNodes.push(child);
+    }
+    return child;
+  }
+  removeChild(child: FakeNode): FakeNode {
+    const at = this.childNodes.indexOf(child);
+    if (at >= 0) {
+      this.childNodes.splice(at, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, String(value));
+  }
+  removeAttribute(name: string): void {
+    this.attrs.delete(name);
+  }
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+  focus(): void {
+    this.ownerDocument.activeElement = this;
+  }
+  blur(): void {
+    this.ownerDocument.activeElement = null;
+  }
+  contains(other: FakeNode | null): boolean {
+    for (let at = other; at; at = at.parentNode) {
+      if (at === this) {
+        return true;
+      }
+    }
+    return false;
+  }
+  addEventListener(type: string, fn: (event: any) => void, options?: boolean | { capture?: boolean }): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), { fn, capture }]);
+  }
+  removeEventListener(type: string, fn: (event: any) => void, options?: boolean | { capture?: boolean }): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter((entry) => entry.fn !== fn || entry.capture !== capture));
+  }
+  dispatchEvent(event: Record<string, any>): boolean {
+    const chain: FakeNode[] = [this];
+    for (let at = this.parentNode; at; at = at.parentNode) {
+      chain.unshift(at);
+    }
+    let stopped = false;
+    const evt: Record<string, any> = { ...event, target: this, currentTarget: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { stopped = true; } };
+    const phase = (node: FakeNode, capture: boolean) => {
+      for (const entry of (node.listeners.get(String(evt.type)) ?? []).filter((item) => item.capture === capture)) {
+        evt.currentTarget = node;
+        entry.fn(evt);
+      }
+    };
+    chain.forEach((node) => !stopped && phase(node, true));
+    if (evt.bubbles !== false) {
+      [...chain].reverse().forEach((node) => !stopped && phase(node, false));
+    }
+    return !evt.defaultPrevented;
+  }
+  findAll(predicate: (node: FakeNode) => boolean): FakeNode[] {
+    const out: FakeNode[] = [];
+    const walk = (node: FakeNode) => node.childNodes.forEach((child) => (child.nodeType === 1 && predicate(child) && out.push(child), walk(child)));
+    walk(this);
+    return out;
+  }
+}
+
+class FakeDocument extends FakeNode {
+  body: FakeNode;
+  documentElement: FakeNode;
+  activeElement: FakeNode | null = null;
+  defaultView: any = null;
+  // (React checks for these to know the document has input and change events)
+  oninput: any = null;
+  onchange: any = null;
+  constructor() {
+    super('#document', null as unknown as FakeDocument, 9);
+    this.ownerDocument = this;
+    this.documentElement = new FakeNode('html', this);
+    this.body = new FakeNode('body', this);
+    this.documentElement.appendChild(this.body);
+    this.appendChild(this.documentElement);
+  }
+  createElement(tag: string): FakeNode {
+    return new FakeNode(tag, this);
+  }
+  createElementNS(_ns: string, tag: string): FakeNode {
+    return new FakeNode(tag, this);
+  }
+  createTextNode(text: string): FakeNode {
+    return Object.assign(new FakeNode('#text', this, 3), { nodeValue: text });
+  }
+  createComment(text: string): FakeNode {
+    return Object.assign(new FakeNode('#comment', this, 8), { nodeValue: text });
+  }
+}
+
+function installFakeDom() {
+  const keys = ['window', 'document', 'Node', 'HTMLElement', 'HTMLIFrameElement', 'requestAnimationFrame', 'cancelAnimationFrame', 'IS_REACT_ACT_ENVIRONMENT'] as const;
+  const saved = Object.fromEntries(keys.map((key) => [key, (globalThis as any)[key]]));
+  const frames = new Set<ReturnType<typeof setTimeout>>();
+  const requestAnimationFrame = (run: (at: number) => void) => {
+    const timer = setTimeout(() => (frames.delete(timer), run(Date.now())), 0);
+    frames.add(timer);
+    return timer;
+  };
+  const cancelAnimationFrame = (timer: ReturnType<typeof setTimeout>) => (clearTimeout(timer), frames.delete(timer));
+  const doc = new FakeDocument();
+  const win = { document: doc, innerWidth: 1400, innerHeight: 900, Node: FakeNode, HTMLElement: FakeNode, HTMLIFrameElement: class {}, requestAnimationFrame, cancelAnimationFrame, addEventListener: doc.addEventListener.bind(doc), removeEventListener: doc.removeEventListener.bind(doc) };
+  doc.defaultView = win;
+  Object.assign(globalThis as any, { window: win, document: doc, Node: FakeNode, HTMLElement: FakeNode, HTMLIFrameElement: win.HTMLIFrameElement, requestAnimationFrame, cancelAnimationFrame, IS_REACT_ACT_ENVIRONMENT: true });
+  return { doc, restore: () => (frames.forEach((timer) => clearTimeout(timer)), Object.assign(globalThis as any, saved)) };
+}
+
+function click(node: FakeNode) {
+  node.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
+}
 
 suite('Team tab and agent editor', () => {
   test('agent sources are purely global (built-in, built-in changed, yours)', () => {
@@ -55,6 +241,151 @@ suite('Team tab and agent editor', () => {
     const fresh = renderToStaticMarkup(<AgentForm team={team} isNew name="" values={{}} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
     assert.match(fresh, /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Choose…<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Claude Code<\/span><\/li>/);
     assert.match(fresh, /Relay has not been able to ask this tool for its models yet\./);
+  });
+
+  test('an agent shows its default tier by the runtime rule: a shipped agent is on the tiers, one of your own is pinned', () => {
+    const form = (values: Record<string, string>, source: AgentEdit['source']) =>
+      renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Coder" values={values} source={source} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
+    const pressed = (html: string) => [...html.matchAll(/<button type="button" aria-pressed="true">([^<]+)<\/button>/g)].map((match) => match[1]);
+    const folded = (html: string) => /<button type="button" class="k-disc" aria-expanded="false">.*?<span>Model and fallbacks<\/span><\/button>/.test(html) && !/aria-label="Model"/.test(html);
+    assert.deepEqual(TIER_CHOICES.map((choice) => choice.label), ['Fast', 'Standard', 'Deep', 'Custom pin']);
+
+    // A shipped agent as Relay ships it (a model and fallbacks of its own, no tier): on the tier each step picks
+    const shipped = form({ agent: 'Claude Code', model: 'opus', fallbacks: 'Antigravity/gemini-4-argon' }, 'builtin');
+    assert.match(shipped, /role="group" aria-label="Default tier"/);
+    assert.deepEqual(pressed(shipped), []);
+    assert.ok(folded(shipped), 'its model and fallbacks are folded away');
+    assert.match(shipped, /With none chosen, each step picks its tier\./);
+
+    // The same with a tier: that tier, still folded
+    const tiered = form({ agent: 'Claude Code', model: 'opus', tier: 'deep' }, 'builtin');
+    assert.deepEqual(pressed(tiered), ['Deep']);
+    assert.ok(folded(tiered));
+
+    // An agent of your own with no model and no tier: Relay keeps it on its own route, so Custom pin, open
+    const own = form({ agent: 'Claude Code' }, 'yours');
+    assert.deepEqual(pressed(own), ['Custom pin']);
+    assert.ok(!folded(own));
+    assert.match(own, /<button type="button" class="k-disc" aria-expanded="true">/);
+    assert.match(own, /an agent of your own runs on its own model and fallbacks/);
+
+    // A built-in you changed, with fallbacks of its own: whether it is pinned is not known here, so nothing is
+    // pressed, but what it holds is shown
+    const changed = form({ agent: 'Claude Code', fallbacks: 'Antigravity/gemini-4-argon' }, 'builtin_changed');
+    assert.deepEqual(pressed(changed), []);
+    assert.ok(!folded(changed));
+    assert.match(changed, /unless its AI tool, model, effort or fallbacks differ from what Relay ships/);
+
+    // The rule itself, and what each choice writes ("" clears the tier, as "none")
+    assert.deepEqual([routePinned('builtin'), routePinned('yours'), routePinned(null), routePinned('builtin_changed')], [false, true, true, undefined]);
+    assert.equal(tierChoiceOf({ tier: 'Standard' }, false, true), 'standard');
+    assert.equal(tierChoiceOf({ model: 'opus' }, false, false), '', 'a shipped model is not a pin');
+    assert.equal(tierChoiceOf({}, true, false), 'custom', 'Custom pin once picked');
+    assert.equal(tierChoiceOf({ tier: 'nonsense' }, false, undefined), '');
+    assert.deepEqual(TIER_CHOICES.map((choice) => tierValueOf(choice.value)), ['fast', 'standard', 'deep', '']);
+    assert.equal(applySaveToTeam(team, { name: 'Coder', values: { agent: 'Claude Code', tier: 'deep' } }).agents.find((one) => one.name === 'Coder')?.tier, 'deep');
+    assert.deepEqual(agentSentences(team, { agent: 'Claude Code', tier: 'deep' }), ['Runs on Claude Code', 'uses the Deep tier', "may use its AI tool's own helpers"]);
+  });
+
+  test('pressing a tier sets it, Custom pin clears it and opens the fields, which stay put while a model is typed, and Save sends the tier', async () => {
+    const dom = installFakeDom();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createRoot } = require('react-dom/client') as { createRoot: typeof CreateRootFn };
+    const container = dom.doc.createElement('div');
+    dom.doc.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    try {
+      const calls: [string, string][] = [];
+      function Harness({ start, source }: { start: Record<string, string>; source: AgentEdit['source'] }) {
+        const [values, setValues] = useState(start);
+        return (
+          <AgentForm
+            team={team}
+            isNew={false}
+            name="Coder"
+            values={values}
+            source={source}
+            instructions=""
+            onName={() => undefined}
+            onValue={(key, value) => (calls.push([key, value]), setValues((old) => ({ ...old, [key]: value })))}
+            onInstructions={() => undefined}
+          />
+        );
+      }
+      const seg = (label: string) => {
+        const group = container.findAll((node) => node.getAttribute('aria-label') === 'Default tier')[0];
+        const found = group.findAll((node) => node.tagName === 'BUTTON' && node.textContent === label)[0];
+        assert.ok(found, `Expected "${label}"`);
+        return found;
+      };
+      const modelBox = () => container.findAll((node) => node.getAttribute('aria-label') === 'Model' && node.tagName === 'BUTTON');
+
+      await act(async () => root.render(<Harness start={{ agent: 'Claude Code', model: 'opus' }} source="builtin" />));
+      await act(async () => click(seg('Fast')));
+      assert.deepEqual(calls.at(-1), ['tier', 'fast']);
+      assert.equal(seg('Fast').getAttribute('aria-pressed'), 'true');
+      assert.equal(modelBox().length, 0, 'folded while on a tier');
+      await act(async () => click(seg('Custom pin')));
+      assert.deepEqual(calls.at(-1), ['tier', '']);
+      assert.equal(seg('Custom pin').getAttribute('aria-pressed'), 'true');
+      assert.equal(modelBox().length, 1, 'Custom pin opens the model and fallbacks');
+
+      // A shipped agent with no model: open the fields, pick "Something else…" and type: the box stays as it is typed in
+      await act(async () => root.render(<></>));
+      await act(async () => root.render(<Harness start={{ agent: 'Claude Code' }} source="builtin" />));
+      const disc = container.findAll((node) => node.getAttribute('class') === 'k-disc')[0];
+      await act(async () => click(disc));
+      const other = container.findAll((node) => node.getAttribute('role') === 'listbox' && node.getAttribute('aria-label') === 'Model')[0].findAll((node) => node.getAttribute('role') === 'option' && node.textContent === 'Something else…')[0];
+      await act(async () => {
+        other.dispatchEvent({ type: 'mousedown', bubbles: true, cancelable: true, button: 0 });
+      });
+      const typed = () => container.findAll((node) => node.getAttribute('aria-label') === 'Model, typed')[0];
+      assert.ok(typed(), 'a box to type the model in');
+      await act(async () => {
+        const input = typed() as FakeNode & { value: string };
+        input.value = 'g';
+        input.dispatchEvent({ type: 'input', bubbles: true });
+      });
+      assert.deepEqual(calls.at(-1), ['model', 'g']);
+      assert.ok(typed(), 'the box is still there after the first letter');
+      assert.equal(container.findAll((node) => node.getAttribute('class') === 'k-disc')[0].getAttribute('aria-expanded'), 'true');
+
+      // Save: host.team.save is sent the tier picked
+      const saves: { values: Record<string, string> }[] = [];
+      const edit: AgentEdit = { name: 'Coder', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'opus' }, instructions: 'Code.', source: 'builtin', canReset: false };
+      const bridge = {
+        host: async (name: string, params: { values: Record<string, string> }) => {
+          if (name === 'host.team.read') {
+            return { ok: true, value: { edit, problem: null } };
+          }
+          if (name === 'host.team.save') {
+            saves.push(params);
+            return { ok: true, value: { problem: null } };
+          }
+          return { ok: false, error: { code: 'not_found', issues: ['unhandled'] } };
+        },
+        peekView: (view: string) => (view === 'team' ? team : undefined),
+        watchView: () => () => undefined,
+        on: () => () => undefined,
+      } as unknown as Bridge;
+      await act(async () => root.render(<></>));
+      await act(async () => {
+        root.render(<AgentEditor bridge={bridge} agentName="Coder" start="edit" />);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await act(async () => click(seg('Deep')));
+      const save = container.findAll((node) => node.tagName === 'BUTTON' && node.textContent === 'Save')[0];
+      assert.ok(save, 'a Save button');
+      await act(async () => {
+        click(save);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      assert.equal(saves.length, 1);
+      assert.deepEqual(saves[0].values, { agent: 'Claude Code', model: 'opus', tier: 'deep' });
+    } finally {
+      await act(async () => root.unmount());
+      dom.restore();
+    }
   });
 
   test('a choice keeps a value that is not in its list, and matches a model by the name the tool shows', () => {
