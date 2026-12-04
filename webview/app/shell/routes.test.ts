@@ -33,6 +33,7 @@ suite('Shell URL codec (routes.ts)', () => {
 
   test('round-trips every project route', () => {
     expectRoundTrip({ kind: 'project', projectId: 'proj-1', section: 'lead' }, '/p/proj-1');
+    expectRoundTrip({ kind: 'project', projectId: 'proj-1', section: 'needs' }, '/p/proj-1/needs');
     expectRoundTrip({ kind: 'project', projectId: 'proj-1', section: 'preview', preview: { page: 'overview' } }, '/p/proj-1/preview');
     expectRoundTrip({ kind: 'project', projectId: 'proj-1', section: 'preview', preview: { page: 'how' } }, '/p/proj-1/preview/how');
     expectRoundTrip({ kind: 'project', projectId: 'proj-1', section: 'preview', preview: { page: 'backups' } }, '/p/proj-1/preview/backups');
@@ -118,6 +119,31 @@ suite('Shell URL codec (routes.ts)', () => {
     expectRoundTrip(
       { kind: 'project', projectId: 'p1', section: 'lead', drawer: { kind: 'file', path: 'README.md', tab: 'history' } },
       '/p/p1?file=README.md&tab=history',
+    );
+    expectRoundTrip(
+      { kind: 'project', projectId: 'p1', section: 'git', drawer: { kind: 'commit', hash: '9f2c1ab' } },
+      '/p/p1/git?commit=9f2c1ab',
+    );
+    expectRoundTrip(
+      { kind: 'project', projectId: 'p1', section: 'lead', drawer: { kind: 'earlier' } },
+      '/p/p1?earlier=1',
+    );
+    expectRoundTrip(
+      { kind: 'project', projectId: 'p1', section: 'settings', tab: 'general', drawer: { kind: 'remove' } },
+      '/p/p1/settings/general?remove=1',
+    );
+    expectRoundTrip(
+      { kind: 'project', projectId: 'p1', section: 'lead', drawer: { kind: 'remove', projectId: 'proj-2' } },
+      '/p/p1?remove=proj-2',
+    );
+    expectRoundTrip(
+      { kind: 'all', drawer: { kind: 'add' } },
+      '/all?add=1',
+    );
+    // `?q=` decodes as `need` overlay alias
+    assert.deepEqual(
+      routeFromLocation('/p/p1/needs?q=coder'),
+      { kind: 'project', projectId: 'p1', section: 'needs', drawer: { kind: 'need', key: 'coder' } },
     );
   });
 
@@ -256,6 +282,11 @@ suite('Shell URL codec (routes.ts)', () => {
     assert.equal(titleForRoute({ kind: 'root' }), 'Relay');
     assert.equal(titleForRoute({ kind: 'all' }), 'All Projects · Relay');
     assert.equal(titleForRoute({ kind: 'project', projectId: 'p1', section: 'lead' }, { projectName: 'Relay' }), 'Lead · Relay · Relay');
+    assert.equal(titleForRoute({ kind: 'project', projectId: 'p1', section: 'needs' }, { projectName: 'Relay' }), 'Needs You · Relay · Relay');
+    assert.equal(
+      titleForRoute({ kind: 'project', projectId: 'p1', section: 'lead', drawer: { kind: 'earlier' } }, { projectName: 'Relay' }),
+      'Earlier Chats · Lead · Relay · Relay',
+    );
     assert.equal(
       titleForRoute({ kind: 'project', projectId: 'p1', section: 'preview', preview: { page: 'overview' } }, { projectName: 'App' }),
       'App Preview · App · Relay',

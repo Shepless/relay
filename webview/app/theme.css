@@ -57,6 +57,27 @@
   --r-font: var(--vscode-font-family);
   --r-mono: var(--vscode-editor-font-family);
   --r-mono-size: var(--vscode-editor-font-size);
+  /* Spatial Focus scale tokens */
+  --k-r-xs: 2px;
+  --k-r-sm: 6px;
+  --k-r-md: 9px;
+  --k-r-lg: 12px;
+  --k-r-pill: 999px;
+  --k-t-xs: 11px;
+  --k-t-sm: 12px;
+  --k-t-row: 12.5px;
+  --k-t-md: 13px;
+  --k-t-read: 13.5px;
+  --k-t-lg: 16px;
+  --k-t-xl: 22px;
+  --k-s-1: 4px;
+  --k-s-2: 8px;
+  --k-s-3: 12px;
+  --k-s-4: 16px;
+  --k-s-5: 24px;
+  --k-line-strong: color-mix(in srgb, var(--r-fg) 20%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --k-quiet-soft: color-mix(in srgb, var(--r-fg) 9%, transparent);
 }
 
 /* The Relay app's four dark themes. Each sets every token above, and Relay's own colour. */
@@ -195,6 +216,26 @@
 }
 :root[data-relay-theme] {
   --accent-fg: var(--r-on-accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --k-quiet-soft: color-mix(in srgb, var(--r-fg) 9%, transparent);
+  --k-line-strong: color-mix(in srgb, var(--r-fg) 20%, transparent);
+  --k-r-xs: 2px;
+  --k-r-sm: 6px;
+  --k-r-md: 9px;
+  --k-r-lg: 12px;
+  --k-r-pill: 999px;
+  --k-t-xs: 11px;
+  --k-t-sm: 12px;
+  --k-t-row: 12.5px;
+  --k-t-md: 13px;
+  --k-t-read: 13.5px;
+  --k-t-lg: 16px;
+  --k-t-xl: 22px;
+  --k-s-1: 4px;
+  --k-s-2: 8px;
+  --k-s-3: 12px;
+  --k-s-4: 16px;
+  --k-s-5: 24px;
 }
 
 /* (in VS Code a dark theme lightens Relay's indigo for words and signs; in the app they take the theme's own colour) */
@@ -207,10 +248,8 @@
 }
 
 /*
- * Subtle layering, not flat (owner, 2026-11-26, stage 1 decision 8; the mock-up's "layering" rules): in the app the
- * menu and the list share one darker base; the open page is a slightly lighter panel floating on it, with rounded
- * corners and a soft shadow; the selected row and menu item lift a little; cards and buttons have a faint top
- * highlight. Nothing looks 3D. A narrow window stays flat.
+ * Spatial Focus (Approach B): collapsible 56px/204px icon rail, 48px command header, and full-bleed rounded
+ * --r-bg canvas separated by hairlines (--r-line). No list column in the shell frame.
  */
 :root[data-relay-theme] {
   --r-lift: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 18px rgba(0, 0, 0, 0.18);
@@ -218,27 +257,23 @@
   --r-hi: inset 0 1px 0 rgba(255, 255, 255, 0.045);
   --r-sheet: color-mix(in srgb, var(--r-bg) 98%, #ffffff 2%);
 }
-:root[data-relay-theme] .rl:not(.rl-narrow) {
+:root[data-relay-theme] .sf-app {
   background: var(--r-rail);
+  height: 100%;
 }
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail,
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
-  background: transparent;
-  border-right: 0;
+:root[data-relay-theme] .sf-app:not(.sf-mobile) .sf-canvas {
+  background: var(--r-bg);
+  border-top-left-radius: var(--k-r-lg);
+  border-left: 1px solid var(--r-line);
+  border-top: 1px solid var(--r-line);
 }
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre {
-  margin: 8px 8px 8px 0;
-  border-radius: 12px;
-  background: var(--r-sheet);
-  border: 1px solid var(--r-line);
-  box-shadow: var(--r-lift), var(--r-hi);
-}
-:root[data-relay-theme] .rl:not(.rl-narrow).rl-wide > .rl-centre {
-  margin-left: 0;
-}
-:root[data-relay-theme] .rl-rb[aria-current='page'] {
+:root[data-relay-theme] .sf-app .rl-rb[aria-current='page'] {
   background: var(--r-raised);
+  color: var(--r-fg);
   box-shadow: var(--r-lift-sm), var(--r-hi);
+}
+:root[data-relay-theme] .sf-app .rl-rb[aria-current='page'] svg {
+  color: var(--accent);
 }
 :root[data-relay-theme] .rl-item[aria-current='true'],
 :root[data-relay-theme] .k-row[aria-current='true'],
@@ -260,131 +295,32 @@
 :root[data-relay-theme] .k-btn-quiet {
   box-shadow: none;
 }
-
-/*
- * The app's frame (the approved design): a sidebar of 220px with each section as its icon and its name, the
- * project at its top and Settings and the version at its foot; the list beside it; then the page, floating. Each
- * pane keeps its own space: 8px round the page, the list's rows inset from its edges.
- */
-:root[data-relay-theme] .rl:not(.rl-narrow) {
-  grid-template-columns: 220px 320px minmax(0, 1fr) 320px;
-}
-/* (the window's own title bar is above: Relay fills what is under it, not the whole window; drawers sit below the 34px title bar) */
-:root[data-relay-theme] .rl {
-  height: 100%;
-}
-:root[data-relay-theme] .k-slide {
-  top: 34px;
-}
-:root[data-relay-theme] .rl.rl-noright:not(.rl-narrow) {
-  grid-template-columns: 220px 320px minmax(0, 1fr);
-}
-:root[data-relay-theme] .rl.rl-wide:not(.rl-narrow),
-:root[data-relay-theme] .rl.rl-nolist:not(.rl-narrow) {
-  grid-template-columns: 220px minmax(0, 1fr);
-}
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail {
-  align-items: stretch;
-  gap: 2px;
-  padding: 10px 8px 10px 10px;
-}
-:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb {
-  flex-direction: row;
-  gap: 10px;
+:root[data-relay-theme] .sf-app:not(.sf-mobile) .sf-canvas:not(.rl-centre-fill) > :not(.k-pagebar):not(.k-slide):not(.k-scrim):not(.sf-split):not(.rl-toast) {
   width: 100%;
-  padding: 7px 9px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 400;
-  text-align: left;
-}
-:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb svg {
-  width: 16px;
-  height: 16px;
-  stroke-width: 1.6;
-}
-:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb:hover {
-  background: var(--r-hover);
-}
-:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb .rl-n {
-  position: static;
-  margin-left: auto;
-  min-width: 0;
-  height: auto;
-  padding: 0;
-  background: none;
-  color: var(--r-needs);
-  font-size: 11px;
-  font-weight: 600;
-}
-:root[data-relay-theme] .rl-project {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  margin-bottom: 8px;
-  border: 1px solid var(--r-line);
-  border-radius: 8px;
-  background: var(--r-raised);
-  box-shadow: var(--r-hi);
-  font-weight: 600;
-  min-width: 0;
-}
-:root[data-relay-theme] .rl-project-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-:root[data-relay-theme] .rl-av {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--accent) 30%, transparent);
-  color: var(--r-fg);
-  font-size: 8.5px;
-  font-weight: 700;
-}
-:root[data-relay-theme] .rl:not(.rl-narrow) .rl-ver {
-  align-self: flex-start;
-  padding: 6px 9px 2px;
-  color: var(--r-faint);
-  font-size: 11px;
-}
-/* The list: its bar, then its groups, inset from the edges so each pane has space round it */
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
-  padding: 0 8px 10px;
-  gap: 2px;
-}
-/* (its bar reaches the column's top and pads its words down by the floating page's 8px margin and 1px border, so the
-   list's title and button share a centre line with the page's; it stays at the top, on the rail's colour, so the rows
-   that scroll under it are hidden) */
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list > .k-pagebar {
-  top: 0;
-  height: calc(46px + 9px);
-  padding-top: 9px;
-  background: var(--r-rail);
-  border-bottom: 0;
-  margin: 0 -8px 2px;
-  padding-left: 14px;
-}
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list .k-panel-plain > .k-pb > .rl-item[aria-current='true'] {
-  background: var(--r-raised);
-  box-shadow: var(--r-lift), var(--r-hi);
-}
-/* (the page's content reads as a column, centred in the floating page; its bar spans it; a chat, a file or a map fill it) */
-:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre:not(.rl-centre-fill) > :not(.k-pagebar):not(.k-slide) {
-  width: 100%;
-  max-width: 860px;
+  max-width: 880px;
   align-self: center;
 }
 /* Web mode (relay-server): no 34px macOS Electron titlebar; use dynamic viewport height for mobile keyboards */
+:root[data-relay-web="1"] .sf-app,
 :root[data-relay-web="1"] .rl {
   height: 100vh;
   height: 100dvh;
 }
-:root[data-relay-web="1"] .k-slide {
-  top: 0;
+@media (min-width: 900px) {
+  :root[data-relay-theme] .k-slide {
+    top: 34px;
+  }
+  :root[data-relay-web="1"] .k-slide {
+    top: 0;
+  }
+}
+@media (max-width: 899px) {
+  :root[data-relay-theme] .k-slide,
+  :root[data-relay-web="1"] .k-slide {
+    top: auto;
+  }
+}
+:root[data-relay-theme] .sf-app.sf-mobile .k-slide,
+:root[data-relay-web="1"] .sf-app.sf-mobile .k-slide {
+  top: auto;
 }

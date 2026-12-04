@@ -25,9 +25,9 @@ import { useTeam } from '../team/TeamTab';
 import { ClockProvider, useClock } from '../ui';
 import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, LogView, MilestonePage, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { NeedPage, Num, SliceCard, SlicePage, useSlice, type SliceActions } from './Slices';
-import { PaneBar, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
+import { About, Hint, PaneBar, SegControl, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
 import type { BoardOutcome } from './Board';
-import { homeActions, questionOf, sentKeyOf } from './Home';
+import { ActionCards, homeActions, ProjectMark, questionOf, sentKeyOf } from './Home';
 import { ProjectPage } from './Project';
 import { QuestionDrawer } from './Questions';
 import { HelpersPillFor } from '../chat/HelpersPill';
@@ -71,7 +71,7 @@ import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats,
 import type { ReplyLink } from '../../../src/shared/touched';
 import type { LinkShown } from '../chat/Exchange';
 
-export type Section = 'slices' | 'product' | 'roadmap' | 'board' | 'knowledge' | 'git' | 'projectSettings' | 'agents' | 'usage' | 'terminal' | 'settings';
+export type Section = 'slices' | 'needs' | 'product' | 'roadmap' | 'board' | 'knowledge' | 'git' | 'projectSettings' | 'agents' | 'usage' | 'terminal' | 'settings';
 /**
  * Top rail sections (scoped to the active project): Lead first (the conversation with the agent in charge and where
  * the project is), then App Preview, Roadmap, Board, Knowledge, Git, and Project Settings.
@@ -107,9 +107,27 @@ export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
 /** The sections shown with every project together: Home across them, and the global sections. */
 export const EVERY_PROJECT: Section[] = ['slices', 'agents', 'usage', 'settings'];
 /** The drawer's name, by what it shows. */
-const DETAIL_LABEL: Record<Exclude<DrawerRoute, { kind: 'file' }>['kind'], string> = { slice: 'Slice', milestone: 'Milestone', need: 'Needs you' };
+const DETAIL_LABEL: Record<Exclude<DrawerRoute, { kind: 'file' | 'earlier' | 'remove' | 'add' }>['kind'], string> = { slice: 'Slice', milestone: 'Milestone', need: 'Needs you', commit: 'Commit' };
 
 const LAST_PROJECT_KEY = 'relay.lastProjectId';
+const RAIL_WIDE_KEY = 'relay.railWide';
+
+function readBoolStorage(key: string, fallback: boolean): boolean {
+  try {
+    const val = localStorage.getItem(key);
+    return val === null ? fallback : val === '1';
+  } catch {
+    return fallback;
+  }
+}
+
+function writeBoolStorage(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    // localStorage unavailable
+  }
+}
 
 function readLastScope(): string | undefined {
   try {
@@ -145,17 +163,23 @@ function saidOnce(at: number): boolean {
   return true;
 }
 
-/** Below this, Relay is beside the code: one column, the sections as a row, an item opening over its list. */
-export const NARROW_PX = 860;
+/** Below this (< 900px), Relay renders the Spatial Focus mobile layout (52px header, single scroll area, 64px 4-tab dock, bottom sheets). */
+export const NARROW_PX = 900;
 /** Below this, the context of what is in the middle (a slice's chat's link, an agent, a topic, a commit) goes under it and not beside it. */
 export const SIDE_PX = 1180;
 
-const ICONS: Record<Section | 'home' | 'collapse', ReactNode> = {
+const ICONS: Record<Section | 'home' | 'collapse' | 'search' | 'dots' | 'chev' | 'plus', ReactNode> = {
   home: (
     <>
       <path d="M4 11l8-7 8 7" />
       <path d="M6 10v10h12V10" />
       <path d="M10 20v-6h4v6" />
+    </>
+  ),
+  needs: (
+    <>
+      <path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z" />
+      <path d="M10 21h4" />
     </>
   ),
   slices: (
@@ -236,10 +260,25 @@ const ICONS: Record<Section | 'home' | 'collapse', ReactNode> = {
   ),
   collapse: (
     <>
-      <path d="M14 4h6v16h-6z" />
-      <path d="M4 12h7M8 9l3 3-3 3" />
+      <path d="M3 4h18v16H3z" />
+      <path d="M9 4v16" />
     </>
   ),
+  search: (
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="M20.5 20.5L16 16" />
+    </>
+  ),
+  dots: (
+    <>
+      <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    </>
+  ),
+  chev: <path d="M9 6l6 6-6 6" />,
+  plus: <path d="M12 5v14M5 12h14" />,
 };
 
 function RailButton({
@@ -358,6 +397,9 @@ export function routeFromOpen(open: string | undefined, projectId: string | unde
       drawer: { kind: 'slice', specPath: rest.join('/'), tab },
     };
   }
+  if (head === 'needs') {
+    return { kind: 'project', projectId, section: 'needs' };
+  }
   if (head === 'roadmap') {
     return { kind: 'project', projectId, section: 'roadmap' };
   }
@@ -396,6 +438,8 @@ function sectionOfRoute(route: RelayRoute): Section {
         case 'chat':
         case 'job':
           return 'slices';
+        case 'needs':
+          return 'needs';
         case 'preview':
           return 'product';
         case 'roadmap':
@@ -424,6 +468,8 @@ function routeForSection(section: Section, projectId: string | undefined, inAllM
       return { kind: 'globalSettings', tab: 'general' };
     case 'slices':
       return inAllMode || !projectId ? { kind: 'all' } : { kind: 'project', projectId, section: 'lead' };
+    case 'needs':
+      return projectId ? { kind: 'project', projectId, section: 'needs' } : { kind: 'all' };
     case 'product':
       return projectId ? { kind: 'project', projectId, section: 'preview', preview: { page: 'overview' } } : { kind: 'all' };
     case 'roadmap':
@@ -570,13 +616,37 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const activeSection = sectionOfRoute(route);
   const isProject = isProjectRoute(route);
 
-  const [mobileMenu, setMobileMenu] = useState(false);
-  const [mobileProjectsOpen, setMobileProjectsOpen] = useState(false);
+  const [railWide, setRailWide] = useState(() => readBoolStorage(RAIL_WIDE_KEY, false));
+  const [stripOpen, setStripOpen] = useState(() => readBoolStorage('relay.leadStrip', true));
+  const [mobileSheet, setMobileSheet] = useState<'more' | 'switch' | null>(null);
+  const [lastPlanSection, setLastPlanSection] = useState<'board' | 'roadmap'>('board');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   // Removing a project (B): the drawer, for this project or one picked from the project menu's "…"
   const [removing, setRemoving] = useState<string | null>(null);
   // "Earlier chats", at the head of the Lead conversation: the old chats, in the panel over the page's right
   const [earlier, setEarlier] = useState(false);
+  useEffect(() => {
+    if (isProject && (route.section === 'board' || route.section === 'roadmap')) {
+      setLastPlanSection(route.section);
+    }
+  }, [isProject, route.kind === 'project' ? route.section : undefined]);
+  useEffect(() => {
+    setStripOpen(readBoolStorage(activeProjectId ? `relay.leadStrip:${activeProjectId}` : 'relay.leadStrip', true));
+  }, [activeProjectId]);
+  const toggleRailWide = () => {
+    setRailWide((was) => {
+      const next = !was;
+      writeBoolStorage(RAIL_WIDE_KEY, next);
+      return next;
+    });
+  };
+  const toggleStrip = () => {
+    setStripOpen((was) => {
+      const next = !was;
+      writeBoolStorage(activeProjectId ? `relay.leadStrip:${activeProjectId}` : 'relay.leadStrip', next);
+      return next;
+    });
+  };
   // Context metadata (cwd, sessionId, timestamp) for ?file=... drawer openings in this session
   const [fileContext, setFileContext] = useState<Record<string, { cwd?: string; sessionId?: string; at?: number }>>({});
   const feedback = useFeedback();
@@ -614,6 +684,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     const cur = navRef.current;
     setEarlier(false);
     setRemoving(null);
+    setMobileSheet(null);
     const nextSearch = withDrawerSearch(cur.searchParams, next.drawer);
     const target = `${baseUrlForRoute(next)}${nextSearch}`;
     const current = `${cur.pathname}${cur.search}`;
@@ -757,19 +828,17 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   // Ensure at most one SlideOver drawer is open at a time
   const openEarlier = () => {
     setRemoving(null);
-    if (route.drawer) {
-      navigateToRoute(withoutDrawer(route));
-    }
-    setEarlier(true);
+    openDrawer({ kind: 'earlier' });
   };
   const openRemoving = (id: string) => {
     setEarlier(false);
-    setRemoving(id);
+    openDrawer({ kind: 'remove', ...(id && id !== activeProjectId ? { projectId: id } : {}) });
   };
 
-  // Close non-URL drawers on route changes
+  // Close non-URL drawers and sheets on route changes
   useEffect(() => {
     setEarlier(false);
+    setMobileSheet(null);
   }, [location.pathname, location.search]);
 
   // A file an agent showed while the owner was elsewhere
@@ -797,6 +866,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [projects, switchTo]);
+  // Esc layer guard is mounted via <ShellEscGuard /> before {overlays} so capture-phase Esc runs ahead of FileModal/SlideOver.
   // ⌘K or Ctrl+K anywhere in Relay opens the command bar
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -1427,7 +1497,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       {sideBody}
     </>
   ) : null;
-  const beside = !!sideColumn && width >= SIDE_PX && !isInApp;
 
   const showAdding = !inAllMode && isProject && route.section === 'lead' && addingShown(adding, leftAdding);
   useEffect(() => {
@@ -1436,11 +1505,14 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
   }, [isProject, route.kind === 'project' ? route.section : route.kind, adding?.stage]);
 
-  // Canvased routes: AllHome, Lead, Roadmap, Board; SlideOver drawer opens over any route when ?slice=, ?milestone=, or ?need= is set
+  // Canvased routes: AllHome, Lead, Roadmap, Board; SlideOver drawer opens over any route when ?slice=, ?milestone=, ?need=, ?commit= is set
   const canvased = route.kind === 'all' || (isProject && CANVASED.includes(activeSection) && !isOver);
   const panelOf =
     route.drawer &&
     route.drawer.kind !== 'file' &&
+    route.drawer.kind !== 'earlier' &&
+    route.drawer.kind !== 'remove' &&
+    route.drawer.kind !== 'add' &&
     !(route.drawer.kind === 'need' && (route.kind === 'all' || Boolean(matchedNeedQuestion)))
       ? route.drawer
       : undefined;
@@ -1605,6 +1677,22 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     switch (route.section) {
       case 'lead':
         return renderLeadOrAll(pid);
+      case 'needs':
+        return (
+          <div className="sf-col">
+            <PageTitle>Needs you</PageTitle>
+            <About where={projectActions.length ? `${projectActions.length} thing${projectActions.length === 1 ? '' : 's'} only you can decide` : 'Nothing needs you right now'} />
+            <ActionCards
+              actions={projectActions}
+              projectId={pid}
+              openKey={route.drawer?.kind === 'need' ? route.drawer.key : null}
+              onOpenKey={(key) => (key ? openDrawer({ kind: 'need', key }) : closeDrawer())}
+              sentKeys={keptSentNeeds}
+              renderDrawer={false}
+            />
+            <Hint>Needs you holds only questions, releases, usage limits and failures Relay could not settle. Relay’s own suggestions stay in the conversation.</Hint>
+          </div>
+        );
       case 'preview':
         if (route.preview.page === 'log') {
           return <LogView bridge={bridge} />;
@@ -1638,7 +1726,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             selected={panelOf?.kind === 'slice' ? { kind: 'slice', specPath: panelOf.specPath } : panelOf?.kind === 'milestone' ? { kind: 'milestone', id: panelOf.id } : undefined}
             onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
             onMilestone={(id) => openDrawer({ kind: 'milestone', id })}
-            covered={panelOf ? Math.min(820, width * 0.92) : 0}
+            covered={panelOf ? Math.min(560, width * 0.94) : 0}
             unfolded={unfolded}
             onUnfold={unfold}
           />
@@ -1718,11 +1806,14 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
   };
 
-  // Drawer body for URL-driven ?slice=..., ?milestone=..., ?need=... SlideOver drawers
+  // Drawer body for URL-driven ?slice=..., ?milestone=..., ?need=..., ?commit=... SlideOver drawers
   const drawerBody = ((): ReactNode => {
     const drawer = route.drawer;
-    if (!drawer || drawer.kind === 'file') {
+    if (!drawer || drawer.kind === 'file' || drawer.kind === 'earlier' || drawer.kind === 'remove' || drawer.kind === 'add') {
       return null;
+    }
+    if (drawer.kind === 'commit') {
+      return <CommitSide bridge={bridge} hash={drawer.hash} owner={commitOwner(drawer.hash)} />;
     }
     if (drawer.kind === 'slice') {
       return drawerEntry ? (
@@ -1759,10 +1850,31 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     return needRow ? <NeedPage bridge={bridge} row={needRow} /> : <p className="rl-muted rl-mid">This item no longer needs your attention.</p>;
   })();
 
-  // "Earlier chats" is a panel over the Lead page only; a URL drawer takes its place
-  const earlierOpen = earlier && isProject && route.section === 'lead' && !inAllMode && !panelOf;
+  // "Earlier chats" is a panel over the Lead page (or ?earlier=1 anywhere); a URL drawer takes its place
+  const earlierOpen = route.drawer?.kind === 'earlier' || (earlier && isProject && route.section === 'lead' && !inAllMode && !panelOf);
+  const removingId = route.drawer?.kind === 'remove' ? (route.drawer.projectId ?? activeProjectId ?? null) : removing;
+  const addOpen = addModalOpen || route.drawer?.kind === 'add';
+  const closeEarlier = () => {
+    setEarlier(false);
+    if (route.drawer?.kind === 'earlier') {
+      closeDrawer();
+    }
+  };
+  const closeRemoving = () => {
+    setRemoving(null);
+    if (route.drawer?.kind === 'remove') {
+      closeDrawer();
+    }
+  };
+  const closeAdd = () => {
+    setAddModalOpen(false);
+    if (route.drawer?.kind === 'add') {
+      closeDrawer();
+    }
+  };
   const fills =
     (canvased && !showAdding) ||
+    (hasList && !narrow) ||
     (isProject && route.section === 'chat') ||
     (isProject && route.section === 'terminal') ||
     (route.kind === 'agents' && route.agents.view === 'map');
@@ -1805,7 +1917,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           sectionId={id}
           icon={id}
           label={label}
-          current={isProject && activeSection === id}
+          current={isProject && (activeSection === id || (id === 'slices' && activeSection === 'needs'))}
           count={counts[id]}
           onClick={() => navigateToSection(id)}
         />
@@ -1903,16 +2015,16 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           onFile={(path, from) => openFileDrawer(path, from)}
         />
       ) : null}
-      {addModalOpen ? (
+      {addOpen ? (
         <Suspense fallback={null}>
           <AddProjectModal
-            onClose={() => setAddModalOpen(false)}
+            onClose={closeAdd}
             onSelectFolder={(fullPath) => {
-              setAddModalOpen(false);
+              closeAdd();
               projectsApi()?.addFolder?.(fullPath);
             }}
             onCloned={(url) => {
-              setAddModalOpen(false);
+              closeAdd();
               if (url.startsWith('/p/')) {
                 switchTo(decodeURIComponent(url.slice(3)));
               } else {
@@ -1940,6 +2052,17 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     >
       <header className="k-pagebar">
         {isOver ? back('Back') : narrow && hasList && inListDetail ? back('Back to the list') : null}
+        {narrow && isProject && (route.section === 'board' || route.section === 'roadmap') ? (
+          <SegControl<'board' | 'roadmap'>
+            label="Plan view"
+            value={route.section}
+            options={[
+              { value: 'board', label: 'Board' },
+              { value: 'roadmap', label: 'Roadmap' },
+            ]}
+            onChange={(next) => navigateToRoute({ kind: 'project', projectId: route.projectId, section: next })}
+          />
+        ) : null}
         <div className="k-pagebar-title" ref={setTitleSlot} />
         <div className="k-pagebar-do" ref={setActionsSlot} />
       </header>
@@ -1983,7 +2106,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         </Routes>
       </Suspense>
       {earlierOpen ? (
-        <SlideOver key="earlier" label="Earlier chats" onClose={() => setEarlier(false)}>
+        <SlideOver key="earlier" label="Earlier chats" onClose={closeEarlier}>
           {(slots) => (
             <InsideRelay.Provider
               value={{
@@ -1995,18 +2118,18 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
               }}
             >
               <PageTitle>Earlier chats</PageTitle>
-              <EarlierChats rows={chats} onPick={(id) => (setEarlier(false), showChat(id))} old={old.length} onDeleteOld={deleteOld} />
+              <EarlierChats rows={chats} onPick={(id) => (closeEarlier(), showChat(id))} old={old.length} onDeleteOld={deleteOld} />
             </InsideRelay.Provider>
           )}
         </SlideOver>
       ) : null}
-      {removing ? (
+      {removingId ? (
         <RemoveDrawer
-          key={removing}
-          bridge={removing === activeProjectId ? bridge : (bridgeTo(removing) ?? bridge)}
-          name={projects?.projects.find((row) => row.id === removing)?.name ?? projectName ?? 'this project'}
-          onClose={() => setRemoving(null)}
-          onDone={(text) => (setRemoving(null), feedback.done(text))}
+          key={removingId}
+          bridge={removingId === activeProjectId ? bridge : (bridgeTo(removingId) ?? bridge)}
+          name={projects?.projects.find((row) => row.id === removingId)?.name ?? projectName ?? 'this project'}
+          onClose={closeRemoving}
+          onDone={(text) => (closeRemoving(), feedback.done(text))}
         />
       ) : null}
       {matchedNeedQuestion && matchedNeedAction ? (
@@ -2024,7 +2147,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       ) : null}
       {panelOf ? (
         <SlideOver
-          key={panelOf.kind === 'slice' ? panelOf.specPath : panelOf.kind === 'milestone' ? panelOf.id : panelOf.key}
+          key={panelOf.kind === 'slice' ? panelOf.specPath : panelOf.kind === 'milestone' ? panelOf.id : panelOf.kind === 'commit' ? panelOf.hash : panelOf.key}
           label={DETAIL_LABEL[panelOf.kind]}
           onClose={closeDrawer}
         >
@@ -2050,145 +2173,311 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     ? { ...projects, shown: inAllMode ? 'all' : (activeProjectId ?? projects.shown) }
     : undefined;
 
-  if (narrow) {
-    const isMobileWeb = width < 600 && caps.hasMobileNav;
-    const showCentre = !hasList || inListDetail;
-    const mobileTab: 'needs' | 'projects' | 'chat' | null = mobileProjectsOpen
-      ? 'projects'
-      : route.kind === 'all'
-        ? 'needs'
-        : isProject && route.section === 'lead'
-          ? 'chat'
-          : null;
-    const firstProjectId = projects?.projects[0]?.id;
-    const totalNeeds = totalNeedsAcross || counts.slices || 0;
-    return (
-      <div className="rl rl-narrow">
-        <div className="rl-nhead">
-          {switcherProjects?.projects.length ? (
-            <ProjectSwitch now={switcherProjects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} onRemove={openRemoving} onAddAgain={(root) => projectsApi()?.addAgain?.(root)} />
-          ) : (
-            <b>Relay</b>
-          )}
-          <span className="k-grow" />
-          {update?.waiting ? (
-            <span className="rl-ver rl-update-wait" role="status">
-              {update.waiting}
-            </span>
-          ) : update ? (
-            <Button variant="primary" onClick={() => updateApi()?.install()}>
-              Update {update.version}
-            </Button>
-          ) : null}
-          {isMobileWeb ? (
-            <Button variant="link" onClick={() => setMobileMenu((open) => !open)} title="All sections (App Preview, Board, Git, Agents, Knowledge, Terminal, Settings)">
-              {mobileMenu ? 'Close' : 'More'}
-            </Button>
-          ) : !isInApp ? (
-            <Button onClick={() => setFull(true)} title="Fill the window with Relay">
-              Open full view
-            </Button>
-          ) : null}
-        </div>
-        {!isMobileWeb || mobileMenu ? (
-          <nav className="rl-rail rl-rail-row" aria-label="Relay sections" onClick={() => isMobileWeb && setMobileMenu(false)}>
-            <div className="rl-rail-group" data-rail-group="project">
-              {topRailButtons}
-            </div>
-            <div className="rl-rail-group" data-rail-group="global">
-              {bottomRailButtons}
-            </div>
-          </nav>
-        ) : null}
-        {showCentre ? (
-          <main className={centreClass}>
-            {centre}
-            {sideColumn && !fills ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
-            {toast}
-          </main>
-        ) : (
-          <section className="rl-list" aria-label={activeSection}>
-            {list}
-            {toast}
-          </section>
-        )}
-        {isMobileWeb && mobileProjectsOpen ? (
-          <SlideOver label="Projects" onClose={() => setMobileProjectsOpen(false)}>
-            {() => (
-              <div className="k-stack">
-                <div className="k-line">
-                  <b>Projects</b>
-                  <span className="k-grow" />
-                  <Button variant="primary" size="sm" onClick={() => (setMobileProjectsOpen(false), projectsApi()?.add())}>
-                    Add project
-                  </Button>
-                </div>
+  const activeBuildsCount = inAllMode
+    ? (projects?.projects ?? []).reduce((sum, row) => sum + (row.working ?? 0), 0)
+    : entries.filter((entry) => entry.group === 'active').length + chatsAtWork(dashboard).length;
+  const headerNeedsCount = counts.slices ?? 0;
+  const runningState = running.now.state;
+  const runningTone = runningState === 'running' ? 'done' : runningState === 'starting' || runningState === 'stopping' ? 'work' : runningState === 'failed' ? 'bad' : 'quiet';
+  const runningWord = runningState === 'running' ? 'Running' : runningState === 'starting' ? 'Starting' : runningState === 'stopping' ? 'Stopping' : runningState === 'failed' ? 'Could not start' : 'Not running';
+
+  const crumbText =
+    route.kind === 'all' || route.kind === 'root'
+      ? HOME_ACROSS
+      : route.kind === 'agents'
+        ? 'Agents · every project'
+        : route.kind === 'subscriptions'
+          ? 'Subscriptions · every project'
+          : route.kind === 'globalSettings'
+            ? 'Settings · every project'
+            : route.section === 'needs'
+              ? 'Needs you'
+              : route.section === 'preview'
+                ? 'App Preview'
+                : route.section === 'roadmap'
+                  ? 'Roadmap'
+                  : route.section === 'board'
+                    ? 'Board'
+                    : route.section === 'knowledge'
+                      ? 'Knowledge'
+                      : route.section === 'git'
+                        ? 'Git'
+                        : route.section === 'settings'
+                          ? 'Project Settings'
+                          : route.section === 'terminal'
+                            ? 'Terminal'
+                            : 'Lead';
+
+  const mobileSheets = (
+    <>
+      {mobileSheet === 'switch' ? (
+        <SlideOver key="sheet-switch" label="Switch project" auto sheet onClose={() => setMobileSheet(null)}>
+          {(slots) => (
+            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: () => undefined, openFile: openFileInside, openChat: showChat }}>
+              <PageTitle>Switch project</PageTitle>
+              <div className="sf-sheet-rows">
                 {(projects?.projects ?? []).map((row) => (
                   <button
                     key={row.id}
                     type="button"
-                    className="k-choice"
-                    aria-checked={!inAllMode && activeProjectId === row.id}
-                    onClick={() => (setMobileProjectsOpen(false), switchTo(row.id))}
+                    className="sf-sheet-row"
+                    aria-current={!inAllMode && activeProjectId === row.id ? 'true' : undefined}
+                    onClick={() => (setMobileSheet(null), switchTo(row.id))}
                   >
-                    <span className="k-choice-dot" aria-hidden="true" />
-                    <b>{row.name}</b>
-                    <span>
-                      {row.problem
-                        ? row.problem
-                        : !row.up
-                          ? row.startingPhase || 'Starting…'
-                          : row.needs
-                            ? `${row.needs} need${row.needs === 1 ? 's' : ''} you`
-                            : row.working
-                              ? `${row.working} working`
-                              : 'Idle'}
+                    <ProjectMark project={{ id: row.id, name: row.name, root: row.root }} size="lg" />
+                    <span className="sf-sheet-t">
+                      <b>{row.name}</b>
+                      <span>
+                        {row.problem
+                          ? row.problem
+                          : !row.up
+                            ? row.startingPhase || 'Starting…'
+                            : [row.working ? `${row.working} being built` : '', row.needs ? `${row.needs} need you` : ''].filter(Boolean).join(' · ') || 'All quiet'}
+                      </span>
                     </span>
+                    {row.needs ? <span className="k-chip k-chip-needs">{row.needs}</span> : null}
                   </button>
                 ))}
-                {!(projects?.projects.length) ? <p className="rl-muted">No projects yet. Tap Add project above to get started.</p> : null}
+                <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), switchTo('all'))}>
+                  <span className="sf-sheet-ic" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">{ICONS.home}</svg>
+                  </span>
+                  <span className="sf-sheet-t">
+                    <b>All Projects</b>
+                    <span>Home</span>
+                  </span>
+                </button>
+                <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), projectsApi()?.add())}>
+                  <span className="sf-sheet-ic" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">{ICONS.plus}</svg>
+                  </span>
+                  <span className="sf-sheet-t">
+                    <b>Add project…</b>
+                  </span>
+                </button>
               </div>
+            </InsideRelay.Provider>
+          )}
+        </SlideOver>
+      ) : null}
+      {mobileSheet === 'more' ? (
+        <SlideOver key="sheet-more" label="More" auto sheet onClose={() => setMobileSheet(null)}>
+          {(slots) => (
+            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: () => undefined, openFile: openFileInside, openChat: showChat }}>
+              <PageTitle>More</PageTitle>
+              <div className="sf-sheet-sec">
+                <button type="button" className="sf-sheet-row sf-sheet-proj" onClick={() => setMobileSheet('switch')}>
+                  {currentProjectRow ? (
+                    <ProjectMark project={{ id: currentProjectRow.id, name: currentProjectRow.name, root: currentProjectRow.root }} size="lg" />
+                  ) : (
+                    <span className="k-pmark k-pmark-all" aria-hidden="true">ALL</span>
+                  )}
+                  <span className="sf-sheet-t">
+                    <b>{currentProjectRow?.name ?? 'All Projects'}</b>
+                    <span>Switch project</span>
+                  </span>
+                  <span className="sf-sheet-chev" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">{ICONS.chev}</svg>
+                  </span>
+                </button>
+                {activeProjectId ? (
+                  <>
+                    <div className="k-label"><span>This project</span></div>
+                    <div className="sf-tiles">
+                      <button type="button" className="sf-tile" onClick={() => (setMobileSheet(null), navigateToSection('product'))}>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.product}</svg>
+                        <span>App Preview</span>
+                      </button>
+                      <button type="button" className="sf-tile" onClick={() => (setMobileSheet(null), navigateToSection('knowledge'))}>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.knowledge}</svg>
+                        <span>Knowledge</span>
+                      </button>
+                      <button type="button" className="sf-tile" onClick={() => (setMobileSheet(null), navigateToSection('git'))}>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.git}</svg>
+                        <span>Git</span>
+                      </button>
+                      <button type="button" className="sf-tile" onClick={() => (setMobileSheet(null), navigateToSection('projectSettings'))}>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.projectSettings}</svg>
+                        <span>Project Settings</span>
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+                <div className="k-label"><span>Relay</span></div>
+                <div className="sf-sheet-rows">
+                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('agents'))}>
+                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.agents}</svg></span>
+                    <span className="sf-sheet-t"><b>Agents</b></span>
+                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
+                  </button>
+                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('usage'))}>
+                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.usage}</svg></span>
+                    <span className="sf-sheet-t"><b>Subscriptions</b></span>
+                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
+                  </button>
+                  {caps.hasHostTerminal && activeProjectId ? (
+                    <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('terminal'))}>
+                      <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.terminal}</svg></span>
+                      <span className="sf-sheet-t"><b>Terminal</b></span>
+                      <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
+                    </button>
+                  ) : null}
+                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('settings'))}>
+                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.settings}</svg></span>
+                    <span className="sf-sheet-t"><b>Settings</b></span>
+                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
+                  </button>
+                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), switchTo('all'))}>
+                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.home}</svg></span>
+                    <span className="sf-sheet-t"><b>All Projects</b></span>
+                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
+                  </button>
+                  {!isInApp ? (
+                    <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), setFull(true))}>
+                      <span className="sf-sheet-t"><b>Open full view</b></span>
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </InsideRelay.Provider>
+          )}
+        </SlideOver>
+      ) : null}
+    </>
+  );
+
+  if (narrow) {
+    const showCentre = !hasList || inListDetail;
+    const firstProjectId = projects?.projects[0]?.id;
+    const targetProjectId = activeProjectId ?? firstProjectId;
+    const moreActive =
+      mobileSheet === 'more' ||
+      (!mobileSheet &&
+        ['product', 'knowledge', 'git', 'projectSettings', 'agents', 'usage', 'settings', 'terminal'].includes(activeSection) &&
+        route.kind !== 'all');
+    const leadActive = !mobileSheet && ((isProject && route.section === 'lead') || route.kind === 'all');
+    const needsActive = !mobileSheet && isProject && route.section === 'needs';
+    const planActive = !mobileSheet && isProject && (route.section === 'board' || route.section === 'roadmap');
+    return (
+      <div className={`rl rl-narrow sf-app sf-mobile${keyboardOpen ? ' sf-kb' : ''}`}>
+        <ShellEscGuard commanding={commanding} mobileSheet={mobileSheet} onCloseCommanding={() => setCommanding(false)} onCloseSheet={() => setMobileSheet(null)} />
+        <header className="sf-head">
+          <div className="sf-hd-l">
+            {switcherProjects?.projects.length ? (
+              <ProjectSwitch
+                now={switcherProjects}
+                onSwitch={(to) => switchTo(to)}
+                onAdd={() => projectsApi()?.add()}
+                onRemove={openRemoving}
+                onAddAgain={(root) => projectsApi()?.addAgain?.(root)}
+                onOpenSheet={() => setMobileSheet((s) => (s === 'switch' ? null : 'switch'))}
+              />
+            ) : (
+              <button type="button" className="k-pswitch-btn sf-proj" onClick={() => setMobileSheet((s) => (s === 'switch' ? null : 'switch'))}>
+                <span className="k-pmark k-pmark-sm" aria-hidden="true">
+                  {initialsOf(projectName ?? 'Relay')}
+                </span>
+                <b>{projectName ?? 'Relay'}</b>
+              </button>
             )}
-          </SlideOver>
-        ) : null}
-        {isMobileWeb && !keyboardOpen ? (
-          <nav className="k-mobile-tabs" aria-label="Relay mobile navigation">
-            <button
-              type="button"
-              className="k-mobile-tab"
-              aria-current={mobileTab === 'needs' ? 'page' : undefined}
-              onClick={() => (setMobileMenu(false), setMobileProjectsOpen(false), switchTo('all'))}
-            >
-              <span>
-                Needs you{totalNeeds ? <span className="k-mobile-tab-badge"> {totalNeeds}</span> : null}
-              </span>
+          </div>
+          <div className="sf-hd-r">
+            {targetProjectId ? (
+              <button
+                type="button"
+                className="sf-hd-ic"
+                aria-label="App Preview"
+                title={`App Preview · ${runningWord}`}
+                onClick={() => navigateToRoute({ kind: 'project', projectId: targetProjectId, section: 'preview', preview: { page: 'overview' } })}
+              >
+                <span className={`sf-live sf-live-${runningTone}`} aria-hidden="true" />
+              </button>
+            ) : null}
+            <button type="button" className="sf-hd-ic" aria-label="Search" title="Jump to a slice, page or chat (⌘K)" onClick={() => setCommanding(true)}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.search}</svg>
             </button>
+          </div>
+        </header>
+        <main className={`sf-canvas ${centreClass}${!stripOpen && isProject && route.section === 'lead' ? ' sf-strip-hidden' : ''}`}>
+          {showCentre ? (
+            <>
+              {centre}
+              {sideColumn && !fills ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
+            </>
+          ) : (
+            <section className="sf-mobile-list" aria-label={activeSection}>
+              {list}
+            </section>
+          )}
+        </main>
+        {toast}
+        {!keyboardOpen ? (
+          <nav className="sf-dock" aria-label="Relay mobile navigation">
             <button
               type="button"
-              className="k-mobile-tab"
-              aria-current={mobileTab === 'projects' ? 'page' : undefined}
-              onClick={() => (setMobileMenu(false), setMobileProjectsOpen((v) => !v))}
-            >
-              <span>Projects</span>
-            </button>
-            <button
-              type="button"
-              className="k-mobile-tab"
-              aria-current={mobileTab === 'chat' ? 'page' : undefined}
+              className="sf-dk"
+              aria-current={leadActive ? 'page' : undefined}
               onClick={() => {
-                setMobileMenu(false);
-                setMobileProjectsOpen(false);
+                setMobileSheet(null);
                 if (inAllMode && firstProjectId) {
                   switchTo(firstProjectId);
                 } else if (activeProjectId) {
                   navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'lead' });
+                } else {
+                  navigateToRoute({ kind: 'all' });
                 }
               }}
             >
-              <span>Chat</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.slices}</svg>
+              <span>Lead</span>
+            </button>
+            <button
+              type="button"
+              className="sf-dk"
+              aria-current={needsActive ? 'page' : undefined}
+              onClick={() => {
+                setMobileSheet(null);
+                if (targetProjectId) {
+                  navigateToRoute({ kind: 'project', projectId: targetProjectId, section: 'needs' });
+                } else {
+                  navigateToRoute({ kind: 'all' });
+                }
+              }}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.needs}</svg>
+              <span>Needs</span>
+              {headerNeedsCount ? <span className="sf-bdg">{headerNeedsCount}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="sf-dk"
+              aria-current={planActive ? 'page' : undefined}
+              onClick={() => {
+                setMobileSheet(null);
+                if (!targetProjectId) {
+                  navigateToRoute({ kind: 'all' });
+                  return;
+                }
+                const nextPlan = isProject && route.section === 'board' ? 'roadmap' : isProject && route.section === 'roadmap' ? 'board' : lastPlanSection;
+                navigateToRoute({ kind: 'project', projectId: targetProjectId, section: nextPlan });
+              }}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.board}</svg>
+              <span>Plan</span>
+            </button>
+            <button
+              type="button"
+              className="sf-dk"
+              aria-current={moreActive ? 'page' : undefined}
+              aria-expanded={mobileSheet === 'more'}
+              onClick={() => setMobileSheet((s) => (s === 'more' ? null : 'more'))}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.dots}</svg>
+              <span>More</span>
             </button>
           </nav>
         ) : null}
+        {mobileSheets}
         {bar}
         {overlays}
       </div>
@@ -2196,30 +2485,36 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   }
 
   return (
-    <div className={`rl${hasList ? (beside ? '' : ' rl-noright') : beside ? ' rl-nolist' : ' rl-wide'}`}>
-      <nav className="rl-rail" aria-label="Relay sections">
-        {/* (in the app, the sidebar begins with the project it shows, and switches to another or to every project) */}
-        {switcherProjects?.projects.length ? (
-          <ProjectSwitch now={switcherProjects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} onRemove={openRemoving} onAddAgain={(root) => projectsApi()?.addAgain?.(root)} />
-        ) : isInApp && projectName ? (
-          <div className="rl-project" title={projectRoot ?? projectName}>
-            <span className="rl-av" aria-hidden="true">
-              {initialsOf(projectName)}
-            </span>
-            <span className="rl-project-name">{projectName}</span>
-          </div>
-        ) : null}
+    <div className={`rl sf-app${railWide ? ' sf-wide' : ''}`}>
+      <ShellEscGuard commanding={commanding} mobileSheet={mobileSheet} onCloseCommanding={() => setCommanding(false)} onCloseSheet={() => setMobileSheet(null)} />
+      <nav className="sf-rail rl-rail" aria-label="Relay sections">
+        <div className="sf-logo">
+          <span className="sf-logo-m" aria-hidden="true">R</span>
+          <span className="sf-rl">Relay</span>
+        </div>
         <div className="rl-rail-group" data-rail-group="project">
           {topRailButtons}
         </div>
         <span className="k-grow" />
         <hr className="rl-rail-sep" aria-hidden="true" />
-        {caps.hasServerStatus ? <PreviewSwitcher projectsVersion={projects?.projects.length ?? 0} /> : null}
+        {caps.hasServerStatus && railWide ? <PreviewSwitcher projectsVersion={projects?.projects.length ?? 0} /> : null}
         <div className="rl-rail-group" data-rail-group="global">
           {bottomRailButtons}
         </div>
-        {/* (an update from GitHub, downloaded and checked: said once, here, where the version is; nothing else asks) */}
-        {update?.waiting ? (
+        <button
+          type="button"
+          className="rl-rb sf-rail-toggle"
+          aria-expanded={railWide}
+          aria-label={railWide ? 'Collapse the menu' : 'Show names'}
+          title={railWide ? 'Collapse the menu' : 'Show names'}
+          onClick={toggleRailWide}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            {ICONS.collapse}
+          </svg>
+          <span className="rl-rb-l">{railWide ? 'Collapse' : 'Show names'}</span>
+        </button>
+        {railWide && update?.waiting ? (
           <span className="rl-ver rl-update-wait" role="status">
             {update.waiting}
             {updateApi()?.now ? (
@@ -2231,27 +2526,93 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
               </>
             ) : null}
           </span>
-        ) : update ? (
+        ) : railWide && update ? (
           <button type="button" className="rl-ver rl-update" title={`Relay ${update.version} is ready. Relay waits for its agents to finish the step they are on, restarts, and they carry on.`} onClick={() => updateApi()?.install()}>
             Update to {update.version}
           </button>
-        ) : version ? (
+        ) : railWide && version ? (
           <span className="rl-ver" title={`Relay ${version}`}>
             {isInApp ? `Relay ${version}` : `v${version}`}
           </span>
         ) : null}
       </nav>
-      {hasList ? (
-        <section className="rl-list" aria-label={activeSection}>
-          {list}
-        </section>
-      ) : null}
-      <main className={centreClass}>
-        {centre}
-        {sideColumn && !beside && !fills ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
-        {toast}
+      <header className="sf-head">
+        <div className="sf-hd-l">
+          {switcherProjects?.projects.length ? (
+            <ProjectSwitch now={switcherProjects} onSwitch={(to) => switchTo(to)} onAdd={() => projectsApi()?.add()} onRemove={openRemoving} onAddAgain={(root) => projectsApi()?.addAgain?.(root)} />
+          ) : (
+            <span className="k-pswitch-btn sf-proj" title={projectRoot ?? projectName ?? 'Relay'}>
+              <span className="k-pmark k-pmark-sm" aria-hidden="true">
+                {initialsOf(projectName ?? 'Relay')}
+              </span>
+              <b>{projectName ?? 'Relay'}</b>
+            </span>
+          )}
+          <span className="sf-crumb">/ {crumbText}</span>
+        </div>
+        <button type="button" className="sf-cmdk-trig" onClick={() => setCommanding(true)} aria-label="Jump to a slice, page or chat">
+          <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.search}</svg>
+          <span>Jump to a slice, page or chat…</span>
+          <kbd>⌘K</kbd>
+        </button>
+        <div className="sf-hd-r">
+          {activeProjectId ? (
+            <button type="button" className="sf-hd-ind" onClick={() => navigateToSection('product')} title={`App Preview · ${runningWord}`}>
+              <span className={`sf-live sf-live-${runningTone}`} aria-hidden="true" />
+              <span>Preview</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={`sf-hd-ind${headerNeedsCount > 0 ? ' sf-hd-needs' : ''}`}
+            onClick={() => (activeProjectId ? navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'needs' }) : navigateToRoute({ kind: 'all' }))}
+            title={`${headerNeedsCount} need you`}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.needs}</svg>
+            <span>{headerNeedsCount}</span>
+          </button>
+          <button
+            type="button"
+            className={`sf-hd-ind${activeBuildsCount > 0 ? ' sf-hd-work' : ''}`}
+            onClick={() => (activeProjectId ? navigateToSection('board') : navigateToRoute({ kind: 'all' }))}
+            title={`${activeBuildsCount} being built`}
+          >
+            {activeBuildsCount > 0 ? <Spinner /> : <span className="sf-dot-idle" aria-hidden="true" />}
+            <span>{activeBuildsCount}</span>
+          </button>
+          {isProject && route.section === 'lead' ? (
+            <button
+              type="button"
+              className="sf-hd-ic"
+              aria-pressed={stripOpen}
+              aria-label={stripOpen ? 'Hide the context strip' : 'Show the context strip'}
+              title={stripOpen ? 'Hide the context strip' : 'Show the context strip'}
+              onClick={toggleStrip}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.collapse}</svg>
+            </button>
+          ) : null}
+        </div>
+      </header>
+      <main className={`sf-canvas ${centreClass}${!stripOpen && isProject && route.section === 'lead' ? ' sf-strip-hidden' : ''}`}>
+        {hasList ? (
+          <div className="sf-split">
+            <nav className="sf-split-list" aria-label={activeSection}>
+              {list}
+            </nav>
+            <div className="sf-split-main">
+              {centre}
+              {sideColumn ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
+            </div>
+          </div>
+        ) : (
+          <>
+            {centre}
+            {sideColumn && !fills ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
+          </>
+        )}
       </main>
-      {sideColumn && beside ? <aside className="rl-right">{sideColumn}</aside> : null}
+      {toast}
       {bar}
       {overlays}
     </div>
@@ -2326,6 +2687,37 @@ function ProjectStoreBackupRestore({ projectId, onDone }: { projectId: string; o
       )}
     </div>
   );
+}
+
+/**
+ * Registers capture-phase Esc ordering (`⌘K -> sheet -> file viewer -> drawer`) once before any overlay children so
+ * `CommandBar` and mobile bottom sheets always handle Esc ahead of `FileModal` and `SlideOver`.
+ */
+function ShellEscGuard({ commanding, mobileSheet, onCloseCommanding, onCloseSheet }: { commanding: boolean; mobileSheet: 'more' | 'switch' | null; onCloseCommanding(): void; onCloseSheet(): void }) {
+  const state = useRef({ commanding, mobileSheet, onCloseCommanding, onCloseSheet });
+  state.current = { commanding, mobileSheet, onCloseCommanding, onCloseSheet };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      const cur = state.current;
+      if (cur.commanding) {
+        event.preventDefault();
+        event.stopPropagation();
+        cur.onCloseCommanding();
+        return;
+      }
+      if (cur.mobileSheet && !document.querySelector('.k-dialog')) {
+        event.preventDefault();
+        event.stopPropagation();
+        cur.onCloseSheet();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  return null;
 }
 
 function NoRoadmap({ planning, onPlan, onChat }: { planning: string | null; onPlan(): void; onChat(sessionId: string): void }) {

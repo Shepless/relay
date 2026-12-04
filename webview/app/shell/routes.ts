@@ -20,7 +20,11 @@ export type DrawerRoute =
   | { kind: 'slice'; specPath: string; tab: SliceDrawerTab }
   | { kind: 'milestone'; id: string }
   | { kind: 'need'; key: string }
-  | { kind: 'file'; path: string; line?: number; tab: FileDrawerTab };
+  | { kind: 'commit'; hash: string }
+  | { kind: 'file'; path: string; line?: number; tab: FileDrawerTab }
+  | { kind: 'earlier' }
+  | { kind: 'remove'; projectId?: string }
+  | { kind: 'add' };
 
 export type PreviewRoute =
   | { page: 'overview' }
@@ -48,6 +52,7 @@ export type SubscriptionsRoute =
 
 export type ProjectRoute =
   | { kind: 'project'; projectId: string; section: 'lead' }
+  | { kind: 'project'; projectId: string; section: 'needs' }
   | { kind: 'project'; projectId: string; section: 'preview'; preview: PreviewRoute }
   | { kind: 'project'; projectId: string; section: 'roadmap' }
   | { kind: 'project'; projectId: string; section: 'board' }
@@ -75,7 +80,7 @@ export interface LocationLike {
   search?: string;
 }
 
-const DRAWER_QUERY_KEYS = ['slice', 'tab', 'milestone', 'need', 'file', 'line'] as const;
+const DRAWER_QUERY_KEYS = ['slice', 'tab', 'milestone', 'need', 'q', 'commit', 'file', 'line', 'earlier', 'remove', 'add'] as const;
 
 export function isProjectSettingsTab(value: string | undefined | null): value is ProjectSettingsTab {
   return !!value && (PROJECT_SETTINGS_TABS as readonly string[]).includes(value);
@@ -145,7 +150,11 @@ function toSearchParams(search: string | URLSearchParams | undefined): URLSearch
   return new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
 }
 
-/** Extracts the active drawer state from query parameters (`slice`, `tab`, `milestone`, `need`, `file`, `line`). */
+function isTruthyParam(value: string | null): value is string {
+  return Boolean(value && value !== '0' && value !== 'false');
+}
+
+/** Extracts the active drawer/overlay state from query parameters (`slice`, `tab`, `milestone`, `need`/`q`, `commit`, `file`, `line`, `earlier`, `remove`, `add`). */
 export function drawerFromSearch(search: string | URLSearchParams): DrawerRoute | undefined {
   const params = toSearchParams(search);
   const slice = params.get('slice');
@@ -158,9 +167,13 @@ export function drawerFromSearch(search: string | URLSearchParams): DrawerRoute 
   if (milestone) {
     return { kind: 'milestone', id: milestone };
   }
-  const need = params.get('need');
+  const need = params.get('need') ?? params.get('q');
   if (need) {
     return { kind: 'need', key: need };
+  }
+  const commit = params.get('commit');
+  if (commit) {
+    return { kind: 'commit', hash: commit };
   }
   const file = params.get('file');
   if (file) {
@@ -175,6 +188,16 @@ export function drawerFromSearch(search: string | URLSearchParams): DrawerRoute 
       ...(line !== undefined ? { line } : {}),
       tab,
     };
+  }
+  if (isTruthyParam(params.get('earlier'))) {
+    return { kind: 'earlier' };
+  }
+  const remove = params.get('remove');
+  if (isTruthyParam(remove)) {
+    return remove === '1' || remove === 'true' ? { kind: 'remove' } : { kind: 'remove', projectId: remove };
+  }
+  if (isTruthyParam(params.get('add'))) {
+    return { kind: 'add' };
   }
   return undefined;
 }
@@ -204,6 +227,9 @@ export function searchParamsForDrawer(
     case 'need':
       params.set('need', drawer.key);
       break;
+    case 'commit':
+      params.set('commit', drawer.hash);
+      break;
     case 'file':
       params.set('file', drawer.path);
       if (drawer.line !== undefined && Number.isInteger(drawer.line) && drawer.line > 0) {
@@ -212,6 +238,15 @@ export function searchParamsForDrawer(
       if (drawer.tab === 'history') {
         params.set('tab', 'history');
       }
+      break;
+    case 'earlier':
+      params.set('earlier', '1');
+      break;
+    case 'remove':
+      params.set('remove', drawer.projectId || '1');
+      break;
+    case 'add':
+      params.set('add', '1');
       break;
   }
   return params;
@@ -335,6 +370,10 @@ function decodeProject(projectId: string, rest: string[]): ProjectRoute {
   const section = safeDecode(rest[0]);
   const sub = rest.slice(1);
   switch (section) {
+    case 'needs':
+      return sub.length === 0
+        ? { kind: 'project', projectId, section: 'needs' }
+        : { kind: 'project', projectId, section: 'lead' };
     case 'preview':
       return { kind: 'project', projectId, section: 'preview', preview: decodePreview(sub) };
     case 'roadmap':
@@ -459,6 +498,8 @@ export function baseUrlForRoute(route: BaseRoute): string {
       switch (route.section) {
         case 'lead':
           return prefix;
+        case 'needs':
+          return `${prefix}/needs`;
         case 'preview': {
           const p = route.preview;
           switch (p.page) {
@@ -524,8 +565,16 @@ function sameDrawerTarget(a: DrawerRoute, b: DrawerRoute): boolean {
       return b.kind === 'milestone' && a.id === b.id;
     case 'need':
       return b.kind === 'need' && a.key === b.key;
+    case 'commit':
+      return b.kind === 'commit' && a.hash === b.hash;
     case 'file':
       return b.kind === 'file' && a.path === b.path && a.line === b.line;
+    case 'earlier':
+      return b.kind === 'earlier';
+    case 'remove':
+      return b.kind === 'remove' && a.projectId === b.projectId;
+    case 'add':
+      return b.kind === 'add';
   }
 }
 
@@ -605,6 +654,8 @@ function baseLabelForTitle(route: BaseRoute, projectName?: string): string[] {
       switch (route.section) {
         case 'lead':
           return ['Lead', pLabel];
+        case 'needs':
+          return ['Needs You', pLabel];
         case 'preview': {
           const p = route.preview;
           switch (p.page) {
@@ -667,8 +718,16 @@ function drawerLabelForTitle(drawer: DrawerRoute): string {
       return `Milestone ${drawer.id}`;
     case 'need':
       return 'Needs You';
+    case 'commit':
+      return `Commit ${drawer.hash.slice(0, 7)}`;
     case 'file':
       return drawer.path.split(/[\\/]/).pop() || 'File';
+    case 'earlier':
+      return 'Earlier Chats';
+    case 'remove':
+      return 'Remove Project';
+    case 'add':
+      return 'Add Project';
   }
 }
 

@@ -29,13 +29,14 @@
   --k-fg: var(--r-fg);
   --k-muted: var(--r-muted);
   --k-line: var(--r-line, var(--r-line, rgba(128, 128, 128, 0.35)));
-  --k-line-strong: color-mix(in srgb, var(--r-fg) 26%, transparent);
+  --k-line-strong: color-mix(in srgb, var(--r-fg) 20%, transparent);
   --k-head: color-mix(in srgb, var(--r-fg) 4%, transparent);
   --k-card: color-mix(in srgb, var(--r-fg) 7%, transparent);
   --k-faint: var(--r-faint);
   --k-hover: var(--r-hover);
   --k-raised: var(--r-raised);
   --k-sel: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --k-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
   /* How something stands: the same four colours everywhere, with a soft ground for each */
   --k-needs: var(--waiting);
@@ -64,6 +65,7 @@
   --k-t-read: 13.5px;
   --k-t-row: 12.5px;
   --k-r-lg: 12px;
+  --k-r-sheet: 16px 16px 0 0;
   --k-r-code: 4px;
   --k-field: var(--r-field, var(--r-bg));
   --k-field-line: var(--r-field-line, var(--k-line));
@@ -596,7 +598,7 @@ button.k-row {
   flex: 1 1 auto;
 }
 .k-input:focus-visible {
-  outline: 1px solid var(--k-accent-line);
+  outline: 2px solid var(--r-focus);
   outline-offset: 1px;
 }
 /* (one of a few choices, each with what it means) */
@@ -800,8 +802,8 @@ button.k-row {
   border-color: var(--k-accent-line);
 }
 .k-btn:focus-visible {
-  outline: 1px solid var(--k-accent-line);
-  outline-offset: 2px;
+  outline: 2px solid var(--r-focus);
+  outline-offset: 1px;
 }
 .k-btn:disabled {
   opacity: 0.5;
@@ -1386,8 +1388,8 @@ body:has(.rl-toast) .k-notices {
   background: var(--k-on-accent);
 }
 .k-switch:focus-visible {
-  outline: 1px solid var(--k-accent-line);
-  outline-offset: 2px;
+  outline: 2px solid var(--r-focus);
+  outline-offset: 1px;
 }
 
 /* Changes: a change file by file, from git's own diff (docs/plans/relay-app.md, A.7). Each file a bordered box, its
@@ -2034,32 +2036,196 @@ body:has(.rl-toast) .k-notices {
 }
 
 /* SlideOver: a slice's or a milestone's page over the right of the Roadmap or the Board, which stay put behind it. */
-/* (over the whole window, not the page it was opened from: flush with the window's foot and the bar at its top; wide
-   enough for a slice's steps on one row. The owner, 2026-11-27) */
+.k-scrim {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--r-shadow, black) 50%, transparent);
+  z-index: 39;
+  animation: k-fade 0.15s ease;
+}
+.k-scrim-sheet {
+  z-index: 44;
+}
+@keyframes k-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes k-slup {
+  from {
+    transform: translateY(60px);
+    opacity: 0;
+  }
+}
 .k-slide {
   position: fixed;
   top: 0;
   right: 0;
   bottom: 0;
-  width: min(820px, 92vw);
+  width: min(560px, 94%);
   max-height: 100vh;
   max-height: 100dvh;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--r-bg);
-  border-left: 1px solid var(--k-line-strong);
-  box-shadow: -18px 0 40px color-mix(in srgb, var(--r-shadow) 45%, transparent);
+  border-left: 1px solid var(--k-line);
+  box-shadow: -20px 0 60px color-mix(in srgb, var(--r-shadow, black) 45%, transparent);
   transform: translateX(105%);
-  transition: transform 0.2s ease;
+  transition: transform 0.18s ease-out;
   z-index: 40;
+}
+.k-slide.k-sheet {
+  z-index: 45;
 }
 .k-slide-open {
   transform: none;
 }
-@media (prefers-reduced-motion: reduce) {
+.k-slide-grab {
+  display: none;
+}
+@media (max-width: 899px) {
   .k-slide {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    height: 92%;
+    max-height: 92%;
+    border-left: 0;
+    border-top: 1px solid var(--k-line);
+    border-radius: var(--k-r-sheet);
+    box-shadow: 0 -20px 60px color-mix(in srgb, var(--r-shadow, black) 50%, transparent);
+    transform: translateY(60px);
+  }
+  .k-slide-open {
+    transform: none;
+  }
+  .k-slide.k-slide-auto {
+    height: auto;
+    max-height: 86%;
+  }
+  .k-slide-grab {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: var(--k-r-xs);
+    background: var(--k-line-strong);
+    margin: var(--k-s-2) auto 0;
+    flex: none;
+  }
+  .k-slide-bar {
+    min-height: 48px;
+    height: auto;
+    padding-left: var(--k-s-4);
+    padding-block: var(--k-s-1);
+  }
+  .k-pagebar {
+    min-height: 48px;
+    height: auto;
+    padding-block: var(--k-s-1);
+  }
+  .k-pagebar .k-btn-icon,
+  .k-slide-bar .k-btn-icon {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .k-pagebar .k-seg {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .k-seg > button {
+    min-height: 44px;
+    padding: 0 var(--k-s-3);
+  }
+  .k-slide-body {
+    padding: 14px var(--k-s-4) 22px;
+  }
+  .k-slide-foot {
+    padding: 10px var(--k-s-4) max(14px, env(safe-area-inset-bottom));
+  }
+  .k-slide-foot .k-btn,
+  .k-slide-foot .rb {
+    flex: 1 1 0;
+    height: 40px;
+    min-height: 40px;
+    justify-content: center;
+  }
+}
+.sf-mobile .k-slide {
+  top: auto;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  height: 92%;
+  max-height: 92%;
+  border-left: 0;
+  border-top: 1px solid var(--k-line);
+  border-radius: var(--k-r-sheet);
+  box-shadow: 0 -20px 60px color-mix(in srgb, var(--r-shadow, black) 50%, transparent);
+  transform: translateY(60px);
+}
+.sf-mobile .k-slide-open {
+  transform: none;
+}
+.sf-mobile .k-slide.k-slide-auto {
+  height: auto;
+  max-height: 86%;
+}
+.sf-mobile .k-slide-grab {
+  display: block;
+  width: 36px;
+  height: 4px;
+  border-radius: var(--k-r-xs);
+  background: var(--k-line-strong);
+  margin: var(--k-s-2) auto 0;
+  flex: none;
+}
+.sf-mobile .k-slide-bar {
+  min-height: 48px;
+  height: auto;
+  padding-left: var(--k-s-4);
+  padding-block: var(--k-s-1);
+}
+.sf-mobile .k-pagebar {
+  min-height: 48px;
+  height: auto;
+  padding-block: var(--k-s-1);
+}
+.sf-mobile .k-pagebar .k-btn-icon,
+.sf-mobile .k-slide-bar .k-btn-icon {
+  min-width: 44px;
+  min-height: 44px;
+}
+.sf-mobile .k-pagebar .k-seg {
+  min-width: 0;
+  max-width: 100%;
+}
+.sf-mobile .k-seg > button {
+  min-height: 44px;
+  padding: 0 var(--k-s-3);
+}
+.sf-mobile .k-slide-body {
+  padding: 14px var(--k-s-4) 22px;
+}
+.sf-mobile .k-slide-foot {
+  padding: 10px var(--k-s-4) max(14px, env(safe-area-inset-bottom));
+}
+.sf-mobile .k-slide-foot .k-btn,
+.sf-mobile .k-slide-foot .rb {
+  flex: 1 1 0;
+  height: 40px;
+  min-height: 40px;
+  justify-content: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-slide,
+  .k-scrim,
+  .k-disc-ic {
     transition: none;
+    animation: none;
   }
 }
 .k-slide-bar {
@@ -2069,6 +2235,7 @@ body:has(.rl-toast) .k-notices {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: var(--k-s-4) var(--k-s-5) var(--k-s-5);
   display: flex;
   flex-direction: column;
@@ -2844,24 +3011,28 @@ button.k-acard-title:hover {
   gap: 3px;
 }
 
-/* The project switcher, at the top of the sidebar */
+/* The project switcher, in the 48px command header */
 .k-pswitch {
   position: relative;
-  margin-bottom: var(--k-s-2);
+  min-width: 0;
 }
 .k-pswitch-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: var(--k-s-2);
-  width: 100%;
-  padding: 6px var(--k-s-2);
+  height: 30px;
+  max-width: 220px;
+  padding: 0 var(--k-s-2) 0 5px;
   border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
   background: var(--k-raised);
+  box-shadow: var(--r-hi);
   color: var(--k-fg);
   font: inherit;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
+  min-width: 0;
 }
 .k-pswitch-btn:hover {
   background: var(--k-hover);
@@ -3079,7 +3250,7 @@ button.k-acard-title:hover {
 .k-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 85;
+  z-index: 55;
   display: grid;
   place-items: center;
   padding: 40px;
@@ -3997,10 +4168,14 @@ details.k-ev pre {
 .k-select-btn:hover:not(:disabled) {
   border-color: var(--k-line-strong);
 }
-.k-select-btn[aria-expanded='true'],
-.k-select-btn:focus-visible {
+.k-select-btn[aria-expanded='true'] {
   border-color: var(--accent);
   outline: none;
+}
+.k-select-btn:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--r-focus);
+  outline-offset: 1px;
 }
 .k-select-btn:disabled {
   opacity: 0.5;
@@ -4202,7 +4377,7 @@ details.k-ev pre {
 .k-fmodal {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 42;
   display: flex;
   padding: 18px;
   background: color-mix(in srgb, var(--r-shadow, black) 62%, transparent);
@@ -4318,6 +4493,30 @@ details.k-ev pre {
 .k-fbody .viewer-bar {
   display: none;
 }
+@media (max-width: 899px) {
+  .k-fmodal {
+    padding: 0;
+    align-items: flex-end;
+  }
+  .k-fbox {
+    height: 96%;
+    border-radius: var(--k-r-sheet);
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+}
+.sf-mobile .k-fmodal {
+  padding: 0;
+  align-items: flex-end;
+}
+.sf-mobile .k-fbox {
+  height: 96%;
+  border-radius: var(--k-r-sheet);
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+}
 
 /* A file an agent showed while the owner was elsewhere: a notice at the window's foot, never a pop-up over their work */
 .k-fnote {
@@ -4429,17 +4628,22 @@ body:has(.rl-toast):has(.k-notices .k-notice) .k-fnote {
   color: var(--k-muted);
 }
 .k-seg {
-  display: flex;
+  display: inline-flex;
   gap: 2px;
   padding: 2px;
-  border: 1px solid var(--k-field-line);
+  border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
-  background: var(--k-field);
+  background: var(--r-bg);
+  flex: none;
+}
+.k-seg.k-seg-full {
+  display: flex;
+  width: 100%;
 }
 .k-seg > button {
   flex: 1 1 auto;
   height: 24px;
-  padding: 0 7px;
+  padding: 0 9px;
   border: 0;
   border-radius: var(--k-r-sm);
   background: none;
@@ -4449,13 +4653,19 @@ body:has(.rl-toast):has(.k-notices .k-notice) .k-fnote {
   white-space: nowrap;
   cursor: pointer;
 }
+.k-seg.k-seg-full > button {
+  flex: 1 1 0;
+  text-align: center;
+  padding: 0 6px;
+}
 .k-seg > button:hover {
   color: var(--k-fg);
 }
-.k-seg > button[aria-checked='true'] {
-  background: var(--k-sel);
+.k-seg > button[aria-checked='true'],
+.k-seg > button[aria-pressed='true'] {
+  background: var(--k-raised);
   color: var(--k-fg);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: var(--r-lift-sm), var(--r-hi);
 }
 
 /* A slice's Activity (stage 3, signed off 2026-11-28 as A2, docs/design/mockups/full-visibility.html): one timeline, one
@@ -5669,4 +5879,105 @@ button.k-tl-who:hover {
   color: var(--k-on-accent);
   font-size: var(--k-t-initial);
   font-weight: 600;
+}
+
+/* Spatial Focus kit primitives: filter chips, disclosure triggers, key-value list, compact memory ring */
+.k-fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 var(--k-s-3);
+  border-radius: var(--k-r-pill);
+  border: 1px solid var(--k-line);
+  background: none;
+  font: inherit;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-fchip:hover {
+  color: var(--k-fg);
+}
+.k-fchip[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  color: var(--k-fg);
+}
+.k-fchip-n {
+  font-size: var(--k-t-xs);
+  font-weight: 500;
+  color: var(--k-faint);
+  font-variant-numeric: tabular-nums;
+}
+.k-disc {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  padding: var(--k-s-2) 0;
+  cursor: pointer;
+}
+.k-disc:hover {
+  color: var(--k-fg);
+}
+.k-disc-ic {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  transition: transform 0.15s;
+}
+.k-disc[aria-expanded='true'] .k-disc-ic {
+  transform: rotate(90deg);
+}
+.k-kv {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: var(--k-s-2) 14px;
+  font-size: var(--k-t-row);
+  padding: 6px 0;
+  margin: 0;
+}
+.k-kv dt {
+  color: var(--k-muted);
+}
+.k-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 899px) {
+  .k-kv {
+    grid-template-columns: 104px minmax(0, 1fr);
+  }
+}
+.sf-mobile .k-kv {
+  grid-template-columns: 104px minmax(0, 1fr);
+}
+.k-ring {
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+  flex: none;
+}
+.k-ring-bg {
+  fill: none;
+  stroke: var(--k-quiet-soft);
+  stroke-width: 3;
+}
+.k-ring-fill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.k-ring-needs .k-ring-fill {
+  stroke: var(--k-needs);
+}
+.k-ring-bad .k-ring-fill {
+  stroke: var(--k-bad);
 }

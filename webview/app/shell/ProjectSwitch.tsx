@@ -11,7 +11,7 @@ import { NeedDots, ProjectMark } from './Home';
  * shortcut is while the pointer or the keyboard is on it, has "Remove from Relay…" for that project (the owner,
  * 2026-11-30); projects removed with their data kept are listed last, each with "Add it again".
  */
-export function ProjectSwitch({ now, onSwitch, onAdd, onRemove, onAddAgain, opened }: { now: ProjectsNow; onSwitch(to: string): void; onAdd(): void; /** Opens the drawer that removes that project. */ onRemove?(id: string): void; /** Adds a removed project's folder again. */ onAddAgain?(root: string): void; /** Drawn open (a test, the gallery). */ opened?: boolean }) {
+export function ProjectSwitch({ now, onSwitch, onAdd, onRemove, onAddAgain, opened, onOpenSheet }: { now: ProjectsNow; onSwitch(to: string): void; onAdd(): void; /** Opens the drawer that removes that project. */ onRemove?(id: string): void; /** Adds a removed project's folder again. */ onAddAgain?(root: string): void; /** Drawn open (a test, the gallery). */ opened?: boolean; /** Mobile (<900px): opens the Switch Project bottom sheet instead of the desktop popover. */ onOpenSheet?(): void }) {
   const [open, setOpen] = useState(!!opened);
   const box = useRef<HTMLDivElement>(null);
   // (the sidebar scrolls, so it cuts off anything that pokes out of it: the menu is placed on the window, under the button)
@@ -33,10 +33,16 @@ export function ProjectSwitch({ now, onSwitch, onAdd, onRemove, onAddAgain, open
       return;
     }
     const away = (event: MouseEvent) => (box.current && !box.current.contains(event.target as globalThis.Node) ? setOpen(false) : undefined);
-    const key = (event: KeyboardEvent) => (event.key === 'Escape' ? setOpen(false) : undefined);
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
     window.addEventListener('mousedown', away);
-    window.addEventListener('keydown', key);
-    return () => (window.removeEventListener('mousedown', away), window.removeEventListener('keydown', key));
+    window.addEventListener('keydown', key, true);
+    return () => (window.removeEventListener('mousedown', away), window.removeEventListener('keydown', key, true));
   }, [open]);
   const go = (to: string) => {
     setOpen(false);
@@ -48,10 +54,15 @@ export function ProjectSwitch({ now, onSwitch, onAdd, onRemove, onAddAgain, open
     <div className="k-pswitch" ref={box}>
       <button
         type="button"
-        className="k-pswitch-btn"
-        aria-haspopup="menu"
-        aria-expanded={open}
+        className="k-pswitch-btn sf-proj"
+        aria-haspopup={onOpenSheet ? 'dialog' : 'menu'}
+        aria-expanded={onOpenSheet ? undefined : open}
         onClick={(event) => {
+          if (onOpenSheet) {
+            setOpen(false);
+            onOpenSheet();
+            return;
+          }
           const edge = event.currentTarget.getBoundingClientRect();
           setAt({ top: edge.bottom + 4, left: edge.left });
           setOpen((was) => !was);

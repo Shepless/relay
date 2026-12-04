@@ -1,9 +1,14 @@
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { act } from 'react';
+import type { createRoot as CreateRootFn, Root } from 'react-dom/client';
+import { MemoryRouter, useLocation } from 'react-router';
 import { ChatView } from '../chat/ChatView';
 import { ClockProvider } from '../ui';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { buildCapabilities, registerHostAdapter } from '../hostAdapter';
+import type { HostRequestName } from '../../../src/shared/contracts/webviewProtocol';
 import { Board } from './Board';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
@@ -25,12 +30,12 @@ import { RemoveChoices } from './Remove';
 import { initialsOf } from '../projects';
 import { AgentList, AgentSide, EarlierChats, FileHistory, FileModal, MilestonePage, ReadyRow, SettingsSection, TestsTab, TopicList, topicStanding } from './Sections';
 import { movedFrom } from '../next/GitPanel';
-import { BarActions, Changes, FileRow, SlideOver, splitActions } from '../kit';
+import { BarActions, Changes, Disclosure, FileRow, FilterChip, KeyValue, MemoryRing, SegControl, SlideOver, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { HowPage, ProductPage, type ProductPick } from './Product';
 import type { ProductService, ProductStep } from '../../../src/shared/contracts/product';
-import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, commandsOf, milestoneRow, routeFromOpen, toastMs } from './Shell';
+import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, RelayRoot, SECTIONS, SHOWS_MODELS, commandsOf, milestoneRow, routeFromOpen, toastMs } from './Shell';
 import { connect } from '../bridge';
 import { webviewToHostSchema } from '../../../src/shared/contracts/webviewProtocol';
 import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, notesKey, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, hasEvidenceTab, knowledgeByAgent } from './Slices';
@@ -2420,5 +2425,739 @@ suite('The AI tools\' models are read only where they are shown (the owner\'s ni
     assert.deepEqual(posted.at(-1), { type: 'wantModels' });
     assert.equal(webviewToHostSchema.safeParse(posted.at(-1)).success, true);
     unwatch();
+  });
+});
+
+suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc layer ordering', () => {
+  test('renders tokenized Spatial Focus kit primitives (k-fchip, k-disc, k-seg, k-kv, k-ring, bottom-sheet SlideOver)', () => {
+    const fchip = renderToStaticMarkup(<FilterChip active count={3} onClick={noop}>Active</FilterChip>);
+    assert.match(fchip, /<button type="button" class="k-fchip" aria-pressed="true"><span>Active<\/span><span class="k-fchip-n">3<\/span><\/button>/);
+
+    const disc = renderToStaticMarkup(<Disclosure open label="Open more…" openLabel="Show less"><div>Extra</div></Disclosure>);
+    assert.match(disc, /<button type="button" class="k-disc" aria-expanded="true">.*Show less.*<div>Extra<\/div>/s);
+
+    const seg = renderToStaticMarkup(<SegControl label="Plan view" value="board" options={[{ value: 'board', label: 'Board' }, { value: 'roadmap', label: 'Roadmap' }]} onChange={noop} full />);
+    assert.match(seg, /class="k-seg k-seg-full".*aria-pressed="true">Board<\/button>.*aria-pressed="false">Roadmap<\/button>/);
+
+    const kv = renderToStaticMarkup(<KeyValue rows={[['Branch', 'main'], ['Node', '22.11']]} />);
+    assert.match(kv, /<dl class="k-kv"><div style="display:contents"><dt>Branch<\/dt><dd>main<\/dd><\/div><div style="display:contents"><dt>Node<\/dt><dd>22\.11<\/dd><\/div><\/dl>/);
+
+    const ringNormal = renderToStaticMarkup(<MemoryRing percent={42} label="42% memory" />);
+    assert.match(ringNormal, /class="k-ring".*aria-label="42% memory"/);
+    const ringWarn = renderToStaticMarkup(<MemoryRing percent={80} />);
+    assert.match(ringWarn, /class="k-ring k-ring-needs"/);
+    const ringBad = renderToStaticMarkup(<MemoryRing percent={95} />);
+    assert.match(ringBad, /class="k-ring k-ring-bad"/);
+
+    const drawer = renderToStaticMarkup(
+      <SlideOver label="Sheet" auto sheet onClose={noop} foot={<><button type="button" className="k-btn">Cancel</button><button type="button" className="k-btn k-btn-primary">Save</button></>}>
+        {() => <div>Body</div>}
+      </SlideOver>,
+    );
+    assert.match(drawer, /class="k-scrim k-scrim-sheet"/);
+    assert.match(drawer, /class="k-slide k-slide-auto k-sheet"/);
+    assert.match(drawer, /class="k-slide-grab"/);
+    assert.match(drawer, /class="k-slide-foot"/);
+  });
+
+  function createSpatialDom(width: number, height: number) {
+    class SNode {
+      nodeType: number;
+      nodeName: string;
+      tagName: string;
+      parentNode: SNode | null = null;
+      childNodes: SNode[] = [];
+      ownerDocument: SDoc;
+      style: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      dataset: Record<string, string> = {};
+      listeners = new Map<string, { fn: (event: any) => void; capture: boolean }[]>();
+      disabled = false;
+      hidden = false;
+      type = '';
+      scrollTop = 0;
+      scrollHeight = 0;
+      clientHeight = height;
+      selectionStart = 0;
+      selectionEnd = 0;
+      private _text = '';
+      private _value = '';
+      constructor(tag: string, doc: SDoc, nodeType = 1) {
+        this.nodeType = nodeType;
+        this.nodeName = nodeType === 3 ? '#text' : nodeType === 8 ? '#comment' : nodeType === 11 ? '#document-fragment' : tag.toUpperCase();
+        this.tagName = this.nodeName;
+        this.ownerDocument = doc;
+      }
+      get firstChild(): SNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      get lastChild(): SNode | null {
+        return this.childNodes[this.childNodes.length - 1] ?? null;
+      }
+      get nextSibling(): SNode | null {
+        if (!this.parentNode) {
+          return null;
+        }
+        const i = this.parentNode.childNodes.indexOf(this);
+        return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
+      }
+      get namespaceURI(): string {
+        return 'http://www.w3.org/1999/xhtml';
+      }
+      get nodeValue(): string {
+        return this._text;
+      }
+      set nodeValue(v: string) {
+        this._text = v ?? '';
+      }
+      get textContent(): string {
+        return this.nodeType === 3 || this.nodeType === 8 ? this._text : this.childNodes.map((c) => c.textContent).join('');
+      }
+      set textContent(v: string) {
+        if (this.nodeType === 3 || this.nodeType === 8) {
+          this._text = String(v ?? '');
+          return;
+        }
+        this.childNodes.forEach((c) => {
+          c.parentNode = null;
+        });
+        this.childNodes = [];
+        if (v) {
+          this.appendChild(this.ownerDocument.createTextNode(String(v)));
+        }
+      }
+      get value(): string {
+        return this._value;
+      }
+      set value(v: string) {
+        this._value = String(v ?? '');
+      }
+      get className(): string {
+        return this.attrs.get('class') ?? '';
+      }
+      set className(v: string) {
+        this.attrs.set('class', v);
+      }
+      get classList() {
+        return {
+          contains: (cls: string) => this.className.split(/\s+/).includes(cls),
+        };
+      }
+      appendChild(c: SNode): SNode {
+        return this.insertBefore(c, null);
+      }
+      insertBefore(c: SNode, ref: SNode | null): SNode {
+        if (c.nodeType === 11) {
+          for (const one of [...c.childNodes]) {
+            this.insertBefore(one, ref);
+          }
+          return c;
+        }
+        if (c.parentNode) {
+          c.parentNode.removeChild(c);
+        }
+        c.parentNode = this;
+        if (!ref) {
+          this.childNodes.push(c);
+        } else {
+          const i = this.childNodes.indexOf(ref);
+          if (i >= 0) {
+            this.childNodes.splice(i, 0, c);
+          } else {
+            this.childNodes.push(c);
+          }
+        }
+        return c;
+      }
+      removeChild(c: SNode): SNode {
+        const i = this.childNodes.indexOf(c);
+        if (i >= 0) {
+          this.childNodes.splice(i, 1);
+          c.parentNode = null;
+        }
+        return c;
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, String(v));
+        if (k === 'disabled') {
+          this.disabled = true;
+        }
+      }
+      removeAttribute(k: string): void {
+        this.attrs.delete(k);
+        if (k === 'disabled') {
+          this.disabled = false;
+        }
+      }
+      getAttribute(k: string): string | null {
+        return this.attrs.get(k) ?? null;
+      }
+      focus(): void {
+        this.ownerDocument.activeElement = this;
+      }
+      getBoundingClientRect() {
+        return { top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20 };
+      }
+      closest(selector: string): SNode | null {
+        const parts = selector.split(',').map((s) => s.trim());
+        if (parts.some((p) => this.matches(p))) {
+          return this;
+        }
+        return this.parentNode ? this.parentNode.closest(selector) : null;
+      }
+      matches(selector: string): boolean {
+        if (selector.startsWith('.')) {
+          return this.className.split(/\s+/).includes(selector.slice(1));
+        }
+        const attr = /^\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/.exec(selector);
+        if (attr) {
+          return this.getAttribute(attr[1]) === attr[2];
+        }
+        return this.tagName.toLowerCase() === selector.toLowerCase();
+      }
+      contains(other: SNode | null): boolean {
+        let cur = other;
+        while (cur) {
+          if (cur === this) {
+            return true;
+          }
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+      addEventListener(type: string, fn: (e: any) => void, options?: boolean | { capture?: boolean }): void {
+        const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+        const list = this.listeners.get(type) ?? [];
+        list.push({ fn, capture });
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (e: any) => void, options?: boolean | { capture?: boolean }): void {
+        const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+        const list = this.listeners.get(type);
+        if (list) {
+          this.listeners.set(type, list.filter((e) => e.fn !== fn || e.capture !== capture));
+        }
+      }
+      dispatchEvent(event: Record<string, any>): boolean {
+        const chain: SNode[] = [this];
+        let cur: SNode | null = this.parentNode;
+        while (cur) {
+          chain.unshift(cur);
+          cur = cur.parentNode;
+        }
+        let stopped = false;
+        const evt: Record<string, any> = {
+          ...event,
+          target: this,
+          currentTarget: this,
+          defaultPrevented: false,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {
+            stopped = true;
+          },
+        };
+        const call = (n: SNode, cap: boolean) => {
+          for (const entry of [...(n.listeners.get(String(evt.type)) ?? [])].filter((i) => i.capture === cap)) {
+            evt.currentTarget = n;
+            entry.fn(evt);
+            if (stopped) {
+              break;
+            }
+          }
+        };
+        for (const n of chain) {
+          if (stopped) {
+            break;
+          }
+          call(n, true);
+        }
+        if (evt.bubbles !== false) {
+          for (let i = chain.length - 1; i >= 0 && !stopped; i--) {
+            call(chain[i], false);
+          }
+        }
+        return !evt.defaultPrevented;
+      }
+      findAll(pred: (n: SNode) => boolean): SNode[] {
+        const out: SNode[] = [];
+        const walk = (n: SNode) => {
+          for (const c of n.childNodes) {
+            if (c.nodeType === 1 && pred(c)) {
+              out.push(c);
+            }
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel: string): SNode | null {
+        const parts = sel.split(',').map((s) => s.trim());
+        return this.findAll((n) => parts.some((p) => n.matches(p)))[0] ?? null;
+      }
+    }
+    class SDoc extends SNode {
+      body: SNode;
+      documentElement: SNode;
+      activeElement: SNode | null = null;
+      defaultView: any = null;
+      title = 'Relay';
+      constructor() {
+        super('#document', null as unknown as SDoc, 9);
+        this.ownerDocument = this;
+        this.documentElement = new SNode('html', this);
+        this.body = new SNode('body', this);
+        this.documentElement.appendChild(this.body);
+        this.appendChild(this.documentElement);
+      }
+      createElement(t: string): SNode {
+        return new SNode(t, this, 1);
+      }
+      createElementNS(_ns: string, t: string): SNode {
+        return new SNode(t, this, 1);
+      }
+      createTextNode(t: string): SNode {
+        const n = new SNode('#text', this, 3);
+        n.nodeValue = t;
+        return n;
+      }
+      createComment(t: string): SNode {
+        const n = new SNode('#comment', this, 8);
+        n.nodeValue = t;
+        return n;
+      }
+      createDocumentFragment(): SNode {
+        return new SNode('#document-fragment', this, 11);
+      }
+      getElementById(): SNode | null {
+        return null;
+      }
+    }
+    const saved = {
+      window: (globalThis as any).window, document: (globalThis as any).document, Node: (globalThis as any).Node,
+      Element: (globalThis as any).Element, HTMLElement: (globalThis as any).HTMLElement, HTMLIFrameElement: (globalThis as any).HTMLIFrameElement,
+      localStorage: (globalThis as any).localStorage,
+      sessionStorage: (globalThis as any).sessionStorage, requestAnimationFrame: (globalThis as any).requestAnimationFrame,
+      cancelAnimationFrame: (globalThis as any).cancelAnimationFrame, IS_REACT_ACT_ENVIRONMENT: (globalThis as any).IS_REACT_ACT_ENVIRONMENT,
+      ResizeObserver: (globalThis as any).ResizeObserver, getComputedStyle: (globalThis as any).getComputedStyle,
+      fetch: (globalThis as any).fetch,
+    };
+    const doc = new SDoc();
+    const localMap = new Map<string, string>();
+    const sessMap = new Map<string, string>();
+    let rafId = 1;
+    const rafTimers = new Map<number, ReturnType<typeof setTimeout>>();
+    const raf = (cb: (t: number) => void) => {
+      const id = rafId++;
+      rafTimers.set(id, setTimeout(() => {
+        rafTimers.delete(id);
+        cb(Date.now());
+      }, 0));
+      return id;
+    };
+    const caf = (id: number) => {
+      const t = rafTimers.get(id);
+      if (t) {
+        clearTimeout(t);
+        rafTimers.delete(id);
+      }
+    };
+    const win: any = {
+      document: doc,
+      location: { protocol: 'vscode-webview:', pathname: '/', search: '', origin: 'http://localhost', assign: noop },
+      history: { pushState: noop, replaceState: noop },
+      localStorage: { getItem: (k: string) => localMap.get(k) ?? null, setItem: (k: string, v: string) => localMap.set(k, v), removeItem: (k: string) => localMap.delete(k) },
+      sessionStorage: { getItem: (k: string) => sessMap.get(k) ?? null, setItem: (k: string, v: string) => sessMap.set(k, v), removeItem: (k: string) => sessMap.delete(k) },
+      innerWidth: width,
+      innerHeight: height,
+      Node: SNode,
+      Element: SNode,
+      HTMLElement: SNode,
+      HTMLIFrameElement: class {},
+      requestAnimationFrame: raf,
+      cancelAnimationFrame: caf,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: doc.addEventListener.bind(doc),
+      removeEventListener: doc.removeEventListener.bind(doc),
+      dispatchEvent: doc.dispatchEvent.bind(doc),
+      getComputedStyle: () => ({ getPropertyValue: () => '' }),
+      matchMedia: () => ({ matches: false }),
+      getSelection: () => null,
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, lines: [], files: [], totalBytes: 0, engines: [], coldBackups: [], cliHealth: [], projects: [] }),
+      }),
+    };
+    doc.defaultView = win;
+    (globalThis as any).window = win;
+    (globalThis as any).document = doc;
+    (globalThis as any).Node = SNode;
+    (globalThis as any).Element = SNode;
+    (globalThis as any).HTMLElement = SNode;
+    (globalThis as any).HTMLIFrameElement = win.HTMLIFrameElement;
+    (globalThis as any).localStorage = win.localStorage;
+    (globalThis as any).sessionStorage = win.sessionStorage;
+    (globalThis as any).requestAnimationFrame = raf;
+    (globalThis as any).cancelAnimationFrame = caf;
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    (globalThis as any).ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    (globalThis as any).getComputedStyle = win.getComputedStyle;
+    (globalThis as any).fetch = win.fetch;
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    return {
+      doc, win, container, localMap,
+      restore() {
+        for (const t of rafTimers.values()) {
+          clearTimeout(t);
+        }
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) {
+            delete (globalThis as any)[k];
+          } else {
+            (globalThis as any)[k] = v;
+          }
+        }
+      },
+    };
+  }
+
+  function makeShellTestBridge() {
+    const samplePlan = plan();
+    const views: Record<string, unknown> = {
+      plan: samplePlan,
+      dashboard: {
+        needsYou: [{ kind: 'answer', text: 'Pick?', question: 'Keep strip per project?', own: true, agent: 'Coder', sessionId: 's-q', chatId: 's-q', runId: 'r-q', questionId: 'q1', gateId: null, at: NOW - MIN, options: [{ id: 'a', label: 'Yes' }] }],
+        yourTurn: [], now: [], recent: [], usage: [],
+      },
+      proposals: [],
+      sessions: [{ id: 'lead-1', agentName: 'Lead', runnerKind: 'claude', runnerSessionId: 'r1', worktreeId: null, parentSessionId: null, dispatchId: null, state: 'idle', cwd: '/w', runner: null, baseTree: null, createdAt: NOW, updatedAt: NOW, doneAt: null, project: true }],
+      projectChat: { sessionId: 'lead-1', agent: 'Lead', problem: null },
+      adding: null,
+      productServices: [],
+      product: { recipe: { start: 'npm start', stop: 'pkill node', url: 'http://127.0.0.1:3000' }, problem: null, targets: [], backups: [], run: { target: 'main', state: 'running', url: 'http://127.0.0.1:3000', reason: null, copied: false } },
+      git: { branch: 'main', main: 'main', ahead: 0, behind: 0, dirty: [], commits: [] },
+      knowledge: { topics: [] },
+      team: { runners: [], topics: [], agents: [], catalog: {} },
+      subs: [],
+      health: { now: [], earlier: [], checkedAt: NOW, file: null },
+    };
+    const b = {
+      request: async (name: string) => {
+        if (name === 'session.transcript') {
+          return { ok: true, value: { session: { id: 'lead-1', agentName: 'Lead', runnerKind: 'claude', runnerSessionId: 'r1', worktreeId: null, parentSessionId: null, dispatchId: null, state: 'idle', cwd: '/w', runner: null, baseTree: null, createdAt: NOW, updatedAt: NOW, doneAt: null }, turns: [], items: [], draft: '', nextBefore: null } };
+        }
+        if (name === 'session.workers') {
+          return { ok: true, value: [] };
+        }
+        if (name === 'session.work') {
+          return { ok: true, value: { sessionId: 'lead-1', title: 'Lead', runId: null, active: false, root: { sessionId: 'lead-1', agent: 'Lead', headline: null, state: 'idle', activity: '', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [] }, loops: [], updatedAt: NOW, stage: 'your_turn', why: '', asks: false, asking: [], startedAt: NOW, endedAt: null } };
+        }
+        if (name === 'agents.list') {
+          return { ok: true, value: [{ name: 'Lead', icon: 'compass', isDefault: true, plain: false, runsOn: 'Claude Code', model: null, fallbacks: [] }] };
+        }
+        return { ok: true, value: {} };
+      },
+      host: async (name: HostRequestName, params: any) => {
+        if (name === 'host.window.get') {
+          return { ok: true, value: {} };
+        }
+        if (name === 'host.setup.get') {
+          return { ok: true, value: { root: '/w', open: false, openedAt: 0, hidden: false, items: [] } };
+        }
+        if (name === 'host.run.get') {
+          return { ok: true, value: views.product };
+        }
+        if (name === 'host.viewer.inRelay') {
+          return { ok: true, value: { file: params?.path ?? 'a.ts', src: 'const x = 1;', pdfWorker: '' } };
+        }
+        if (name === 'host.team.get') {
+          return { ok: true, value: { runners: ['Claude Code'], agents: [{ name: 'Lead', runsOn: 'Claude Code', model: null, fallbacks: [] }], catalog: {} } };
+        }
+        if (name === 'host.app.get') {
+          return { ok: true, value: { startAtLogin: true, notify: true, newCore: true } };
+        }
+        if (name === 'host.theme.get') {
+          return { ok: true, value: { theme: 'original' } };
+        }
+        return { ok: true, value: {} };
+      },
+      peekView: (v: string) => views[v],
+      watchView: (v: string, fn: (val: unknown) => void) => {
+        if (v !== 'none' && v in views) {
+          fn(views[v]);
+        }
+        return noop;
+      },
+      onChanges: () => noop, onStream: () => noop, on: () => noop, onRefresh: () => noop,
+      onShow: () => noop, onShowFile: () => noop, onShowSection: () => noop, onShowSlice: () => noop,
+      onSay: () => noop, onAsk: () => noop, onSettled: () => noop, wantModels: noop,
+    };
+    return b as never;
+  }
+
+  test('desktop (>=900px) renders Spatial Focus collapsible rail, 48px command header, full-bleed canvas, and persisted strip toggle', async () => {
+    assert.equal(NARROW_PX, 900);
+    const dom = createSpatialDom(1400, 900);
+    registerHostAdapter({ kind: 'web', platformLabel: 'this server', capabilities: buildCapabilities('web'), isStandaloneApp: true });
+    dom.win.relayApp = {
+      projects: {
+        get: () => ({ shown: 'p1', project: 'p1', projects: [{ id: 'p1', name: 'relay', root: '/w/relay', up: true, needs: 2, working: 2, problem: null }, { id: 'p2', name: 'second', root: '/w/second', up: true, needs: 0, working: 0, problem: null }] }),
+        on: () => noop, switchTo: noop, add: noop,
+      },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createRoot } = require('react-dom/client') as { createRoot: typeof CreateRootFn };
+    const root: Root = createRoot(dom.container as unknown as Element);
+    let currentPath = '';
+    function Probe() {
+      const loc = useLocation();
+      currentPath = `${loc.pathname}${loc.search}`;
+      return null;
+    }
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await Promise.resolve();
+      }
+    };
+    const click = (n: any) => n.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/p/p1']}>
+            <Probe />
+            <RelayRoot bridge={makeShellTestBridge()} projectId="p1" />
+          </MemoryRouter>,
+        );
+        await flush();
+      });
+
+      const app = dom.container.querySelector('.sf-app');
+      assert.ok(app, 'renders .sf-app');
+      assert.ok(!app!.className.includes('sf-mobile'), 'desktop does not have .sf-mobile');
+      assert.ok(!app!.className.includes('sf-wide'), 'rail starts collapsed (56px)');
+      assert.equal(dom.container.findAll((n) => n.className.split(/\s+/).includes('rl-list')).length, 0, 'no shell list column');
+      assert.ok(dom.container.querySelector('.sf-rail'), 'renders .sf-rail');
+      assert.ok(dom.container.querySelector('.sf-head'), 'renders .sf-head');
+      assert.ok(dom.container.querySelector('.sf-canvas'), 'renders .sf-canvas');
+
+      // Command header pieces: project pill, crumb, cmdk trigger, Preview dot, Needs indicator, active builds indicator, Lead strip toggle
+      assert.ok(dom.container.querySelector('.sf-crumb')?.textContent.includes('/ Lead'));
+      assert.ok(dom.container.querySelector('.sf-cmdk-trig')?.textContent.includes('⌘K'));
+      assert.ok(dom.container.querySelector('.sf-live-done'), 'live preview dot');
+      assert.ok(dom.container.querySelector('.sf-hd-needs'), 'amber needs indicator');
+      assert.ok(dom.container.querySelector('.sf-hd-work'), 'blue active builds indicator');
+      const stripToggle = dom.container.querySelector('[aria-label="Hide the context strip"]');
+      assert.ok(stripToggle, 'Lead context-strip toggle present on Lead');
+
+      // Toggling rail expands to 204px (.sf-wide) and persists
+      const railToggle = dom.container.querySelector('.sf-rail-toggle')!;
+      await act(async () => {
+        click(railToggle);
+        await flush();
+      });
+      assert.ok(dom.container.querySelector('.sf-app')!.className.includes('sf-wide'));
+      assert.equal(dom.localMap.get('relay.railWide'), '1');
+
+      // Toggling strip hides context strip and persists
+      await act(async () => {
+        click(stripToggle);
+        await flush();
+      });
+      assert.ok(dom.container.querySelector('.sf-canvas')!.className.includes('sf-strip-hidden'));
+      assert.equal(dom.localMap.get('relay.leadStrip:p1'), '0');
+
+      // Clicking amber Needs indicator navigates to /p/p1/needs
+      await act(async () => {
+        click(dom.container.querySelector('.sf-hd-needs'));
+        await flush();
+      });
+      assert.equal(currentPath, '/p/p1/needs');
+      assert.ok(dom.container.querySelector('.sf-crumb')?.textContent.includes('/ Needs you'));
+      assert.ok(!dom.container.querySelector('[aria-label="Hide the context strip"], [aria-label="Show the context strip"]'), 'strip toggle hidden off Lead');
+      assert.deepEqual(routeFromOpen('needs', 'p1', false), { kind: 'project', projectId: 'p1', section: 'needs' }, 'routeFromOpen handles needs');
+
+      // Listed desktop section (Knowledge) fills edge-to-edge (.rl-centre-fill + .sf-split) without .rl-av fallback class
+      assert.ok(!dom.container.querySelector('.sf-proj .rl-av'), 'uses k-pmark rather than obsolete rl-av');
+      const knowledgeNav = dom.container.findAll((n) => n.className.split(/\s+/).includes('rl-rb') && n.textContent.includes('Knowledge'))[0];
+      assert.ok(knowledgeNav, 'Knowledge rail button present');
+      await act(async () => {
+        click(knowledgeNav);
+        await flush();
+      });
+      assert.equal(currentPath, '/p/p1/knowledge');
+      assert.ok(dom.container.querySelector('.sf-canvas')!.className.includes('rl-centre-fill'), 'desktop split fills canvas edge-to-edge');
+      assert.ok(dom.container.querySelector('.sf-split'), 'desktop split rendered inside filled canvas');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      delete dom.win.relayApp;
+      registerHostAdapter(null);
+      dom.restore();
+    }
+  });
+
+  test('mobile (<900px) renders 52px header, 4-tab bottom dock, Switch Project & More bottom sheets, and Esc closes top layer in order', async () => {
+    const dom = createSpatialDom(390, 844);
+    registerHostAdapter({ kind: 'web', platformLabel: 'this server', capabilities: buildCapabilities('web'), isStandaloneApp: true });
+    dom.win.relayApp = {
+      projects: {
+        get: () => ({ shown: 'p1', project: 'p1', projects: [{ id: 'p1', name: 'relay', root: '/w/relay', up: true, needs: 2, working: 1, problem: null }, { id: 'p2', name: 'storefront', root: '/w/storefront', up: true, needs: 0, working: 0, problem: null }] }),
+        on: () => noop, switchTo: noop, add: noop,
+      },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createRoot } = require('react-dom/client') as { createRoot: typeof CreateRootFn };
+    const root: Root = createRoot(dom.container as unknown as Element);
+    let currentPath = '';
+    function Probe() {
+      const loc = useLocation();
+      currentPath = `${loc.pathname}${loc.search}`;
+      return null;
+    }
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await Promise.resolve();
+      }
+    };
+    const click = (n: any) => n.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/p/p1?file=src%2Findex.ts']}>
+            <Probe />
+            <RelayRoot bridge={makeShellTestBridge()} projectId="p1" />
+          </MemoryRouter>,
+        );
+        await flush();
+      });
+
+      const app = dom.container.querySelector('.sf-app');
+      assert.ok(app!.className.includes('sf-mobile'), 'mobile class active at 390px');
+      assert.ok(!dom.container.querySelector('.sf-rail'), 'no desktop rail on mobile');
+      assert.ok(dom.container.querySelector('.sf-head'), '52px mobile header');
+      assert.ok(dom.container.querySelector('[aria-label="App Preview"]'), 'preview dot button in mobile header');
+      assert.ok(dom.container.querySelector('[aria-label="Search"]'), 'search button in mobile header');
+
+      const dockBtns = dom.container.findAll((n) => n.className.split(/\s+/).includes('sf-dk'));
+      assert.deepEqual(dockBtns.map((b) => b.findAll((c) => c.tagName === 'SPAN' && !c.className)[0]?.textContent), ['Lead', 'Needs', 'Plan', 'More']);
+      assert.ok(dockBtns[1].querySelector('.sf-bdg'), 'Needs tab has badge');
+
+      // Esc order with FileModal + More sheet + ⌘K open at once: ⌘K -> sheet -> file viewer
+      await act(async () => {
+        click(dockBtns[3]);
+        await flush();
+      });
+      assert.ok(dom.container.querySelector('.k-sheet'), 'More sheet open over FileModal');
+      assert.ok(dom.container.querySelector('.k-fmodal'), 'FileModal open');
+      await act(async () => {
+        dom.win.dispatchEvent({ type: 'keydown', key: 'k', metaKey: true, bubbles: true });
+        await flush();
+      });
+      assert.ok(dom.container.querySelector('.cmd-wrap'), '⌘K opened');
+      await act(async () => {
+        dom.win.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true });
+        await flush();
+      });
+      assert.ok(!dom.container.querySelector('.cmd-wrap'), '1st Esc closed ⌘K');
+      assert.ok(dom.container.querySelector('.k-sheet'), 'More sheet stays open');
+      await act(async () => {
+        dom.win.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true });
+        await flush();
+      });
+      assert.ok(!dom.container.querySelector('.k-sheet'), '2nd Esc closed More sheet');
+      assert.ok(dom.container.querySelector('.k-fmodal'), 'FileModal stays open after sheet closed');
+      await act(async () => {
+        dom.win.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true });
+        await flush();
+      });
+      assert.ok(!dom.container.querySelector('.k-fmodal'), '3rd Esc closed FileModal');
+
+      // Tap Plan -> Board, then tap Plan again -> Roadmap (with Board/Roadmap segmented control in page bar)
+      await act(async () => {
+        click(dockBtns[2]);
+        await flush();
+      });
+      assert.equal(currentPath, '/p/p1/board');
+      assert.ok(dom.container.querySelector('.k-seg'), 'Board/Roadmap segmented control in mobile page bar');
+      await act(async () => {
+        click(dockBtns[2]);
+        await flush();
+      });
+      assert.equal(currentPath, '/p/p1/roadmap');
+
+      // Tap project pill in mobile header -> opens Switch Project bottom sheet
+      await act(async () => {
+        click(dom.container.querySelector('.sf-proj'));
+        await flush();
+      });
+      assert.ok(dom.container.querySelector('.k-sheet')?.textContent.includes('storefront'), 'Switch Project sheet lists projects');
+
+      // Tap More dock button -> opens More bottom sheet with project switcher, 4 tiles, Agents, Subscriptions, Settings, All Projects
+      await act(async () => {
+        click(dockBtns[3]);
+        await flush();
+      });
+      const sheetText = dom.container.querySelector('.k-sheet')?.textContent ?? '';
+      for (const expected of ['Switch project', 'App Preview', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Settings', 'All Projects']) {
+        assert.ok(sheetText.includes(expected), `More sheet includes ${expected}`);
+      }
+      await act(async () => {
+        dom.win.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true });
+        await flush();
+      });
+      assert.ok(!dom.container.querySelector('.k-sheet'));
+
+      // Open ?earlier=1 drawer and verify clicking .k-scrim-sheet closes ONLY the sheet while leaving drawer open, then Esc closes drawer
+      await act(async () => {
+        click(dockBtns[0]);
+        await flush();
+      });
+      assert.equal(currentPath, '/p/p1');
+      const earlierBtn = dom.container.findAll((n) => n.tagName === 'BUTTON' && n.textContent === 'Earlier chats')[0];
+      assert.ok(earlierBtn, 'Earlier chats button present');
+      await act(async () => {
+        click(earlierBtn);
+        await flush();
+      });
+      assert.equal(currentPath, '/p/p1?earlier=1');
+      assert.ok(dom.container.querySelector('.k-slide'), 'Earlier chats drawer opened');
+      await act(async () => {
+        click(dockBtns[3]);
+        await flush();
+      });
+      const sheetScrim = dom.container.querySelector('.k-scrim-sheet');
+      assert.ok(sheetScrim && dom.container.querySelector('.k-sheet'), 'More sheet scrim opened over drawer');
+      await act(async () => {
+        sheetScrim!.dispatchEvent({ type: 'pointerdown', clientX: 10, clientY: 10, bubbles: true });
+        sheetScrim!.dispatchEvent({ type: 'pointerup', clientX: 10, clientY: 10, bubbles: true });
+        await flush();
+      });
+      assert.ok(!dom.container.querySelector('.k-sheet'), 'scrim tap closed sheet');
+      assert.equal(currentPath, '/p/p1?earlier=1', 'underlying drawer stays open after sheet scrim tap');
+      assert.ok(dom.container.querySelector('.k-slide'), 'Earlier chats drawer still mounted');
+      await act(async () => {
+        dom.win.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true });
+        await flush();
+      });
+      assert.equal(currentPath, '/p/p1');
+      assert.ok(!dom.container.querySelector('.k-slide'), '4th Esc closed drawer');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      delete dom.win.relayApp;
+      registerHostAdapter(null);
+      dom.restore();
+    }
   });
 });

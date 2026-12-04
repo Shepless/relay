@@ -6,6 +6,19 @@ export function memoryPercent(context: { used?: unknown; size?: unknown } | null
   return context && typeof context.used === 'number' && typeof context.size === 'number' && context.size > 0 ? Math.max(0, Math.min(100, Math.round((context.used / context.size) * 100))) : undefined;
 }
 
+/** Compact 16px circular memory ring for the Spatial Focus composer bar. */
+export function MemoryRing({ percent, label }: { percent: number; label?: string }) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const tone = fullnessTone(clamped);
+  const dash = ((clamped / 100) * 50.27).toFixed(1);
+  return (
+    <svg className={`k-ring${tone ? ` k-ring-${tone}` : ''}`} viewBox="0 0 20 20" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : 'true'}>
+      <circle cx="10" cy="10" r="8" className="k-ring-bg" />
+      <circle cx="10" cy="10" r="8" className="k-ring-fill" strokeDasharray={`${dash} 50.27`} />
+    </svg>
+  );
+}
+
 /**
  * An agent's memory, beside a chat's message box (the owner, 2026-11-29, docs/design/mockups/first-use-fixes.html): a
  * small bar and "Lead's memory: 62% used", then a quiet "Start fresh". The bar is plain, amber from 75% and red from

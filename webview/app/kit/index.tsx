@@ -14,7 +14,7 @@ export { ChatCard, NowLine, openDetail, type CardRow, type DetailRoutes, type De
 export { StepGroups, StepGroup, GoHead } from './Timeline';
 export { RelayNote, coded } from './Note';
 export { said, StepMark, StepRows, StepRow, StepSub, StepClock, FoundList, FoundRow, Segmented, DidNote } from './Steps';
-export { MemoryMeter, memoryPercent } from './Memory';
+export { MemoryMeter, MemoryRing, memoryPercent } from './Memory';
 import { Button, IconButton } from './Button';
 import { CHECK_WORD, type CheckSize } from '../../../src/shared/contracts/slices';
 
@@ -356,6 +356,68 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+/** Spatial Focus key-value list (`k-kv`). */
+export function KeyValue({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="k-kv">
+      {rows.map(([name, value]) => (
+        <div key={name} style={{ display: 'contents' }}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** Filter chip (`k-fchip`) for Roadmap/Board/Log toolbars. */
+export function FilterChip({ active, count, onClick, children }: { active?: boolean; count?: number; onClick(): void; children: ReactNode }) {
+  return (
+    <button type="button" className="k-fchip" aria-pressed={!!active} onClick={onClick}>
+      <span>{children}</span>
+      {count !== undefined ? <span className="k-fchip-n">{count}</span> : null}
+    </button>
+  );
+}
+
+/** Disclosure trigger (`k-disc`) that reveals secondary details on demand. */
+export function Disclosure({ open: controlledOpen, defaultOpen = false, onToggle, label, openLabel, children }: { open?: boolean; defaultOpen?: boolean; onToggle?(next: boolean): void; label: string; openLabel?: string; children?: ReactNode }) {
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : internalOpen;
+  const toggle = () => {
+    const next = !open;
+    if (!isControlled) {
+      setInternalOpen(next);
+    }
+    onToggle?.(next);
+  };
+  return (
+    <>
+      <button type="button" className="k-disc" aria-expanded={open} onClick={toggle}>
+        <svg className="k-disc-ic" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span>{open && openLabel ? openLabel : label}</span>
+      </button>
+      {open ? children : null}
+    </>
+  );
+}
+
+/** Spatial Focus segmented control (`k-seg`). */
+export function SegControl<T extends string>({ label, value, options, onChange, full }: { label: string; value: T; options: { value: T; label: string }[]; onChange(value: T): void; full?: boolean }) {
+  return (
+    <span className={`k-seg${full ? ' k-seg-full' : ''}`} role="group" aria-label={label}>
+      {options.map((option) => (
+        <button key={option.value} type="button" aria-pressed={option.value === value} onClick={() => onChange(option.value)}>
+          {option.label}
+        </button>
+      ))}
+    </span>
   );
 }
 

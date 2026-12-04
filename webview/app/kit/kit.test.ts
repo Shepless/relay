@@ -98,10 +98,28 @@ suite('The kit: one look for every piece', () => {
     assert.match(rule(kit, '.k-hrow-end'), /grid-row: 1;/);
     // (min-height counts the content only, so a header with Start all and one without are the same height)
     assert.match(rule(kit, '.k-bcol-head'), /box-sizing: content-box;\s*min-height: 24px;/);
-    // (the floating page's bar is 8px margin and 1px border down from the column's top; the list's is padded by as
-    // much, and stays at the top)
-    assert.match(rule(theme, ':root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre'), /margin: 8px 8px 8px 0;[\s\S]*border: 1px solid/);
-    assert.match(rule(theme, ':root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list > .k-pagebar'), /top: 0;\s*height: calc\(46px \+ 9px\);\s*padding-top: 9px;\s*background: var\(--r-rail\);/);
+    // (Spatial Focus frame: full-bleed rounded --r-bg canvas on desktop with hairline border and no floating margin,
+    // SlideOver min(560px, 94%) right drawer on desktop and bottom sheet on mobile, 2px --r-focus rings, reduced-motion support)
+    assert.match(rule(theme, ':root[data-relay-theme] .sf-app:not(.sf-mobile) .sf-canvas'), /background:\s*var\(--r-bg\);[\s\S]*border-top-left-radius:\s*var\(--k-r-lg\);[\s\S]*border-left:\s*1px solid var\(--r-line\);[\s\S]*border-top:\s*1px solid var\(--r-line\);/);
+    assert.match(rule(kit, '.k-slide'), /width:\s*min\(560px,\s*94%\);/);
+    assert.match(rule(kit, '.k-btn:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
+    assert.match(rule(kit, '.k-input:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
+    assert.match(rule(kit, '.k-select-btn:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
+    assert.match(rule(app, '.rb:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
+    assert.match(rule(app, '.rl.sf-app.sf-mobile'), /grid-template-rows:\s*52px minmax\(0, 1fr\) calc\(64px \+ env\(safe-area-inset-bottom\)\);/);
+    assert.match(rule(kit, '.k-seg.k-seg-full > button'), /flex:\s*1 1 0;/);
+    assert.match(rule(kit, '.k-fmodal'), /z-index:\s*42;/);
+    assert.match(rule(app, '.rl-addm-back'), /z-index:\s*43;/);
+    assert.match(rule(kit, '.k-scrim-sheet'), /z-index:\s*44;/);
+    assert.match(rule(kit, '.k-slide.k-sheet'), /z-index:\s*45;/);
+    assert.match(rule(app, '.cmd-wrap'), /z-index:\s*65;/);
+    assert.ok(theme.includes(':not(.rl-toast)'), 'desktop canvas max-width rule excludes .rl-toast');
+    assert.ok(theme.includes('@media (min-width: 900px)'), 'desktop .k-slide top offsets are scoped to >=900px');
+    assert.ok(/--k-r-xs:\s*2px;[\s\S]*--k-r-pill:\s*999px;/.test(theme), 'theme.css defines radius tokens');
+    assert.ok(/--k-t-xs:\s*11px;[\s\S]*--k-t-xl:\s*22px;/.test(theme), 'theme.css defines type scale tokens');
+    assert.ok(/--accent-soft:[\s\S]*--k-quiet-soft:[\s\S]*--k-line-strong:/.test(theme), 'theme.css defines Spatial Focus soft/line tokens');
+    assert.ok(['original', 'graphite', 'midnight', 'carbon'].every((t) => theme.includes(`[data-relay-theme='${t}']`)), 'all four dark themes defined');
+    assert.ok(kit.includes('.k-fchip') && kit.includes('.k-disc') && kit.includes('.k-seg') && kit.includes('.k-kv') && kit.includes('.k-ring'), 'Spatial Focus kit primitives defined');
     // (a subscription's name keeps its width; its meta gives way)
     assert.match(rule(app, '.rl-item-subs'), /grid-template-columns: auto minmax\(0, max-content\) minmax\(0, 1fr\);/);
     assert.match(rule(app, '.rl-item-subs .rl-ago'), /min-width: 0;[\s\S]*text-overflow: ellipsis;/);
