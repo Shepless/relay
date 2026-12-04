@@ -877,7 +877,7 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.doesNotMatch(renderToStaticMarkup(<Markdown text="see design/a.html" onLink={() => undefined} />), /<a /);
     const bridge = { host: () => new Promise(() => undefined) } as unknown as Parameters<typeof FileModal>[0]['bridge'];
     const modal = renderToStaticMarkup(<FileModal bridge={bridge} path="/work/project/design/dashboard-layout/mockup.html" cwd="/work/project" onClose={() => undefined} onFile={() => undefined} />);
-    assert.match(modal, /<div class="k-fmodal"><div class="k-fbox" role="dialog" aria-label="mockup\.html"><div class="k-slide-grab" aria-hidden="true"><\/div><header class="k-fbar">/);
+    assert.match(modal, /<div class="k-fmodal"><div class="k-fbox" role="dialog" aria-label="mockup\.html"><header class="k-fbar">/);
     assert.match(modal, /<b>mockup\.html<\/b><span class="k-fpath" title="[^"]+">design\/dashboard-layout<\/span>.*title="Open it elsewhere">⋯<\/button>.*title="Close \(Esc\)">✕<\/button><\/header>/);
   });
 
