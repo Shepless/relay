@@ -772,6 +772,15 @@ button.k-row {
 .k-bar-needs > i {
   background: var(--k-needs);
 }
+.k-bar-work > i {
+  background: var(--k-work);
+}
+.k-bar-quiet > i {
+  background: var(--k-faint);
+}
+.k-mp-mem .k-bar:not(.k-bar-needs):not(.k-bar-bad) > i {
+  background: var(--accent);
+}
 .k-meter {
   display: flex;
   align-items: center;
@@ -2391,14 +2400,74 @@ body:has(.rl-toast) .k-notices {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
 }
 .k-conv-head {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
   gap: var(--k-s-2);
-  padding: var(--k-s-2) var(--k-s-5);
+  height: 48px;
+  padding: 0 var(--k-s-4);
+  border-bottom: 1px solid var(--k-line);
   font-size: var(--k-t-md);
+  min-width: 0;
+}
+.k-conv-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.k-conv-note {
+  flex: none;
+  padding: 6px var(--k-s-4);
+  border-bottom: 1px solid var(--k-line);
+  background: var(--k-head);
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.k-conv-note b {
+  color: var(--k-fg);
+  font-weight: 600;
+}
+.k-ctx-line {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 40px;
+  padding: 0 var(--k-s-3);
+  border: 0;
+  border-bottom: 1px solid var(--k-line);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-row);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-ctx-line:hover {
+  background: var(--k-hover);
+  color: var(--k-fg);
+}
+.k-ctx-line b {
+  color: var(--k-needs);
+  font-weight: 600;
+}
+.k-ctx-sep {
+  color: var(--k-faint);
+}
+.k-ctx-chev {
+  width: 13px;
+  height: 13px;
+  color: var(--k-faint);
+  flex: none;
 }
 /* The helpers pill in the conversation's head: a dot and "2 helpers"; its list is the card's helper rows in a pop */
 .k-hpill {
@@ -2423,8 +2492,10 @@ body:has(.rl-toast) .k-notices {
   color: var(--k-fg);
 }
 .k-hpill-list {
+  right: 0;
+  left: auto;
   width: 360px;
-  max-width: 80vw;
+  max-width: calc(100vw - var(--k-s-5));
   padding: 0;
   overflow: hidden;
 }
@@ -2448,18 +2519,182 @@ body:has(.rl-toast) .k-notices {
   background: none;
 }
 .k-conv > .rl-chat {
-  border-top: 1px solid var(--k-line);
+  border-top: 0;
 }
 .k-side {
   flex: none;
-  width: 360px;
+  width: 296px;
   box-sizing: border-box;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: var(--k-s-5);
-  padding: var(--k-s-4);
+  gap: 18px;
+  padding: 14px 10px 20px;
   border-left: 1px solid var(--k-line);
+  background: color-mix(in srgb, var(--r-rail) 40%, var(--r-bg));
+}
+.k-st-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.k-st-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 var(--k-s-2) 6px;
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--k-faint);
+}
+.k-st-n {
+  font-size: var(--k-t-xs);
+  font-weight: 500;
+  color: var(--k-faint);
+  letter-spacing: 0;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
+.k-st-needs {
+  color: var(--k-needs);
+}
+.k-st-link {
+  margin-left: auto;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-xs);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  cursor: pointer;
+}
+.k-st-link:hover {
+  color: var(--k-fg);
+}
+.k-st-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 34px;
+  padding: 0 var(--k-s-2);
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--k-t-row);
+  width: 100%;
+  text-align: left;
+  min-width: 0;
+  cursor: pointer;
+}
+.k-st-row:hover {
+  background: var(--k-hover);
+}
+.k-st-acc {
+  width: 3px;
+  height: 16px;
+  border-radius: var(--k-r-xs);
+  flex: none;
+  background: var(--k-ac, var(--k-faint));
+}
+.k-st-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-st-t b {
+  font-weight: 500;
+  color: var(--k-faint);
+  margin-right: 5px;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+}
+.k-st-ph {
+  font-size: var(--k-t-xs);
+  color: var(--k-work);
+  flex: none;
+}
+.k-st-chev {
+  width: 12px;
+  height: 12px;
+  color: var(--k-faint);
+  flex: none;
+}
+.k-st-pl {
+  position: absolute;
+  left: 26px;
+  right: var(--k-s-2);
+  bottom: 3px;
+  height: 2px;
+  border-radius: var(--k-r-xs);
+  background: var(--k-quiet-soft);
+  overflow: hidden;
+}
+.k-st-pl > i {
+  display: block;
+  height: 100%;
+  border-radius: var(--k-r-xs);
+  background: var(--k-work);
+}
+.k-st-more {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.k-st-more > .k-disc {
+  padding: 6px var(--k-s-2);
+  font-size: var(--k-t-sm);
+}
+.k-st-ms {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: var(--k-s-2);
+  height: 30px;
+  padding: 0 var(--k-s-2);
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--k-t-sm);
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+.k-st-ms:hover {
+  background: var(--k-hover);
+}
+.k-st-ms-id {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-st-ms-nm {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-st-ms .k-bar {
+  height: 4px;
+}
+.k-st-quiet {
+  padding: var(--k-s-2);
+  margin: 0;
+  font-size: var(--k-t-sm);
+  color: var(--k-faint);
 }
 /* (in the narrow column a card takes the width) */
 .k-side .k-acards {
@@ -2469,24 +2704,29 @@ body:has(.rl-toast) .k-notices {
   display: flex;
   margin-top: var(--k-s-1);
 }
-/* (a window too narrow for both: where the project is goes under the conversation, and the page scrolls) */
+/* (mobile Lead keeps conversation as the sole vertical scroller with context strip collapsed into the 40px sheet trigger) */
 .k-proj-narrow {
-  overflow-y: auto;
+  overflow: hidden;
 }
 .k-proj-narrow > .k-proj-body {
-  flex: none;
-  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 .k-proj-narrow .k-conv {
-  flex: none;
-  height: 70vh;
-  height: 70dvh;
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+.k-proj-narrow .k-conv-head {
+  height: 44px;
+  padding: 0 var(--k-s-3);
+}
+.k-proj-narrow .k-conv-sub {
+  display: none;
 }
 .k-proj-narrow .k-side {
-  width: auto;
-  overflow: visible;
-  border-left: 0;
-  border-top: 1px solid var(--k-line);
+  display: none;
 }
 
 /* Where a chat's agent was started fresh: one quiet line of Relay's across the thread, a rule either side */
@@ -3190,6 +3430,10 @@ button.k-acard-title:hover {
 /* A chat, as signed off (the owner, 2026-11-27, docs/design/mockups/chat.html). One column; each exchange is what was
    sent in (your bubble on the right, or one line for a report or Relay's request), then one reply: who answered,
    its work as one folded line, its helpers, its answer, what it asks, and one line for what happened to it. */
+.rl .chat:has(> .k-chat),
+.k-conv .chat {
+  max-width: none;
+}
 .k-chat {
   flex: 1;
   min-height: 0;
@@ -3201,10 +3445,12 @@ button.k-acard-title:hover {
    of text with no space in it breaks anywhere; a block of code and a table are the only things wider than the
    column, and each scrolls inside its own box */
 .k-chat-col {
-  max-width: 760px;
+  max-width: 720px;
+  width: 100%;
+  box-sizing: border-box;
   min-width: 0;
   margin: 0 auto;
-  padding: 22px var(--k-s-5) 28px;
+  padding: var(--k-s-5) var(--k-s-5) var(--k-s-5);
   display: flex;
   flex-direction: column;
   gap: 22px;
@@ -3250,12 +3496,13 @@ button.k-acard-title:hover {
 }
 .k-you {
   align-self: flex-end;
-  max-width: 78%;
+  max-width: 84%;
   padding: 9px 13px;
   border: 1px solid var(--k-line);
   border-radius: var(--k-r-lg) var(--k-r-lg) var(--k-r-code) var(--k-r-lg);
   background: var(--k-raised);
   box-shadow: var(--r-hi, none);
+  font-size: var(--k-t-read);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--k-fg);
@@ -3455,13 +3702,28 @@ button.k-acard-title:hover {
 details[open] > summary > .k-chev {
   transform: rotate(90deg);
 }
-.k-work,
+.k-work {
+  border: 0;
+  background: none;
+}
 .k-edited {
   border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
   background: var(--k-head);
 }
-.k-work > summary,
+.k-work > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding: var(--k-s-1) 0;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+  cursor: pointer;
+}
+.k-work > summary:hover {
+  color: var(--k-fg);
+}
 .k-edited > summary {
   list-style: none;
   display: flex;
@@ -3494,13 +3756,17 @@ details[open] > summary > .k-chev {
     animation: none;
   }
 }
-.k-steps {
+ol.k-steps {
   list-style: none;
-  margin: 0;
-  padding: var(--k-s-1) 11px 9px;
-  border-top: 1px solid var(--k-line);
+  margin: 2px 0 2px 10px;
+  padding: 2px 0 2px 14px;
+  border: 0;
+  border-left: 1px solid var(--k-line);
+  border-radius: 0;
+  background: none;
   display: flex;
   flex-direction: column;
+  gap: 6px;
 }
 .k-step {
   display: grid;
@@ -3766,6 +4032,8 @@ details[open] > summary > .k-chev {
   font-size: var(--k-t-row);
   color: var(--k-fg);
   text-decoration: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 a.k-ev:hover {
   border-color: color-mix(in srgb, var(--k-c) 70%, var(--k-line));
@@ -3783,6 +4051,8 @@ a.k-ev:hover {
 }
 .k-ev-bad {
   --k-c: var(--k-bad);
+  border-left-width: 2px;
+  border-left-color: var(--k-bad);
 }
 .k-ev-quiet {
   --k-c: var(--k-faint);
@@ -3808,12 +4078,13 @@ details.k-ev pre {
 .k-ask {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--k-s-2);
   padding: var(--k-s-3) 14px;
-  border: 1px solid color-mix(in srgb, var(--k-needs) 45%, var(--k-line));
-  border-left: 3px solid var(--k-needs);
+  border: 1px solid var(--k-line);
+  border-left: 2px solid var(--k-needs);
   border-radius: var(--k-r-md);
-  background: color-mix(in srgb, var(--k-needs) 5%, var(--r-sheet, var(--r-bg)));
+  background: color-mix(in srgb, var(--k-needs) 4%, transparent);
+  min-width: 0;
 }
 .k-ask-head {
   font-size: var(--k-t-xs);
@@ -3824,10 +4095,11 @@ details.k-ev pre {
 }
 .k-ask-q {
   font-size: var(--k-t-read);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.45;
   color: var(--k-fg);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .k-ask-q .k-code {
   font-weight: 400;
@@ -3838,23 +4110,27 @@ details.k-ev pre {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 .k-ask-opt {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
-  gap: var(--k-s-2);
-  align-items: center;
+  gap: 10px;
+  align-items: start;
+  width: 100%;
   min-height: 44px;
-  padding: var(--k-s-2) 10px;
-  border: 1px solid var(--k-field-line);
+  padding: 10px var(--k-s-3);
+  border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
   background: var(--k-raised);
-  box-shadow: var(--r-hi, none);
   color: var(--k-fg);
   font: inherit;
-  line-height: 1.45;
+  font-size: var(--k-t-md);
+  line-height: 1.4;
   text-align: left;
   cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .k-ask-rad {
   width: 15px;
@@ -3915,8 +4191,8 @@ details.k-ev pre {
   grid-template-columns: minmax(0, 1fr);
 }
 .k-ask-opt:hover {
-  border-color: var(--k-needs);
   background: var(--k-hover);
+  border-color: var(--k-line-strong);
 }
 .k-ask-opt > kbd {
   font-family: var(--k-mono);
@@ -4060,20 +4336,27 @@ details.k-ev pre {
 
 /* The message box under a chat: what to say, attach, who answers, and one button (Queue while it works) */
 .k-cbox-wrap {
+  position: relative;
   flex: none;
   padding: 0 var(--k-s-5) var(--k-s-4);
 }
 .k-cbox {
   position: relative;
-  max-width: 760px;
+  max-width: 720px;
   margin: 0 auto;
+  padding: var(--k-s-2) var(--k-s-2) var(--k-s-2) var(--k-s-3);
   border: 1px solid var(--k-field-line);
   border-radius: var(--k-r-lg);
   background: var(--k-field);
-  box-shadow: var(--r-hi, none);
+  box-shadow: var(--r-lift);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 .k-cbox:focus-within {
-  border-color: var(--accent);
+  border-color: var(--k-accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--r-lift);
 }
 .k-cbox-drop {
   border-color: var(--accent);
@@ -4082,18 +4365,49 @@ details.k-ev pre {
 .k-cbox-dropnote,
 .k-cbox-note {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--k-s-2);
-  padding: var(--k-s-2) 14px 0;
+  padding: var(--k-s-1) var(--k-s-1) 0;
   font-size: var(--k-t-sm);
   color: var(--k-muted);
+}
+.k-cbox .composer-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.k-cbox .composer-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--k-s-2);
+  min-width: 0;
+}
+.k-cbox .composer-image {
+  max-width: 100%;
+}
+.k-cbox .composer-image img {
+  max-width: 100%;
+  height: auto;
+}
+.k-cbox .composer-file {
+  max-width: 100%;
+  min-width: 0;
+  border-radius: var(--k-r-sm);
+}
+.k-cbox .composer-file .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .k-cbox > textarea {
   display: block;
   width: 100%;
   box-sizing: border-box;
-  min-height: 44px;
-  padding: 11px 14px var(--k-s-1);
+  min-height: 42px;
+  padding: var(--k-s-1) 0;
   border: 0;
   outline: none;
   resize: none;
@@ -4109,8 +4423,149 @@ details.k-ev pre {
 .k-cbox-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: var(--k-s-1) var(--k-s-2) var(--k-s-2);
+  gap: var(--k-s-1);
+  padding: 0;
+  min-width: 0;
+}
+.k-cp-model {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  height: 28px;
+  padding: 0 var(--k-s-2) 0 10px;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-pill);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-cp-model:hover {
+  border-color: var(--k-field-line);
+  color: var(--k-fg);
+}
+.k-cpm-n {
+  color: var(--k-fg);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-cpm-e {
+  flex: none;
+  white-space: nowrap;
+}
+.k-cp-model > svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.k-cp-mem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--k-r-pill);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-xs);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+  cursor: pointer;
+}
+.k-cp-mem:hover {
+  background: var(--k-hover);
+  color: var(--k-fg);
+}
+.k-cp-mem-warn {
+  color: var(--k-needs);
+}
+.k-cp-mem-bad {
+  color: var(--k-bad);
+}
+.k-cp-send {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--k-r-md);
+  background: var(--accent);
+  color: var(--k-on-accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+  cursor: pointer;
+}
+.k-cp-send:hover:not(:disabled) {
+  background: var(--accent-hover, var(--accent));
+}
+.k-cp-send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.k-cp-send > svg {
+  width: 15px;
+  height: 15px;
+}
+@media (max-width: 899px) {
+  .k-chat-col {
+    padding: var(--k-s-4) var(--k-s-3) var(--k-s-4);
+    gap: 18px;
+  }
+  .k-cbox-wrap {
+    padding: 0 var(--k-s-3) var(--k-s-2);
+  }
+  .k-cp-mem-l {
+    display: none;
+  }
+  .k-ccard-strip {
+    display: none;
+  }
+  .k-conv-head .k-hpill-wrap {
+    position: static;
+  }
+  .k-conv-head .k-hpill-list {
+    left: var(--k-s-3);
+    right: var(--k-s-3);
+    width: auto;
+    max-width: none;
+  }
+  .k-mp .k-mrow {
+    min-height: 44px;
+  }
+}
+.sf-mobile .k-chat-col {
+  padding: var(--k-s-4) var(--k-s-3) var(--k-s-4);
+  gap: 18px;
+}
+.sf-mobile .k-cbox-wrap {
+  padding: 0 var(--k-s-3) var(--k-s-2);
+}
+.sf-mobile .k-cp-mem-l {
+  display: none;
+}
+.sf-mobile .k-ccard-strip {
+  display: none;
+}
+.sf-mobile .k-conv-head .k-hpill-wrap {
+  position: static;
+}
+.sf-mobile .k-conv-head .k-hpill-list {
+  left: var(--k-s-3);
+  right: var(--k-s-3);
+  width: auto;
+  max-width: none;
+}
+.sf-mobile .k-mp .k-mrow {
+  min-height: 44px;
 }
 .k-ghost {
   height: 26px;
@@ -4142,6 +4597,19 @@ details.k-ev pre {
   width: 10px;
   height: 10px;
 }
+.k-cp-ic {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: var(--k-r-sm);
+  flex: none;
+}
+.k-ghost.k-cp-ic {
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+}
 .k-stop {
   display: inline-grid;
   place-items: center;
@@ -4151,6 +4619,7 @@ details.k-ev pre {
   border: 1px solid var(--k-field-line);
   border-radius: var(--k-r-sm);
   background: var(--k-raised);
+  flex: none;
   cursor: pointer;
 }
 .k-stop > i {
@@ -4161,6 +4630,11 @@ details.k-ev pre {
   background: var(--k-fg);
 }
 /* (Queue and its arrow: one button in two parts; the arrow opens the ways to send, upward) */
+.k-split,
+.k-cbox-row > .k-split,
+.k-cbox-row > .k-btn {
+  flex: none;
+}
 .k-split > .k-btn:first-child {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
@@ -4199,6 +4673,7 @@ details.k-ev pre {
 }
 .k-cbox-held {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--k-s-3);
   padding: 10px 14px;
@@ -4758,6 +5233,136 @@ body:has(.rl-toast):has(.k-notices .k-notice) .k-fnote {
   border-radius: var(--k-r-lg);
   background: var(--k-raised);
   box-shadow: 0 14px 36px color-mix(in srgb, var(--r-shadow, black) 55%, transparent);
+}
+.k-mpop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--k-s-2));
+  z-index: 30;
+  width: min(360px, calc(100vw - var(--k-s-5)));
+  max-height: min(520px, 72vh);
+  overflow-y: auto;
+  padding: var(--k-s-2);
+  border-radius: var(--k-r-lg);
+}
+.k-mp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  padding: var(--k-s-1);
+  min-width: 0;
+}
+.k-mp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.k-mp-lbl {
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--k-faint);
+  margin-top: var(--k-s-1);
+}
+.k-mp .k-mrow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: var(--k-s-2) 10px;
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.k-mp .k-mrow:hover {
+  background: var(--k-hover);
+}
+.k-mp .k-mrow[aria-checked='true'] {
+  background: var(--accent-soft);
+}
+.k-mp .k-rad {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.5px solid var(--k-field-line);
+  flex: none;
+  box-sizing: border-box;
+}
+.k-mp .k-mrow[aria-checked='true'] > .k-rad {
+  border-width: 5px;
+  border-color: var(--accent);
+}
+.k-mp .k-mrow-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-mp .k-mrow-t b {
+  font-weight: 500;
+}
+.k-mp-trow {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-3);
+  padding: var(--k-s-2) 0;
+  border-top: 1px solid var(--k-line);
+  border-bottom: 1px solid var(--k-line);
+  min-width: 0;
+}
+.k-mp-tt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.k-mp-tt b {
+  font-size: var(--k-t-md);
+  font-weight: 500;
+  color: var(--k-fg);
+}
+.k-mp-tt span {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-mp-mem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.k-mp-mem .k-bar {
+  flex: 1;
+}
+.k-mp-pct {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.k-mp-explain {
+  margin: 0;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  line-height: 1.45;
+}
+.k-mp-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
 }
 .k-opts-head {
   display: flex;
@@ -5497,10 +6102,13 @@ button.k-tl-who:hover {
   flex-direction: column;
   gap: var(--k-s-2);
   min-width: 0;
-  padding: var(--k-s-2) var(--k-s-3);
+  padding: 10px var(--k-s-3);
   border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
-  background: var(--k-card);
+  background: color-mix(in srgb, var(--k-fg) 2.5%, transparent);
+}
+.k-ccard:hover {
+  border-color: var(--k-line-strong);
 }
 
 /* ===== Adding a project (docs/design/mockups/add-project.html) ===== */
@@ -5890,7 +6498,7 @@ button.k-tl-who:hover {
   outline-offset: 2px;
 }
 /* The timeline: a box, a group for each step; a group's head is one line that folds and unfolds it */
-.k-steps {
+div.k-steps {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--k-line);

@@ -1775,65 +1775,50 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     />
   );
 
-  test('the Project page (the owner, 2026-11-29): one slim line on the project, the conversation with Lead, and a narrow column on where the project is', () => {
+  test('the Project page (Approach B): centered conversation with Lead beside a slim context strip showing Needs you, Building now, and Open more…', () => {
     const html = renderToStaticMarkup(page());
-    // The top line: the project's mark and name, whether it runs (the pill opens Run), and the one line on where it is
-    assert.match(html, /^<div class="k-proj"><header class="k-proj-head"><span class="k-pmark k-pmark-\d+" aria-hidden="true">WE<\/span><h1>wan-editor<\/h1><button type="button" class="k-hprod" title="Open App Preview"><span class="k-map-dot k-map-dot-done" aria-hidden="true"><\/span>Running<span class="k-hprod-url">127\.0\.0\.1:8765<\/span><\/button><p class="k-hline"><b>v1 Foundation<\/b> is under way/);
-    assert.doesNotMatch(html, /~\/Development\/wan-editor|Product/);
-    // While Relay moves the project to its new core, the same line says so, with how far along its first check is
+    // No legacy header banner on Lead: top command bar is in the shell
+    assert.doesNotMatch(html, /k-proj-head|~\/Development\/wan-editor|Product/);
+    // Left: the conversation, headed by who it is with and "Earlier chats"; right: the slim context strip
+    assert.match(html, /^<div class="k-proj"><div class="k-proj-body"><section class="k-conv" aria-label="The conversation with Lead"><div class="k-conv-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span class="k-conv-sub">· the project’s one conversation<\/span><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm">Earlier chats<\/button><\/div><div class="rl-chat">the chat<\/div><\/section><aside class="k-side" aria-label="Where the project is">/);
+    // While Relay moves the project to its new core, the status banner appears quietly in the conversation column
     const moving = renderToStaticMarkup(page({ core: { on: false, switching: true, main: null, baseline: { state: 'none', running: true, doing: { step: 'test', since: NOW - 70_000 }, recipe: null, at: null, tookMs: null, commit: null, tail: null, missing: [], hooks: [] }, need: null, outside: [] } }));
-    assert.match(moving, /<p class="k-hline">.*Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far\.<\/p>/);
-    assert.doesNotMatch(html, /Relay is moving this project/);
-    // Left: the conversation, headed by who it is with and "Earlier chats"; nothing else is in its head
-    assert.match(html, /<div class="k-proj-body"><section class="k-conv" aria-label="The conversation with Lead"><div class="k-conv-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm">Earlier chats<\/button><\/div><div class="rl-chat">the chat<\/div><\/section><aside class="k-side" aria-label="Where the project is">/);
-    // Right: Needs you, Working now, Done in the last 7 days, Milestones, in that order, and no other part
-    assert.deepEqual([...html.matchAll(/<section class="k-hpart" aria-label="([^"]+)">/g)].map((match) => match[1]), ['Needs you', 'Working now', 'Done in the last 7 days', 'Milestones']);
-    assert.match(html, /<h2 class="k-hpart-head">Needs you<span class="k-hpart-n k-hpart-needs">1<\/span><\/h2>/);
-    assert.match(html, /<h2 class="k-hpart-head">Working now<span class="k-hpart-n">2<\/span><button type="button" class="k-hpart-link">Board →<\/button><\/h2>/);
-    assert.match(html, /<h2 class="k-hpart-head">Milestones<button type="button" class="k-hpart-link">Roadmap →<\/button><\/h2>/);
-    // (a slice at work is named by its milestone's short tag, as everywhere)
-    assert.match(html, /<span class="k-hrow-n">v1 · 02<\/span><span class="k-hrow-tx" title="Job queue">Job queue<\/span>/);
-    // What is next to build is not on this page, and there is no New chat: neither the parts nor their buttons
-    assert.doesNotMatch(html, /Up next|New chat|Actions required|>Build<|Plan it/);
-    // (the commit is on the slice's own page, not here: stage 5)
-    assert.doesNotMatch(html, /Merged as/);
+    assert.match(moving, /<div class="k-conv-note" role="status">.*Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far\.<\/div>/);
+    // Right strip: ONLY Needs you and Building now (one line each, 2px progress line under active builds) plus Open more…
+    assert.deepEqual([...html.matchAll(/<section class="k-st-sec" aria-label="([^"]+)">/g)].map((match) => match[1]), ['Needs you', 'Building now']);
+    assert.match(html, /<h2 class="k-st-head">Needs you<span class="k-st-n k-st-needs">1<\/span><\/h2>/);
+    assert.match(html, /<h2 class="k-st-head">Building now<span class="k-st-n">2<\/span><button type="button" class="k-st-link">Board →<\/button><\/h2>/);
+    assert.match(html, /<span class="k-st-t"><b>v1 · 02<\/b>Job queue<\/span>.*<span class="k-st-pl" aria-hidden="true"><i style="width:/);
+    assert.match(html, /<button type="button" class="k-disc" aria-expanded="false">.*<span>Open more…<\/span><\/button>/);
+    // Secondary sections stay behind Open more… by default
+    assert.doesNotMatch(html, /Done this week|Milestones|Up next|New chat|Merged as/);
   });
 
   test('whether the product runs is said in a word on the Project page’s top line; the whole of it is on Run', () => {
     assert.deepEqual(runSaid({ state: 'running', url: 'http://localhost:3000/' }), { tone: 'done', word: 'Running', url: 'localhost:3000' });
     assert.deepEqual([runSaid({ state: 'starting', url: null }), runSaid({ state: 'stopping', url: null }), runSaid({ state: 'failed', url: null })], [{ tone: 'work', word: 'Starting' }, { tone: 'work', word: 'Stopping' }, { tone: 'bad', word: 'Could not start' }]);
     assert.deepEqual([runSaid({ state: 'stopped', url: null }), runSaid(undefined)], [{ tone: 'quiet', word: 'Not running' }, { tone: 'quiet', word: 'Not running' }]);
-    assert.match(renderToStaticMarkup(page({ product: { state: 'stopped', url: null } })), /<button type="button" class="k-hprod" title="Open App Preview"><span class="k-map-dot k-map-dot-quiet" aria-hidden="true"><\/span>Not running<\/button>/);
   });
 
-  test('Done in the last 7 days shows the latest five, then "Show all N"; its count is all of them', () => {
+  test('Done in the last 7 days constant stays at five and narrow mobile Lead shows the 40px status bar trigger', () => {
     assert.equal(DONE_SHOWN, 5);
-    const merged = (n: number) => slice(`${20 + n}-done.md`, `Done ${n}`, 'Done', { record: record('done', { mergedAt: NOW - n * 60 * MIN }) as never });
-    const seven = milestone({ slices: [1, 2, 3, 4, 5, 6, 7].map(merged) });
-    const html = renderToStaticMarkup(page({ milestones: [seven], entries: entriesOf(plan(seven)), actions: [] }));
-    assert.match(html, /<h2 class="k-hpart-head">Done in the last 7 days<span class="k-hpart-n">7<\/span><\/h2>/);
-    assert.deepEqual([...html.matchAll(/>(Done \d)<\/span><\/span><span class="k-hrow-end">/g)].map((match) => match[1]), ['Done 1', 'Done 2', 'Done 3', 'Done 4', 'Done 5'], 'the latest five, newest first');
-    assert.match(html, /<div class="k-more"><button type="button" class="k-btn k-btn-quiet k-btn-sm">Show all 7<\/button><\/div>/);
-    // (five or fewer: all of them, and nothing to show more of)
-    const five = milestone({ slices: [1, 2, 3, 4, 5].map(merged) });
-    assert.doesNotMatch(renderToStaticMarkup(page({ milestones: [five], entries: entriesOf(plan(five)), actions: [] })), /Show all|k-more/);
+    const mobile = renderToStaticMarkup(page({ narrow: true }));
+    assert.match(mobile, /^<div class="k-proj k-proj-narrow">/);
+    assert.match(mobile, /<button type="button" class="k-ctx-line" aria-haspopup="dialog" aria-expanded="false"><b>1 need you<\/b><span class="k-ctx-sep" aria-hidden="true">·<\/span><span class="k-spin" aria-hidden="true"><\/span><span>2 being built<\/span>/);
   });
 
-  test('a quiet Project page: no empty parts, the line says it once; a finished milestone is one line; a revert and what it took back out say so', () => {
+  test('a quiet Project page shows only the quiet message plus Open more…; withCode formats backticks; empty roadmap stays in the strip', () => {
     const done = milestone({ slices: [slices[0], slice('09-revert.md', 'Revert Core backend', 'Done', { reverts: slices[0].specPath, record: record('done') as never })] });
     const all = entriesOf(plan(done));
     const html = renderToStaticMarkup(page({ milestones: [done], entries: all, actions: [], product: undefined }));
-    assert.match(html, /Nothing needs you, and nothing is being built\.<\/p>/);
-    assert.deepEqual([...html.matchAll(/<section class="k-hpart" aria-label="([^"]+)">/g)].map((match) => match[1]), ['Done in the last 7 days', 'Milestones'], 'no empty parts');
-    assert.match(html, /<button type="button" class="k-mrow k-mrow-done"><span class="k-mrow-top"><span class="k-mrow-id">v1<\/span><b>Foundation<\/b><span class="k-mrow-line">Done · [^<]+<\/span><\/span><\/button>/);
-    assert.doesNotMatch(html, /k-mbar/);
-    assert.match(html, /<span class="k-hrow-pre">Revert:<\/span> Core backend/);
+    assert.match(html, /<p class="k-st-quiet">Nothing needs you, and nothing is being built\.<\/p>/);
+    assert.deepEqual([...html.matchAll(/<section class="k-st-sec" aria-label="([^"]+)">/g)].map((match) => match[1]), [], 'no empty active/needs sections');
     // (what is in backticks in a sentence is shown as code)
     assert.match(renderToStaticMarkup(<>{withCode('Adds the `Ans` key and `Copy`.')}</>), /^Adds the <code class="k-code">Ans<\/code> key and <code class="k-code">Copy<\/code>\.$/);
-    assert.match(html, /Core backend<\/span><\/span><span class="k-hrow-end"><span class="k-chip">Reverted<\/span>/);
-    // Nothing done this week either: that part is not shown, and with no roadmap what is shown is the way to get one
+    // With no roadmap, the empty roadmap message renders cleanly inside the strip alongside Open more…
     const none = renderToStaticMarkup(page({ milestones: [], entries: [], actions: [], empty: <div className="k-box">This project has no roadmap yet.</div> }));
-    assert.match(none, /<aside class="k-side" aria-label="Where the project is"><div class="k-box">This project has no roadmap yet\.<\/div><\/aside>/);
+    assert.match(none, /<aside class="k-side" aria-label="Where the project is"><div class="k-box">This project has no roadmap yet\.<\/div>/);
+    assert.match(none, /Open more…/);
   });
 
   test('a project\'s square has two letters that tell projects apart; ⌘ and a digit picks a project', () => {

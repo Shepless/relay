@@ -1,7 +1,9 @@
 import { Button, IconButton } from '../Button';
-import { Bar, MemoryMeter, Select, Switch } from '../kit';
+import { Bar, Disclosure, MemoryRing, SegControl, Select, SlideOver, Switch } from '../kit';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type Dispatch, type DragEvent, type KeyboardEvent, type SetStateAction } from 'react';
+import { createPortal } from 'react-dom';
 import type { UploadedFileRef } from '../../../src/shared/contracts/items';
+import { FRESH_PERCENT, fullnessTone } from '../../../src/shared/limits';
 import type { Bridge } from '../bridge';
 import { useWantModels } from '../views';
 import type { ChatStatus } from './model';
@@ -10,6 +12,7 @@ import { droppedPaths } from '../links';
 import { useRecall } from './recall';
 import { hostCapabilities } from '../hostCapabilities';
 import { extractDroppedFiles, formatBytes, useFileUploads } from '../uploads';
+import { hasOverlay } from './Deck';
 
 /** The choices kept in reach beside the message box, with the icon that says what each is. */
 
@@ -69,6 +72,10 @@ export function Composer(props: {
   onFresh?(): void | Promise<unknown>;
   /** Text put back in the box ("Edit" on a message still waiting to be sent), each time `at` changes. */
   put?: { text: string; at: number };
+  /** Narrow mobile viewport (<900px): opens Model, effort and memory as a bottom sheet instead of a floating popover. */
+  narrow?: boolean;
+  /** Initial open state of the Model, effort and memory popover/sheet (used in tests/previews). */
+  startOptionsOpen?: boolean;
 }) {
   const { status } = props;
   const [value, setValue] = useState(props.initialDraft);
@@ -80,6 +87,7 @@ export function Composer(props: {
   const [suggest, setSuggest] = useState<Suggest | undefined>();
   // (the arrow beside Queue: queue it, or steer)
   const [ways, setWays] = useState(false);
+  const [whoOpen, setWhoOpen] = useState(Boolean(props.startOptionsOpen));
   const [agents, setAgents] = useState<string[]>([]);
   const [resuming, setResuming] = useState(false);
   const [movingTool, setMovingTool] = useState(false);
@@ -109,6 +117,7 @@ export function Composer(props: {
     setImages([]);
     setSuggest(undefined);
     setWays(false);
+    setWhoOpen(false);
   }
 
   const flushDraft = (override?: string) => {
@@ -177,20 +186,53 @@ export function Composer(props: {
   const recall = useRecall(props.bridge, value, (text) => (setValue(text), updateDraft(text), setSuggest(undefined)));
 
   // (the options close on a click anywhere else, or Escape: the owner, 2026-11-27)
-  const who = useRef<HTMLDetailsElement>(null);
-  const [whoOpen, setWhoOpen] = useState(false);
-  // (its picker opened: the models it offers are read if the last reading is old)
-  useWantModels(props.bridge, whoOpen);
+  const whoPopRef = useRef<HTMLDivElement>(null);
+  const whoRowRef = useRef<HTMLDivElement>(null);
+  const hasPanel = props.options.length > 0 || (props.tools?.choices.length ?? 0) > 1 || props.memory !== undefined;
+  const [viewportNarrow, setViewportNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 900 || (typeof document !== 'undefined' && !!document.querySelector('.sf-mobile')) : false));
   useEffect(() => {
-    if (!whoOpen) {
+    if (props.narrow !== undefined || typeof window === 'undefined') {
       return;
     }
-    const away = (event: PointerEvent) => (who.current?.contains(event.target as Node) ? undefined : setWhoOpen(false));
-    const key = (event: globalThis.KeyboardEvent) => (event.key === 'Escape' && !document.querySelector('.k-select-list:not([hidden])') ? setWhoOpen(false) : undefined);
+    const update = () => setViewportNarrow(window.innerWidth < 900 || (typeof document !== 'undefined' && !!document.querySelector('.sf-mobile')));
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [props.narrow]);
+  const isMobile = props.narrow ?? viewportNarrow;
+  // (its picker opened: the models it offers are read if the last reading is old)
+  useWantModels(props.bridge, whoOpen && hasPanel);
+  useEffect(() => {
+    if (!whoOpen || !hasPanel || isMobile) {
+      return;
+    }
+    const away = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) {
+        return;
+      }
+      if (whoPopRef.current?.contains(target) || whoRowRef.current?.contains(target)) {
+        return;
+      }
+      if (target instanceof Element && target.closest('.k-select-list')) {
+        return;
+      }
+      setWhoOpen(false);
+    };
+    const key = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      if (document.querySelector('.cmd-wrap, .k-dialog, .k-fmodal, .k-lightbox, .k-select-list:not([hidden])')) {
+        return;
+      }
+      event.stopPropagation();
+      setWhoOpen(false);
+    };
     window.addEventListener('pointerdown', away, true);
-    window.addEventListener('keydown', key);
-    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', key));
-  }, [whoOpen]);
+    window.addEventListener('keydown', key, true);
+    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', key, true));
+  }, [whoOpen, hasPanel, isMobile]);
 
   // (a message taken back to be edited is in the box again, the caret at its end)
   useEffect(() => {
@@ -345,7 +387,7 @@ export function Composer(props: {
       event.preventDefault();
       // (Enter sends, or queues while the agent works; ⌘ or Ctrl and Enter gives it the message now)
       send(status.busy && (event.metaKey || event.ctrlKey));
-    } else if (event.key === 'Escape' && status.busy) {
+    } else if (event.key === 'Escape' && status.busy && !(whoOpen && hasPanel) && !hasOverlay()) {
       props.onStop();
     }
   };
@@ -356,10 +398,26 @@ export function Composer(props: {
     attached.onPaste(event, raw);
   };
 
+  const isOnOff = (option: RunnerOptionView) => option.values.length === 2 && option.values.every((choice) => /^(on|off|true|false)$/i.test(choice.id));
   const agent = props.agent ?? 'the agent';
   const model = props.options.find((option) => option.category === 'model');
+  const effortOption = props.options.find((option) => option.category === 'effort' || (option.category === 'thought_level' && !isOnOff(option)));
   const modelSaid = model ? (model.values.find((choice) => choice.id === model.current)?.label ?? model.current) : undefined;
-  const hasPicker = props.options.length > 0 || (props.tools?.choices.length ?? 0) > 1;
+  const effortSaid = effortOption ? (effortOption.values.find((choice) => choice.id === effortOption.current)?.label ?? effortOption.current) : undefined;
+  const primaryModel = modelSaid ?? (movingTool ? 'Switching…' : props.tool) ?? agent;
+  const runFresh = props.onFresh
+    ? () => {
+        if (freshing) {
+          return;
+        }
+        const out = props.onFresh?.();
+        if (out && typeof (out as Promise<unknown>).then === 'function') {
+          setFreshing(true);
+          void (out as Promise<unknown>).finally(() => setFreshing(false));
+        }
+        return out;
+      }
+    : undefined;
   const runResume = () => {
     if (resuming) {
       return;
@@ -382,41 +440,44 @@ export function Composer(props: {
         }
       }
     : undefined;
-  const runFresh = props.onFresh
-    ? () => {
-        if (freshing) {
-          return;
-        }
-        const out = props.onFresh?.();
-        if (out && typeof (out as Promise<unknown>).then === 'function') {
-          setFreshing(true);
-          void (out as Promise<unknown>).finally(() => setFreshing(false));
-        }
-        return out;
-      }
-    : undefined;
-  const whoLabel = [props.agent, movingTool ? 'Switching…' : props.tool, movingTool ? undefined : modelSaid].filter(Boolean).join(' · ');
-  const whoPicker = hasPicker ? (
-    <details className="who-pick" ref={who} open={whoOpen} onToggle={(event) => setWhoOpen(event.currentTarget.open)}>
-      {/* Who answers, on which tool and model: one chip, its switches one click away */}
-      <summary className="k-ghost" title="Who answers, on which model, and how hard it thinks">
-        <span className="k-av k-av-sm" aria-hidden="true">
-          {agent.charAt(0).toUpperCase()}
-        </span>
-        {whoLabel}
-        <svg className="k-cbox-down" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
-        </svg>
-      </summary>
-      <OptionsPanel agent={agent} tool={props.tool} options={props.options} onOption={props.onOption} tools={props.tools} onTool={runTool} moving={movingTool} />
-    </details>
+  const memTone = props.memory !== undefined ? fullnessTone(props.memory) : '';
+
+  const modelPickerTrigger = hasPanel ? (
+    <button
+      type="button"
+      className="k-cp-model"
+      aria-haspopup="dialog"
+      aria-expanded={whoOpen && hasPanel}
+      title="Model, effort and memory"
+      onClick={() => setWhoOpen((was) => !was)}
+    >
+      <span className="k-cpm-n">{primaryModel}</span>
+      {effortSaid ? <span className="k-cpm-e">· {effortSaid}</span> : null}
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
   ) : (
-    <span className="k-ghost who-label">
-      <span className="k-av k-av-sm" aria-hidden="true">
-        {agent.charAt(0).toUpperCase()}
-      </span>
-      {whoLabel}
+    <span className="k-cp-model who-label">
+      <span className="k-cpm-n">{primaryModel}</span>
+      {effortSaid ? <span className="k-cpm-e">· {effortSaid}</span> : null}
     </span>
+  );
+
+  const panelBody = (
+    <OptionsPanel
+      agent={agent}
+      tool={props.tool}
+      options={props.options}
+      onOption={props.onOption}
+      tools={props.tools}
+      onTool={runTool}
+      moving={movingTool}
+      memory={props.memory}
+      onFresh={runFresh}
+      busy={status.busy}
+      freshing={freshing}
+    />
   );
 
   if (status.closed && props.waitingOn?.length) {
@@ -489,15 +550,42 @@ export function Composer(props: {
         onKeyDown={onKeyDown}
         onPaste={onPaste}
       />
-      <div className="k-cbox-row">
-        <button type="button" className="k-ghost" aria-label="Attach files" title={attachHint()} onClick={attached.pick}>
+      {whoOpen && hasPanel && isMobile ? (
+        <SlideOver label="Model, effort and memory" auto sheet onClose={() => setWhoOpen(false)}>
+          {(slots) => (
+            <>
+              {slots.title ? createPortal(<h2>Model, effort and memory</h2>, slots.title) : null}
+              {panelBody}
+            </>
+          )}
+        </SlideOver>
+      ) : null}
+      {whoOpen && hasPanel && !isMobile ? (
+        <div ref={whoPopRef} className="k-pop k-mpop" role="dialog" aria-label="Model, effort and memory">
+          {panelBody}
+        </div>
+      ) : null}
+      <div className="k-cbox-row" ref={whoRowRef}>
+        <button type="button" className="k-ghost k-cp-ic" aria-label="Attach files" title={attachHint()} onClick={attached.pick}>
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
           </svg>
         </button>
-        {whoPicker}
-        {/* (the agent's memory, and a fresh start: only where its AI tool says how full it is) */}
-        {props.memory !== undefined ? <MemoryMeter agent={agent} percent={props.memory} onFresh={runFresh} busy={status.busy} freshing={freshing} /> : null}
+        {modelPickerTrigger}
+        {/* (the agent's memory ring: only where its AI tool says how full it is; clicking opens Model, effort and memory) */}
+        {props.memory !== undefined ? (
+          <button
+            type="button"
+            className={`k-cp-mem${memTone === 'bad' ? ' k-cp-mem-bad' : memTone ? ' k-cp-mem-warn' : ''}`}
+            aria-haspopup="dialog"
+            aria-expanded={whoOpen && hasPanel}
+            title={`How much of what ${agent} can hold at once is in use (${props.memory}%). Relay starts a fresh ${agent} at about ${FRESH_PERCENT}%, once ${agent} has finished what it is saying.`}
+            onClick={() => setWhoOpen((was) => !was)}
+          >
+            <MemoryRing percent={props.memory} label={`${agent}’s memory: ${props.memory}% used`} />
+            <span className="k-cp-mem-l">{props.memory}%</span>
+          </button>
+        ) : null}
         <span className="k-grow" />
         {status.busy ? (
           <button type="button" className="k-stop" aria-label={`Stop ${agent}`} title={`Stop ${agent} (Esc)`} onClick={props.onStop}>
@@ -537,10 +625,16 @@ export function Composer(props: {
               ))}
             </span>
           </span>
-        ) : (
-          <Button variant="primary" onClick={() => send()} disabled={empty} title={status.busy ? `Sent when ${agent} finishes` : undefined}>
-            {status.busy ? 'Queue' : 'Send'}
+        ) : status.busy ? (
+          <Button variant="primary" onClick={() => send()} disabled={empty} title={`Sent when ${agent} finishes`}>
+            Queue
           </Button>
+        ) : (
+          <button type="button" className="k-cp-send" onClick={() => send()} disabled={empty} aria-label="Send" title="Send (Enter)">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
         )}
       </div>
     </div>
@@ -926,16 +1020,42 @@ export function AttachButton({ onPick }: { onPick(): void }) {
 }
 
 /**
- * The chat's options as one panel (signed off 2026-11-27, docs/design/mockups/chat-files-options.html): who and on
- * which tool at its top; the model as a list to pick from; how hard it thinks as choices side by side; anything on or
- * off as a switch; anything else as a list. (How careful a build is was removed with stage 4: Relay sizes the check.)
+ * Unified "Model, effort and memory" panel: agent + tool context, model radio rows, full-width Effort segmented control,
+ * Thinking toggle (when supported), other runner options, memory bar, and Start fresh disclosure + action.
  */
-function OptionsPanel({ agent, tool, options, onOption, tools, onTool, moving }: { agent: string; tool?: string; options: RunnerOptionView[]; onOption(optionId: string, value: string): void; tools?: ToolChoices; onTool?(runner: string, model: string | undefined): void; moving?: boolean }) {
+function OptionsPanel({
+  agent,
+  tool,
+  options,
+  onOption,
+  tools,
+  onTool,
+  moving,
+  memory,
+  onFresh,
+  busy,
+  freshing,
+}: {
+  agent: string;
+  tool?: string;
+  options: RunnerOptionView[];
+  onOption(optionId: string, value: string): void;
+  tools?: ToolChoices;
+  onTool?(runner: string, model: string | undefined): void;
+  moving?: boolean;
+  memory?: number;
+  onFresh?(): void;
+  busy?: boolean;
+  freshing?: boolean;
+}) {
   const onOff = (option: RunnerOptionView) => option.values.length === 2 && option.values.every((choice) => /^(on|off|true|false)$/i.test(choice.id));
-  const order = (option: RunnerOptionView) => (option.category === 'model' ? 0 : option.category === 'effort' || option.category === 'thought_level' ? 1 : onOff(option) ? 3 : 4);
-  const name = (option: RunnerOptionView) => (option.category === 'model' ? 'Model' : option.category === 'thought_level' || /thinking/i.test(option.label) ? 'Thinking' : option.category === 'effort' ? 'Effort' : option.label);
+  const isThinkingOption = (option: RunnerOptionView) => option.category === 'thought_level' || /thinking/i.test(option.label);
+  const modelOption = options.find((option) => option.category === 'model');
+  const effortOption = options.find((option) => option.category === 'effort' || (option.category === 'thought_level' && !onOff(option)));
+  const restOptions = options.filter((option) => option !== modelOption && option !== effortOption);
+  const memTone = memory !== undefined ? fullnessTone(memory) : '';
   return (
-    <div className="k-opts" role="dialog" aria-label={`${agent}'s options`}>
+    <div className="k-mp">
       <div className="k-opts-head">
         <span className="k-av" aria-hidden="true">
           {agent.charAt(0).toUpperCase()}
@@ -956,49 +1076,87 @@ function OptionsPanel({ agent, tool, options, onOption, tools, onTool, moving }:
           />
         </div>
       ) : null}
-      {[...options].sort((a, b) => order(a) - order(b)).map((option) => {
-        const said = name(option);
+      {modelOption ? (
+        <>
+          <div className="k-mp-lbl">Model</div>
+          <div className="k-mp-list" role="radiogroup" aria-label="Model">
+            {modelOption.values.map((choice) => {
+              const selected = choice.id === modelOption.current;
+              return (
+                <button
+                  key={choice.id}
+                  type="button"
+                  className="k-mrow"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => (selected ? undefined : onOption(modelOption.id, choice.id))}
+                >
+                  <span className="k-rad" aria-hidden="true" />
+                  <span className="k-mrow-t">
+                    <b>{choice.label}</b>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : null}
+      {effortOption ? (
+        <>
+          <div className="k-mp-lbl">Effort</div>
+          <SegControl
+            label={effortOption.label || 'Effort'}
+            full
+            value={effortOption.current ?? ''}
+            options={effortOption.values.map((choice) => ({ value: choice.id, label: choice.label }))}
+            onChange={(value) => (value === effortOption.current ? undefined : onOption(effortOption.id, value))}
+          />
+        </>
+      ) : null}
+      {restOptions.map((option) => {
+        const thinking = isThinkingOption(option);
+        const label = thinking ? 'Thinking' : option.label;
         if (onOff(option)) {
           const on = /^(on|true)$/i.test(option.current ?? '');
           const to = option.values.find((choice) => /^(on|true)$/i.test(choice.id) !== on)?.id ?? (on ? 'off' : 'on');
           return (
-            <div key={option.id} className="k-opt">
-              <span className="k-opt-name">{said}</span>
-              <Switch on={on} label={said} onChange={() => onOption(option.id, to)} />
-            </div>
-          );
-        }
-        if (option.category === 'model' || option.values.length > 6) {
-          return (
-            <div key={option.id} className="k-opt">
-              <span className="k-opt-name">{said}</span>
-              <Select label={said} value={option.current ?? ''} onChange={(value) => onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
-            </div>
-          );
-        }
-        if (option.category === 'effort' || option.category === 'thought_level') {
-          return (
-            <div key={option.id} className="k-opt">
-              <span className="k-opt-name">{said}</span>
-              <div>
-                <div className="k-seg" role="radiogroup" aria-label={said}>
-                  {option.values.map((choice) => (
-                    <button key={choice.id} type="button" role="radio" aria-checked={choice.id === option.current} onClick={() => (choice.id === option.current ? undefined : onOption(option.id, choice.id))}>
-                      {choice.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <div key={option.id} className="k-mp-trow">
+              <span className="k-mp-tt">
+                <b>{label}</b>
+                {thinking ? <span>{agent} thinks before it answers</span> : null}
+              </span>
+              <Switch on={on} label={label} onChange={() => onOption(option.id, to)} />
             </div>
           );
         }
         return (
           <div key={option.id} className="k-opt">
-            <span className="k-opt-name">{said}</span>
-            <Select label={said} value={option.current ?? ''} onChange={(value) => onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
+            <span className="k-opt-name">{label}</span>
+            <Select label={label} value={option.current ?? ''} onChange={(value) => onOption(option.id, value)} options={option.values.map((choice) => ({ value: choice.id, label: choice.label }))} />
           </div>
         );
       })}
+      {memory !== undefined ? (
+        <>
+          <div className="k-mp-lbl">Memory</div>
+          <div className="k-mp-mem">
+            <span className={`k-bar${memTone ? ` k-bar-${memTone}` : ''}`} role="img" aria-label={`${agent}’s memory: ${memory}% used`}>
+              <i style={{ width: `${memory}%` }} />
+            </span>
+            <span className="k-mp-pct">{memory}%</span>
+          </div>
+          <Disclosure label="What happens when it fills">
+            <p className="k-mp-explain">{agent} writes a hand-over note and carries on in a fresh conversation. Nothing you said is lost: it stays under Earlier chats.</p>
+          </Disclosure>
+          {onFresh ? (
+            <div className="k-mp-actions">
+              <Button size="sm" disabled={busy || freshing} title={`${agent} starts again with a summary of this conversation and the project as it stands. Nothing is lost from the thread.`} onClick={() => onFresh()}>
+                {freshing ? 'Starting fresh…' : 'Start fresh'}
+              </Button>
+            </div>
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }

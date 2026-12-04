@@ -1,4 +1,8 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { act } from 'react';
+import type { createRoot as CreateRootFn, Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import { rememberedSession } from '../bridge';
@@ -19,9 +23,12 @@ import { HelpersPillView, PILL_ROWS, helpersPill, markAllOpened, markOpened, ope
 import { slimItem } from '../../../src/shared/slim';
 import { titleFrom, titleFromSummary } from '../../../src/shared/title';
 import { EarlierChats, FileModal } from '../shell/Sections';
-import { memoryPercent } from '../kit';
+import { ProjectPage } from '../shell/Project';
+import { homeActions, type HomeAction } from '../shell/Home';
+import { entriesOf } from '../shell/model';
+import { ChatCard, SlideOver, memoryPercent } from '../kit';
 import { reconnectDelayMs, tagSendRequest } from '../webClient';
-import { DECK_START, Deck, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, type DeckState } from './Deck';
+import { DECK_START, Deck, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, hasOverlay, type DeckState } from './Deck';
 import { UploadTray } from './UploadTray';
 import { formatBytes, safeAcceptAttr } from '../uploads';
 import { buildCapabilities, registerHostAdapter } from '../hostAdapter';
@@ -133,7 +140,7 @@ suite('Chat rendering from journal fixtures', () => {
   test('attaching: a button on the message box, the files on the message that carried them, and paths read from a drop', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const html = renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} />);
-    assert.match(html, /<button type="button" class="k-ghost" aria-label="Attach files" title="Attach files or pictures[^"]*"><svg/);
+    assert.match(html, /<button type="button" class="k-ghost k-cp-ic" aria-label="Attach files" title="Attach files or pictures[^"]*"><svg/);
     const [block] = buildTranscript([turn('t1', 1, 'user', 'ended')], [item('user_message', 't1', { text: 'Read this', files: [{ path: '/work/brief.pdf', name: 'brief.pdf' }] })]);
     assert.match(renderToStaticMarkup(<TurnView block={block} actions={actions} />), /<div class="opening-files"><button type="button" class="composer-file" title="\/work\/brief\.pdf"><span class="codicon codicon-file" aria-hidden="true"><\/span><span class="name">brief\.pdf<\/span><\/button><\/div>/);
     assert.deepEqual(droppedPaths('file:///Users/me/a%20b.pdf\r\nhttps://example.com/x\nfile:///c:/w/x.md\n'), ['/Users/me/a b.pdf', 'c:/w/x.md']);
@@ -248,9 +255,9 @@ suite('Chat rendering from journal fixtures', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} {...more} />);
     const idle = box({ onInterrupt: () => undefined });
-    // (signed off 2026-11-27: "Message Lead", one Send; while it works a stop square, and Queue with an arrow to queue or steer, 2026-11-28)
+    // Approach B composer: compact 32px icon-only Send button when idle; while busy, stop square + Queue|Steer split button
     assert.match(box({ agent: 'Lead', tool: 'Claude Code' }), /placeholder="Message Lead"/);
-    assert.deepEqual([idle.includes('Interrupt'), idle.includes('>Send<')], [false, true]);
+    assert.deepEqual([idle.includes('Interrupt'), /class="k-cp-send"[^>]*aria-label="Send"/.test(idle)], [false, true]);
     const busy = box({ agent: 'Lead', status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined });
     assert.match(busy, /placeholder="Message Lead: sent when it finishes"/);
     assert.match(busy, /<button type="button" class="k-stop" aria-label="Stop Lead" title="Stop Lead \(Esc\)"><i aria-hidden="true"><\/i><\/button><span class="k-menu k-split"><button type="button" class="k-btn k-btn-primary" disabled="" title="Sent when Lead finishes">Queue<\/button><button type="button" class="k-btn k-btn-primary k-split-arrow" aria-label="Queue or steer"/);
@@ -258,24 +265,36 @@ suite('Chat rendering from journal fixtures', () => {
     assert.ok(!busy.includes('sends it now'), 'the menu says the keys: no hint beside it');
     // (an AI tool that can be steered takes the message into the reply it is on: Steer says it does not stop)
     assert.match(box({ agent: 'Lead', steers: true, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined }), /<b>Steer<\/b><kbd>⌘↵<\/kbd><span>Lead reads this now, without stopping<\/span>/);
-    assert.match(box({ agent: 'Lead', tool: 'Claude Code', options: [{ id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }] }] }), /<span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code · Fable 5\.2/);
+    // Truncating model pill keeps the effort suffix intact when narrow
+    assert.match(
+      box({
+        agent: 'Lead',
+        tool: 'Claude Code',
+        options: [
+          { id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }] },
+          { id: 'effort', category: 'effort', label: 'Effort', current: 'high', values: [{ id: 'high', label: 'High' }] },
+        ],
+      }),
+      /<button type="button" class="k-cp-model" aria-haspopup="dialog" aria-expanded="false" title="Model, effort and memory"><span class="k-cpm-n">Fable 5\.2<\/span><span class="k-cpm-e">· High<\/span>/,
+    );
   });
 
-  test('the agent’s memory is in the message box’s own row, after who answers, with Start fresh: plain, amber from 75%, red from 90%; none when its AI tool says nothing', () => {
+  test('the agent’s memory is a 16px ring beside the model pill, and opens unified Model, effort and memory with Start fresh; none when its AI tool says nothing', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" agent="Lead" tool="Claude Code" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} onFresh={() => undefined} {...more} />);
     // (what the AI tool reports, as a percent; one that reports nothing, or nonsense, has no figure)
     assert.deepEqual([memoryPercent({ used: 62_000, size: 100_000 }), memoryPercent({ used: 5, size: 3 }), memoryPercent({ used: 1, size: 0 }), memoryPercent(undefined), memoryPercent({})], [62, 100, undefined, undefined, undefined]);
     const quiet = box({ memory: 18 });
-    assert.match(
-      quiet,
-      /<span class="k-ghost who-label"><span class="k-av k-av-sm" aria-hidden="true">L<\/span>Lead · Claude Code<\/span><span class="k-meter k-mem" title="How much of what Lead can hold at once is in use\. Relay starts a fresh Lead at about 80%, once Lead has finished what it is saying\."><span class="k-bar" role="img" aria-label="Lead’s memory: 18% used"><i style="width:18%"><\/i><\/span>Lead’s memory: 18% used<\/span><button type="button" class="k-ghost" title="Lead starts again with a summary of this conversation and the project as it stands\. Nothing is lost from the thread\.">Start fresh<\/button><span class="k-grow"><\/span>/,
-    );
+    assert.match(quiet, /<button type="button" class="k-cp-mem" aria-haspopup="dialog" aria-expanded="false"[^>]*><svg class="k-ring" viewBox="0 0 20 20" role="img" aria-label="Lead’s memory: 18% used">.*?<\/svg><span class="k-cp-mem-l">18%<\/span><\/button>/);
+    const opened = box({ memory: 18, startOptionsOpen: true });
+    assert.match(opened, /<div class="k-pop k-mpop" role="dialog" aria-label="Model, effort and memory">/);
+    assert.match(opened, /aria-label="Lead’s memory: 18% used"><i style="width:18%"><\/i><\/span><span class="k-mp-pct">18%<\/span>/);
+    assert.match(opened, />What happens when it fills<\/span><\/button><div class="k-mp-actions"><button type="button" class="k-btn k-btn-sm"[^>]*>Start fresh<\/button>/);
     // needsResume keeps the textarea enabled (typing restarts it), along with AI tool picker and Start fresh
     const held = box({ status: { busy: false, queued: 0, openQuestions: 0, held: false, needsResume: true, closed: true }, tools: { current: 'claude', choices: [{ runner: 'claude', label: 'claude' }, { runner: 'codex', label: 'codex' }] } });
     assert.match(held, /This chat&#x27;s agent is not running\./);
     assert.match(held, /<textarea[^>]*placeholder="Message Lead: restarts it and sends"/);
-    assert.match(held, /class="who-pick"/);
+    assert.match(held, /class="k-cp-model"[^>]*title="Model, effort and memory"/);
     assert.match(held, />Start fresh<\/button>/);
     assert.match(held, />Resume<\/button>/);
     // Huge paste folding threshold: >400 lines or >40 KB folds into an attached file
@@ -283,15 +302,15 @@ suite('Chat rendering from journal fixtures', () => {
     assert.deepEqual(shouldFoldPaste(Array.from({ length: PASTE_FOLD_LINES }, (_, i) => `line ${i}`).join('\n')), { fold: false, lines: PASTE_FOLD_LINES });
     assert.deepEqual(shouldFoldPaste(Array.from({ length: PASTE_FOLD_LINES + 1 }, (_, i) => `line ${i}`).join('\n')), { fold: true, lines: PASTE_FOLD_LINES + 1 });
     assert.equal(shouldFoldPaste('x'.repeat(PASTE_FOLD_CHARS + 1)).fold, true);
-    assert.match(box({ memory: 74 }), /<span class="k-meter k-mem" [^>]*><span class="k-bar" role="img"/);
-    assert.match(box({ memory: 77 }), /<span class="k-meter k-mem k-mem-warn" [^>]*><span class="k-bar k-bar-needs" role="img" aria-label="Lead’s memory: 77% used"><i style="width:77%">/);
-    assert.match(box({ memory: 92 }), /<span class="k-meter k-mem k-mem-warn" [^>]*><span class="k-bar k-bar-bad" role="img" aria-label="Lead’s memory: 92% used">/);
-    // Another agent's chat: the same piece, in its name
-    assert.match(box({ agent: 'Reviewer', memory: 9 }), /Reviewer’s memory: 9% used<\/span><button type="button" class="k-ghost" title="Reviewer starts again with a summary/);
+    assert.match(box({ memory: 74 }), /<button type="button" class="k-cp-mem" [^>]*><svg class="k-ring"/);
+    assert.match(box({ memory: 77 }), /<button type="button" class="k-cp-mem k-cp-mem-warn" [^>]*><svg class="k-ring k-ring-needs"[^>]*aria-label="Lead’s memory: 77% used">/);
+    assert.match(box({ memory: 92 }), /<button type="button" class="k-cp-mem k-cp-mem-bad" [^>]*><svg class="k-ring k-ring-bad"[^>]*aria-label="Lead’s memory: 92% used">/);
+    // Another agent's chat: the same ring, in its name
+    assert.match(box({ agent: 'Reviewer', memory: 9 }), /aria-label="Reviewer’s memory: 9% used"/);
     // An AI tool that does not report its memory: no meter, and no Start fresh
-    assert.doesNotMatch(box({}), /memory|Start fresh|k-mem/);
-    // Mid-reply it cannot be started fresh: the button waits
-    assert.match(box({ memory: 40, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false } }), /<button type="button" class="k-ghost" disabled="" title="Lead starts again[^"]*">Start fresh<\/button>/);
+    assert.doesNotMatch(box({}), /memory|Start fresh|k-cp-mem/);
+    // Mid-reply it cannot be started fresh: the button inside the panel waits disabled
+    assert.match(box({ memory: 40, startOptionsOpen: true, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false } }), /<button type="button" class="k-btn k-btn-sm" disabled="" title="Lead starts again[^"]*">Start fresh<\/button>/);
   });
 
   test('where the agent was started fresh is one quiet line of Relay’s in the thread, the earlier messages still above it; one that could not be made says why', () => {
@@ -881,7 +900,7 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.match(modal, /<b>mockup\.html<\/b><span class="k-fpath" title="[^"]+">design\/dashboard-layout<\/span>.*title="Open it elsewhere">⋯<\/button>.*title="Close \(Esc\)">✕<\/button><\/header>/);
   });
 
-  test('the chat options are one panel: who and on what, the model as a list, effort as choices, on or off as a switch; how careful is gone (Relay sizes the check)', () => {
+  test('the unified Model, effort and memory panel renders model radio rows, full-width Effort segmented control, Thinking switch, agent selector, memory bar and Start fresh (desktop popover & mobile bottom sheet)', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const options = [
       { id: 'mode', category: 'other', label: 'Agent', current: 'default', values: [{ id: 'default', label: 'Default' }, { id: 'web-fetch', label: 'web-fetch' }] },
@@ -889,14 +908,18 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
       { id: 'effort', category: 'effort', label: 'Effort', current: 'medium', values: [{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium' }] },
       { id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] },
     ] as Parameters<typeof Composer>[0]['options'];
-    const html = renderToStaticMarkup(<Composer bridge={none} cwd="/work" agent="Lead" tool="Claude Code" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={options} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} />);
-    assert.match(html, /<div class="k-opts" role="dialog" aria-label="Lead&#x27;s options"><div class="k-opts-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span>on Claude Code<\/span><\/div>/);
-    const names = [...html.matchAll(/<span class="k-opt-name">([^<]+)<\/span>/g)].map((match) => match[1]);
-    assert.deepEqual(names, ['Model', 'Effort', 'Fast mode', 'Agent']);
-    assert.match(html, /<button type="button" role="radio" aria-checked="true">Medium<\/button>/);
-    assert.doesNotMatch(html, /How careful|Thoughtful|<small>/);
-    assert.match(html, /title="Who answers, on which model, and how hard it thinks"/);
-    assert.match(html, /role="switch" class="k-switch" aria-checked="false" aria-label="Fast mode"/);
+    const desktop = renderToStaticMarkup(<Composer bridge={none} cwd="/work" agent="Lead" tool="Claude Code" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={options} memory={62} startOptionsOpen initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} onFresh={() => undefined} />);
+    assert.match(desktop, /<div class="k-pop k-mpop" role="dialog" aria-label="Model, effort and memory"><div class="k-mp"><div class="k-opts-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span>on Claude Code<\/span><\/div>/);
+    const labels = [...desktop.matchAll(/<div class="k-mp-lbl">([^<]+)<\/div>/g)].map((match) => match[1]);
+    assert.deepEqual(labels, ['Model', 'Effort', 'Memory']);
+    assert.match(desktop, /<button type="button" class="k-mrow" role="radio" aria-checked="true"><span class="k-rad" aria-hidden="true"><\/span><span class="k-mrow-t"><b>Fable 5\.2<\/b><\/span><\/button>/);
+    assert.match(desktop, /<span class="k-seg k-seg-full" role="group" aria-label="Effort">.*<button type="button" aria-pressed="true">Medium<\/button>/);
+    assert.match(desktop, /role="switch" class="k-switch" aria-checked="false" aria-label="Fast mode"/);
+    assert.match(desktop, /<span class="k-opt-name">Agent<\/span>/);
+    // Mobile (<900px / narrow: true): renders inside a SlideOver bottom sheet
+    const mobile = renderToStaticMarkup(<Composer bridge={none} cwd="/work" agent="Lead" tool="Claude Code" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={options} memory={62} narrow startOptionsOpen initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} onFresh={() => undefined} />);
+    assert.match(mobile, /<aside class="k-slide k-slide-auto k-sheet" role="dialog" aria-label="Model, effort and memory">/);
+    assert.doesNotMatch(mobile, /class="k-pop k-mpop"/);
   });
 
   test('Earlier chats: newest first, a row its name and when and nothing else, whatever its chat is doing', () => {
@@ -1446,5 +1469,953 @@ suite('Question-card & chat file uploads UI', () => {
     assert.match(html, /<span[^>]*>.*tiktok\.apk.*200\.0 MB.*<\/span>/);
     // Text .env IS a clickable button opening in Viewer
     assert.match(html, /<button[^>]*>.*\.env.*256 B.*<\/button>/);
+  });
+});
+
+suite('Approach B Spatial Focus: Lead page, context strip, 390px Composer, and chat parity', () => {
+  const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
+  const kitCss = fs.readFileSync(path.join(root, 'webview', 'app', 'kit', 'kit.css'), 'utf8');
+  const appCss = fs.readFileSync(path.join(root, 'webview', 'app', 'app.css'), 'utf8');
+  const noop = () => undefined;
+
+  const rec = (state: 'building' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({
+    id: `rec-${state}`,
+    project: '/tmp/relay',
+    specPath: 'x',
+    state,
+    reason: state === 'failed' ? 'timed out' : null,
+    runId: `run-${state}`,
+    mergeCommit: null,
+    mergedInto: null,
+    mergedAt: state === 'done' ? 1000 : null,
+    createdAt: 1000,
+    updatedAt: 2000,
+    detail: '',
+    tries: null,
+    retry: null,
+    ...extra,
+  });
+  const mkSlice = (specFile: string, title: string, line: string, record: unknown = null) => ({
+    specPath: `.relay/milestones/M7/${specFile}`,
+    specFile,
+    title,
+    hasSpec: true,
+    status: 'agreed' as const,
+    checked: false,
+    step: 1,
+    needs: [],
+    unlocks: [],
+    blockedOn: [],
+    acceptance: { total: 2 },
+    report: null,
+    landing: null,
+    noTests: false,
+    runId: null,
+    queued: false,
+    sessionId: null,
+    line,
+    record,
+    checkSize: 'small' as const,
+    follows: null,
+    reverts: null,
+  });
+  const m7Slices = [
+    mkSlice('01-shell.md', 'App shell', 'Merged', rec('done', { delivered: { doesNow: 'Slim rail and header', seen: true } })),
+    mkSlice('02-lead.md', 'Lead context strip', 'Building · try 1', rec('building')),
+    mkSlice('03-board.md', 'Backup schedule', 'Failed · timed out', rec('failed')),
+  ];
+  const samplePlan = {
+    title: 'Roadmap',
+    hasRoadmap: true,
+    hasProject: true,
+    planning: null,
+    total: 3,
+    done: 1,
+    parallel: true,
+    limit: 3,
+    check: 'npm test',
+    news: [],
+    recent: [],
+    problems: [],
+    milestones: [
+      {
+        id: 'M7',
+        title: 'Spatial Focus',
+        status: 'In progress',
+        tone: 'working' as const,
+        hint: '',
+        summary: [],
+        roadmapPath: 'M7.md',
+        total: 3,
+        done: 1,
+        canPlan: false,
+        serial: false,
+        next: null,
+        planning: null,
+        ready: ['.relay/milestones/M7/03-board.md'],
+        slices: m7Slices,
+      },
+    ],
+  } as unknown as NonNullable<Parameters<typeof entriesOf>[0]>;
+
+  test('desktop Lead page centers a 720px chat column beside a toggleable 296px right context strip with Needs you, Building now, and Open more…', () => {
+    const entries = entriesOf(samplePlan);
+    const acts = homeActions(entries, [], { retry: noop, open: noop });
+    const html = renderToStaticMarkup(
+      <ProjectPage
+        project={{ id: 'p1', name: 'relay', root: '/tmp/relay' }}
+        milestones={samplePlan.milestones}
+        entries={entries}
+        actions={acts}
+        chats={[]}
+        lead="Lead"
+        conversation={<div className="rl-chat">chat</div>}
+        now={3000}
+        onEarlier={noop}
+        onSlice={noop}
+        onChat={noop}
+        onMilestone={noop}
+        onRoadmap={noop}
+        onBoard={noop}
+        onRun={noop}
+      />,
+    );
+    assert.match(html, /class="k-side" aria-label="Where the project is"/);
+    assert.match(html, /Needs you<span class="k-st-n k-st-needs">1<\/span>/);
+    assert.match(html, /Building now<span class="k-st-n">1<\/span>/);
+    assert.match(html, /<span class="k-st-pl" aria-hidden="true"><i style="width:50%"><\/i><\/span>/);
+    assert.match(html, /<button type="button" class="k-disc" aria-expanded="false">.*<span>Open more…<\/span><\/button>/);
+    assert.doesNotMatch(html, /Done this week|Open earlier chats/);
+    assert.match(kitCss, /\.k-chat-col\s*\{[\s\S]*?max-width:\s*720px;/);
+    assert.match(kitCss, /\.k-cbox\s*\{[\s\S]*?max-width:\s*720px;/);
+    assert.match(kitCss, /\.k-side\s*\{[\s\S]*?width:\s*296px;/);
+    assert.match(appCss, /\.sf-strip-hidden \.k-side\s*\{\s*display:\s*none;\s*\}/);
+  });
+
+  test('mobile Lead page uses a single vertical scroller with 40px status bar trigger and keeps the strip hidden', () => {
+    const entries = entriesOf(samplePlan);
+    const acts = homeActions(entries, [], { retry: noop, open: noop });
+    const html = renderToStaticMarkup(
+      <ProjectPage
+        project={{ id: 'p1', name: 'relay', root: '/tmp/relay' }}
+        milestones={samplePlan.milestones}
+        entries={entries}
+        actions={acts}
+        chats={[]}
+        lead="Lead"
+        conversation={<div className="rl-chat">chat</div>}
+        now={3000}
+        narrow
+        onEarlier={noop}
+        onSlice={noop}
+        onChat={noop}
+        onMilestone={noop}
+        onRoadmap={noop}
+        onBoard={noop}
+        onRun={noop}
+      />,
+    );
+    assert.match(html, /^<div class="k-proj k-proj-narrow">/);
+    assert.match(html, /<button type="button" class="k-ctx-line"[^>]*><b>1 need you<\/b><span class="k-ctx-sep" aria-hidden="true">·<\/span><span class="k-spin" aria-hidden="true"><\/span><span>1 being built<\/span>/);
+    assert.match(kitCss, /\.k-ctx-line\s*\{[\s\S]*?height:\s*40px;/);
+    assert.match(kitCss, /\.k-proj-narrow\s*\{\s*overflow:\s*hidden;\s*\}/);
+    assert.match(kitCss, /\.k-proj-narrow \.k-side\s*\{\s*display:\s*none;\s*\}/);
+    assert.match(appCss, /\.sf-mobile \.k-proj-narrow \.k-conv\s*\{[\s\S]*?flex:\s*1;[\s\S]*?min-height:\s*0;/);
+  });
+
+  test('Composer mobile styles prevent 390px overflow and hide desktop-only memory percentages, while chat slice cards and question rows match Approach B', () => {
+    assert.match(kitCss, /\.k-cp-ic\s*\{[\s\S]*?width:\s*30px;[\s\S]*?height:\s*30px;/);
+    assert.match(kitCss, /\.k-ghost\.k-cp-ic\s*\{[\s\S]*?height:\s*30px;[\s\S]*?padding:\s*0;/);
+    assert.ok(kitCss.indexOf('.k-ghost {') < kitCss.indexOf('.k-cp-ic {'), '.k-cp-ic appears after .k-ghost');
+    assert.match(kitCss, /\.k-cp-model\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?flex:\s*0 1 auto;[\s\S]*?overflow:\s*hidden;/);
+    assert.match(kitCss, /\.k-cpm-n\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?overflow:\s*hidden;[\s\S]*?text-overflow:\s*ellipsis;/);
+    assert.match(kitCss, /\.k-cpm-e\s*\{[\s\S]*?flex:\s*none;/);
+    assert.match(kitCss, /\.k-cp-send\s*\{[\s\S]*?width:\s*32px;[\s\S]*?height:\s*32px;/);
+    assert.match(kitCss, /\.k-stop\s*\{[\s\S]*?flex:\s*none;/);
+    assert.match(kitCss, /\.k-cbox-row > \.k-split[\s\S]*?flex:\s*none;/);
+    assert.match(kitCss, /\.k-cbox \.composer-images\s*\{[\s\S]*?flex-wrap:\s*wrap;[\s\S]*?min-width:\s*0;/);
+    assert.match(kitCss, /\.k-cbox-held\s*\{[\s\S]*?flex-wrap:\s*wrap;/);
+    assert.match(kitCss, /\.k-bar-work > i\s*\{\s*background:\s*var\(--k-work\);\s*\}/);
+    assert.match(kitCss, /\.k-bar-quiet > i\s*\{\s*background:\s*var\(--k-faint\);\s*\}/);
+    assert.match(kitCss, /\.k-mp-mem \.k-bar:not\(\.k-bar-needs\):not\(\.k-bar-bad\) > i\s*\{\s*background:\s*var\(--accent\);\s*\}/);
+    assert.match(kitCss, /\.sf-mobile \.k-cp-mem-l\s*\{\s*display:\s*none;\s*\}/);
+    assert.match(kitCss, /\.sf-mobile \.k-ccard-strip\s*\{\s*display:\s*none;\s*\}/);
+    assert.match(kitCss, /\.k-conv-head\s*\{[\s\S]*?position:\s*relative;/);
+    assert.match(kitCss, /\.sf-mobile \.k-conv-head \.k-hpill-wrap\s*\{\s*position:\s*static;\s*\}/);
+    assert.match(kitCss, /\.sf-mobile \.k-conv-head \.k-hpill-list\s*\{[\s\S]*?left:\s*var\(--k-s-3\);[\s\S]*?right:\s*var\(--k-s-3\);[\s\S]*?width:\s*auto;/);
+    assert.match(kitCss, /\.sf-mobile \.k-mp \.k-mrow\s*\{\s*min-height:\s*44px;\s*\}/);
+    assert.match(kitCss, /\.rl \.chat:has\(>\s*\.k-chat\),\s*\.k-conv \.chat\s*\{\s*max-width:\s*none;\s*\}/);
+    assert.match(kitCss, /\.k-ask-opt\s*\{[\s\S]*?width:\s*100%;[\s\S]*?min-height:\s*44px;/);
+    const strippedKitCss = kitCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.doesNotMatch(strippedKitCss, /(^|[,}\s])\.k-steps\s*\{/m, 'chat ol.k-steps and timeline div.k-steps stay separate');
+    assert.match(strippedKitCss, /ol\.k-steps\s*\{[\s\S]*?border:\s*0;[\s\S]*?border-left:\s*1px solid var\(--k-line\);[\s\S]*?background:\s*none;/);
+    assert.match(strippedKitCss, /div\.k-steps\s*\{[\s\S]*?border:\s*1px solid var\(--k-line\);[\s\S]*?background:\s*var\(--k-raised\);/);
+    const cardHtml = renderToStaticMarkup(
+      <ChatCard label="Lead context strip" chip={<span className="k-chip k-chip-work">Build</span>} where="M7 · 02" title="Lead context strip" strip={<span>pips</span>} onOpen={noop} />,
+    );
+    assert.match(cardHtml, /^<section class="k-ccard" aria-label="Lead context strip">.*<div class="k-ccard-strip"><span>pips<\/span><\/div>/);
+  });
+
+  function createInteractiveDom() {
+    class FakeNode {
+      nodeType: number;
+      nodeName: string;
+      tagName: string;
+      parentNode: FakeNode | null = null;
+      childNodes: FakeNode[] = [];
+      ownerDocument: FakeDocument;
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      listeners = new Map<string, { fn: (event: any) => void; capture: boolean }[]>();
+      disabled = false;
+      open = false;
+      hidden = false;
+      type = '';
+      rows = 1;
+      scrollHeight = 40;
+      scrollTop = 0;
+      clientHeight = 200;
+      selectionStart = 0;
+      selectionEnd = 0;
+      private _text = '';
+      private _value = '';
+
+      constructor(tag: string, doc: FakeDocument, nodeType = 1) {
+        this.nodeType = nodeType;
+        this.nodeName = nodeType === 3 ? '#text' : nodeType === 8 ? '#comment' : nodeType === 11 ? '#document-fragment' : tag.toUpperCase();
+        this.tagName = this.nodeName;
+        this.ownerDocument = doc;
+      }
+
+      get firstChild(): FakeNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      get lastChild(): FakeNode | null {
+        return this.childNodes[this.childNodes.length - 1] ?? null;
+      }
+      get nextSibling(): FakeNode | null {
+        if (!this.parentNode) {
+          return null;
+        }
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+      }
+      get previousSibling(): FakeNode | null {
+        if (!this.parentNode) {
+          return null;
+        }
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx > 0 ? (this.parentNode.childNodes[idx - 1] ?? null) : null;
+      }
+      get namespaceURI(): string {
+        return 'http://www.w3.org/1999/xhtml';
+      }
+      get nodeValue(): string {
+        return this._text;
+      }
+      set nodeValue(next: string) {
+        this._text = next ?? '';
+      }
+      get data(): string {
+        return this._text;
+      }
+      set data(next: string) {
+        this._text = next ?? '';
+      }
+      get textContent(): string {
+        if (this.nodeType === 3 || this.nodeType === 8) {
+          return this._text;
+        }
+        return this.childNodes.map((child) => child.textContent).join('');
+      }
+      set textContent(next: string) {
+        if (this.nodeType === 3 || this.nodeType === 8) {
+          this._text = String(next ?? '');
+          return;
+        }
+        for (const child of this.childNodes) {
+          child.parentNode = null;
+        }
+        this.childNodes = [];
+        if (next) {
+          this.appendChild(this.ownerDocument.createTextNode(String(next)));
+        }
+      }
+      get value(): string {
+        return this._value;
+      }
+      set value(next: string) {
+        this._value = String(next ?? '');
+      }
+      get className(): string {
+        return this.attrs.get('class') ?? '';
+      }
+      set className(next: string) {
+        if (next) {
+          this.attrs.set('class', next);
+        } else {
+          this.attrs.delete('class');
+        }
+      }
+      appendChild(child: FakeNode): FakeNode {
+        return this.insertBefore(child, null);
+      }
+      insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+        if (child.nodeType === 11) {
+          for (const piece of [...child.childNodes]) {
+            this.insertBefore(piece, ref);
+          }
+          return child;
+        }
+        if (child.parentNode) {
+          child.parentNode.removeChild(child);
+        }
+        child.parentNode = this;
+        const idx = ref ? this.childNodes.indexOf(ref) : -1;
+        if (idx >= 0) {
+          this.childNodes.splice(idx, 0, child);
+        } else {
+          this.childNodes.push(child);
+        }
+        return child;
+      }
+      removeChild(child: FakeNode): FakeNode {
+        const idx = this.childNodes.indexOf(child);
+        if (idx >= 0) {
+          this.childNodes.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      remove(): void {
+        this.parentNode?.removeChild(this);
+      }
+      setAttribute(name: string, value: string): void {
+        const val = String(value);
+        this.attrs.set(name, val);
+        if (name === 'disabled') {
+          this.disabled = true;
+        }
+        if (name === 'hidden') {
+          this.hidden = true;
+        }
+        if (name === 'open') {
+          this.open = true;
+        }
+      }
+      removeAttribute(name: string): void {
+        this.attrs.delete(name);
+        if (name === 'disabled') {
+          this.disabled = false;
+        }
+        if (name === 'hidden') {
+          this.hidden = false;
+        }
+        if (name === 'open') {
+          this.open = false;
+        }
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      hasAttribute(name: string): boolean {
+        return this.attrs.has(name);
+      }
+      contains(other: FakeNode | null): boolean {
+        let cur = other;
+        while (cur) {
+          if (cur === this) {
+            return true;
+          }
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+      matches(selectorList: string): boolean {
+        if (this.nodeType !== 1) {
+          return false;
+        }
+        const matchSingle = (sel: string): boolean => {
+          const s = sel.trim();
+          if (!s) {
+            return false;
+          }
+          if (s.endsWith(':not([hidden])')) {
+            if (this.hidden || this.hasAttribute('hidden')) {
+              return false;
+            }
+            return matchSingle(s.slice(0, -':not([hidden])'.length));
+          }
+          if (s.startsWith('[') && s.endsWith(']')) {
+            const eq = s.indexOf('=');
+            if (eq < 0) {
+              return this.hasAttribute(s.slice(1, -1));
+            }
+            const attr = s.slice(1, eq);
+            const expected = s.slice(eq + 1, -1).replace(/^"|"$/g, '');
+            return this.getAttribute(attr) === expected;
+          }
+          if (s.startsWith('.')) {
+            const classes = s.slice(1).split('.');
+            const own = this.className.split(/\s+/);
+            return classes.every((c) => own.includes(c));
+          }
+          return this.tagName.toLowerCase() === s.toLowerCase();
+        };
+        return selectorList.split(',').some(matchSingle);
+      }
+      closest(selector: string): FakeNode | null {
+        if (this.matches(selector)) {
+          return this;
+        }
+        for (let cur = this.parentNode; cur; cur = cur.parentNode) {
+          if (cur.matches(selector)) {
+            return cur;
+          }
+        }
+        return null;
+      }
+      findAll(predicate: (node: FakeNode) => boolean): FakeNode[] {
+        const out: FakeNode[] = [];
+        const walk = (node: FakeNode) => {
+          for (const child of node.childNodes) {
+            if (child.nodeType === 1 && predicate(child)) {
+              out.push(child);
+            }
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      querySelectorAll(selector: string): FakeNode[] {
+        return this.findAll((node) => node.matches(selector));
+      }
+      querySelector(selector: string): FakeNode | null {
+        return this.querySelectorAll(selector)[0] ?? null;
+      }
+      focus(): void {
+        this.ownerDocument.activeElement = this;
+      }
+      blur(): void {
+        if (this.ownerDocument.activeElement === this) {
+          this.ownerDocument.activeElement = null;
+        }
+      }
+      setSelectionRange(start: number, end: number): void {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+      }
+      addEventListener(type: string, fn: (event: any) => void, options?: boolean | { capture?: boolean }): void {
+        const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+        const list = this.listeners.get(type) ?? [];
+        list.push({ fn, capture });
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (event: any) => void, options?: boolean | { capture?: boolean }): void {
+        const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+        const list = this.listeners.get(type);
+        if (list) {
+          this.listeners.set(type, list.filter((entry) => entry.fn !== fn || entry.capture !== capture));
+        }
+      }
+      dispatchEvent(event: Record<string, any>): boolean {
+        const chain: FakeNode[] = [this];
+        let cur: FakeNode | null = this.parentNode;
+        while (cur) {
+          chain.unshift(cur);
+          cur = cur.parentNode;
+        }
+        let stopped = false;
+        const evt: Record<string, any> = {
+          ...event,
+          target: this,
+          currentTarget: this,
+          defaultPrevented: false,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {
+            stopped = true;
+          },
+        };
+        const callWin = (capture: boolean) => {
+          for (const entry of [...winListeners].filter((item) => item.type === String(evt.type) && item.capture === capture)) {
+            evt.currentTarget = fakeWindow;
+            entry.fn(evt);
+            if (stopped) {
+              break;
+            }
+          }
+        };
+        const callPhase = (node: FakeNode, capture: boolean) => {
+          for (const entry of [...(node.listeners.get(String(evt.type)) ?? [])].filter((item) => item.capture === capture)) {
+            evt.currentTarget = node;
+            entry.fn(evt);
+            if (stopped) {
+              break;
+            }
+          }
+        };
+        callWin(true);
+        for (const node of chain) {
+          if (stopped) {
+            break;
+          }
+          callPhase(node, true);
+        }
+        if (evt.bubbles !== false) {
+          for (let i = chain.length - 1; i >= 0 && !stopped; i--) {
+            callPhase(chain[i], false);
+          }
+          if (!stopped) {
+            callWin(false);
+          }
+        }
+        return !evt.defaultPrevented;
+      }
+    }
+
+    class FakeDocument extends FakeNode {
+      body: FakeNode;
+      documentElement: FakeNode;
+      activeElement: FakeNode | null = null;
+      defaultView: any = null;
+      oninput: any = null;
+      onchange: any = null;
+      constructor() {
+        super('#document', null as unknown as FakeDocument, 9);
+        this.ownerDocument = this;
+        this.documentElement = new FakeNode('html', this);
+        this.body = new FakeNode('body', this);
+        this.documentElement.appendChild(this.body);
+        this.appendChild(this.documentElement);
+      }
+      createElement(tag: string): FakeNode {
+        return new FakeNode(tag, this, 1);
+      }
+      createElementNS(_ns: string, tag: string): FakeNode {
+        return new FakeNode(tag, this, 1);
+      }
+      createTextNode(text: string): FakeNode {
+        const n = new FakeNode('#text', this, 3);
+        n.nodeValue = text;
+        return n;
+      }
+      createComment(text: string): FakeNode {
+        const n = new FakeNode('#comment', this, 8);
+        n.nodeValue = text;
+        return n;
+      }
+      createDocumentFragment(): FakeNode {
+        return new FakeNode('#document-fragment', this, 11);
+      }
+    }
+
+    const saved = {
+      window: (globalThis as any).window,
+      document: (globalThis as any).document,
+      Node: (globalThis as any).Node,
+      Element: (globalThis as any).Element,
+      HTMLElement: (globalThis as any).HTMLElement,
+      HTMLTextAreaElement: (globalThis as any).HTMLTextAreaElement,
+      HTMLIFrameElement: (globalThis as any).HTMLIFrameElement,
+      requestAnimationFrame: (globalThis as any).requestAnimationFrame,
+      cancelAnimationFrame: (globalThis as any).cancelAnimationFrame,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as any).IS_REACT_ACT_ENVIRONMENT,
+    };
+    const doc = new FakeDocument();
+    const FakeIFrame = class {};
+    const winListeners: { type: string; fn: (event: any) => void; capture: boolean }[] = [];
+    let rafId = 1;
+    const rafTimers = new Map<number, ReturnType<typeof setTimeout>>();
+    const fakeWindow: any = {
+      document: doc,
+      innerWidth: 1200,
+      innerHeight: 900,
+      Node: FakeNode,
+      Element: FakeNode,
+      HTMLElement: FakeNode,
+      HTMLTextAreaElement: FakeNode,
+      HTMLIFrameElement: FakeIFrame,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener(type: string, fn: (event: any) => void, options?: boolean | { capture?: boolean }) {
+        const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+        winListeners.push({ type, fn, capture });
+      },
+      removeEventListener(type: string, fn: (event: any) => void, options?: boolean | { capture?: boolean }) {
+        const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+        const idx = winListeners.findIndex((entry) => entry.type === type && entry.fn === fn && entry.capture === capture);
+        if (idx >= 0) {
+          winListeners.splice(idx, 1);
+        }
+      },
+      dispatchEvent(event: Record<string, any>) {
+        return doc.body.dispatchEvent(event);
+      },
+      matchMedia: () => ({ matches: false }),
+      getSelection: () => null,
+      requestAnimationFrame(cb: (t: number) => void) {
+        const id = rafId++;
+        const timer = setTimeout(() => {
+          rafTimers.delete(id);
+          cb(Date.now());
+        }, 0);
+        rafTimers.set(id, timer);
+        return id;
+      },
+      cancelAnimationFrame(id: number) {
+        const timer = rafTimers.get(id);
+        if (timer) {
+          clearTimeout(timer);
+          rafTimers.delete(id);
+        }
+      },
+    };
+    doc.defaultView = fakeWindow;
+    (globalThis as any).window = fakeWindow;
+    (globalThis as any).document = doc;
+    (globalThis as any).Node = FakeNode;
+    (globalThis as any).Element = FakeNode;
+    (globalThis as any).HTMLElement = FakeNode;
+    (globalThis as any).HTMLTextAreaElement = FakeNode;
+    (globalThis as any).HTMLIFrameElement = FakeIFrame;
+    (globalThis as any).requestAnimationFrame = fakeWindow.requestAnimationFrame;
+    (globalThis as any).cancelAnimationFrame = fakeWindow.cancelAnimationFrame;
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    return {
+      doc,
+      win: fakeWindow,
+      restore() {
+        for (const timer of rafTimers.values()) {
+          clearTimeout(timer);
+        }
+        rafTimers.clear();
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) {
+            delete (globalThis as any)[k];
+          } else {
+            (globalThis as any)[k] = v;
+          }
+        }
+      },
+    };
+  }
+
+  test('interactive Lead strip opens milestone failure drawers cleanly, expands Open more… to unfinished milestones only, and drives the mobile bottom sheet', async () => {
+    const dom = createInteractiveDom();
+    const { createRoot } = (await import('react-dom/client')) as { createRoot: typeof CreateRootFn };
+    const container = dom.doc.createElement('div');
+    dom.doc.body.appendChild(container);
+    const root: Root = createRoot(container as unknown as HTMLElement);
+    try {
+      const doneMs = {
+        ...samplePlan.milestones[0],
+        id: 'M6',
+        title: 'Foundation',
+        status: 'Merged',
+        tone: 'done' as const,
+        total: 1,
+        done: 1,
+        ready: [],
+        slices: [{ ...m7Slices[0], specPath: '.relay/milestones/M6/01-init.md', specFile: '01-init.md', title: 'Init' }],
+      };
+      const plannedMs = {
+        ...samplePlan.milestones[0],
+        id: 'M8',
+        title: 'Later polish',
+        status: 'Planned',
+        tone: 'quiet' as const,
+        total: 2,
+        done: 0,
+        ready: [],
+        slices: [
+          { ...m7Slices[1], specPath: '.relay/milestones/M8/01-p.md', specFile: '01-p.md', title: 'Polish A', line: 'Planned', record: null },
+          { ...m7Slices[1], specPath: '.relay/milestones/M8/02-p.md', specFile: '02-p.md', title: 'Polish B', line: 'Planned', record: null },
+        ],
+      };
+      const fullPlan = { ...samplePlan, milestones: [doneMs, samplePlan.milestones[0], plannedMs] } as unknown as NonNullable<Parameters<typeof entriesOf>[0]>;
+      const entries = entriesOf(fullPlan);
+      let mutatingCalls = 0;
+      const openedNeeds: string[] = [];
+      let earlierCalls = 0;
+      const pickedMilestones: string[] = [];
+      const failNeed: HomeAction = {
+        key: 'milestone:M7',
+        kind: 'failed',
+        where: 'M7',
+        title: 'Tests failed on M7',
+        why: 'M7 failed',
+        buttons: [{ label: 'Fix M7', run: () => { mutatingCalls += 1; } }],
+      };
+
+      await act(async () => {
+        root.render(
+          <ProjectPage
+            project={{ id: 'p1', name: 'relay', root: '/tmp/relay' }}
+            milestones={fullPlan.milestones}
+            entries={entries}
+            actions={[failNeed]}
+            chats={[]}
+            lead="Lead"
+            conversation={<div className="rl-chat">chat</div>}
+            now={3000}
+            onOpenNeed={(key) => {
+              if (key) {
+                openedNeeds.push(key);
+              }
+            }}
+            onEarlier={() => { earlierCalls += 1; }}
+            onSlice={noop}
+            onChat={noop}
+            onMilestone={(id) => pickedMilestones.push(id)}
+            onRoadmap={noop}
+            onBoard={noop}
+            onRun={noop}
+          />,
+        );
+      });
+
+      // Clicking a non-question milestone failure row opens its Need drawer without running mutating actions
+      const needBtn = container.querySelectorAll('button').find((n) => n.className.includes('k-st-row') && n.textContent.includes('Tests failed on M7'));
+      assert.ok(needBtn, 'milestone failure row rendered');
+      await act(async () => {
+        needBtn.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      assert.deepEqual(openedNeeds, ['milestone:M7']);
+      assert.equal(mutatingCalls, 0);
+
+      // Expanding Open more… reveals Done this week, ONLY unfinished Milestones with status-toned bars, and Earlier chats
+      const disc = container.querySelector('.k-disc')!;
+      assert.equal(disc.getAttribute('aria-expanded'), 'false');
+      await act(async () => {
+        disc.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      assert.equal(disc.getAttribute('aria-expanded'), 'true');
+      assert.ok(container.textContent.includes('Done this week'));
+      assert.ok(container.textContent.includes('Spatial Focus'));
+      assert.ok(container.textContent.includes('Later polish'));
+      assert.ok(!container.textContent.includes('Foundation'), 'finished milestone filtered out of strip');
+      assert.ok(container.querySelector('.k-bar-work'), 'active milestone bar has k-bar-work');
+      assert.ok(container.querySelector('.k-bar-quiet'), 'planned milestone bar has k-bar-quiet');
+      const m7Btn = container.querySelectorAll('.k-st-ms').find((n) => n.textContent.includes('Spatial Focus'))!;
+      await act(async () => { m7Btn.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.deepEqual(pickedMilestones, ['M7']);
+      const earlierBtn = container.querySelectorAll('button').find((n) => n.textContent.includes('Open earlier chats'))!;
+      await act(async () => { earlierBtn.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.equal(earlierCalls, 1);
+
+      // Mobile narrow=true: clicking .k-ctx-line opens bottom sheet and picking an item closes it
+      await act(async () => {
+        root.render(
+          <ProjectPage
+            key="mobile"
+            project={{ id: 'p1', name: 'relay', root: '/tmp/relay' }}
+            milestones={[]}
+            entries={[]}
+            actions={[failNeed]}
+            chats={[]}
+            lead="Lead"
+            conversation={<div className="rl-chat">chat</div>}
+            now={3000}
+            narrow
+            onOpenNeed={(key) => {
+              if (key) {
+                openedNeeds.push(key);
+              }
+            }}
+            onEarlier={() => { earlierCalls += 1; }}
+            onSlice={noop}
+            onChat={noop}
+            onMilestone={noop}
+            onRoadmap={noop}
+            onBoard={noop}
+            onRun={noop}
+          />,
+        );
+      });
+      assert.equal(container.querySelector('.k-sheet'), null);
+      const ctxBar = container.querySelector('.k-ctx-line')!;
+      await act(async () => { ctxBar.dispatchEvent({ type: 'click', bubbles: true }); });
+      const sheet = container.querySelector('.k-sheet')!;
+      assert.ok(sheet, 'mobile status sheet opened');
+      // Even with no milestones, Open more… and Earlier chats are available inside the sheet
+      const sheetDisc = sheet.querySelector('.k-disc')!;
+      await act(async () => { sheetDisc.dispatchEvent({ type: 'click', bubbles: true }); });
+      const sheetEarlier = sheet.querySelectorAll('button').find((n) => n.textContent.includes('Open earlier chats'))!;
+      await act(async () => { sheetEarlier.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.equal(earlierCalls, 2);
+      assert.equal(container.querySelector('.k-sheet'), null, 'picking an item closes mobile sheet');
+
+      // Widening back to desktop clears sheetOpen so narrowing again does not reopen stale sheet, and switching project.id resets transient state
+      const renderMob = (id: string, narrow: boolean) =>
+        root.render(
+          <ProjectPage
+            key="mobile"
+            project={{ id, name: id, root: `/tmp/${id}` }}
+            milestones={[]}
+            entries={[]}
+            actions={[failNeed]}
+            chats={[]}
+            lead="Lead"
+            conversation={<div className="rl-chat">chat</div>}
+            now={3000}
+            narrow={narrow}
+            onEarlier={noop}
+            onSlice={noop}
+            onChat={noop}
+            onMilestone={noop}
+            onRoadmap={noop}
+            onBoard={noop}
+            onRun={noop}
+          />,
+        );
+      await act(async () => { renderMob('p1', true); });
+      await act(async () => { container.querySelector('.k-ctx-line')!.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.ok(container.querySelector('.k-sheet'), 'mobile sheet opened before resize');
+      await act(async () => { renderMob('p1', false); });
+      await act(async () => { renderMob('p1', true); });
+      assert.equal(container.querySelector('.k-sheet'), null, 'sheet stays closed after desktop transition');
+
+      await act(async () => { container.querySelector('.k-ctx-line')!.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.ok(container.querySelector('.k-sheet'), 'sheet opened on p1');
+      assert.equal(container.querySelector('.k-sheet')!.querySelector('.k-disc')!.getAttribute('aria-expanded'), 'true');
+      await act(async () => { renderMob('p2', true); });
+      assert.equal(container.querySelector('.k-sheet'), null, 'switching project closes sheet');
+      await act(async () => { container.querySelector('.k-ctx-line')!.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.equal(container.querySelector('.k-sheet')!.querySelector('.k-disc')!.getAttribute('aria-expanded'), 'false', 'switching project resets Open more…');
+    } finally {
+      await act(async () => root.unmount());
+      dom.restore();
+    }
+  });
+
+  test('interactive Composer unified options popover & mobile sheet respect Escape layer order, busy stop guard, onOption/onFresh, and draftKey reset', async () => {
+    const dom = createInteractiveDom();
+    const { createRoot } = (await import('react-dom/client')) as { createRoot: typeof CreateRootFn };
+    const container = dom.doc.createElement('div');
+    dom.doc.body.appendChild(container);
+    const root: Root = createRoot(container as unknown as HTMLElement);
+    try {
+      const bridge = {
+        request: async () => ({ ok: false, error: { code: 'mock', issues: [] } }),
+        host: async () => ({ ok: false, error: { code: 'mock', issues: [] } }),
+        wantModels: () => undefined,
+      } as unknown as Parameters<typeof Composer>[0]['bridge'];
+      const options = [
+        { id: 'effort', category: 'effort', label: 'Effort', current: 'medium', values: [{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium' }, { id: 'high', label: 'High' }] },
+        { id: 'thinking', category: 'thought_level', label: 'Thinking', current: 'on', values: [{ id: 'on', label: 'On' }, { id: 'off', label: 'Off' }] },
+        { id: 'model', category: 'model', label: 'Model', current: 'fable', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] },
+      ] as Parameters<typeof Composer>[0]['options'];
+      const optionCalls: [string, string][] = [];
+      let freshCalls = 0;
+      let stopCalls = 0;
+      let drawerClosed = 0;
+
+      const renderDesk = (extra: Partial<Parameters<typeof Composer>[0]> & { withDrawer?: boolean } = {}) =>
+        root.render(
+          <div>
+            {extra.withDrawer ? (
+              <SlideOver label="Slice details" onClose={() => { drawerClosed += 1; }}>
+                {() => <div>drawer body</div>}
+              </SlideOver>
+            ) : null}
+            <Composer
+              bridge={bridge}
+              cwd="/work"
+              draftKey={extra.draftKey ?? 's1'}
+              agent="Lead"
+              tool="Claude Code"
+              status={extra.status ?? { busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }}
+              options={extra.options ?? options}
+              memory={extra.memory ?? 40}
+              narrow={extra.narrow}
+              initialDraft=""
+              onDraft={noop}
+              onSend={noop}
+              onInterrupt={extra.onInterrupt}
+              onStop={() => { stopCalls += 1; }}
+              onContinue={noop}
+              onResume={noop}
+              onOption={(id, val) => optionCalls.push([id, val])}
+              onFresh={() => { freshCalls += 1; }}
+            />
+          </div>,
+        );
+
+      await act(async () => { renderDesk(); });
+      assert.equal(container.querySelector('.k-mpop'), null);
+      assert.equal(hasOverlay(), false);
+
+      // Click model pill -> opens .k-mpop, sets hasOverlay() true, drives model radio, Effort SegControl, Thinking switch, and onFresh
+      await act(async () => { container.querySelector('.k-cp-model')!.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.ok(container.querySelector('.k-mpop'));
+      assert.equal(hasOverlay(), true);
+      const opusRow = container.querySelectorAll('.k-mrow').find((n) => n.textContent.includes('Opus 5.5'))!;
+      await act(async () => { opusRow.dispatchEvent({ type: 'click', bubbles: true }); });
+      const highEffort = container.querySelector('.k-seg')!.querySelectorAll('button').find((n) => n.textContent === 'High')!;
+      await act(async () => { highEffort.dispatchEvent({ type: 'click', bubbles: true }); });
+      const thinkSwitch = container.querySelector('[role="switch"]')!;
+      assert.equal(thinkSwitch.getAttribute('aria-checked'), 'true');
+      await act(async () => { thinkSwitch.dispatchEvent({ type: 'click', bubbles: true }); });
+      const freshBtn = container.querySelectorAll('button').find((n) => n.textContent === 'Start fresh')!;
+      await act(async () => { freshBtn.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.deepEqual(optionCalls, [['model', 'opus'], ['effort', 'high'], ['thinking', 'off']]);
+      assert.equal(freshCalls, 1);
+
+      // Switching draftKey closes whoOpen cleanly
+      await act(async () => { renderDesk({ draftKey: 's2' }); });
+      assert.equal(container.querySelector('.k-mpop'), null);
+
+      // While busy + underlying SlideOver open: opening via memory ring and pressing Escape on focused textarea closes ONLY .k-mpop
+      await act(async () => { renderDesk({ withDrawer: true, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false } }); });
+      await act(async () => { container.querySelector('.k-cp-mem')!.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.ok(container.querySelector('.k-mpop'));
+      const box = container.querySelector('[aria-label="Message"]')!;
+      box.focus();
+      await act(async () => { box.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true }); });
+      assert.equal(container.querySelector('.k-mpop'), null, 'Escape closed .k-mpop');
+      assert.equal(drawerClosed, 0, 'underlying SlideOver stayed open');
+      assert.equal(stopCalls, 0, 'Escape did not abort busy turn while .k-mpop was open');
+
+      // Pressing Escape when only SlideOver drawer is open closes the drawer, still without aborting busy turn from textarea when overlay exists
+      await act(async () => { box.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true }); });
+      assert.equal(drawerClosed, 1);
+      assert.equal(stopCalls, 0);
+
+      // Pressing Escape with no overlay open while busy calls onStop
+      await act(async () => { renderDesk({ withDrawer: false, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false } }); });
+      const box2 = container.querySelector('[aria-label="Message"]')!;
+      box2.focus();
+      await act(async () => { box2.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true }); });
+      assert.equal(stopCalls, 1);
+
+      // Busy + onInterrupt renders Stop + Queue|Steer split button cleanly
+      await act(async () => { renderDesk({ onInterrupt: noop, status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false } }); });
+      assert.ok(container.querySelector('.k-stop'));
+      const splitArrow = container.querySelector('.k-split-arrow')!;
+      assert.ok(splitArrow);
+      await act(async () => { splitArrow.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.ok(container.querySelector('.k-ways')!.querySelector('[role="menuitem"]'));
+
+      // Mobile sheet: Escape leaves sheet open while an open .k-select-list exists, then closes sheet once listbox closes
+      await act(async () => { renderDesk({ narrow: true }); });
+      await act(async () => { container.querySelector('.k-cp-model')!.dispatchEvent({ type: 'click', bubbles: true }); });
+      assert.ok(container.querySelector('.k-sheet'));
+      const list = dom.doc.createElement('ul');
+      list.className = 'k-select-list';
+      dom.doc.body.appendChild(list);
+      await act(async () => { dom.win.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true }); });
+      assert.ok(container.querySelector('.k-sheet'), 'Escape did not close sheet while select list open');
+      list.setAttribute('hidden', '');
+      await act(async () => { dom.win.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true }); });
+      assert.equal(container.querySelector('.k-sheet'), null, 'Escape closed mobile options sheet');
+    } finally {
+      await act(async () => root.unmount());
+      dom.restore();
+    }
   });
 });

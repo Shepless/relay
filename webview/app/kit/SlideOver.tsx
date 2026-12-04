@@ -44,7 +44,7 @@ export function SlideOver({ label, onClose, foot, auto, sheet, footActions, chil
         return;
       }
       // Layer order: ⌘K -> sheet -> file viewer / modal -> drawer
-      if (document.querySelector('.k-dialog, .cmd-wrap')) {
+      if (document.querySelector('.k-dialog, .cmd-wrap, .k-select-list:not([hidden])')) {
         return;
       }
       if (sheet) {
@@ -52,7 +52,7 @@ export function SlideOver({ label, onClose, foot, auto, sheet, footActions, chil
         close.current();
         return;
       }
-      if (!document.querySelector('.k-sheet, .k-fmodal, .k-lightbox, .rl-addm-back')) {
+      if (!document.querySelector('.k-sheet, .k-fmodal, .k-lightbox, .rl-addm-back, .k-mpop')) {
         close.current();
       }
     };

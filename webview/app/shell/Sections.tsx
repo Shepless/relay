@@ -2088,6 +2088,9 @@ export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile,
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (document.querySelector('.cmd-wrap, .k-sheet, .k-dialog')) {
+          return;
+        }
         event.stopPropagation();
         if (menu) {
           setMenu(false);

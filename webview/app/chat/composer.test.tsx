@@ -842,7 +842,7 @@ suite('Preserving unsent chat drafts across navigation', () => {
     await act(async () => {
       setTextareaValue(box, 'Message to send');
     });
-    const sendBtn = container.querySelectorAll('button').find((btn) => btn.textContent === 'Send');
+    const sendBtn = container.querySelector('[aria-label="Send"]');
     assert.ok(sendBtn, 'Send button rendered');
 
     await act(async () => {
@@ -880,7 +880,7 @@ suite('Preserving unsent chat drafts across navigation', () => {
     await act(async () => {
       setTextareaValue(container.querySelector('[aria-label="Message"]')!, 'Keep me on failure');
     });
-    const sendBtn = container.querySelectorAll('button').find((btn) => btn.textContent === 'Send')!;
+    const sendBtn = container.querySelector('[aria-label="Send"]')!;
     await act(async () => {
       sendBtn.dispatchEvent({ type: 'click', bubbles: true });
       await flushMicrotasks(8);

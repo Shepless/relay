@@ -6,8 +6,8 @@ import { Button, coded } from '../kit';
 import { useFileUploads } from '../uploads';
 import { UploadTray } from './UploadTray';
 
-/** Whether any overlay (drawer, dialog, lightbox, command bar, file modal) is open over the chat. */
-export const hasOverlay = (): boolean => typeof document !== 'undefined' && document.querySelector('.k-slide, .k-dialog, .k-lightbox, .cmd-wrap, .k-modal, .k-fmodal') !== null;
+/** Whether any overlay (drawer, dialog, lightbox, command bar, file modal, options popover) is open over the chat. */
+export const hasOverlay = (): boolean => typeof document !== 'undefined' && document.querySelector('.k-slide, .k-dialog, .k-lightbox, .cmd-wrap, .k-modal, .k-fmodal, .k-mpop') !== null;
 
 /** Whether a modal overlay is open over a drawer (dialog, lightbox, command bar, file modal). */
 export const hasBlockingOverlay = (): boolean => typeof document !== 'undefined' && document.querySelector('.k-dialog, .k-lightbox, .cmd-wrap, .k-modal, .k-fmodal') !== null;

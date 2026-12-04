@@ -1159,8 +1159,9 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
       await flushMicrotasks();
     });
 
-    // Click the Question card on Lead -> pushes ?need=slice:... and mounts single SlideOver (<QuestionDrawer>)
-    const qCard = container.findAll((n) => n.tagName === 'BUTTON' && n.className.includes('q-card'))[0];
+    // Click the Needs-you row in Lead's context strip -> pushes ?need=slice:... and mounts single SlideOver (<QuestionDrawer>)
+    const side = container.findAll((n) => n.className.split(/\s+/).includes('k-side'))[0];
+    const qCard = side?.findAll((n) => n.tagName === 'BUTTON' && n.className.split(/\s+/).includes('k-st-row'))[0];
     assert.ok(qCard, 'Question card rendered');
     await act(async () => {
       click(qCard);
