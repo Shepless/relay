@@ -77,8 +77,22 @@ export const turnSchema = z.object({
   /** Snapshots of the folder when the turn started and ended; null outside git. */
   treeBefore: z.string().nullable(),
   treeAfter: z.string().nullable(),
+  /**
+   * What the reply cost in tokens, as its AI tool reported it once it settled: the input, the part of it read from the
+   * tool's cache, and the output. Null where the tool reported nothing.
+   */
+  inputTokens: z.number().nullable().optional(),
+  cacheReadTokens: z.number().nullable().optional(),
+  outputTokens: z.number().nullable().optional(),
 });
 export type Turn = z.infer<typeof turnSchema>;
+
+/** One reply's token spend (`Turn.inputTokens` and the rest), as recorded when it settled. */
+export interface TurnTokens {
+  input: number;
+  cacheRead: number;
+  output: number;
+}
 
 export const itemSchema = z.object({
   sessionId: z.string(),

@@ -1,4 +1,4 @@
-import type { Item, ItemKind, Session, SessionState, Turn, TurnSource, TurnState } from '../../shared/contracts/journal';
+import type { Item, ItemKind, Session, SessionState, Turn, TurnSource, TurnState, TurnTokens } from '../../shared/contracts/journal';
 import { ok, refuse, type Outcome, type StoreCore } from './StoreCore';
 import { SESSION_TRANSITIONS, TURN_TRANSITIONS, isTerminal } from './transitions';
 import { FIRST_LINE_CHARS } from './migrations';
@@ -9,7 +9,8 @@ const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind,
   runner_json AS runnerJson, base_tree AS baseTree, created_at AS createdAt, updated_at AS updatedAt, done_at AS doneAt,
   first_line AS firstLine, first_at AS firstAt`;
 const TURN_COLUMNS = `id, session_id AS sessionId, ordinal, source, state, stop_reason AS stopReason,
-  created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, tree_before AS treeBefore, tree_after AS treeAfter`;
+  created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, tree_before AS treeBefore, tree_after AS treeAfter,
+  input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens, output_tokens AS outputTokens`;
 const ITEM_COLUMNS = `session_id AS sessionId, item_id AS itemId, turn_id AS turnId, ordinal, revision, kind,
   payload_json AS payloadJson, hidden, created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -205,6 +206,11 @@ export class JournalStore {
   /** Records how much text Relay sent to start a turn, and how much of it was the once-only preamble. Counts only. */
   setTurnSent(id: string, sentChars: number, preambleChars: number): void {
     this.core.run('UPDATE turns SET sent_chars = ?, preamble_chars = ? WHERE id = ?', sentChars, preambleChars, id);
+  }
+
+  /** Records what a reply cost in tokens, once it settled. Counts only; written once per turn. */
+  setTurnTokens(id: string, tokens: TurnTokens): void {
+    this.core.run('UPDATE turns SET input_tokens = ?, cache_read_tokens = ?, output_tokens = ? WHERE id = ?', tokens.input, tokens.cacheRead, tokens.output, id);
   }
 
   // Turns

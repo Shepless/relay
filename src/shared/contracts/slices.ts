@@ -132,8 +132,20 @@ export const sliceNowSchema = z.object({
 });
 export type SliceNow = z.infer<typeof sliceNowSchema>;
 
+/** Tokens spent, summed over replies: the input, the part of it read from cache, the output, and all three together. */
+export const tokenSumSchema = z.object({ input: z.number(), cacheRead: z.number(), output: z.number(), total: z.number() });
+export type TokenSum = z.infer<typeof tokenSumSchema>;
+
+/** What a slice's job spent in tokens, over every recorded reply of its agents, and of that its build and its check. */
+export const sliceTokensSchema = tokenSumSchema.extend({
+  byRole: z.object({ build: tokenSumSchema.optional(), review: tokenSumSchema.optional() }).optional(),
+});
+export type SliceTokens = z.infer<typeof sliceTokensSchema>;
+
 /** A slice as a screen shows it: its record, with the one line that says where it is now. */
 export const sliceViewSchema = sliceRecordSchema.extend({
+  /** What its job spent in tokens so far (`SliceRecords.tokens`): left out until a reply of its job recorded any. */
+  tokens: sliceTokensSchema.optional(),
   /** What is happening inside its state ("tests passed, being reviewed"), without the state's own word. Empty when there is nothing to add. */
   detail: z.string(),
   /** Which try of how many, once it is being built. */

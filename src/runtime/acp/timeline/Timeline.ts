@@ -107,6 +107,7 @@ export class Timeline {
           if (typeof known.used === 'number' && typeof known.size === 'number') {
             this.sink.context(known.used, known.size);
           }
+          this.sink.tokens?.(known);
           return;
         case 'user_message_chunk':
           return; // only sent when an old session is replayed; Relay records user messages itself

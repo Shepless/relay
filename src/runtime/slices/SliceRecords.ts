@@ -1,5 +1,5 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { Failure, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { Failure, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceTokens, SliceView, TokenSum } from '../../shared/contracts/slices';
 import { liveStep } from '../board/activity';
 import { sliceProgress } from '../board/progress';
 import { workChat } from '../board/workChat';
@@ -606,8 +606,42 @@ export class SliceRecords {
     return 'merge';
   }
 
+  /**
+   * What a slice's job spent in tokens: every recorded reply of the chats its tasks ran in, each counted once, for the
+   * task that chat was on when the reply began (a chat kept for a later task, its builder's for "what it does now",
+   * counts there). One query; `byRole` is its build and its check. Nothing while no reply of the job recorded any.
+   */
+  tokens(runId: string): SliceTokens | undefined {
+    const rows = this.deps.core.all<{ role: string; input: number; cacheRead: number; output: number }>(
+      `SELECT tasks.role AS role, SUM(COALESCE(turns.input_tokens, 0)) AS input, SUM(COALESCE(turns.cache_read_tokens, 0)) AS cacheRead, SUM(COALESCE(turns.output_tokens, 0)) AS output
+       FROM turns
+       JOIN dispatches ON dispatches.id = COALESCE(
+         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id AND d.created_at <= turns.created_at ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),
+         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id ORDER BY d.created_at, d.rowid LIMIT 1))
+       JOIN tasks ON tasks.id = dispatches.task_id
+       WHERE tasks.run_id = ? AND turns.session_id IN (SELECT d.session_id FROM dispatches d JOIN tasks t ON t.id = d.task_id WHERE t.run_id = ? AND d.session_id IS NOT NULL)
+         AND (turns.input_tokens IS NOT NULL OR turns.output_tokens IS NOT NULL)
+       GROUP BY tasks.role`,
+      runId,
+      runId,
+    );
+    if (!rows.length) {
+      return undefined;
+    }
+    const sum = (of: typeof rows): TokenSum => {
+      const input = of.reduce((n, row) => n + row.input, 0);
+      const cacheRead = of.reduce((n, row) => n + row.cacheRead, 0);
+      const output = of.reduce((n, row) => n + row.output, 0);
+      return { input, cacheRead, output, total: input + cacheRead + output };
+    };
+    const build = rows.filter((row) => row.role === 'build');
+    const review = rows.filter((row) => row.role === 'review');
+    return { ...sum(rows), byRole: { ...(build.length ? { build: sum(build) } : {}), ...(review.length ? { review: sum(review) } : {}) } };
+  }
+
   /** A record as a screen shows it. */
   view(record: SliceRecord): SliceView {
+    const tokens = record.runId ? this.tokens(record.runId) : undefined;
     const { store } = this.deps;
     const loop = record.runId ? this.loopOf(record.runId) : undefined;
     const phase = (loop?.config.progress as { phase?: string } | undefined)?.phase;
@@ -689,9 +723,10 @@ export class SliceRecords {
         sentBack: [],
         failure: state === 'failed' ? { owner: closed ? 'closed' : core.view.held?.again === 'replan' ? 'replan' : core.view.held?.declined ? 'declined' : null, branch: null, again: closed ? 'Building it again starts from its plan as it stands now, and puts up a new pull request.' : core.view.held?.again === 'replan' ? 'Lead writes a new plan for it first, then it is built and checked again. You are not asked to judge the code.' : core.view.held?.declined ? 'Building it again gives it back to its builder, told that you have read what it said. Putting it back to Planned removes its copy; it waits to be built from its plan.' : 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
         core: core.view,
+        ...(tokens ? { tokens } : {}),
       };
     }
-    return { ...record, ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}), live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
+    return { ...record, ...(tokens ? { tokens } : {}), ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}), live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
   }
 
   /**

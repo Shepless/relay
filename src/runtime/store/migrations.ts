@@ -884,4 +884,15 @@ CREATE INDEX IF NOT EXISTS dispatches_session ON dispatches (session_id);
 CREATE INDEX IF NOT EXISTS worktrees_run ON worktrees (run_id);
 `,
   },
+  {
+    // What each reply cost in tokens, as its AI tool reported it once the reply settled (`SessionManager`): the input,
+    // the part of it read from the tool's cache, and the output. Null where the tool reported nothing.
+    version: 68,
+    sql: '',
+    columns: [
+      { table: 'turns', name: 'input_tokens', type: 'INTEGER' },
+      { table: 'turns', name: 'cache_read_tokens', type: 'INTEGER' },
+      { table: 'turns', name: 'output_tokens', type: 'INTEGER' },
+    ],
+  },
 ];

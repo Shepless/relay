@@ -212,6 +212,10 @@ export class AcpAdapter implements RunnerAdapter {
     try {
       const response = await this.orGone(this.connection.prompt({ sessionId: this.runnerSessionId, prompt }));
       end = turnEndFromStopReason(response.stopReason, this.stopRequested);
+      const usage = (response as { usage?: unknown }).usage;
+      if (usage && end.state === 'ended') {
+        end = { ...end, usage };
+      }
     } catch (error) {
       // A dying runner's pipe closes a moment before its exit is seen; give the exit that moment
       await Promise.race([this.exited, timeout(300)]);

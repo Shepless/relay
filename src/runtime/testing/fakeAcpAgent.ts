@@ -26,7 +26,8 @@
  *   {"images": true}                       says `images: <sha256 of each picture's data, comma-separated>`
  *   {"folders": true}                      says the folders outside its working folder it was given
  *   {"unknown": true}                      sends an update of a kind Relay does not know
- *   {"context": {"used", "size"}}        reports how full the model's context is
+ *   {"context": {"used", "size", "usage"?}} reports how full the model's context is (and, with `usage`, its token counts)
+ *   {"usage": {...}}                       ends the turn with that `usage` on the prompt response (its token counts)
  *   {"notify": {"method", "params"}}      sends a notification outside the protocol proper (usage limits)
  *   {"relay": {"tool", "args", "save"}}    calls one of Relay's agent tools and says `<tool>: <result>`;
  *                                          "save" keeps the result's fields as $<save>.<field> for later steps
@@ -84,6 +85,7 @@ interface PromptRequest {
 }
 interface PromptResponse {
   stopReason: 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled';
+  usage?: Record<string, unknown>;
 }
 interface AgentConnection {
   sessionUpdate(params: { sessionId: string; update: Record<string, unknown> }): Promise<void>;
@@ -365,6 +367,7 @@ class FakeAgent {
     steps = steps.map((step) => fill(step) as Step);
 
     let stopReason: PromptResponse['stopReason'] = 'end_turn';
+    let usage: PromptResponse['usage'];
     /** Requests asked without waiting (`async`), each its outcome once it is answered. */
     const asking: Promise<string>[] = [];
     const outcomeOf = (response: { outcome: { outcome: string; optionId?: string } }) => (response.outcome.outcome === 'selected' ? String(response.outcome.optionId) : 'cancelled');
@@ -474,14 +477,16 @@ class FakeAgent {
       } else if (step.unknown) {
         await send({ sessionUpdate: 'session_info_update', title: 'A title Relay does not use yet' });
       } else if (step.context) {
-        await send({ sessionUpdate: 'usage_update', used: step.context.used, size: step.context.size });
+        await send({ sessionUpdate: 'usage_update', used: step.context.used, size: step.context.size, ...(step.context.usage ? { usage: step.context.usage } : {}) });
+      } else if (step.usage) {
+        usage = step.usage;
       } else if (step.notify) {
         await this.conn.extNotification(step.notify.method, step.notify.params ?? {});
       }
     }
     this.cancels.delete(sessionId);
     this.steers.delete(sessionId);
-    return { stopReason: cancelled ? 'cancelled' : stopReason };
+    return { stopReason: cancelled ? 'cancelled' : stopReason, ...(usage && !cancelled ? { usage } : {}) };
   }
 }
 

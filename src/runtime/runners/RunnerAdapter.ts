@@ -88,6 +88,8 @@ export interface TurnEnd {
   stopReason: string;
   /** For a failure: what went wrong, for the transcript. */
   error?: string;
+  /** The token counts the runner gave with the turn's end (ACP prompt response `usage`), kept as sent. */
+  usage?: unknown;
 }
 
 /** Where an adapter reports. Calls made while a turn runs belong to that turn. */
@@ -107,6 +109,8 @@ export interface SessionSink {
   options(options: RunnerOption[]): void;
   /** How full the model's context is, as the runner reports it. */
   context(used: number, size: number): void;
+  /** A runner's mid-turn usage report (ACP `usage_update`), kept as sent: token counts only where it carries any (the ACP schema's own has none). */
+  tokens?(usage: unknown): void;
 }
 
 export interface RunnerAdapter {
