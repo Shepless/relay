@@ -20,6 +20,8 @@ export const teamAgentSchema = z.object({
   effort: z.string().nullable(),
   mode: z.string().nullable(),
   fallbacks: z.array(z.string()),
+  /** The global model tier it runs on (`relay.modelTiers`) when set; absent or null: the step decides. */
+  tier: z.enum(['fast', 'standard', 'deep']).nullable().optional(),
   /** The agents it may give work to. */
   handoffs: z.array(z.string()),
   knowledge: z.array(z.string()),
@@ -55,7 +57,7 @@ export const EDIT_SCOPES = ['shared'] as const;
 export type EditScope = (typeof EDIT_SCOPES)[number];
 
 /** The keys of an agent file the editor edits, as text. Lists are comma separated. */
-export const EDIT_KEYS = ['description', 'icon', 'agent', 'model', 'effort', 'access', 'fallbacks', 'handoffs', 'knowledge', 'max-rounds', 'default', 'native-subagents'] as const;
+export const EDIT_KEYS = ['description', 'icon', 'agent', 'model', 'effort', 'access', 'fallbacks', 'tier', 'handoffs', 'knowledge', 'max-rounds', 'default', 'native-subagents'] as const;
 
 export const agentEditSchema = z.object({
   name: z.string(),

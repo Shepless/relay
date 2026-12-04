@@ -282,12 +282,45 @@
         "relay.knowledge.quickRunsOn": {
           "type": "string",
           "default": "",
-          "description": "What quick knowledge checks run on, as Tool/model@effort, for example \"Antigravity/gemini-4-hydrogen@low\". Empty: the fastest model Researcher lists, at low effort."
+          "description": "What quick knowledge checks run on, as Tool/model@effort, for example \"Antigravity/gemini-4-hydrogen@low\". Empty: the first model of the Fast tier (relay.modelTiers.fast) at its effort when it is set, else the fastest model Researcher lists, at low effort."
         },
         "relay.knowledge.deepRunsOn": {
           "type": "string",
           "default": "",
-          "description": "What deep knowledge research runs on, as Tool/model@effort, for example \"Claude Code/fable@high\". Empty: Researcher's own model, at high effort."
+          "description": "What deep knowledge research runs on, as Tool/model@effort, for example \"Claude Code/fable@high\". Empty: the first model of the Deep tier (relay.modelTiers.deep) at its effort when it is set, else Researcher's own model, at high effort."
+        },
+        "relay.modelTiers.fast": {
+          "type": "string",
+          "default": "",
+          "description": "The Fast model tier: an ordered list of Tool/model, comma separated, for example \"Claude Code/haiku, Antigravity/gemini-4-hydrogen\". Runs mechanical steps: Round 2 re-checks, quick evidence checks and knowledge checks. Empty with every tier empty: each agent runs on its own model and fallbacks."
+        },
+        "relay.modelTiers.standard": {
+          "type": "string",
+          "default": "",
+          "description": "The Standard model tier: an ordered list of Tool/model, comma separated. Runs normal builds and Round 1 Normal and UI checks."
+        },
+        "relay.modelTiers.deep": {
+          "type": "string",
+          "default": "",
+          "description": "The Deep model tier: an ordered list of Tool/model, comma separated. Runs Lead, Architect, Security and Risky checks."
+        },
+        "relay.modelTiers.fastEffort": {
+          "type": "string",
+          "default": "low",
+          "enum": ["low", "medium", "high"],
+          "description": "The effort the Fast tier runs at."
+        },
+        "relay.modelTiers.standardEffort": {
+          "type": "string",
+          "default": "medium",
+          "enum": ["low", "medium", "high"],
+          "description": "The effort the Standard tier runs at."
+        },
+        "relay.modelTiers.deepEffort": {
+          "type": "string",
+          "default": "high",
+          "enum": ["low", "medium", "high"],
+          "description": "The effort the Deep tier runs at."
         }
       }
     }

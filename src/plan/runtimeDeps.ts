@@ -21,6 +21,7 @@ import { appendNote, createArea } from '../team/Knowledge';
 import { fitKnowledge } from '../team/KnowledgeInjection';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
 import { blockingLimit, isFastTierModel, limitsFor, modelProviderOf, routeOrder, words } from '../team/ModelRouting';
+import { nextTierRoute, pickTierRoute, tierForStep, usesTiers } from '../team/ModelTiers';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { relayDir } from '../utils/RelayHome';
 import { workspaceFolders } from '../utils/Workspace';
@@ -154,7 +155,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
   const shipped = new Map(
     listBuiltinAgentStatuses(options.installRoot).map((status) => {
       const parsed = parseAgentDefinition(status.shippedText, status.sharedFile);
-      return [status.name, typeof parsed === 'string' ? undefined : { model: parsed.model, effort: parsed.effort }];
+      return [status.name, typeof parsed === 'string' ? undefined : { agent: parsed.agent, model: parsed.model, effort: parsed.effort, fallbacks: parsed.fallbacks }];
     }),
   );
   const ownModel = (agentName: string, model: string | undefined) => {
@@ -164,6 +165,19 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
   const ownEffort = (agentName: string, effort: string | undefined) => {
     const base = shipped.get(agentName);
     return !base || base.effort !== effort;
+  };
+  /**
+   * Whether the owner pinned an agent to its own route, so it keeps it over the global model tiers (unless its file
+   * names a `tier:` of its own): every agent of their own (not one Relay ships), and a built-in whose AI tool, model,
+   * effort or fallbacks differ from what Relay ships it with.
+   */
+  const pinned = (agentName: string, definition: { agent: string; model?: string; effort?: string; fallbacks: string[] }) => {
+    const base = shipped.get(agentName);
+    if (!base) {
+      return true;
+    }
+    const same = (a: string | undefined, b: string | undefined) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
+    return !same(base.agent, definition.agent) || !same(base.model, definition.model) || !same(base.effort, definition.effort) || !same(base.fallbacks.join('\n'), definition.fallbacks.join('\n'));
   };
   /** What the route picker needs to know about an agent: its options, the AI tools set up, and their usage. */
   const routeQuestion = (agentName: string) => {
@@ -365,6 +379,20 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         const built = builder && configOf(builder)?.definition;
         const builtOn = builder?.runner?.route as { runner: string; model?: string } | undefined;
         question.differFrom = builtOn ? { runner: builtOn.runner, model: builtOn.model } : built ? { runner: built.agent, model: built.model } : undefined;
+        // The global model tiers, when set and the agent is not pinned to its own: the step decides the tier, the
+        // tier's pool where it runs (quota first, another model family for a check), at the tier's effort
+        const tiers = settings.modelTiers?.();
+        if (usesTiers(tiers, definition, pinned(agentName, definition))) {
+          const { agent: _agent, ...rest } = question;
+          const asking = { ...rest, agentName };
+          const chosen = tierForStep({ agent: { name: agentName, tier: definition.tier, isDefault: definition.isDefault }, review: need.tier, round: need.round });
+          const firstOnTier = need.secondOpinion ? pickTierRoute(asking, tiers, chosen) : undefined;
+          const onTier = pickTierRoute({ ...asking, avoid: firstOnTier && { runner: firstOnTier.runner, model: firstOnTier.model } }, tiers, chosen);
+          if (onTier) {
+            return { ...onTier, runnerKind: kindOf(onTier.runner) };
+          }
+          // (an empty pool for this tier: the agent's own model and fallbacks, as before)
+        }
         // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
         const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
         const pick = pickRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } });
@@ -433,6 +461,18 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         // (a model the owner picked in the chat is what it is on now)
         const chosen = (session.runner?.chosen as { model?: string } | undefined)?.model;
         const current = on ? { runner: on.runner, model: on.model } : { runner: asked.definition.agent, model: asked.definition.model };
+        // (a chat on a tier's pool carries on in that pool; one on a route no pool holds, on the agent's own fallbacks)
+        const tiers = settings.modelTiers?.();
+        if (usesTiers(tiers, asked.definition, pinned(session.agentName, asked.definition))) {
+          const { agent: _agent, ...rest } = asked.question;
+          // (the pool the chat was started in is searched first: the need it was routed for is kept on it)
+          const need = session.runner?.routeNeed as { tier?: Tier; round?: number } | undefined;
+          const preferred = tierForStep({ agent: { name: session.agentName, tier: asked.definition.tier, isDefault: asked.definition.isDefault }, review: need?.tier, round: need?.round }).tier;
+          const onTier = nextTierRoute({ ...rest, agentName: session.agentName }, tiers, preferred, chosen ? { ...current, model: chosen } : current, tried);
+          if (onTier) {
+            return { ...onTier, runnerKind: asked.kindOf(onTier.runner) };
+          }
+        }
         const next = nextRoute(asked.question, chosen ? { ...current, model: chosen } : current, tried);
         return next && { ...next, runnerKind: asked.kindOf(next.runner) };
       },

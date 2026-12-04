@@ -20,6 +20,7 @@ import { relayDir } from '../utils/RelayHome';
  *   effort: high
  *   mode: plan                    # optional: the agent's own mode (default: auto, when it has one)                  # optional
  *   fallbacks: [gemini-4-argon]   # optional, tried in order on rate limits
+ *   tier: deep                    # optional: the global model tier it runs on (fast, standard, deep)
  *   handoffs: [Coder]             # optional, agents this one may hand off to
  *   max-rounds: 3                 # optional: hand-offs to the same agent per turn (default 3)
  *   read-only: true               # optional: may read but never change anything (enforced by Relay)
@@ -55,6 +56,11 @@ export interface AgentDefinition {
   /** The agent's mode (its own: Claude Code's auto / plan / ..., Antigravity's ...); default `auto` when offered. */
   mode?: string;
   fallbacks: string[];
+  /**
+   * The global model tier (`relay.modelTiers`) the agent runs on, when its file names one (`tier: deep`). Left out:
+   * the step decides (`tierForStep`), unless the owner pinned its own model or fallbacks.
+   */
+  tier?: 'fast' | 'standard' | 'deep';
   handoffs: string[];
   /** Knowledge areas it is given (`.relay/knowledge/<area>/`, a project's or the shared one). */
   knowledge: string[];
@@ -196,6 +202,12 @@ function accessOf(access: string | undefined, readOnly: boolean | undefined, bas
   return { access: level, readOnly: level === 'read' };
 }
 
+/** A tier as an agent file names it ("Deep", "fast"), or nothing for a word that is not one. */
+export function tierOf(value: string | undefined): AgentDefinition['tier'] {
+  const word = value?.trim().toLowerCase();
+  return word === 'fast' || word === 'standard' || word === 'deep' ? word : undefined;
+}
+
 /** A definition from a file's fields; `base` fills what the file leaves out (`extends:`). */
 function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentDefinition): AgentDefinition | string {
   const { meta, file } = raw;
@@ -220,6 +232,7 @@ function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentD
     effort: str('effort', base?.effort),
     mode: str('mode', base?.mode),
     fallbacks: has('fallbacks') ? parseList(meta.fallbacks) : base?.fallbacks ?? [],
+    tier: tierOf(str('tier')) ?? base?.tier,
     // Hand-offs add to the base's (an extension can only widen who the agent may ask)
     handoffs: [...new Set([...(base?.handoffs ?? []), ...parseList(meta.handoffs)])].filter(h => h !== name),
     // Knowledge adds to the base's too
@@ -321,7 +334,7 @@ function has(raw: RawAgentFile, key: string): boolean {
 }
 
 /** Front matter keys in the order agent files are written. */
-export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'agent', 'model', 'effort', 'access', 'mode', 'fallbacks', 'handoffs', 'knowledge',
+export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'agent', 'model', 'effort', 'access', 'mode', 'fallbacks', 'tier', 'handoffs', 'knowledge',
   'max-rounds', 'read-only', 'default', 'native-subagents'];
 
 /**

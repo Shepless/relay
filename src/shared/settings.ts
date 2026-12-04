@@ -22,7 +22,35 @@ export const DEFAULTS = {
   'knowledge.deepBelowUsagePercent': 70,
   'knowledge.quickRunsOn': '',
   'knowledge.deepRunsOn': '',
+  /** The three global model tiers (`ModelTiersConfig`): each an ordered list of "Tool/model", comma separated; empty: not set. */
+  'modelTiers.fast': '',
+  'modelTiers.standard': '',
+  'modelTiers.deep': '',
+  /** Each tier's default effort. */
+  'modelTiers.fastEffort': 'low',
+  'modelTiers.standardEffort': 'medium',
+  'modelTiers.deepEffort': 'high',
 } as const;
+
+/** The global model tiers, fastest first: what each step of the work runs on (`tierForStep`). */
+export const MODEL_TIERS = ['fast', 'standard', 'deep'] as const;
+export type ModelTier = (typeof MODEL_TIERS)[number];
+export const TIER_EFFORTS = ['low', 'medium', 'high'] as const;
+export type TierEffort = (typeof TIER_EFFORTS)[number];
+/** Each tier's ordered pool of "Tool/model" entries, and the effort each runs at. */
+export type ModelTiersConfig = Record<ModelTier, string[]> & { effort: Record<ModelTier, TierEffort> };
+
+/** A tier pool as written ("Claude Code/haiku, Antigravity/gemini-4-hydrogen"): its entries, in order, each once. */
+export function parseTierPool(text: unknown): string[] {
+  if (Array.isArray(text)) {
+    return parseTierPool(text.map(String).join(','));
+  }
+  if (typeof text !== 'string') {
+    return [];
+  }
+  const entries = text.split(',').map((entry) => entry.trim()).filter(Boolean);
+  return entries.filter((entry, index) => entries.findIndex((other) => other.toLowerCase() === entry.toLowerCase()) === index);
+}
 
 /** The AI tools Relay comes with (`relay.agents` when it isn't set). A test keeps it the same as VS Code shows. */
 export const DEFAULT_AGENTS: Record<string, { command: string; args: string[]; env: Record<string, string> }> = {"Claude Code": {"command": "npx", "args": ["@agentclientprotocol/claude-agent-acp@0.113.0"], "env": {}}, "Antigravity": {"command": "agy", "args": ["acp"], "env": {}}};
@@ -53,6 +81,12 @@ export const SETTING_LABELS: Record<SettingKey, string> = {
   'knowledge.deepBelowUsagePercent': 'the usage below which deep research may run (percent)',
   'knowledge.quickRunsOn': 'what quick knowledge checks run on',
   'knowledge.deepRunsOn': 'what deep knowledge research runs on',
+  'modelTiers.fast': 'the Fast model tier (in order)',
+  'modelTiers.standard': 'the Standard model tier (in order)',
+  'modelTiers.deep': 'the Deep model tier (in order)',
+  'modelTiers.fastEffort': 'the Fast tier\'s effort',
+  'modelTiers.standardEffort': 'the Standard tier\'s effort',
+  'modelTiers.deepEffort': 'the Deep tier\'s effort',
 };
 
 /**
@@ -70,7 +104,14 @@ export const SETTING_LIMITS: Partial<Record<SettingKey, { min: number; max: numb
   'knowledge.deepWhenShareFlagged': { min: 0.05, max: 1 },
   'knowledge.deepPerDay': { min: 0, max: 100, whole: true },
   'knowledge.deepBelowUsagePercent': { min: 1, max: 100 },
+  'modelTiers.fastEffort': { oneOf: TIER_EFFORTS },
+  'modelTiers.standardEffort': { oneOf: TIER_EFFORTS },
+  'modelTiers.deepEffort': { oneOf: TIER_EFFORTS },
 };
+
+/** The settings that hold a tier's pool, by tier. */
+export const TIER_POOL_KEYS: Record<ModelTier, SettingKey> = { fast: 'modelTiers.fast', standard: 'modelTiers.standard', deep: 'modelTiers.deep' };
+const TIER_EFFORT_KEYS: Record<ModelTier, SettingKey> = { fast: 'modelTiers.fastEffort', standard: 'modelTiers.standardEffort', deep: 'modelTiers.deepEffort' };
 
 const clamp = (value: number, low: number, high: number, fallback: number) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback);
 /** A number setting as read: inside its range (`SETTING_LIMITS`), or its default. */
@@ -112,7 +153,32 @@ export function readSettings(get: (key: SettingKey) => unknown) {
         deepBelowUsage: within('knowledge.deepBelowUsagePercent', setting('knowledge.deepBelowUsagePercent')),
       };
     },
-    quickRunsOn: () => setting('knowledge.quickRunsOn'),
-    deepRunsOn: () => setting('knowledge.deepRunsOn'),
+    /** What quick knowledge checks run on: the setting, else the first of the Fast tier at its effort, else Relay's usual (''). */
+    quickRunsOn: () => setting('knowledge.quickRunsOn') || tierRunsOn('fast'),
+    /** What deep knowledge research runs on: the setting, else the first of the Deep tier at its effort, else Relay's usual (''). */
+    deepRunsOn: () => setting('knowledge.deepRunsOn') || tierRunsOn('deep'),
+    /** The global model tiers, or nothing while no tier has a pool (then every agent runs on its own model and fallbacks). */
+    modelTiers,
   };
+  function modelTiers(): ModelTiersConfig | undefined {
+    const pools = Object.fromEntries(MODEL_TIERS.map((tier) => [tier, parseTierPool(setting(TIER_POOL_KEYS[tier]))])) as Record<ModelTier, string[]>;
+    if (!MODEL_TIERS.some((tier) => pools[tier].length)) {
+      return undefined;
+    }
+    const effortOf = (tier: ModelTier): TierEffort => {
+      const value = String(setting(TIER_EFFORT_KEYS[tier]) ?? '').toLowerCase();
+      return (TIER_EFFORTS as readonly string[]).includes(value) ? (value as TierEffort) : (DEFAULTS[TIER_EFFORT_KEYS[tier]] as TierEffort);
+    };
+    return { ...pools, effort: { fast: effortOf('fast'), standard: effortOf('standard'), deep: effortOf('deep') } };
+  }
+  /**
+   * The head of a tier's pool, as knowledge upkeep names what it runs on ("Tool/model@effort"). Only the first entry
+   * is taken: knowledge checks do not fail over inside the pool or look at quota, and when that entry's AI tool is not
+   * set up they run on Researcher's usual choice.
+   */
+  function tierRunsOn(tier: ModelTier): string {
+    const tiers = modelTiers();
+    const first = tiers?.[tier][0];
+    return first && first.includes('/') ? `${first}@${tiers.effort[tier]}` : '';
+  }
 }

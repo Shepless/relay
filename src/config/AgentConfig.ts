@@ -91,7 +91,7 @@ function buildAgentConfigs(definitions: Map<string, AgentDefinition>): Record<st
       if (runner === def.agent) { continue; }
       agents[variantName(def.name, runner)] = {
         ...base, displayName: def.name,
-        definition: { ...def, agent: runner, model: undefined, effort: undefined, fallbacks: [], isDefault: false, variantOf: def.name },
+        definition: { ...def, agent: runner, model: undefined, effort: undefined, fallbacks: [], tier: undefined, isDefault: false, variantOf: def.name },
       };
     }
   }

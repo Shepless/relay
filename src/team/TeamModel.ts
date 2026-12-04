@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { EDIT_KEYS, type AgentEdit, type AgentSave, type AgentSource, type EditScope, type Team, type TeamAgent } from '../shared/contracts/team';
-import { ACCESS_WORDS, AGENT_FILE_KEYS, agentFileText, loadAgentDefinitions, parseList, readRaw, unquote, type AgentDefinition, type RawAgentFile } from './AgentDefinitions';
+import { ACCESS_WORDS, AGENT_FILE_KEYS, agentFileText, loadAgentDefinitions, parseList, readRaw, tierOf, unquote, type AgentDefinition, type RawAgentFile } from './AgentDefinitions';
 
 /**
  * The team behind the Team tab and the agent editor: read from the global agent files (`~/.relay/agents`),
@@ -60,6 +60,7 @@ export function buildTeam(places: TeamPlaces): Team {
       effort: definition.effort ?? null,
       mode: definition.mode ?? null,
       fallbacks: definition.fallbacks,
+      tier: definition.tier ?? null,
       handoffs: definition.handoffs,
       knowledge: definition.knowledge,
       maxRounds: definition.maxRounds,
@@ -190,6 +191,17 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
   }
   if (values.agent && !places.runners.includes(values.agent)) {
     return `"${values.agent}" is not an AI tool that is set up (${places.runners.join(', ')}).`;
+  }
+  if (values.tier && !tierOf(values.tier)) {
+    // (a word the file already held, which reads as no tier, is dropped rather than refusing a save that did not touch it)
+    if (found.raw && unquote(found.raw.meta.tier ?? '') === values.tier) {
+      values.tier = '';
+    } else {
+      return 'The model tier is one of: fast, standard, deep.';
+    }
+  }
+  if (values.tier) {
+    values.tier = tierOf(values.tier) as string;
   }
   if (values['max-rounds'] && !/^[1-9]\d?$/.test(values['max-rounds'])) {
     return 'The number of tries is a whole number from 1 to 99.';

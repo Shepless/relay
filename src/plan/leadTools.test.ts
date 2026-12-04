@@ -12,7 +12,14 @@ import { TestWorld } from '../runtime/testing/harness';
 import type { Item, Session } from '../shared/contracts/journal';
 import type { AgentEdit, AgentSave } from '../shared/contracts/team';
 import { CHANGED_NOTICE, changeSaid } from '../shared/relayChanged';
-import { readSettings } from '../shared/settings';
+import { DEFAULTS, readSettings } from '../shared/settings';
+import { agentFileText, parseAgentDefinition } from '../team/AgentDefinitions';
+import { invalidateAgentConfigs } from '../config/AgentConfig';
+import { buildTeam, readAgentForEdit, removeAgent, saveAgent } from '../team/TeamModel';
+import { useWorkspace } from '../utils/Workspace';
+import * as os from 'node:os';
+import { runtimeDeps } from './runtimeDeps';
+import { modelTiersSuite } from '../team/ModelTiers.test';
 import { linksOf } from '../shared/touched';
 import { agentTools, type LeadSettings } from './agentTools';
 import { createPlan, planScopeLines, sliceScopeWarnings, type PlanEnv } from './PlanService';
@@ -409,6 +416,46 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.equal(off.isError, false, off.text);
     assert.deepEqual([runtime.newCore.on(repo), core], [false, [false]]);
     assert.deepEqual(lines().slice(-5), ['Lead set releasing by itself to on.', 'Lead set Coder\'s model to opus.', 'Lead set Coder\'s fallbacks to Antigravity/gemini-4-argon, Claude Code/opus.', 'Lead set Coder\'s access to read-only.', 'Lead set Relay\'s new core to off.']);
+    // The global model tiers: each pool an ordered list of set-up AI tools and models, each effort one of its words
+    written.length = 0;
+    assert.match((await call('project_setting_set', { setting: 'modelTiers.fast', value: 'Codex/gpt-6-mini' })).text, /^Refused: "Codex\/gpt-6-mini" is not an AI tool and a model this computer has set up/);
+    assert.deepEqual(await call('project_setting_set', { setting: 'modelTiers.fast', value: 'haiku' }), { text: 'Refused: each of modelTiers.fast is an AI tool and a model, as "Claude Code/haiku", not "haiku"', isError: true });
+    assert.deepEqual(await call('project_setting_set', { setting: 'modelTiers.deepEffort', value: 'max' }), { text: 'Refused: modelTiers.deepEffort is one of low, medium, high, not "max"', isError: true });
+    assert.equal((await call('project_setting_set', { setting: 'modelTiers.fast', value: 'Claude Code/haiku,  Antigravity/gemini-4-hydrogen, Claude Code/haiku' })).isError, false);
+    assert.equal((await call('project_setting_set', { setting: 'modelTiers.deepEffort', value: 'medium' })).isError, false);
+    assert.equal((await call('project_setting_set', { setting: 'modelTiers.standard', value: 'none' })).isError, false);
+    assert.deepEqual(written, [{ key: 'modelTiers.fast', value: 'Claude Code/haiku, Antigravity/gemini-4-hydrogen' }, { key: 'modelTiers.deepEffort', value: 'medium' }, { key: 'modelTiers.standard', value: '' }]);
+    assert.deepEqual(lines().slice(-3), ['Lead set the Fast model tier (in order) to Claude Code/haiku, Antigravity/gemini-4-hydrogen.', 'Lead set the Deep tier\'s effort to medium.', 'Lead set the Standard model tier (in order) to Relay\'s usual choice.']);
+  });
+
+  test('agent_save and agent_read: an agent\'s model tier is set and shown, a word that is not one refused, and "none" clears it', async () => {
+    await start();
+    const places = { relay: path.join(world.dir, 'relay-team'), runners: ['Claude Code', 'Antigravity'], builtins: [] };
+    const real: LeadSettings['team'] = {
+      get: () => buildTeam(places),
+      read: (name, scope) => {
+        const edit = readAgentForEdit(places, name, scope);
+        return typeof edit === 'string' ? { problem: edit } : { problem: null, edit };
+      },
+      save: (save) => {
+        const done = saveAgent(places, save);
+        return { problem: typeof done === 'string' ? done : null };
+      },
+      remove: (name, scope) => {
+        const done = removeAgent(places, name, scope);
+        return { problem: typeof done === 'string' ? done : null };
+      },
+    };
+    runtime.relayActions = agentTools(runtime, plan, () => repo, undefined, undefined, async () => null, { write: async () => undefined, team: real, runners: () => ['Claude Code', 'Antigravity'] });
+    const made = await call('agent_save', { name: 'Scout', new: true, runs_on: 'Claude Code', model: 'opus', tier: 'Deep', instructions: 'Look around.' });
+    assert.equal(made.isError, false, made.text);
+    assert.match((await call('agent_read', { name: 'Scout' })).text, /^- Scout: every project\. Runs on Claude Code · opus; access Relay's own; tier deep\./);
+    assert.match((await call('agent_read', {})).text, /\n- Scout: every project\. Runs on Claude Code · opus; access Relay's own; tier deep\./);
+    assert.deepEqual(await call('agent_save', { name: 'Scout', tier: 'turbo' }), { text: 'Refused: the model tier is fast, standard or deep, or none to clear it, not "turbo"', isError: true });
+    assert.equal((await call('agent_save', { name: 'Scout', tier: 'none' })).isError, false);
+    const read = (await call('agent_read', { name: 'Scout' })).text;
+    assert.match(read, /^- Scout: every project\. Runs on Claude Code · opus; access Relay's own\./);
+    assert.doesNotMatch(read, /tier/);
   });
 
   test('backup_restore: a card to the owner; nothing is restored until they click "Restore it", which restores through the Run page\'s own path with a fresh backup first', async () => {
@@ -545,5 +592,167 @@ suite('Slice scope warnings: files a plan names outside its lanes, and slices to
   test('the agent in charge is told to keep slices small and to put callers and tests in lanes before saving', () => {
     assert.match(LEAD_TOOLS_NOTE, /keep each small and single-purpose \(one page or one subsystem/);
     assert.match(LEAD_TOOLS_NOTE, /callers, consumers and tests of what it changes and put them in its lanes/);
+  });
+});
+
+// (the pure rules of the tiers: src/team/ModelTiers.test.ts)
+modelTiersSuite();
+
+suite('Global model tiers: settings and agent files', () => {
+  test('settings: the tiers persist as three ordered pools with their efforts, read back cleaned; unset, there are none', () => {
+    assert.deepEqual([DEFAULTS['modelTiers.fast'], DEFAULTS['modelTiers.standard'], DEFAULTS['modelTiers.deep'], DEFAULTS['modelTiers.fastEffort'], DEFAULTS['modelTiers.standardEffort'], DEFAULTS['modelTiers.deepEffort']], ['', '', '', 'low', 'medium', 'high']);
+    assert.equal(readSettings(() => undefined).modelTiers(), undefined);
+    const stored: Record<string, unknown> = { 'modelTiers.fast': ' Claude Code/haiku, , claude code/HAIKU, Antigravity/gemini-4-hydrogen ', 'modelTiers.deep': 'Claude Code/fable', 'modelTiers.deepEffort': 'HIGH', 'modelTiers.fastEffort': 'turbo' };
+    const read = readSettings((key) => stored[key]);
+    assert.deepEqual(read.modelTiers(), { fast: ['Claude Code/haiku', 'Antigravity/gemini-4-hydrogen'], standard: [], deep: ['Claude Code/fable'], effort: { fast: 'low', standard: 'medium', deep: 'high' } });
+    // (quick and deep knowledge checks run on the Fast and Deep tiers when their own settings are empty)
+    assert.deepEqual([read.quickRunsOn(), read.deepRunsOn()], ['Claude Code/haiku@low', 'Claude Code/fable@high']);
+    stored['knowledge.quickRunsOn'] = 'Antigravity/gemini-4-hydrogen@medium';
+    assert.equal(read.quickRunsOn(), 'Antigravity/gemini-4-hydrogen@medium');
+    assert.deepEqual([readSettings(() => undefined).quickRunsOn(), readSettings(() => undefined).deepRunsOn()], ['', '']);
+  });
+
+  test('Lead is told the six tier keys and their form in project_setting_set, and agent_save takes a tier', () => {
+    const tool = TOOLS.find((one) => one.name === 'project_setting_set');
+    for (const key of ['modelTiers.fast', 'modelTiers.standard', 'modelTiers.deep', 'modelTiers.fastEffort', 'modelTiers.standardEffort', 'modelTiers.deepEffort']) {
+      assert.ok(tool?.description.includes(key), `${key} is not named`);
+    }
+    assert.match(tool?.description ?? '', /"Claude Code\/haiku, Antigravity\/gemini-4-hydrogen", or "none" to empty the pool\) and modelTiers\.fastEffort, modelTiers\.standardEffort and modelTiers\.deepEffort \(low, medium, high\)/);
+    assert.ok('tier' in (TOOLS.find((one) => one.name === 'agent_save')?.input.shape ?? {}));
+  });
+
+  test('agents: an optional tier beside the agent\'s own model and fallbacks, parsed, inherited and written back', () => {
+    const plain = parseAgentDefinition('---\nname: Coder\nagent: Claude Code\nmodel: opus\nfallbacks: [Antigravity/gemini-4-argon]\n---\nBuild.', 'Coder.agent.md');
+    assert.ok(typeof plain !== 'string');
+    assert.deepEqual([plain.tier, plain.model, plain.fallbacks], [undefined, 'opus', ['Antigravity/gemini-4-argon']]);
+    const tiered = parseAgentDefinition('---\nname: Scout\nagent: Claude Code\ntier: Deep\n---\nLook.', 'Scout.agent.md');
+    assert.ok(typeof tiered !== 'string');
+    assert.equal(tiered.tier, 'deep');
+    const wrong = parseAgentDefinition('---\nname: Scout\nagent: Claude Code\ntier: turbo\n---\nLook.', 'Scout.agent.md');
+    assert.ok(typeof wrong !== 'string');
+    assert.equal(wrong.tier, undefined);
+    assert.match(agentFileText({ name: 'Scout', agent: 'Claude Code', model: 'opus', tier: 'fast', handoffs: ['Coder'] }, 'Look.'), /^---\nname: Scout\nagent: Claude Code\nmodel: opus\ntier: fast\nhandoffs: \[Coder\]\n---/);
+  });
+
+});
+
+suite('Global model tiers, wired: where runtimeDeps starts and carries on a chat, with the tiers set', () => {
+  const repoRoot = fs.existsSync(path.join(process.cwd(), 'resources', 'team-defaults')) ? process.cwd() : path.resolve(__dirname, '..', '..');
+  let tmp: string;
+  let relayHome: string;
+  let prevRelayHome: string | undefined;
+  const shipped = (name: string) => fs.readFileSync(path.join(repoRoot, 'resources', 'team-defaults', `${name}.agent.md`), 'utf8');
+  /** An agent file: a built-in as Relay ships it with some lines changed, or one of the owner's own. */
+  const writeAgent = (name: string, text: string) => {
+    fs.mkdirSync(path.join(relayHome, 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(relayHome, 'agents', `${name}.agent.md`), text);
+    invalidateAgentConfigs();
+  };
+  const changed = (name: string, line: RegExp, to: string) => writeAgent(name, shipped(name).replace(line, to));
+  const stored: Record<string, unknown> = {};
+  const makeDeps = () => {
+    useWorkspace({ folders: () => [tmp], setting: (key) => (key === 'agents' ? { 'Claude Code': { command: 'claude' }, Antigravity: { command: 'agy' } } : undefined), onSettingsChange: () => () => undefined, onFoldersChange: () => () => undefined });
+    invalidateAgentConfigs();
+    const fakeRuntime = { usage: { list: () => [] }, journal: { getSession: () => undefined } } as unknown as Runtime;
+    return runtimeDeps({ storePath: path.join(tmp, 'relay.db'), log: { info: () => undefined, warn: () => undefined }, version: '0.0.0', installRoot: repoRoot, settings: readSettings((key) => stored[key]) }, () => fakeRuntime);
+  };
+  const on = (route: { runner: string; model?: string; effort?: string } | undefined) => route && [route.runner, route.model, route.effort];
+  setup(() => {
+    prevRelayHome = process.env.RELAY_HOME;
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-tiers-')));
+    relayHome = path.join(tmp, 'relay-home');
+    process.env.RELAY_HOME = relayHome;
+    for (const key of Object.keys(stored)) {
+      delete stored[key];
+    }
+    Object.assign(stored, {
+      'modelTiers.fast': 'Claude Code/haiku, Antigravity/gemini-4-hydrogen',
+      'modelTiers.standard': 'Antigravity/gemini-4-argon, Claude Code/opus',
+      'modelTiers.deep': 'Claude Code/fable, Antigravity/gemini-4-carbon',
+      'modelTiers.standardEffort': 'low',
+    });
+    for (const name of ['Coder', 'Reviewer', 'Architect', 'Lead']) {
+      writeAgent(name, shipped(name));
+    }
+  });
+  teardown(() => {
+    useWorkspace(undefined);
+    invalidateAgentConfigs();
+    if (prevRelayHome === undefined) {
+      delete process.env.RELAY_HOME;
+    } else {
+      process.env.RELAY_HOME = prevRelayHome;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test('unchanged built-ins run on their step\'s pool at the tier\'s effort; an empty pool falls back to the agent\'s own routing', () => {
+    const deps = makeDeps();
+    assert.deepEqual(on(deps.routeFor?.('Coder', {})), ['Antigravity', 'gemini-4-argon', 'low'], 'a build: Standard');
+    assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'normal', round: 1 })), ['Antigravity', 'gemini-4-argon', 'low'], 'a Round 1 Normal check: Standard');
+    assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'risky', round: 1 })), ['Claude Code', 'fable', 'high'], 'a Risky check: Deep');
+    assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'normal', round: 2 })), ['Claude Code', 'haiku', 'low'], 'a Round 2 re-check: Fast');
+    assert.deepEqual(on(deps.routeFor?.('Architect', {})), ['Claude Code', 'fable', 'high'], 'Architect: Deep');
+    assert.match(deps.routeFor?.('Architect', {})?.why ?? '', /from the Deep tier \(Architect's role\), at high effort\.$/);
+    // (no Standard pool: a build runs on the agent's own model, as before the tiers)
+    stored['modelTiers.standard'] = '';
+    assert.equal(deps.routeFor?.('Coder', {}), undefined);
+  });
+
+  test('a built-in the owner changed (AI tool, model, effort or fallbacks) and the owner\'s own agents keep their own route; a tier: in the file wins over the pin', () => {
+    const deps = makeDeps();
+    changed('Coder', /^model: .*$/m, 'model: sonnet');
+    assert.equal(deps.routeFor?.('Coder', {}), undefined, 'a changed model');
+    changed('Coder', /^fallbacks: .*$/m, 'fallbacks: [Claude Code/haiku]');
+    assert.equal(deps.routeFor?.('Coder', {}), undefined, 'changed fallbacks');
+    changed('Coder', /^effort: .*$/m, 'effort: high');
+    assert.equal(deps.routeFor?.('Coder', {}), undefined, 'a changed effort');
+    changed('Reviewer', /^agent: .*$/m, 'agent: Claude Code');
+    assert.equal(deps.routeFor?.('Reviewer', { tier: 'normal', round: 1 }), undefined, 'another AI tool');
+    writeAgent('Helper', '---\nname: Helper\nagent: Antigravity\n---\nHelp.\n');
+    assert.equal(deps.routeFor?.('Helper', {}), undefined, 'the owner\'s own agent, naming only its tool');
+    writeAgent('Helper', '---\nname: Helper\nagent: Antigravity\nmodel: gemini-4-carbon\n---\nHelp.\n');
+    assert.equal(deps.routeFor?.('Helper', {}), undefined, 'the owner\'s own agent, naming a model');
+    writeAgent('Helper', '---\nname: Helper\nagent: Antigravity\nmodel: gemini-4-carbon\ntier: fast\n---\nHelp.\n');
+    assert.deepEqual(on(deps.routeFor?.('Helper', {})), ['Claude Code', 'haiku', 'low']);
+    changed('Coder', /^model: .*$/m, 'model: sonnet\ntier: deep');
+    assert.deepEqual(on(deps.routeFor?.('Coder', {})), ['Claude Code', 'fable', 'high']);
+    // Unset tiers: every agent routes as before
+    for (const key of ['modelTiers.fast', 'modelTiers.standard', 'modelTiers.deep']) {
+      stored[key] = '';
+    }
+    assert.equal(deps.routeFor?.('Coder', {}), undefined);
+  });
+
+  test('a chat cut off by a limit carries on in its pool; a pinned agent on its own fallbacks', () => {
+    const deps = makeDeps();
+    const session = (agentName: string, route: { runner: string; model?: string }) => ({ agentName, runner: { route } }) as unknown as Session;
+    assert.deepEqual(on(deps.nextRouteFor?.(session('Coder', { runner: 'Antigravity', model: 'gemini-4-argon' }))), ['Claude Code', 'opus', 'low']);
+    changed('Coder', /^model: .*$/m, 'model: sonnet');
+    assert.deepEqual(on(deps.nextRouteFor?.(session('Coder', { runner: 'Claude Code', model: 'sonnet' }))), ['Antigravity', 'gemini-4-argon', undefined]);
+    // A route in two pools: the chat carries on in the pool it was started in (its kept need), at that pool's effort
+    stored['modelTiers.deep'] = 'Claude Code/fable, Antigravity/gemini-4-argon';
+    const argon = { runner: 'Antigravity', model: 'gemini-4-argon' };
+    const reviewing = (routeNeed: Record<string, unknown> | undefined) => ({ agentName: 'Reviewer', runner: { route: argon, ...(routeNeed ? { routeNeed } : {}) } }) as unknown as Session;
+    assert.deepEqual(on(deps.nextRouteFor?.(reviewing({ tier: 'risky', round: 1 }))), ['Claude Code', 'fable', 'high'], 'a Risky check stays in Deep');
+    assert.deepEqual(on(deps.nextRouteFor?.(reviewing({ tier: 'normal', round: 1 }))), ['Claude Code', 'opus', 'low'], 'a Normal check stays in Standard');
+  });
+
+  test('saveAgent: a tier is refused when it is not one, written in its own word, and read back', () => {
+    const places = { relay: relayHome, runners: ['Claude Code', 'Antigravity'], builtins: [] };
+    assert.equal(saveAgent(places, { name: 'Scout', scope: 'shared', values: { agent: 'Claude Code', tier: 'turbo' }, instructions: 'Look.', isNew: true }), 'The model tier is one of: fast, standard, deep.');
+    const saved = saveAgent(places, { name: 'Scout', scope: 'shared', values: { agent: 'Claude Code', tier: 'Deep' }, instructions: 'Look.', isNew: true });
+    assert.ok(typeof saved !== 'string', String(saved));
+    assert.match(fs.readFileSync(saved.file, 'utf8'), /\ntier: deep\n/);
+    assert.equal(buildTeam(places).agents.find((agent) => agent.name === 'Scout')?.tier, 'deep');
+    // A word that is not a tier, written by hand, reads as no tier and does not stop a save of something else
+    fs.writeFileSync(saved.file, fs.readFileSync(saved.file, 'utf8').replace('tier: deep', 'tier: turbo'));
+    const edit = readAgentForEdit(places, 'Scout');
+    assert.ok(typeof edit !== 'string');
+    assert.equal(buildTeam(places).agents.find((agent) => agent.name === 'Scout')?.tier, null);
+    const again = saveAgent(places, { name: 'Scout', scope: 'shared', values: { ...edit.own, model: 'opus' }, instructions: 'Look.' });
+    assert.ok(typeof again !== 'string', String(again));
+    assert.doesNotMatch(fs.readFileSync(again.file, 'utf8'), /tier:/);
+    assert.equal(saveAgent(places, { name: 'Scout', scope: 'shared', values: { ...edit.own, tier: 'warp' }, instructions: 'Look.' }), 'The model tier is one of: fast, standard, deep.');
   });
 });

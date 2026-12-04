@@ -12,7 +12,7 @@ import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayCha
 import * as nodePath from 'node:path';
 import type { createPlan } from './PlanService';
 import { cardWaits, fallbacksProblem, leadActions, type LeadParts } from './leadActions';
-import { DEFAULTS, SETTING_LABELS, SETTING_LIMITS, type SettingKey } from '../shared/settings';
+import { DEFAULTS, parseTierPool, SETTING_LABELS, SETTING_LIMITS, TIER_POOL_KEYS, type SettingKey } from '../shared/settings';
 import { THEMES } from '../shared/contracts/webviewProtocol';
 
 /**
@@ -722,6 +722,14 @@ export function agentTools(
           // (what knowledge upkeep runs on: an AI tool, and a model; "usual" for Relay's own choice)
           if (!words && /^(usual|default|none)$/i.test(text)) {
             next = '';
+          } else if ((Object.values(TIER_POOL_KEYS) as string[]).includes(key)) {
+            // (a model tier's pool: an ordered list, each an AI tool that is set up and a model)
+            const entries = parseTierPool(text);
+            const problem = entries.find((entry) => !entry.includes('/')) ? `each of ${input.setting} is an AI tool and a model, as "Claude Code/haiku", not "${entries.find((entry) => !entry.includes('/'))}"` : fallbacksProblem(entries, settings.runners?.());
+            if (problem) {
+              return refused(problem);
+            }
+            next = entries.join(', ');
           } else {
             const problem = words ? null : fallbacksProblem([text], settings.runners?.());
             if (problem) {
