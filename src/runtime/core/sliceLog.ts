@@ -253,7 +253,7 @@ export function openSteps(events: readonly LogEvent[]): LogEvent<'agent_started'
 export function restartsOf(events: readonly LogEvent[], role: AgentRole, key?: string): number {
   let n = 0;
   for (const event of of(goOf(events), 'agent_ended').filter((one) => one.data.role === role && (key === undefined || one.data.key === key)).reverse()) {
-    if (event.data.ok || event.data.why === 'no_verdict') {
+    if (event.data.ok || event.data.why === 'no_verdict' || event.data.why === 'reported_failed' || event.data.why === 'declined') {
       break;
     }
     n++;
@@ -943,8 +943,8 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
         break;
       }
       case 'agent_ended': {
-        // (a builder that did not build it on purpose says so in a note of its own, with its words)
-        if (event.data.why === 'declined') {
+        // (a builder that did not build it on purpose, or reported a failure, says so in a note of its own, with its words)
+        if (event.data.why === 'declined' || event.data.why === 'reported_failed') {
           break;
         }
         const took = startedAt.has(event.data.taskId) ? at - (startedAt.get(event.data.taskId) as number) : null;
@@ -1260,7 +1260,7 @@ export function copyLine(copy: LogData['copy']): string {
 const lasted = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.round(ms / 60_000)} min`);
 /** Why an agent did not finish, in plain words. */
 function plainWhy(why: string | undefined): string {
-  return why === 'out_of_usage' ? 'it ran out of usage' : why === 'silent' ? 'it had stopped doing anything in the middle of its reply' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'stopped' ? 'it was stopped' : why === 'gone' ? 'its AI tool went away' : 'its reply failed';
+  return why === 'out_of_usage' ? 'it ran out of usage' : why === 'silent' ? 'it had stopped doing anything in the middle of its reply' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'stopped' ? 'it was stopped' : why === 'gone' ? 'its AI tool went away' : why === 'reported_failed' ? 'it reported a failure' : 'its reply failed';
 }
 
 // ---- The table ------------------------------------------------------------------------------------

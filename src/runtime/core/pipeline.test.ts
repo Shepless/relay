@@ -9,7 +9,7 @@ import type { Runtime } from '../Runtime';
 import { TestWorld } from '../testing/harness';
 import { LocalTestSlots, runsAtOnce, SlotQueue } from './testSlots';
 import { serviceDown } from '../product/ProductRuns';
-import { activityOfLog, checkQuestion, isWait, plainSentence, afterChanges, afterNoChange, afterTestsFailed, approvedOf, heldOf, milestoneAllMerged, nextAsk, noVerdictIs, outcomeOf, progressOf, proofOf, reviewOf, shownAs, stateOf, timesOf, triesOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
+import { activityOfLog, checkQuestion, isWait, plainSentence, afterChanges, afterNoChange, afterTestsFailed, approvedOf, heldOf, milestoneAllMerged, nextAsk, noVerdictIs, outcomeOf, progressOf, proofOf, restartsOf, reviewOf, shownAs, stateOf, timesOf, triesOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
 
 async function waitFor(what: string, check: () => boolean, ms = 30000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -90,6 +90,8 @@ suite('The new core: a slice read from its event list (pure rules)', () => {
     assert.equal(outcomeOf(['approve', 'approve_with_fixes']), 'fixes');
     assert.equal(outcomeOf(['approve', 'changes_needed', 'approve_with_fixes']), 'changes');
     assert.equal(outcomeOf(['approve']), 'approve');
+    assert.equal(restartsOf(list(begun, ['agent_ended', { role: 'build', step: 'build#1', taskId: 't1', agent: 'Coder', ok: false, why: 'reported_failed' }], ['agent_ended', { role: 'build', step: 'build#2', taskId: 't2', agent: 'Coder', ok: false, why: 'interrupted' }]), 'build'), 1, 'reported_failed breaks consecutive crash count');
+    assert.equal(restartsOf(list(begun, ['agent_ended', { role: 'build', step: 'build#1', taskId: 't1', agent: 'Coder', ok: false, why: 'declined' }], ['agent_ended', { role: 'build', step: 'build#2', taskId: 't2', agent: 'Coder', ok: false, why: 'interrupted' }]), 'build'), 1, 'declined breaks consecutive crash count');
   });
 
   test('its proof line, its times, its progress line and its Activity all come from the same list', () => {
@@ -1126,5 +1128,203 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(await runtime.pipeline.putBack(sid), null);
     assert.equal(runtime.newCoreToggleProblem(repo, false), undefined, 'allows disabling once put back to planned');
     assert.equal(runtime.sliceRecords.byId(sid)?.state as string, 'planned');
+  });
+
+  test('declined only triggers on an initial build with zero diff; an initial build that already modified files or whose diff fails holds non-destructively', async () => {
+    // 1. Genuine unbuilt initial decline (0 diff) -> declined: true with Put it back to Planned / Build it again
+    world.agents.Coder.onDispatch = steps({
+      relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: 'Not built, on purpose: missing API credentials. Ask the owner first.' } },
+    });
+    await startOn();
+    await build();
+    await held('owner');
+    assert.equal(events().filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended').at(-1)?.data.why, 'declined');
+    assert.equal(heldOf(events())?.declined, true);
+    assert.deepEqual((questions()[0].payload.options as { label: string }[]).map((option) => option.label), ['Put it back to Planned', 'Build it again']);
+    assert.equal(await runtime.pipeline.putBack(record()?.id as string), null);
+
+    // 2. Initial build that already changed files before reporting failed -> never declined, keeps work, full multi-sentence summary
+    const OTHER = '.relay/milestones/m1/02-other.md';
+    const count = marker('partial-count');
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'a.txt', text: 'partial work\n' }, nth: { file: count, is: [1] }, unless: NOT_ASKED },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: 'Blocked halfway through parsing. Second sentence: missing fixture schema prevents finishing validation.' } }, nth: { file: count, is: [1] }, unless: NOT_ASKED },
+      { write: { path: 'a.txt', text: 'finished work\n' }, nth: { file: count, is: [2] }, unless: NOT_ASKED },
+      { say: 'The parser finishes reading files.', only: NOT_ASKED },
+    );
+    await build(OTHER);
+    await held('owner', OTHER);
+    const heldEvent = heldOf(events(OTHER));
+    assert.equal(heldEvent?.declined, undefined);
+    assert.equal(events(OTHER).filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended').at(-1)?.data.why, 'reported_failed');
+    assert.doesNotMatch(heldEvent?.text ?? '', /did not build/i);
+    assert.match(heldEvent?.text ?? '', /Blocked halfway through parsing\. Second sentence: missing fixture schema prevents finishing validation/);
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(record(OTHER)?.runId as string)?.worktreeId as string);
+    assert.equal(fs.readFileSync(path.join(copy?.path as string, 'a.txt'), 'utf8'), 'partial work\n', 'worktree changes are preserved');
+    const asked = questions().find((item) => (item.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === record(OTHER)?.id);
+    assert.deepEqual((asked?.payload.options as { label: string }[]).map((option) => option.label), ['Try again', 'Stop this slice']);
+    // Try again carries on without claiming it was previously declined on purpose
+    await runtime.request('session.answer', { sessionId: asked?.sessionId, questionId: asked?.itemId, answer: { optionId: 'again' } });
+    await merged(OTHER);
+    const secondBuild = events(OTHER).filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'build')[1];
+    assert.doesNotMatch(secondBuild.data.brief ?? '', /Last time you did not build this, on purpose/);
+    assert.equal(read('a.txt'), 'finished work\n');
+
+    // 3. When worktrees.diff fails on an existing ready copy, fail safe (never classify as declined: true)
+    const THIRD = '.relay/milestones/m1/03-diff-err.md';
+    const worktrees = runtime.worktrees as NonNullable<typeof runtime.worktrees>;
+    const origDiff = worktrees.diff.bind(worktrees);
+    worktrees.diff = async () => ({ ok: false, reason: 'conflict', detail: 'snapshot failed' });
+    world.agents.Coder.onDispatch = steps({
+      relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: 'Stopped unexpectedly. Second sentence: diff could not be measured.' } },
+    });
+    try {
+      await build(THIRD);
+      await held('owner', THIRD);
+    } finally {
+      worktrees.diff = origDiff;
+    }
+    assert.equal(heldOf(events(THIRD))?.declined, undefined, 'diff error fails safe without offering Put it back to Planned');
+    assert.equal(events(THIRD).filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended').at(-1)?.data.why, 'reported_failed');
+  });
+
+  test('builder reports failed on failing tests: Relay reruns tests automatically once on unchanged files and carries on when a flaky test passes; modified files skip rerun and hold non-destructively', async () => {
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'a.txt', text: 'built\n' }, unless: `${NOT_ASKED}|tests failed on what you left` },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: 'Unrelated flaky test failed in another suite. My changes to a.txt are complete.' } }, only: 'tests failed on what you left' },
+      { say: 'The parser reads lines.', only: NOT_ASKED },
+    );
+    // baseline passes, initial slice test fails (flaky), auto-rerun passes, merged test passes
+    tests.results = [{ code: 0 }, { code: 1, tail: '1 failing: unrelated_flaky_test\n' }, { code: 0 }, { code: 0 }];
+    await startOn();
+    await build();
+    await merged();
+    const runs = events().filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged);
+    assert.deepEqual(runs.map((event) => [event.data.exit, !!event.data.rerun]), [[1, false], [0, true]]);
+    assert.equal(events().some((event) => event.kind === 'note' && /^flaky:/.test(event.data.text)), true);
+    assert.deepEqual(questions(), [], 'resolved automatically without bothering the owner');
+
+    // When the builder modified files before reporting failed during a tests step, do not falsely rerun as unchanged files
+    const OTHER = '.relay/milestones/m1/02-other.md';
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'a.txt', text: 'first edit\n' }, unless: `${NOT_ASKED}|tests failed on what you left` },
+      { write: { path: 'a.txt', text: 'partial fix\n' }, only: 'tests failed on what you left' },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: 'Modified parser partially. Second sentence: still blocked on missing config.' } }, only: 'tests failed on what you left' },
+    );
+    tests.results = [{ code: 1, tail: '1 failing: test_parser\n' }];
+    await build(OTHER);
+    await held('owner', OTHER);
+    const otherRuns = events(OTHER).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged);
+    assert.equal(otherRuns.length, 1, 'no same-files rerun when builder modified files');
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(record(OTHER)?.runId as string)?.worktreeId as string);
+    assert.equal(fs.readFileSync(path.join(copy?.path as string, 'a.txt'), 'utf8'), 'partial fix\n', 'modified worktree file is preserved');
+  });
+
+  test('builder reports failed once on tests and rerun still fails: holds immediately with full multi-sentence summary and sends failure + report to Lead on replan', async () => {
+    const longDetail = 'Root cause in sentence two: ' + 'token buffer overflows when trailing newline is missing '.repeat(12) + 'final detail.';
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'a.txt', text: 'built\n' }, unless: `${NOT_ASKED}|tests failed on what you left|rewritten by Lead` },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: `Parser test still fails after investigation. ${longDetail}` } }, only: 'tests failed on what you left' },
+      { write: { path: 'a.txt', text: 'built from replan\n' }, only: 'rewritten by Lead', unless: NOT_ASKED },
+      { say: 'The parser handles trailing newlines.', only: NOT_ASKED },
+    );
+    tests.results = [{ code: 0 }, { code: 1, tail: '1 failing: test_parser\n' }, { code: 1, tail: '1 failing: test_parser\n' }, { code: 0 }];
+    await startOn();
+    await build();
+    await held('owner');
+    // Only 2 builder turns happened (initial build + 1 tests attempt); rerun failure held immediately without build#3
+    assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length, 2);
+    assert.equal(events().filter((event) => event.kind === 'note' && /reported it could not fix the failing tests/.test(event.data.text)).length, 1, 'no duplicate note');
+    const heldEvent = heldOf(events());
+    assert.equal(heldEvent?.declined, undefined);
+    assert.equal(heldEvent?.again, 'replan');
+    assert.doesNotMatch(heldEvent?.text ?? '', /did not build/i);
+    assert.match(heldEvent?.text ?? '', /Parser test still fails after investigation\. Root cause in sentence two:/);
+    assert.ok((heldEvent?.text ?? '').length > 350, `expected multi-sentence summary preserved past 240 chars, got: ${heldEvent?.text}`);
+    assert.ok((heldEvent?.text ?? '').length < 780, `expected summary capped around 600 chars, got length ${(heldEvent?.text ?? '').length}`);
+    assert.match(heldEvent?.text ?? '', /…/);
+    const [question] = questions();
+    assert.deepEqual((question.payload.options as { label: string }[]).map((option) => option.label), ['Let Lead look at it', 'Stop this slice']);
+    assert.match(String(question.payload.title), /Parser test still fails after investigation\. Root cause in sentence two:/);
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(record()?.runId as string)?.worktreeId as string);
+    assert.equal(fs.readFileSync(path.join(copy?.path as string, 'a.txt'), 'utf8'), 'built\n', 'worktree work is preserved');
+
+    // Clicking "Let Lead look at it" forwards both the failing test output and the builder's reported summary to Lead
+    const leadId = runtime.orchestration.getRun(record()?.runId as string)?.coordinatorSessionId as string;
+    const send = runtime.sessions.send.bind(runtime.sessions);
+    runtime.sessions.send = ((sessionId, message) =>
+      send(sessionId, /Re-plan the slice so it can be finished/.test(message.text) ? { ...message, text: `${message.text}\n\n${JSON.stringify({ steps: [{ say: 'Updated plan after checking the failure.' }] })}` } : message)) as typeof runtime.sessions.send;
+    await runtime.request('session.answer', { sessionId: question.sessionId, questionId: question.itemId, answer: { optionId: 'again' } });
+    await merged();
+    const leadPrompt = String(runtime.journal.listItems(leadId).filter((item) => item.kind === 'user_message').at(-1)?.payload.text ?? '');
+    assert.match(leadPrompt, /What Coder reported:\nParser test still fails after investigation\. Root cause in sentence two:/);
+    assert.match(leadPrompt, /What fails:\n\n[\s\S]*1 failing: test_parser/);
+    assert.equal(read('a.txt'), 'built from replan\n');
+  });
+
+  test('builder reports failed during review or small fixes: preserves worktree changes and holds non-destructively', async () => {
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'a.txt', text: 'built\n' }, unless: `${NOT_ASKED}|The check asks for changes|small fixes` },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: 'Cannot satisfy the review finding as written. Second sentence: the requested signature conflicts with the public contract.' } }, only: 'The check asks for changes' },
+    );
+    world.agents.Critic.onDispatch = steps(verdictOf('changes_needed', [{ text: 'Change the public return type.', severity: 'must', file: 'a.txt', line: 1 }]));
+    await startOn();
+    await build();
+    await held('owner');
+    const heldEvent = heldOf(events());
+    assert.equal(heldEvent?.declined, undefined);
+    assert.equal(heldEvent?.again, 'replan');
+    assert.doesNotMatch(heldEvent?.text ?? '', /did not build/i);
+    assert.match(heldEvent?.text ?? '', /Cannot satisfy the review finding as written\. Second sentence: the requested signature conflicts with the public contract/);
+    assert.deepEqual((questions()[0].payload.options as { label: string }[]).map((option) => option.label), ['Let Lead look at it', 'Stop this slice']);
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(record()?.runId as string)?.worktreeId as string);
+    assert.equal(fs.readFileSync(path.join(copy?.path as string, 'a.txt'), 'utf8'), 'built\n', 'built file stays intact');
+
+    // Also cover `small` fixes reporting failed
+    const OTHER = '.relay/milestones/m1/02-other.md';
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'b.txt', text: 'built small\n' }, unless: `${NOT_ASKED}|small fixes` },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: 'Small fix is ambiguous. Second sentence: renaming breaks exported symbol used elsewhere.' } }, only: 'small fixes' },
+    );
+    world.agents.Critic.onDispatch = steps(verdictOf('approve_with_fixes', [{ text: 'Rename export.', severity: 'small', file: 'b.txt', line: 1 }]));
+    await build(OTHER);
+    await held('owner', OTHER);
+    const smallHeld = heldOf(events(OTHER));
+    assert.equal(smallHeld?.declined, undefined);
+    assert.equal(smallHeld?.again, 'replan');
+    assert.match(smallHeld?.text ?? '', /Small fix is ambiguous\. Second sentence: renaming breaks exported symbol used elsewhere/);
+  });
+
+  test('builder reports failed while settling a merge clash: preserves worktree changes, holds non-destructively, and Try again re-syncs main if needed', async () => {
+    const count = marker('clash-count');
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'a.txt', text: 'built by slice\n' }, unless: `${NOT_ASKED}|Settle each clash` },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: 'Cannot merge both edits automatically. Second sentence: main rewrote the same config structure incompatibly.' } }, only: 'Settle each clash', nth: { file: count, is: [1] } },
+      { write: { path: 'a.txt', text: 'settled together\n' }, only: 'Settle each clash', nth: { file: count, is: [2] } },
+      { say: 'It reads a file.', only: NOT_ASKED },
+    );
+    await startOn();
+    let changed = false;
+    tests.before = async () => {
+      if (!changed) {
+        changed = true;
+        fs.writeFileSync(path.join(repo, 'a.txt'), 'changed on main\n');
+      }
+    };
+    await build();
+    await held('owner');
+    const heldEvent = heldOf(events());
+    assert.equal(heldEvent?.declined, undefined);
+    assert.doesNotMatch(heldEvent?.text ?? '', /did not build/i);
+    assert.match(heldEvent?.text ?? '', /Cannot merge both edits automatically\. Second sentence: main rewrote the same config structure incompatibly/);
+    const [question] = questions();
+    assert.deepEqual((question.payload.options as { label: string }[]).map((option) => option.label), ['Try again', 'Stop this slice']);
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(record()?.runId as string)?.worktreeId as string);
+    assert.ok(copy && fs.existsSync(path.join(copy.path, 'a.txt')), 'worktree copy and file are kept');
+    // Simulate a builder that ran `git merge --abort` before reporting failed; Try again re-runs backInCopy before starting builder
+    execFileSync('git', ['merge', '--abort'], { cwd: copy.path, stdio: 'ignore' });
+    await runtime.request('session.answer', { sessionId: question.sessionId, questionId: question.itemId, answer: { optionId: 'again' } });
+    await merged();
+    assert.equal(read('a.txt'), 'settled together\n');
   });
 });
