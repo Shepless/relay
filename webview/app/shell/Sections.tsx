@@ -1872,7 +1872,7 @@ const lengthOf = (ms: number) => {
 
 /**
  * Settings › Tests (stage 4, D.6 and D.7): the project's full test run against its budget, when it was last timed and
- * with what, the budget itself, and whether a check's effort follows its size.
+ * with what, and the budget itself.
  */
 export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number; /** What is shown before the host answers. */ initial?: HostResult<'host.tests.get'> }) {
   const [tests, setTests] = useState<HostResult<'host.tests.get'> | undefined>(initial);
@@ -1896,7 +1896,7 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
       mountedRef.current = false;
     };
   }, [load]);
-  const set = (change: { fullRunBudget?: number; effortFollowsSize?: boolean; command?: string }) => bridge.host('host.tests.set', change).then(load);
+  const set = (change: { fullRunBudget?: number; command?: string }) => bridge.host('host.tests.set', change).then(load);
   const saveCommand = () => {
     if (savingCmd) {
       return;
@@ -1974,9 +1974,6 @@ export function TestsTab({ bridge, now, initial }: { bridge: Bridge; now: number
             onChange={(value) => void set({ fullRunBudget: Number(value) })}
             options={[...new Set([...BUDGETS, budget])].sort((a, b) => a - b).map((minutes) => ({ value: String(minutes), label: `${minutes} minute${minutes === 1 ? '' : 's'}` }))}
           />
-        </Setting>
-        <Setting name="Effort follows the check’s size" help="The quick evidence check of a small slice runs fast and low; a risky one’s reviews run high. An agent’s own model, if you chose one, wins.">
-          <Switch on={tests?.effortFollowsSize ?? true} onChange={(on) => void set({ effortFollowsSize: on })} label="Effort follows the check’s size" />
         </Setting>
       </Settings>
     </div>

@@ -200,6 +200,63 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     assert.ok(container.textContent.includes('demo · relay.log'));
   });
 
+  test('Tests tab offers no effort switch, and its budget and command controls still save', async () => {
+    setWebAdapter(true);
+    const sets: Record<string, unknown>[] = [];
+    let gets = 0;
+    const bridge = createBridge({
+      // (the contract still carries effortFollowsSize until the setting itself is retired)
+      'host.tests.get': () => (gets++, { last: null, budgetMinutes: 3, command: 'npm test', over: false, effortFollowsSize: true }),
+      'host.tests.set': (change: Record<string, unknown>) => (sets.push(change), {}),
+    });
+    await act(async () => {
+      root.render(
+        <ClockProvider>
+          <ProjectSettingsSection bridge={bridge} setup={undefined} now={NOW} projectId="proj-1" activeTab="tests" onSetupFix={noop} onSetupHide={noop} />
+        </ClockProvider>,
+      );
+      await flushMicrotasks();
+    });
+    assert.ok(container.textContent.includes('Time budget for the full run'));
+    assert.ok(!container.textContent.includes('Effort follows'));
+    assert.equal(container.findAll((node) => node.getAttribute('role') === 'switch').length, 0);
+
+    // The budget: picking 5 minutes sends only the budget, then reloads
+    const fiveMinutes = container.findAll((node) => node.getAttribute('role') === 'option' && node.textContent.includes('5 minutes'))[0];
+    assert.ok(fiveMinutes);
+    const getsBefore = gets;
+    await act(async () => {
+      fiveMinutes.dispatchEvent({ type: 'mousedown', bubbles: true, cancelable: true, button: 0 });
+      await flushMicrotasks();
+    });
+    assert.deepEqual(sets, [{ fullRunBudget: 5 }]);
+    assert.ok(gets > getsBefore);
+
+    // The command: Change then Save sends only the command
+    const button = (label: string) => container.findAll((node) => node.tagName?.toLowerCase() === 'button' && node.textContent === label)[0];
+    // (the command field focuses itself; the fake DOM has no focus, so it is given a no-op one for this test)
+    const nodeProto = Object.getPrototypeOf(container) as { focus?: () => void };
+    const hadFocus = Object.prototype.hasOwnProperty.call(nodeProto, 'focus');
+    nodeProto.focus ??= noop;
+    try {
+      await act(async () => {
+        click(button('Change'));
+        await flushMicrotasks();
+      });
+    } finally {
+      if (!hadFocus) {
+        delete nodeProto.focus;
+      }
+    }
+    assert.ok(container.findAll((node) => node.getAttribute('aria-label') === 'Test command').length > 0);
+    await act(async () => {
+      click(button('Save'));
+      await flushMicrotasks();
+    });
+    assert.deepEqual(sets, [{ fullRunBudget: 5 }, { command: 'npm test' }]);
+    assert.ok(!sets.some((change) => 'effortFollowsSize' in change));
+  });
+
   test('ProjectSettingsSection supports `tab` alias and uncontrolled internal tab switching', async () => {
     setElectronAdapter();
     const bridge = createBridge({
