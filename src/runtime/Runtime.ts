@@ -3195,6 +3195,8 @@ export class Runtime {
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       return settled;
     };
+    const lastCheck = this.orchestration.listChecks(runId).at(-1);
+    const preTested = base && lastCheck?.state === 'passed' && lastCheck.treeStamp ? { base, tree: lastCheck.treeStamp } : undefined;
     let last: { command: string; tail: string } | undefined;
     let fixes = 0;
     for (let round = 0; round < 2 + Runtime.FIX_TRIES * 2; round++) {
@@ -3203,6 +3205,7 @@ export class Runtime {
         branch: worktree.branch,
         message: message(),
         runId,
+        preTested: round === 0 ? preTested : undefined,
         test: async (copy) => {
           // (said in the slice's list as the run begins, so its line says it while the tests run)
           const command = this.newCore.testCommand(project);
@@ -3342,11 +3345,13 @@ export class Runtime {
     };
     let stepAt = Date.now();
     const STEPS = { tidied: 'tidied', merged_in_copy: 'combined', tested: 'tested', moved: 'moved' } as const;
+    const preTested = this.pipeline.preTestedOf(runId);
     const result = await this.newCore.merge({
       project,
       branch: worktree.branch,
       message: message(),
       runId,
+      preTested,
       at: (step) => {
         if (step in STEPS) {
           this.pipeline.mergeStep(runId, STEPS[step as keyof typeof STEPS], Date.now() - stepAt);

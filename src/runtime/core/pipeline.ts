@@ -456,6 +456,26 @@ export class Pipeline {
     return record ? this.log.of(record.id).filter((event): event is LogEvent<'begun'> => event.kind === 'begun' && event.data.runId === runId).at(-1)?.data.base : undefined;
   }
 
+  /**
+   * The slice's latest clean non-merged, non-`none` passing test run in the current plan (`base` commit on `main`
+   * and exact `tree` stamp), so the merge can skip re-running the identical suite when `main` has not moved.
+   */
+  preTestedOf(runId: string): { base: string; tree: string } | undefined {
+    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
+    if (!record) {
+      return undefined;
+    }
+    const events = this.log.of(record.id);
+    const lastTest = planOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
+    if (!lastTest || lastTest.data.exit !== 0 || lastTest.data.cannotStart || lastTest.data.none || !lastTest.data.stamp) {
+      return undefined;
+    }
+    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun' && event.data.runId === runId).at(-1);
+    const worktreeId = this.deps.store.getRun(runId)?.worktreeId;
+    const base = lastTest.data.base || begun?.data.base || (worktreeId ? this.deps.worktrees?.get(worktreeId)?.baseCommit : undefined);
+    return base ? { base, tree: lastTest.data.stamp } : undefined;
+  }
+
   /** One of the merge's own steps ended for a job, with how long it took: recorded in its slice's list (`merge_step`). */
   mergeStep(runId: string, name: LogData['merge_step']['name'], ms: number): void {
     this.mergeLogged(runId, 'merge_step', { name, ms: Math.max(0, Math.round(ms)) });
@@ -1451,8 +1471,17 @@ export class Pipeline {
           return ran.kind === 'refused' ? this.askOwner(at, `Relay is not allowed to run this project's tests (\`${command}\`), so "${at.begun.data.title}" cannot be proven. Allow the tests in Settings, then try it again; or stop it.`, ['Tried to run the tests: not allowed.']) : this.holdToRetry(at, 'Relay could not take stock of the files in its copy to test them.');
         } else {
           const check = ran.check;
+          let testedBase: string | undefined;
+          if (check.state === 'passed') {
+            const main = await newCore.mainOf(project);
+            const mergeBase = main ? await this.deps.git.run(copyPath, ['merge-base', `refs/heads/${main}`, 'HEAD']) : undefined;
+            if (this.stopped || this.deps.sessions.closing) {
+              return false;
+            }
+            testedBase = (mergeBase?.code === 0 ? mergeBase.stdout.trim() : '') || at.begun.data.base || at.copy.baseCommit;
+          }
           // (what failed is found in the whole output, not its end: the failing tests by name, where each failed, and the file of all of it)
-          const test = this.add(at, 'test', { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp || stamp, ...(rerun ? { rerun: true } : {}), ...(check.state === 'not_started' ? { cannotStart: true } : {}), passed: check.passCount, failed: check.failCount, ...(check.state === 'passed' ? {} : { tail: ran.report, ...(ran.failures.length ? { failures: ran.failures.slice(0, 50) } : {}), ...(ran.output ? { output: ran.output } : {}) }) });
+          const test = this.add(at, 'test', { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp || stamp, ...(testedBase ? { base: testedBase } : {}), ...(rerun ? { rerun: true } : {}), ...(check.state === 'not_started' ? { cannotStart: true } : {}), passed: check.passCount, failed: check.failCount, ...(check.state === 'passed' ? {} : { tail: ran.report, ...(ran.failures.length ? { failures: ran.failures.slice(0, 50) } : {}), ...(ran.output ? { output: ran.output } : {}) }) });
           if (check.state === 'not_started') {
             // The command never ran the tests: the recipe's fault, not the slice's (rule 4). Never looked for again from here
             void newCore.runBaseline(project).catch(() => undefined);

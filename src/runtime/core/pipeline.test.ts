@@ -324,7 +324,7 @@ suite('The new core: the slice pipeline', function () {
     await startOn();
     await build();
     await merged();
-    assert.deepEqual(kinds(), ['begun', '→building', 'build:build', 'agent_ended', 'copy', 'diff:1', '→testing', 'test:0', '→checking', 'check', 'review:review', 'agent_ended', 'verdict:approve', 'round', 'approved', 'does_now:', 'agent_ended', 'does_now', 'merge:started', 'test:0 (merged)', 'merge:merged', '→merged']);
+    assert.deepEqual(kinds(), ['begun', '→building', 'build:build', 'agent_ended', 'copy', 'diff:1', '→testing', 'test:0', '→checking', 'check', 'review:review', 'agent_ended', 'verdict:approve', 'round', 'approved', 'does_now:', 'agent_ended', 'does_now', 'merge:started', 'merge:merged', '→merged']);
     assert.equal(read('a.txt'), 'built\n');
     assert.equal(subjects().length, 2, subjects().join(' | '));
     assert.equal(git('status', '--porcelain'), '');
@@ -345,9 +345,10 @@ suite('The new core: the slice pipeline', function () {
     assert.deepEqual([rawState, record()?.state, lagging.state, lagging.live, lagging.progress, lagging.core?.review.stage, lagging.detail], ['reviewing', 'done', 'done', null, null, 'approved', `merged into ${slice?.mergedInto ?? 'your branch'} as ${slice?.mergeCommit}`]);
     runtime['core'].run("UPDATE slices SET state = 'done' WHERE id = ?", slice?.id ?? '');
     const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
-    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged', 'Merged', 'Merged', 'Merged']);
-    // The tests ran in the build copy, then on the merged result: never in the project folder
-    assert.equal(tests.calls.some((call) => call.cwd === repo), false);
+    assert.deepEqual(activity.value.map((entry) => entry.step), ['Build', 'Build', 'Build', 'Test', 'Check: Small', 'Check: Small', 'Check: Small', 'Merged', 'Merged', 'Merged']);
+    // Unchanged main skipped re-running tests in the merge copy and recorded retest_skipped
+    assert.equal(tests.calls.some((call) => call.cwd === repo || /merge$/.test(call.cwd)), false);
+    assert.equal(runtime.git.list(repo).some((action) => action.kind === 'retest_skipped' && action.runId === slice?.runId), true);
   });
   test('a project with its own rule for commit messages (a commit-msg hook that takes only "type(scope): subject"): every commit Relay makes there is one the rule takes; the hook is asked, never run by a commit, and changes nothing', async () => {
     // The project's rule, as tiktok has one: a hook git is set to use, that names the scopes it takes. It also writes
@@ -514,7 +515,7 @@ suite('The new core: the slice pipeline', function () {
     await startOn();
     await build();
     await merged();
-    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:0', '→checking', 'review:review', 'test:0 (merged)', '→merged']);
+    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:1', '→building', 'build:tests', '→testing', 'test:0', '→checking', 'review:review', '→merged']);
     const fix = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.reason === 'tests');
     assert.match(fix[0].data.brief ?? '', /1 failing: parser\n/);
     assert.match(fix[1].data.brief ?? '', /1 failing: parser again\n/);
@@ -696,7 +697,7 @@ suite('The new core: the slice pipeline', function () {
     await startOn();
     await build();
     await merged();
-    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|verdict|round|approved|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:0', '→checking', 'review:review', 'verdict:approve_with_fixes', 'round', '→building', 'build:small', '→testing', 'test:0', '→checking', 'approved', 'test:0 (merged)', '→merged']);
+    assert.deepEqual(kinds().filter((kind) => /^(test|build|review|verdict|round|approved|→)/.test(kind)), ['→building', 'build:build', '→testing', 'test:0', '→checking', 'review:review', 'verdict:approve_with_fixes', 'round', '→building', 'build:small', '→testing', 'test:0', '→checking', 'approved', '→merged']);
     assert.match((events().find((event) => event.kind === 'agent_started' && event.data.reason === 'small') as LogEvent<'agent_started'>).data.brief ?? '', /1\. \[Small\] a\.txt:1: Name the constant\. \(from Critic\)/);
   });
 
@@ -905,6 +906,16 @@ suite('The new core: the slice pipeline', function () {
 
   test('the tests run on the merged result are in the slice\'s list: its Activity says them under Merged, and they are no try of its builder\'s', async () => {
     await startOn();
+    // Advance main once the slice copy starts testing so merged-result tests run
+    let moved = false;
+    tests.before = async (cwd) => {
+      if (!moved && /slice/.test(cwd)) {
+        moved = true;
+        fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
+        git('add', 'other.txt');
+        git('commit', '-q', '-m', 'main moved');
+      }
+    };
     await build();
     await merged();
     const runs = events().filter((event): event is LogEvent<'test'> => event.kind === 'test');
@@ -912,13 +923,22 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(runs[1].seq > (events().find((event) => event.kind === 'merge' && event.data.step === 'started') as LogEvent).seq, true);
     assert.equal(triesOf(events()).testsFailed, 0);
     const activity = (await runtime.request('slice.activity', { project: repo, specPath: SPEC })) as { ok: true; value: { step: string; text: string }[] };
-    assert.deepEqual(activity.value.filter((entry) => entry.step === 'Merged').map((entry) => entry.text.replace(/[0-9a-f]{7}/, 'COMMIT')), ['said what it does now: The parser reads a file and prints its lines.', 'began the merge: approved by Critic in round 1', 'ran npm test on the merged result · passed', 'added it to the project as COMMIT']);
+    assert.deepEqual(activity.value.filter((entry) => entry.step === 'Merged').map((entry) => entry.text.replace(/[0-9a-f]{7}/, 'COMMIT')), ['said what it does now: The parser reads a file and prints its lines.', 'began the merge: approved by Critic in round 1', 'found main had moved on: 01 started from COMMIT; 1 commit since', 'ran npm test on the merged result · passed', 'added it to the project as COMMIT']);
   });
 
   test('a merged result that fails once and passes when run again on the same tree is a flaky test: it is merged, with a note naming it, and no agent is called', async () => {
     // (the baseline, its copy, then the merged result: fails once, passes on the second run of the same tree)
     tests.results = [{ code: 0 }, { code: 0 }, { code: 1, tail: '1 failing: once merged\n' }, { code: 0 }];
     await startOn();
+    let moved = false;
+    tests.before = async (cwd) => {
+      if (!moved && /slice/.test(cwd)) {
+        moved = true;
+        fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
+        git('add', 'other.txt');
+        git('commit', '-q', '-m', 'main moved');
+      }
+    };
     await build();
     await merged();
     const runs = events().filter((event): event is LogEvent<'test'> => event.kind === 'test');
@@ -946,8 +966,16 @@ suite('The new core: the slice pipeline', function () {
     const inMerge = (cwd: string) => /[\\/]merge$/.test(cwd);
     const aIs = (cwd: string) => (fs.existsSync(path.join(cwd, 'a.txt')) ? fs.readFileSync(path.join(cwd, 'a.txt'), 'utf8') : '');
     tests.decide = (cwd) => (inMerge(cwd) && aIs(cwd) === 'A\n' ? { code: 1, tail: '1 failing: test_a\n' } : { code: 0 });
-    // (A's first merge waits for B to be queued behind it, so B is seen to wait for the lock and then take it at once)
+    // (A's first merge waits for B to be queued behind it, so B is seen to wait for the lock and then take it at once;
+    // advance main once A begins testing so A runs merged-result tests even before B merges)
+    let moved = false;
     tests.before = async (cwd) => {
+      if (!moved && /slice/.test(cwd) && aIs(cwd) === 'A\n') {
+        moved = true;
+        fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
+        git('add', 'other.txt');
+        git('commit', '-q', '-m', 'main moved');
+      }
       if (inMerge(cwd) && aIs(cwd) === 'A\n') {
         await waitFor('B to wait for the merge lock', () => events(OTHER).some((event) => event.kind === 'merge' && event.data.step === 'waiting_lock'));
       }
@@ -967,7 +995,7 @@ suite('The new core: the slice pipeline', function () {
     await merged(OTHER);
     await merged();
     // B went in first, then A: one commit each, A's fixed
-    assert.deepEqual(subjects(), ['feat: 01-parser', 'feat: 02-other', 'start']);
+    assert.deepEqual(subjects(), ['feat: 01-parser', 'feat: 02-other', 'main moved', 'start']);
     assert.equal(read('a.txt'), 'A fixed\n');
     assert.equal(read('c.txt'), 'B\n');
     // A: failed on the merged result twice (run again on the same tree), gave way, built again in its copy, merged

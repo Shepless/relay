@@ -280,7 +280,7 @@ export class NewCore {
   }
 
   /** Merges a slice's branch into the project (see `mergeSlice`): the merge copy is given what the recipe says a copy needs. */
-  async merge(input: { project: string; branch: string; message: string; runId?: string | null } & Pick<MergeInput, 'test' | 'beforeMove' | 'at'>): Promise<MergeResult> {
+  async merge(input: { project: string; branch: string; message: string; runId?: string | null } & Pick<MergeInput, 'test' | 'beforeMove' | 'at' | 'preTested'>): Promise<MergeResult> {
     const project = real(input.project);
     const main = await this.mainOf(project);
     if (!main || !this.deps.home) {
@@ -305,6 +305,7 @@ export class NewCore {
       },
       test: input.test,
       passed: this.passedFor(project),
+      preTested: input.preTested,
       beforeMove: input.beforeMove,
       at: input.at,
       note: (note) => this.note(project, note, input.runId),

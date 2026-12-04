@@ -28,7 +28,7 @@ import { homeActions, type HomeAction } from '../shell/Home';
 import { entriesOf } from '../shell/model';
 import { ChatCard, SlideOver, memoryPercent } from '../kit';
 import { reconnectDelayMs, tagSendRequest } from '../webClient';
-import { DECK_START, Deck, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, hasOverlay, type DeckState } from './Deck';
+import { DECK_START, Deck, KEPT, deckBack, deckGo, deckKeptKey, deckNext, deckPick, deckSent, hasOverlay, type DeckState } from './Deck';
 import { UploadTray } from './UploadTray';
 import { formatBytes, safeAcceptAttr } from '../uploads';
 import { buildCapabilities, registerHostAdapter } from '../hostAdapter';
@@ -1417,11 +1417,13 @@ suite('Question-card & chat file uploads UI', () => {
     assert.equal(advanced.at, 1);
     assert.deepEqual(advanced.answers.q1, { text: 'Here it is', files: [file] });
 
+    KEPT.clear();
     registerHostAdapter({ kind: 'web', platformLabel: 'this server', capabilities: buildCapabilities('web'), isStandaloneApp: true });
     try {
       const deckHtml = renderToStaticMarkup(
         <Deck
           agent="Lead"
+          initial={DECK_START}
           questions={[
             item('question', 't1', {
               questionId: 'q1',
@@ -1448,6 +1450,7 @@ suite('Question-card & chat file uploads UI', () => {
       assert.match(deckHtml, /Upload artifacts/);
       assert.match(deckHtml, /Select APK and \.env/);
     } finally {
+      KEPT.clear();
       registerHostAdapter(null);
     }
   });

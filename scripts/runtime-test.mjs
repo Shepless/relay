@@ -23,62 +23,52 @@ const OUT = path.join(ROOT, "out");
 const require = createRequire(import.meta.url);
 const mocha = require.resolve("mocha/bin/mocha.js");
 
-// The long files: relative seconds each took across workers (2026-12-03). They start first, and multi-test files
+// The long files: relative seconds each took across workers (2026-12-04). They start first, and multi-test files
 // longer than PART_SECONDS run in parts side by side, so that no one file holds the run up at its end. (a part is
 // every n-th test of the file, see test-env.cjs). Single-test long files (NO_SPLIT) start first without sharding.
 // The rest start after them, biggest first.
-const LONG = {
-  "runtime/review/reviewLoop.test.js": 88,
-  "runtime/core/pipeline.test.js": 75,
-  "runtime/release/release.test.js": 16,
-  "runtime/worktrees/worktrees.test.js": 14,
-  "plan/auditFixes.test.js": 13,
-  "runtime/core/core.test.js": 10,
+export const LONG = {
+  "runtime/core/pipeline.test.js": 90,
+  "runtime/review/reviewLoop.test.js": 85,
+  "plan/auditFixes.test.js": 17,
+  "runtime/release/release.test.js": 15,
+  "runtime/worktrees/worktrees.test.js": 13,
+  "plan/coreJoined.test.js": 12,
+  "runtime/review/pipeline.test.js": 11,
+  "runtime/core/core.test.js": 11,
+  "runtime/core/merge.test.js": 10,
+  "runtime/sessions/sessions.test.js": 10,
+  "runtime/core/baseline.test.js": 10,
   "runtime/store/blobs.test.js": 10,
-  "plan/coreJoined.test.js": 10,
+  "runtime/core/joined.test.js": 9,
   "runtime/slices/fileChanges.test.js": 9,
-  "runtime/soak/soak.test.js": 9,
-  "runtime/review/pipeline.test.js": 9,
-  "runtime/core/baseline.test.js": 9,
-  "runtime/core/merge.test.js": 9,
-  "runtime/sessions/sessions.test.js": 9,
-  "runtime/core/joined.test.js": 8,
+  "runtime/soak/soak.test.js": 7,
   "plan/leadTools.test.js": 6,
-  "app/morning.test.js": 5,
-  "runtime/slices/oneQuestion.test.js": 5,
+  "runtime/slices/delivered.test.js": 5,
   "runtime/core/copies.test.js": 5,
-  "plan/screens.test.js": 4,
-  "runtime/slices/delivered.test.js": 3,
+  "app/morning.test.js": 4,
+  "runtime/core/update.test.js": 3,
   "runtime/orchestration/orchestration.test.js": 3,
+  "plan/screens.test.js": 3,
+  "runtime/checks/fullRuns.test.js": 3,
   "runtime/restart.test.js": 3,
-  "app/engine/apart.test.js": 3,
+  "runtime/slices/oneQuestion.test.js": 3,
+  "runtime/product/startRun.test.js": 3,
 };
-const NO_SPLIT = new Set(["runtime/soak/soak.test.js"]);
-const PART_SECONDS = 5;
+export const NO_SPLIT = new Set(["runtime/soak/soak.test.js"]);
+export const PART_SECONDS = 5;
 
-// (a file named on the command line, as its source or as its compiled test, is run instead of all of them)
-const named = [];
-const rest = [];
-for (const arg of process.argv.slice(2)) {
-  const source = /^(?:\.\/)?(src|webview)\/(.+)\.test\.tsx?$/.exec(arg);
-  if (source) {
-    named.push(source[1] === "src" ? `out/${source[2]}.test.js` : `out/webview-test/webview/${source[2]}.test.js`);
-  } else if (/\.test\.js$/.test(arg) && !arg.startsWith("-")) {
-    named.push(arg);
-  } else {
-    rest.push(arg);
-  }
+/**
+ * Calibrates parallel mocha worker count from CPU core count and optional `RELAY_TEST_JOBS` override:
+ * reserves headroom on small-core hosts (<= 6 vCPUs) so parallel builds, OS, and GC do not starve test workers,
+ * and never oversubscribes beyond available cores.
+ */
+export function resolveTestJobs(cores, envJobs) {
+  const safeCores = Math.max(1, Number(cores) || 1);
+  const defaultJobs = safeCores <= 6 ? Math.max(1, safeCores - 1) : safeCores;
+  return Math.max(1, Number(envJobs) || defaultJobs);
 }
 
-const cores = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
-// (tests wait on git I/O and timers while FakeAgent runs in-process, so slightly oversubscribing small core counts
-// keeps every core busy without thrashing larger machines)
-const defaultJobs = cores <= 8 ? Math.round((cores * 4) / 3) : cores;
-const jobs = Math.max(1, Number(process.env.RELAY_TEST_JOBS) || defaultJobs);
-const parallel = jobs > 1 && named.length !== 1;
-const testRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "relay-tests-")));
-
-/** Every compiled test file under `dir`. */
 function testsIn(dir) {
   if (!existsSync(dir)) {
     return [];
@@ -90,7 +80,7 @@ function testsIn(dir) {
 }
 
 /** The files to give mocha: each test file, or its parts, biggest first so the long ones start at once. */
-function units() {
+function units(parallel, testRoot) {
   // (the app's component tests render to markup in Node; they are compiled by webview/tsconfig.test.json)
   // (out/test: the tests under src/test, but for host and previewPage, which need VS Code itself)
   const VSCODE_ONLY = ["test/host.test.js", "test/previewPage.test.js"].map((file) => path.join(OUT, file));
@@ -124,56 +114,91 @@ function units() {
     .map((unit) => unit.file);
 }
 
-const specs = named.length ? named : units();
-// (a test with no time limit of its own gets 20 s, not mocha's 2: many start git and agents for real, and with the
-// files side by side the machine is shared; one that hangs still fails)
-const args = [mocha, "--ui", "tdd", "--timeout", "20000", "--require", path.join(ROOT, "scripts", "test-env.cjs"), ...(parallel ? ["--parallel", "--jobs", String(jobs)] : []), ...specs, ...rest];
-
 function hasSqlite(command, env) {
   const probe = spawnSync(command, ["-e", "require('node:sqlite')"], { env, stdio: "ignore" });
   return probe.status === 0;
 }
 
-// A home of the run's own: HOME (so ~/.relay, ~/.claude and the like are throwaway folders), RELAY_HOME, and a git
-// identity to commit as. Nothing of the shell's own Relay or git settings is passed on.
-const home = path.join(testRoot, "home");
-mkdirSync(home, { recursive: true });
-writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = Relay Tests\n\temail = tests@relay.invalid\n");
-const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(RELAY_|ELECTRON_RUN_AS_NODE$|GIT_)/.test(key) || /^RELAY_(TEST_|SOAK_)/.test(key)));
-const env = { ...base, HOME: home, RELAY_HOME: path.join(home, ".relay"), RELAY_TEST_ROOT: testRoot };
-// On a Mac, /usr/bin/git only looks up the real git and starts it, which takes longer than most of what the tests
-// ask git (a run asks it some 30,000 times): the real one's folder goes first on the path. The same git runs.
-const onPath = (env.PATH ?? "").split(path.delimiter).map((dir) => path.join(dir, "git")).find((file) => existsSync(file));
-if (process.platform === "darwin" && onPath === "/usr/bin/git") {
-  const found = spawnSync("xcrun", ["--find", "git"], { encoding: "utf8" });
-  const real = found.status === 0 ? found.stdout.trim() : "";
-  if (real && existsSync(real)) {
-    env.PATH = `${path.dirname(real)}${path.delimiter}${env.PATH ?? ""}`;
+function main() {
+  // (a file named on the command line, as its source or as its compiled test, is run instead of all of them)
+  const named = [];
+  const rest = [];
+  for (const arg of process.argv.slice(2)) {
+    const source = /^(?:\.\/)?(src|webview)\/(.+)\.test\.tsx?$/.exec(arg);
+    if (source) {
+      named.push(source[1] === "src" ? `out/${source[2]}.test.js` : `out/webview-test/webview/${source[2]}.test.js`);
+    } else if (/\.test\.js$/.test(arg) && !arg.startsWith("-")) {
+      named.push(arg);
+    } else {
+      rest.push(arg);
+    }
   }
+
+  const cores = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+  const jobs = resolveTestJobs(cores, process.env.RELAY_TEST_JOBS);
+  const parallel = jobs > 1 && named.length !== 1;
+  const testRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "relay-tests-")));
+
+  const specs = named.length ? named : units(parallel, testRoot);
+  // (a test with no time limit of its own gets 20 s, not mocha's 2: many start git and agents for real, and with the
+  // files side by side the machine is shared; one that hangs still fails)
+  const args = [mocha, "--ui", "tdd", "--timeout", "20000", "--require", path.join(ROOT, "scripts", "test-env.cjs"), ...(parallel ? ["--parallel", "--jobs", String(jobs)] : []), ...specs, ...rest];
+
+  // A home of the run's own: HOME (so ~/.relay, ~/.claude and the like are throwaway folders), RELAY_HOME, and a git
+  // identity to commit as. Nothing of the shell's own Relay or git settings is passed on.
+  const home = path.join(testRoot, "home");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = Relay Tests\n\temail = tests@relay.invalid\n");
+  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(RELAY_|ELECTRON_RUN_AS_NODE$|GIT_)/.test(key) || /^RELAY_(TEST_|SOAK_)/.test(key)));
+  const env = { ...base, HOME: home, RELAY_HOME: path.join(home, ".relay"), RELAY_TEST_ROOT: testRoot };
+  // On a Mac, /usr/bin/git only looks up the real git and starts it, which takes longer than most of what the tests
+  // ask git (a run asks it some 30,000 times): the real one's folder goes first on the path. The same git runs.
+  const onPath = (env.PATH ?? "").split(path.delimiter).map((dir) => path.join(dir, "git")).find((file) => existsSync(file));
+  if (process.platform === "darwin" && onPath === "/usr/bin/git") {
+    const found = spawnSync("xcrun", ["--find", "git"], { encoding: "utf8" });
+    const real = found.status === 0 ? found.stdout.trim() : "";
+    if (real && existsSync(real)) {
+      env.PATH = `${path.dirname(real)}${path.delimiter}${env.PATH ?? ""}`;
+    }
+  }
+
+  const candidates = [{ command: process.execPath, env }];
+  if (process.env.RELAY_TEST_NODE) {
+    candidates.push({ command: process.env.RELAY_TEST_NODE, env });
+  }
+  const code = process.env.RELAY_TEST_VSCODE ?? "/Applications/Visual Studio Code.app/Contents/MacOS/Code";
+  if (existsSync(code)) {
+    candidates.push({ command: code, env: { ...env, ELECTRON_RUN_AS_NODE: "1" } });
+  }
+
+  const chosen = candidates.find(({ command, env }) => hasSqlite(command, env));
+  if (!chosen) {
+    console.error("No Node with node:sqlite found. Use Node 22.13 or newer, or set RELAY_TEST_NODE to one.");
+    process.exit(1);
+  }
+  const version = spawnSync(chosen.command, ["-p", "process.version"], { env: chosen.env }).stdout.toString().trim();
+  console.log(`Runtime tests on Node ${version} (${chosen.command}), ${parallel ? `${jobs} files at a time` : "one file at a time"}`);
+  const started = Date.now();
+  const run = spawnSync(chosen.command, args, { cwd: ROOT, env: chosen.env, stdio: "inherit" });
+  console.log(`Tests took ${Math.round((Date.now() - started) / 1000)} s.`);
+  if (process.env.RELAY_TEST_KEEP) {
+    console.log(`The run's home and temporary folders are kept in ${testRoot}`);
+  } else {
+    rmSync(testRoot, { recursive: true, force: true, maxRetries: 3 });
+  }
+  process.exit(run.status ?? 1);
 }
 
-const candidates = [{ command: process.execPath, env }];
-if (process.env.RELAY_TEST_NODE) {
-  candidates.push({ command: process.env.RELAY_TEST_NODE, env });
+const isMain = (() => {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+if (isMain) {
+  main();
 }
-const code = process.env.RELAY_TEST_VSCODE ?? "/Applications/Visual Studio Code.app/Contents/MacOS/Code";
-if (existsSync(code)) {
-  candidates.push({ command: code, env: { ...env, ELECTRON_RUN_AS_NODE: "1" } });
-}
-
-const chosen = candidates.find(({ command, env }) => hasSqlite(command, env));
-if (!chosen) {
-  console.error("No Node with node:sqlite found. Use Node 22.13 or newer, or set RELAY_TEST_NODE to one.");
-  process.exit(1);
-}
-const version = spawnSync(chosen.command, ["-p", "process.version"], { env: chosen.env }).stdout.toString().trim();
-console.log(`Runtime tests on Node ${version} (${chosen.command}), ${parallel ? `${jobs} files at a time` : "one file at a time"}`);
-const started = Date.now();
-const run = spawnSync(chosen.command, args, { cwd: ROOT, env: chosen.env, stdio: "inherit" });
-console.log(`Tests took ${Math.round((Date.now() - started) / 1000)} s.`);
-if (process.env.RELAY_TEST_KEEP) {
-  console.log(`The run's home and temporary folders are kept in ${testRoot}`);
-} else {
-  rmSync(testRoot, { recursive: true, force: true, maxRetries: 3 });
-}
-process.exit(run.status ?? 1);

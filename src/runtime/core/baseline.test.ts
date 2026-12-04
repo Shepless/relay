@@ -467,7 +467,9 @@ suite('The new core: the baseline', function () {
     assert.equal(ran[1].envFile, `API_KEY=secret\nPORT=${ran[1].env.PORT}\n`);
     assert.equal(ran[1].data, 'the owner\'s data\n');
     assert.equal(ran[1].linked, false);
-    // Merged: the merge copy is its own too, with other ports than the build's
+    // Merged after main moved: the merge copy is its own too, with other ports than the build's
+    write('other.txt', 'moved\n');
+    commit('main moved');
     const landed = await runtime.land(runId);
     assert.equal(landed.state, 'added', JSON.stringify(landed));
     const merge = ran.filter((one) => /\/merge$/.test(one.cwd));

@@ -164,14 +164,17 @@ suite('The new core: a project it is on for', function () {
   });
 
   test('tests that fail on the merged result go back to the builder with the output; the folder moves only once they pass', async () => {
-    // (the baseline's run, the build's own run in its copy, then the merged result: fails, and passes after the fix)
+    // (the baseline's run, the build's own run in its copy, then the merged result after main moves: fails, and passes after the fix)
     await startOn([{ code: 0 }, { code: 0 }, { code: 1, tail: '1 failing\n' }, { code: 0 }]);
     const lead = await open();
     const runId = await build(lead);
+    fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
+    git('add', 'other.txt');
+    git('commit', '-q', '-m', 'main moved');
     const landed = await runtime.land(runId);
     assert.equal(landed.state, 'added', JSON.stringify(landed));
     assert.equal(commands.calls.length, 4);
-    assert.deepEqual(subjects(), ['feat: add the parser', 'start']);
+    assert.deepEqual(subjects(), ['feat: add the parser', 'main moved', 'start']);
     assert.equal(runtime.orchestration.listTasks(runId).some((task) => task.title.startsWith('Fix a failure')), true);
   });
 
@@ -179,11 +182,14 @@ suite('The new core: a project it is on for', function () {
     await startOn([{ code: 0 }, { code: 0 }, { code: 1, tail: '1 failing\n' }]);
     const lead = await open();
     const runId = await build(lead);
+    fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
+    git('add', 'other.txt');
+    git('commit', '-q', '-m', 'main moved');
     const landed = await runtime.land(runId);
     assert.equal(landed.state, 'tests_failed', JSON.stringify(landed));
     assert.equal(landed.text, '1 failing\n');
     assert.equal(landed.tried?.length, 2);
-    assert.deepEqual(subjects(), ['start']);
+    assert.deepEqual(subjects(), ['main moved', 'start']);
     assert.equal(read('a.txt'), 'original\n');
     assert.equal(git('status', '--porcelain'), '');
   });
@@ -192,10 +198,13 @@ suite('The new core: a project it is on for', function () {
     await startOn([{ code: 0 }, { code: 0 }, { code: 127, tail: 'sh: npm: command not found\n' }]);
     const lead = await open();
     const runId = await build(lead);
+    fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
+    git('add', 'other.txt');
+    git('commit', '-q', '-m', 'main moved');
     const landed = await runtime.land(runId);
     assert.equal(landed.state, 'blocked', JSON.stringify(landed));
     assert.equal(landed.text, "The project's tests could not be run on the merged result: `npm test` could not start in a fresh copy. The slice's work is kept; it is merged once the project's tests run again.");
-    assert.deepEqual(subjects(), ['start']);
+    assert.deepEqual(subjects(), ['main moved', 'start']);
     assert.equal(runtime.orchestration.listTasks(runId).some((task) => task.title.startsWith('Fix a failure')), false, 'the builder is not sent to fix what is not its fault');
     assert.equal(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').length, 1, 'its copy, with its work, is kept');
     await runtime.newCore.settled();

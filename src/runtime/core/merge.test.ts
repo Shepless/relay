@@ -441,4 +441,175 @@ suite('The new core: the merge', function () {
     assert.equal(read('b.txt'), 'b, written while the tests ran\n');
     clean();
   });
+
+  test('preTested with unchanged main and matching tree skips furnish and test, emits retest_skipped note, and fast-forwards', async () => {
+    const base = git(project, 'rev-parse', 'HEAD');
+    const { branch, copy } = slice('one', { 'a.txt': 'one\ntwo\nthree\nfour\n' });
+    const tree = git(copy, 'rev-parse', 'HEAD^{tree}');
+    const trees = new Set<string>();
+    const passed = { has: (one: string) => trees.has(one), add: (one: string) => void trees.add(one) };
+    let furnished = 0;
+    let ran = 0;
+    const result = merged(
+      await merge(branch, {
+        preTested: { base, tree },
+        passed,
+        furnish: async () => (furnished++, undefined),
+        test: async () => (ran++, { ok: true }),
+      }),
+    );
+    assert.equal(result.retestSkipped, true);
+    assert.equal(furnished, 0);
+    assert.equal(ran, 0);
+    assert.equal(trees.has(tree), false, 'preTested skip does not pollute passed cache');
+    assert.equal(git(project, 'rev-parse', 'HEAD'), result.commit);
+    assert.equal(git(project, 'rev-parse', 'HEAD^'), base);
+    assert.equal(read('a.txt'), 'one\ntwo\nthree\nfour\n');
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].kind, 'retest_skipped');
+    assert.equal(notes[0].ref, result.commit.slice(0, 7));
+    clean();
+  });
+
+  test('preTested held at beforeMove then main receives an empty commit still re-runs tests on retry', async () => {
+    const base = git(project, 'rev-parse', 'HEAD');
+    const { branch, copy } = slice('one', { 'a.txt': 'one\ntwo\nthree\nfour\n' });
+    const tree = git(copy, 'rev-parse', 'HEAD^{tree}');
+    const trees = new Set<string>();
+    const passed = { has: (one: string) => trees.has(one), add: (one: string) => void trees.add(one) };
+    let furnished = 0;
+    let ran = 0;
+    const held = await merge(branch, {
+      preTested: { base, tree },
+      passed,
+      furnish: async () => (furnished++, undefined),
+      test: async () => (ran++, { ok: true }),
+      beforeMove: async () => 'Your data could not be backed up.',
+    });
+    assert.deepEqual(held, { state: 'blocked', text: 'Your data could not be backed up.' });
+    assert.equal(furnished, 0);
+    assert.equal(ran, 0);
+    assert.equal(trees.has(tree), false);
+
+    // main advances with --allow-empty: squashed tree hash stays identical, yet main HEAD moved
+    git(project, 'commit', '--allow-empty', '-q', '-m', 'empty commit on main');
+    const retried = merged(
+      await merge(branch, {
+        preTested: { base, tree },
+        passed,
+        furnish: async () => (furnished++, undefined),
+        test: async () => (ran++, { ok: true }),
+      }),
+    );
+    assert.equal(retried.retestSkipped, undefined);
+    assert.equal(furnished, 1);
+    assert.equal(ran, 1);
+    assert.equal(trees.has(tree), true);
+    clean();
+  });
+
+  test('runtime-test.mjs calibrates default RELAY_TEST_JOBS without oversubscribing small hosts and keeps LONG weights valid', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..', '..');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const runtimeTest = require(path.join(repoRoot, 'scripts', 'runtime-test.mjs')) as {
+      LONG: Record<string, number>;
+      resolveTestJobs(cores: number, envJobs?: string): number;
+    };
+    assert.equal(runtimeTest.resolveTestJobs(1), 1);
+    assert.equal(runtimeTest.resolveTestJobs(2), 1);
+    assert.equal(runtimeTest.resolveTestJobs(4), 3);
+    assert.equal(runtimeTest.resolveTestJobs(6), 5);
+    assert.equal(runtimeTest.resolveTestJobs(8), 8);
+    assert.equal(runtimeTest.resolveTestJobs(12), 12);
+    assert.equal(runtimeTest.resolveTestJobs(6, '3'), 3);
+    assert.equal(runtimeTest.resolveTestJobs(6, '1'), 1);
+    assert.equal(runtimeTest.resolveTestJobs(6, ''), 5);
+    assert.equal(runtimeTest.resolveTestJobs(6, '0'), 5);
+    const entries = Object.entries(runtimeTest.LONG);
+    assert.ok(entries.length > 0);
+    for (const [rel, seconds] of entries) {
+      assert.ok(Number.isFinite(seconds) && seconds > 0, `LONG[${rel}] must be positive: ${seconds}`);
+      assert.equal(fs.existsSync(path.join(repoRoot, 'out', rel)), true, `LONG[${rel}] missing under out/`);
+    }
+  });
+
+  test('preTested when main has moved (intervening commit or outside change) still runs furnish and test', async () => {
+    const base = git(project, 'rev-parse', 'HEAD');
+    const first = slice('one', { 'a.txt': 'one\ntwo\nthree\nfour\n' });
+    const firstTree = git(first.copy, 'rev-parse', 'HEAD^{tree}');
+    // An intervening commit lands on main before slice one merges
+    const other = slice('other', { 'b.txt': 'b, changed on main\n' });
+    merged(await merge(other.branch));
+
+    let furnished = 0;
+    let ran = 0;
+    const result1 = merged(
+      await merge(first.branch, {
+        preTested: { base, tree: firstTree },
+        furnish: async () => (furnished++, undefined),
+        test: async () => (ran++, { ok: true }),
+      }),
+    );
+    assert.equal(result1.retestSkipped, undefined);
+    assert.equal(furnished, 1);
+    assert.equal(ran, 1);
+    assert.equal(notes.some((note) => note.kind === 'retest_skipped'), false);
+    clean();
+
+    // Outside change in the project folder committed by tidyFolder also advances main past preTested.base
+    const base2 = git(project, 'rev-parse', 'HEAD');
+    const second = slice('two', { 'a.txt': 'one\ntwo\nthree\nfive\n' });
+    const secondTree = git(second.copy, 'rev-parse', 'HEAD^{tree}');
+    write('b.txt', 'b, edited outside Relay\n');
+    let furnished2 = 0;
+    let ran2 = 0;
+    const result2 = merged(
+      await merge(second.branch, {
+        preTested: { base: base2, tree: secondTree },
+        furnish: async () => (furnished2++, undefined),
+        test: async () => (ran2++, { ok: true }),
+      }),
+    );
+    assert.equal(result2.retestSkipped, undefined);
+    assert.equal(furnished2, 1);
+    assert.equal(ran2, 1);
+    assert.deepEqual(notes.map((note) => note.kind), ['outside_changes']);
+    clean();
+  });
+
+  test('preTested with unchanged main but mismatched tree or unknown base runs furnish and test', async () => {
+    const base = git(project, 'rev-parse', 'HEAD');
+    const { branch } = slice('one', { 'a.txt': 'changed in slice\n' });
+    const staleTree = git(project, 'rev-parse', 'HEAD^{tree}');
+    let furnished = 0;
+    let ran = 0;
+    const result = merged(
+      await merge(branch, {
+        preTested: { base, tree: staleTree },
+        furnish: async () => (furnished++, undefined),
+        test: async () => (ran++, { ok: true }),
+      }),
+    );
+    assert.equal(result.retestSkipped, undefined);
+    assert.equal(furnished, 1);
+    assert.equal(ran, 1);
+    assert.deepEqual(notes, []);
+    clean();
+
+    const second = slice('two', { 'b.txt': 'second\n' });
+    const secondTree = git(second.copy, 'rev-parse', 'HEAD^{tree}');
+    let furnished2 = 0;
+    let ran2 = 0;
+    const result2 = merged(
+      await merge(second.branch, {
+        preTested: { base: '0000000000000000000000000000000000000000', tree: secondTree },
+        furnish: async () => (furnished2++, undefined),
+        test: async () => (ran2++, { ok: true }),
+      }),
+    );
+    assert.equal(result2.retestSkipped, undefined);
+    assert.equal(furnished2, 1);
+    assert.equal(ran2, 1);
+    clean();
+  });
 });

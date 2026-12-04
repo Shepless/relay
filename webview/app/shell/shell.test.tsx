@@ -5,6 +5,7 @@ import { act } from 'react';
 import type { createRoot as CreateRootFn, Root } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router';
 import { ChatView } from '../chat/ChatView';
+import { KEPT } from '../chat/Deck';
 import { ClockProvider } from '../ui';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { buildCapabilities, registerHostAdapter } from '../hostAdapter';
@@ -3402,6 +3403,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       await act(async () => {
         root.unmount();
       });
+      KEPT.clear();
       dom.restore();
     }
   });
@@ -3502,6 +3504,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       await act(async () => {
         root.unmount();
       });
+      KEPT.clear();
       dom.restore();
     }
   });

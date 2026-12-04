@@ -144,6 +144,7 @@ class Commands implements CommandRunner {
   readonly calls: { cwd: string; command: string }[] = [];
   /** What the tests saw installed, each time they ran. */
   readonly seen: { cwd: string; lock: string }[] = [];
+  onTest?: (cwd: string) => void;
   async run(input: { cwd: string; command: string }) {
     this.calls.push({ cwd: input.cwd, command: input.command });
     if (input.command === 'npm ci') {
@@ -153,6 +154,7 @@ class Commands implements CommandRunner {
       fs.writeFileSync(path.join(input.cwd, 'node_modules', 'dep', 'lock'), fs.readFileSync(path.join(input.cwd, 'package-lock.json'), 'utf8'));
       return { code: 0, timedOut: false, tail: '' };
     }
+    this.onTest?.(input.cwd);
     const installed = path.join(input.cwd, 'node_modules', 'dep', 'lock');
     const lock = fs.existsSync(installed) ? fs.readFileSync(installed, 'utf8') : '(nothing installed)';
     this.seen.push({ cwd: input.cwd, lock });
@@ -232,6 +234,16 @@ suite('The new core: a copy is ready at once (through the engine)', function () 
     // A spare copy is kept ready at main, with its packages
     assert.equal(git('rev-parse', 'HEAD'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: sparePath(), encoding: 'utf8' }).trim());
     assert.equal(fs.readFileSync(path.join(sparePath(), 'node_modules', 'dep', 'lock'), 'utf8'), 'dep@1.0.0\n');
+    // Advance main while spec(1) tests so the merge copy is furnished from the cache and runs merged-result tests
+    let moved = false;
+    commands.onTest = (cwd) => {
+      if (!moved && /slice-01-slice/.test(cwd)) {
+        moved = true;
+        fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'moved\n');
+        git('add', 'unrelated.txt');
+        git('commit', '-q', '-m', 'main moved');
+      }
+    };
     await build(spec(1));
     assert.equal(commands.installs.length, 1, 'no copy installed again');
     // The build took the spare: ready at once, its packages already there; and the tests found them installed
@@ -256,6 +268,16 @@ suite('The new core: a copy is ready at once (through the engine)', function () 
     runtime.newCore.cache.ways = ['links'];
     const made = runtime.newCore.takeSpare.bind(runtime.newCore);
     runtime.newCore.takeSpare = async () => false;
+    // Advance main while spec(1) tests so the merge copy is furnished from the cache and runs merged-result tests
+    let moved = false;
+    commands.onTest = (cwd) => {
+      if (!moved && /slice-01-slice/.test(cwd)) {
+        moved = true;
+        fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'moved\n');
+        git('add', 'unrelated.txt');
+        git('commit', '-q', '-m', 'main moved');
+      }
+    };
     await build(spec(1));
     runtime.newCore.takeSpare = made;
     const ready = copyOf(spec(1));
@@ -268,6 +290,15 @@ suite('The new core: a copy is ready at once (through the engine)', function () 
 
   test('a slice that adds a dependency: Relay installs it before the tests, whoever forgot to; it is installed once, kept, and every later copy has it', async () => {
     await startOn();
+    let moved = false;
+    commands.onTest = (cwd) => {
+      if (!moved && /slice-02-slice/.test(cwd)) {
+        moved = true;
+        fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'moved\n');
+        git('add', 'unrelated.txt');
+        git('commit', '-q', '-m', 'main moved');
+      }
+    };
     await build(spec(2));
     // Its builder changed the lockfile and installed nothing: Relay did, in its copy, before the tests ran
     assert.equal(commands.installs.length, 2);

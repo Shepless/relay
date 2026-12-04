@@ -22,7 +22,7 @@ import { AS_RELAY, NO_HOOKS, commitOutside, gitDirOf, gitSaid, hookless, keep, p
 
 /** One thing the merge did, for Relay's record of what it does with git (and the screens' line about outside changes). */
 export interface MergeNote {
-  kind: 'outside_changes' | 'outside_left' | 'folder_put_right' | 'leftovers_unstaged' | 'move_finished' | 'relay_folder_kept';
+  kind: 'outside_changes' | 'outside_left' | 'folder_put_right' | 'leftovers_unstaged' | 'move_finished' | 'relay_folder_kept' | 'retest_skipped';
   text: string;
   /** The files, one per line, or what was done, one per line. */
   detail: string | null;
@@ -56,6 +56,12 @@ export interface MergeInput {
    * pass stands. Kept by whoever merges, for as long as it runs.
    */
   passed?: { has(tree: string): boolean; add(tree: string): void };
+  /**
+   * The slice's clean passing test run before merging: `base` is the `main` commit SHA its copy was based on, and
+   * `tree` is the 40-char git tree SHA that passed Relay's full test run. When `main` has not moved since `base`
+   * (0 intervening commits) and the squashed merge tree matches `tree`, `mergeSlice` skips re-running `test`.
+   */
+  preTested?: { base: string; tree: string };
   /** Called once the merged result is tested, just before the folder moves (the owner's data is backed up here). A sentence stops the merge. */
   beforeMove?(): Promise<string | null>;
   note?(note: MergeNote): void;
@@ -67,7 +73,7 @@ export interface MergeInput {
 
 export type MergeResult =
   /** In the project: the slice's commit on main. `again` when an earlier go had already put it there. */
-  | { state: 'merged'; commit: string; files: string[]; again: boolean }
+  | { state: 'merged'; commit: string; files: string[]; again: boolean; retestSkipped?: boolean }
   /** The branch holds nothing that is not in the project. */
   | { state: 'nothing' }
   /** It clashes with what is in the project: the files, for its builder to settle in its own copy. */
@@ -276,22 +282,35 @@ export async function mergeSlice(input: MergeInput): Promise<MergeResult> {
       await input.at?.('merged_in_copy');
 
       // c. The tests, on the merged result
-      // (exactly this result passed in an earlier go that was then held: it is not run again)
-      const tree = input.passed ? await out(git, copy, ['rev-parse', `${commit}^{tree}`]) : '';
+      // (exactly this result passed in an earlier go that was then held, or main has not moved since the slice's
+      // clean full test pass and the squashed merge tree matches that exact tree: it is not run again)
+      let retestSkipped = false;
+      const tree = input.passed || input.preTested ? await out(git, copy, ['rev-parse', `${commit}^{tree}`]) : '';
       if (input.test && !(tree && input.passed?.has(tree))) {
-        const unready = await input.furnish?.(copy);
-        if (unready) {
-          return { state: 'blocked', text: unready };
-        }
-        const tested = await input.test(copy);
-        if (!tested.ok && 'recipe' in tested) {
-          return { state: 'blocked', text: tested.recipe };
-        }
-        if (!tested.ok) {
-          return { state: 'tests_failed', output: tested.output, ...(tested.command ? { command: tested.command } : {}) };
-        }
-        if (tree) {
-          input.passed?.add(tree);
+        const testedBase = input.preTested?.base ? await out(git, project, ['rev-parse', '-q', '--verify', `${input.preTested.base}^{commit}`]) : '';
+        if (input.preTested && testedBase && base === testedBase && tree && tree === input.preTested.tree) {
+          retestSkipped = true;
+          input.note?.({
+            kind: 'retest_skipped',
+            text: `Skipped re-running tests before merge: ${main} has not moved since the slice's clean test pass`,
+            detail: null,
+            ref: commit.slice(0, 7),
+          });
+        } else {
+          const unready = await input.furnish?.(copy);
+          if (unready) {
+            return { state: 'blocked', text: unready };
+          }
+          const tested = await input.test(copy);
+          if (!tested.ok && 'recipe' in tested) {
+            return { state: 'blocked', text: tested.recipe };
+          }
+          if (!tested.ok) {
+            return { state: 'tests_failed', output: tested.output, ...(tested.command ? { command: tested.command } : {}) };
+          }
+          if (tree) {
+            input.passed?.add(tree);
+          }
         }
       }
       await input.at?.('tested');
@@ -322,7 +341,7 @@ export async function mergeSlice(input: MergeInput): Promise<MergeResult> {
       await git.run(project, ['update-ref', '-d', MOVING_REF]);
       // (merged: the copy stands at main's new commit, and is kept for the next merge)
       keepCopy = true;
-      return { state: 'merged', commit, files, again: false };
+      return { state: 'merged', commit, files, again: false, ...(retestSkipped ? { retestSkipped: true } : {}) };
     } finally {
       // Kept after a merge that went through; anything else (a clash left in it, a crash on the way) and it is made afresh next time
       if (!keepCopy || !input.keepCopy) {
