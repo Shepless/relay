@@ -1,5 +1,5 @@
 import type { Dashboard, WorkNode, WorkState } from '../../../src/shared/contracts/dashboard';
-import type { AgentSource, Team } from '../../../src/shared/contracts/team';
+import type { AgentSource, Team, TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
 import { useView } from '../views';
 
@@ -8,10 +8,12 @@ export const SOURCE_LABEL: Record<AgentSource, string> = {
   builtin_changed: 'Built-in, changed by you',
   yours: 'Yours',
 };
+/** A model tier by its name: the one rule for how the agent page, its sentences and the team map say a tier. */
+export const TIER_LABEL: Record<NonNullable<TeamAgent['tier']>, string> = { fast: 'Fast', standard: 'Standard', deep: 'Deep' };
+
 /**
- * A model by the name its AI tool gives it ("Fable 5.2" for `fable`), from what the tool offers (the team's catalog):
- * the one rule for a model's name on the Agents list and an agent's page, fallbacks included. A model the tool
- * offers no name for is shown as written.
+ * A model by the name its AI tool gives it ("Fable 5.2" for `fable`), from what the tool offers (the team's catalog).
+ * A model the tool offers no name for is shown as written. (Only the Agents list still reads it, until it speaks tiers too.)
  */
 export function modelName(catalog: Team['catalog'], runner: string, model: string): string {
   const models = catalog[runner]?.models ?? [];

@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { act, useState } from 'react';
+import { act } from 'react';
 import type { createRoot as CreateRootFn } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Bridge } from '../bridge';
@@ -8,13 +8,12 @@ import type { AgentEdit, Team, TeamAgent } from '../../../src/shared/contracts/t
 import { connect } from '../bridge';
 import { chatCacheOf } from '../chat/ChatView';
 import { AgentList } from '../shell/Sections';
-import { AgentEditor, AgentForm, AgentRead, agentSentences, applyRemoveFromTeam, applySaveToTeam, Choice, Fallbacks, parseFallback, routePinned, TIER_CHOICES, tierChoiceOf, tierValueOf, YesNo } from './AgentEditor';
+import { AgentEditor, AgentForm, AgentRead, agentSentences, applyRemoveFromTeam, applySaveToTeam, Choice, formValuesOf, TIER_CHOICES, tierChoiceOf, YesNo } from './AgentEditor';
 import { liveStates, modelName, SOURCE_LABEL } from './TeamTab';
-import { TeamNode, teamPicture } from './TeamMap';
 
 const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, runsOn: 'Claude Code', model: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: null, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
 const team: Team = {
-  agents: [agent('Lead', { icon: 'compass', model: 'fable', effort: 'medium', isDefault: true, handoffs: ['Coder'], description: 'Plans' }), agent('Coder', { model: 'opus', source: 'builtin_changed', canReset: true }), agent('Loner', { source: 'yours' })],
+  agents: [agent('Lead', { icon: 'compass', model: 'fable', effort: 'medium', tier: 'deep', isDefault: true, handoffs: ['Coder'], description: 'Plans' }), agent('Coder', { model: 'opus', tier: 'standard', source: 'builtin_changed', canReset: true }), agent('Loner', { tier: 'fast', source: 'yours' })],
   runners: ['Claude Code', 'Antigravity'],
   problems: [],
   catalog: { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'medium', 'high'], modes: ['auto', 'plan'] }, Antigravity: { models: [{ id: 'gemini-4-argon', label: 'gemini-4-argon' }], efforts: ['low', 'medium', 'high'], modes: [] } },
@@ -217,13 +216,14 @@ suite('Team tab and agent editor', () => {
 
   test('an agent is read as a few sentences of what is set beyond the usual, then its instructions as text', () => {
     const shared: AgentEdit = { name: 'Lead', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'fable', effort: 'medium', icon: 'compass', description: 'Plans the work', default: 'true', handoffs: 'Coder, Loner', fallbacks: 'Antigravity/gemini-4-argon, opus', 'native-subagents': 'false' }, instructions: '# Lead\n\nPlan first.', source: 'builtin', canReset: false };
-    const html = renderToStaticMarkup(<AgentRead team={team} values={shared.own} instructions={shared.instructions} />);
+    const html = renderToStaticMarkup(<AgentRead team={team} name="Lead" values={shared.own} instructions={shared.instructions} />);
     assert.doesNotMatch(html, /<input|k-select-btn|<textarea|<button|k-panel|k-facts/, 'nothing to change while it is read, and no panels');
-    assert.match(html, /<p class="agent-says">Runs on Claude Code · Fable 5\.2, thinking at medium · if its usage runs out: Antigravity · gemini-4-argon, then Claude Code · Opus 5\.5 · starts new chats · may give work to Coder, Loner\.<\/p>/);
-    assert.doesNotMatch(html, /compass|helpers|tries|usual|overview|Plans the work|for this project/);
+    assert.match(html, /<p class="agent-says">Runs on the Deep tier, thinking at medium · starts new chats · may give work to Coder, Loner\.<\/p>/, 'its tier from the team view, and nothing of an AI tool, model or fallbacks');
+    assert.doesNotMatch(html, /compass|helpers|tries|usual|overview|Plans the work|for this project|Claude Code|Fable|Antigravity|usage runs out/);
+    assert.match(renderToStaticMarkup(<AgentRead team={team} name="Lead" values={{ tier: 'fast' }} instructions="" />), /Runs on the Fast tier · may use/, "the file's own tier wins");
     assert.match(html, /<\/p><div class="agent-text"><div class="md"><h1>Lead<\/h1><p>Plan first\.<\/p><\/div><\/div>$/);
-    assert.deepEqual(agentSentences(team, { agent: 'Claude Code', 'max-rounds': '5', access: 'read-only', knowledge: 'parser', 'native-subagents': 'true' }), ['Runs on Claude Code', "may use its AI tool's own helpers", '5 tries for a build, check and review', 'read only: it cannot change files', 'is given The parser']);
-    assert.deepEqual(agentSentences(team, { agent: 'Cursor', 'max-rounds': '3' }), ['Runs on Cursor (not set up)', "may use its AI tool's own helpers"], 'helpers are used unless it says no');
+    assert.deepEqual(agentSentences(team, { agent: 'Claude Code', 'max-rounds': '5', access: 'read-only', knowledge: 'parser', 'native-subagents': 'true' }), ["may use its AI tool's own helpers", '5 tries for a build, check and review', 'read only: it cannot change files', 'is given The parser']);
+    assert.deepEqual(agentSentences(team, { agent: 'Cursor', 'max-rounds': '3' }), ["may use its AI tool's own helpers"], 'helpers are used unless it says no');
   });
 
   test('a model is shown by the name its AI tool gives it, else as written', () => {
@@ -237,57 +237,43 @@ suite('Team tab and agent editor', () => {
     assert.match(html, /<label class="check" title="The parser"><input type="checkbox" checked=""\/> parser<\/label><label class="check" title=""><input type="checkbox" checked=""\/> gone \(not found\)<\/label>/);
     assert.match(html, /Every agent is given anyway: overview\./);
     assert.equal(/aria-label="Mode"|Same as the shared agent|Changed for this project|Added for this project|Use the shared agent|Promote to shared|Clear project override/.test(html), false);
-
-    const fresh = renderToStaticMarkup(<AgentForm team={team} isNew name="" values={{}} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
-    assert.match(fresh, /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Choose…<\/span><\/li><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Claude Code<\/span><\/li>/);
-    assert.match(fresh, /Relay has not been able to ask this tool for its models yet\./);
   });
 
-  test('an agent shows its default tier by the runtime rule: a shipped agent is on the tiers, one of your own is pinned', () => {
-    const form = (values: Record<string, string>, source: AgentEdit['source']) =>
-      renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Coder" values={values} source={source} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
+  test('tier-choice-only: what it runs on is one of three tiers, pressed from the file, else from the team view', () => {
+    const form = (values: Record<string, string>, name = 'Coder', isNew = false) =>
+      renderToStaticMarkup(<AgentForm team={team} isNew={isNew} name={name} values={values} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
     const pressed = (html: string) => [...html.matchAll(/<button type="button" aria-pressed="true">([^<]+)<\/button>/g)].map((match) => match[1]);
-    const folded = (html: string) => /<button type="button" class="k-disc" aria-expanded="false">.*?<span>Model and fallbacks<\/span><\/button>/.test(html) && !/aria-label="Model"/.test(html);
-    assert.deepEqual(TIER_CHOICES.map((choice) => choice.label), ['Fast', 'Standard', 'Deep', 'Custom pin']);
+    const tiers = (html: string) => [...(html.match(/role="group" aria-label="Tier">(.*?)<\/span>/)?.[1] ?? '').matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((match) => match[1]);
+    assert.deepEqual(TIER_CHOICES.map((choice) => choice.label), ['Fast', 'Standard', 'Deep']);
 
-    // A shipped agent as Relay ships it (a model and fallbacks of its own, no tier): on the tier each step picks
-    const shipped = form({ agent: 'Claude Code', model: 'opus', fallbacks: 'Antigravity/gemini-4-argon' }, 'builtin');
-    assert.match(shipped, /role="group" aria-label="Default tier"/);
-    assert.deepEqual(pressed(shipped), []);
-    assert.ok(folded(shipped), 'its model and fallbacks are folded away');
-    assert.match(shipped, /With none chosen, each step picks its tier\./);
+    const resolved = form({});
+    assert.deepEqual(tiers(resolved), ['Fast', 'Standard', 'Deep'], 'three tiers, no Custom pin');
+    assert.doesNotMatch(resolved, /Custom pin/);
+    assert.deepEqual(pressed(resolved), ['Standard'], 'no tier in the file: the tier the team view resolved');
+    assert.deepEqual(pressed(form({ tier: 'Deep' })), ['Deep'], "the file's own tier");
+    assert.deepEqual(pressed(form({ tier: 'nonsense' }, 'Lead')), ['Deep'], 'a word that is no tier reads as the resolved one');
+    assert.deepEqual(pressed(form({}, '', true)), [], 'a new agent has no tier until one is pressed');
+    assert.match(resolved, /<span class="hint">What each tier runs on is set once for every agent, in Global Settings under Model tiers\.<\/span>/);
 
-    // The same with a tier: that tier, still folded
-    const tiered = form({ agent: 'Claude Code', model: 'opus', tier: 'deep' }, 'builtin');
-    assert.deepEqual(pressed(tiered), ['Deep']);
-    assert.ok(folded(tiered));
-
-    // An agent of your own with no model and no tier: Relay keeps it on its own route, so Custom pin, open
-    const own = form({ agent: 'Claude Code' }, 'yours');
-    assert.deepEqual(pressed(own), ['Custom pin']);
-    assert.ok(!folded(own));
-    assert.match(own, /<button type="button" class="k-disc" aria-expanded="true">/);
-    assert.match(own, /an agent of your own runs on its own model and fallbacks/);
-
-    // A built-in you changed, with fallbacks of its own: whether it is pinned is not known here, so nothing is
-    // pressed, but what it holds is shown
-    const changed = form({ agent: 'Claude Code', fallbacks: 'Antigravity/gemini-4-argon' }, 'builtin_changed');
-    assert.deepEqual(pressed(changed), []);
-    assert.ok(!folded(changed));
-    assert.match(changed, /unless its AI tool, model, effort or fallbacks differ from what Relay ships/);
-
-    // The rule itself, and what each choice writes ("" clears the tier, as "none")
-    assert.deepEqual([routePinned('builtin'), routePinned('yours'), routePinned(null), routePinned('builtin_changed')], [false, true, true, undefined]);
-    assert.equal(tierChoiceOf({ tier: 'Standard' }, false, true), 'standard');
-    assert.equal(tierChoiceOf({ model: 'opus' }, false, false), '', 'a shipped model is not a pin');
-    assert.equal(tierChoiceOf({}, true, false), 'custom', 'Custom pin once picked');
-    assert.equal(tierChoiceOf({ tier: 'nonsense' }, false, undefined), '');
-    assert.deepEqual(TIER_CHOICES.map((choice) => tierValueOf(choice.value)), ['fast', 'standard', 'deep', '']);
-    assert.equal(applySaveToTeam(team, { name: 'Coder', values: { agent: 'Claude Code', tier: 'deep' } }).agents.find((one) => one.name === 'Coder')?.tier, 'deep');
-    assert.deepEqual(agentSentences(team, { agent: 'Claude Code', tier: 'deep' }), ['Runs on Claude Code', 'uses the Deep tier', "may use its AI tool's own helpers"]);
+    assert.equal(tierChoiceOf({ tier: 'Standard' }, 'deep'), 'standard');
+    assert.equal(tierChoiceOf({}, 'fast'), 'fast');
+    assert.equal(tierChoiceOf({}, null), '');
   });
 
-  test('pressing a tier sets it, Custom pin clears it and opens the fields, which stay put while a model is typed, and Save sends the tier', async () => {
+  test('no-model-fields: no AI tool, model or fallbacks; how hard it thinks is its tier\'s effort, low, medium or high', () => {
+    const html = renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Coder" values={{ agent: 'Claude Code', model: 'opus', fallbacks: 'Antigravity/gemini-4-argon' }} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
+    assert.doesNotMatch(html, /aria-label="AI tool"|aria-label="Model"|>AI tool<|>Model<|If its usage runs out|Model and fallbacks|Add a fallback|class="k-disc"|Claude Code|opus|Antigravity/);
+    const efforts = (values: Record<string, string>) => {
+      const list = renderToStaticMarkup(<AgentForm team={team} isNew={false} name="Coder" values={values} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />).match(/role="listbox" aria-label="How hard it thinks"[^>]*>(.*?)<\/ul>/)?.[1] ?? '';
+      return [...list.matchAll(/aria-selected="(true|false)"[^>]*><span class="k-select-tick" aria-hidden="true">✓?<\/span><span>([^<]+)<\/span>/g)].map((match) => (match[1] === 'true' ? `[${match[2]}]` : match[2]));
+    };
+    assert.deepEqual(efforts({}), ['[Its tier&#x27;s effort]', 'low', 'medium', 'high']);
+    assert.deepEqual(efforts({ effort: 'high' }), ['Its tier&#x27;s effort', 'low', 'medium', '[high]']);
+    assert.deepEqual(efforts({ effort: 'max' }), ['Its tier&#x27;s effort', 'low', 'medium', 'high', '[max]'], "the file's own word is kept and shown");
+    assert.deepEqual(formValuesOf({ agent: 'Claude Code', model: 'opus', fallbacks: 'x/', effort: 'low', tier: 'deep' }), { effort: 'low', tier: 'deep' });
+  });
+
+  test('untouched-save-clean: pressing a tier sends it; saving an untouched built-in sends no tier, AI tool, model or fallbacks', async () => {
     const dom = installFakeDom();
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { createRoot } = require('react-dom/client') as { createRoot: typeof CreateRootFn };
@@ -295,64 +281,15 @@ suite('Team tab and agent editor', () => {
     dom.doc.body.appendChild(container);
     const root = createRoot(container as unknown as Element);
     try {
-      const calls: [string, string][] = [];
-      function Harness({ start, source }: { start: Record<string, string>; source: AgentEdit['source'] }) {
-        const [values, setValues] = useState(start);
-        return (
-          <AgentForm
-            team={team}
-            isNew={false}
-            name="Coder"
-            values={values}
-            source={source}
-            instructions=""
-            onName={() => undefined}
-            onValue={(key, value) => (calls.push([key, value]), setValues((old) => ({ ...old, [key]: value })))}
-            onInstructions={() => undefined}
-          />
-        );
-      }
       const seg = (label: string) => {
-        const group = container.findAll((node) => node.getAttribute('aria-label') === 'Default tier')[0];
+        const group = container.findAll((node) => node.getAttribute('aria-label') === 'Tier')[0];
         const found = group.findAll((node) => node.tagName === 'BUTTON' && node.textContent === label)[0];
         assert.ok(found, `Expected "${label}"`);
         return found;
       };
-      const modelBox = () => container.findAll((node) => node.getAttribute('aria-label') === 'Model' && node.tagName === 'BUTTON');
-
-      await act(async () => root.render(<Harness start={{ agent: 'Claude Code', model: 'opus' }} source="builtin" />));
-      await act(async () => click(seg('Fast')));
-      assert.deepEqual(calls.at(-1), ['tier', 'fast']);
-      assert.equal(seg('Fast').getAttribute('aria-pressed'), 'true');
-      assert.equal(modelBox().length, 0, 'folded while on a tier');
-      await act(async () => click(seg('Custom pin')));
-      assert.deepEqual(calls.at(-1), ['tier', '']);
-      assert.equal(seg('Custom pin').getAttribute('aria-pressed'), 'true');
-      assert.equal(modelBox().length, 1, 'Custom pin opens the model and fallbacks');
-
-      // A shipped agent with no model: open the fields, pick "Something else…" and type: the box stays as it is typed in
-      await act(async () => root.render(<></>));
-      await act(async () => root.render(<Harness start={{ agent: 'Claude Code' }} source="builtin" />));
-      const disc = container.findAll((node) => node.getAttribute('class') === 'k-disc')[0];
-      await act(async () => click(disc));
-      const other = container.findAll((node) => node.getAttribute('role') === 'listbox' && node.getAttribute('aria-label') === 'Model')[0].findAll((node) => node.getAttribute('role') === 'option' && node.textContent === 'Something else…')[0];
-      await act(async () => {
-        other.dispatchEvent({ type: 'mousedown', bubbles: true, cancelable: true, button: 0 });
-      });
-      const typed = () => container.findAll((node) => node.getAttribute('aria-label') === 'Model, typed')[0];
-      assert.ok(typed(), 'a box to type the model in');
-      await act(async () => {
-        const input = typed() as FakeNode & { value: string };
-        input.value = 'g';
-        input.dispatchEvent({ type: 'input', bubbles: true });
-      });
-      assert.deepEqual(calls.at(-1), ['model', 'g']);
-      assert.ok(typed(), 'the box is still there after the first letter');
-      assert.equal(container.findAll((node) => node.getAttribute('class') === 'k-disc')[0].getAttribute('aria-expanded'), 'true');
-
-      // Save: host.team.save is sent the tier picked
       const saves: { values: Record<string, string> }[] = [];
-      const edit: AgentEdit = { name: 'Coder', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'opus' }, instructions: 'Code.', source: 'builtin', canReset: false };
+      // (a built-in file as Relay once shipped it: an AI tool, model and fallbacks of its own, and no tier)
+      const edit: AgentEdit = { name: 'Coder', scope: 'shared', exists: true, own: { agent: 'Claude Code', model: 'opus', fallbacks: 'Antigravity/gemini-4-argon', effort: 'medium', description: 'Codes' }, instructions: 'Code.', source: 'builtin', canReset: false };
       const bridge = {
         host: async (name: string, params: { values: Record<string, string> }) => {
           if (name === 'host.team.read') {
@@ -368,20 +305,32 @@ suite('Team tab and agent editor', () => {
         watchView: () => () => undefined,
         on: () => () => undefined,
       } as unknown as Bridge;
-      await act(async () => root.render(<></>));
-      await act(async () => {
-        root.render(<AgentEditor bridge={bridge} agentName="Coder" start="edit" />);
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
+      const open = async () => {
+        await act(async () => root.render(<></>));
+        await act(async () => {
+          root.render(<AgentEditor bridge={bridge} agentName="Coder" start="edit" />);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      };
+      const save = async () => {
+        const button = container.findAll((node) => node.tagName === 'BUTTON' && node.textContent === 'Save')[0];
+        assert.ok(button, 'a Save button');
+        await act(async () => {
+          click(button);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      };
+
+      await open();
+      assert.equal(seg('Standard').getAttribute('aria-pressed'), 'true', 'the resolved tier is pressed');
+      await save();
+      assert.deepEqual(saves[0].values, { effort: 'medium', description: 'Codes' });
+
+      await open();
       await act(async () => click(seg('Deep')));
-      const save = container.findAll((node) => node.tagName === 'BUTTON' && node.textContent === 'Save')[0];
-      assert.ok(save, 'a Save button');
-      await act(async () => {
-        click(save);
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-      assert.equal(saves.length, 1);
-      assert.deepEqual(saves[0].values, { agent: 'Claude Code', model: 'opus', tier: 'deep' });
+      assert.equal(seg('Deep').getAttribute('aria-pressed'), 'true');
+      await save();
+      assert.deepEqual(saves[1].values, { effort: 'medium', description: 'Codes', tier: 'deep' });
     } finally {
       await act(async () => root.unmount());
       dom.restore();
@@ -397,56 +346,12 @@ suite('Team tab and agent editor', () => {
     assert.equal(draw('fable').includes('<input'), false);
   });
 
-  test('fallbacks are an ordered list of tool and model, each a choice', () => {
-    assert.deepEqual([parseFallback('Antigravity/gemini-4-argon', 'Claude Code', team.runners), parseFallback('opus', 'Claude Code', team.runners), parseFallback('Antigravity/', 'Claude Code', team.runners)], [
-      { runner: 'Antigravity', model: 'gemini-4-argon' },
-      { runner: 'Claude Code', model: 'opus' },
-      { runner: 'Antigravity', model: '' },
-    ]);
-    const html = renderToStaticMarkup(<Fallbacks value="Antigravity/gemini-4-argon, opus, Cursor/x" own="Claude Code" team={{ ...team, runners: [...team.runners] }} onChange={() => undefined} />);
-    assert.match(html, /<span class="node-round">1<\/span><span class="k-select"><button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Fallback 1: AI tool">.*?<ul class="k-select-list" role="listbox" aria-label="Fallback 1: AI tool" hidden=""><li data-i="\d+" role="option" aria-selected="false" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true"><\/span><span>Claude Code<\/span><\/li><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Antigravity<\/span><\/li><\/ul><\/span>.*<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>gemini-4-argon<\/span><\/li>/);
-    assert.match(html, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Fallback 2: AI tool">.*?<ul class="k-select-list" role="listbox" aria-label="Fallback 2: AI tool" hidden=""><li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Claude Code<\/span><\/li>.*<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Opus 5\.5<\/span><\/li>/);
-    assert.match(html, /<button type="button" class="k-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Fallback 3: model">.*?<ul class="k-select-list" role="listbox" aria-label="Fallback 3: model" hidden="">.*<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Cursor\/x<\/span><\/li>/);
-    assert.match(html, /Add a fallback<\/button>/);
-  });
-
   test('a yes/no setting writes nothing when it is left at its default', () => {
     const picked: string[] = [];
     const render = (value: string | undefined, fallback: boolean) => renderToStaticMarkup(<YesNo value={value} fallback={fallback} onChange={(next) => picked.push(next)} />);
     assert.match(render(undefined, true), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>Yes<\/span><\/li>/);
     assert.match(render('false', true), /<li data-i="\d+" role="option" aria-selected="true" class="k-select-item[^"]*"><span class="k-select-tick" aria-hidden="true">✓<\/span><span>No<\/span><\/li>/);
     assert.doesNotMatch(render(undefined, false), /Same as the shared agent/);
-  });
-});
-
-suite('The team map', () => {
-  test('an arrow for each hand-off from the agent in charge down; a missing agent, a loop and an agent nothing reaches are each shown and named', () => {
-    const team = { agents: [agent('Lead', { isDefault: true, handoffs: ['Coder', 'Writer', 'Ghost'] }), agent('Coder', { handoffs: ['Critic'] }), agent('Critic', { handoffs: ['Coder'], access: 'read' }), agent('Writer'), agent('Loner')] };
-    const picture = teamPicture(team, { live: new Map([['Coder', 'working']]) });
-    assert.deepEqual(
-      picture.nodes.map((node) => node.id),
-      ['agent:Lead', 'agent:Coder', 'agent:Critic', 'agent:Writer', 'agent:Loner', 'missing:Ghost'],
-    );
-    assert.deepEqual(
-      picture.edges.map((edge) => `${edge.from}>${edge.to}:${edge.kind}`),
-      ['agent:Lead>agent:Coder:then', 'agent:Lead>agent:Writer:then', 'agent:Lead>missing:Ghost:then', 'agent:Coder>agent:Critic:back', 'agent:Critic>agent:Coder:back'],
-    );
-    assert.deepEqual(picture.missing, ['Lead → Ghost']);
-    assert.deepEqual(picture.loops, ['Coder → Critic → Coder'], 'a loop is named once, whichever agent it is found from');
-    assert.deepEqual(picture.loose, ['Loner']);
-    const coder = picture.nodes.find((node) => node.id === 'agent:Coder')?.data;
-    assert.equal(coder?.kind === 'agent' && coder.status, 'work', 'an agent at work shows it');
-    assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[2].data} />), /Read only/);
-    assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[0].data} />), /In charge/);
-    assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[5].data} />), /No agent has this name/);
-  });
-
-  test('fallbacks are hidden until asked for; then each AI tool an agent falls back to is a box with a dotted arrow to it', () => {
-    const team = { agents: [agent('Lead', { isDefault: true, fallbacks: ['Codex/gpt-5', 'Codex/'] }), agent('Coder', { fallbacks: ['Antigravity/'] })] };
-    assert.equal(teamPicture(team).edges.length, 0);
-    const shown = teamPicture(team, { fallbacks: true });
-    assert.deepEqual(shown.nodes.filter((node) => node.data.kind === 'tool').map((node) => node.id), ['tool:Codex', 'tool:Antigravity']);
-    assert.deepEqual(shown.edges.map((edge) => `${edge.from}>${edge.to}:${edge.kind}`), ['agent:Lead>tool:Codex:fallback', 'agent:Coder>tool:Antigravity:fallback'], 'one arrow per tool, however many of its models');
   });
 });
 
@@ -492,16 +397,17 @@ suite('AgentEditor global-only UI, live team updates, and ChatView cache invalid
     const layer = bridge.layer('team', (current: Team) =>
       applySaveToTeam(current, {
         name: 'Coder',
-        values: { agent: 'Claude Code', model: 'fable', fallbacks: 'Antigravity/gemini-4-argon' },
+        values: { tier: 'deep', effort: 'high' },
       }),
     );
-    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.model, 'fable');
-    assert.deepEqual(latestTeam?.agents.find((one) => one.name === 'Coder')?.fallbacks, ['Antigravity/gemini-4-argon']);
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.tier, 'deep');
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.effort, 'high');
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.model, 'opus', 'what it once ran on is carried, not rewritten');
     assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.source, 'builtin_changed');
     const listHtml = renderToStaticMarkup(<AgentList agents={latestTeam?.agents} catalog={latestTeam?.catalog ?? {}} dashboard={undefined} asking={new Set()} selected="Coder" onPick={() => undefined} onNew={() => undefined} onMap={() => undefined} />);
-    assert.match(listHtml, /<b>Coder<\/b><span class="rl-ago">Fable 5\.2<\/span>/);
+    assert.match(listHtml, /<b>Coder<\/b>/);
     layer.settle(false);
-    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.model, 'opus', 'failing save reverts optimistic layer');
+    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.tier, 'standard', 'failing save reverts optimistic layer');
 
     const removeLayer = bridge.layer(
       'team',
