@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { BaseEdge, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react';
+import { useContext, useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
-import { milestoneProgress } from '../../../src/shared/needs';
-import { CheckBadge, Select } from '../kit';
-import { milestoneStanding } from '../../../src/shared/needs';
-import { ACTION_WORD, actionOf, boardColumnOf, milestoneDone, milestoneNow, standingOf, tagOf, type SliceEntry } from './model';
-// (a slice's box and the room around it: the canvas's one set of sizes, which the arrows are routed by)
-import { GAP_X, GAP_Y, H, HEAD, PAD, W, mapRoutes, pathOf, type Point } from './mapRoutes';
+import { milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
+import { ActionBar, InsideRelay, PageTitle } from '../inside';
+import { Button, CheckBadge, Chip, Disclosure, Empty, FilterChip, SegControl, Spinner } from '../kit';
+import { milestoneGraphLayout, type GraphOrientation } from './mapRoutes';
+import { detailOf, lineOf, milestoneDone, milestoneNow, standingOf, tagOf, type SliceEntry, type SliceStanding } from './model';
+
 /** A milestone on one line (folded, or not planned yet) is this wide, and an open one at least this wide. */
 const LINE_W = 782;
 /** The room between two milestones, and what an open one has more of, above and below. */
@@ -15,20 +14,25 @@ const OPEN = 16;
 /** Where the canvas starts: the room left of and above what it is opened on. */
 const EDGE_X = 28;
 const EDGE_Y = 20;
+const W = 210;
+const H = 90;
+const GAP_X = 56;
+const GAP_Y = 24;
+const PAD = 20;
+const HEAD = 46;
+const MOBILE_BREAKPOINT = 900;
 
-/** How a milestone is drawn: its slices in a box; folded to one line (a finished one); or one line, with no slices planned yet. */
+/** How a milestone is drawn in `mapLayout`: its slices in a box, folded to one line, or one line with no slices yet. */
 export type BandKind = 'open' | 'folded' | 'line';
-type MilestoneData = { milestone: PlanMilestone; current: boolean; kind: BandKind; /** Finished: it can be folded to one line and back. */ folds: boolean };
-type SliceData = { entry: SliceEntry; current: boolean };
+type MilestoneData = { milestone: PlanMilestone; current: boolean; kind: BandKind; folds: boolean };
 
-/** A milestone on the canvas: its heading, and (open) the box its slices sit in. */
-export function MilestoneBox({ data, width, height }: Pick<NodeProps<Node<MilestoneData>>, 'data' | 'width' | 'height'>) {
+/** Kept for legacy canvas tests (`shell.test.tsx`) while Roadmap renders the Approach B outline-first view. */
+export function MilestoneBox({ data, width, height }: { data: MilestoneData; width?: number; height?: number }) {
   const { milestone, current, kind, folds } = data;
   const { done, total } = milestoneProgress(milestone);
   const folded = kind === 'folded';
   return (
     <div className={`k-map-ms${kind === 'open' ? '' : ' k-map-ms-line'}${current ? ' k-map-current' : ''}`} style={{ width, height }}>
-      {/* (two controls: the arrow folds a finished milestone to one line and back; its name opens its panel) */}
       <div className="k-map-msh">
         {folds ? (
           <button type="button" className="k-map-fold" aria-expanded={!folded} aria-label={folded ? 'Show its slices' : 'Fold it to one line'} title={folded ? 'Show its slices' : 'Fold it to one line'}>
@@ -48,7 +52,6 @@ export function MilestoneBox({ data, width, height }: Pick<NodeProps<Node<Milest
         ) : folded ? (
           <span className="k-map-prog">
             <span className="k-map-dot k-map-dot-done" aria-hidden="true" />
-            {/* (released: said with its version, in the one word every screen uses) */}
             {milestone.release ? milestoneStanding(milestone).word : 'Done'} · {total} {total === 1 ? 'slice' : 'slices'}
           </span>
         ) : (
@@ -64,52 +67,13 @@ export function MilestoneBox({ data, width, height }: Pick<NodeProps<Node<Milest
   );
 }
 
-function SliceBox({ data }: NodeProps<Node<SliceData>>) {
-  const { entry, current } = data;
-  const stands = standingOf(entry);
-  const action = actionOf(entry);
-  return (
-    <button type="button" className={`k-map-node k-map-${stands.tone}${action ? ` k-act k-act-${action}` : ''}${current ? ' k-map-current' : ''}`} style={{ width: W, height: H }} title={`${entry.slice.title}: ${stands.word}`}>
-      <span className="k-map-top">
-        <span className={`k-map-dot k-map-dot-${stands.tone}`} aria-hidden="true" />
-        <span className="k-map-num">{entry.n}</span>
-        {/* (what it waits on is said once: by its pill when it waits on the owner, else in words) */}
-        {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : <span>{stands.word}</span>}
-      </span>
-      <span className="k-map-title">{entry.slice.title}</span>
-      {/* (the size of its check, at its foot: the one badge the Board's card and the slice's page show too) */}
-      {entry.slice.checkSize ? (
-        <span className="k-map-foot">
-          <CheckBadge size={entry.slice.checkSize} />
-        </span>
-      ) : null}
-      {/* (where its arrows meet it: in from the left, out to the right; not shown, nothing is joined by hand) */}
-      <Handle type="target" position={Position.Left} isConnectable={false} className="k-map-handle" />
-      <Handle type="source" position={Position.Right} isConnectable={false} className="k-map-handle" />
-    </button>
-  );
-}
-
-/**
- * An arrow between two slices: the line `mapRoutes` gave it, around the boxes and never over one. (Where the canvas
- * itself would draw it, straight between the two, is not used.)
- */
-function RoutedEdge({ data, markerEnd, style }: EdgeProps<Edge<{ points: Point[] }>>) {
-  return <BaseEdge path={pathOf(data?.points ?? [])} markerEnd={markerEnd} style={style} />;
-}
-
-const TYPES = { milestone: MilestoneBox, slice: SliceBox };
-const EDGES = { routed: RoutedEdge };
-
 const NONE: ReadonlySet<string> = new Set();
 
-/**
- * Where everything goes: each milestone a band, top to bottom in the roadmap's order; inside it, its slices left to
- * right by what they wait for (a slice is one column right of the last slice it needs), in the plan's order down.
- * A milestone that is folded, and one with no slices planned yet, is one line: no slice of it is placed. Lines sit
- * close together; an open milestone has more room above and below it.
- */
-export function mapLayout(milestones: PlanMilestone[], folded: ReadonlySet<string> = NONE): { bands: { id: string; kind: BandKind; x: number; y: number; w: number; h: number }[]; at: Map<string, { x: number; y: number }> } {
+/** Geometry layout preserved for `mapRoutes` and existing tests. */
+export function mapLayout(
+  milestones: PlanMilestone[],
+  folded: ReadonlySet<string> = NONE,
+): { bands: { id: string; kind: BandKind; x: number; y: number; w: number; h: number }[]; at: Map<string, { x: number; y: number }> } {
   const bands: { id: string; kind: BandKind; x: number; y: number; w: number; h: number }[] = [];
   const at = new Map<string, { x: number; y: number }>();
   let y = 0;
@@ -129,7 +93,6 @@ export function mapLayout(milestones: PlanMilestone[], folded: ReadonlySet<strin
         return known;
       }
       const slice = milestone.slices.find((candidate) => candidate.specPath === specPath);
-      // (a loop in what waits for what is drawn flat, not followed for ever)
       const before = (slice?.needs ?? []).filter((need) => inside.has(need) && !seen.has(need));
       const value = before.length ? 1 + Math.max(...before.map((need) => depthOf(need, new Set([...seen, specPath])))) : 0;
       depth.set(specPath, value);
@@ -155,247 +118,903 @@ export function mapLayout(milestones: PlanMilestone[], folded: ReadonlySet<strin
 }
 
 /**
- * The milestone the Roadmap opens on: the one under way (the first with slices that are not all in), else the next
- * to plan, else the last.
+ * The milestone the Roadmap opens on: the first with slices that are not all in, else the next to plan, else the last.
  */
 export function openedOn(milestones: PlanMilestone[], entries: SliceEntry[]): PlanMilestone | undefined {
   return milestones.find((milestone) => milestone.slices.length > 0 && !milestoneDone(milestone, entries)) ?? milestoneNow(milestones) ?? milestones.at(-1);
 }
 
-/**
- * Where the canvas stands to read a milestone at 100%: everything above it stays in view when it and the milestone
- * fit in the window; else the milestone starts just under the window's top.
- */
+/** Viewport calculation preserved for legacy canvas tests. */
 export function readingAt(bands: { id: string; y: number; h: number }[], id: string | undefined, windowHeight: number): { x: number; y: number; zoom: number } {
   const band = bands.find((one) => one.id === id);
   const fits = !band || band.y <= windowHeight - band.h - 2 * EDGE_Y;
   return { x: EDGE_X, y: EDGE_Y - (fits ? 0 : (band as { y: number }).y), zoom: 1 };
 }
 
-export interface RoadmapMapProps {
-  milestones: PlanMilestone[];
-  entries: SliceEntry[];
-  /** What is open in the panel, to mark it and light its arrows. */
-  selected?: { kind: 'slice'; specPath: string } | { kind: 'milestone'; id: string };
-  onSlice(specPath: string): void;
-  onMilestone(id: string): void;
-  /** Room the open panel takes at the right, so fitting a milestone leaves it in view. */
-  covered: number;
-  /** What sits in the canvas's own bar, at its right (New milestone). */
-  end?: ReactNode;
-  /** The finished milestones the owner unfolded: every other finished one is one line. Kept by the shell, per project. */
-  unfolded?: ReadonlySet<string>;
-  /** A finished milestone folded to one line (`false`) or unfolded (`true`). */
-  onUnfold?(id: string, unfolded: boolean): void;
+export type RoadmapFilter = 'all' | 'active' | 'planned' | 'failed' | 'done';
+
+export const ROADMAP_FILTERS: readonly { id: Exclude<RoadmapFilter, 'all'> | 'all'; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'active', label: 'Active' },
+  { id: 'planned', label: 'Planned' },
+  { id: 'failed', label: 'Failed' },
+  { id: 'done', label: 'Done' },
+];
+
+/** Classifies a milestone for Roadmap filter chips and Unfinished/Finished grouping. */
+export function milestoneFilterKind(milestone: PlanMilestone, entries: SliceEntry[]): Exclude<RoadmapFilter, 'all'> {
+  const own = entries.filter((entry) => entry.milestone.id === milestone.id);
+  if (milestoneWaits(milestone) || milestone.release?.state === 'failed' || own.some((entry) => entry.phase === 'failed')) {
+    return 'failed';
+  }
+  if (milestone.record?.state === 'merging' || milestone.release?.state === 'releasing') {
+    return 'active';
+  }
+  if (milestoneDone(milestone, entries)) {
+    return 'done';
+  }
+  if (
+    Boolean(milestone.planning) ||
+    own.some((entry) => entry.group === 'active' || entry.phase === 'done' || entry.slice.queued)
+  ) {
+    return 'active';
+  }
+  return 'planned';
 }
 
-/**
- * The Roadmap (the owner, 2026-11-27): the whole plan on one canvas, to move around by dragging and to zoom with a
- * pinch, ⌘ and the wheel, or − / + / Fit. Each milestone is a box, its slices inside it and arrows to what each
- * unlocks, which go around the boxes and never over one (`mapRoutes`); the open slice's arrows are lit. A milestone's
- * name zooms to it.
- *
- * Readable on a real plan (the owner, 2026-11-29; docs/design/mockups/first-use-fixes.html, screens C): it opens at
- * 100% on the milestone under way, never fitted to everything. A finished milestone is one line, with an arrow to
- * unfold it; one not planned yet is one line too. "Milestone" beside the zoom goes to one (a finished one unfolds).
- * Fit leaves what is folded folded.
- */
-export function RoadmapMap(props: RoadmapMapProps) {
+/** Derives a Roadmap milestone header's chip word, tone, and active spinner flag. */
+export function roadmapMilestoneStanding(
+  milestone: PlanMilestone,
+  ownEntries: SliceEntry[],
+): { word: string; tone: SliceStanding['tone']; spin: boolean } {
+  if (milestone.planning && !milestone.slices.length) {
+    return { word: 'Planning', tone: 'work', spin: true };
+  }
+  const base = milestoneStanding(milestone);
+  if (base.word === 'Not merged' || base.word === 'Release failed') {
+    return { ...base, spin: false };
+  }
+  if (base.word === 'Merging' || base.word === 'Releasing') {
+    return { ...base, spin: true };
+  }
+  const activelyWorking = ownEntries.some((entry) => entry.group === 'active' || entry.slice.queued);
+  if (base.word === 'Being built') {
+    if (!activelyWorking && ownEntries.some((entry) => entry.phase === 'failed')) {
+      return { word: 'Failed', tone: 'bad', spin: false };
+    }
+    return { word: base.word, tone: base.tone, spin: activelyWorking };
+  }
+  if (!milestoneDone(milestone, ownEntries)) {
+    if (ownEntries.some((entry) => entry.phase === 'failed')) {
+      return { word: 'Failed', tone: 'bad', spin: false };
+    }
+    if (ownEntries.some((entry) => entry.question && entry.phase !== 'done')) {
+      return { word: 'Needs you', tone: 'needs', spin: false };
+    }
+    if (base.word === 'In progress') {
+      return { word: 'In progress', tone: 'work', spin: false };
+    }
+    if (ownEntries.some((entry) => entry.slice.queued)) {
+      return { word: 'Queued', tone: 'work', spin: false };
+    }
+  }
+  return { ...base, spin: false };
+}
+
+/** Concise status text for a Roadmap slice row, preserving phase prefixes and question prompts. */
+export function sliceRowStatus(entry: SliceEntry): string {
+  const sStanding = standingOf(entry);
+  if (entry.question && entry.phase !== 'done') {
+    return entry.question.title ? `${sStanding.word} · ${entry.question.title}` : sStanding.word;
+  }
+  if (entry.phase === 'plan') {
+    return detailOf(entry) || sStanding.word;
+  }
+  if (entry.phase === 'stopped') {
+    return sStanding.word;
+  }
+  return lineOf(entry.slice);
+}
+
+function useIsMobile(override?: boolean): boolean {
+  const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < MOBILE_BREAKPOINT : false));
+  useEffect(() => {
+    if (override !== undefined || typeof window === 'undefined') {
+      return;
+    }
+    let frame = 0;
+    const onResize = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        setNarrow(window.innerWidth < MOBILE_BREAKPOINT);
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [override]);
+  return override ?? narrow;
+}
+
+function toneColor(tone: SliceStanding['tone']): string {
+  switch (tone) {
+    case 'done':
+      return 'var(--k-done)';
+    case 'work':
+      return 'var(--k-work)';
+    case 'bad':
+      return 'var(--k-bad)';
+    case 'needs':
+      return 'var(--k-needs)';
+    default:
+      return 'var(--k-faint)';
+  }
+}
+
+function StatusDot({ tone }: { tone: SliceStanding['tone'] }) {
+  if (tone === 'work') {
+    return <Spinner />;
+  }
+  const base: CSSProperties = {
+    width: 8,
+    height: 8,
+    borderRadius: 'var(--k-r-pill)',
+    flex: 'none',
+    display: 'inline-block',
+  };
+  if (tone === 'quiet') {
+    return <span style={{ ...base, border: '1.5px solid var(--k-faint)', boxSizing: 'border-box' }} aria-hidden="true" />;
+  }
+  return <span style={{ ...base, background: toneColor(tone) }} aria-hidden="true" />;
+}
+
+function ChevronSvg({ expanded }: { expanded: boolean }) {
   return (
-    <ReactFlowProvider>
-      <Canvas {...props} />
-    </ReactFlowProvider>
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      style={{
+        width: 13,
+        height: 13,
+        flex: 'none',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        transform: expanded ? 'rotate(90deg)' : undefined,
+        transition: 'transform 0.15s',
+      }}
+    >
+      <path d="M9 6l6 6-6 6" />
+    </svg>
   );
 }
 
-/** What the canvas is given that never changes: made once, so the canvas is not handed new ones each time it is drawn. */
-const PRO = { hideAttribution: true };
+function ProgressBar({ done, total, tone }: { done: number; total: number; tone: SliceStanding['tone'] }) {
+  const pct = total > 0 && done > 0 ? Math.max(3, Math.round((done / total) * 100)) : 0;
+  return (
+    <span
+      role="img"
+      aria-label={`${done} of ${total} merged`}
+      style={{
+        display: 'block',
+        height: 4,
+        borderRadius: 'var(--k-r-pill)',
+        background: 'var(--k-quiet-soft)',
+        overflow: 'hidden',
+        width: '100%',
+      }}
+    >
+      <i style={{ display: 'block', height: '100%', width: `${pct}%`, background: toneColor(tone), borderRadius: 'var(--k-r-pill)' }} />
+    </span>
+  );
+}
 
-function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, end, unfolded = NONE, onUnfold }: RoadmapMapProps) {
-  const flow = useReactFlow();
-  const [zoom, setZoom] = useState(1);
-  // Re-read arrowhead colours whenever the app or editor theme changes
-  const [themeTick, setThemeTick] = useState(0);
-  useEffect(() => {
-    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') {
-      return;
+function MilestoneGraph({
+  milestone,
+  entries,
+  selected,
+  mobile,
+  onSlice,
+}: {
+  milestone: PlanMilestone;
+  entries: SliceEntry[];
+  selected?: RoadmapMapProps['selected'];
+  mobile: boolean;
+  onSlice(specPath: string): void;
+}) {
+  const [focusedSlice, setFocusedSlice] = useState<string | null>(null);
+  const orientation: GraphOrientation = useMemo(() => {
+    if (mobile) {
+      return 'vertical';
     }
-    const observer = new MutationObserver(() => setThemeTick((tick) => tick + 1));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-relay-theme', 'class', 'style'] });
-    return () => observer.disconnect();
-  }, []);
-  // (which milestones are finished is the one rule every screen reads, `milestoneDone`; folded: finished, and not unfolded)
-  const finished = useMemo(() => new Set(milestones.filter((milestone) => milestoneDone(milestone, entries)).map((milestone) => milestone.id)), [milestones, entries]);
-  const folded = useMemo(() => new Set([...finished].filter((id) => !unfolded.has(id))), [finished, unfolded]);
-  const layout = useMemo(() => mapLayout(milestones, folded), [milestones, folded]);
+    const horiz = milestoneGraphLayout(milestone.slices, 'horizontal');
+    // Fall back to vertical when horizontal depth would scale node text below readable size in the 880px outline column
+    return horiz.width > 820 ? 'vertical' : 'horizontal';
+  }, [milestone.slices, mobile]);
+  const layout = useMemo(() => milestoneGraphLayout(milestone.slices, orientation), [milestone.slices, orientation]);
   const byPath = useMemo(() => new Map(entries.map((entry) => [entry.slice.specPath, entry])), [entries]);
-  // (what is open, as two plain values: the boxes are made again when it changes, not each time the window is drawn)
+  const rawId = useId();
+  const markerId = `rm-arrow-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const picked = selected?.kind === 'slice' ? selected.specPath : undefined;
-  const shownMilestone = selected?.kind === 'milestone' ? selected.id : undefined;
-  const nodes = useMemo((): Node[] => {
-    const out: Node[] = [];
-    for (const band of layout.bands) {
-      const milestone = milestones.find((candidate) => candidate.id === band.id) as PlanMilestone;
-      out.push({ id: `ms:${band.id}`, type: 'milestone', position: { x: band.x, y: band.y }, width: band.w, height: band.h, data: { milestone, current: shownMilestone === band.id, kind: band.kind, folds: finished.has(band.id) }, selectable: false, draggable: false, zIndex: 0 });
-      for (const slice of milestone.slices) {
-        const entry = byPath.get(slice.specPath);
-        const at = layout.at.get(slice.specPath);
-        if (entry && at) {
-          out.push({ id: slice.specPath, type: 'slice', parentId: `ms:${band.id}`, position: at, width: W, height: H, data: { entry, current: picked === slice.specPath }, selectable: false, draggable: false, zIndex: 4 });
-        }
-      }
-    }
-    return out;
-  }, [layout, milestones, byPath, picked, shownMilestone, finished]);
-  const edges = useMemo((): Edge[] => {
-    // (an arrow's head is drawn in a colour of its own, not a token: read from the theme as it is now)
-    const style = getComputedStyle(document.documentElement);
-    const lit = style.getPropertyValue('--accent').trim() || '#8f8fff';
-    const plain = style.getPropertyValue('--r-faint').trim() || '#707070';
-    // (an arrow is drawn between two slices that are both on the canvas: none into or out of a folded milestone. Each
-    // goes around the boxes, through the gaps between them: `mapRoutes`, the one place that says where)
-    return mapRoutes(milestones, layout).map((route): Edge => {
-      const before = byPath.get(route.from);
-      const after = byPath.get(route.to);
-      // (still to come: the slice it needs is not in yet, and this one is not done)
-      const waiting = !!before && !!after && boardColumnOf(before) !== 'done' && boardColumnOf(after) !== 'done';
-      const how = picked === route.from ? 'k-map-edge-out' : picked === route.to ? 'k-map-edge-in' : waiting ? 'k-map-edge-wait' : '';
-      return { id: route.id, source: route.from, target: route.to, type: 'routed', data: { points: route.points }, className: `k-map-edge ${how}`, zIndex: how === 'k-map-edge-out' ? 3 : 2, markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: how ? lit : plain }, focusable: false, selectable: false };
-    });
-  }, [milestones, layout, byPath, picked, themeTick]);
-
-  const fit = (band?: { x: number; y: number; w: number; h: number }) => {
-    const all = layout.bands;
-    const box = band ?? (all.length ? { x: 0, y: 0, w: Math.max(...all.map((one) => one.w)), h: (all.at(-1) as { y: number; h: number }).y + (all.at(-1) as { h: number }).h } : { x: 0, y: 0, w: 1, h: 1 });
-    // (the open panel covers the right: the box is fitted into what is left)
-    void flow.fitBounds({ x: box.x, y: box.y, width: box.w + covered / Math.max(0.3, flow.getZoom()), height: box.h }, { padding: 0.08, duration: 280 });
-  };
-  // A milestone opened: the canvas glides to it
-  useEffect(() => {
-    const band = layout.bands.find((one) => one.id === shownMilestone);
-    // (one on a single line stays as it is read: fitting a line would fill the window with it)
-    if (band && band.kind === 'open') {
-      fit(band);
-    }
-  }, [shownMilestone]);
-
-  // Where it is read from: the milestone it opened on, then the one picked in "Milestone". The canvas goes there at
-  // 100% once the boxes are where they will be (picking a finished one unfolds it first, which moves everything under it)
-  const box = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState<{ id: string | undefined; n: number }>(() => ({ id: openedOn(milestones, entries)?.id, n: 0 }));
-  const reading = (duration: number) => void flow.setViewport(readingAt(layout.bands, at.id, box.current?.clientHeight ?? 0), { duration });
-  const opened = useRef(false);
-  const going = useRef(false);
-  useEffect(() => {
-    // (a finished one picked is unfolded first: the canvas goes once its slices are drawn, and only that once)
-    if (!going.current || !opened.current || (onUnfold && layout.bands.find((band) => band.id === at.id)?.kind === 'folded')) {
-      return;
-    }
-    going.current = false;
-    reading(280);
-  }, [at, layout]);
-  const jump = (id: string) => {
-    if (finished.has(id) && !unfolded.has(id)) {
-      onUnfold?.(id, true);
-    }
-    going.current = true;
-    setAt((was) => ({ id, n: was.n + 1 }));
-  };
-
-  // (the same functions for as long as the canvas is shown; a click reads who to tell when it happens)
-  const told = useRef({ onSlice, onMilestone, onUnfold, unfolded });
-  told.current = { onSlice, onMilestone, onUnfold, unfolded };
-  const onMove = useCallback((_event: unknown, viewport: { zoom: number }) => setZoom(viewport.zoom), []);
-  const onInit = useCallback(() => {
-    opened.current = true;
-    reading(0);
-  }, []);
-  const onNodeClick = useCallback((event: { target: EventTarget | null }, node: Node) => {
-    const on = event.target as HTMLElement;
-    const id = node.id.slice('ms:'.length);
-    if (node.type === 'slice') {
-      told.current.onSlice(node.id);
-    } else if (on.closest('.k-map-fold')) {
-      told.current.onUnfold?.(id, !told.current.unfolded.has(id));
-    } else if (on.closest('.k-map-name')) {
-      told.current.onMilestone(id);
-    }
-  }, []);
+  const maxChars = orientation === 'vertical' ? 19 : 21;
 
   return (
-    <div className="k-map">
-      <div className="k-map-bar">
-        <div className="k-map-legend">
-          <span>
-            <span className="k-map-dot k-map-dot-bad" />
-            failed
-          </span>
-          <span>
-            <span className="k-map-dot k-map-dot-needs" />
-            needs you
-          </span>
-          <span>
-            <span className="k-map-dot k-map-dot-work" />
-            in progress
-          </span>
-          <span>
-            <span className="k-map-dot k-map-dot-done" />
-            done
-          </span>
-          <span>
-            <span className="k-map-dot k-map-dot-quiet" />
-            not started
-          </span>
-        </div>
-        <span className="k-grow" />
-        <label htmlFor="map-milestone" className="k-map-jump-label">
-          Milestone
-        </label>
-        <Select id="map-milestone" className="k-map-jump" label="Milestone" value={at.id ?? ''} onChange={jump} options={milestones.map((milestone) => ({ value: milestone.id, label: `${tagOf(milestone)} · ${milestone.title}` }))} />
-        <div className="k-map-zoom" role="group" aria-label="Zoom">
-          <button type="button" aria-label="Zoom out" onClick={() => void flow.zoomOut({ duration: 160 })}>
-            −
-          </button>
-          <span className="k-map-pct">{Math.round(zoom * 100)}%</span>
-          <button type="button" aria-label="Zoom in" onClick={() => void flow.zoomIn({ duration: 160 })}>
-            +
-          </button>
-          <button type="button" onClick={() => fit()}>
-            Fit
-          </button>
-        </div>
-        {end}
-      </div>
-      <div className="k-map-canvas" ref={box}>
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={TYPES}
-          edgeTypes={EDGES}
-          // (it opens at 100% on the milestone under way, `onInit`; Fit can show a long plan whole)
-          onInit={onInit}
-          minZoom={0.1}
-          maxZoom={2}
-          panOnScroll
-          zoomOnPinch
-          zoomOnScroll={false}
-          zoomActivationKeyCode="Meta"
-          nodesDraggable={false}
-          nodesConnectable={false}
-          elementsSelectable={false}
-          edgesFocusable={false}
-          zoomOnDoubleClick={false}
-          deleteKeyCode={null}
-          selectionKeyCode={null}
-          multiSelectionKeyCode={null}
-          proOptions={PRO}
-          onMove={onMove}
-          // (a click on a slice opens it; on a milestone, its name opens it and its arrow folds it: the rest of its box is canvas to drag.
-          // Given here, not on each box: the library lets a box be clicked only when the canvas listens for it)
-          onNodeClick={onNodeClick}
-          aria-label="Roadmap"
-        />
+    <div
+      data-milestone-graph={milestone.id}
+      data-orientation={orientation}
+      style={{
+        margin: '6px 0 4px',
+        border: '1px solid var(--r-line)',
+        borderRadius: 'var(--k-r-md)',
+        padding: 12,
+        background: 'color-mix(in srgb, var(--r-rail, var(--r-pane)) 45%, transparent)',
+        overflow: 'hidden',
+        maxWidth: '100%',
+        boxSizing: 'border-box',
+      }}
+    >
+      <svg
+        viewBox={layout.viewBox}
+        width={layout.width}
+        height={layout.height}
+        style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
+        role="img"
+        aria-label={`Dependency graph of ${tagOf(milestone)} ${milestone.title}`}
+      >
+        <defs>
+          <marker id={markerId} viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0 0L6 3L0 6z" fill="var(--k-line-strong)" />
+          </marker>
+        </defs>
+        {layout.edges.map((edge) => (
+          <path key={edge.id} d={edge.d} fill="none" stroke="var(--k-line-strong)" strokeWidth="1.3" markerEnd={`url(#${markerId})`} />
+        ))}
+        {layout.nodes.map((node) => {
+          const entry = byPath.get(node.specPath);
+          if (!entry) {
+            return null;
+          }
+          const standing = standingOf(entry);
+          const isCurrent = picked === node.specPath;
+          const isFocused = focusedSlice === node.specPath;
+          const title = entry.slice.title.length > maxChars ? `${entry.slice.title.slice(0, maxChars - 1)}…` : entry.slice.title;
+          return (
+            <g
+              key={node.specPath}
+              role="button"
+              tabIndex={0}
+              aria-label={`${entry.n} ${entry.slice.title}: ${standing.word}`}
+              data-graph-slice={node.specPath}
+              style={{ cursor: 'pointer', outline: 'none' }}
+              onClick={() => onSlice(node.specPath)}
+              onFocus={() => setFocusedSlice(node.specPath)}
+              onBlur={() => setFocusedSlice((was) => (was === node.specPath ? null : was))}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onSlice(node.specPath);
+                }
+              }}
+            >
+              {isFocused ? (
+                <rect
+                  x={node.x - 2}
+                  y={node.y - 2}
+                  width={node.w + 4}
+                  height={node.h + 4}
+                  rx="9"
+                  fill="none"
+                  stroke="var(--r-focus)"
+                  strokeWidth="2"
+                />
+              ) : null}
+              <rect
+                x={node.x}
+                y={node.y}
+                width={node.w}
+                height={node.h}
+                rx="8"
+                fill="var(--r-raised)"
+                stroke={isCurrent ? 'var(--accent)' : 'var(--r-line)'}
+                strokeWidth={isCurrent ? '1.6' : '1'}
+              />
+              <rect x={node.x + 1} y={node.y + 8} width="3" height={node.h - 16} rx="1.5" fill={toneColor(standing.tone)} />
+              <text x={node.x + 12} y={node.y + 14} fill="var(--r-faint)" fontSize="10" fontFamily="var(--k-mono)">
+                {entry.n}
+                {standing.tone === 'work' ? ` · ${standing.word}` : ''}
+              </text>
+              <text x={node.x + 12} y={node.y + 29} fill="var(--r-fg)" fontSize="11.5">
+                {title}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '6px 12px',
+          marginTop: 10,
+          fontSize: 'var(--k-t-xs)',
+          color: 'var(--r-faint)',
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ width: 8, height: 8, borderRadius: 'var(--k-r-pill)', background: 'var(--k-done)' }} aria-hidden="true" />
+          Merged
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ width: 8, height: 8, borderRadius: 'var(--k-r-pill)', background: 'var(--k-work)' }} aria-hidden="true" />
+          Being built
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ width: 8, height: 8, borderRadius: 'var(--k-r-pill)', background: 'var(--k-bad)' }} aria-hidden="true" />
+          Failed
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ width: 8, height: 8, borderRadius: 'var(--k-r-pill)', border: '1.5px solid var(--k-faint)', boxSizing: 'border-box' }} aria-hidden="true" />
+          To do
+        </span>
+        <span>Arrows point to what waits</span>
       </div>
     </div>
+  );
+}
+
+export interface RoadmapMapProps {
+  milestones: PlanMilestone[];
+  entries: SliceEntry[];
+  /** What is open in the drawer, to mark it. */
+  selected?: { kind: 'slice'; specPath: string } | { kind: 'milestone'; id: string };
+  onSlice(specPath: string): void;
+  onMilestone(id: string): void;
+  /** Retained for Shell.tsx call-site compatibility; drawers sit over a full-screen scrim in Approach B. */
+  covered?: number;
+  /** What sits in the bar at its right. */
+  end?: ReactNode;
+  /** Finished milestones unfolded by the owner (persisted by Shell). */
+  unfolded?: ReadonlySet<string>;
+  /** Called when a finished milestone is folded or unfolded. */
+  onUnfold?(id: string, unfolded: boolean): void;
+  /** Optional mobile override (<900px) for tests. */
+  mobile?: boolean;
+  /** Optional Plan view switcher callback when rendered standalone on mobile. */
+  onSwitchPlan?(view: 'board' | 'roadmap'): void;
+}
+
+/**
+ * Approach B Outline-First Roadmap:
+ * - Filter chips (`All · Active · Planned · Failed · Done`) under the page bar
+ * - Independently collapsible **Unfinished** and **Finished** groups
+ * - Independently collapsible milestones (finished start folded; active milestone starts open)
+ * - Inline progress bars ("n of m merged"), milestone drawer trigger, concise slice rows
+ * - On-demand per-milestone **Show the dependency graph** responsive SVG renderer
+ */
+export function RoadmapMap({
+  milestones,
+  entries,
+  selected,
+  onSlice,
+  onMilestone,
+  end,
+  unfolded = NONE,
+  onUnfold,
+  mobile: mobileOverride,
+  onSwitchPlan,
+}: RoadmapMapProps) {
+  const isMobile = useIsMobile(mobileOverride);
+  const inside = useContext(InsideRelay);
+  const [filter, setFilter] = useState<RoadmapFilter>('all');
+  const [groupOpen, setGroupOpen] = useState<{ unfinished?: boolean; finished?: boolean }>({});
+  const [milestoneOpen, setMilestoneOpen] = useState<Record<string, boolean>>({});
+  const [graphOpen, setGraphOpen] = useState<Record<string, boolean>>({});
+
+  const entriesByMilestone = useMemo(() => {
+    const map = new Map<string, SliceEntry[]>();
+    for (const entry of entries) {
+      const list = map.get(entry.milestone.id);
+      if (list) {
+        list.push(entry);
+      } else {
+        map.set(entry.milestone.id, [entry]);
+      }
+    }
+    return map;
+  }, [entries]);
+
+  const filterKinds = useMemo(() => {
+    const map = new Map<string, Exclude<RoadmapFilter, 'all'>>();
+    for (const milestone of milestones) {
+      map.set(milestone.id, milestoneFilterKind(milestone, entries));
+    }
+    return map;
+  }, [milestones, entries]);
+
+  const activeId = useMemo(() => {
+    const unfinishedList = milestones.filter((milestone) => filterKinds.get(milestone.id) !== 'done');
+    if (!unfinishedList.length) {
+      return undefined;
+    }
+    const candidate = openedOn(unfinishedList, entries);
+    return candidate?.id ?? unfinishedList[0]?.id;
+  }, [milestones, entries, filterKinds]);
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<RoadmapFilter, number> = { all: milestones.length, active: 0, planned: 0, failed: 0, done: 0 };
+    for (const kind of filterKinds.values()) {
+      counts[kind] += 1;
+    }
+    return counts;
+  }, [milestones.length, filterKinds]);
+
+  const visible = useMemo(
+    () => (filter === 'all' ? milestones : milestones.filter((milestone) => filterKinds.get(milestone.id) === filter)),
+    [milestones, filter, filterKinds],
+  );
+  const unfinished = useMemo(() => visible.filter((milestone) => filterKinds.get(milestone.id) !== 'done'), [visible, filterKinds]);
+  const finished = useMemo(() => visible.filter((milestone) => filterKinds.get(milestone.id) === 'done'), [visible, filterKinds]);
+
+  const finishedTargeted = finished.some(
+    (milestone) =>
+      unfolded.has(milestone.id) ||
+      (selected?.kind === 'milestone' && selected.id === milestone.id) ||
+      (selected?.kind === 'slice' && milestone.slices.some((slice) => slice.specPath === selected.specPath)),
+  );
+  const isUnfinishedOpen = groupOpen.unfinished ?? true;
+  const isFinishedOpen = groupOpen.finished ?? (unfinished.length === 0 || filter === 'done' || finishedTargeted);
+
+  const isMilestoneOpen = (milestone: PlanMilestone): boolean => {
+    if (milestone.id in milestoneOpen) {
+      return milestoneOpen[milestone.id];
+    }
+    if (unfolded.has(milestone.id)) {
+      return true;
+    }
+    if (selected?.kind === 'milestone' && selected.id === milestone.id) {
+      return true;
+    }
+    if (selected?.kind === 'slice' && milestone.slices.some((slice) => slice.specPath === selected.specPath)) {
+      return true;
+    }
+    if (filterKinds.get(milestone.id) === 'done') {
+      return false;
+    }
+    return milestone.id === activeId;
+  };
+
+  const toggleMilestone = (milestone: PlanMilestone) => {
+    const next = !isMilestoneOpen(milestone);
+    setMilestoneOpen((was) => ({ ...was, [milestone.id]: next }));
+    if (filterKinds.get(milestone.id) === 'done') {
+      onUnfold?.(milestone.id, next);
+    }
+  };
+
+  const anyVisibleOpen = visible.some((milestone) => {
+    const inUnfinished = filterKinds.get(milestone.id) !== 'done';
+    if (inUnfinished && !isUnfinishedOpen) {
+      return false;
+    }
+    if (!inUnfinished && !isFinishedOpen) {
+      return false;
+    }
+    return isMilestoneOpen(milestone);
+  });
+
+  const toggleCollapseAll = () => {
+    const nextOpen = !anyVisibleOpen;
+    setMilestoneOpen((was) => {
+      const next = { ...was };
+      for (const milestone of visible) {
+        next[milestone.id] = nextOpen;
+      }
+      return next;
+    });
+    if (nextOpen) {
+      setGroupOpen((was) => ({
+        ...was,
+        ...(unfinished.length ? { unfinished: true } : {}),
+        ...(finished.length && (unfinished.length === 0 || filter === 'done') ? { finished: true } : {}),
+      }));
+    }
+  };
+
+  const doneSlices = entries.filter((entry) => entry.phase === 'done').length;
+  const summaryText = `${milestones.length} ${milestones.length === 1 ? 'milestone' : 'milestones'} · ${entries.length} ${entries.length === 1 ? 'slice' : 'slices'} · ${doneSlices} merged`;
+
+  const actionControls = (
+    <>
+      {visible.length > 0 ? (
+        <Button variant="quiet" size="sm" onClick={toggleCollapseAll}>
+          {anyVisibleOpen ? 'Collapse all' : 'Expand all'}
+        </Button>
+      ) : null}
+      {end}
+    </>
+  );
+
+  const selectFilter = (next: RoadmapFilter) => {
+    setFilter(next);
+    if (next === 'done') {
+      setGroupOpen((was) => ({ ...was, finished: true }));
+    }
+  };
+
+  const renderGroup = (key: 'unfinished' | 'finished', label: string, list: PlanMilestone[], open: boolean, meta: string) => {
+    if (!list.length) {
+      return null;
+    }
+    return (
+      <section key={key} aria-label={label} data-roadmap-group={key}>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setGroupOpen((was) => ({ ...was, [key]: !open }))}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            width: '100%',
+            padding: key === 'unfinished' ? '4px 0 8px' : '18px 0 8px',
+            border: 0,
+            background: 'none',
+            color: 'var(--r-faint)',
+            textAlign: 'left',
+            cursor: 'pointer',
+          }}
+        >
+          <ChevronSvg expanded={open} />
+          <span
+            style={{
+              fontSize: 'var(--k-t-xs)',
+              fontWeight: 600,
+              letterSpacing: '0.06em',
+              textTransform: 'uppercase',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            {label}
+            <span style={{ fontWeight: 500, letterSpacing: 0, textTransform: 'none', fontVariantNumeric: 'tabular-nums' }}>
+              {list.length}
+            </span>
+          </span>
+          <span style={{ flex: 1 }} />
+          <span style={{ fontSize: 'var(--k-t-sm)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>
+        </button>
+        {open ? (
+          <div style={{ borderTop: '1px solid var(--r-line)' }}>
+            {list.map((milestone) => {
+              const mOpen = isMilestoneOpen(milestone);
+              const gOpen = !!graphOpen[milestone.id];
+              const own = entriesByMilestone.get(milestone.id) ?? [];
+              const { done, total } = milestoneProgress(milestone);
+              const standing = roadmapMilestoneStanding(milestone, own);
+              const isSelectedMs = selected?.kind === 'milestone' && selected.id === milestone.id;
+              return (
+                <div
+                  key={milestone.id}
+                  data-milestone-id={milestone.id}
+                  data-open={mOpen ? 'true' : 'false'}
+                  style={{
+                    borderBottom: '1px solid var(--r-line)',
+                    background: isSelectedMs ? 'var(--r-sel)' : undefined,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: isMobile ? '24px 32px minmax(0, 1fr) 44px' : '24px 36px minmax(0, 1fr) 140px 36px',
+                      alignItems: 'center',
+                      gap: isMobile ? 6 : 8,
+                      minHeight: 56,
+                      padding: '6px 0',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={mOpen}
+                      aria-label={mOpen ? `Fold ${milestone.title}` : `Show slices of ${milestone.title}`}
+                      onClick={() => toggleMilestone(milestone)}
+                      style={{
+                        width: 24,
+                        height: 24,
+                        padding: 0,
+                        display: 'grid',
+                        placeItems: 'center',
+                        borderRadius: 'var(--k-r-sm)',
+                        border: 0,
+                        background: 'none',
+                        color: 'var(--r-faint)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <ChevronSvg expanded={mOpen} />
+                    </button>
+                    <span style={{ fontFamily: 'var(--k-mono)', fontSize: 'var(--k-t-xs)', color: 'var(--r-faint)' }}>{tagOf(milestone)}</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleMilestone(milestone)}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        gap: 4,
+                        width: '100%',
+                        textAlign: 'left',
+                        minWidth: 0,
+                        padding: 0,
+                        border: 0,
+                        background: 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <b
+                        style={{
+                          fontWeight: 500,
+                          fontSize: 'var(--k-t-read)',
+                          color: 'var(--r-fg)',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          maxWidth: '100%',
+                        }}
+                      >
+                        {milestone.title}
+                      </b>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--k-t-sm)', flexWrap: 'wrap', maxWidth: '100%' }}>
+                        <Chip tone={standing.tone} spin={standing.spin}>
+                          {standing.word}
+                        </Chip>
+                        {isMobile && total > 0 ? (
+                          <span style={{ width: 56, flex: 'none' }}>
+                            <ProgressBar done={done} total={total} tone={standing.tone} />
+                          </span>
+                        ) : null}
+                        <span style={{ color: 'var(--r-faint)', fontVariantNumeric: 'tabular-nums' }}>
+                          {total > 0 ? `${done} of ${total} merged` : '0 slices'}
+                        </span>
+                      </span>
+                    </button>
+                    {!isMobile ? (
+                      <span style={{ display: 'flex', alignItems: 'center' }}>
+                        {total > 0 ? <ProgressBar done={done} total={total} tone={standing.tone} /> : null}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label={`Open ${milestone.title}`}
+                      title={`Open ${milestone.title}`}
+                      onClick={() => onMilestone(milestone.id)}
+                      style={{
+                        width: isMobile ? 44 : 32,
+                        height: isMobile ? 44 : 32,
+                        padding: 0,
+                        display: 'grid',
+                        placeItems: 'center',
+                        borderRadius: 'var(--k-r-sm)',
+                        border: 0,
+                        background: 'none',
+                        color: 'var(--r-muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                        style={{ width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }}
+                      >
+                        <path d="M14 4h6v6" />
+                        <path d="M10 14L20 4" />
+                        <path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5" />
+                      </svg>
+                    </button>
+                  </div>
+                  {mOpen ? (
+                    <div style={{ padding: isMobile ? '0 0 12px 4px' : '0 0 14px 60px' }}>
+                      {own.length ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          {own.map((entry) => {
+                            const sStanding = standingOf(entry);
+                            const isSliceCurrent = selected?.kind === 'slice' && selected.specPath === entry.slice.specPath;
+                            const detail = sliceRowStatus(entry);
+                            return (
+                              <button
+                                key={entry.slice.specPath}
+                                type="button"
+                                aria-current={isSliceCurrent ? 'true' : undefined}
+                                onClick={() => onSlice(entry.slice.specPath)}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 10,
+                                  minHeight: 38,
+                                  padding: '5px 8px',
+                                  borderRadius: 'var(--k-r-sm)',
+                                  border: 0,
+                                  background: isSliceCurrent ? 'var(--r-sel)' : 'none',
+                                  width: '100%',
+                                  textAlign: 'left',
+                                  minWidth: 0,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <StatusDot tone={sStanding.tone} />
+                                <span style={{ fontFamily: 'var(--k-mono)', fontSize: 'var(--k-t-xs)', color: 'var(--r-faint)', width: 20, flex: 'none' }}>
+                                  {entry.n}
+                                </span>
+                                <span
+                                  style={{
+                                    flex: 1,
+                                    minWidth: 0,
+                                    display: 'flex',
+                                    flexDirection: isMobile ? 'column' : 'row',
+                                    alignItems: isMobile ? 'flex-start' : 'baseline',
+                                    gap: isMobile ? 1 : 10,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      flex: isMobile ? 'none' : '0 1 auto',
+                                      minWidth: 0,
+                                      maxWidth: isMobile ? '100%' : '58%',
+                                      whiteSpace: 'nowrap',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      fontSize: 'var(--k-t-md)',
+                                      color: 'var(--r-fg)',
+                                    }}
+                                  >
+                                    {entry.slice.title}
+                                  </span>
+                                  <span
+                                    style={{
+                                      flex: isMobile ? 'none' : '1 1 96px',
+                                      minWidth: 0,
+                                      maxWidth: '100%',
+                                      color: 'var(--r-faint)',
+                                      fontSize: 'var(--k-t-sm)',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {detail}
+                                  </span>
+                                </span>
+                                {entry.slice.checkSize ? <CheckBadge size={entry.slice.checkSize} /> : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="k-hint" style={{ padding: '4px 8px' }}>
+                          {milestone.planning ? 'Lead is planning it.' : 'Not planned yet.'}
+                        </p>
+                      )}
+                      {milestone.slices.length > 0 ? (
+                        <div style={{ marginTop: 2 }}>
+                          <Disclosure
+                            open={gOpen}
+                            onToggle={(next) => setGraphOpen((was) => ({ ...was, [milestone.id]: next }))}
+                            label="Show the dependency graph"
+                            openLabel="Hide the dependency graph"
+                          >
+                            <MilestoneGraph milestone={milestone} entries={own} selected={selected} mobile={isMobile} onSlice={onSlice} />
+                          </Disclosure>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </section>
+    );
+  };
+
+  const unfinishedRemaining = unfinished.reduce((sum, milestone) => {
+    const { done, total } = milestoneProgress(milestone);
+    return sum + Math.max(0, total - done);
+  }, 0);
+  const readyToRelease = finished.find((milestone) => milestone.release?.state === 'ready' && !milestone.release.notYet);
+  const finishedMergedCount = finished.reduce((sum, milestone) => sum + milestoneProgress(milestone).done, 0);
+  const finishedMeta = readyToRelease ? `${tagOf(readyToRelease)} ready to release` : `${finishedMergedCount} merged`;
+
+  return (
+    <section
+      aria-label="Roadmap"
+      style={{
+        flex: 1,
+        minWidth: 0,
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+      }}
+    >
+      {inside ? (
+        <>
+          {!isMobile ? <PageTitle after={<span className="k-hint">{summaryText}</span>}>Roadmap</PageTitle> : null}
+          <ActionBar>{actionControls}</ActionBar>
+        </>
+      ) : (
+        <header className="k-pagebar">
+          {isMobile ? (
+            <SegControl<'board' | 'roadmap'>
+              label="Plan view"
+              value="roadmap"
+              options={[
+                { value: 'board', label: 'Board' },
+                { value: 'roadmap', label: 'Roadmap' },
+              ]}
+              onChange={(next) => onSwitchPlan?.(next)}
+            />
+          ) : (
+            <div className="k-pagebar-title">
+              <h1>Roadmap</h1>
+              <span className="k-hint">{summaryText}</span>
+            </div>
+          )}
+          <span className="k-grow" />
+          <div className="k-pagebar-do">{actionControls}</div>
+        </header>
+      )}
+      <div
+        role="toolbar"
+        aria-label="Filter milestones"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 6,
+          padding: isMobile ? '10px 14px' : '10px 24px',
+          borderBottom: '1px solid var(--r-line)',
+          flex: 'none',
+        }}
+      >
+        {ROADMAP_FILTERS.map((item) => (
+          <FilterChip key={item.id} active={filter === item.id} count={filterCounts[item.id]} onClick={() => selectFilter(item.id)}>
+            {item.label}
+          </FilterChip>
+        ))}
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+        <div
+          style={{
+            maxWidth: 880,
+            width: '100%',
+            margin: '0 auto',
+            padding: isMobile ? '14px 14px 32px' : '22px 24px 56px',
+            boxSizing: 'border-box',
+            minWidth: 0,
+          }}
+        >
+          {!milestones.length ? (
+            <Empty>No roadmap yet.</Empty>
+          ) : !visible.length ? (
+            <Empty>No milestone matches this filter.</Empty>
+          ) : (
+            <>
+              {renderGroup(
+                'unfinished',
+                'Unfinished',
+                unfinished,
+                isUnfinishedOpen,
+                `${unfinishedRemaining} ${unfinishedRemaining === 1 ? 'slice' : 'slices'} to go`,
+              )}
+              {renderGroup('finished', 'Finished', finished, isFinishedOpen, finishedMeta)}
+            </>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }

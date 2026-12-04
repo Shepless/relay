@@ -1979,6 +1979,11 @@ body:has(.rl-toast) .k-notices {
 .k-bcard:hover {
   background: var(--k-hover);
 }
+.k-bcard:focus-visible,
+[data-graph-slice]:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: 1px;
+}
 .k-bcard-needs {
   border-color: color-mix(in srgb, var(--k-needs) 55%, transparent);
 }
@@ -1995,8 +2000,15 @@ body:has(.rl-toast) .k-notices {
 .k-bcard-meta {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
   gap: var(--k-s-1) var(--k-s-2);
+}
+.k-bcard-meta > .k-actpill {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .k-bcard-tag {
   border: 1px solid var(--k-line-strong);
@@ -2006,6 +2018,7 @@ body:has(.rl-toast) .k-notices {
   color: var(--k-muted);
   font: inherit;
   font-size: var(--k-t-xs);
+  flex: none;
   cursor: pointer;
 }
 .k-bcard-tag:hover {
@@ -2015,8 +2028,13 @@ body:has(.rl-toast) .k-notices {
   font-family: var(--k-mono);
   font-size: var(--k-t-xs);
   color: var(--k-faint);
+  flex: none;
 }
 .k-bcard-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--k-t-md);
   color: var(--k-fg);
   line-height: 1.3;
@@ -5886,6 +5904,8 @@ button.k-tl-who:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  min-width: 0;
   height: 28px;
   padding: 0 var(--k-s-3);
   border-radius: var(--k-r-pill);
@@ -5897,6 +5917,11 @@ button.k-tl-who:hover {
   white-space: nowrap;
   cursor: pointer;
 }
+.k-fchip > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .k-fchip:hover {
   color: var(--k-fg);
 }
@@ -5906,6 +5931,7 @@ button.k-tl-who:hover {
   color: var(--k-fg);
 }
 .k-fchip-n {
+  flex: none;
   font-size: var(--k-t-xs);
   font-weight: 500;
   color: var(--k-faint);

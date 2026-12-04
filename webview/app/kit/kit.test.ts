@@ -105,6 +105,11 @@ suite('The kit: one look for every piece', () => {
     assert.match(rule(kit, '.k-btn:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
     assert.match(rule(kit, '.k-input:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
     assert.match(rule(kit, '.k-select-btn:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
+    assert.match(rule(kit, '.k-bcard:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
+    assert.match(rule(kit, '.k-bcard-meta'), /flex-wrap:\s*nowrap;[\s\S]*min-width:\s*0;[\s\S]*overflow:\s*hidden;/);
+    assert.match(rule(kit, '.k-bcard-title'), /min-width:\s*0;[\s\S]*overflow:\s*hidden;[\s\S]*text-overflow:\s*ellipsis;[\s\S]*white-space:\s*nowrap;/);
+    assert.match(rule(kit, '.k-fchip'), /max-width:\s*100%;[\s\S]*min-width:\s*0;/);
+    assert.match(rule(kit, '.k-fchip > span:first-child'), /min-width:\s*0;[\s\S]*overflow:\s*hidden;[\s\S]*text-overflow:\s*ellipsis;/);
     assert.match(rule(app, '.rb:focus-visible'), /outline:\s*2px solid var\(--r-focus\);/);
     assert.match(rule(app, '.rl.sf-app.sf-mobile'), /grid-template-rows:\s*52px minmax\(0, 1fr\) calc\(64px \+ env\(safe-area-inset-bottom\)\);/);
     assert.match(rule(kit, '.k-seg.k-seg-full > button'), /flex:\s*1 1 0;/);

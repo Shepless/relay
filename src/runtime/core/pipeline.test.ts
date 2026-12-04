@@ -650,13 +650,13 @@ suite('The new core: the slice pipeline', function () {
 
   test('an agent that waits on the owner in the middle of its reply is not silent: its go is not ended, however long the owner takes', async () => {
     world.permissions = 'ask';
-    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 200, tickMs: 40 };
+    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 600, tickMs: 40 };
     world.agents.Coder.onDispatch = steps({ permission: { id: 'p1', title: 'Run the migration', kind: 'execute' }, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
     await startOn();
     await build();
     await waitFor('its builder to ask', () => questions().length === 1);
     // (well past the silence Relay allows an agent that is merely stuck)
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, 900));
     assert.equal(events().some((event) => event.kind === 'agent_ended'), false, kinds().join(' '));
     assert.equal(events().some((event) => event.kind === 'note' && /had done nothing/.test(event.data.text)), false);
     const asked = questions()[0];

@@ -2704,6 +2704,8 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       activeElement: SNode | null = null;
       defaultView: any = null;
       title = 'Relay';
+      oninput: any = null;
+      onchange: any = null;
       constructor() {
         super('#document', null as unknown as SDoc, 9);
         this.ownerDocument = this;
