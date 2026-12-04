@@ -257,7 +257,8 @@ export function agentTools(
       const chat = runtime.journal.getSession(who.sessionId);
       const askedInChat = !!chat && chat.dispatchId === null && chat.runner?.byOwner === true;
       const next = askedInChat ? 'The user asked for it in this chat, so start it now with slice_build.' : 'It can be built when its turn comes (slice_build).';
-      return said(`${saved.added ? 'Added' : 'Saved'} the slice ${saved.specPath}. It shows on the user's Roadmap now. ${next}`);
+      const warned = saved.warnings?.length ? `\n\nWarning (it is saved; fix its plan or lanes with slice_save before building it):\n${saved.warnings.map((warning) => `- ${warning}`).join('\n')}` : '';
+      return said(`${saved.added ? 'Added' : 'Saved'} the slice ${saved.specPath}. It shows on the user's Roadmap now. ${next}${warned}`);
     },
     async build(who, input) {
       const root = rootOf();

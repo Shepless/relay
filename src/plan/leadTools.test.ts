@@ -15,7 +15,7 @@ import { CHANGED_NOTICE, changeSaid } from '../shared/relayChanged';
 import { readSettings } from '../shared/settings';
 import { linksOf } from '../shared/touched';
 import { agentTools, type LeadSettings } from './agentTools';
-import { createPlan, type PlanEnv } from './PlanService';
+import { createPlan, planScopeLines, sliceScopeWarnings, type PlanEnv } from './PlanService';
 import { LEAD_TOOLS_NOTE, slicePlanOf } from './runtimeDeps';
 
 async function waitFor(what: string, check: () => boolean, ms = 30000): Promise<void> {
@@ -188,6 +188,25 @@ suite('The agent in charge\'s own tools, at work', function () {
     await world.shutdown();
     useStoredPlans(undefined);
     useRecordsRoot((project) => path.join(project, '.relay'));
+  });
+
+  test('slice_save: still saves, but warns when its plan names files outside its lanes or its scope is too big; silent when they match', async () => {
+    await start();
+    const scoped = (files: string) => `## Outcome\n\nRoutes pick well.\n\n## Acceptance\n\n- [ ] ${files} pick the route (proof: tests | id: route)\n\n## Tasks\n\n- [ ] Change it\n`;
+    const missing = await call('slice_save', { milestone: 'm1', title: 'Route picking', plan: scoped('`src/team/RoutePick.ts` and src/plan/Other.ts'), lanes: ['src/team/**'] });
+    assert.equal(missing.isError, false, missing.text);
+    assert.match(missing.text, /^Added the slice .*\n\nWarning \(it is saved; [^\n]*\n- Its plan names src\/plan\/Other\.ts, which is not in its lanes/);
+    assert.doesNotMatch(missing.text, /RoutePick/);
+    assert.ok(plan.get().milestones.flatMap((one) => one.slices).some((one) => one.title === 'Route picking'), 'saved all the same');
+    const clean = await call('slice_save', { milestone: 'm1', title: 'Route picking too', plan: scoped('src/team/RoutePick.ts and src/plan/Other.ts'), lanes: ['src/team/**', 'src/plan/Other.ts'] });
+    assert.equal(clean.isError, false, clean.text);
+    assert.doesNotMatch(clean.text, /Warning/);
+    // (only its lanes changed: read back from the saved plan)
+    const spec = path.posix.basename(plan.get().milestones.flatMap((one) => one.slices).find((one) => one.title === 'Route picking too')?.specPath as string);
+    const relaned = await call('slice_save', { milestone: 'm1', slice: spec, lanes: ['src/team/**'] });
+    assert.match(relaned.text, /Its plan names src\/plan\/Other\.ts, which is not in its lanes/);
+    const big = await call('slice_save', { milestone: 'm1', title: 'Everything', plan: scoped('Routes'), lanes: ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts', 'src/g.ts'] });
+    assert.match(big.text, /Its lanes list 7 files \(more than 6\): split it/);
   });
 
   test('run_recipe_save: checked before it is saved (an invalid compose file is refused, a missing one named), the previous one kept, one line; with prove, a start that fails puts the previous one back and starts it', async () => {
@@ -480,5 +499,51 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.ok(runtime.sessions.answer(lead.id, card().itemId, { optionId: 'yes' }).ok);
     await waitFor('failure notice', () => lines().at(-1) === 'Ran `bad-repair --force` did not finish: the command exited with code 2');
     await waitFor('failure output delivered to Lead', () => told().some((text) => text.includes('the command exited with code 2') && text.includes('permission denied on /var/tmp/lock')));
+  });
+});
+
+suite('Slice scope warnings: files a plan names outside its lanes, and slices too big for one pass', () => {
+  const PLAN_WITH = (acceptance: string, tasks = 'Write it') => `## Outcome\n\nsrc/outcome/Only.ts is not checked here.\n\n## Acceptance\n\n- [ ] ${acceptance} (proof: tests)\n\n## Tasks\n\n- [ ] ${tasks}\n\n## Notes\n\nsrc/notes/Ignored.ts\n`;
+  const warn = (plan: string, lanes: string[]) => sliceScopeWarnings(planScopeLines(plan), lanes);
+
+  test('an exact path its lanes do not cover is named; its Outcome and other sections are not read', () => {
+    const warnings = warn(PLAN_WITH('`src/plan/agentTools.ts` says so', 'Test it in src/plan/leadTools.test.ts'), ['src/plan/agentTools.ts']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /^Its plan names src\/plan\/leadTools\.test\.ts, which is not in its lanes/);
+    assert.doesNotMatch(warnings[0], /Only\.ts|Ignored\.ts|agentTools/);
+  });
+
+  test('a glob or folder lane covers what is under it', () => {
+    assert.deepEqual(warn(PLAN_WITH('src/team/RoutePick.ts picks'), ['src/team/**']), []);
+    assert.deepEqual(warn(PLAN_WITH('src/team/RoutePick.ts picks'), ['src/team']), []);
+    assert.deepEqual(warn(PLAN_WITH('src/team/RoutePick.ts picks'), ['src/team/*.ts']), []);
+    assert.equal(warn(PLAN_WITH('src/team/deep/RoutePick.ts picks'), ['src/team/*.ts']).length, 1);
+  });
+
+  test('Relay\'s records, absolute paths, URLs and globs are not project files', () => {
+    const plan = PLAN_WITH('Read .relay/milestones/M9/02-x.md and /home/relay/.relay/projects/abc/records/milestones/M9/02-x.md', 'See https://example.com/docs/page.html and src/**/*.ts, version 1.2.3');
+    assert.deepEqual(warn(plan, []), []);
+  });
+
+  test('more than six concrete files, or both src/ and webview/app/ production code, is a scope to split', () => {
+    const six = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `src/x/${name}.ts`);
+    assert.deepEqual(warn(PLAN_WITH('It works'), six), []);
+    assert.deepEqual(warn(PLAN_WITH('It works'), [...six, 'src/x/**']), [], 'a glob is not counted as a file');
+    const seven = warn(PLAN_WITH('It works'), [...six, 'src/x/g.ts']);
+    assert.equal(seven.length, 1);
+    assert.match(seven[0], /^Its lanes list 7 files \(more than 6\): split it into smaller single-purpose slices/);
+    const both = warn(PLAN_WITH('It works'), ['src/plan/**', 'webview/app/pages/Board.tsx']);
+    assert.equal(both.length, 1);
+    assert.match(both[0], /both backend code \(src\/\) and the UI \(webview\/app\/\): split it/);
+    assert.deepEqual(warn(PLAN_WITH('It works'), ['src/plan/**', 'webview/app/pages/Board.test.tsx']), [], 'a UI test alone is not UI production code');
+  });
+
+  test('a plan whose files all sit in its lanes, at a small size, saves silently', () => {
+    assert.deepEqual(warn(PLAN_WITH('`src/plan/PlanService.ts` warns', 'Cover it in src/plan/leadTools.test.ts'), ['src/plan/PlanService.ts', 'src/plan/leadTools.test.ts']), []);
+  });
+
+  test('the agent in charge is told to keep slices small and to put callers and tests in lanes before saving', () => {
+    assert.match(LEAD_TOOLS_NOTE, /keep each small and single-purpose \(one page or one subsystem/);
+    assert.match(LEAD_TOOLS_NOTE, /callers, consumers and tests of what it changes and put them in its lanes/);
   });
 });
