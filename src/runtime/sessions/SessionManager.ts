@@ -70,7 +70,7 @@ export interface SessionManagerDeps {
    */
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; round?: number }): SessionRoute | undefined;
   /**
    * Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order, the
    * first option after the one it is on that has room (`tried`: options already cut off for this message, passed over).
@@ -303,6 +303,7 @@ export interface OpenInput {
   differFromSession?: string;
   secondOpinion?: boolean;
   tier?: Tier;
+  round?: number;
   route?: SessionRoute;
   lookOnly?: boolean;
   mayChange?: boolean;
@@ -442,12 +443,12 @@ export class SessionManager {
   private create(input: OpenInput): Session {
     // Decided once, when the chat is made: a chat that is continued later stays where it started
     // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
-    const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier }));
-    const { differFromSession: _unused, secondOpinion: _second, tier: _tier, route: _route, lookOnly, mayChange, folders, ...row } = input;
+    const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, round: input.round }));
+    const { differFromSession: _unused, secondOpinion: _second, tier: _tier, round: _round, route: _route, lookOnly, mayChange, folders, ...row } = input;
     const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
     if (route) {
       // (a route Relay chose is chosen again at each fresh start, for the same need: `reroute`)
-      const need = input.route ? undefined : { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier };
+      const need = input.route ? undefined : { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, round: input.round };
       this.deps.journal.setRunnerInfo(session.id, { runner: { route, ...(need ? { routeNeed: need } : {}) } });
       this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
       this.deps.log.info('session.routed', { sessionId: session.id, agent: input.agentName, runner: route.runnerKind });
@@ -2091,7 +2092,7 @@ export class SessionManager {
   private reroute(session: Session): Session {
     const { journal } = this.deps;
     const runner = session.runner ?? {};
-    const need = runner.routeNeed as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier } | undefined;
+    const need = runner.routeNeed as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number } | undefined;
     // (not its very first start: it was routed a moment ago, when it was made)
     if (!need || !runner.capabilities || runner.routeBy || (runner.chosen as { model?: string } | undefined)?.model || !this.deps.routeFor) {
       return session;

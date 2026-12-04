@@ -7,7 +7,7 @@ import { upkeepHost } from '../host/knowledgeUpkeep';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { portOwner } from '../runtime/product/portOwner';
 import { recordsRoot } from '../runtime/records';
-import { effortFor } from '../runtime/review/risk';
+import { effortFor, type Tier } from '../runtime/review/risk';
 import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
 import { CHECK_KIND_WORD, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
@@ -15,11 +15,12 @@ import { agreeSpec } from '../roadmap/SpecAgree';
 import { directLaunch } from '../config/directLaunch';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import type { readSettings } from '../shared/settings';
+import { parseAgentDefinition } from '../team/AgentDefinitions';
 import { areaOwners, areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { appendNote, createArea } from '../team/Knowledge';
 import { fitKnowledge } from '../team/KnowledgeInjection';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
-import { isFastTierModel, routeOrder } from '../team/ModelRouting';
+import { blockingLimit, isFastTierModel, limitsFor, modelProviderOf, routeOrder, words } from '../team/ModelRouting';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { relayDir } from '../utils/RelayHome';
 import { workspaceFolders } from '../utils/Workspace';
@@ -124,9 +125,10 @@ export interface RuntimeDepsOptions {
 export function projectRiskRules(): { reviewed: string[]; uiPaths: string[] } {
   const areas = projectAreas();
   const ui = new Set([...areaOwners(areas).entries()].filter(([, owners]) => owners.includes('UIDesigner')).map(([name]) => name));
+  const isUiOnly = (reviewers: string[] | undefined) => !!reviewers?.length && reviewers.every((agent) => agent === 'UIDesigner');
   return {
-    reviewed: areas.filter((area) => (area.requireReview ?? []).length).flatMap((area) => area.include),
-    uiPaths: areas.filter((area) => ui.has(area.name)).flatMap((area) => area.include),
+    reviewed: areas.filter((area) => (area.requireReview ?? []).some((agent) => agent !== 'UIDesigner')).flatMap((area) => area.include),
+    uiPaths: areas.filter((area) => ui.has(area.name) || isUiOnly(area.requireReview)).flatMap((area) => area.include),
   };
 }
 
@@ -145,11 +147,23 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
     return typeof routed === 'string' && own?.definition && routed !== own.definition.agent ? (configs[variantName(session.agentName, routed)] ?? own) : own;
   };
   /**
-   * Whether the owner chose an agent's model themselves: it is not the model Relay ships it with (an agent of their
-   * own, or a built-in whose model they changed). Their choice wins over the effort a check's size asks for (D.7).
+   * Whether the owner chose an agent's model or effort themselves: a custom agent, or a built-in whose
+   * `model` or `effort` differs from what Relay ships it with. Their choice wins over size-based scaling (D.7).
    */
-  const shipped = new Map(listBuiltinAgentStatuses(options.installRoot).map((status) => [status.name, /^model:\s*(.+?)\s*$/m.exec(status.shippedText)?.[1]]));
-  const ownModel = (agentName: string, model: string | undefined) => !shipped.has(agentName) || shipped.get(agentName) !== model;
+  const shipped = new Map(
+    listBuiltinAgentStatuses(options.installRoot).map((status) => {
+      const parsed = parseAgentDefinition(status.shippedText, status.sharedFile);
+      return [status.name, typeof parsed === 'string' ? undefined : { model: parsed.model, effort: parsed.effort }];
+    }),
+  );
+  const ownModel = (agentName: string, model: string | undefined) => {
+    const base = shipped.get(agentName);
+    return !base || base.model !== model;
+  };
+  const ownEffort = (agentName: string, effort: string | undefined) => {
+    const base = shipped.get(agentName);
+    return !base || base.effort !== effort;
+  };
   /** What the route picker needs to know about an agent: its options, the AI tools set up, and their usage. */
   const routeQuestion = (agentName: string) => {
     const configs = getAgentConfigs();
@@ -340,7 +354,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       },
       // Which AI tool and model a new chat starts on: the agent's own, unless its usage is running
       // out (then its fallbacks, in order), or it reviews work built on the same model family
-      routeFor: (agentName, need) => {
+      routeFor: (agentName, need: { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number }) => {
         const asked = routeQuestion(agentName);
         if (!asked) {
           return undefined;
@@ -353,17 +367,56 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
         const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
         const pick = pickRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } });
-        // A check's effort follows its size (D.7), unless the owner chose this agent's model themselves
-        const sized = settings.effortFollowsSize() && !ownModel(agentName, definition.model) ? effortFor('review', need.tier) : undefined;
+        const round = need.round ?? 1;
+        // A check's effort follows its size and round (D.7):
+        // - Round 2+ re-checks scale to fast low/medium effort (capped at any lower configured effort)
+        // - Round 1 small checks scale only when neither model nor effort is user-chosen
+        // - Round 1 risky checks scale to high only when effort is not user-chosen (and effortFor keeps low/medium intact)
+        const sized = (() => {
+          if (!settings.effortFollowsSize()) {
+            return undefined;
+          }
+          if (round > 1) {
+            return effortFor('review', need.tier, { round, effort: definition.effort });
+          }
+          if (need.tier === 'small') {
+            return !ownModel(agentName, definition.model) && !ownEffort(agentName, definition.effort)
+              ? effortFor('review', need.tier, { round, effort: definition.effort })
+              : undefined;
+          }
+          if (need.tier === 'risky') {
+            return !ownEffort(agentName, definition.effort)
+              ? effortFor('review', need.tier, { round, effort: definition.effort })
+              : undefined;
+          }
+          return undefined;
+        })();
         if (sized?.fast) {
-          // (the agent's own fast option first, else a fast model the team uses on its own AI tool)
-          const listed = routeOrder(definition, question.runners).find((route) => question.runners.includes(route.runner) && isFastTierModel(route.model));
-          const fast = listed ?? ((model) => model && { runner: definition.agent, model })(question.modelsOf(definition.agent).find((model) => isFastTierModel(model)));
-          const on = fast || { runner: pick?.runner ?? definition.agent, model: pick?.model ?? definition.model };
-          return { runner: on.runner, runnerKind: kindOf(on.runner), model: on.model, effort: 'low', why: `A quick evidence check: ${definition.name} runs on ${[on.runner, on.model].filter(Boolean).join(' · ')} at low effort.`, tag: 'quick evidence check' };
+          const modelWords = ['opus', 'sonnet', 'haiku', 'fable', 'mythos', 'gemini', 'flash', 'pro', 'argon', 'neon', 'carbon', 'hydrogen', 'gpt', 'codex', 'mini'];
+          const isAvailable = (route: { runner: string; model?: string }) => {
+            const runnerWords = new Set([...modelWords, ...question.modelsOf(route.runner).flatMap(words)]);
+            return !blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWords, new Set(words(route.model ?? ''))), question.switchAtPercent);
+          };
+          // The agent's own fast option first, else an available fast model on a configured AI tool
+          const candidates = [
+            ...routeOrder(definition, question.runners).filter((route) => question.runners.includes(route.runner) && isFastTierModel(route.model)),
+            ...(question.runners.includes(definition.agent) ? question.modelsOf(definition.agent).filter((model) => isFastTierModel(model)).map((model) => ({ runner: definition.agent, model })) : []),
+            ...question.runners.flatMap((runner) => question.modelsOf(runner).filter((model) => isFastTierModel(model)).map((model) => ({ runner, model }))),
+          ];
+          const avoidProvider = first ? modelProviderOf(first) : undefined;
+          const fast = (avoidProvider ? candidates.find((route) => isAvailable(route) && modelProviderOf(route) !== avoidProvider) : undefined) ?? candidates.find(isAvailable);
+          const fallbackRunner = question.runners.includes(definition.agent) ? definition.agent : (question.runners[0] ?? definition.agent);
+          const on = fast || pick || { runner: fallbackRunner, model: fallbackRunner === definition.agent ? definition.model : undefined };
+          const effort = sized.effort ?? 'low';
+          const label = [on.runner, on.model].filter(Boolean).join(' · ');
+          if (round > 1) {
+            return { runner: on.runner, runnerKind: kindOf(on.runner), model: on.model, effort, why: `Verifying prior findings (round ${round}): ${definition.name} runs on ${label} at ${effort} effort.`, tag: `round ${round} re-check` };
+          }
+          return { runner: on.runner, runnerKind: kindOf(on.runner), model: on.model, effort, why: `A quick evidence check: ${definition.name} runs on ${label} at ${effort} effort.`, tag: 'quick evidence check' };
         }
         if (sized?.effort) {
-          const on = pick ?? { runner: definition.agent, model: definition.model, why: '', tag: '' };
+          const fallbackRunner = question.runners.includes(definition.agent) ? definition.agent : (question.runners[0] ?? definition.agent);
+          const on = pick ?? { runner: fallbackRunner, model: fallbackRunner === definition.agent ? definition.model : undefined, why: '', tag: '' };
           return { ...on, runnerKind: kindOf(on.runner), effort: sized.effort, why: `${on.why ? `${on.why} ` : ''}A risky change is checked at high effort.`, tag: on.tag || 'a risky change, at high effort' };
         }
         return pick && { ...pick, runnerKind: kindOf(pick.runner) };

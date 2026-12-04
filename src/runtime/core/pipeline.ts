@@ -1720,9 +1720,11 @@ export class Pipeline {
     const files = diff?.ok ? diff.value.map((file) => ({ path: file.path, added: file.added ?? 0, removed: file.removed ?? 0 })) : [];
     const folder = at.copy?.path ?? project;
     const own = this.deps.riskRules?.(project) ?? {};
-    const ruled = files.map((file) => file.path).filter((path) => this.deps.requiredReviewersFor?.([path], folder).length);
+    const required = files
+      .map((file) => ({ path: file.path, agents: (this.deps.requiredReviewersFor?.([file.path], folder) ?? []).map((entry) => entry.agent) }))
+      .filter((entry) => entry.agents.length > 0);
     const test = newCore.testCommand(project);
-    const sized = riskOf({ files }, { ...own, reviewed: [...(own.reviewed ?? []), ...ruled], noTests: !test || test === 'none', namedReviewers: begun.data.reviewers.length });
+    const sized = riskOf({ files }, { ...own, ...(required.length ? { required: [...(own.required ?? []), ...required] } : {}), noTests: !test || test === 'none', namedReviewers: begun.data.reviewers.length });
     const planned = riskOf({ files: begun.data.lanes.map((path) => ({ path })), planned: true }, { ...own, namedReviewers: begun.data.reviewers.length });
     const tier = higherTier(planned.tier, sized.tier);
     const named = (begun.data.reviewers.length ? begun.data.reviewers : orchestrator.hasAgent('Reviewer') ? ['Reviewer'] : []).filter((agent) => orchestrator.hasAgent(agent)).map((agent) => ({ agent, shard: '', reason: begun.data.reviewers.length ? 'named in its plan' : 'the team\'s reviewer' }));
@@ -1743,10 +1745,9 @@ export class Pipeline {
       return true;
     }
     const builderChat = events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build' && !!event.data.sessionId).at(-1)?.data.sessionId;
-    // (asked again in the chat that read the work; a fallback is a new chat, on what the agent runs on next)
+    // (asked for just a verdict in the chat that read the work; round 2+ re-checks open a fresh routed session)
     const lastChat = before?.data.sessionId ? journal.getSession(before.data.sessionId) : undefined;
-    const earlier = round > 1 ? events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'review' && event.data.key === key && event.data.ok && !!event.data.sessionId).at(-1)?.data.sessionId : undefined;
-    const reuse = ask === 'verdict' ? lastChat?.id : ask === 'review' ? earlier : undefined;
+    const reuse = ask === 'verdict' ? lastChat?.id : undefined;
     const usable = reuse && ((chat) => chat && (!chat.cwd || fs.existsSync(chat.cwd)))(journal.getSession(reuse)) ? reuse : undefined;
     const triedKey = `${at.sliceId}:review:${round}:${key}`;
     const rawRoute = ask === 'fallback' && lastChat ? this.pickFallback(triedKey, lastChat, true) : undefined;
@@ -1762,7 +1763,7 @@ export class Pipeline {
           }
         : rawRoute;
     const brief = this.reviewBrief(at, seat, round, ask);
-    const started = orchestrator.startTask(run, { title: `Check${seat.shard ? ` (${seat.shard})` : ''}: ${begun.data.title} (round ${round})`, spec: brief, role: 'review', agent: seat.agent, sessionId: usable, differFromSession: ask === 'fallback' && !route ? (lastChat?.id ?? builderChat) : builderChat, secondOpinion: seat.shard === SECOND_OPINION, tier, route, core: { ends: 'verdict', step } });
+    const started = orchestrator.startTask(run, { title: `Check${seat.shard ? ` (${seat.shard})` : ''}: ${begun.data.title} (round ${round})`, spec: brief, role: 'review', agent: seat.agent, sessionId: usable, differFromSession: ask === 'fallback' && !route ? (lastChat?.id ?? builderChat) : builderChat, secondOpinion: seat.shard === SECOND_OPINION, tier, round, route, core: { ends: 'verdict', step } });
     if (!started.ok) {
       // (it could not even be started: counted as an ask that gave no verdict, so it cannot go round for ever)
       const taskId = `not-started:${step}`;

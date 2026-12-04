@@ -87,7 +87,7 @@ export class TestWorld {
   nextRouteFor?: (session: { agentName: string; runner: Record<string, unknown> | null }, tried?: { runner: string; model?: string }[]) => NextRoute | undefined;
   /** Where a chat runs when the owner picks another AI tool for it: here any tool, on the scripted runner. */
   routeTo?: (session: { agentName: string }, runner: string, model: string | undefined) => SessionRoute | undefined = (session, runner, model) => ({ runner, runnerKind: runner === 'Antigravity' ? 'antigravity' : 'generic', model, why: `You moved ${session.agentName} to ${runner}.`, tag: 'moved' });
-  routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier }) => SessionRoute | undefined;
+  routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; round?: number }) => SessionRoute | undefined;
   /** Keep Relay's own record of folders that are not in git, as the product does. */
   records = false;
   settings: Record<string, { model?: string; effort?: string; access?: 'read' | 'auto' | 'ask'; readOnly?: boolean }> = {};

@@ -103,6 +103,41 @@ suite('The pipeline: build, tests, a check sized to the change', function () {
     assert.deepEqual(await build(['src/auth/login.js']), { tier: 'risky', state: 'approved', reviews: ['Critic', 'Critic (second opinion)', 'Security'] });
   });
 
+  test('a UI path whose only required reviewer is UIDesigner stays in ui tier (2 seats), and Round 2 re-checks route fresh instead of reusing Round 1 heavy sessions', async () => {
+    world.agents.UIDesigner = { onDispatch: [report({ verdict: 'approved' })] };
+    world.requiredReviewers = (files) => (files.some((file) => file.startsWith('webview/')) ? [{ agent: 'UIDesigner', reason: 'pack "ui" requires UIDesigner' }] : []);
+    const routed: { agent: string; tier?: string; round?: number }[] = [];
+    world.routeFor = (agentName, need) => {
+      routed.push({ agent: agentName, tier: need.tier, round: need.round });
+      return undefined;
+    };
+    const criticSeen = path.join(world.dir, 'critic-r2');
+    world.agents.Coder.onDispatch = [
+      { write: { path: 'webview/app/Button.test.tsx', text: 'test $dispatch\n' } },
+      report({ files: ['webview/app/Button.test.tsx'], answers: [{ finding: 1, answer: 'fixed' }] }),
+    ];
+    world.agents.Critic.onDispatch = [
+      { ...report({ verdict: 'changes_needed', findings: [{ text: 'add assertion', severity: 'must', file: 'webview/app/Button.test.tsx' }] }), first: criticSeen },
+      { ...report({ verdict: 'approved', rulings: [{ finding: 1, state: 'fixed' }] }), later: criticSeen },
+    ];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { specPath: undefined });
+    await ended(loopId);
+    assert.equal(loopOf(loopId)?.state, 'approved');
+    assert.equal(loopOf(loopId)?.config.tier, 'ui');
+    const reviews = runtime.orchestration.listReviews(runId).map((review) => `${review.reviewerAgent}:${review.round}${review.shard ? ` (${review.shard})` : ''}`).sort();
+    assert.deepEqual(reviews, ['Critic:1', 'Critic:2', 'UIDesigner:1']);
+    // Round 2 Critic opens a fresh routed session with round: 2 instead of inheriting Round 1's session
+    assert.deepEqual(
+      routed.filter((entry) => entry.agent === 'Critic'),
+      [
+        { agent: 'Critic', tier: 'ui', round: 1 },
+        { agent: 'Critic', tier: 'ui', round: 2 },
+      ],
+    );
+  });
+
   test('a check proved by tests is met only when its covering test passed in Relay\'s own run; the reviewer is told a test that does not prove its check is a must', async () => {
     world.acceptance = {
       items: () => ({ spec: 'plan-1', items: [{ n: 1, text: 'a.txt is written', id: 'written', proof: 'tests' }, { n: 2, text: 'b.txt is written', id: 'b', proof: 'tests' }] }),

@@ -22,8 +22,10 @@ export interface RiskChange {
 
 /** What the project says about its paths. */
 export interface RiskRules {
-  /** Path rules that name reviewers for what they cover (knowledge packs with `require-review:`): their covered paths. */
+  /** Path rules that name non-UI specialist reviewers for what they cover (knowledge packs with `require-review:`): their covered paths. */
   reviewed?: string[];
+  /** Path rules paired with their required reviewer agents: paths whose only required reviewer is `UIDesigner` stay in `ui`. */
+  required?: { path: string; agents: string[] }[];
   /** The project's own UI areas (the paths of topics its UI designer looks after), beside the usual UI files. */
   uiPaths?: string[];
   /** The project has no tests Relay can run: its slices are not proven by tests, so they get at least one reviewer. */
@@ -41,6 +43,8 @@ const UI_FILE = /\.(tsx|jsx|vue|svelte|html?|css|scss|sass|less)$|(^|\/)(ui|webv
 /** Money, data, settings and security: a mistake there costs the owner more than a look. */
 const RISKY_FILE = /(^|[/._-])(pay|payments?|billing|money|price|prices|invoices?|wallet|ledger|migrations?|schema|database|settings|secrets?|auth|security|crypto|permissions?|passwords?|credentials?)([/._-]|$)/i;
 
+const isUiOnlyReviewers = (agents: readonly string[]) => agents.length > 0 && agents.every((agent) => agent === 'UIDesigner');
+
 const covered = (file: string, paths: string[]) => paths.some((path) => {
   const base = path.replace(/\/?\*\*?$/, '').replace(/\/+$/, '');
   return !!base && (file === base || file.startsWith(`${base}/`) || base.startsWith(`${file.replace(/\/?\*\*?$/, '')}/`));
@@ -55,7 +59,8 @@ export const isTier = (value: unknown): value is Tier => typeof value === 'strin
 export function riskOf(change: RiskChange, rules: RiskRules = {}): { tier: Tier; why: string } {
   const paths = change.files.map((file) => file.path.replace(/\\/g, '/'));
   const lines = change.files.reduce((sum, file) => sum + (file.added ?? 0) + (file.removed ?? 0), 0);
-  const ruled = paths.find((path) => covered(path, rules.reviewed ?? []));
+  const specialistPaths = (rules.required ?? []).filter((entry) => entry.agents.some((agent) => agent !== 'UIDesigner')).map((entry) => entry.path);
+  const ruled = paths.find((path) => covered(path, [...(rules.reviewed ?? []), ...specialistPaths]));
   if (ruled) {
     return { tier: 'risky', why: `a path rule names reviewers for ${ruled}` };
   }
@@ -66,7 +71,8 @@ export function riskOf(change: RiskChange, rules: RiskRules = {}): { tier: Tier;
   if (!change.planned && paths.length > WIDE_FILES) {
     return { tier: 'risky', why: `${paths.length} files changed` };
   }
-  const ui = paths.find((path) => UI_FILE.test(path) || covered(path, rules.uiPaths ?? []));
+  const uiRequiredPaths = (rules.required ?? []).filter((entry) => isUiOnlyReviewers(entry.agents)).map((entry) => entry.path);
+  const ui = paths.find((path) => UI_FILE.test(path) || covered(path, [...(rules.uiPaths ?? []), ...uiRequiredPaths]));
   if (ui) {
     return { tier: 'ui', why: `${ui} is seen on screen` };
   }
@@ -86,13 +92,53 @@ export function riskOf(change: RiskChange, rules: RiskRules = {}): { tier: Tier;
 }
 
 /**
- * How hard an agent thinks for a check of this size (D.7): the quick evidence check on a fast model at low effort,
- * a Risky check at high effort, anything else as the agent's own file says. Only for a check: building is never
- * hurried. Used by `routeFor` when `review.effortFollowsSize` is on and the owner has not chosen the agent's model.
+ * Whether the owner explicitly chose an agent's model or effort: a custom agent (`shipped` is undefined)
+ * or a built-in whose `model` or `effort` differs from what Relay shipped.
  */
-export function effortFor(role: 'build' | 'review', tier: Tier | undefined): { fast?: boolean; effort?: 'low' | 'high' } | undefined {
-  if (role !== 'review' || !tier) {
+export function ownAgentChoice(
+  shipped: { model?: string; effort?: string } | undefined,
+  configured: { model?: string; effort?: string },
+): boolean {
+  return !shipped || shipped.model !== configured.model || shipped.effort !== configured.effort;
+}
+
+export interface EffortOptions {
+  /** Review round (1 = initial review, 2+ = verifying prior findings after fixes). */
+  round?: number;
+  /** The agent's configured effort level (e.g. 'low', 'medium', 'high'). */
+  effort?: string;
+}
+
+/**
+ * How hard an agent thinks for a check of this size (D.7):
+ * - Round 2+ re-checks verify prior findings on a fast model at low/medium effort.
+ * - Round 1 small checks run on a fast model at low effort.
+ * - Round 1 risky checks run at high effort unless the agent is configured for low or medium effort.
+ * - Anything else runs as the agent's own file says. Only for a check: building is never hurried.
+ */
+export function effortFor(
+  role: 'build' | 'review',
+  tier: Tier | undefined,
+  options?: EffortOptions,
+): { fast?: boolean; effort?: 'low' | 'medium' | 'high' } | undefined {
+  if (role !== 'review') {
     return undefined;
   }
-  return tier === 'small' ? { fast: true, effort: 'low' } : tier === 'risky' ? { effort: 'high' } : undefined;
+  const configured = options?.effort?.toLowerCase();
+  if ((options?.round ?? 1) > 1) {
+    return { fast: true, effort: configured === 'low' ? 'low' : tier === 'risky' ? 'medium' : 'low' };
+  }
+  if (!tier) {
+    return undefined;
+  }
+  if (tier === 'small') {
+    return { fast: true, effort: 'low' };
+  }
+  if (tier === 'risky') {
+    if (configured === 'low' || configured === 'medium') {
+      return undefined;
+    }
+    return { effort: 'high' };
+  }
+  return undefined;
 }

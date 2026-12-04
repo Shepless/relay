@@ -590,6 +590,7 @@ export class ReviewLoop {
           differFromSession: builderSession,
           secondOpinion: reviewer.shard === SECOND_OPINION,
           tier,
+          round: look,
         });
         if (started.ok) {
           own(started.value.taskId);
@@ -768,6 +769,8 @@ export class ReviewLoop {
         return this.finish(loopId, 'changes_needed', 'unsettled');
       }
       look += 1;
+      // Round 2+ re-checks start fresh so effort/model scaling applies instead of inheriting Round 1's heavy session
+      criticSessions.clear();
       reviewedStamp = after;
       buildTitle = `${input.title}: address the review (round ${round + 1})`;
       const open = store.listFindings({ loopId }).filter((finding) => finding.state === 'open' || finding.state === 'disputed');
@@ -886,11 +889,21 @@ export class ReviewLoop {
   private async decideTier(loopId: string, run: Run, input: ReviewLoopInput, built = false): Promise<Tier> {
     const { store } = this.deps;
     const project = this.projectOf(run);
+    const folder = this.folderOf(run);
     const own = this.deps.riskRules?.(project) ?? {};
     const change = built ? { files: await this.changedLines(run) } : { files: (input.lanes ?? []).map((path) => ({ path })), planned: true };
-    // (a path rule that names reviewers for a changed file makes it risky, however it is written)
-    const ruled = built ? change.files.map((file) => file.path).filter((path) => this.deps.requiredReviewersFor?.([path], this.folderOf(run)).length) : [];
-    const rules: RiskRules = { ...own, reviewed: [...(own.reviewed ?? []), ...ruled], noTests: !resolveProjectCheck(project, input.check).command, namedReviewers: input.reviewers.length };
+    // A path rule that names non-UI specialist reviewers makes it risky; UI-only rules (`UIDesigner`) stay in `ui`
+    const required = built
+      ? change.files
+          .map((file) => ({ path: file.path, agents: (this.deps.requiredReviewersFor?.([file.path], folder) ?? []).map((entry) => entry.agent) }))
+          .filter((entry) => entry.agents.length > 0)
+      : [];
+    const rules: RiskRules = {
+      ...own,
+      ...(required.length ? { required: [...(own.required ?? []), ...required] } : {}),
+      noTests: !resolveProjectCheck(project, input.check).command,
+      namedReviewers: input.reviewers.length,
+    };
     const before = (store.getLoop(loopId) as Loop).config.tier;
     // (a project with no tests Relay can run: its slices are not proven by tests, said on the slice, D.8)
     if (rules.noTests !== ((store.getLoop(loopId) as Loop).config.noTests === true)) {

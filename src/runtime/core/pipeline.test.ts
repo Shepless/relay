@@ -1342,6 +1342,64 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(read('a.txt'), 'settled together\n');
   });
 
+  test('new-core Pipeline keeps UIDesigner-only required paths in ui tier, opens fresh routed sessions on Round 2, and retains UIDesigner when escalated to risky', async () => {
+    world.agents.UIDesigner = { onDispatch: steps(verdictOf('approve')) };
+    world.agents.Security = { onDispatch: steps(verdictOf('approve')) };
+    world.requiredReviewers = (files) => [
+      ...(files.some((file) => file.startsWith('webview/')) ? [{ agent: 'UIDesigner', reason: 'pack "ui-kit" requires UIDesigner' }] : []),
+      ...(files.some((file) => file.includes('settings')) ? [{ agent: 'Security', reason: 'pack "security" requires Security' }] : []),
+    ];
+    const routed: Array<{ agent: string; tier?: string; round?: number }> = [];
+    world.routeFor = (agentName, need) => {
+      routed.push({ agent: agentName, tier: need.tier, round: need.round });
+      return undefined;
+    };
+    const criticSeen = marker('core-r2-critic');
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'webview/app/Button.test.tsx', text: 'test $dispatch\n' }, unless: NOT_ASKED },
+      { say: 'Button renders cleanly.', only: NOT_ASKED },
+    );
+    world.agents.Critic.onDispatch = steps(
+      { ...verdictOf('changes_needed', [{ text: 'Add label check.', severity: 'must', file: 'webview/app/Button.test.tsx', line: 1 }]), unless: 'Look again at your own points only' },
+      { ...verdictOf('approve'), only: 'Look again at your own points only', nth: { file: criticSeen, is: [1] } },
+    );
+    await startOn();
+    await build();
+    await merged();
+
+    const checkEvents = events().filter((event): event is LogEvent<'check'> => event.kind === 'check');
+    assert.equal(checkEvents[0].data.tier, 'ui');
+    assert.deepEqual(checkEvents[0].data.seats.map((seat) => seat.agent).sort(), ['Critic', 'UIDesigner']);
+    assert.deepEqual(
+      routed.filter((entry) => entry.agent === 'Critic'),
+      [
+        { agent: 'Critic', tier: 'ui', round: 1 },
+        { agent: 'Critic', tier: 'ui', round: 2 },
+      ],
+    );
+    // Round 2 Critic runs in a fresh session rather than reusing Round 1's session
+    const criticDispatches = runtime.orchestration.listRunDispatches(record()?.runId as string).filter((dispatch) => dispatch.agentName === 'Critic');
+    assert.equal(criticDispatches.length, 2);
+    assert.notEqual(criticDispatches[0].sessionId, criticDispatches[1].sessionId);
+
+    // Risky UI slice (e.g. webview/app/settings.tsx) still retains UIDesigner alongside Security + second opinion
+    const RISKY_SPEC = '.relay/milestones/m1/02-settings-ui.md';
+    routed.length = 0;
+    world.agents.Coder.onDispatch = steps(
+      { write: { path: 'webview/app/settings.tsx', text: 'export const Settings = () => null;\n' }, unless: NOT_ASKED },
+      { say: 'Settings screen renders.', only: NOT_ASKED },
+    );
+    world.agents.Critic.onDispatch = steps(verdictOf('approve'));
+    await build(RISKY_SPEC);
+    await merged(RISKY_SPEC);
+    const riskyCheck = events(RISKY_SPEC).filter((event): event is LogEvent<'check'> => event.kind === 'check')[0];
+    assert.equal(riskyCheck.data.tier, 'risky');
+    assert.deepEqual(
+      riskyCheck.data.seats.map((seat) => `${seat.agent}${seat.shard ? ` (${seat.shard})` : ''}`).sort(),
+      ['Critic', 'Critic (second opinion)', 'Security', 'UIDesigner'],
+    );
+  });
+
   test('buildBrief instructs builders to run fast targeted self-checks before ending their turn while leaving the full suite to Relay', async () => {
     world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
     tests.results = [{ code: 0 }, { code: 1, tail: '1 failing: test_a\n' }, { code: 0 }];
