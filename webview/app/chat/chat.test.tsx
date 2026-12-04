@@ -493,6 +493,7 @@ suite('Chat rendering from journal fixtures', () => {
       renderToStaticMarkup(
         <StartForm
           agents={[{ name: 'Lead', runnerKind: 'claude', description: 'Plans the work', icon: 'compass', isDefault: true, runsOn: 'Claude Code · fable · medium' }, { name: 'Coder', runnerKind: 'claude', description: 'Writes code' }, { name: 'Claude Code', runnerKind: 'claude', plain: true }]}
+          tiers={{ Lead: 'deep', Coder: null }}
           folders={[{ name: 'app', path: '/work/app' }]}
           agent="Lead"
           folder="/work/app"
@@ -509,9 +510,9 @@ suite('Chat rendering from journal fixtures', () => {
     const html = draw();
     assert.match(html, /<h1>What do you want to do\?<\/h1>/);
     assert.match(html, /placeholder="Describe the work\. Lead plans it and brings in the right agents\."/);
-    assert.match(html, /<span class="hint">Starts with Lead, on Claude Code · fable · medium<\/span>.*<button type="button" class="k-btn k-btn-primary k-btn-lg">Start without a message<\/button>/);
-    // Agents and AI tools are separate groups; an agent's card says what it runs on
-    assert.match(html, /<h2>Start with an agent<\/h2>.*Lead.*<span class="start-agent-on">Claude Code · fable · medium<\/span>.*Coder.*<h2>Or chat with an AI tool directly<\/h2>.*class="start-agent plain">.*codicon-plug.*Claude Code/);
+    assert.match(html, /<span class="hint">Starts with Lead, on the Deep tier<\/span>.*<button type="button" class="k-btn k-btn-primary k-btn-lg">Start without a message<\/button>/);
+    // Agents and AI tools are separate groups; an agent's card says its tier, never its own model
+    assert.match(html, /<h2>Start with an agent<\/h2>.*Lead.*<span class="start-agent-on">Deep tier<\/span>.*Coder.*<h2>Or chat with an AI tool directly<\/h2>.*class="start-agent plain">.*codicon-plug.*Claude Code/);
     // An agent brings its own model: nothing to pick. A plain chat with a tool lets the user pick model and effort
     assert.equal(html.includes('aria-label="Model"'), false);
     const plain = draw({ agent: 'Claude Code', offers: { models: [{ id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'high'] }, model: 'opus' });
@@ -784,19 +785,22 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.notEqual(exchangesOf(buildTranscript([], [{ ...waiting, revision: 2 }]), null, stepTitle)[0].sig, alone[0].sig);
   });
 
-  test('a chat\'s picker offers the AI tool it is on, its agent\'s fallbacks in their order, then the other tools set up; a refusal the chat already says is not said again above the message box', () => {
+  test('a chat\'s picker offers the AI tool it is on, then the other tools set up, by name alone; a refusal the chat already says is not said again above the message box', () => {
     const team = { runners: ['Claude Code', 'Antigravity', 'Codex'], agents: [{ name: 'Lead', runsOn: 'Claude Code', model: 'fable', fallbacks: ['Antigravity/gemini-4-neon', 'Claude Code/opus'] }] };
-    assert.deepEqual(toolChoices(team, 'Lead', undefined), {
+    assert.deepEqual(toolChoices(team, 'Lead', 'Claude Code'), {
       current: 'Claude Code',
       choices: [
-        { runner: 'Claude Code', model: undefined, label: 'Claude Code' },
-        { runner: 'Antigravity', model: 'gemini-4-neon', label: 'Antigravity · gemini-4-neon' },
-        { runner: 'Codex', model: undefined, label: 'Codex' },
+        { runner: 'Claude Code', label: 'Claude Code' },
+        { runner: 'Antigravity', label: 'Antigravity' },
+        { runner: 'Codex', label: 'Codex' },
       ],
     });
-    // Moved to Antigravity: that is the one it is on, and Claude Code is offered on the model its list names first
-    assert.deepEqual(toolChoices(team, 'Lead', 'Antigravity')?.choices.map((choice) => choice.label), ['Antigravity', 'Claude Code · fable', 'Codex']);
-    assert.equal(toolChoices(team, 'Nobody', undefined), undefined);
+    // Moved to Antigravity: that is the one it is on, then the rest in their order; no model on any choice (its tier says that)
+    assert.deepEqual(toolChoices(team, 'Lead', 'Antigravity')?.choices.map((choice) => choice.label), ['Antigravity', 'Claude Code', 'Codex']);
+    assert.equal(toolChoices(team, 'Lead', 'Antigravity')?.choices.some((choice) => choice.model !== undefined), false);
+    // (nothing to offer until the chat says what it is on, or for an agent not on the team)
+    assert.equal(toolChoices(team, 'Lead', undefined), undefined);
+    assert.equal(toolChoices(team, 'Nobody', 'Claude Code'), undefined);
     // (one error, said once)
     assert.equal(problemOf({ ok: false, error: { code: 'said_in_chat', issues: ['Lead could not switch.'] } }), undefined);
     assert.equal(problemOf({ ok: false, error: { code: 'refused', issues: ['Lead is in the middle of a reply.'] } }), 'Lead is in the middle of a reply.');

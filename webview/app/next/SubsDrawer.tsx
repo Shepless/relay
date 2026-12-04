@@ -7,6 +7,14 @@ import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import { LimitBar, VersionBlock, tightest, type SubscriptionActions } from '../cockpit/Subscriptions';
 import { ago, useClock } from '../ui';
 import type { Status } from './status';
+import { TIER_LABEL } from '../team/TeamTab';
+
+/** The tiers that use a tool, as one sentence: "In the Fast and Deep tiers". */
+export function tiersSaid(tiers: NonNullable<Subscription['tiers']>): string {
+  const names = tiers.map((tier) => TIER_LABEL[tier]);
+  const listed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  return `In the ${listed} tier${names.length > 1 ? 's' : ''}`;
+}
 
 /** Where one subscription stands: a limit reached is a problem, one nearly reached needs you, agents at work are working. */
 export function subStatus(sub: Subscription, now: number = Date.now()): Status {
@@ -57,7 +65,7 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
 }
 
 /**
- * One subscription's own page: who is signed in, every allowance with when it starts again, who runs on it, its
+ * One subscription's own page: who is signed in, every allowance with when it starts again, the tiers that use it, its
  * version, its models and how it is started. Its buttons are in the page bar.
  */
 export function SubPage({ sub, now: given, reading, actions }: { sub: Subscription; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; reading: boolean; actions: SubscriptionActions }) {
@@ -96,25 +104,8 @@ export function SubPage({ sub, now: given, reading, actions }: { sub: Subscripti
       <Label>Allowances</Label>
       <div className="sd-limits">{sub.limits.length ? [...sub.limits].sort((a, b) => b.usedPercent - a.usedPercent).map((row) => <LimitBar key={row.label} row={row} />) : <Empty>{sub.usageSupported ? (reading ? 'Reading…' : 'Usage not read yet.') : `${sub.name} does not tell Relay how much is used.`}</Empty>}</div>
       <Label>Runs on it</Label>
-      {sub.agents.length ? (
-        <div className="k-line">
-          {sub.agents.map((agent) => (
-            <Chip key={agent}>{agent}</Chip>
-          ))}
-        </div>
-      ) : (
-        <Empty>No agent runs on it.</Empty>
-      )}
-      {sub.fallbacks?.length ? (
-        <>
-          <Label>Falls back to it</Label>
-          <div className="k-line">
-            {sub.fallbacks.map((agent) => (
-              <Chip key={agent}>{agent}</Chip>
-            ))}
-          </div>
-        </>
-      ) : null}
+      {/* (the tiers alone decide where agents run: a tool is used by the tiers whose models it gives) */}
+      {sub.tiers?.length ? <p>{tiersSaid(sub.tiers)}</p> : <Empty>No tier uses it. Model tiers, in Global Settings, decide what each tier runs on.</Empty>}
       {/* (its version only when there is something to know or do: one that looks after itself says nothing) */}
       {sub.version.kind === 'own' && !sub.version.trying && !sub.version.note ? null : <VersionBlock sub={sub} actions={actions} />}
       <Label>Models</Label>

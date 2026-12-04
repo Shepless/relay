@@ -1168,23 +1168,14 @@ export interface ToolChoices {
 }
 
 /**
- * What a chat's picker offers to move it to: the AI tool it is on, then its agent's fallback list in its order, then
- * every other AI tool set up (on Subscriptions). One entry per tool, with the model its list names for it first.
+ * What a chat's picker offers to move it to: the AI tool it is on, then every other AI tool set up (on Subscriptions),
+ * in their order. Only tools are offered: which model a moved chat starts on is its agent's tier's to say (the runtime).
+ * Until the chat says what it is on, or for an agent no longer on the team, there is nothing to offer.
  */
-export function toolChoices(team: { runners: string[]; agents: { name: string; runsOn: string; model: string | null; fallbacks: string[] }[] } | undefined, agentName: string, current: string | undefined): ToolChoices | undefined {
-  const agent = team?.agents.find((candidate) => candidate.name === agentName);
-  if (!team || !agent) {
+export function toolChoices(team: { runners: string[]; agents: { name: string }[] } | undefined, agentName: string, current: string | undefined): ToolChoices | undefined {
+  if (!team || !current || !team.agents.some((candidate) => candidate.name === agentName)) {
     return undefined;
   }
-  const on = current || agent.runsOn;
-  const listed = [{ runner: agent.runsOn, model: agent.model ?? undefined }, ...agent.fallbacks.map((entry) => (entry.includes('/') ? { runner: entry.slice(0, entry.indexOf('/')), model: entry.slice(entry.indexOf('/') + 1) || undefined } : { runner: agent.runsOn, model: entry }))];
-  const choices: ToolChoices['choices'] = [];
-  for (const route of [{ runner: on, model: undefined }, ...listed, ...team.runners.map((runner) => ({ runner, model: undefined }))]) {
-    if (team.runners.includes(route.runner) && !choices.some((choice) => choice.runner === route.runner)) {
-      // (the tool it is on is named alone: its models are in Model)
-      const model = route.runner === on ? undefined : (route.model ?? listed.find((other) => other.runner === route.runner)?.model);
-      choices.push({ runner: route.runner, model, label: model ? `${route.runner} · ${model}` : route.runner });
-    }
-  }
-  return { current: on, choices };
+  const runners = [current, ...team.runners.filter((runner) => runner !== current)];
+  return { current, choices: runners.filter((runner, index) => runners.indexOf(runner) === index).map((runner) => ({ runner, label: runner })) };
 }

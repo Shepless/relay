@@ -5,7 +5,7 @@ import { CommandBar, matchCommands, type Command } from './CommandBar';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Mark, Pip, statusOfLoop, statusOfWork } from './status';
 import { checklistOf } from '../chat/Items';
-import { SubPage, SubsList, subStatus } from './SubsDrawer';
+import { SubPage, SubsList, subStatus, tiersSaid } from './SubsDrawer';
 import { outlineOf } from '../chat/ChatView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { JobGitSections, byDay, gitLog, leftBehind, needsDeciding } from './GitPanel';
@@ -293,12 +293,17 @@ suite('The redesign: the subscriptions drawer', () => {
     assert.match(renderToStaticMarkup(<SubsList subs={undefined} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /Loading…/);
   });
 
-  test('a subscription\'s page: how it stands, every allowance, who runs on it and who falls back to it; no empty parts; a limit used up is a problem, and said', () => {
-    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2, fallbacks: ['Coder'], models: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `m${n}`, label: `Model ${n}` })) })} now={61_000} reading={false} actions={actions} />);
+  test('a subscription\'s page: how it stands, every allowance, the tiers that use it (not a list of agents); no empty parts; a limit used up is a problem, and said', () => {
+    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2, fallbacks: ['Coder'], tiers: ['fast', 'deep'], models: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `m${n}`, label: `Model ${n}` })) })} now={61_000} reading={false} actions={actions} />);
     // (signed in: Sign in is under More; Read usage again is plain, and there is no other way to read it again)
     assert.match(page, /^<h1 class="k-page-title">Claude Code<\/h1>.*>Sign in<\/button>.*>Remove<\/button>.*<button type="button" class="k-btn"[^>]*>.*Read usage again<\/button>/);
     assert.match(page, /<span class="k-chip k-chip-needs k-chip-lg">Nearly used up<\/span><span class="k-hint">Read 1 min ago<\/span>.*<p class="k-lede">Max plan<\/p>/);
-    assert.match(page, /Allowances.*Weekly.*Five-hour.*Runs on it.*<span class="k-chip">Lead<\/span>.*Falls back to it.*<span class="k-chip">Coder<\/span>.*Models.*Model 4.*Show all 6/);
+    assert.match(page, /Allowances.*Weekly.*Five-hour.*Runs on it<\/span><\/div><p>In the Fast and Deep tiers<\/p>.*Models.*Model 4.*Show all 6/);
+    // (the tiers say where agents run: no agent's name, and no fallback list)
+    assert.doesNotMatch(page, /<span class="k-chip">(Lead|Coder)<\/span>|Falls back to it/);
+    assert.deepEqual([tiersSaid(['standard']), tiersSaid(['fast', 'standard', 'deep'])], ['In the Standard tier', 'In the Fast, Standard and Deep tiers']);
+    // (a tool no tier names says so, and where that is decided)
+    assert.match(renderToStaticMarkup(<SubPage sub={sub('Codex', [])} now={0} reading={false} actions={actions} />), /Runs on it.*No tier uses it\. Model tiers, in Global Settings, decide what each tier runs on\./);
     assert.doesNotMatch(page, /Version|Started with|Model 5|An AI tool Relay runs agents on/);
     const used = sub('Claude Code', [{ label: 'Weekly', usedPercent: 100, status: 'rejected' }]);
     assert.equal(subStatus(used), 'prob');

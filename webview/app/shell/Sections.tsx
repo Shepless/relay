@@ -22,7 +22,7 @@ import type { RoadmapActions } from '../next/Roadmap';
 import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/git';
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
-import { liveStates, modelName, useTeam } from '../team/TeamTab';
+import { TIER_LABEL, liveStates, modelName, useTeam } from '../team/TeamTab';
 import { Choice } from '../team/AgentEditor';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
@@ -84,10 +84,10 @@ export function dayOf(at: number, now: number): string {
 
 /**
  * Agents: one list (the owner, 2026-11-28), one line each (2026-11-29): a dot for whether it is at work (or asks the
- * owner something), its name, and its model by the name its AI tool gives it; what it is for is on the row's hover.
+ * owner something), its name, and its tier (the tiers alone decide what it runs on); what it is for is on the row's hover.
  * One that asks the owner something first, then those at work, then the rest, each in the team's own order.
  */
-export function AgentList({ agents, catalog, dashboard, asking, selected, onPick, onNew, onMap }: { /** Undefined until the team has been read. */ agents: TeamAgent[] | undefined; /** What each AI tool offers, for its models' names. */ catalog: Team['catalog']; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
+export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, onMap }: { /** Undefined until the team has been read. */ agents: TeamAgent[] | undefined; /** What each AI tool offers (no longer read here: the line says the tier). */ catalog: Team['catalog']; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
   const live = liveStates(dashboard);
   const standing = (agent: TeamAgent): 'needs' | 'work' | null => (asking.has(agent.name) ? 'needs' : live.get(agent.name) === 'working' || live.get(agent.name) === 'starting' ? 'work' : null);
   const rank = { needs: 0, work: 1 } as const;
@@ -108,7 +108,7 @@ export function AgentList({ agents, catalog, dashboard, asking, selected, onPick
           <button type="button" key={agent.name} className="rl-item rl-item-one" aria-current={selected === agent.name ? 'true' : undefined} title={[now === 'needs' ? 'Asks you something' : now === 'work' ? 'Working' : '', agent.description ?? ''].filter(Boolean).join(': ') || agent.name} onClick={() => onPick(agent.name)}>
             <StatusDot tone={now ?? 'idle'} />
             <b>{agent.name}</b>
-            <span className="rl-ago">{agent.model ? modelName(catalog, agent.runsOn, agent.model) : agent.runsOn}</span>
+            {agent.tier ? <span className="rl-ago">{`${TIER_LABEL[agent.tier]} tier`}</span> : null}
           </button>
         ))}
         {/* (never "no agents" before the team has been read: the engine may be busy starting) */}

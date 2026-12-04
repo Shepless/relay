@@ -15,7 +15,8 @@ import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
 import { Icon, RelayMark, TitleEdit, elapsed, useNow } from '../ui';
 import { AttachButton, AttachedFiles, Composer, toolChoices, useAttachments, type RunnerOptionView } from './Composer';
-import type { Team } from '../../../src/shared/contracts/team';
+import type { Team, TeamAgent } from '../../../src/shared/contracts/team';
+import { TIER_LABEL } from '../team/TeamTab';
 import { Mark as NextMark, statusOfLoop, type Status } from '../next/status';
 import type { TurnBlock } from './model';
 import { TurnView, type WorkerView } from './Items';
@@ -538,7 +539,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   };
   acts.current = actions;
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
-  // (the AI tools this chat can move to: the one it is on, its agent's fallbacks, and the rest set up)
+  // (the AI tools this chat can move to: the one it is on, then the rest set up; its tier says the model)
   const tools = toolChoices(team, session.agentName, (session.runner?.route as { runner?: string } | undefined)?.runner);
   // The tool's own mode is Relay's to pick, from what the agent may do: it is not offered here
   const shownOptions = options.filter((option) => option.category !== 'permission_mode');
@@ -973,6 +974,8 @@ export const latest = <T,>(blocks: T[], count: number): T[] => (blocks.length > 
 /** The new-chat screen itself, drawn from what it is given: say what you want, pick who starts, go. (Chats already open are in the Chats list.) */
 export function StartForm(props: {
   agents: AgentInfo[];
+  /** Each agent's tier, from the team (`TeamAgent.tier`): what an agent runs on is said as its tier. */
+  tiers?: Record<string, TeamAgent['tier']>;
   folders: { name: string; path: string }[];
   agent: string;
   folder: string;
@@ -995,6 +998,10 @@ export function StartForm(props: {
   attach?: { chips: ReactNode; onPick(): void; dragging: boolean; handlers: Record<string, (event: DragEvent<HTMLElement>) => void>; onPaste?(event: ClipboardEvent<HTMLTextAreaElement>): void; attachedAny?: boolean; busy?: boolean };
 }) {
   const chosen = props.agents.find((candidate) => candidate.name === props.agent);
+  const tierOf = (name: string) => {
+    const tier = props.tiers?.[name];
+    return tier ? `${TIER_LABEL[tier]} tier` : '';
+  };
   const ready = !!props.agent && !!props.folder && !props.starting;
   return (
     <div className="start">
@@ -1035,7 +1042,7 @@ export function StartForm(props: {
               <Select value={props.effort ?? ''} label="How hard it thinks" title="How hard it thinks" onChange={(value) => props.onEffort?.(value)} options={[{ value: '', label: 'Its usual effort' }, ...(props.offers?.efforts ?? []).map((effort) => ({ value: effort, label: effort }))]} />
             </>
           ) : (
-            <span className="hint">{chosen ? `Starts with ${chosen.name}${chosen.runsOn ? `, on ${chosen.runsOn}` : ''}` : ''}</span>
+            <span className="hint">{chosen ? `Starts with ${chosen.name}${tierOf(chosen.name) ? `, on the ${tierOf(chosen.name)}` : ''}` : ''}</span>
           )}
           <span className="spacer" />
           <Button variant="primary" size="lg" disabled={!ready || !!props.attach?.busy} onClick={props.onStart}>
@@ -1062,7 +1069,7 @@ export function StartForm(props: {
                   <span className="start-agent-text">
                     <span className="node-agent">{candidate.name}</span>
                     {candidate.description ? <span className="start-agent-desc">{candidate.description}</span> : null}
-                    {candidate.runsOn ? <span className="start-agent-on">{candidate.runsOn}</span> : null}
+                    {tierOf(candidate.name) ? <span className="start-agent-on">{tierOf(candidate.name)}</span> : null}
                   </span>
                 </button>
               ))}
@@ -1082,6 +1089,7 @@ function Start({ bridge, projectId, onStarted }: { bridge: Bridge; projectId?: s
   const [folder, setFolder] = useState('');
   const [text, setText] = useState('');
   const [catalog, setCatalog] = useState<Record<string, { models: { id: string; label: string }[]; efforts: string[] }>>({});
+  const [tiers, setTiers] = useState<Record<string, TeamAgent['tier']>>({});
   const [model, setModel] = useState('');
   // (a plain chat's model and effort are picked here: the models are read if the last reading is old)
   useWantModels(bridge, agents.find((candidate) => candidate.name === agent)?.plain === true);
@@ -1108,8 +1116,14 @@ function Start({ bridge, projectId, onStarted }: { bridge: Bridge; projectId?: s
         setFolder((current) => current || answer.value.folders[0]?.path || '');
       }
     });
-    // (what each AI tool offers, for a plain chat's model and effort)
-    const offers = () => void bridge.host('host.team.get', {}).then((answer) => active && answer.ok && setCatalog(answer.value.catalog));
+    // (what each AI tool offers, for a plain chat's model and effort; and each agent's tier, for what it runs on)
+    const offers = () =>
+      void bridge.host('host.team.get', {}).then((answer) => {
+        if (active && answer.ok) {
+          setCatalog(answer.value.catalog);
+          setTiers(Object.fromEntries(answer.value.agents.map((one) => [one.name, one.tier ?? null])));
+        }
+      });
     offers();
     const offTeam = bridge.on('team', readAgents);
     const offOffers = bridge.on(['team', 'subs'], offers);
@@ -1145,6 +1159,7 @@ function Start({ bridge, projectId, onStarted }: { bridge: Bridge; projectId?: s
   return (
     <StartForm
       agents={agents}
+      tiers={tiers}
       folders={folders}
       agent={agent}
       folder={folder}

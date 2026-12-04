@@ -248,12 +248,14 @@ suite('The full layout: chats, agents and knowledge', () => {
   });
 
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {
-    const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'gemini-4-neon' }, { name: 'Coder', description: null, runsOn: 'Claude Code', model: 'fable' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity', model: null }] as never;
+    const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'gemini-4-neon', tier: 'deep' }, { name: 'Coder', description: null, runsOn: 'Claude Code', model: 'fable', tier: 'standard' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity', model: null, tier: null }] as never;
     const catalog = { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }], efforts: [], modes: [] }, Antigravity: { models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }], efforts: [], modes: [] } };
     const live = dashboard({ now: [work('s1', 'Lead', 'working', [{ agent: 'Coder', state: 'working', children: [] }])] });
     const html = renderToStaticMarkup(<AgentList agents={agents} catalog={catalog} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
-    // (one line each, the owner 2026-11-29: a dot for whether it is at work, its name, its model by its tool's name; what it is for on hover; those at work first)
-    assert.match(html, /title="Working: Plans the work"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Lead<\/b><span class="rl-ago">Gemini 4 Neon<\/span><\/button>.*aria-current="true" title="Working"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Coder<\/b><span class="rl-ago">Fable 5\.2<\/span>.*title="Reviews"><span class="rl-dot rl-dot-idle" aria-hidden="true"><\/span><b>Critic<\/b><span class="rl-ago">Antigravity<\/span><\/button>/);
+    // (one line each, the owner 2026-11-29: a dot for whether it is at work, its name, its tier; what it is for on hover; those at work first)
+    assert.match(html, /title="Working: Plans the work"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Lead<\/b><span class="rl-ago">Deep tier<\/span><\/button>.*aria-current="true" title="Working"><span class="k-spin rl-dot" aria-hidden="true"><\/span><b>Coder<\/b><span class="rl-ago">Standard tier<\/span>.*title="Reviews"><span class="rl-dot rl-dot-idle" aria-hidden="true"><\/span><b>Critic<\/b><\/button>/);
+    // (no agent's own model or AI tool is named: the tiers alone decide what it runs on)
+    assert.doesNotMatch(html, /Gemini 4 Neon|Fable 5\.2|Antigravity|Claude Code/);
     assert.doesNotMatch(html, /rl-ico|rl-sub|k-chip|Asks you/, 'no letter badges and no second line');
     // One Team map button, in the list's bar beside New agent
     assert.match(html, /^<header class="k-pagebar"><h2>Agents<\/h2><button[^>]*>Team map<\/button><button[^>]*>New agent<\/button><\/header>/);

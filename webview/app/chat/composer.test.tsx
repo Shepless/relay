@@ -5,7 +5,7 @@ import type { Session } from '../../../src/shared/contracts/journal';
 import type { Work } from '../../../src/shared/contracts/dashboard';
 import { connect, type RelayAppApi } from '../bridge';
 import { ChatView, chatCacheOf, type ChatInside } from './ChatView';
-import { Composer } from './Composer';
+import { Composer, toolChoices } from './Composer';
 
 interface ListenerEntry {
   fn: (event: any) => void;
@@ -891,5 +891,27 @@ suite('Preserving unsent chat drafts across navigation', () => {
 
     harness.bridge.reset?.();
     assert.equal(chatCacheOf(harness.bridge).drafts.size, 0, 'switching projects resets in-memory draft cache');
+  });
+});
+
+suite("A chat's AI tool picker", () => {
+  test('offers the tool the chat is on, then every other tool set up, from the runners alone: no agent model or fallback is read or named', () => {
+    // (the agent still carries an old model and fallbacks: they decide nothing and are never offered)
+    const team = { runners: ['Claude Code', 'Antigravity', 'Codex'], agents: [{ name: 'Lead', runsOn: 'Codex', model: 'fable', fallbacks: ['Antigravity/gemini-4-neon'] }] };
+    assert.deepEqual(toolChoices(team, 'Lead', 'Claude Code'), {
+      current: 'Claude Code',
+      choices: [
+        { runner: 'Claude Code', label: 'Claude Code' },
+        { runner: 'Antigravity', label: 'Antigravity' },
+        { runner: 'Codex', label: 'Codex' },
+      ],
+    });
+    // Moved to Antigravity: that is first, then the rest in their order, each named alone
+    assert.deepEqual(toolChoices(team, 'Lead', 'Antigravity')?.choices.map((choice) => choice.label), ['Antigravity', 'Claude Code', 'Codex']);
+    assert.equal(toolChoices(team, 'Lead', 'Antigravity')?.choices.some((choice) => choice.model !== undefined), false);
+    // (nothing to offer until the chat says what it is on, for an agent not on the team, or before the team is read)
+    assert.equal(toolChoices(team, 'Lead', undefined), undefined);
+    assert.equal(toolChoices(team, 'Nobody', 'Claude Code'), undefined);
+    assert.equal(toolChoices(undefined, 'Lead', 'Claude Code'), undefined);
   });
 });
