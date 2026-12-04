@@ -16,6 +16,8 @@ import { readProcessRssBytes } from './serverOps';
 
 export const GLOBAL_ENGINE_ID = '__global__';
 
+const BENIGN_IPC_ERROR_CODES = new Set(['EPIPE', 'ERR_IPC_CHANNEL_CLOSED', 'ECONNRESET']);
+
 export interface ManagedEngine {
   key: string;
   entry: ProjectEntry | null;
@@ -193,9 +195,12 @@ export class EngineSupervisor {
     if (!engine || !engine.child.connected || engine.child.killed) {
       return false;
     }
+    const engineLabel = engine.entry?.name ?? 'global';
     try {
-      engine.child.send(message as Record<string, unknown>);
-      return true;
+      const sent = engine.child.send(message as Record<string, unknown>, (err) => {
+        this.handleChildIpcError('engine IPC send failed', engineLabel, err);
+      });
+      return sent !== false;
     } catch {
       return false;
     }
@@ -552,6 +557,9 @@ export class EngineSupervisor {
       delete env.RELAY_APP_ADDING;
     }
     const child = fork(this.opts.engineEntry, [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    child.on('error', (err) => {
+      this.handleChildIpcError('engine child error', engineLabel, err);
+    });
     const engine: ManagedEngine = {
       key: engineKey,
       entry,
@@ -661,6 +669,21 @@ export class EngineSupervisor {
       });
     }
     this.engines.clear();
+  }
+
+  private handleChildIpcError(context: string, engineLabel: string, err: Error | null | undefined): void {
+    if (!err) {
+      return;
+    }
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code && BENIGN_IPC_ERROR_CODES.has(code)) {
+      return;
+    }
+    this.opts.log('warn', context, {
+      project: engineLabel,
+      ...(code ? { code } : {}),
+      message: err instanceof Error ? err.message : String(err),
+    });
   }
 
   private pickReader(): void {
