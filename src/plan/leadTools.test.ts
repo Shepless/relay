@@ -389,6 +389,8 @@ suite('The agent in charge\'s own tools, at work', function () {
 
     // project_setting_set: a fixed list of settings, each checked; nothing else can be reached
     assert.match((await call('project_setting_set', { setting: 'colour', value: 'dark' })).text, /^Refused: the arguments are not valid \(setting: invalid_value/);
+    // (the retired "effort follows the check's size" setting is no longer one of them)
+    assert.match((await call('project_setting_set', { setting: 'review.effortFollowsSize', value: 'off' })).text, /^Refused: the arguments are not valid \(setting: invalid_value/);
     assert.deepEqual(await call('project_setting_set', { setting: 'release_by_itself', value: 'maybe' }), { text: 'Refused: release_by_itself is "on" or "off", not "maybe"', isError: true });
     assert.deepEqual(await call('project_setting_set', { setting: 'access', agent: 'Coder', value: 'root' }), { text: 'Refused: access is one of read-only, auto or asks, not "root"', isError: true });
     assert.deepEqual(await call('project_setting_set', { setting: 'access', agent: 'Nobody', value: 'auto' }), { text: 'Refused: There is no agent called Nobody.', isError: true });
@@ -622,6 +624,7 @@ suite('Global model tiers: settings and agent files', () => {
     for (const key of ['modelTiers.fast', 'modelTiers.standard', 'modelTiers.deep', 'modelTiers.fastEffort', 'modelTiers.standardEffort', 'modelTiers.deepEffort']) {
       assert.ok(tool?.description.includes(key), `${key} is not named`);
     }
+    assert.ok(!tool?.description.includes('effortFollowsSize'));
     assert.match(tool?.description ?? '', /"Claude Code\/haiku, Antigravity\/gemini-4-hydrogen", or "none" to empty the pool\) and modelTiers\.fastEffort, modelTiers\.standardEffort and modelTiers\.deepEffort \(low, medium, high\)/);
     const shape = TOOLS.find((one) => one.name === 'agent_save')?.input.shape ?? {};
     assert.ok('tier' in shape && 'effort' in shape);

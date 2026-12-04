@@ -93,8 +93,6 @@ suite('Routing runs on the tiers alone: where a chat starts and carries on', () 
     assert.deepEqual(on(deps.routeFor?.('Helper', {})), ['Antigravity', 'gemini-4-argon', 'low'], 'the owner\'s own agent: its tier\'s pool and effort');
     writeAgent('Helper', '---\nname: Helper\nagent: Antigravity\nmodel: gemini-4-carbon\ntier: fast\n---\nHelp.\n');
     assert.deepEqual(on(deps.routeFor?.('Helper', {})), ['Claude Code', 'haiku', 'low']);
-    // (the "effort follows check size" setting no longer guesses a fast model)
-    stored['review.effortFollowsSize'] = false;
     assert.deepEqual(on(makeDeps().routeFor?.('Reviewer', { tier: 'normal', round: 2 })), ['Claude Code', 'haiku', 'low']);
   });
 

@@ -347,7 +347,7 @@ export const hostRequests = {
   'host.release.set': { params: z.object({ byItself: z.boolean().optional(), pullRequests: z.boolean().optional() }), result: z.object({ problem: z.string().nullable() }) },
   /** "Fix it with Lead": hands a failed slice or milestone to the agent in charge, with what failed, the output and what was tried; tried again by itself after. */
   'host.plan.fixWithLead': { params: z.object({ milestoneId: z.string().optional(), specPath: z.string().optional() }), result: z.object({ problem: z.string().nullable() }) },
-  /** Settings › Tests: the project's full test run against its budget (its last timed run), and whether effort follows the check's size. */
+  /** Settings › Tests: the project's full test run against its budget (its last timed run). */
   'host.tests.get': {
     params: z.object({}),
     result: z.object({
@@ -355,11 +355,10 @@ export const hostRequests = {
       budgetMinutes: z.number(),
       command: z.string().nullable(),
       over: z.boolean(),
-      effortFollowsSize: z.boolean(),
     }),
   },
-  /** Changes the project's budget for its full test run (minutes), whether a check's effort follows its size, or its test command. */
-  'host.tests.set': { params: z.object({ fullRunBudget: z.number().int().min(1).max(60).optional(), effortFollowsSize: z.boolean().optional(), command: z.string().max(500).optional() }), result: z.object({}) },
+  /** Changes the project's budget for its full test run (minutes) or its test command. */
+  'host.tests.set': { params: z.object({ fullRunBudget: z.number().int().min(1).max(60).optional(), command: z.string().max(500).optional() }), result: z.object({}) },
   /** The owner's answer to the one-time "Set up tests for this project": a Side Request that sets them up, or never asked again. */
   'host.plan.setUpTests': { params: z.object({ answer: z.enum(['add', 'not_now']) }), result: z.object({ problem: z.string().nullable() }) },
   // The new core's baseline, from the note that says nothing builds (the plan's `core.need`): run it again, or have it put right by a slice

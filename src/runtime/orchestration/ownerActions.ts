@@ -115,7 +115,7 @@ export const HOST_ACTIONS: Record<string, OwnerAction> = {
   'host.release.set': { tool: 'project_setting_set', note: 'release.byItself, merge.pullRequests' },
   'host.plan.fixWithLead': { tool: 'roadmap_item', note: 'it gives a failure to Lead: Lead reads it, fixes it with a slice, then try_again' },
   'host.tests.get': { read: null },
-  'host.tests.set': { tool: 'project_setting_set', note: 'tests.fullRunBudget, review.effortFollowsSize' },
+  'host.tests.set': { tool: 'project_setting_set', note: 'tests.fullRunBudget' },
   'host.plan.setUpTests': { tool: 'project_setup', note: 'the note\'s setUpTests, or a slice of Lead\'s own' },
   'host.plan.baseline': { tool: 'project_setup', note: 'the note\'s baselineRun and baselineFix; build_recipe_save changes the recipe' },
   'host.plan.replanWithLead': { tool: 'slice_save', note: 'Lead itself re-plans it' },

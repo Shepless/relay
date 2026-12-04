@@ -139,7 +139,7 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     const bridge = createBridge({
       'host.app.get': () => ({ startAtLogin: true, notify: true, newCore: true }),
       'host.release.settings': () => ({ byItself: false, pullRequests: true, recipe: 'Tag the version and push', proved: '', saved: { kind: 'tag' }, suggestion: null }),
-      'host.tests.get': () => ({ last: null, budgetMinutes: 3, command: 'npm test', over: false, effortFollowsSize: true }),
+      'host.tests.get': () => ({ last: null, budgetMinutes: 3, command: 'npm test', over: false }),
     });
 
     const changes: ProjectSettingsTab[] = [];
@@ -205,8 +205,7 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     const sets: Record<string, unknown>[] = [];
     let gets = 0;
     const bridge = createBridge({
-      // (the contract still carries effortFollowsSize until the setting itself is retired)
-      'host.tests.get': () => (gets++, { last: null, budgetMinutes: 3, command: 'npm test', over: false, effortFollowsSize: true }),
+      'host.tests.get': () => (gets++, { last: null, budgetMinutes: 3, command: 'npm test', over: false }),
       'host.tests.set': (change: Record<string, unknown>) => (sets.push(change), {}),
     });
     await act(async () => {
@@ -261,7 +260,7 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     setElectronAdapter();
     const bridge = createBridge({
       'host.app.get': () => ({ startAtLogin: true, notify: true, newCore: false }),
-      'host.tests.get': () => ({ last: null, budgetMinutes: 5, command: 'node --test', over: false, effortFollowsSize: true }),
+      'host.tests.get': () => ({ last: null, budgetMinutes: 5, command: 'node --test', over: false }),
     });
     const changes: ProjectSettingsTab[] = [];
 
@@ -356,8 +355,8 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
           : { byItself: true, pullRequests: true, recipe: 'This project is not released', proved: '', saved: { kind: 'none' }, suggestion: null },
       'host.tests.get': () =>
         currentProject === 'proj-1'
-          ? { last: null, budgetMinutes: 3, command: 'npm run test:one', over: false, effortFollowsSize: true }
-          : { last: null, budgetMinutes: 5, command: 'npm run test:two', over: false, effortFollowsSize: false },
+          ? { last: null, budgetMinutes: 3, command: 'npm run test:one', over: false }
+          : { last: null, budgetMinutes: 5, command: 'npm run test:two', over: false },
     });
 
     const renderFor = async (projectId: string, activeTab: ProjectSettingsTab) => {

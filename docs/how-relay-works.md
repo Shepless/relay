@@ -1262,7 +1262,6 @@ added to a screen.
 | Whether a merge's own passing tests stand as the baseline for main's new commit | `NewCore.adoptMerge` (the same install and test commands) | `NewCore.merge` |
 | Which new files are never committed as an outside change | `leftOut` in `src/runtime/core/folder.ts`, applied by `commitOutside` | The merge's step a (`tidyFolder`), recorded as `outside_left` |
 | A copy's own ports | `portsFor` in `src/runtime/core/recipe.ts`, given by `NewCore.envFor` | Everything Relay runs in a copy (`Checks.run`, the installs), the copy's env files (`furnish`) |
-| How hard a check's agents think | `effortFor` in `src/runtime/review/risk.ts`, applied by `routeFor` while `review.effortFollowsSize` is on and the owner has not chosen the agent's model | Every reviewer's chat |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, or its
 own job asks them something), each milestone that waits on them (work an earlier version left that cannot be merged;

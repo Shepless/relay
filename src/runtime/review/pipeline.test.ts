@@ -82,7 +82,7 @@ suite('The pipeline: build, tests, a check sized to the change', function () {
     assert.equal(reviewTasks(runId).length, 1);
     assert.match(check.spec, /^A quick evidence check of a small change\. Do not change any file, and look at nothing but what is given here\./);
     assert.match(check.spec, /The change \(read its diff in your folder\):\n- a\.txt \(\+1 −1\)/);
-    // (its route is asked for with the size, so routeFor puts it on a fast model at low effort: effortFor)
+    // (its route is asked for with the size; the model tiers alone decide where it runs)
     assert.deepEqual(asked.filter(([agent]) => agent === 'Critic'), [['Critic', 'small']]);
   });
 

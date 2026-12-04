@@ -8,7 +8,6 @@ export const DEFAULTS = {
   'fallbacks.switchAtPercent': 95,
   'chats.doneAfterDays': 3,
   'plan.buildAtOnce': 4,
-  'review.effortFollowsSize': true,
   'tests.fullRunBudget': 3,
   /** How many of Relay's own test runs may run at once on this computer, across every project (`TestSlots`): 0 is decided by the computer, one up to 12 cores. Read by the app's main process. */
   'tests.runsAtOnce': 0,
@@ -63,7 +62,7 @@ type Widen<T> = T extends boolean ? boolean : T extends number ? number : T exte
 export type SettingValue<K extends SettingKey> = Widen<(typeof DEFAULTS)[K]>;
 
 /** The settings that belong to one project (in the app: the project's own settings file, over the global one). */
-export const PROJECT_KEYS: readonly SettingKey[] = ['plan.buildAtOnce', 'plan.tickWhenDone', 'release.byItself', 'merge.pullRequests', 'review.effortFollowsSize', 'tests.fullRunBudget'];
+export const PROJECT_KEYS: readonly SettingKey[] = ['plan.buildAtOnce', 'plan.tickWhenDone', 'release.byItself', 'merge.pullRequests', 'tests.fullRunBudget'];
 
 /** Each setting in plain words, as Lead's one line names it ("Lead set how many slices are built at once to 2."). Every setting has one. */
 export const SETTING_LABELS: Record<SettingKey, string> = {
@@ -71,7 +70,6 @@ export const SETTING_LABELS: Record<SettingKey, string> = {
   'fallbacks.switchAtPercent': 'the usage at which an agent moves to its fallback (percent)',
   'chats.doneAfterDays': 'the days after which a quiet chat is marked done',
   'plan.buildAtOnce': 'how many slices are built at once',
-  'review.effortFollowsSize': 'effort following the check\'s size',
   'tests.fullRunBudget': 'the full test run\'s time budget (minutes)',
   'tests.runsAtOnce': 'how many of Relay\'s test runs may run at once on this computer (0: decided by its cores)',
   'plan.tickWhenDone': 'ticking a slice off when it is merged',
@@ -142,8 +140,6 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     releaseByItself: () => setting('release.byItself') === true,
     /** A slice that passed its tests and its check is put up as a pull request, in place of being merged by Relay (off by default). */
     pullRequests: () => setting('merge.pullRequests') === true,
-    /** A check's agents think as hard as its size asks (D.7): the quick evidence check fast and low, a Risky one high. */
-    effortFollowsSize: () => setting('review.effortFollowsSize') !== false,
     /** The full test run's budget, in minutes: 1 to 60 (D.6). */
     fullRunBudget: () => within('tests.fullRunBudget', setting('tests.fullRunBudget')),
     healthWatch: () => setting('health.watch'),

@@ -38,7 +38,7 @@ suite('runtimeDeps: risk rules, required reviewers, and routeFor by tier', () =>
 
   const makeDeps = (
     runners: Record<string, { command: string; args?: string[] }>,
-    opts: { effortFollowsSize?: boolean; usage?: Array<{ runnerKind: string; label: string; usedPercent: number; resetsAt?: number | null; status?: string | null }>; settings?: Record<string, unknown> } = {},
+    opts: { usage?: Array<{ runnerKind: string; label: string; usedPercent: number; resetsAt?: number | null; status?: string | null }>; settings?: Record<string, unknown> } = {},
   ) => {
     useWorkspace({
       folders: () => [project],
@@ -57,7 +57,7 @@ suite('runtimeDeps: risk rules, required reviewers, and routeFor by tier', () =>
         log: { info: () => undefined, warn: () => undefined },
         version: '0.0.0',
         installRoot: REPO_ROOT,
-        settings: readSettings((key) => (key === 'review.effortFollowsSize' ? (opts.effortFollowsSize ?? true) : opts.settings?.[key])),
+        settings: readSettings((key) => opts.settings?.[key]),
       },
       () => fakeRuntime,
     );
@@ -109,20 +109,18 @@ suite('runtimeDeps: risk rules, required reviewers, and routeFor by tier', () =>
     ]);
   });
 
-  test('routeFor: a check\'s size and round pick its tier, never a guessed fast model; the "effort follows check size" setting changes nothing', () => {
+  test('routeFor: a check\'s size and round pick its tier, never a guessed fast model', () => {
     writeAgent('Reviewer', { name: 'Reviewer', agent: 'Antigravity', model: 'gemini-4-carbon', effort: 'medium', fallbacks: ['Claude Code/opus', 'Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'] });
     const runners = { Antigravity: { command: 'agy' }, 'Claude Code': { command: 'claude' } };
     const tiers = { 'modelTiers.fast': 'Antigravity/gemini-4-hydrogen, Claude Code/haiku', 'modelTiers.standard': 'Claude Code/opus', 'modelTiers.deep': 'Claude Code/fable' };
     const on = (route: { runner: string; model?: string; effort?: string } | undefined) => route && [route.runner, route.model, route.effort];
     // (Hydrogen is at its usage limit: quota first inside the Fast pool)
     const usage = [{ runnerKind: 'antigravity', label: 'Weekly Hydrogen limit', usedPercent: 100 }];
-    for (const effortFollowsSize of [true, false]) {
-      const deps = makeDeps(runners, { effortFollowsSize, usage, settings: tiers });
-      assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'ui', round: 2 })), ['Claude Code', 'haiku', 'low'], 'a round 2 re-check: Fast');
-      assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'small', round: 1 })), ['Claude Code', 'haiku', 'low'], 'a small check: Fast');
-      assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'risky', round: 1 })), ['Claude Code', 'fable', 'high'], 'a risky check: Deep');
-      assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'normal', round: 1 })), ['Claude Code', 'opus', 'medium'], 'a normal check: Standard, at its own effort');
-    }
+    const deps = makeDeps(runners, { usage, settings: tiers });
+    assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'ui', round: 2 })), ['Claude Code', 'haiku', 'low'], 'a round 2 re-check: Fast');
+    assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'small', round: 1 })), ['Claude Code', 'haiku', 'low'], 'a small check: Fast');
+    assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'risky', round: 1 })), ['Claude Code', 'fable', 'high'], 'a risky check: Deep');
+    assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'normal', round: 1 })), ['Claude Code', 'opus', 'medium'], 'a normal check: Standard, at its own effort');
   });
 
   test('routeFor never routes to an AI tool that is not set up', () => {

@@ -205,11 +205,6 @@
           "default": true,
           "markdownDescription": "Relay watches itself for signs of bugs (work stuck in a running state, screens that break, processes left behind) and shows them on the Dashboard. What it finds is kept on this computer, as ids, counts and times: nothing is sent anywhere."
         },
-        "relay.review.effortFollowsSize": {
-          "type": "boolean",
-          "default": true,
-          "description": "A check's agents think as hard as its size asks: the quick evidence check of a small slice on a fast model at low effort, a risky slice's check at high effort. An agent whose model you chose yourself runs as you chose."
-        },
         "relay.tests.fullRunBudget": {
           "type": "number",
           "default": 3,

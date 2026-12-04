@@ -601,7 +601,7 @@ function createShellBridge(opts: { projectId?: string; drafts?: Record<string, s
         return { ok: true, value: { byItself: false, pullRequests: false, recipe: null, proved: '', saved: null, suggestion: null } } as never;
       }
       if (name === 'host.tests.get') {
-        return { ok: true, value: { last: null, budgetMinutes: 3, command: 'npm test', over: false, effortFollowsSize: true } } as never;
+        return { ok: true, value: { last: null, budgetMinutes: 3, command: 'npm test', over: false } } as never;
       }
       if (name === 'host.team.get') {
         return {
