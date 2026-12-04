@@ -83,6 +83,90 @@ function encodeClientFrame(payload: Buffer): Buffer {
   return Buffer.concat([header, mask, masked]);
 }
 
+/** A relay-server with no engines over `relayHome`, and a way to ask it a `ch: 'main'` request over its WebSocket. */
+async function noEngineServer(tmpDir: string, relayHome: string) {
+  const srv = await startRelayServer({
+    host: '127.0.0.1',
+    port: 0,
+    installRoot: tmpDir,
+    relayHome,
+    spawnEngines: false,
+    log: () => undefined,
+  });
+  const sock = net.connect(srv.port, '127.0.0.1');
+  await new Promise<void>((resolve) => sock.once('connect', resolve));
+  let rawBuf = Buffer.alloc(0);
+  let upgraded = false;
+  const received: Record<string, unknown>[] = [];
+  const parseFrames = () => {
+    while (rawBuf.length >= 2) {
+      const opcode = rawBuf[0] & 0x0f;
+      let len = rawBuf[1] & 0x7f;
+      let off = 2;
+      if (len === 126) {
+        if (rawBuf.length < 4) {
+          return;
+        }
+        len = rawBuf.readUInt16BE(2);
+        off = 4;
+      }
+      if (rawBuf.length < off + len) {
+        return;
+      }
+      const payload = rawBuf.subarray(off, off + len);
+      rawBuf = rawBuf.subarray(off + len);
+      if (opcode === 0x1) {
+        received.push(JSON.parse(payload.toString('utf8')) as Record<string, unknown>);
+      }
+    }
+  };
+  const upgradeDone = new Promise<void>((resolve) => {
+    sock.on('data', (chunk: Buffer) => {
+      rawBuf = Buffer.concat([rawBuf, chunk]);
+      if (!upgraded) {
+        const idx = rawBuf.indexOf('\r\n\r\n');
+        if (idx >= 0) {
+          upgraded = true;
+          rawBuf = rawBuf.subarray(idx + 4);
+          resolve();
+          parseFrames();
+        }
+      } else {
+        parseFrames();
+      }
+    });
+  });
+  sock.write(
+    [
+      'GET /ws HTTP/1.1',
+      `Host: 127.0.0.1:${srv.port}`,
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}`,
+      'Sec-WebSocket-Version: 13',
+      '',
+      '',
+    ].join('\r\n'),
+  );
+  await upgradeDone;
+
+  const ask = async (id: number, name: string, params: Record<string, unknown> = {}) => {
+    sock.write(encodeClientFrame(Buffer.from(JSON.stringify({ ch: 'main', data: { type: 'request', id, name, params } }))));
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      const hit = received.find((m) => m.ch === 'main' && (m.data as { id?: number })?.id === id) as
+        | { data: { response: { ok: boolean; value?: Record<string, unknown> } } }
+        | undefined;
+      if (hit) {
+        return hit.data.response;
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.fail(`Timed out waiting for response to ${name}`);
+  };
+  return { ask, close: async () => (sock.end(), await srv.close()) };
+}
+
 suite('Server API routes: POST /api/push/test & fallback app prefs', () => {
   let tmpDir: string;
 
@@ -182,87 +266,8 @@ suite('Server API routes: POST /api/push/test & fallback app prefs', () => {
     const relayHome = path.join(tmpDir, 'home');
     fs.mkdirSync(relayHome, { recursive: true });
     fs.writeFileSync(path.join(relayHome, 'settings.json'), '// keep comment\n{\n  "notifyEvents": { "questions": false }\n}\n');
-    const srv = await startRelayServer({
-      host: '127.0.0.1',
-      port: 0,
-      installRoot: tmpDir,
-      relayHome,
-      spawnEngines: false,
-      log: () => undefined,
-    });
-    const sock = net.connect(srv.port, '127.0.0.1');
+    const { ask, close } = await noEngineServer(tmpDir, relayHome);
     try {
-      await new Promise<void>((resolve) => sock.once('connect', resolve));
-      let rawBuf = Buffer.alloc(0);
-      let upgraded = false;
-      const received: Record<string, unknown>[] = [];
-      const parseFrames = () => {
-        while (rawBuf.length >= 2) {
-          const opcode = rawBuf[0] & 0x0f;
-          let len = rawBuf[1] & 0x7f;
-          let off = 2;
-          if (len === 126) {
-            if (rawBuf.length < 4) {
-              return;
-            }
-            len = rawBuf.readUInt16BE(2);
-            off = 4;
-          }
-          if (rawBuf.length < off + len) {
-            return;
-          }
-          const payload = rawBuf.subarray(off, off + len);
-          rawBuf = rawBuf.subarray(off + len);
-          if (opcode === 0x1) {
-            received.push(JSON.parse(payload.toString('utf8')) as Record<string, unknown>);
-          }
-        }
-      };
-      const upgradeDone = new Promise<void>((resolve) => {
-        sock.on('data', (chunk: Buffer) => {
-          rawBuf = Buffer.concat([rawBuf, chunk]);
-          if (!upgraded) {
-            const idx = rawBuf.indexOf('\r\n\r\n');
-            if (idx >= 0) {
-              upgraded = true;
-              rawBuf = rawBuf.subarray(idx + 4);
-              resolve();
-              parseFrames();
-            }
-          } else {
-            parseFrames();
-          }
-        });
-      });
-      sock.write(
-        [
-          'GET /ws HTTP/1.1',
-          `Host: 127.0.0.1:${srv.port}`,
-          'Upgrade: websocket',
-          'Connection: Upgrade',
-          `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}`,
-          'Sec-WebSocket-Version: 13',
-          '',
-          '',
-        ].join('\r\n'),
-      );
-      await upgradeDone;
-
-      const ask = async (id: number, name: string, params: Record<string, unknown> = {}) => {
-        sock.write(encodeClientFrame(Buffer.from(JSON.stringify({ ch: 'main', data: { type: 'request', id, name, params } }))));
-        const deadline = Date.now() + 2000;
-        while (Date.now() < deadline) {
-          const hit = received.find((m) => m.ch === 'main' && (m.data as { id?: number })?.id === id) as
-            | { data: { response: { ok: boolean; value?: Record<string, unknown> } } }
-            | undefined;
-          if (hit) {
-            return hit.data.response;
-          }
-          await new Promise((r) => setTimeout(r, 10));
-        }
-        assert.fail(`Timed out waiting for response to ${name}`);
-      };
-
       const initial = await ask(1, 'host.app.get');
       assert.equal(initial.ok, true);
       assert.deepEqual(initial.value, {
@@ -282,8 +287,38 @@ suite('Server API routes: POST /api/push/test & fallback app prefs', () => {
       });
       assert.match(fs.readFileSync(path.join(relayHome, 'settings.json'), 'utf8'), /\/\/ keep comment/);
     } finally {
-      sock.end();
-      await srv.close();
+      await close();
+    }
+  });
+
+  test('no-engine host.tiers.get / host.tiers.set read and write the global modelTiers settings, refusing bad input whole', async () => {
+    const relayHome = path.join(tmpDir, 'home-tiers');
+    fs.mkdirSync(relayHome, { recursive: true });
+    const file = path.join(relayHome, 'settings.json');
+    fs.writeFileSync(file, '// keep comment\n{\n  "modelTiers.deepEffort": "medium"\n}\n');
+    const { ask, close } = await noEngineServer(tmpDir, relayHome);
+    try {
+      assert.deepEqual((await ask(1, 'host.tiers.get')).value, { fast: [], standard: [], deep: [], effort: { fast: 'low', standard: 'medium', deep: 'medium' } });
+
+      const saved = await ask(2, 'host.tiers.set', { fast: ['Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'], effort: { fast: 'high' } });
+      assert.deepEqual(saved, { ok: true, value: { problem: null } });
+      assert.deepEqual((await ask(3, 'host.tiers.get')).value, { fast: ['Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'], standard: [], deep: [], effort: { fast: 'high', standard: 'medium', deep: 'medium' } });
+      const written = fs.readFileSync(file, 'utf8');
+      assert.match(written, /\/\/ keep comment/);
+      assert.match(written, /"modelTiers\.fast": "Antigravity\/gemini-4-hydrogen, Claude Code\/haiku"/);
+
+      // (a malformed entry, an AI tool not set up, a model that is not a model's name, or an unknown effort: a problem, and nothing written, as Lead's `fallbacksProblem` says)
+      for (const [id, change] of [[4, { deep: ['opus'] }], [5, { deep: ['Nope/model'] }], [6, { standard: ['Claude Code/sonnet'], effort: { deep: 'max' } }], [9, { deep: ['Claude Code/'] }], [10, { deep: ['Claude Code/bad model!'] }]] as const) {
+        const refused = await ask(id, 'host.tiers.set', change as unknown as Record<string, unknown>);
+        assert.equal(refused.ok, true);
+        assert.match(String(refused.value?.problem), /\S/);
+        assert.equal(fs.readFileSync(file, 'utf8'), written);
+      }
+
+      assert.deepEqual(await ask(7, 'host.tiers.set', { fast: [] }), { ok: true, value: { problem: null } });
+      assert.deepEqual(((await ask(8, 'host.tiers.get')).value as { fast: string[] }).fast, []);
+    } finally {
+      await close();
     }
   });
 });

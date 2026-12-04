@@ -15,7 +15,7 @@ import type { EditScope } from '../shared/contracts/team';
 import { relativeInside } from '../shared/contracts/changes';
 import { relayDir } from '../utils/RelayHome';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
-import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview, type UpdateTopic } from '../shared/contracts/webviewProtocol';
+import { hostRequests, modelTiersOf, webviewToHostSchema, type HostRequestName, type HostToWebview, type UpdateTopic } from '../shared/contracts/webviewProtocol';
 import { chatTitle } from '../shared/title';
 import { validate } from '../shared/validate';
 import { log } from '../utils/Logger';
@@ -302,6 +302,9 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.project.removal': async () => null,
     'host.project.remove': async () => ({ problem: 'A project is removed from Relay in the Relay app.', said: null }),
     'host.app.set': async () => ({}),
+    // (the global model tiers are Relay's own settings, kept by the Relay app)
+    'host.tiers.get': async () => modelTiersOf(() => undefined),
+    'host.tiers.set': async () => ({ problem: 'The model tiers are set in the Relay app.' }),
     'host.team.map': async ({ name }: { name?: string }) => (openPage('teammap', name ? { agentName: name } : {}, 'Team (map)'), {}),
     'host.openTopic': async ({ name }: { name: string }) => {
       openPage('topic', { topicName: name }, `${name} (knowledge)`);

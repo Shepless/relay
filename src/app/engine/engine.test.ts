@@ -8,7 +8,8 @@ import { parseJsonc } from './jsonc';
 import { addProject, findExtensionStore, forgetExtensionProcesses, listProjects, lockProject, prepareStore, projectId } from './projects';
 import { projectHome, removeProject, saveWindowPlace, windowPlace } from '../projectList';
 import { importVsCodeSettings, readExtensionState, readNotificationPrefs, SettingsFiles } from './settings';
-import { windowRequests } from './windowRequests';
+import { tierRequests, windowRequests } from './windowRequests';
+import { hostRequests, type ModelTiersChange } from '../../shared/contracts/webviewProtocol';
 import { DEFAULT_NOTIFICATION_PREFS, type NotificationEventPrefs } from '../../shared/notifications';
 
 /** A throwaway Relay home for one test, set as RELAY_HOME while it runs. */
@@ -361,6 +362,55 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
         notifyEvents: { ...DEFAULT_NOTIFICATION_PREFS, previewFailed: true },
         newCore: false,
       });
+    } finally {
+      home.done();
+    }
+  });
+  test('host.tiers.get / host.tiers.set: the contract, order, routing, clearing and refused input', async () => {
+    const home = freshHome();
+    try {
+      const projectFile = path.join(home.dir, 'records', 'settings.json');
+      const globalFile = path.join(process.env.RELAY_HOME as string, 'settings.json');
+      const settings = new SettingsFiles(projectFile);
+      const stubEnv = { root: () => home.dir, folders: () => [home.dir], installRoot: home.dir, storageDir: home.dir, onDispose: () => undefined, settings: settings.read };
+      const stubOut = { toWindows: () => undefined, toMain: () => undefined, pickFiles: async () => [], log: { info: () => undefined } };
+      const store = { write: (key: Parameters<SettingsFiles['write']>[0], value: string) => settings.write(key, value), runners: () => ['Claude Code', 'Antigravity'] };
+      const h = windowRequests(stubEnv as never, { newCore: { on: () => false } } as never, stubOut as never, home.dir, undefined, undefined, undefined, undefined, store);
+      const get = h['host.tiers.get'];
+      const set = (change: unknown) => h['host.tiers.set'](change as ModelTiersChange);
+
+      // (nothing set: empty pools and the default efforts, as the contract says)
+      const empty = await get();
+      assert.deepStrictEqual(empty, { fast: [], standard: [], deep: [], effort: { fast: 'low', standard: 'medium', deep: 'high' } });
+      hostRequests['host.tiers.get'].result.parse(empty);
+      assert.strictEqual(hostRequests['host.tiers.set'].params.safeParse({ effort: { deep: 'max' } }).success, false);
+      assert.strictEqual(hostRequests['host.tiers.set'].params.safeParse({ deep: ['Claude Code/opus'] }).success, true);
+
+      // (saved in order, read back in order, and what routing sees)
+      assert.deepStrictEqual(await set({ standard: ['Claude Code/sonnet', 'Antigravity/gemini-4-argon'], effort: { standard: 'high' } }), { problem: null });
+      const saved = await get();
+      assert.deepStrictEqual(saved.standard, ['Claude Code/sonnet', 'Antigravity/gemini-4-argon']);
+      assert.deepStrictEqual(settings.read.modelTiers(), { fast: [], standard: ['Claude Code/sonnet', 'Antigravity/gemini-4-argon'], deep: [], effort: { fast: 'low', standard: 'high', deep: 'high' } });
+      assert.match(fs.readFileSync(globalFile, 'utf8'), /"modelTiers\.standard": "Claude Code\/sonnet, Antigravity\/gemini-4-argon"/);
+      assert.strictEqual(fs.existsSync(projectFile), false, 'the tiers are global, not the project\'s');
+
+      // (refused: a malformed entry, an AI tool not set up, an unknown effort; nothing is written, not even the good part)
+      const before = fs.readFileSync(globalFile, 'utf8');
+      assert.match(String((await set({ deep: ['opus'] })).problem), /each of modelTiers\.deep is an AI tool and a model/);
+      assert.match(String((await set({ deep: ['Nope/model'] })).problem), /"Nope\/model" is not an AI tool and a model this computer has set up/);
+      assert.match(String((await set({ fast: ['Claude Code/haiku'], effort: { fast: 'max' } })).problem), /modelTiers\.fastEffort is one of low, medium, high, not "max"/);
+      assert.strictEqual(fs.readFileSync(globalFile, 'utf8'), before);
+
+      // (an empty pool clears its tier; none left: routing has no tiers)
+      assert.deepStrictEqual(await set({ standard: [] }), { problem: null });
+      assert.deepStrictEqual((await get()).standard, []);
+      assert.strictEqual(settings.read.modelTiers(), undefined);
+      assert.deepStrictEqual((await get()).effort, { fast: 'low', standard: 'high', deep: 'high' });
+
+      // (with nowhere to save them, the tiers are only read)
+      const readOnly = tierRequests(() => undefined, undefined);
+      assert.match(String((await readOnly['host.tiers.set']({ fast: [] })).problem), /\S/);
+      settings.close();
     } finally {
       home.done();
     }

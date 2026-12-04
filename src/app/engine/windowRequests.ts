@@ -12,7 +12,9 @@ import { searchFolder, viewerFiles } from '../../plan/viewerFiles';
 import { recordsRoot } from '../../runtime/records';
 import type { EngineOut } from './hostEnv';
 import type { Runtime } from '../../runtime/Runtime';
-import type { HostRequestName, Theme } from '../../shared/contracts/webviewProtocol';
+import { fallbacksProblem } from '../../plan/leadActions';
+import { modelTiersOf, modelTierWrites, type HostRequestName, type ModelTiersChange, type Theme } from '../../shared/contracts/webviewProtocol';
+import type { SettingKey } from '../../shared/settings';
 import { normalizeNotificationPrefs, type NotificationEventPrefs } from '../../shared/notifications';
 import { chatTitle } from '../../shared/title';
 import { relayDir } from '../../utils/RelayHome';
@@ -95,12 +97,41 @@ function createDefaultPrefs(): { get(): AppPrefs; set<K extends keyof AppPrefs>(
 export const CORE_ON = { message: 'Turn on Relay’s new core for this project?', detail: 'Relay checks this project can be installed and tested in a fresh copy, then builds and merges every slice in copies of its own. You can turn it off again.', action: 'Turn it on' };
 export const CORE_OFF = { message: 'Turn off Relay’s new core for this project?', detail: 'Relay builds and merges this project as it did before, in the project folder’s own branches. Slices being built now finish the way they started. You can turn it on again.', action: 'Turn it off' };
 
+/** Where the global model tiers are written (Relay's own settings file), and which AI tools this computer has set up. */
+export interface TierStore {
+  write(key: SettingKey, value: string): void;
+  runners(): string[] | undefined;
+}
+
+/**
+ * Global Settings › Model tiers: read through the one settings reader, and saved to the same global keys, with the
+ * same checks, as Lead's `project_setting_set` (`modelTierWrites`, then `fallbacksProblem` for each pool's AI tools).
+ */
+export function tierRequests(setting: (key: SettingKey) => unknown, store: TierStore | undefined) {
+  return {
+    'host.tiers.get': async () => modelTiersOf(setting),
+    'host.tiers.set': async (change: ModelTiersChange) => {
+      if (!store) {
+        return { problem: 'The model tiers are saved in the Relay app.' };
+      }
+      const checked = modelTierWrites(change, (entries) => fallbacksProblem(entries, store.runners()));
+      if ('problem' in checked) {
+        return { problem: checked.problem };
+      }
+      for (const [key, value] of checked.writes) {
+        store.write(key, value);
+      }
+      return { problem: null };
+    },
+  };
+}
+
 /**
  * The screens' requests about the window itself, answered by the app (docs/plans/relay-app.md, A.3): in the app
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
  * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set<K extends keyof AppPrefs>(key: K, value: AppPrefsSetValue<K>): void } = createDefaultPrefs(), /** Told when the new core was turned on or off for this project: its plan is moved into Relay's store when it goes on. */ coreSet: (on: boolean) => void = () => undefined, /** The plan, as the screens are given it: what removing the project says of its slices. */ planOf: () => Plan | undefined = () => undefined) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set<K extends keyof AppPrefs>(key: K, value: AppPrefsSetValue<K>): void } = createDefaultPrefs(), /** Told when the new core was turned on or off for this project: its plan is moved into Relay's store when it goes on. */ coreSet: (on: boolean) => void = () => undefined, /** The plan, as the screens are given it: what removing the project says of its slices. */ planOf: () => Plan | undefined = () => undefined, /** Where the global model tiers are saved, and the AI tools set up; without it they are only read. */ tierStore?: TierStore) {
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
@@ -192,6 +223,7 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
     'host.window.full': async () => ({ problem: null }),
     'host.theme.get': async () => ({ theme: theme.get() }),
     'host.theme.set': async ({ theme: chosen }: { theme: Theme }) => (theme.set(chosen), {}),
+    ...tierRequests((key) => env.settings.setting(key), tierStore),
     'host.app.get': async () => {
       const current = prefs.get();
       return {

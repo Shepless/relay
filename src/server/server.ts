@@ -8,9 +8,11 @@ import { parse as parseJsonc } from 'jsonc-parser';
 import { withSetting } from '../app/engine/jsonc';
 import { readNotificationPrefs } from '../app/engine/settings';
 import { listProjects, projectHome, projectId, type ProjectEntry } from '../app/projectList';
-import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
+import { modelTiersOf, modelTierWrites, THEMES, type Theme } from '../shared/contracts/webviewProtocol';
+import { DEFAULT_AGENTS, type SettingKey } from '../shared/settings';
 import { normalizeNotificationPrefs, shouldNotify, type NotificationEvent } from '../shared/notifications';
 import { relayDir } from '../utils/RelayHome';
+import { fallbacksProblem } from '../plan/leadActions';
 import { handleApiRoute } from './apiRoutes';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
 import { EngineSupervisor, GLOBAL_ENGINE_ID, type ManagedEngine } from './engineSupervisor';
@@ -530,6 +532,31 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         } catch {
           // ignore write error
         }
+      }
+      send({ ok: true, value: { problem: null } });
+      return;
+    }
+    // Global Settings › Model tiers, before an engine answers them: Relay's own settings file, read and checked by the same rules
+    if (req.name === 'host.tiers.get') {
+      const raw = readHomeSettings();
+      send({ ok: true, value: modelTiersOf((key: SettingKey) => raw[key]) });
+      return;
+    }
+    if (req.name === 'host.tiers.set') {
+      const agents = readHomeSettings().agents;
+      const runners = Object.keys(agents && typeof agents === 'object' && !Array.isArray(agents) ? agents : DEFAULT_AGENTS);
+      const checked = modelTierWrites(params, (entries) => fallbacksProblem(entries, runners));
+      if ('problem' in checked) {
+        send({ ok: true, value: { problem: checked.problem } });
+        return;
+      }
+      try {
+        for (const [key, value] of checked.writes) {
+          writeHomeSetting(key, value);
+        }
+      } catch (error) {
+        send({ ok: true, value: { problem: `The model tiers could not be saved: ${error instanceof Error ? error.message : String(error)}` } });
+        return;
       }
       send({ ok: true, value: { problem: null } });
       return;

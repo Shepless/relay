@@ -11,7 +11,7 @@ import { hostRequests, THEMES, webviewToHostSchema, type HostRequestName, type T
 import { type NotificationEventPrefs } from '../../shared/notifications';
 import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
-import { windowRequests } from './windowRequests';
+import { tierRequests, windowRequests } from './windowRequests';
 import { restoreKept } from './removal';
 import { NodeGitRunner } from '../../runtime/git/Git';
 import { Questions } from './questions';
@@ -394,6 +394,7 @@ async function startGlobalOnlyEngine(): Promise<void> {
     },
     'host.window.get': async () => ({ show: null, showFile: null }),
     'host.window.full': async () => ({ problem: null }),
+    ...tierRequests((key) => settings.value(key), { write: (key, value) => settings.write(key, value), runners: () => Object.keys(relayAgentsSetting()) }),
     ...globalScreenHandlers({ env, subs, team }),
   };
 
@@ -682,6 +683,7 @@ async function main(): Promise<void> {
       },
       (on) => void (on && plan.movePlan()),
       () => plan.get(),
+      { write: (key, value) => settings.write(key, value), runners: () => Object.keys(relayAgentsSetting()) },
     ),
     ...screens.handlers,
     ...addingRequests(added),
