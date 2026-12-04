@@ -1,4 +1,6 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { act } from 'react';
 import type { createRoot as CreateRootFn, Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
@@ -374,5 +376,32 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       KEPT.clear();
       dom.restore();
     }
+  });
+
+  test('shared Approach B styles (shared-styles-complete): step line, timeline row, file row, Needs card, command bar foot, wrapped code, sheet-on-phone Add project, and the file viewer on --r-bg with quiet icons', () => {
+    const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
+    const read = (file: string) => fs.readFileSync(path.join(root, 'webview', 'app', file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (css: string, selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => m[1].split(',').map((one) => one.trim()).includes(selector))?.[2] ?? '';
+    const kit = read('kit/kit.css');
+    const app = read('app.css');
+    assert.match(rule(kit, '.deck-dots'), /display: flex;/);
+    assert.match(rule(kit, '.stepline'), /display: flex;[\s\S]*flex-wrap: wrap;/);
+    assert.match(rule(kit, '.tl-i'), /grid-template-columns: 22px minmax\(0, 1fr\);[\s\S]*border-bottom: 1px solid var\(--k-line\);/);
+    assert.match(rule(kit, '.frow'), /min-width: 0;[\s\S]*min-height: 42px;[\s\S]*border-bottom: 1px solid var\(--k-line\);/);
+    assert.match(rule(kit, '.frow .p'), /min-width: 0;[\s\S]*text-overflow: ellipsis;[\s\S]*direction: rtl;/);
+    assert.match(rule(kit, '.ncard'), /border-left: 2px solid var\(--ac, var\(--accent\)\);/);
+    assert.match(rule(kit, '.cmdk-f'), /border-top: 1px solid var\(--k-line\);/);
+    assert.match(rule(kit, '.sf-mobile .cmdk-f'), /display: none;/);
+    assert.match(rule(app, '.viewer-code'), /white-space: pre-wrap;[\s\S]*overflow-wrap: anywhere;/);
+    assert.match(rule(app, '.sf-mobile .rl-addm'), /max-height: 92%;[\s\S]*border-radius: var\(--k-r-sheet\);/, 'Add project is a bottom sheet on a phone');
+    assert.match(rule(app, '.sf-mobile .rl-addm > .k-slide-grab'), /display: block;/);
+    // (the deferred views: the file viewer, the earlier chats and the milestone page)
+    assert.match(rule(kit, '.k-fbox'), /background: var\(--r-bg\);/);
+    assert.match(rule(kit, '.k-ficon'), /border: 0;[\s\S]*background: none;/);
+    assert.match(rule(kit, '.k-fbody'), /overflow-x: hidden;/);
+    assert.doesNotMatch(rule(kit, '.k-chatlist'), /overflow-y/, 'the drawer is the one scroller');
+    assert.match(rule(kit, '.k-ci > b'), /text-overflow: ellipsis;/);
+    assert.match(rule(app, '.ms-slices > .rl-item'), /border: 0;[\s\S]*border-bottom: 1px solid var\(--r-line\);[\s\S]*border-radius: 0;/);
+    assert.equal(rule(app, '.rl-bar'), '', 'the old progress bar is gone: the page uses the kit\'s Bar');
   });
 });

@@ -38,7 +38,9 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     const page = (m: PlanMilestone, rows = entries) => renderToStaticMarkup(<MilestonePage milestone={m} entries={rows} actions={noopPlan} more={more} onSlice={noop} now={NOW} />);
     const open = page(milestone({ summary: ['The scrapbook and the queue.'] }));
     assert.match(open, /<h1 class="k-page-title">Milestone · v1<\/h1>.*>Delete<\/button>.*<span class="k-hint">v1<\/span><span class="k-chip k-chip-accent k-chip-work">Being built<\/span>.*<h1 class="k-heading">Foundation<\/h1><p class="k-lede">The scrapbook and the queue\.<\/p>/);
-    assert.match(open, /<div class="rl-bar">.*<span>1 of 8 merged<\/span>/);
+    assert.match(open, /<div class="k-meter ms-meter"><span class="k-bar" role="img" aria-label="1 of 8 merged" title="1 of 8 merged"><i style="width:13%"><\/i><\/span><span>1 of 8 merged<\/span><\/div>/);
+    // (Approach B: its slices are hairline rows on the page, never cards in a card)
+    assert.match(open, /<div class="k-label"><span>Slices<\/span><\/div><div class="ms-slices"><button type="button" class="rl-item rl-item-slice/);
     assert.match(open, /class="k-disc" aria-expanded="false">.*More details/);
     assert.equal((open.match(/class="rl-item rl-item-slice/g) ?? []).length, 8, 'each of its slices, to open');
     // What can be built now is offered in the top bar

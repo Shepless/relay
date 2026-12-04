@@ -49,22 +49,36 @@ import { deleteStagedUpload, formatBytes, listStagedUploads, type StagedUploadIn
 
 
 /**
- * Earlier chats (the owner, 2026-11-29, docs/design/mockups/first-use-fixes.html, screen A3): the old chats, one line
- * each, newest first, in the panel over the Project page; a row opens its chat, to read and carry on. A row has no
- * state ("is working", "asks you"): those are in Needs you and Working now. At its foot, "Delete chats older than a
- * week", when there are any.
+ * Earlier chats (Approach B): the old chats, newest first, under Today, Yesterday and Earlier, in the drawer over the
+ * Project page; a row is its name and when and nothing else (the owner, 2026-11-27, chat.html), and opens its chat to
+ * read and carry on. A row has no state ("is working", "asks you"): those are in Needs you and Working now. At
+ * its foot, "Delete chats older than a week", when there are any.
  */
 export function EarlierChats({ rows, onPick, now: given, old, onDeleteOld }: { rows: ChatRow[]; onPick(id: string): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; old: number; onDeleteOld(): void }) {
   const now = useClock(given);
+  const today = new Date(now).toDateString();
+  const yesterday = new Date(now - 24 * 60 * 60 * 1000).toDateString();
+  const groupOf = (at: number) => {
+    const day = new Date(at).toDateString();
+    return day === today ? 'Today' : day === yesterday ? 'Yesterday' : 'Earlier';
+  };
+  const groups = (['Today', 'Yesterday', 'Earlier'] as const).map((label) => ({ label, rows: rows.filter((row) => groupOf(row.at) === label) })).filter((group) => group.rows.length);
   return (
     <>
       <div className="k-chatlist">
-        {rows.map((row) => (
-          <button type="button" key={row.id} className="k-ci" onClick={() => onPick(row.id)}>
-            <span className="k-ci-dot" aria-hidden="true" />
-            <b>{row.title}</b>
-            <span className="k-ci-at">{dayOf(row.at, now)}</span>
-          </button>
+        {groups.map((group) => (
+          <section key={group.label} className="k-cl-day" aria-label={group.label}>
+            <Label>{group.label}</Label>
+            <div className="k-cl-rows">
+              {group.rows.map((row) => (
+                <button type="button" key={row.id} className="k-ci" onClick={() => onPick(row.id)}>
+                  <span className="k-ci-dot" aria-hidden="true" />
+                  <b>{row.title}</b>
+                  <span className="k-ci-at">{dayOf(row.at, now)}</span>
+                </button>
+              ))}
+            </div>
+          </section>
         ))}
         {!rows.length ? <p className="k-empty">No earlier chats.</p> : null}
       </div>
@@ -2192,10 +2206,8 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
         {milestone.summary[0] ?? milestone.hint}
       </About>
       {entries.length ? (
-        <div className="rl-bar">
-          <div className="rl-track" role="img" aria-label={`${done} of ${entries.length} merged`}>
-            <i style={{ width: `${Math.round((done / entries.length) * 100)}%` }} />
-          </div>
+        <div className="k-meter ms-meter">
+          <Bar value={done} of={entries.length} says={`${done} of ${entries.length} merged`} />
           <span>
             {done} of {entries.length} merged
           </span>
@@ -2249,7 +2261,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
       {entries.length ? (
         <>
           <Label>Slices</Label>
-          <div className="k-stack">
+          <div className="ms-slices">
             {entries.map((entry) => (
               <SliceItem key={entry.slice.specPath} entry={entry} onPick={onSlice} now={now} />
             ))}
@@ -2259,14 +2271,16 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
       {hasDeps ? (
         <div>
           <Disclosure label="Dependency graph">
-            <div className="k-stack">
+            <div className="ms-deps">
               {entries.map((entry) => {
                 const deps = entry.slice.needs.map((spec) => entries.find((candidate) => candidate.slice.specPath === spec)).filter((candidate): candidate is SliceEntry => Boolean(candidate));
                 return (
-                  <div key={entry.slice.specPath} className="k-line">
-                    <Code>{entry.n}</Code>
-                    <span>{entry.slice.title}</span>
-                    <span className="rl-muted">{deps.length ? `← ${deps.map((dep) => dep.n).join(', ')}` : '· ready'}</span>
+                  <div key={entry.slice.specPath} className="tl-i">
+                    <span className="tl-m">{entry.n}</span>
+                    <span className="tl-h">
+                      <b>{entry.slice.title}</b>
+                      <span className="rl-muted">{deps.length ? `← ${deps.map((dep) => dep.n).join(', ')}` : '· ready'}</span>
+                    </span>
                   </div>
                 );
               })}

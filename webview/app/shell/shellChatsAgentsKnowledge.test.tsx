@@ -24,11 +24,14 @@ suite('The full layout: chats, agents and knowledge', () => {
     const rows = chatRows([session('chat-2', { updatedAt: NOW - 2 * MIN }), session('free', { updatedAt: NOW - MIN }), session('helper', { parentSessionId: 'free' }), session('asks', { updatedAt: NOW - 9 * 24 * 60 * MIN }), session('old', { doneAt: 1, updatedAt: NOW - 8 * 24 * 60 * MIN }), session('busy', { state: 'working', updatedAt: NOW - 10 * 24 * 60 * MIN })], entries, asking, needsOf(undefined, asking));
     assert.deepEqual(rows.map((row) => [row.id, row.slice?.n ?? null, row.state]), [['free', null, 'open'], ['chat-2', '02', 'open'], ['old', null, 'done'], ['asks', null, 'needs'], ['busy', null, 'work']]);
     assert.deepEqual(oldChats(rows, NOW), ['old'], 'older than a week, with no agent at work and nothing asked');
-    // (the owner, 2026-11-29, screen A3: a row is a dot, its name and when; "is working" and "asks you" are in Needs
-    // you and Working now, never on a row; there is no New chat)
+    // (Approach B: newest first under Today, Yesterday and Earlier; a row is a dot, its name and when; "is working" and
+    // "asks you" are in Needs you and Working now, never on a row; there is no New chat)
     const html = renderToStaticMarkup(<EarlierChats rows={rows} onPick={noop} now={NOW} old={1} onDeleteOld={noop} />);
-    assert.match(html, /^<div class="k-chatlist"><button type="button" class="k-ci"><span class="k-ci-dot" aria-hidden="true"><\/span><b>Chat free<\/b><span class="k-ci-at">[^<]+<\/span><\/button>/);
-    assert.match(html, /<button type="button" class="k-ci"><span class="k-ci-dot" aria-hidden="true"><\/span><b>Chat asks<\/b><span class="k-ci-at">11 Nov<\/span><\/button>/);
+    const row = (title: string, at: string) => `<button type="button" class="k-ci"><span class="k-ci-dot" aria-hidden="true"></span><b>${title}</b><span class="k-ci-at">${at}</span></button>`;
+    assert.match(html, new RegExp(`^<div class="k-chatlist"><section class="k-cl-day" aria-label="Today"><div class="k-label"><span>Today</span></div><div class="k-cl-rows">${row('Chat free', '[^<]+')}${row('Chat chat-2', '[^<]+')}</div></section><section class="k-cl-day" aria-label="Earlier">`));
+    assert.match(html, new RegExp(row('Chat asks', '11 Nov')));
+    assert.deepEqual([...html.matchAll(/<b>(.*?)<\/b>/g)].map((m) => m[1]), ['Chat free', 'Chat chat-2', 'Chat old', 'Chat asks', 'Chat busy'], 'newest first, every chat once');
+    assert.doesNotMatch(html, /aria-label="Yesterday"/, 'a day with no chat has no heading');
     assert.doesNotMatch(html, /k-ci-sub|k-ci-work|k-ci-needs|asks you|is working|New chat|k-clhead|aria-current/);
     assert.match(html, /<button type="button" class="k-ghost k-cl-old">Delete chats older than a week · 1<\/button>$/);
     // The project's own chat with Lead is the conversation on the Project page: it is in no list of chats, so never among those to delete

@@ -4301,13 +4301,6 @@ body.vscode-high-contrast .rl-link {
   font-size: var(--k-t-md);
 }
 
-.rl-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: var(--k-t-sm);
-  color: var(--rl-soft);
-}
 .rl-track {
   flex: 1;
   height: 5px;
@@ -7196,6 +7189,42 @@ body.vscode-high-contrast .gg-l1 {
   .rl-toast {
     animation: none;
   }
+}
+
+/* ── A milestone's page (Approach B): how far it is as a thin bar, its slices as hairline rows, its graph as a list ── */
+.ms-meter {
+  margin: var(--k-s-1) 0;
+  font-family: var(--r-mono);
+  font-size: var(--k-t-xs);
+  color: var(--r-faint);
+}
+.ms-slices {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-top: 1px solid var(--r-line);
+}
+/* (a slice is a row on the page, split by a hairline: no card in a card) */
+.ms-slices > .rl-item {
+  align-items: center;
+  min-height: 42px;
+  padding: 6px var(--k-s-2);
+  border: 0;
+  border-bottom: 1px solid var(--r-line);
+  border-radius: 0;
+  background: none;
+}
+.ms-slices > .rl-item:hover {
+  background: var(--r-hover);
+}
+.ms-slices > .rl-item:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: -2px;
+}
+.ms-deps {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 /* ── Global Agents (Approach B): a full-bleed hairline list, a calm editor and the team map ── */

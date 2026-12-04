@@ -4681,13 +4681,21 @@ details.k-ev pre {
   font-size: var(--k-t-sm);
 }
 
-/* Earlier chats (the panel over the Project page): one list, newest first; a row is its name and when, and no more */
+/* Earlier chats (Approach B, the drawer over the Project page): newest first under Today, Yesterday and Earlier; a row
+   is its name and when, and nothing else. The drawer is the one scroller: the list never scrolls itself */
 .k-chatlist {
   display: flex;
   flex-direction: column;
-  gap: 0;
-  min-height: 0;
-  overflow-y: auto;
+  gap: var(--k-s-5);
+  min-width: 0;
+}
+.k-cl-day > .k-label {
+  margin-bottom: 6px;
+}
+.k-cl-rows {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   border-top: 1px solid var(--k-line);
 }
 /* (the Agents list: one list of rows, as the chat list's, each description on one line) */
@@ -4711,8 +4719,9 @@ details.k-ev pre {
   grid-template-columns: 8px minmax(0, 1fr) auto;
   gap: 2px 10px;
   align-items: center;
+  min-width: 0;
   min-height: 48px;
-  padding: var(--k-s-2) var(--k-s-2);
+  padding: var(--k-s-2) 6px;
   border: 0;
   border-bottom: 1px solid var(--k-line);
   border-radius: 0;
@@ -4727,6 +4736,10 @@ details.k-ev pre {
 }
 .k-ci[aria-current='true'] {
   background: var(--k-sel);
+}
+.k-ci:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: -2px;
 }
 .k-ci > b {
   min-width: 0;
@@ -5004,10 +5017,10 @@ details.k-ev pre {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--k-line-strong);
+  border: 1px solid var(--k-line);
   border-radius: var(--k-r-lg);
-  background: var(--r-sheet, var(--r-bg));
-  box-shadow: 0 24px 70px color-mix(in srgb, var(--r-shadow, black) 60%, transparent);
+  background: var(--r-bg);
+  box-shadow: 0 30px 80px color-mix(in srgb, var(--r-shadow, black) 60%, transparent);
 }
 .k-fbox > .k-slide-grab {
   display: none;
@@ -5016,17 +5029,23 @@ details.k-ev pre {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--k-s-2);
+  min-width: 0;
   height: 46px;
   padding: 0 10px 0 var(--k-s-4);
   border-bottom: 1px solid var(--k-line);
 }
 .k-fbar > svg {
+  flex: none;
   width: 14px;
   height: 14px;
-  color: var(--accent);
+  color: var(--k-faint);
 }
 .k-fbar > b {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--k-t-md);
   font-weight: 600;
   white-space: nowrap;
@@ -5041,19 +5060,26 @@ details.k-ev pre {
   color: var(--k-muted);
 }
 .k-ficon {
+  flex: none;
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--k-field-line);
+  width: 30px;
+  height: 30px;
+  border: 0;
   border-radius: var(--k-r-sm);
-  background: var(--k-raised);
-  color: var(--k-fg);
+  background: none;
+  color: var(--k-muted);
   font: inherit;
   cursor: pointer;
 }
-.k-ficon:hover {
+.k-ficon:hover,
+.k-ficon[aria-expanded='true'] {
   background: var(--k-hover);
+  color: var(--k-fg);
+}
+.k-ficon:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: 1px;
 }
 .k-fmenu {
   position: relative;
@@ -5096,7 +5122,8 @@ details.k-ev pre {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .k-fbody > .rl-page,
 .k-fbody > .rl-embed-fill {
@@ -6770,4 +6797,174 @@ div.k-steps {
 }
 .k-ring-bad .k-ring-fill {
   stroke: var(--k-bad);
+}
+
+/* ── Shared Approach B pieces (docs mock-up ui-redesign-approach-b): a slice's step line, a folded timeline row, a
+   changed-file row, a Needs-you card and the command bar's foot. Hairlines, not boxes; text that may be long ellipsises */
+.stepline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 14px 0 var(--k-s-3);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.stepline .stp {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.stepline .stp.done {
+  color: var(--r-done);
+}
+.stepline .stp.now {
+  color: var(--r-work);
+  font-weight: 600;
+}
+.stepline .stp.bad {
+  color: var(--r-bad);
+  font-weight: 600;
+}
+.stepline .stp-sep {
+  width: var(--k-s-3);
+  height: 1px;
+  background: var(--k-line);
+}
+.tl-i {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: var(--k-s-2);
+  padding: 6px 0;
+  border-bottom: 1px solid var(--k-line);
+  min-width: 0;
+}
+.tl-m {
+  display: grid;
+  place-items: center;
+  min-height: 30px;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.tl-h {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  text-align: left;
+}
+.tl-h > b {
+  flex: none;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.tl-h > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--k-t-sm);
+}
+.tl-d {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--k-s-1) 0 10px;
+  font-size: var(--k-t-row);
+  color: var(--k-muted);
+}
+.frow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 6px var(--k-s-1);
+  border: 0;
+  border-bottom: 1px solid var(--k-line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.frow:hover {
+  background: var(--k-hover);
+}
+.frow .p {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+}
+.frow .add,
+.frow .del {
+  flex: none;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+}
+.frow .add {
+  color: var(--r-done);
+}
+.frow .del {
+  color: var(--r-bad);
+}
+.ncard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+  margin-bottom: 10px;
+  padding: 14px var(--k-s-4);
+  border: 1px solid var(--k-line);
+  border-left: 2px solid var(--ac, var(--accent));
+  border-radius: var(--k-r-md);
+}
+.ncard .nc-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-sm);
+}
+.ncard .nc-t {
+  font-size: var(--k-t-md);
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ncard .nc-a {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--k-s-2);
+}
+.cmdk-f {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: var(--k-s-2) var(--k-s-3);
+  border-top: 1px solid var(--k-line);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+@media (max-width: 899px) {
+  .cmdk-f {
+    display: none;
+  }
+}
+.sf-mobile .cmdk-f {
+  display: none;
 }
