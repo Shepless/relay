@@ -2,27 +2,24 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getAgentConfigs, variantName } from '../config/AgentConfig';
-import { listBuiltinAgentStatuses } from '../config/Builtins';
 import { upkeepHost } from '../host/knowledgeUpkeep';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { portOwner } from '../runtime/product/portOwner';
 import { recordsRoot } from '../runtime/records';
-import { effortFor, type Tier } from '../runtime/review/risk';
+import type { Tier } from '../runtime/review/risk';
 import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
 import { CHECK_KIND_WORD, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { directLaunch } from '../config/directLaunch';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
-import type { readSettings } from '../shared/settings';
-import { parseAgentDefinition } from '../team/AgentDefinitions';
+import { DEFAULTS, type ModelTier, type ModelTiersConfig, type readSettings } from '../shared/settings';
 import { areaOwners, areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { appendNote, createArea } from '../team/Knowledge';
 import { fitKnowledge } from '../team/KnowledgeInjection';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
-import { blockingLimit, isFastTierModel, limitsFor, modelProviderOf, routeOrder, words } from '../team/ModelRouting';
-import { nextTierRoute, pickTierRoute, tierForStep, usesTiers } from '../team/ModelTiers';
-import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
+import { defaultTierOf, effortForStep, homeRoute, nextTierRoute, pickTierRoute, tierForStep, tierRoutes, type TierAgent } from '../team/ModelTiers';
+import type { RouteQuestion } from '../team/RoutePick';
 import { relayDir } from '../utils/RelayHome';
 import { workspaceFolders } from '../utils/Workspace';
 
@@ -141,65 +138,76 @@ export function projectRiskRules(): { reviewed: string[]; uiPaths: string[] } {
  */
 export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime): RuntimeDeps {
   const { settings } = options;
-  /** The runner a chat was started on: its agent's own, or the other AI tool it was routed to. */
-  const configOf = (session: { agentName: string; runner: Record<string, unknown> | null }) => {
-    const configs = getAgentConfigs();
-    const routed = (session.runner?.route as { runner?: unknown } | undefined)?.runner;
-    const own = configs[session.agentName];
-    return typeof routed === 'string' && own?.definition && routed !== own.definition.agent ? (configs[variantName(session.agentName, routed)] ?? own) : own;
-  };
+  /** The tiers as set now; with no pool set, three empty pools at the tiers' own efforts (every step takes the last resort). */
+  const tiersNow = (): ModelTiersConfig =>
+    settings.modelTiers?.() ?? { fast: [], standard: [], deep: [], effort: { fast: DEFAULTS['modelTiers.fastEffort'], standard: DEFAULTS['modelTiers.standardEffort'], deep: DEFAULTS['modelTiers.deepEffort'] } };
+  /** The AI tools that are set up (the `relay.agents` entries that are not agents). */
+  const runnersOf = (configs: ReturnType<typeof getAgentConfigs>) => Object.entries(configs).filter(([, config]) => !config.definition).map(([name]) => name);
+  /** An agent as far as its tier and effort go. */
+  const tierAgentOf = (agentName: string, definition: { tier?: TierAgent['tier']; isDefault?: boolean; effort?: string }): TierAgent => ({ name: agentName, tier: definition.tier, isDefault: definition.isDefault, effort: definition.effort });
+  /** The first model the agent's own tier names for an AI tool, or nothing (the tool's own choice). */
+  const tierModelFor = (tiers: ModelTiersConfig, agent: TierAgent, runner: string) => tierRoutes(tiers, defaultTierOf(agent), [runner])[0]?.model;
   /**
-   * Whether the owner chose an agent's model or effort themselves: a custom agent, or a built-in whose
-   * `model` or `effort` differs from what Relay ships it with. Their choice wins over size-based scaling (D.7).
+   * Where a chat runs: the route it was given; one with none recorded (an old chat) stays on the AI tool of its
+   * `runnerKind`, at the first model its agent's tier names for it; else its agent's tier's home route, else the first
+   * set-up tool. Nothing for an agent that is gone.
    */
-  const shipped = new Map(
-    listBuiltinAgentStatuses(options.installRoot).map((status) => {
-      const parsed = parseAgentDefinition(status.shippedText, status.sharedFile);
-      return [status.name, typeof parsed === 'string' ? undefined : { agent: parsed.agent, model: parsed.model, effort: parsed.effort, fallbacks: parsed.fallbacks }];
-    }),
-  );
-  const ownModel = (agentName: string, model: string | undefined) => {
-    const base = shipped.get(agentName);
-    return !base || base.model !== model;
-  };
-  const ownEffort = (agentName: string, effort: string | undefined) => {
-    const base = shipped.get(agentName);
-    return !base || base.effort !== effort;
-  };
-  /**
-   * Whether the owner pinned an agent to its own route, so it keeps it over the global model tiers (unless its file
-   * names a `tier:` of its own): every agent of their own (not one Relay ships), and a built-in whose AI tool, model,
-   * effort or fallbacks differ from what Relay ships it with.
-   */
-  const pinned = (agentName: string, definition: { agent: string; model?: string; effort?: string; fallbacks: string[] }) => {
-    const base = shipped.get(agentName);
-    if (!base) {
-      return true;
+  const launchRouteOf = (session: { agentName: string; runnerKind?: string; runner: Record<string, unknown> | null }): { runner: string; model?: string } | undefined => {
+    const routed = session.runner?.route as { runner?: unknown; model?: unknown } | undefined;
+    if (typeof routed?.runner === 'string') {
+      return { runner: routed.runner, model: typeof routed.model === 'string' ? routed.model : undefined };
     }
-    const same = (a: string | undefined, b: string | undefined) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
-    return !same(base.agent, definition.agent) || !same(base.model, definition.model) || !same(base.effort, definition.effort) || !same(base.fallbacks.join('\n'), definition.fallbacks.join('\n'));
+    const configs = getAgentConfigs();
+    const definition = configs[session.agentName]?.definition;
+    if (!definition) {
+      return undefined;
+    }
+    const runners = runnersOf(configs);
+    const tiers = tiersNow();
+    const agent = tierAgentOf(session.agentName, definition);
+    const kept = session.runnerKind ? runners.find((name) => runnerKindOfCommand(configs[name].command, configs[name].args ?? []) === session.runnerKind) : undefined;
+    if (kept) {
+      return { runner: kept, model: tierModelFor(tiers, agent, kept) };
+    }
+    const home = homeRoute(tiers, defaultTierOf(agent), runners);
+    return home ? { runner: home.runner, model: home.model } : runners[0] ? { runner: runners[0] } : undefined;
   };
-  /** What the route picker needs to know about an agent: its options, the AI tools set up, and their usage. */
+  /** The runner a chat is started on: its agent on the AI tool it runs on (`launchRouteOf`), through the agent's copy on that tool. */
+  const configOf = (session: { agentName: string; runnerKind?: string; runner: Record<string, unknown> | null }) => {
+    const configs = getAgentConfigs();
+    const own = configs[session.agentName];
+    const runner = own?.definition ? launchRouteOf(session)?.runner : undefined;
+    return runner && own?.definition && runner !== own.definition.agent ? (configs[variantName(session.agentName, runner)] ?? own) : own;
+  };
+  /** What the route pickers need to know about an agent: the AI tools set up, their usage, and the models the tiers name. */
   const routeQuestion = (agentName: string) => {
     const configs = getAgentConfigs();
     const definition = configs[agentName]?.definition;
     if (!definition || definition.variantOf) {
       return undefined;
     }
-    const runners = Object.entries(configs).filter(([, config]) => !config.definition).map(([name]) => name);
+    const tiers = tiersNow();
+    const runners = runnersOf(configs);
     const kindOf = (runner: string) => runnerKindOfCommand(configs[runner]?.command ?? '', configs[runner]?.args ?? []);
     const usage = runtime().usage.list();
-    const question: RouteQuestion = {
-      agent: definition,
+    const named = [...tiers.fast, ...tiers.standard, ...tiers.deep];
+    const question: Omit<RouteQuestion, 'agent'> & { agentName: string } = {
+      agentName,
       runners,
       switchAtPercent: settings.switchAtPercent(),
       limitsOf: (runner) => usage.filter((row) => row.runnerKind === kindOf(runner)).map((row) => ({ label: row.label, usedPercent: row.usedPercent, resetsAt: row.resetsAt ?? undefined, status: row.status ?? undefined })),
-      modelsOf: (runner) =>
-        Object.values(configs)
-          .flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.agent === runner ? config.definition.model : undefined, ...config.definition.fallbacks.map((entry) => (entry.startsWith(`${runner}/`) ? entry.slice(runner.length + 1) : config.definition?.agent === runner && !entry.includes('/') ? entry : undefined))] : []))
-          .filter((model): model is string => !!model),
+      modelsOf: (runner) => named.flatMap((entry) => (entry.startsWith(`${runner}/`) && entry.slice(runner.length + 1).trim() ? [entry.slice(runner.length + 1).trim()] : [])),
     };
-    return { question, kindOf, definition };
+    const agent = tierAgentOf(agentName, definition);
+    /** The tiers with the agent's own effort on its own tier (`effortForStep`), so every pick and its words say it. */
+    const tiersFor = (tier: ModelTier): ModelTiersConfig => ({ ...tiers, effort: { ...tiers.effort, [tier]: effortForStep(tiers, agent, tier) } });
+    return { question, kindOf, agent, tiers, tiersFor };
+  };
+  /** How the agent list says where an agent runs: "Deep tier · medium". */
+  const runsOnOf = (name: string, definition: { tier?: TierAgent['tier']; isDefault?: boolean; effort?: string }) => {
+    const agent = tierAgentOf(name, definition);
+    const tier = defaultTierOf(agent);
+    return `${tier[0].toUpperCase()}${tier.slice(1)} tier · ${effortForStep(tiersNow(), agent, tier)}`;
   };
   return {
       storePath: options.storePath,
@@ -215,7 +223,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
             description: config.definition?.description,
             icon: config.definition?.icon,
             plain: !config.definition,
-            runsOn: config.definition ? [config.definition.agent, config.definition.model, config.definition.effort].filter(Boolean).join(' · ') : undefined,
+            runsOn: config.definition ? runsOnOf(name, config.definition) : undefined,
             isDefault: config.definition?.isDefault,
             handoffs: config.definition?.handoffs,
             maxRounds: config.definition?.maxRounds,
@@ -360,128 +368,68 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       runnerCommandFor: (kind) => Object.values(getAgentConfigs()).find((config) => runnerKindOfCommand(config.command, config.args ?? []) === kind)?.command,
       // (an AI tool by the name the owner set it up under: "Claude Code")
       toolNameFor: (kind) => Object.entries(getAgentConfigs()).find(([, config]) => !config.definition && runnerKindOfCommand(config.command, config.args ?? []) === kind)?.[0],
-      // The agent file decides what a chat runs on, and whether its agent may only look
+      // How a chat thinks and what it may do: its agent's effort, else its tier's (`effortForStep`), at the model it runs on
       settingsFor: (session) => {
         const definition = getAgentConfigs()[session.agentName]?.definition;
+        if (!definition) {
+          return undefined;
+        }
+        const agent = tierAgentOf(session.agentName, definition);
         // (the team's lead, the agent chats start with, plans and never edits the project: whatever its file says, it
         // only reads; a change is a slice that a builder makes (stage 2, docs/plans/relay-app.md B.1))
-        return definition && { model: definition.model, effort: definition.effort, access: definition.isDefault ? 'read' : definition.access };
+        return { model: launchRouteOf(session)?.model, effort: effortForStep(tiersNow(), agent, defaultTierOf(agent)), access: definition.isDefault ? 'read' : definition.access };
       },
-      // Which AI tool and model a new chat starts on: the agent's own, unless its usage is running
-      // out (then its fallbacks, in order), or it reviews work built on the same model family
+      // Which AI tool and model a new chat starts on: THE rule is the step's tier (`tierForStep`), its pool and the
+      // pools after it (`pickTierRoute`, quota first, another model family for a check), at `effortForStep`. The small
+      // fixes after an approval ask only the Fast pool and otherwise carry on where the builder is. When no pool names
+      // a set-up AI tool, the first set-up tool at its own model.
       routeFor: (agentName, need: { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; step?: 'build' | 'fix' }) => {
         const asked = routeQuestion(agentName);
         if (!asked) {
           return undefined;
         }
-        const { question, kindOf, definition } = asked;
+        const { question, kindOf, agent, tiersFor } = asked;
         const builder = need.differFromSession ? runtime().journal.getSession(need.differFromSession) : undefined;
-        const built = builder && configOf(builder)?.definition;
-        const builtOn = builder?.runner?.route as { runner: string; model?: string } | undefined;
-        question.differFrom = builtOn ? { runner: builtOn.runner, model: builtOn.model } : built ? { runner: built.agent, model: built.model } : undefined;
-        // The global model tiers, when set and the agent is not pinned to its own: the step decides the tier, the
-        // tier's pool where it runs (quota first, another model family for a check), at the tier's effort
-        const tiers = settings.modelTiers?.();
-        if (usesTiers(tiers, definition, pinned(agentName, definition))) {
-          const { agent: _agent, ...rest } = question;
-          const asking = { ...rest, agentName };
-          const chosen = tierForStep({ agent: { name: agentName, tier: definition.tier, isDefault: definition.isDefault }, review: need.tier, round: need.round, step: need.step });
-          const firstOnTier = need.secondOpinion ? pickTierRoute(asking, tiers, chosen) : undefined;
-          const onTier = pickTierRoute({ ...asking, avoid: firstOnTier && { runner: firstOnTier.runner, model: firstOnTier.model } }, tiers, chosen);
-          if (onTier) {
-            return { ...onTier, runnerKind: kindOf(onTier.runner) };
-          }
-          // (an empty pool for this tier: the agent's own model and fallbacks, as before)
-        }
-        // (the small fixes after an approval move only onto the Fast pool: with no tiers, a pinned builder or an empty
-        // pool, they carry on where the builder is)
-        if (need.step === 'fix') {
-          return undefined;
-        }
+        const builtOn = builder ? launchRouteOf(builder) : undefined;
+        question.differFrom = builtOn;
+        const chosen = tierForStep({ agent, review: need.tier, round: need.round, step: need.step });
+        const tiers = tiersFor(chosen.tier);
+        const spill = need.step !== 'fix';
         // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
-        const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
-        const pick = pickRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } });
-        const round = need.round ?? 1;
-        // A check's effort follows its size and round (D.7):
-        // - Round 2+ re-checks scale to fast low/medium effort (capped at any lower configured effort)
-        // - Round 1 small checks scale only when neither model nor effort is user-chosen
-        // - Round 1 risky checks scale to high only when effort is not user-chosen (and effortFor keeps low/medium intact)
-        const sized = (() => {
-          if (!settings.effortFollowsSize()) {
-            return undefined;
-          }
-          if (round > 1) {
-            return effortFor('review', need.tier, { round, effort: definition.effort });
-          }
-          if (need.tier === 'small') {
-            return !ownModel(agentName, definition.model) && !ownEffort(agentName, definition.effort)
-              ? effortFor('review', need.tier, { round, effort: definition.effort })
-              : undefined;
-          }
-          if (need.tier === 'risky') {
-            return !ownEffort(agentName, definition.effort)
-              ? effortFor('review', need.tier, { round, effort: definition.effort })
-              : undefined;
-          }
+        const first = need.secondOpinion ? pickTierRoute(question, tiers, chosen, { spill }) : undefined;
+        const on = pickTierRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } }, tiers, chosen, { spill });
+        if (on) {
+          return { ...on, runnerKind: kindOf(on.runner) };
+        }
+        if (!spill) {
           return undefined;
-        })();
-        if (sized?.fast) {
-          const modelWords = ['opus', 'sonnet', 'haiku', 'fable', 'mythos', 'gemini', 'flash', 'pro', 'argon', 'neon', 'carbon', 'hydrogen', 'gpt', 'codex', 'mini'];
-          const isAvailable = (route: { runner: string; model?: string }) => {
-            const runnerWords = new Set([...modelWords, ...question.modelsOf(route.runner).flatMap(words)]);
-            return !blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWords, new Set(words(route.model ?? ''))), question.switchAtPercent);
-          };
-          // The agent's own fast option first, else an available fast model on a configured AI tool
-          const candidates = [
-            ...routeOrder(definition, question.runners).filter((route) => question.runners.includes(route.runner) && isFastTierModel(route.model)),
-            ...(question.runners.includes(definition.agent) ? question.modelsOf(definition.agent).filter((model) => isFastTierModel(model)).map((model) => ({ runner: definition.agent, model })) : []),
-            ...question.runners.flatMap((runner) => question.modelsOf(runner).filter((model) => isFastTierModel(model)).map((model) => ({ runner, model }))),
-          ];
-          const avoidProvider = first ? modelProviderOf(first) : undefined;
-          const fast = (avoidProvider ? candidates.find((route) => isAvailable(route) && modelProviderOf(route) !== avoidProvider) : undefined) ?? candidates.find(isAvailable);
-          const fallbackRunner = question.runners.includes(definition.agent) ? definition.agent : (question.runners[0] ?? definition.agent);
-          const on = fast || pick || { runner: fallbackRunner, model: fallbackRunner === definition.agent ? definition.model : undefined };
-          const effort = sized.effort ?? 'low';
-          const label = [on.runner, on.model].filter(Boolean).join(' · ');
-          if (round > 1) {
-            return { runner: on.runner, runnerKind: kindOf(on.runner), model: on.model, effort, why: `Verifying prior findings (round ${round}): ${definition.name} runs on ${label} at ${effort} effort.`, tag: `round ${round} re-check` };
-          }
-          return { runner: on.runner, runnerKind: kindOf(on.runner), model: on.model, effort, why: `A quick evidence check: ${definition.name} runs on ${label} at ${effort} effort.`, tag: 'quick evidence check' };
         }
-        if (sized?.effort) {
-          const fallbackRunner = question.runners.includes(definition.agent) ? definition.agent : (question.runners[0] ?? definition.agent);
-          const on = pick ?? { runner: fallbackRunner, model: fallbackRunner === definition.agent ? definition.model : undefined, why: '', tag: '' };
-          return { ...on, runnerKind: kindOf(on.runner), effort: sized.effort, why: `${on.why ? `${on.why} ` : ''}A risky change is checked at high effort.`, tag: on.tag || 'a risky change, at high effort' };
+        const runner = question.runners[0];
+        if (!runner) {
+          return undefined;
         }
-        return pick && { ...pick, runnerKind: kindOf(pick.runner) };
+        const effort = tiers.effort[chosen.tier];
+        return { runner, runnerKind: kindOf(runner), effort, why: `No model tier names an AI tool that is set up, so ${agentName} runs on ${runner} at its own model (${chosen.why}), at ${effort} effort.`, tag: 'no tier set up' };
       },
-      // Where a chat carries on when a usage limit cut its reply off: the agent's next option with room
-      // (the agent's fallback list, in its order: `nextRoute`)
+      // Where a chat carries on when a usage limit cut its reply off: the next route with room in the pools, from its
+      // step's tier on (`nextTierRoute`); the small fixes after an approval keep to the pool they are on
       nextRouteFor: (session, tried) => {
         const asked = routeQuestion(session.agentName);
-        if (!asked) {
+        const on = launchRouteOf(session);
+        if (!asked || !on) {
           return undefined;
         }
-        const on = session.runner?.route as { runner: string; model?: string } | undefined;
         // (a model the owner picked in the chat is what it is on now)
-        const chosen = (session.runner?.chosen as { model?: string } | undefined)?.model;
-        const current = on ? { runner: on.runner, model: on.model } : { runner: asked.definition.agent, model: asked.definition.model };
-        // (a chat on a tier's pool carries on in that pool; one on a route no pool holds, on the agent's own fallbacks)
-        const tiers = settings.modelTiers?.();
-        if (usesTiers(tiers, asked.definition, pinned(session.agentName, asked.definition))) {
-          const { agent: _agent, ...rest } = asked.question;
-          // (the pool the chat was started in is searched first: the need it was routed for is kept on it)
-          const need = session.runner?.routeNeed as { tier?: Tier; round?: number; step?: 'build' | 'fix' } | undefined;
-          const preferred = tierForStep({ agent: { name: session.agentName, tier: asked.definition.tier, isDefault: asked.definition.isDefault }, review: need?.tier, round: need?.round, step: need?.step }).tier;
-          const onTier = nextTierRoute({ ...rest, agentName: session.agentName }, tiers, preferred, chosen ? { ...current, model: chosen } : current, tried);
-          if (onTier) {
-            return { ...onTier, runnerKind: asked.kindOf(onTier.runner) };
-          }
-        }
-        const next = nextRoute(asked.question, chosen ? { ...current, model: chosen } : current, tried);
+        const picked = (session.runner?.chosen as { model?: string } | undefined)?.model;
+        const current = picked ? { ...on, model: picked } : on;
+        // (the pool the chat was started in is searched first: the need it was routed for is kept on it)
+        const need = session.runner?.routeNeed as { tier?: Tier; round?: number; step?: 'build' | 'fix' } | undefined;
+        const preferred = tierForStep({ agent: asked.agent, review: need?.tier, round: need?.round, step: need?.step }).tier;
+        const next = nextTierRoute(asked.question, asked.tiersFor(preferred), preferred, current, tried, { spill: need?.step !== 'fix' });
         return next && { ...next, runnerKind: asked.kindOf(next.runner) };
       },
-      // An AI tool the owner picked for a chat in its picker: where that runs, on the agent's own effort when it is its own tool
+      // An AI tool the owner picked for a chat in its picker: where that runs, at the model named, else the first its
+      // agent's tier names for that tool, on the agent's effort or its tier's
       routeTo: (session, runner, model) => {
         const configs = getAgentConfigs();
         const tool = configs[runner];
@@ -489,8 +437,11 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
           return undefined;
         }
         const definition = configs[session.agentName]?.definition;
-        const label = `${runner}${model ? ` · ${model}` : ''}`;
-        return { runner, runnerKind: runnerKindOfCommand(tool.command, tool.args ?? []), model, effort: definition && definition.agent === runner ? definition.effort : undefined, why: `You moved ${session.agentName} to ${label}.`, tag: `moved to ${label}` };
+        const tiers = tiersNow();
+        const agent = definition && tierAgentOf(session.agentName, definition);
+        const on = model ?? (agent ? tierModelFor(tiers, agent, runner) : undefined);
+        const label = `${runner}${on ? ` · ${on}` : ''}`;
+        return { runner, runnerKind: runnerKindOfCommand(tool.command, tool.args ?? []), model: on, effort: agent ? effortForStep(tiers, agent, defaultTierOf(agent)) : undefined, why: `You moved ${session.agentName} to ${label}.`, tag: `moved to ${label}` };
       },
       // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
       preambleFor: (session) => {

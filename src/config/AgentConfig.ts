@@ -56,7 +56,7 @@ export function getAgentDefinitions(): Map<string, AgentDefinition> {
 
 /**
  * Read agent configurations from VS Code settings, plus one entry per agent
- * file, which runs its `agent:` entry's command.
+ * file, which runs its `agent:` entry's command when that tool is set up, else the first tool set up.
  * Returns a map of agent name → config.
  */
 export function getAgentConfigs(): Record<string, AgentConfigEntry> {
@@ -73,13 +73,17 @@ export function getAgentConfigs(): Record<string, AgentConfigEntry> {
 
 function buildAgentConfigs(definitions: Map<string, AgentDefinition>): Record<string, AgentConfigEntry> {
   const agents = relayAgentsSetting<AgentConfigEntry>();
+  // (the AI tools set up, before any agent joins the list)
+  const tools = Object.keys(agents).filter(name => !agents[name].definition);
+  const toolConfigs = Object.fromEntries(tools.map(name => [name, agents[name]]));
   for (const def of definitions.values()) {
-    const base = agents[def.agent];
-    if (!base || base.definition) {
-      reportOnce(`${def.file}: agent "${def.agent}" is not in relay.agents (${Object.keys(agents).join(', ')})`);
+    // Its base tool: the file's when it is set up, else the first set up (the model tiers decide where it runs)
+    const tool = def.agent && tools.includes(def.agent) ? def.agent : tools[0];
+    if (!tool) {
+      reportOnce(`${def.file}: no AI tool is set up in relay.agents to run "${def.name}"`);
       continue;
     }
-    agents[def.name] = { ...base, displayName: def.name, definition: def };
+    agents[def.name] = { ...toolConfigs[tool], displayName: def.name, definition: tool === def.agent ? def : { ...def, agent: tool } };
   }
   // Hidden copies of each agent on the other runners (`Reviewer@Claude Code`): a chat
   // that picks a model only another runner offers runs the agent through that runner

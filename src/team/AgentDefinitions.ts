@@ -15,7 +15,7 @@ import { relayDir } from '../utils/RelayHome';
  *   icon: eye                     # optional codicon for the picker
  *   default: true                 # optional: new chats start with this agent
  *   native-subagents: false       # optional: no subagents of its own (Claude's Agent tool)
- *   agent: Antigravity            # an `relay.agents` entry
+ *   agent: Antigravity            # optional: an `relay.agents` entry (default: the first set up)
  *   model: gemini-4-carbon        # optional, a model the agent offers
  *   effort: high
  *   mode: plan                    # optional: the agent's own mode (default: auto, when it has one)                  # optional
@@ -49,7 +49,10 @@ export interface AgentDefinition {
    * chat picks a model only that runner offers (e.g. Reviewer on Fable via Claude Code).
    */
   variantOf?: string;
-  /** The `relay.agents` entry that runs this agent. */
+  /**
+   * The `relay.agents` entry that runs this agent by default (`agent:`, optional): empty when the file names none, then
+   * the first AI tool set up (AgentConfig). Where a step runs is the model tiers' to say (`tierForStep`).
+   */
   agent: string;
   model?: string;
   effort?: string;
@@ -58,7 +61,7 @@ export interface AgentDefinition {
   fallbacks: string[];
   /**
    * The global model tier (`relay.modelTiers`) the agent runs on, when its file names one (`tier: deep`). Left out:
-   * the step decides (`tierForStep`), unless the owner pinned its own model or fallbacks.
+   * the step and the agent's role decide (`tierForStep`).
    */
   tier?: 'fast' | 'standard' | 'deep';
   handoffs: string[];
@@ -214,8 +217,8 @@ function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentD
   const has = (k: string) => k in meta && unquote(meta[k]) !== '';
   const str = (k: string, fallback?: string) => (has(k) ? unquote(meta[k]) : fallback);
   const bool = (k: string, yes: RegExp, fallback: boolean) => (has(k) ? yes.test(unquote(meta[k])) : fallback);
-  const agent = str('agent', base?.agent);
-  if (!agent) { return `${file}: "agent:" is missing (an relay.agents entry, e.g. Claude Code)`; }
+  // (optional: the model tiers decide where an agent runs; left out, its base tool is the first AI tool set up, see AgentConfig)
+  const agent = str('agent', base?.agent) ?? '';
   const name = str('name') || (base && fileName(file) === base.name ? base.name : fileName(file));
   // (`@runner` and `#2` are Relay's own copy and instance syntax: such a name would read as another agent's)
   if (name.includes('@') || /#\d+$/.test(name)) { return `${file}: agent name "${name}" may not contain "@" or end in "#<number>"`; }

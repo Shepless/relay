@@ -13,7 +13,7 @@ const REPO_ROOT = fs.existsSync(path.join(process.cwd(), 'resources', 'team-defa
   ? process.cwd()
   : path.resolve(__dirname, '..', '..');
 
-suite('runtimeDeps: risk rules, required reviewers, and routeFor effort/Round 2 scaling', () => {
+suite('runtimeDeps: risk rules, required reviewers, and routeFor by tier', () => {
   let tmp: string;
   let relayHome: string;
   let project: string;
@@ -109,122 +109,30 @@ suite('runtimeDeps: risk rules, required reviewers, and routeFor effort/Round 2 
     ]);
   });
 
-  test('routeFor honors user-edited effort overrides on risky Round 1 and keeps Round 1 small untouched for user choices', () => {
-    // Built-in Reviewer ships with model: gemini-4-carbon, effort: high
-    writeAgent('Reviewer', {
-      name: 'Reviewer',
-      agent: 'Antigravity',
-      model: 'gemini-4-carbon',
-      effort: 'medium',
-      fallbacks: ['Claude Code/opus', 'Antigravity/gemini-4-hydrogen'],
-    });
-    writeAgent('CustomReviewer', {
-      name: 'CustomReviewer',
-      agent: 'Claude Code',
-      model: 'sonnet',
-      effort: 'low',
-      fallbacks: ['Claude Code/haiku'],
-    });
-    const deps = makeDeps({
-      Antigravity: { command: 'agy' },
-      'Claude Code': { command: 'claude' },
-    });
-
-    // User edited Reviewer effort to medium: Round 1 risky must NOT raise to high
-    assert.equal(deps.routeFor?.('Reviewer', { tier: 'risky', round: 1 }), undefined);
-    // Custom reviewer with low effort: Round 1 risky must NOT raise to high
-    assert.equal(deps.routeFor?.('CustomReviewer', { tier: 'risky', round: 1 }), undefined);
-    // Round 1 small must NOT override user-edited effort/model
-    assert.equal(deps.routeFor?.('Reviewer', { tier: 'small', round: 1 }), undefined);
-    assert.equal(deps.routeFor?.('CustomReviewer', { tier: 'small', round: 1 }), undefined);
-
-    // Untouched Reviewer (effort: high) DOES scale to high on Round 1 risky and fast/low on Round 1 small
-    writeAgent('Reviewer', {
-      name: 'Reviewer',
-      agent: 'Antigravity',
-      model: 'gemini-4-carbon',
-      effort: 'high',
-      fallbacks: ['Claude Code/opus', 'Antigravity/gemini-4-hydrogen'],
-    });
-    assert.equal(deps.routeFor?.('Reviewer', { tier: 'risky', round: 1 })?.effort, 'high');
-    const small = deps.routeFor?.('Reviewer', { tier: 'small', round: 1 });
-    assert.deepEqual([small?.runner, small?.model, small?.effort], ['Antigravity', 'gemini-4-hydrogen', 'low']);
+  test('routeFor: a check\'s size and round pick its tier, never a guessed fast model; the "effort follows check size" setting changes nothing', () => {
+    writeAgent('Reviewer', { name: 'Reviewer', agent: 'Antigravity', model: 'gemini-4-carbon', effort: 'medium', fallbacks: ['Claude Code/opus', 'Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'] });
+    const runners = { Antigravity: { command: 'agy' }, 'Claude Code': { command: 'claude' } };
+    const tiers = { 'modelTiers.fast': 'Antigravity/gemini-4-hydrogen, Claude Code/haiku', 'modelTiers.standard': 'Claude Code/opus', 'modelTiers.deep': 'Claude Code/fable' };
+    const on = (route: { runner: string; model?: string; effort?: string } | undefined) => route && [route.runner, route.model, route.effort];
+    // (Hydrogen is at its usage limit: quota first inside the Fast pool)
+    const usage = [{ runnerKind: 'antigravity', label: 'Weekly Hydrogen limit', usedPercent: 100 }];
+    for (const effortFollowsSize of [true, false]) {
+      const deps = makeDeps(runners, { effortFollowsSize, usage, settings: tiers });
+      assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'ui', round: 2 })), ['Claude Code', 'haiku', 'low'], 'a round 2 re-check: Fast');
+      assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'small', round: 1 })), ['Claude Code', 'haiku', 'low'], 'a small check: Fast');
+      assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'risky', round: 1 })), ['Claude Code', 'fable', 'high'], 'a risky check: Deep');
+      assert.deepEqual(on(deps.routeFor?.('Reviewer', { tier: 'normal', round: 1 })), ['Claude Code', 'opus', 'medium'], 'a normal check: Standard, at its own effort');
+    }
   });
 
-  test('routeFor scales Round 2 re-checks to an available fast model at low/medium effort, even when effort was edited', () => {
-    writeAgent('Reviewer', {
-      name: 'Reviewer',
-      agent: 'Antigravity',
-      model: 'gemini-4-carbon',
-      effort: 'medium',
-      fallbacks: ['Claude Code/opus', 'Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'],
-    });
-    writeAgent('LowReviewer', {
-      name: 'LowReviewer',
-      agent: 'Claude Code',
-      model: 'opus',
-      effort: 'low',
-      fallbacks: ['Claude Code/haiku'],
-    });
-    const deps = makeDeps(
-      {
-        Antigravity: { command: 'agy' },
-        'Claude Code': { command: 'claude' },
-      },
-      {
-        // Antigravity Hydrogen is at its usage limit, so Round 2 must pick available Claude Code/haiku
-        usage: [{ runnerKind: 'antigravity', label: 'Weekly Hydrogen limit', usedPercent: 100 }],
-      },
-    );
-
-    const r2Ui = deps.routeFor?.('Reviewer', { tier: 'ui', round: 2 });
-    assert.deepEqual([r2Ui?.runner, r2Ui?.model, r2Ui?.effort], ['Claude Code', 'haiku', 'low']);
-
-    const r2Risky = deps.routeFor?.('Reviewer', { tier: 'risky', round: 2 });
-    assert.deepEqual([r2Risky?.runner, r2Risky?.model, r2Risky?.effort], ['Claude Code', 'haiku', 'medium']);
-
-    // Explicitly configured low effort caps Round 2 risky at low (never raises to medium)
-    const r2Low = deps.routeFor?.('LowReviewer', { tier: 'risky', round: 2 });
-    assert.deepEqual([r2Low?.runner, r2Low?.model, r2Low?.effort], ['Claude Code', 'haiku', 'low']);
-
-    // Disabled setting turns off Round 2 scaling
-    const offDeps = makeDeps(
-      { Antigravity: { command: 'agy' }, 'Claude Code': { command: 'claude' } },
-      { effortFollowsSize: false },
-    );
-    assert.equal(offDeps.routeFor?.('Reviewer', { tier: 'ui', round: 2 }), undefined);
+  test('routeFor never routes to an AI tool that is not set up', () => {
+    writeAgent('Reviewer', { name: 'Reviewer', agent: 'Claude Code', model: 'opus', effort: 'high' });
+    const deps = makeDeps({ 'Claude Code': { command: 'claude' } }, { settings: { 'modelTiers.fast': 'Antigravity/gemini-4-hydrogen, Claude Code/haiku', 'modelTiers.standard': '', 'modelTiers.deep': '' } });
+    const r2 = deps.routeFor?.('Reviewer', { tier: 'ui', round: 2 });
+    assert.deepEqual([r2?.runner, r2?.model], ['Claude Code', 'haiku']);
   });
 
-  test('routeFor never routes fast selection to an unconfigured runner', () => {
-    // Reviewer is on Claude Code with an unconfigured Antigravity/gemini-4-hydrogen fallback,
-    // and an agent named Antigravity shadows the Antigravity runner key so Antigravity is not in question.runners.
-    writeAgent('Antigravity', {
-      name: 'Antigravity',
-      agent: 'Antigravity',
-      model: 'gemini-4-hydrogen',
-      effort: 'medium',
-      fallbacks: ['Claude Code/opus'],
-    });
-    writeAgent('Reviewer', {
-      name: 'Reviewer',
-      agent: 'Claude Code',
-      model: 'opus',
-      effort: 'high',
-      fallbacks: ['Antigravity/gemini-4-hydrogen'],
-    });
-    const deps = makeDeps({ 'Claude Code': { command: 'claude' }, Antigravity: { command: 'agy' } });
-
-    const shadowR2 = deps.routeFor?.('Antigravity', { tier: 'ui', round: 2 });
-    assert.equal(shadowR2?.runner, 'Claude Code');
-    assert.equal(shadowR2?.effort, 'low');
-
-    const reviewerR2 = deps.routeFor?.('Reviewer', { tier: 'ui', round: 2 });
-    assert.equal(reviewerR2?.runner, 'Claude Code');
-    assert.equal(reviewerR2?.effort, 'low');
-  });
-
-  test('routeFor: the small fixes after an approval run on the Fast pool when the tiers are set; with none, or a pinned builder, they stay where the builder is', () => {
-    // (Coder as Relay ships it; an agent of the owner's own naming its model is pinned)
+  test('routeFor: the small fixes after an approval run on the Fast pool, whatever the builder\'s own model; with no Fast pool they stay where the builder is', () => {
     fs.mkdirSync(path.join(relayHome, 'agents'), { recursive: true });
     fs.copyFileSync(path.join(REPO_ROOT, 'resources', 'team-defaults', 'Coder.agent.md'), path.join(relayHome, 'agents', 'Coder.agent.md'));
     writeAgent('Pinned', { name: 'Pinned', agent: 'Claude Code', model: 'opus' });
@@ -240,8 +148,8 @@ suite('runtimeDeps: risk rules, required reviewers, and routeFor effort/Round 2 
     // (quota first inside the Fast pool, as for any step)
     const limited = makeDeps(runners, { settings: tiers, usage: [{ runnerKind: 'claude', label: 'Weekly Haiku limit', usedPercent: 100 }] });
     assert.deepEqual(on(limited.routeFor?.('Coder', { step: 'fix' })), ['Antigravity', 'gemini-4-hydrogen']);
-    assert.equal(deps.routeFor?.('Pinned', { step: 'fix' }), undefined, 'a pinned builder keeps its own route');
-    assert.equal(makeDeps(runners).routeFor?.('Coder', { step: 'fix' }), undefined, 'no tiers: as today');
-    assert.equal(makeDeps(runners, { settings: { ...tiers, 'modelTiers.fast': '' } }).routeFor?.('Coder', { step: 'fix' }), undefined, 'an empty Fast pool: as today');
+    assert.deepEqual(on(deps.routeFor?.('Pinned', { step: 'fix' })), ['Claude Code', 'haiku'], 'an agent naming its own model: Fast too');
+    assert.equal(makeDeps(runners, { settings: { ...tiers, 'modelTiers.fast': '' } }).routeFor?.('Coder', { step: 'fix' }), undefined, 'an empty Fast pool: where the builder is');
+    assert.equal(makeDeps(runners, { settings: { 'modelTiers.fast': '', 'modelTiers.standard': '', 'modelTiers.deep': '' } }).routeFor?.('Coder', { step: 'fix' }), undefined, 'no pools: where the builder is');
   });
 });

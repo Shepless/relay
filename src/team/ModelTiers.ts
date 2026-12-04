@@ -113,14 +113,6 @@ export function homeRoute(tiers: ModelTiersConfig, tier: ModelTier, runners: str
   return undefined;
 }
 
-/**
- * Whether an agent keeps to its own model and fallbacks instead of the tiers: when no tier has a pool, or the owner
- * pinned its model or fallbacks (and gave it no `tier:` of its own).
- */
-export function usesTiers(tiers: ModelTiersConfig | undefined, agent: { tier?: ModelTier }, pinned: boolean): tiers is ModelTiersConfig {
-  return !!tiers && (!!agent.tier || !pinned);
-}
-
 /** A tier's pool as routes, in order: each "Tool/model" on an AI tool that is set up, each once. */
 export function tierRoutes(tiers: ModelTiersConfig, tier: ModelTier, runners: string[]): Route[] {
   const routes = tiers[tier].flatMap((entry): Route[] => {

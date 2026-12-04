@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import type { ModelTiersConfig } from '../shared/settings';
-import { defaultTierOf, effortForStep, homeRoute, nextTierRoute, pickTierRoute, POOL_ORDER, tierForStep, tierRoutes, usesTiers } from './ModelTiers';
+import { defaultTierOf, effortForStep, homeRoute, nextTierRoute, pickTierRoute, POOL_ORDER, tierForStep, tierRoutes } from './ModelTiers';
 
 /**
  * The pure rules of the global model tiers (ModelTiers.ts). The test runner reads only some folders (scripts/runtime-test.mjs),
@@ -56,15 +56,6 @@ export function modelTiersSuite(): void {
       assert.equal(tierOf({ agent: { name: 'Coder', tier: 'deep' }, step: 'fix' }), 'fast', 'ahead of its own tier');
       assert.equal(tierOf({ agent: { name: 'Architect' }, step: 'fix' }), 'fast', 'ahead of its role');
       assert.equal(tierOf({ agent: { name: 'Coder', tier: 'deep' }, step: 'build' }), 'deep');
-      // (a pinned builder is never asked: usesTiers keeps it on its own model)
-      assert.equal(usesTiers(tiers, {}, true), false);
-    });
-
-    test('routing: unset tiers and pinned agents keep their own model and fallbacks; an agent\'s own tier wins over its pin', () => {
-      assert.equal(usesTiers(undefined, {}, false), false);
-      assert.equal(usesTiers(tiers, {}, false), true);
-      assert.equal(usesTiers(tiers, {}, true), false);
-      assert.equal(usesTiers(tiers, { tier: 'fast' }, true), true);
     });
 
     test('routing: a pool is its set-up routes in order; the first with room is picked, at the tier\'s effort', () => {
