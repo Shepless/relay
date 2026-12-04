@@ -7624,6 +7624,76 @@ body.vscode-high-contrast .gg-l1 {
   min-height: 44px;
 }
 
+/* ── Global Settings › Notifications (Approach B): one master switch card, then this device and the two event groups as
+   hairline rows; with the master off the groups dim and take no clicks (they are `inert` too) ── */
+.gs-master {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-3);
+  min-width: 0;
+  padding: var(--k-s-3) var(--k-s-4);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--k-fg) 2.5%, transparent);
+}
+.gs-master > .fl {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gs-master .fl b {
+  display: block;
+  font-weight: 600;
+}
+.gs-master .fl span {
+  display: block;
+  margin-top: 2px;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.gs-ngroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-1);
+  min-width: 0;
+}
+.gs-ngroup.is-off {
+  opacity: 0.45;
+  pointer-events: none;
+}
+/* (an event row: its words, its switch at the row's end, on a phone too) */
+.gs-ngroup .ps-field.field {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.gs-ngroup .ps-field > .fl,
+.gs-ngroup .ps-field > .k-switch {
+  grid-row: 1;
+}
+.gs-ngroup .ps-field > .fl {
+  grid-column: 1;
+}
+.gs-ngroup .ps-field > .k-switch {
+  grid-column: 2;
+}
+/* (each switch answers a touch at least 44px square, though it is drawn smaller) */
+.gs-notify .k-switch::before {
+  content: '';
+  position: absolute;
+  inset: -14px -8px;
+}
+.sf-mobile .gs-ngroup .ps-field.field {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.sf-mobile .gs-ngroup .ps-field > .fl {
+  grid-column: 1;
+  grid-row: 1;
+}
+.sf-mobile .gs-ngroup .ps-field > .k-switch {
+  grid-column: 2;
+  grid-row: 1;
+}
+
 /* ── Project Settings (Approach B): hairline field rows, secondary detail behind disclosures, a tab bar that wraps ── */
 /* (the page wrapper lays nothing out itself: it only scopes the look below) */
 .ps-page {

@@ -26,7 +26,7 @@ import { TIER_LABEL, liveStates, modelName, useTeam } from '../team/TeamTab';
 import { Choice } from '../team/AgentEditor';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
-import { Chip, About, Bar, BarActions, Box, Code, Delta, Disclosure, Empty, FileRow, Hint, KeyValue, Label, Line, PaneBar, Row, Select, Setting, Settings, SlideOver, Spinner, Switch, Tabs, TextInput } from '../kit';
+import { Chip, About, Bar, BarActions, Box, Code, Delta, Disclosure, Empty, FileRow, Hint, KeyValue, Label, Line, PaneBar, Row, Select, Setting, SlideOver, Spinner, Switch, Tabs, TextInput } from '../kit';
 import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
 import {
   NOTIFICATION_EVENTS,
@@ -1284,72 +1284,76 @@ function NotificationsTab({
   })();
 
   return (
-    <div className="k-stack rl-narrowcol">
-      <Settings>
-        <Setting
-          name="Notifications"
-          help={masterEnabled ? 'Notifications are on. Choose which events trigger an alert below.' : 'Notifications are paused across all events.'}
-        >
-          <Switch label="Notifications" on={masterEnabled} onChange={onToggleNotify} />
-        </Setting>
-        <Setting name={showWebPush ? 'Push notifications (this device)' : 'This device'} help={deviceStatusHelp}>
-          {hasDesktopNotify ? (
-            <Chip tone={masterEnabled ? 'done' : 'quiet'}>{masterEnabled ? 'Active' : 'Paused'}</Chip>
-          ) : !pushState ? (
-            <Spinner label="Checking" />
-          ) : showWebPush && pushState.supported ? (
-            <Button variant={pushState.subscribed ? 'secondary' : 'primary'} disabled={pushBusy} onClick={() => void togglePush()}>
-              {pushBusy ? (pushState.subscribed ? 'Disabling…' : 'Enabling…') : pushState.subscribed ? 'Disable on this device' : 'Enable on this device'}
+    <div className="k-stack rl-narrowcol gs-notify">
+      <div className="gs-master">
+        <div className="fl">
+          <b>Notifications</b>
+          <span>{masterEnabled ? 'On this device, from every project. Choose which events alert you below.' : 'Paused across every event and project.'}</span>
+        </div>
+        <Switch label="Notifications" on={masterEnabled} onChange={onToggleNotify} />
+      </div>
+      <FieldRows>
+        <FieldRow name={showWebPush ? 'Push notifications (this device)' : 'This device'} help={deviceStatusHelp}>
+          <div className="ps-ctl">
+            {hasDesktopNotify ? (
+              <Chip tone={masterEnabled ? 'done' : 'quiet'}>{masterEnabled ? 'Active' : 'Paused'}</Chip>
+            ) : !pushState ? (
+              <Spinner label="Checking" />
+            ) : showWebPush && pushState.supported ? (
+              <Button variant={pushState.subscribed ? 'secondary' : 'primary'} disabled={pushBusy} onClick={() => void togglePush()}>
+                {pushBusy ? (pushState.subscribed ? 'Disabling…' : 'Enabling…') : pushState.subscribed ? 'Disable on this device' : 'Enable on this device'}
+              </Button>
+            ) : showWebPush && permission === 'default' && typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function' ? (
+              <Button variant="primary" disabled={pushBusy} onClick={() => void requestBrowserPermission()}>
+                {pushBusy ? 'Enabling…' : 'Enable in browser'}
+              </Button>
+            ) : showWebPush ? (
+              <Chip tone={permission === 'granted' ? 'done' : permission === 'denied' ? 'bad' : 'quiet'}>
+                {permission === 'granted' ? 'Allowed' : permission === 'denied' ? 'Blocked' : 'Unavailable'}
+              </Chip>
+            ) : (
+              <Chip tone={permission === 'denied' ? 'bad' : masterEnabled ? 'done' : 'quiet'}>
+                {permission === 'denied' ? 'Blocked' : masterEnabled ? 'Active' : 'Paused'}
+              </Chip>
+            )}
+          </div>
+        </FieldRow>
+        <FieldRow name="Test notification" help="Checks this device can show Relay’s notifications right now.">
+          <div className="ps-ctl">
+            <Button disabled={testingPush} onClick={() => void sendTestNotification()}>
+              {testingPush ? 'Sending…' : 'Send test notification'}
             </Button>
-          ) : showWebPush && permission === 'default' && typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function' ? (
-            <Button variant="primary" disabled={pushBusy} onClick={() => void requestBrowserPermission()}>
-              {pushBusy ? 'Enabling…' : 'Enable in browser'}
-            </Button>
-          ) : showWebPush ? (
-            <Chip tone={permission === 'granted' ? 'done' : permission === 'denied' ? 'bad' : 'quiet'}>
-              {permission === 'granted' ? 'Allowed' : permission === 'denied' ? 'Blocked' : 'Unavailable'}
-            </Chip>
-          ) : (
-            <Chip tone={permission === 'denied' ? 'bad' : masterEnabled ? 'done' : 'quiet'}>
-              {permission === 'denied' ? 'Blocked' : masterEnabled ? 'Active' : 'Paused'}
-            </Chip>
-          )}
-        </Setting>
-        <Setting name="Test notification" help="Verify that notifications reach this device right now.">
-          <Button disabled={testingPush} onClick={() => void sendTestNotification()}>
-            {testingPush ? 'Sending…' : 'Send test notification'}
-          </Button>
-        </Setting>
-      </Settings>
+          </div>
+        </FieldRow>
+      </FieldRows>
       <Feedback said={feedback.said} />
       {NOTIFICATION_GROUPS.map((group) => {
         const events = NOTIFICATION_EVENTS.filter((ev) => ev.group === group.id);
         return (
-          <div key={group.id} className="k-stack">
+          <div
+            key={group.id}
+            className={masterEnabled ? 'gs-ngroup' : 'gs-ngroup is-off'}
+            aria-disabled={!masterEnabled || undefined}
+            inert={!masterEnabled || undefined}
+          >
             <Label end={!masterEnabled ? <span className="rl-muted">Paused</span> : undefined}>{group.label}</Label>
             <Hint>{group.description}</Hint>
-            <div
-              aria-disabled={!masterEnabled || undefined}
-              inert={!masterEnabled || undefined}
-              style={!masterEnabled ? { opacity: 0.5, pointerEvents: 'none' } : undefined}
-            >
-              <Settings>
-                {events.map((ev) => (
-                  <Setting key={ev.key} name={ev.label} help={ev.description}>
-                    <Switch
-                      label={ev.label}
-                      on={eventPrefs[ev.key]}
-                      onChange={(on) => {
-                        if (!masterEnabled) {
-                          return;
-                        }
-                        onToggleEvent(ev.key, on);
-                      }}
-                    />
-                  </Setting>
-                ))}
-              </Settings>
-            </div>
+            <FieldRows>
+              {events.map((ev) => (
+                <FieldRow key={ev.key} name={ev.label} help={ev.description}>
+                  <Switch
+                    label={ev.label}
+                    on={eventPrefs[ev.key]}
+                    onChange={(on) => {
+                      if (!masterEnabled) {
+                        return;
+                      }
+                      onToggleEvent(ev.key, on);
+                    }}
+                  />
+                </FieldRow>
+              ))}
+            </FieldRows>
           </div>
         );
       })}

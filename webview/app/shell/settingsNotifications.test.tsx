@@ -95,6 +95,19 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     };
 
     assert.equal(switchFor('Notifications').getAttribute('aria-checked'), 'true');
+    // Approach B: the master switch leads, alone in its own card; every event is a hairline field row
+    const classed = (name: string) => container.findAll((node) => node.className.split(' ').includes(name));
+    const master = classed('gs-master');
+    assert.equal(master.length, 1, 'one master card');
+    assert.equal(master[0].findAll((node) => node.getAttribute('role') === 'switch').length, 1);
+    assert.equal(master[0].findAll((node) => node.getAttribute('aria-label') === 'Notifications').length, 1);
+    assert.equal(classed('gs-ngroup').length, 2, 'two event groups');
+    for (const group of classed('gs-ngroup')) {
+      const rows = group.findAll((node) => node.className.split(' ').includes('ps-field'));
+      assert.equal(rows.length, group.findAll((node) => node.getAttribute('role') === 'switch').length, 'each switch in its own hairline row');
+    }
+    assert.equal(classed('gs-ngroup').reduce((n, group) => n + group.findAll((node) => node.getAttribute('role') === 'switch').length, 0), NOTIFICATION_EVENTS.length);
+    assert.equal(classed('k-settings').length, 0, 'no old bordered settings group left');
     assert.equal(NOTIFICATION_EVENTS.length, 9);
     for (const ev of NOTIFICATION_EVENTS) {
       assert.ok(container.textContent.includes(ev.label), `Expected label "${ev.label}"`);
@@ -131,7 +144,9 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
 
     const disabledGroups = container.findAll((node) => node.getAttribute('aria-disabled') === 'true');
     assert.equal(disabledGroups.length, 2, 'both event groups are marked aria-disabled when master switch is off');
-    assert.ok(disabledGroups.every((group) => group.style.opacity === '0.5'));
+    assert.ok(disabledGroups.every((group) => group.className.split(' ').includes('is-off')), 'both event groups are dimmed');
+    assert.ok(disabledGroups.every((group) => !group.style.opacity), 'dimming comes from app.css, not an inline style');
+    assert.equal(switchFor('Notifications').getAttribute('aria-disabled'), null, 'the master switch itself stays usable');
     assert.ok(disabledGroups.every((group) => group.getAttribute('inert') !== null), 'both event groups are inert when master switch is off');
 
     const callsWhileOff = setCalls.length;
@@ -149,6 +164,7 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     });
     assert.equal(container.findAll((node) => node.getAttribute('aria-disabled') === 'true').length, 0);
     assert.equal(container.findAll((node) => node.getAttribute('inert') !== null).length, 0);
+    assert.equal(container.findAll((node) => node.className.split(' ').includes('is-off')).length, 0);
     await act(async () => {
       click(switchFor('Lead finished replying'));
       await flushMicrotasks();
