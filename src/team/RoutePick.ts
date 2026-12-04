@@ -78,11 +78,19 @@ export function pickRoute(question: RouteQuestion): RoutePick | undefined {
  * limit") holds back only that model; one that names none ("Weekly limit") holds back the whole tool. Only limits
  * that are current reach here (`UsageService.list`).
  */
-function blockerOf(question: RouteQuestion, route: Route): UsageLimit | undefined {
+function blockerOf(question: LimitsQuestion, route: Route): UsageLimit | undefined {
   return blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWordsOf(question, route.runner), new Set(words(route.model ?? ''))), question.switchAtPercent, question.now);
 }
 
-const runnerWordsOf = (question: RouteQuestion, runner: string) => new Set([...MODEL_WORDS, ...question.modelsOf(runner).flatMap(words)]);
+/** What telling whether an option has room needs to know. */
+export type LimitsQuestion = Pick<RouteQuestion, 'limitsOf' | 'modelsOf' | 'switchAtPercent' | 'now'>;
+
+/** Whether an option (an AI tool and a model) has room: no current limit holds it back (`blockerOf`). */
+export function hasRoom(question: LimitsQuestion, route: Route): boolean {
+  return !blockerOf(question, route);
+}
+
+const runnerWordsOf = (question: LimitsQuestion, runner: string) => new Set([...MODEL_WORDS, ...question.modelsOf(runner).flatMap(words)]);
 
 /** "Fri 5 pm", "Mon 9:30 am": when a limit starts again, in the owner's own time. */
 export function resetSaid(at: number): string {
