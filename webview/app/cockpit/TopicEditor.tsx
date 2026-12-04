@@ -2,7 +2,7 @@ import { Button, IconButton } from '../Button';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
-import { About, BarActions, Label, Panel } from '../kit';
+import { About, BarActions, Disclosure, FilterChip, Panel } from '../kit';
 import { Markdown, linksIn } from '../Markdown';
 import type { TopicEdit, TopicLink } from '../../../src/shared/contracts/knowledge';
 import { useQuery } from '../query';
@@ -92,7 +92,7 @@ export function TopicText({ text, links, act }: { text: string; links: readonly 
   // (the same map and the same function until the links are looked up again: the text is not drawn again for nothing)
   const { plain, follow } = useMemo(() => linkActions(links, { show: (rel) => acts.current.show(rel), openPath: (path) => acts.current.openPath(path), openWeb: (url) => acts.current.openWeb(url) }), [links]);
   return (
-    <div className="topic-text">
+    <div className="topic-text" style={{ minWidth: 0, maxWidth: '100%', overflowX: 'hidden', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
       <Markdown text={text} onLink={follow} plainLinks={plain} />
     </div>
   );
@@ -127,53 +127,80 @@ function TopicFile({ bridge, topic, rel, path, act }: { bridge: Bridge; topic: s
 }
 
 /**
- * A topic, read (the owner, 2026-11-29): what agents are told comes first, as it reads; what it covers and when it is
- * given are a few sentences above it. Edit turns the page into the form.
- *
- * Its files are a narrow list at the left, one row each, that scrolls by itself, with the one that is open at its
- * right (the owner, 2026-11-30: never tabs, which wrapped over many rows). A file is called by its label, decided by
- * the host in one place (`fileLabels`: its first heading, else a name from its file name), with about how many tokens
- * it is at the end of its row. A topic of one file has no list.
+ * A topic, read (Approach B · Spatial Focus): what agents are told comes first as readable markdown prose,
+ * with wrapping file pills (`FilterChip`) for multi-file topics and topic metadata tucked behind a closed
+ * "More details" disclosure. Edit turns the page into the form.
  */
-export function TopicRead({ bridge, topic, settings, used, onOpenFile, onOpenPath }: { bridge?: Bridge; topic: TopicEdit; settings: Settings; used?: number; onOpenFile(rel: string): void; /** Opens a file of the project a link points at, in Relay's viewer. */ onOpenPath?(path: string): void }) {
+export function TopicRead({ bridge, topic, settings, used, onOpenFile, onOpenPath, outOfDateNote }: { bridge?: Bridge; topic: TopicEdit; settings: Settings; used?: number; onOpenFile(rel: string): void; /** Opens a file of the project a link points at, in Relay's viewer. */ onOpenPath?(path: string): void; /** Optional plain-words explanation when the topic is out of date. */ outOfDateNote?: string }) {
   const [shown, setShown] = useState<string | undefined>();
   const file = topic.files.find((one) => one.rel === shown) ?? topic.files[0];
   const many = topic.files.length > 1;
   const act: TopicLinkActions = { show: setShown, openPath: (path) => onOpenPath?.(path), openWeb: (url) => void bridge?.host('host.openExternal', { url }) };
-  const page = file ? (
-    <div className="k-fpage">
-      <div className="k-line topic-file-line">
-        {/* (how large it is, said once: on its row when there is a list, else here) */}
-        <span className="k-hint">{many ? file.rel : `${file.rel} · about ${tokens(file.tokens)} tokens`}</span>
-        <Button size="sm" onClick={() => onOpenFile(file.rel)}>
-          Open
-        </Button>
-      </div>
-      {bridge && file.path ? <TopicFile bridge={bridge} topic={topic.name} rel={file.rel} path={file.path} act={act} /> : null}
-    </div>
-  ) : null;
+  const reviewLabel = REVIEW.find((choice) => choice.id === settings.reviewEvery)?.label ?? 'When referenced files change';
   return (
-    <>
-      <p className="topic-says">{topicSentences(topic, settings, used).join(' · ')}.</p>
-      {many && file ? (
-        <div className="k-tfiles">
-          <nav className="k-flist" aria-label="Its files">
-            <Label end="tokens">Its files</Label>
-            {topic.files.map((one) => (
-              <button type="button" key={one.rel} className="k-fitem" aria-current={one.rel === file.rel ? 'true' : undefined} title={one.rel} onClick={() => setShown(one.rel)}>
-                <span className="k-fitem-name">{one.label ?? one.rel}</span>
-                <span className="k-fitem-n" title={`about ${tokens(one.tokens)} tokens`}>
-                  {tokens(one.tokens)}
-                </span>
-              </button>
-            ))}
-          </nav>
-          {page}
+    <div className="k-stack" style={{ minWidth: 0, maxWidth: '100%' }}>
+      {outOfDateNote ? (
+        <div className="k-box k-box-needs" style={{ minWidth: 0 }}>
+          <span>{outOfDateNote}</span>
         </div>
+      ) : null}
+      {topic.files.length ? (
+        <>
+          {many ? (
+            <nav aria-label="Its files" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, minWidth: 0 }}>
+              {topic.files.map((one) => (
+                <FilterChip key={one.rel} active={one.rel === file?.rel} onClick={() => setShown(one.rel)}>
+                  {one.label ?? one.rel}
+                </FilterChip>
+              ))}
+            </nav>
+          ) : null}
+          {file ? (
+            <div className="k-fpage" style={{ minWidth: 0, maxWidth: '100%', overflowX: 'hidden', overflowWrap: 'anywhere' }}>
+              <div className="k-line topic-file-line" style={{ flexWrap: 'wrap', gap: 8, minWidth: 0 }}>
+                <span className="k-hint" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {file.rel} · about {tokens(file.tokens)} tokens
+                </span>
+                <Button onClick={() => onOpenFile(file.rel)}>
+                  Open in the viewer
+                </Button>
+              </div>
+              {bridge && file.path ? (
+                <div style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                  <TopicFile bridge={bridge} topic={topic.name} rel={file.rel} path={file.path} act={act} />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </>
       ) : (
-        (page ?? <p className="k-hint">No files yet. Edit adds one.</p>)
+        <p className="k-hint">No files yet. Edit adds one.</p>
       )}
-    </>
+      <Disclosure label="More details">
+        <dl className="k-kv">
+          <dt>Covers</dt>
+          <dd>{settings.covers.filter(Boolean).length ? settings.covers.filter(Boolean).join(', ') : 'When a task or agent names it'}</dd>
+          <dt>Audience</dt>
+          <dd>{settings.everyone ? 'Essentials given to every agent' : topic.owners.length ? `${topic.owners.join(', ')} (owner)` : 'Given on demand'}</dd>
+          <dt>Review</dt>
+          <dd>
+            {reviewLabel}
+            {settings.reviewers.length ? ` · reviewers: ${settings.reviewers.join(', ')}` : ''}
+          </dd>
+          {used !== undefined ? (
+            <>
+              <dt>Used</dt>
+              <dd>
+                {used} time{used === 1 ? '' : 's'}
+              </dd>
+            </>
+          ) : null}
+        </dl>
+        <p className="topic-says" style={{ marginTop: 6 }}>
+          {topicSentences(topic, settings, used).join(' · ')}.
+        </p>
+      </Disclosure>
+    </div>
   );
 }
 
@@ -278,6 +305,16 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing, used 
   const [settings, setSettings] = useState<Settings | undefined>();
   const inside = useContext(InsideRelay);
   const feedback = useFeedback();
+  const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 900 : false));
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const update = () => setNarrow(window.innerWidth < 900);
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
   // (read again when knowledge or the team changes; a topic no longer there says so)
   const read = useQuery(bridge, async () => {
     const answer = await bridge.host('host.knowledge.read', { name: topicName });
@@ -316,28 +353,29 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing, used 
     const file = topic.files.find((candidate) => candidate.rel === rel);
     return inside?.openFile && file?.path ? inside.openFile(file.path) : void bridge.host('host.knowledge.openFile', { name: topicName, rel });
   };
+  const standingBadge = standing?.word.split(/: | · /)[0];
+  const standingDetail = standing?.tone === 'needs' && standing.word.includes(': ') ? standing.word.slice(standing.word.indexOf(': ') + 2) : undefined;
+  const statusChip = busy ? (
+    <span className="k-chip k-chip-work">
+      <span className="k-spin" aria-hidden="true" />
+      {topic.upkeep.kind === 'deep' ? 'Being researched' : 'Being checked'}
+    </span>
+  ) : topic.upkeep.state === 'waiting' ? (
+    <span className="k-chip" title={topic.upkeep.why}>
+      {topic.upkeep.off ? 'Deep research is off' : topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Check waiting'}
+    </span>
+  ) : standing && standingBadge ? (
+    <span className={`k-chip k-chip-${standing.tone}`} title={standing.word}>
+      {standingBadge}
+    </span>
+  ) : undefined;
   return (
-    <div className="agent-editor">
+    <div className="agent-editor" style={{ minWidth: 0, maxWidth: '100%' }}>
       {/* (its name and where it stands, once, in the bar: the owner, 2026-11-29) */}
-      <PageTitle
-        after={
-          busy ? (
-            <span className="k-chip k-chip-work">
-              <span className="k-spin" aria-hidden="true" />
-              {topic.upkeep.kind === 'deep' ? 'Being researched' : 'Being checked'}
-            </span>
-          ) : topic.upkeep.state === 'waiting' ? (
-            <span className="k-chip" title={topic.upkeep.why}>
-              {topic.upkeep.off ? 'Deep research is off' : topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Check waiting'}
-            </span>
-          ) : standing ? (
-            <span className={`k-chip k-chip-${standing.tone}`}>{standing.word}</span>
-          ) : undefined
-        }
-      >
+      <PageTitle after={narrow || editing ? undefined : statusChip}>
         {settings.title || topic.name}
       </PageTitle>
-      <About where={topic.scope === 'shared' ? 'Shared by all your projects' : undefined}>{settings.description || undefined}</About>
+      <About chip={narrow && !editing ? statusChip : undefined} where={topic.scope === 'shared' ? 'Shared by all your projects' : undefined}>{settings.description || undefined}</About>
       <Feedback said={feedback.said} />
       {editing ? (
         <TopicForm
@@ -349,7 +387,15 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing, used 
           onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))}
         />
       ) : (
-        <TopicRead bridge={bridge} topic={topic} settings={settings} used={used} onOpenFile={openFile} onOpenPath={(file) => (inside?.openFile ? inside.openFile(file) : void bridge.host('host.openFile', { path: file }))} />
+        <TopicRead
+          bridge={bridge}
+          topic={topic}
+          settings={settings}
+          used={used}
+          outOfDateNote={standingDetail}
+          onOpenFile={openFile}
+          onOpenPath={(file) => (inside?.openFile ? inside.openFile(file) : void bridge.host('host.openFile', { path: file }))}
+        />
       )}
       <ActionBar>
         <BarActions
@@ -362,8 +408,8 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing, used 
     { label: 'Delete this topic', danger: true, run: () => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true)) },
                 ]
               : [
-    topic.scope === 'project' ? { label: 'Check it now', icon: 'zap', disabled: busy, title: 'An agent compares it with the code as it is now and fixes what is out of date, on a fast model. A few minutes.', run: () => refresh('quick') } : null,
-                  { label: 'Edit this topic', primary: true, run: () => setEditing(true) },
+    topic.scope === 'project' ? { label: 'Check it now', rare: narrow, icon: 'zap', disabled: busy, title: 'An agent compares it with the code as it is now and fixes what is out of date, on a fast model. A few minutes.', run: () => refresh('quick') } : null,
+                  { label: narrow ? 'Edit' : 'Edit this topic', primary: true, run: () => setEditing(true) },
     topic.scope === 'project' ? { label: 'Research in depth', rare: true, disabled: busy, title: 'An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance.', run: () => refresh('deep') } : null,
                 ]
           }

@@ -23,7 +23,7 @@ import type { ProductService } from '../../../src/shared/contracts/product';
 import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
 import { useTeam } from '../team/TeamTab';
 import { ClockProvider, useClock } from '../ui';
-import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, LogView, MilestonePage, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
+import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, MilestonePage, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { NeedPage, Num, SliceCard, SlicePage, useSlice, type SliceActions } from './Slices';
 import { About, Hint, PaneBar, SegControl, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
 import type { BoardOutcome } from './Board';
@@ -1426,7 +1426,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     (isProject && route.section === 'knowledge' && route.knowledge.view !== 'index');
   const isOver =
     (isProject && (route.section === 'chat' || route.section === 'job')) ||
-    (isProject && route.section === 'preview' && route.preview.page !== 'overview') ||
+    (isProject && route.section === 'preview' && route.preview.page === 'service') ||
     (isProject && route.section === 'knowledge' && route.knowledge.view === 'topicEdit') ||
     (route.kind === 'agents' && (route.agents.view === 'new' || route.agents.view === 'edit' || route.agents.view === 'map'));
 
@@ -1444,7 +1444,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       return;
     }
     if (route.kind === 'project') {
-      if (route.section === 'preview' && route.preview.page !== 'overview') {
+      if (route.section === 'preview' && route.preview.page === 'service') {
         navigateToRoute({ kind: 'project', projectId: route.projectId, section: 'preview', preview: { page: 'overview' } });
       } else if (route.section === 'knowledge' && route.knowledge.view === 'topicEdit') {
         navigateToRoute({ kind: 'project', projectId: route.projectId, section: 'knowledge', knowledge: { view: 'topic', name: route.knowledge.name } });
@@ -1477,6 +1477,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   };
 
   const selectedCommit = isProject && route.section === 'git' ? route.sha : undefined;
+  const activeCommit = isProject && route.section === 'git' ? (route.drawer?.kind === 'commit' ? route.drawer.hash : selectedCommit) : undefined;
   const agentShown = route.kind === 'agents' && selectedAgentName ? agents.find((candidate) => candidate.name === selectedAgentName) : undefined;
   const showAgentSide = route.kind === 'agents' && (route.agents.view === 'agent' || (route.agents.view === 'index' && !narrow)) && agentShown;
   const sideBody = chatSlice ? (
@@ -1487,13 +1488,11 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     </section>
   ) : showAgentSide ? (
     <AgentSide working={worksOn(dashboard, agentShown.name)} />
-  ) : isProject && route.section === 'git' && selectedCommit ? (
-    <CommitSide bridge={bridge} hash={selectedCommit} owner={commitOwner(selectedCommit)} />
   ) : null;
 
   const sideColumn = sideBody ? (
     <>
-      <PaneBar title={chatSlice ? 'The slice it builds' : showAgentSide ? 'What it is doing now' : 'A commit'} />
+      <PaneBar title={chatSlice ? 'The slice it builds' : 'What it is doing now'} />
       {sideBody}
     </>
   ) : null;
@@ -1505,7 +1504,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
   }, [isProject, route.kind === 'project' ? route.section : route.kind, adding?.stage]);
 
-  // Canvased routes: AllHome, Lead, Roadmap, Board; SlideOver drawer opens over any route when ?slice=, ?milestone=, ?need=, ?commit= is set
+  // Canvased routes: AllHome, Lead, Roadmap, Board; SlideOver drawer opens over any route when ?slice=, ?milestone=, ?need=, ?commit= (or legacy /git/:sha) is set
   const canvased = route.kind === 'all' || (isProject && CANVASED.includes(activeSection) && !isOver);
   const panelOf =
     route.drawer &&
@@ -1516,6 +1515,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     !(route.drawer.kind === 'need' && (route.kind === 'all' || Boolean(matchedNeedQuestion)))
       ? route.drawer
       : undefined;
+  const effectivePanel = panelOf ?? (selectedCommit ? ({ kind: 'commit', hash: selectedCommit } as const) : undefined);
 
   const renderLeadOrAll = (pid: string) => {
     if (showAdding && adding) {
@@ -1696,9 +1696,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         );
       }
       case 'preview':
-        if (route.preview.page === 'log') {
-          return <LogView bridge={bridge} />;
-        }
         return (
           <ProductPage
             bridge={bridge}
@@ -1766,14 +1763,20 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             bridge={bridge}
             git={git}
             act={gitAct}
-            selected={selectedCommit}
-            onPick={(hash) =>
-              navigateToRoute(
-                selectedCommit === hash
-                  ? { kind: 'project', projectId: pid, section: 'git' }
-                  : { kind: 'project', projectId: pid, section: 'git', sha: hash },
-              )
-            }
+            selected={activeCommit}
+            onPick={(hash) => {
+              if (activeCommit === hash) {
+                if (route.drawer?.kind === 'commit') {
+                  closeDrawer();
+                } else {
+                  navigateToRoute({ kind: 'project', projectId: pid, section: 'git' });
+                }
+              } else if (route.sha) {
+                navigateToRoute({ kind: 'project', projectId: pid, section: 'git', drawer: { kind: 'commit', hash } });
+              } else {
+                openDrawer({ kind: 'commit', hash });
+              }
+            }}
             onCommits={setGraph}
           />
         );
@@ -1808,14 +1811,19 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
   };
 
-  // Drawer body for URL-driven ?slice=..., ?milestone=..., ?need=..., ?commit=... SlideOver drawers
+  // Drawer body for URL-driven ?slice=..., ?milestone=..., ?need=..., ?commit=... (and legacy /git/:sha) SlideOver drawers
   const drawerBody = ((): ReactNode => {
-    const drawer = route.drawer;
-    if (!drawer || drawer.kind === 'file' || drawer.kind === 'earlier' || drawer.kind === 'remove' || drawer.kind === 'add') {
+    const drawer = effectivePanel;
+    if (!drawer) {
       return null;
     }
     if (drawer.kind === 'commit') {
-      return <CommitSide bridge={bridge} hash={drawer.hash} owner={commitOwner(drawer.hash)} />;
+      return (
+        <>
+          <PageTitle>Commit</PageTitle>
+          <CommitSide bridge={bridge} hash={drawer.hash} owner={commitOwner(drawer.hash)} />
+        </>
+      );
     }
     if (drawer.kind === 'slice') {
       return drawerEntry ? (
@@ -2147,12 +2155,13 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           }}
         />
       ) : null}
-      {panelOf ? (
+      {effectivePanel ? (
         <SlideOver
-          key={panelOf.kind === 'slice' ? panelOf.specPath : panelOf.kind === 'milestone' ? panelOf.id : panelOf.kind === 'commit' ? panelOf.hash : panelOf.key}
-          label={DETAIL_LABEL[panelOf.kind]}
+          key={effectivePanel.kind === 'slice' ? effectivePanel.specPath : effectivePanel.kind === 'milestone' ? effectivePanel.id : effectivePanel.kind === 'commit' ? effectivePanel.hash : effectivePanel.key}
+          label={DETAIL_LABEL[effectivePanel.kind]}
+          auto={effectivePanel.kind === 'commit'}
           footActions={narrow}
-          onClose={closeDrawer}
+          onClose={panelOf ? closeDrawer : () => (isProject && route.section === 'git' ? navigateToRoute({ kind: 'project', projectId: route.projectId, section: 'git' }) : closeDrawer())}
         >
           {(slots) => (
             <InsideRelay.Provider

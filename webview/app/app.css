@@ -205,6 +205,25 @@ select {
   background: none;
   padding: 0;
 }
+.topic-text .md pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow-x: hidden;
+}
+.topic-text .md-table {
+  overflow-x: hidden;
+  max-width: 100%;
+}
+.topic-text .md table {
+  width: 100%;
+  table-layout: fixed;
+}
+.topic-text .md th,
+.topic-text .md td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 /* A block of code with its Copy button: shown when the pointer is over the block, or the button has the keyboard */
 .md-code {
   position: relative;
@@ -4806,6 +4825,9 @@ body.vscode-high-contrast .rl-linkish {
   margin: 5px 1px 0;
   background: none;
 }
+.rl-item-one .rl-dot {
+  margin-top: 0;
+}
 .rl-dot-needs {
   background: var(--waiting);
 }
@@ -5057,6 +5079,7 @@ body.vscode-high-contrast .rl .tl-mark.say {
 /* Git: the project's branches as lines and nodes */
 .gg {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   max-width: 980px;
 }
@@ -5155,12 +5178,23 @@ body.vscode-high-contrast .gg-l1 {
 }
 .gg-ref {
   flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 1px 7px;
   border: 1px solid currentColor;
   border-radius: var(--k-r-pill);
   font-family: var(--code-font);
   font-size: var(--k-t-xs);
   white-space: nowrap;
+}
+@media (max-width: 899px) {
+  .gg-ref {
+    max-width: 96px;
+  }
+}
+.sf-mobile .gg-ref {
+  max-width: 96px;
 }
 .gg-hash {
   flex: none;
@@ -5956,20 +5990,29 @@ body.vscode-high-contrast .gg-l1 {
 /* (the services, inside their step: dot, name, port, word, and the latest line it printed) */
 .run-svcs {
   grid-column: 2 / 4;
-  display: grid;
-  grid-template-columns: 10px max-content 46px 128px minmax(0, 1fr);
-  gap: 0 10px;
+  display: flex;
+  flex-direction: column;
   margin: 6px 0 2px;
   border-top: 1px dashed var(--k-line);
   padding-top: 4px;
+  min-width: 0;
 }
 .run-svc {
-  display: contents;
+  display: grid;
+  grid-template-columns: 10px minmax(64px, 140px) 46px 116px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: center;
+  padding: 5px 4px;
+  border-radius: var(--k-r-sm);
+  min-width: 0;
   cursor: pointer;
 }
 .run-svc > * {
-  padding: 5px 0;
   min-width: 0;
+}
+.run-svc:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: -2px;
 }
 .run-svc .rl-dot {
   margin: 0;
@@ -5979,6 +6022,9 @@ body.vscode-high-contrast .gg-l1 {
   font-family: var(--k-mono);
   font-size: var(--k-t-sm);
   color: var(--k-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .run-svc-port {
   font-family: var(--k-mono);
@@ -5998,6 +6044,9 @@ body.vscode-high-contrast .gg-l1 {
   align-self: center;
   padding: 0;
 }
+.run-svc:hover {
+  background: var(--k-sel);
+}
 .run-svc:hover > * {
   color: var(--k-fg);
 }
@@ -6008,6 +6057,32 @@ body.vscode-high-contrast .gg-l1 {
   border: 1px solid var(--k-line);
   border-radius: var(--k-r-md);
   background: var(--k-raised);
+}
+@media (max-width: 899px) {
+  .run-svcs-plain {
+    padding: 6px 10px;
+  }
+  .run-svc {
+    grid-template-columns: 10px minmax(0, 1fr) auto auto;
+    gap: 2px 8px;
+    padding: 7px 4px;
+  }
+  .run-svc .run-line {
+    grid-column: 2 / -1;
+    padding-top: 2px;
+  }
+}
+.sf-mobile .run-svcs-plain {
+  padding: 6px 10px;
+}
+.sf-mobile .run-svc {
+  grid-template-columns: 10px minmax(0, 1fr) auto auto;
+  gap: 2px 8px;
+  padding: 7px 4px;
+}
+.sf-mobile .run-svc .run-line {
+  grid-column: 2 / -1;
+  padding-top: 2px;
 }
 /* (past the usual time: one line, what it still waits for) */
 .run-slow {
@@ -6965,6 +7040,21 @@ body.vscode-high-contrast .gg-l1 {
   top: calc(-1 * var(--k-s-3));
   margin: calc(-1 * var(--k-s-3)) -14px 0;
   padding-inline: 14px;
+}
+.sf-split-list > .rl-item,
+.sf-mobile-list > .rl-item {
+  background: none;
+  border-color: transparent;
+}
+.sf-split-list > .rl-item:hover,
+.sf-mobile-list > .rl-item:hover {
+  background: var(--r-hover);
+  border-color: transparent;
+}
+.sf-split-list > .rl-item[aria-current='true'],
+.sf-mobile-list > .rl-item[aria-current='true'] {
+  border-color: transparent;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 /* 64px 4-tab mobile bottom dock */

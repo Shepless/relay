@@ -4,8 +4,9 @@ import { parseRefresh, refreshDid, refreshText, whenOf } from '../../../src/shar
 import { clockOf, failedWhen, portFound, staleSaid, serviceQuiet, slowOf, slowRest, startIntro, stepTime, tookOf } from '../../../src/shared/runStart';
 import type { Bridge } from '../bridge';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Button, Code, Facts, Field, Label, Setting, Settings, StepClock, StepRow, StepRows, StepSub, Switch, TextInput } from '../kit';
+import { About, BarActions, Button, Chip, Code, Disclosure, Empty, Facts, Field, Label, Setting, Settings, StepClock, StepRow, StepRows, StepSub, Switch, Tabs, TextInput } from '../kit';
 import type { Running } from '../next/RunControl';
+import { useQuery } from '../query';
 import { useNow } from '../ui';
 import { useView } from '../views';
 import { runSaid, serviceSaid } from './model';
@@ -27,7 +28,7 @@ import { StatusDot } from './Slices';
  * `src/shared/runStart.ts`'s; a service's, `serviceSaid`. What was added lately is not listed here (the owner,
  * 2026-11-30): that is the Lead page's Done.
  */
-export type ProductPick = { page: 'overview' } | { page: 'how' } | { page: 'backups' } | { page: 'service'; name: string };
+export type ProductPick = { page: 'overview' } | { page: 'how' } | { page: 'backups' } | { page: 'log' } | { page: 'service'; name: string };
 
 /** What a page of Product can do, each one request to the host, answered with how it went. */
 export interface ProductActions {
@@ -55,13 +56,41 @@ const dayOf = (at: number) => {
 };
 const sizeOf = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${Math.round(bytes / 1e6)} MB` : bytes >= 1e3 ? `${Math.round(bytes / 1e3)} KB` : `${bytes} bytes`);
 
-/** App Preview: its one page, and the pages it opens in place (a service, the backups, how it runs). */
-export function ProductPage({ bridge, project, running, services, picked, onPick, act, now: given }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions; /** The time now (a test, a mock-up); else read every second while it starts. */ now?: number }) {
+export type ProductTab = 'overview' | 'services' | 'backups' | 'how' | 'logs';
+
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 900 : false));
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const update = () => setNarrow(window.innerWidth < 900);
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+  return narrow;
+}
+
+/** App Preview: its one page, and the pages it opens in place (a service, the backups, how it runs, its logs). */
+export function ProductPage({ bridge, project, running, services, picked, onPick, act, now: given, tab: controlledTab }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions; /** The time now (a test, a mock-up); else read every second while it starts. */ now?: number; /** Initial or controlled sub-tab for standalone views or tests. */ tab?: ProductTab }) {
+  const narrow = useNarrow();
   const view = running.view;
   // (the start's clock: read every second while it starts, and only then)
   const ticking = useNow(running.now.state === 'starting' && given === undefined, 1000);
   const now = given ?? ticking;
   const [restarting, setRestarting] = useState(false);
+  const [localTab, setLocalTab] = useState<ProductTab | null>(controlledTab ?? null);
+  useEffect(() => {
+    if (controlledTab) {
+      setLocalTab(controlledTab);
+    }
+  }, [controlledTab]);
+  useEffect(() => {
+    if (picked.page !== 'overview') {
+      setLocalTab(null);
+    }
+  }, [picked.page, picked.page === 'service' ? picked.name : '']);
   const doRestart = () => {
     if (restarting) {
       return;
@@ -86,18 +115,56 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
       </>
     );
   }
-  if (picked.page === 'service') {
-    const service = services.find((one) => one.name === picked.name);
-    return service ? <ServicePage bridge={bridge} project={project} service={service} running={running} act={act} /> : <p className="rl-muted rl-mid">That service is not running any more.</p>;
-  }
-  if (picked.page === 'backups') {
-    return <BackupsPage project={project} running={running} act={act} />;
-  }
-  if (picked.page === 'how') {
-    return <HowPage project={project} recipe={view.recipe} running={running} act={act} />;
-  }
-  // Overview: the one page (the owner, 2026-11-29): its state once, with its buttons; then its services, your data
-  // and how it runs, a short part each, whose details open in place
+  const activeTab: ProductTab =
+    picked.page === 'backups'
+      ? 'backups'
+      : picked.page === 'how'
+        ? 'how'
+        : picked.page === 'log'
+          ? 'logs'
+          : picked.page === 'service'
+            ? 'services'
+            : localTab ?? 'overview';
+  const selectTab = (next: ProductTab) => {
+    if (next === 'backups') {
+      setLocalTab(null);
+      onPick({ page: 'backups' });
+      return;
+    }
+    if (next === 'how') {
+      setLocalTab(null);
+      onPick({ page: 'how' });
+      return;
+    }
+    if (next === 'logs') {
+      setLocalTab('logs');
+      onPick({ page: 'log' });
+      return;
+    }
+    if (next === 'overview') {
+      setLocalTab(null);
+      onPick({ page: 'overview' });
+      return;
+    }
+    setLocalTab(next);
+    if (picked.page !== 'overview') {
+      onPick({ page: 'overview' });
+    }
+  };
+  const tabsBar = (
+    <Tabs<ProductTab>
+      label="App Preview"
+      value={activeTab}
+      onChange={selectTab}
+      tabs={[
+        { id: 'overview', label: 'Overview' },
+        { id: 'services', label: 'Services', n: services.length || undefined },
+        { id: 'backups', label: 'Backups' },
+        { id: 'how', label: 'How it runs' },
+        { id: 'logs', label: 'Logs' },
+      ]}
+    />
+  );
   const state = running.now.state;
   const on = state === 'running';
   const run = view.run;
@@ -105,7 +172,7 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   const start = run?.start && (state === 'starting' ? run.state === 'starting' : state === 'failed' ? !!run.start.failure : false) ? run.start : undefined;
   const failure = state === 'failed' ? start?.failure : undefined;
   // (the same word as the pill on the Project page: the one way the running state is said, `runSaid`)
-  const { word, note } = runSaid({ state, url: null, outside: on && run?.outside, goneAt: state === 'stopped' ? run?.goneAt : undefined });
+  const { word, tone, note } = runSaid({ state, url: null, outside: on && run?.outside, goneAt: state === 'stopped' ? run?.goneAt : undefined });
   // (the services that went wrong: one that finished its job is not one of them, `serviceSaid`)
   const failed = services.filter((service) => serviceSaid(service).failed);
   const backups = view.backups ?? [];
@@ -113,11 +180,14 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   const pick = (name: string) => onPick({ page: 'service', name });
   // (a failed start can leave services up: Stop stays, and says how many)
   const left = services.filter((service) => service.state === 'running' || service.state === 'starting').length;
-  const after = (): ReactNode => {
+  const barAfter = (): ReactNode => {
     if (state === 'starting' && start) {
       return (
-        <StepClock time={clockOf(now - start.beganAt)} more={start.lastGoodMs ? `last start took ${tookOf(start.lastGoodMs)}` : undefined} />
+        <StepClock time={clockOf(now - start.beganAt)} more={!narrow && start.lastGoodMs ? `last start took ${tookOf(start.lastGoodMs)}` : undefined} />
       );
+    }
+    if (narrow) {
+      return undefined;
     }
     if (failure && start) {
       return <span className="rl-muted">{failure.kind === 'port' ? dayOf(failure.at).toLowerCase() : `after ${clockOf(failure.at - start.beganAt)}`}</span>;
@@ -133,6 +203,38 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
     }
     return note ? <span className="rl-muted">{note}</span> : undefined;
   };
+  if (picked.page === 'service') {
+    const service = services.find((one) => one.name === picked.name);
+    return (
+      <>
+        {tabsBar}
+        <div className="k-line" style={{ marginTop: 8, marginBottom: 4 }}>
+          <Button variant="quiet" size="sm" icon="arrow-left" onClick={() => selectTab('services')}>
+            All services
+          </Button>
+        </div>
+        {service ? <ServicePage bridge={bridge} project={project} service={service} running={running} act={act} /> : <p className="rl-muted rl-mid">That service is not running any more.</p>}
+      </>
+    );
+  }
+  if (picked.page === 'backups') {
+    return (
+      <>
+        <PageTitle after={barAfter()}>{word}</PageTitle>
+        {tabsBar}
+        <BackupsPage project={project} running={running} act={act} embedded />
+      </>
+    );
+  }
+  if (picked.page === 'how') {
+    return (
+      <>
+        <PageTitle after={barAfter()}>{word}</PageTitle>
+        {tabsBar}
+        <HowPage project={project} recipe={view.recipe} running={running} act={act} embedded />
+      </>
+    );
+  }
   const rest = (
     <div className="run-rest">
       <Label>Your data</Label>
@@ -155,32 +257,78 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   );
   const slow = state === 'starting' && start ? slowOf(start, services, now, run?.url ?? null) : undefined;
   const intro = state === 'starting' && start ? startIntro(project, start) : undefined;
+  const address = hostOf(run?.url ?? view.recipe.url) || `${project} preview`;
+  const chipTone = tone === 'work' ? 'work' : tone === 'done' ? 'done' : tone === 'bad' ? 'bad' : undefined;
+  const showFrameTop = !(start && (state === 'starting' || failure));
+  const barActions = (
+    <ActionBar>
+      <BarActions
+        actions={[
+          on ? { label: restarting ? 'Restarting…' : 'Restart', disabled: restarting, title: 'Stops it with its stop command, then starts it again from your project', run: doRestart } : null,
+          on && run?.url ? { label: narrow ? 'Open' : 'Open in browser', primary: true, icon: 'link-external', title: narrow ? 'Open in browser' : undefined, run: () => running.open() } : null,
+          on || state === 'starting' || (failure && left)
+            ? {
+                label: 'Stop',
+                icon: 'debug-stop',
+                rare: on && !!run?.url,
+                title: failure ? `Stops the ${left} ${left === 1 ? 'service' : 'services'} this start left running` : 'Stops it with its stop command',
+                run: () => running.stop(),
+              }
+            : !failure
+              ? { label: 'Start', primary: true, icon: 'play', disabled: state === 'stopping', run: () => running.start(MAIN_TARGET) }
+              : null,
+        ]}
+      />
+    </ActionBar>
+  );
+  if (activeTab === 'services') {
+    return (
+      <>
+        <PageTitle after={barAfter()}>{word}</PageTitle>
+        {barActions}
+        {tabsBar}
+        <div className="k-stack" style={{ marginTop: 14 }}>
+          {services.length ? (
+            <div className="run-svcs run-svcs-plain">
+              <ServiceRows services={services} starting={state === 'starting'} onPick={pick} />
+            </div>
+          ) : (
+            <Empty>No services are configured or up right now.</Empty>
+          )}
+        </div>
+      </>
+    );
+  }
+  if (activeTab === 'logs') {
+    return (
+      <>
+        <PageTitle after={barAfter()}>{word}</PageTitle>
+        {barActions}
+        {tabsBar}
+        <ProductLogs bridge={bridge} />
+      </>
+    );
+  }
   return (
     <>
-      {/* (its state is the page's name, said once; beside it, where and since when, or the start's clock) */}
-      <PageTitle after={after()}>{word}</PageTitle>
-      {/* (the approved design's three, side by side while it runs: nothing of it is rare, and none hides under More) */}
-      <ActionBar>
-        {on && run?.url ? (
-          <Button icon="link-external" onClick={() => running.open()}>
-            Open in browser
-          </Button>
-        ) : null}
-        {on ? (
-          <Button disabled={restarting} title="Stops it with its stop command, then starts it again from your project" onClick={doRestart}>
-            {restarting ? 'Restarting…' : 'Restart'}
-          </Button>
-        ) : null}
-        {on || state === 'starting' || (failure && left) ? (
-          <Button icon="debug-stop" title={failure ? `Stops the ${left} ${left === 1 ? 'service' : 'services'} this start left running` : 'Stops it with its stop command'} onClick={() => running.stop()}>
-            Stop
-          </Button>
-        ) : failure ? null : (
-          <Button variant="primary" icon="play" disabled={state === 'stopping'} onClick={() => running.start(MAIN_TARGET)}>
-            Start
-          </Button>
-        )}
-      </ActionBar>
+      {/* (its state is the page's name, said once; beside it on desktop, where and since when, or the start's clock) */}
+      <PageTitle after={barAfter()}>{word}</PageTitle>
+      {barActions}
+      {tabsBar}
+      {narrow && (on || failure || note) ? (
+        <div className="k-line" style={{ flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+          <Chip tone={chipTone}>{word}</Chip>
+          {on && run?.url ? <Code>{hostOf(run.url)}</Code> : null}
+          {note ? (
+            <span className="rl-muted">{note}</span>
+          ) : on && run?.startedAt ? (
+            <span className="rl-muted">
+              since {timeOf(run.startedAt)}
+              {!run.outside && run.start?.tookMs ? ` · started in ${tookOf(run.start.tookMs)}` : ''}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {intro ? (
         <p className="run-intro">
           {intro.lead}
@@ -212,7 +360,7 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
         <section className="k-box k-box-bad">
           <h3>It did not start: {run.reason}</h3>
           <div className="k-line">
-            <BarActions actions={[{ label: 'See what it printed', run: () => running.log() }]} />
+            <BarActions actions={[{ label: 'See what it printed', run: () => selectTab('logs') }]} />
           </div>
         </section>
       ) : null}
@@ -228,6 +376,7 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
       {on && run?.start?.note && !run.outside ? <p className="rl-muted">{run.start.note}</p> : null}
       {/* (brought up to date by itself after a merge: its one quiet line, or the failure box) */}
       {on && view.refresh ? view.refresh.failure ? <RefreshFailed refresh={view.refresh} act={act} /> : <p className="rl-muted run-refreshed">{view.refresh.line}</p> : null}
+      {showFrameTop ? <LivePreviewFrame address={address} up={on && !!run?.url} onOpen={run?.url ? () => running.open() : undefined} /> : null}
       {start && (state === 'starting' || failure) ? (
         <StepRows label="The start, step by step">
           {start.steps.map((step, index) => (
@@ -243,7 +392,124 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
         </>
       ) : null}
       {rest}
+      {showFrameTop ? null : <LivePreviewFrame address={address} up={on && !!run?.url} onOpen={run?.url ? () => running.open() : undefined} />}
+      <Disclosure label="More details">
+        <dl className="k-kv">
+          <dt>Start command</dt>
+          <dd>
+            <Code>{view.recipe.start}</Code>
+          </dd>
+          <dt>Address</dt>
+          <dd>{view.recipe.url ? <Code>{view.recipe.url}</Code> : 'none'}</dd>
+          <dt>After a merge</dt>
+          <dd>{!view.recipe.refresh ? 'Handled automatically by Relay' : !view.recipe.refresh.length ? 'Reloads by itself' : `${view.recipe.refresh.length} ${view.recipe.refresh.length === 1 ? 'rule' : 'rules'}`}</dd>
+        </dl>
+      </Disclosure>
     </>
+  );
+}
+
+/** Framed browser preview card on Overview: shows host address and a calm schematic when live or idle. */
+function LivePreviewFrame({ address, up, onOpen }: { address: string; up: boolean; onOpen?(): void }) {
+  const barStyle = { width: '100%', height: 7, borderRadius: 4, background: 'var(--k-line)' };
+  return (
+    <section
+      aria-label="Live preview"
+      style={{
+        border: '1px solid var(--k-line)',
+        borderRadius: 'var(--k-r-lg)',
+        background: 'var(--k-card)',
+        overflow: 'hidden',
+        marginTop: 12,
+        marginBottom: 8,
+        maxWidth: '100%',
+      }}
+    >
+      <div
+        style={{
+          height: 30,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '0 10px',
+          background: 'var(--k-head)',
+          borderBottom: '1px solid var(--k-line)',
+          fontFamily: 'var(--r-mono)',
+          fontSize: '11px',
+          color: 'var(--k-faint)',
+          minWidth: 0,
+        }}
+      >
+        <span style={{ display: 'inline-flex', gap: 5, flex: 'none' }} aria-hidden="true">
+          <i style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--k-line-strong)', display: 'block' }} />
+          <i style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--k-line-strong)', display: 'block' }} />
+          <i style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--k-line-strong)', display: 'block' }} />
+        </span>
+        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{address}</span>
+        {up && onOpen ? (
+          <Button variant="quiet" size="sm" icon="link-external" onClick={onOpen}>
+            Open
+          </Button>
+        ) : null}
+      </div>
+      <div
+        style={{
+          padding: 14,
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
+          gap: 10,
+          background: up ? 'var(--r-bg)' : 'var(--k-card)',
+          opacity: up ? 1 : 0.6,
+        }}
+      >
+        {[60, 75, 50].map((pct, index) => (
+          <div
+            key={index}
+            style={{
+              border: '1px solid var(--k-line)',
+              borderRadius: 'var(--k-r-md)',
+              background: 'var(--k-card)',
+              padding: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 7,
+              minHeight: 54,
+            }}
+          >
+            <i style={{ ...barStyle, width: `${pct}%`, background: index === 0 && up ? 'var(--accent)' : 'var(--k-line-strong)' }} />
+            <i style={{ ...barStyle, width: '85%' }} />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** Monospace run log output with line wrapping (`pre-wrap`) so nothing scrolls sideways. */
+function ProductLogs({ bridge }: { bridge: Bridge }) {
+  const log = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.run.logText', {});
+    return answer.ok ? answer.value.log : undefined;
+  }, { tables: ['product_runs'], everyMs: 2000 }).value;
+  return (
+    <div className="k-stack" style={{ marginTop: 14, minWidth: 0 }}>
+      <Label>Log · newest last</Label>
+      <pre
+        className="rl-log"
+        aria-label="Logs"
+        style={{
+          fontFamily: 'var(--k-mono)',
+          whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
+          maxWidth: '100%',
+          overflowX: 'hidden',
+          margin: 0,
+        }}
+      >
+        {log === undefined ? 'Reading the log…' : log.trim() || 'Nothing has been printed yet.'}
+      </pre>
+    </div>
   );
 }
 
@@ -272,7 +538,20 @@ function ServiceRows({ services, starting, onPick }: { services: ProductService[
       {services.map((service) => {
         const said = serviceSaid(service);
         return (
-          <div key={service.name} className="run-svc" role="button" tabIndex={0} title="Its state and live log" onClick={() => onPick(service.name)} onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && onPick(service.name)}>
+          <div
+            key={service.name}
+            className="run-svc"
+            role="button"
+            tabIndex={0}
+            title="Its state and live log"
+            onClick={() => onPick(service.name)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onPick(service.name);
+              }
+            }}
+          >
             <StatusDot tone={said.tone} />
             <span className="run-svc-name">{service.name}</span>
             <span className="run-svc-port">{service.port ? `:${service.port}` : ''}</span>
@@ -436,7 +715,7 @@ type RecipeField = 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh';
  * command). Save goes through the engine's one check (`ProductRuns.saveRecipe`), the same as Lead's; a refusal is said
  * under its field, in one line. Saved while it runs, it offers to restart it with the new command.
  */
-export function HowPage({ project, recipe, running, act, editing: startEditing, refusedAtFirst }: { project: string; recipe: RunRecipe; running: Running; act: ProductActions; /** Opened in its edit state, with a refusal already said (a test, a mock-up). */ editing?: boolean; refusedAtFirst?: { field?: string; problem: string } }) {
+export function HowPage({ project, recipe, running, act, editing: startEditing, refusedAtFirst, embedded }: { project: string; recipe: RunRecipe; running: Running; act: ProductActions; /** Opened in its edit state, with a refusal already said (a test, a mock-up). */ editing?: boolean; refusedAtFirst?: { field?: string; problem: string }; embedded?: boolean }) {
   const draftFrom = (source: RunRecipe): Record<RecipeField, string> => ({ start: source.start, stop: source.stop, url: source.url ?? '', backup: source.backup ?? '', restore: source.restore ?? '', refresh: refreshText(source.refresh) });
   const [editing, setEditing] = useState(!!startEditing);
   const [draft, setDraft] = useState<Record<RecipeField, string>>(() => draftFrom(recipe));
@@ -472,13 +751,19 @@ export function HowPage({ project, recipe, running, act, editing: startEditing, 
   if (editing) {
     return (
       <>
-        <PageTitle>How it runs</PageTitle>
+        {embedded ? null : <PageTitle>How it runs</PageTitle>}
         <ActionBar>
           <BarActions actions={[{ label: 'Cancel', run: () => (setEditing(false), setRefused(undefined)) }, { label: 'Save', primary: true, run: save }]} />
         </ActionBar>
-        <About where={`${project} · kept in Relay’s records for this project`} heading={`How ${project} runs`}>
-          Relay checks each command before it is saved, without running it.
-        </About>
+        {embedded ? (
+          <p className="rl-muted" style={{ marginTop: 10 }}>
+            Relay checks each command before it is saved, without running it.
+          </p>
+        ) : (
+          <About where={`${project} · kept in Relay’s records for this project`} heading={`How ${project} runs`}>
+            Relay checks each command before it is saved, without running it.
+          </About>
+        )}
         <div className="k-stack">
           {fields.map(([field, name]) => (
             <Field key={field} name={name}>
@@ -496,11 +781,11 @@ export function HowPage({ project, recipe, running, act, editing: startEditing, 
   }
   return (
     <>
-      <PageTitle>How it runs</PageTitle>
+      {embedded ? null : <PageTitle>How it runs</PageTitle>}
       <ActionBar>
         <BarActions actions={[{ label: 'Change with Lead', title: 'Opens a chat with Lead: it tries new commands before saving them', run: () => running.setup() }, { label: 'Edit', run: () => (setDraft(draftFrom(recipe)), setRefused(undefined), setEditing(true), setSaved(false)) }]} />
       </ActionBar>
-      <About where={`${project} · worked out by Lead, kept in Relay’s records for this project`} heading={`How ${project} runs`} />
+      {embedded ? null : <About where={`${project} · worked out by Lead, kept in Relay’s records for this project`} heading={`How ${project} runs`} />}
       {saved && running.now.state === 'running' ? (
         <div className="k-line">
           <span className="rl-muted">Saved. The product still runs with the command before.</span>
@@ -601,7 +886,12 @@ function ServicePage({ bridge, project, service, running, act }: { bridge: Bridg
       >
         {service.name === 'app' ? 'What starting it printed · newest last' : 'Log · newest last'}
       </Label>
-      <pre ref={box} className="rl-svclog" aria-label="Log">
+      <pre
+        ref={box}
+        className="rl-svclog"
+        aria-label="Log"
+        style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%', overflowX: 'hidden' }}
+      >
         {log === undefined ? 'Reading its log…' : log.trim() || 'It has printed nothing yet.'}
       </pre>
     </>
@@ -609,7 +899,7 @@ function ServicePage({ bridge, project, service, running, act }: { bridge: Bridg
 }
 
 /** Your data › Backups: what is backed up and how, Back up now, and Restore for each of the last 10. */
-function BackupsPage({ project, running, act }: { project: string; running: Running; act: ProductActions }) {
+function BackupsPage({ project, running, act, embedded }: { project: string; running: Running; act: ProductActions; embedded?: boolean }) {
   const recipe = running.view?.recipe;
   const backups = running.view?.backups ?? [];
   const knows = !!recipe?.content?.length || !!recipe?.backup;
@@ -631,13 +921,19 @@ function BackupsPage({ project, running, act }: { project: string; running: Runn
   };
   return (
     <>
-      <PageTitle>Backups</PageTitle>
+      {embedded ? null : <PageTitle>Backups</PageTitle>}
       <ActionBar>
         <BarActions actions={[knows ? { label: backingUp ? 'Backing up…' : 'Back up now', disabled: backingUp || !!restoring, run: doBackup } : { label: 'Ask Lead where your data is', primary: true, run: () => running.setup() }]} />
       </ActionBar>
-      <About where={`${project} · your data`} heading="Backups">
-        Taken before each new piece of work reaches the running product, so a change that damages your data can be undone. The last 10 are kept.
-      </About>
+      {embedded ? (
+        <p className="rl-muted" style={{ marginTop: 10 }}>
+          Taken before each new piece of work reaches the running product, so a change that damages your data can be undone. The last 10 are kept.
+        </p>
+      ) : (
+        <About where={`${project} · your data`} heading="Backups">
+          Taken before each new piece of work reaches the running product, so a change that damages your data can be undone. The last 10 are kept.
+        </About>
+      )}
       {knows ? (
         <Facts
           rows={[

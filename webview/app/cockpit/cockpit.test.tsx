@@ -6,7 +6,7 @@ import { TurnView, type ItemActions } from '../chat/Items';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
-import { TopicForm, TopicRead, TopicText, linkActions } from './TopicEditor';
+import { TopicForm, TopicRead, TopicText, linkActions, topicSentences } from './TopicEditor';
 import { linksIn } from '../Markdown';
 import { VersionBlock, tightest } from './Subscriptions';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
@@ -60,15 +60,22 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /<input type="checkbox"\/>Coder<\/label><label class="check"><input type="checkbox" checked=""\/>Security<\/label><label class="check"><input type="checkbox" checked=""\/>Gone \(not found\)<\/label>/);
     assert.match(html, /<button type="button" class="topic-file" title="Open this file">.*<span class="file-ref">overview\.md<\/span><span class="topic-file-heading">How it works<\/span><span class="node-time">about 1\.5k tokens<\/span><\/button>.*Add a file<\/button>/);
     assert.match(renderToStaticMarkup(<TopicForm topic={{ ...topic, files: [], owners: [] }} settings={{ ...topic.settings, covers: [] }} onChange={none} onOpenFile={none} onAddFile={none} onOpenAgent={none} />), /No files yet\./);
-    // Read (the owner, 2026-11-29): a few sentences of what is set beyond the usual, then what agents are told, a file at a time; nothing to change
+    // Read (Approach B): file content first with closed More details disclosure containing topicSentences; nothing to change
+    assert.deepEqual(topicSentences(topic, topic.settings, 11), [
+      'Given for work on src/pay',
+      'Coder has it as their own',
+      'checked again every 90 days',
+      'Security and Gone must review changes to what it covers',
+      'used 11 times',
+    ]);
     const read = renderToStaticMarkup(<TopicRead topic={topic} settings={topic.settings} used={11} onOpenFile={none} />);
-    assert.doesNotMatch(read, /<input|k-select-btn|<textarea|Add a path|Add a file|k-panel/);
-    assert.match(read, /<p class="topic-says">Given for work on src\/pay · Coder has it as their own · checked again every 90 days · Security and Gone must review changes to what it covers · used 11 times\.<\/p>/);
-    assert.match(read, /overview\.md · about 1\.5k tokens.*>Open<\/button>/);
-    assert.match(renderToStaticMarkup(<TopicRead topic={{ ...topic, owners: [], files: [] }} settings={{ ...topic.settings, covers: [], reviewEvery: '', reviewers: [] }} onOpenFile={none} />), /Given when a task or an agent names it · checked again when something it points to changes\.<\/p><p class="k-hint">No files yet\. Edit adds one\.<\/p>/);
+    assert.doesNotMatch(read, /<input|k-select-btn|<textarea|Add a path|Add a file|k-panel|topic-says/);
+    assert.match(read, /overview\.md · about 1\.5k tokens.*>Open in the viewer<\/button>/);
+    assert.match(read, /aria-expanded="false">.*<span>More details<\/span><\/button>/);
+    assert.match(renderToStaticMarkup(<TopicRead topic={{ ...topic, owners: [], files: [] }} settings={{ ...topic.settings, covers: [], reviewEvery: '', reviewers: [] }} onOpenFile={none} />), /<p class="k-hint">No files yet\. Edit adds one\.<\/p>/);
   });
 
-  test('a topic of many files (the owner, 2026-11-30): a list at the left, a row a file by its label, never tabs and never a file\'s first line; its size once, on its row; the open file at its right', () => {
+  test('a topic of many files (Approach B): wrapping file pills by label, never a file\'s first line, with Open in the viewer and token count for the active file', () => {
     const upkeep = { state: 'none' as const, kind: null, why: '', since: null, sessionId: null };
     // As tiktok's "Project" topic: role files that all open with the same sentence, and are named by the host's one rule (`fileLabels`)
     const roles = ['architect', 'backend', 'frontend', 'security', 'qa', 'devops', 'designer', 'data', 'mobile', 'docs', 'release'];
@@ -76,16 +83,14 @@ suite('Cockpit and agent cards', () => {
     const files = [{ rel: 'current-state.md', heading: 'Where the project is', label: 'Current state', tokens: 1200 }, ...roles.map((role, index) => ({ rel: `role-${role}.md`, heading: opening, label: `Role: ${role}`, tokens: 254 + index }))];
     const topic: TopicEdit = { name: 'project', scope: 'project', settings: { title: 'Project', description: '', covers: [], everyone: true, reviewEvery: '', minEffort: '', reviewers: [] }, files, owners: [], agents: [], upkeep };
     const html = renderToStaticMarkup(<TopicRead topic={topic} settings={topic.settings} onOpenFile={() => undefined} />);
-    assert.doesNotMatch(html, /role="tab"|k-tabs|k-tab\b|Read \[AGENTS|\]\(|AGENTS\.md/, 'no tabs, and no file\'s first line or markdown anywhere');
-    const rows = [...html.matchAll(/<button type="button" class="k-fitem"( aria-current="true")? title="([^"]+)"><span class="k-fitem-name">([^<]+)<\/span><span class="k-fitem-n" title="about ([^"]+) tokens">([^<]+)<\/span><\/button>/g)].map((m) => [m[3], m[2], m[5], !!m[1]]);
-    assert.deepEqual(rows.slice(0, 4), [['Current state', 'current-state.md', '1.2k', true], ['Role: architect', 'role-architect.md', '254', false], ['Role: backend', 'role-backend.md', '255', false], ['Role: frontend', 'role-frontend.md', '256', false]]);
-    assert.equal(rows.length, 12);
-    assert.equal(new Set(rows.map((row) => row[0])).size, 12, 'no two rows read the same');
-    // One list, then the open file: its path and Open, with its size not said a second time
-    assert.match(html, /<div class="k-tfiles"><nav class="k-flist" aria-label="Its files"><div class="k-label"><span>Its files<\/span><span>tokens<\/span><\/div><button.*<\/nav><div class="k-fpage"><div class="k-line topic-file-line"><span class="k-hint">current-state\.md<\/span><button[^>]*>Open<\/button><\/div><\/div><\/div>$/);
-    assert.equal((html.match(/about 1\.2k tokens/g) ?? []).length, 1);
+    assert.doesNotMatch(html, /role="tab"|k-tabs|k-tab\b|Read \[AGENTS|\]\(|AGENTS\.md/, 'no file\'s first line or markdown anywhere');
+    const pills = [...html.matchAll(/<button type="button" class="k-fchip" aria-pressed="(true|false)"><span>([^<]+)<\/span><\/button>/g)].map((m) => [m[2], m[1] === 'true']);
+    assert.deepEqual(pills.slice(0, 4), [['Current state', true], ['Role: architect', false], ['Role: backend', false], ['Role: frontend', false]]);
+    assert.equal(pills.length, 12);
+    assert.equal(new Set(pills.map((pill) => pill[0])).size, 12, 'no two pills read the same');
+    assert.match(html, /current-state\.md · about 1\.2k tokens.*>Open in the viewer<\/button>/);
     // A file with no label from the host (an older one) is its path, not its first line
-    assert.match(renderToStaticMarkup(<TopicRead topic={{ ...topic, files: files.map(({ label: _label, ...file }) => file) }} settings={topic.settings} onOpenFile={() => undefined} />), /<span class="k-fitem-name">role-qa\.md<\/span>/);
+    assert.match(renderToStaticMarkup(<TopicRead topic={{ ...topic, files: files.map(({ label: _label, ...file }) => file) }} settings={topic.settings} onOpenFile={() => undefined} />), /class="k-fchip" aria-pressed="false"><span>role-qa\.md<\/span>/);
   });
 
   test('the links in a knowledge file work: another file of the topic is shown in place, a file of the project opens in the viewer, the web in the browser; one that is not there is its words with "missing"; the page itself never goes anywhere', () => {

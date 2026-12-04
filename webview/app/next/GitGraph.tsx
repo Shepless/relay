@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import type { Bridge } from '../bridge';
 import { useView } from '../views';
@@ -106,7 +106,44 @@ export function layoutGraph(commits: GitCommit[]): GraphLayout {
 const ROW = 34;
 const COL = 20;
 const LEFT = 14;
+const NARROW_PX = 900;
 const LEVEL_WORD: Record<Level, string> = { 0: 'Your branch', 1: 'A milestone', 2: 'A slice' };
+
+function useNarrow(override?: boolean): boolean {
+  const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < NARROW_PX : false));
+  useEffect(() => {
+    if (override !== undefined || typeof window === 'undefined') {
+      return;
+    }
+    const update = () => setNarrow(window.innerWidth < NARROW_PX);
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [override]);
+  return override ?? narrow;
+}
+
+function refLevel(ref: string, head?: boolean): Level {
+  if (head) {
+    return 0;
+  }
+  return ref.startsWith('slice/') ? 2 : ref.startsWith('milestone/') ? 1 : 0;
+}
+
+function branchPills(commits: GitCommit[]): { ref: string; level: Level; head: boolean }[] {
+  const seen = new Set<string>();
+  const pills: { ref: string; level: Level; head: boolean }[] = [];
+  for (const commit of commits) {
+    for (const ref of commit.refs) {
+      if (seen.has(ref)) {
+        continue;
+      }
+      seen.add(ref);
+      pills.push({ ref, level: refLevel(ref, commit.head && ref === commit.refs[0]), head: !!commit.head && ref === commit.refs[0] });
+    }
+  }
+  return pills;
+}
 
 function ago(at: number, now: number): string {
   const minutes = Math.floor(Math.max(0, now - at) / 60_000);
@@ -120,8 +157,10 @@ export function plainSubject(subject: string): string {
 }
 
 /** The project's branches as lines and nodes: each commit a node on its branch's line, merges joining the lines. */
-export function GitGraphView({ commits, now, selected, onPick }: { commits: GitCommit[]; now: number; /** The commit whose detail is shown beside the picture. */ selected?: string; onPick?(hash: string): void }) {
+export function GitGraphView({ commits, now, selected, onPick, compact }: { commits: GitCommit[]; now: number; /** The commit whose detail is shown beside the picture. */ selected?: string; onPick?(hash: string): void; /** Hides commit SHAs (used automatically on narrow viewports so commit messages stay legible). */ compact?: boolean }) {
+  const hideHash = useNarrow(compact);
   const layout = layoutGraph(commits);
+  const pills = branchPills(commits);
   const x = (col: number) => LEFT + col * COL;
   const y = (row: number) => row * ROW + ROW / 2;
   const width = LEFT + layout.cols * COL + 6;
@@ -137,8 +176,35 @@ export function GitGraphView({ commits, now, selected, onPick }: { commits: GitC
     return <p className="sp-note">Nothing has been committed in this project yet.</p>;
   }
   return (
-    <div className="gg">
-      <div className="gg-legend">
+    <div className="gg" style={{ maxWidth: '100%', overflowX: 'hidden' }}>
+      {pills.length ? (
+        <div className="k-line gg-branches" role="list" aria-label="Branches" style={{ flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+          {pills.map((pill) => (
+            <span
+              key={pill.ref}
+              role="listitem"
+              className="k-chip"
+              style={{
+                maxWidth: '100%',
+                minWidth: 0,
+                overflow: 'hidden',
+                border: '1px solid var(--k-line)',
+                background: 'var(--k-card)',
+                color: 'var(--k-fg)',
+                borderRadius: 'var(--k-r-pill)',
+                padding: '2px 10px',
+                fontWeight: 500,
+              }}
+            >
+              <i className={`gg-dot gg-l${pill.level}`} style={{ flex: 'none' }} aria-hidden="true" />
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {pill.head ? `${pill.ref} · your branch` : pill.ref}
+              </span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <div className="gg-legend" style={{ flexWrap: 'wrap' }}>
         {([0, 1, 2] as Level[]).map((level) => (
           <span key={level}>
             <i className={`gg-dot gg-l${level}`} aria-hidden="true" /> {LEVEL_WORD[level]}
@@ -162,17 +228,19 @@ export function GitGraphView({ commits, now, selected, onPick }: { commits: GitC
             <li
               key={commit.hash}
               className={`gg-row${/^Relay\b/.test(commit.subject) ? ' gg-own' : ''}${commit.merge ? ' gg-is-merge' : ''}${selected === commit.hash ? ' gg-current' : ''}${onPick ? ' gg-pick' : ''}`}
-              style={{ height: ROW }}
+              style={{ height: ROW, minWidth: 0 }}
               title={`${commit.subject}\n${commit.hash}`}
               {...(onPick ? { role: 'button', tabIndex: 0, 'aria-current': selected === commit.hash ? ('true' as const) : undefined, onClick: () => onPick(commit.hash), onKeyDown: (event) => (event.key === 'Enter' || event.key === ' ') && (event.preventDefault(), onPick(commit.hash)) } : {})}
             >
-              {commit.refs.map((ref) => (
-                <span key={ref} className={`gg-ref gg-l${ref.startsWith('slice/') ? 2 : ref.startsWith('milestone/') ? 1 : 0}`}>
-                  {ref}
-                </span>
-              ))}
+              {hideHash
+                ? null
+                : commit.refs.map((ref) => (
+                    <span key={ref} className={`gg-ref gg-l${ref.startsWith('slice/') ? 2 : ref.startsWith('milestone/') ? 1 : 0}`}>
+                      {ref}
+                    </span>
+                  ))}
               <span className="gg-subject">{plainSubject(commit.subject)}</span>
-              <code className="gg-hash">{commit.hash.slice(0, 7)}</code>
+              {hideHash ? null : <code className="gg-hash">{commit.hash.slice(0, 7)}</code>}
               <span className="gg-when">{ago(commit.at, now)}</span>
             </li>
           ))}
@@ -214,11 +282,11 @@ export function ownersOf(commits: GitCommit[], merges: { commit: string; owner: 
   return owners;
 }
 
-export function GitGraph({ bridge, now, selected, onPick, onCommits }: { bridge: Bridge; now: number; selected?: string; onPick?(hash: string): void; /** Told the commits it shows, each time they are read. */ onCommits?(commits: GitCommit[]): void }) {
+export function GitGraph({ bridge, now, selected, onPick, onCommits, compact }: { bridge: Bridge; now: number; selected?: string; onPick?(hash: string): void; /** Told the commits it shows, each time they are read. */ onCommits?(commits: GitCommit[]): void; compact?: boolean }) {
   const commits = useView<GitCommit[]>(bridge, 'gitGraph');
   // (whoever shows the branches is told the commits each time they change)
   const told = useRef(onCommits);
   told.current = onCommits;
   useEffect(() => void (commits && told.current?.(commits)), [commits]);
-  return commits ? <GitGraphView commits={commits} now={now} selected={selected} onPick={onPick} /> : <p className="sp-note">Reading the branches…</p>;
+  return commits ? <GitGraphView commits={commits} now={now} selected={selected} onPick={onPick} compact={compact} /> : <p className="sp-note">Reading the branches…</p>;
 }

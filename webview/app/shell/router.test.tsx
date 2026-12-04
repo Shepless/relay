@@ -995,7 +995,9 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     });
     assert.equal(probe.current.path, '/p/proj-1/preview/how');
     assert.equal(dom.doc.title, 'How It Runs · App Preview · Demo · Relay');
-    assert.ok(container.textContent.includes('How Demo runs'));
+    const howTab = container.findAll((n) => n.getAttribute('role') === 'tab' && n.textContent === 'How it runs')[0];
+    assert.equal(howTab?.getAttribute('aria-selected'), 'true');
+    assert.ok(container.textContent.includes('npm start'));
 
     // Invalid project ID falls back via replace to first valid project
     await act(async () => {

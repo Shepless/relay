@@ -73,9 +73,9 @@ export function leftBehind(view: GitActivityView, act: GitActions): ReactNode {
           <PanelSection title={left.filter(toDecide).length ? `Left behind · ${left.filter(toDecide).length} to decide` : 'Left behind'}>
             <div className="git-left">
               {left.map((item) => (
-                <div key={item.id} className="git-left-row">
+                <div key={item.id} className="git-left-row" style={{ minWidth: 0 }}>
                   <Mark of={toDecide(item) ? 'needs' : 'done'} />
-                  <div className="git-left-main">
+                  <div className="git-left-main" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                     <b>{item.title}</b>
                     <span className="sp-note">
                       {TIME.format(item.at)} · {item.text}
@@ -90,7 +90,7 @@ export function leftBehind(view: GitActivityView, act: GitActions): ReactNode {
                         {item.files.length > 8 ? <span className="sp-note">and {item.files.length - 8} more</span> : null}
                       </span>
                     ) : null}
-                    <span className="git-left-acts">
+                    <span className="git-left-acts" style={{ flexWrap: 'wrap' }}>
                       {item.kind === 'stash' ? (
                         <>
                           <Button variant="primary" onClick={() => act.compare(item.id)}>
@@ -122,7 +122,7 @@ export function gitLog(view: GitActivityView, now: number): ReactNode {
                   <li key={action.id} className="git-event">
                     <span className="git-when">{TIME.format(action.at)}</span>
                     <Mark of={statusOf(action)} />
-                    <span className="git-what">
+                    <span className="git-what" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                       {action.text}
                       {action.ref ? <code className="git-ref">{action.ref.length === 40 ? action.ref.slice(0, 7) : action.ref}</code> : null}
                       <span className={`k-chip git-${action.place}`}>{action.place === 'checkout' ? 'your folder' : 'job copy'}</span>
