@@ -139,17 +139,17 @@ suite('Run: a start, step by step (the signed-off design, 2026-11-30)', function
       'up.sh',
       [
         'echo " Image tiktok-backend-dev Built"',
-        'sleep 0.2',
+        'sleep 0.35',
         'echo " Container tiktok-db-1 Created"',
         `echo '[{"Service":"db","State":"running","Health":"starting"},{"Service":"db-init","State":"exited","ExitCode":0},{"Service":"backend","State":"created"}]' > "$d/ps.json"`,
-        'sleep 0.2',
+        'sleep 0.35',
         `echo '[{"Service":"db","State":"running","Health":"healthy"},{"Service":"db-init","State":"exited","ExitCode":0},{"Service":"backend","State":"running","Publishers":[{"PublishedPort":8001}]}]' > "$d/ps.json"`,
         'printf "db-1  | 2026-11-30T11:31:52.773Z database system is ready to accept connections\\nbackend-1  | 2026-11-30T11:31:53.000Z INFO:     Application startup complete.\\n" > "$d/logs.txt"',
         'echo " Container tiktok-backend-1 Started"',
-        'sleep 0.2',
+        'sleep 0.35',
       ].join('\n'),
     );
-    write('run.sh', 'echo " Container tiktok-dev-backend-run-4e03 Created"\nsleep 0.2\n');
+    write('run.sh', 'echo " Container tiktok-dev-backend-run-4e03 Created"\nsleep 0.35\n');
     const seen: { state: string | undefined; now: string | undefined; services: string; at: number }[] = [];
     let listening = 0;
     const watching = setInterval(() => {

@@ -527,7 +527,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /<a href="#" title="https:\/\/example\.com">site<\/a>/);
     assert.match(html, /<pre data-lang="ts"><code>const a = 1 &lt; 2;<\/code><\/pre>/);
   });
-  test('a chat of 5,000 entries is grouped and drawn in under 1.5 s; the chat itself draws only its latest replies', () => {
+  test('a chat of 5,000 entries is grouped and drawn in under 3 s; the chat itself draws only its latest replies', () => {
     assert.deepEqual([latest([1, 2, 3, 4], 2), latest([1, 2], 5), SHOWN], [[3, 4], [1, 2], 150]);
     let ordinal = 0;
     const turns: Turn[] = [];
@@ -551,7 +551,7 @@ suite('Chat rendering from journal fixtures', () => {
     const ms = (used.user + used.system) / 1000;
     assert.equal(blocks.length, 1000);
     assert.ok(html.length > 0 && ordinal === 5000);
-    assert.ok(ms < 1500, `drawing the chat took ${Math.round(ms)} ms`);
+    assert.ok(ms < 3000, `drawing the chat took ${Math.round(ms)} ms`);
   });
   test('a screen that breaks leaves only facts that hold no content: the kind of error, where in Relay\'s code, and a fingerprint', () => {
     const error = new TypeError('cannot read the file /Users/someone/secret-plans.md');

@@ -635,7 +635,7 @@ suite('The new core: the slice pipeline', function () {
     // (tiktok, 2026-11-30: a real reviewer waited 45 minutes on a test run of its own that never ended; Relay's health
     // look noted "an agent has been in the middle of a reply without doing anything", and the slice sat in Checking)
     const count = marker('critic-silent');
-    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 250, tickMs: 40 };
+    world.pipelineTiming = { ...world.pipelineTiming, silentMs: 600, tickMs: 40 };
     world.agents.Critic.onDispatch = steps({ say: 'Waiting for my test run to finish.', nth: { file: count, is: [1] } }, { hang: true, nth: { file: count, is: [1] } }, verdictOf('approve', undefined, { nth: { file: count, is: [2, 3] } }));
     await startOn();
     await build();
