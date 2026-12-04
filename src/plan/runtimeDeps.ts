@@ -369,7 +369,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       },
       // Which AI tool and model a new chat starts on: the agent's own, unless its usage is running
       // out (then its fallbacks, in order), or it reviews work built on the same model family
-      routeFor: (agentName, need: { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number }) => {
+      routeFor: (agentName, need: { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; step?: 'build' | 'fix' }) => {
         const asked = routeQuestion(agentName);
         if (!asked) {
           return undefined;
@@ -385,13 +385,18 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         if (usesTiers(tiers, definition, pinned(agentName, definition))) {
           const { agent: _agent, ...rest } = question;
           const asking = { ...rest, agentName };
-          const chosen = tierForStep({ agent: { name: agentName, tier: definition.tier, isDefault: definition.isDefault }, review: need.tier, round: need.round });
+          const chosen = tierForStep({ agent: { name: agentName, tier: definition.tier, isDefault: definition.isDefault }, review: need.tier, round: need.round, step: need.step });
           const firstOnTier = need.secondOpinion ? pickTierRoute(asking, tiers, chosen) : undefined;
           const onTier = pickTierRoute({ ...asking, avoid: firstOnTier && { runner: firstOnTier.runner, model: firstOnTier.model } }, tiers, chosen);
           if (onTier) {
             return { ...onTier, runnerKind: kindOf(onTier.runner) };
           }
           // (an empty pool for this tier: the agent's own model and fallbacks, as before)
+        }
+        // (the small fixes after an approval move only onto the Fast pool: with no tiers, a pinned builder or an empty
+        // pool, they carry on where the builder is)
+        if (need.step === 'fix') {
+          return undefined;
         }
         // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
         const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
@@ -466,8 +471,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         if (usesTiers(tiers, asked.definition, pinned(session.agentName, asked.definition))) {
           const { agent: _agent, ...rest } = asked.question;
           // (the pool the chat was started in is searched first: the need it was routed for is kept on it)
-          const need = session.runner?.routeNeed as { tier?: Tier; round?: number } | undefined;
-          const preferred = tierForStep({ agent: { name: session.agentName, tier: asked.definition.tier, isDefault: asked.definition.isDefault }, review: need?.tier, round: need?.round }).tier;
+          const need = session.runner?.routeNeed as { tier?: Tier; round?: number; step?: 'build' | 'fix' } | undefined;
+          const preferred = tierForStep({ agent: { name: session.agentName, tier: asked.definition.tier, isDefault: asked.definition.isDefault }, review: need?.tier, round: need?.round, step: need?.step }).tier;
           const onTier = nextTierRoute({ ...rest, agentName: session.agentName }, tiers, preferred, chosen ? { ...current, model: chosen } : current, tried);
           if (onTier) {
             return { ...onTier, runnerKind: asked.kindOf(onTier.runner) };

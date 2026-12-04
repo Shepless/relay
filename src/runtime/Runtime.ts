@@ -138,7 +138,7 @@ export interface RuntimeDeps {
   /** Where a chat runs when the owner picks another AI tool for it in its picker. */
   routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; /** The review round (1 = initial check, 2+ = re-check of prior findings). */ round?: number }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; /** The review round (1 = initial check, 2+ = re-check of prior findings). */ round?: number; /** A builder's turn: `fix` is the small fixes after an approval (the Fast tier, when the tiers are set). */ step?: 'build' | 'fix' }): SessionRoute | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
@@ -1159,6 +1159,7 @@ export class Runtime {
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
       riskRules: deps.riskRules,
       requiredReviewersFor: deps.requiredReviewersFor,
+      routeFor: deps.routeFor && ((agentName, need) => deps.routeFor?.(agentName, need)),
       fallbackFor: (session, tried) => {
         const next = deps.nextRouteFor?.(session, tried);
         if (!next || next.room === false) {

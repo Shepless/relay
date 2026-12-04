@@ -702,6 +702,79 @@ suite('The new core: the slice pipeline', function () {
     assert.match((events().find((event) => event.kind === 'agent_started' && event.data.reason === 'small') as LogEvent<'agent_started'>).data.brief ?? '', /1\. \[Small\] a\.txt:1: Name the constant\. \(from Critic\)/);
   });
 
+  suite('the small fixes after an approval, on the Fast model tier', () => {
+    const FAST = { runner: 'Fake', runnerKind: 'generic', model: 'fake-fast', why: 'Coder runs on Fake · fake-fast from the Fast tier (small fixes after an approval), at low effort.', tag: 'Fast tier', effort: 'low' };
+    const asked: Array<{ agent: string; step?: string; tier?: string }> = [];
+    const coderChats = () => runtime.orchestration.listRunDispatches(record()?.runId as string).filter((dispatch) => dispatch.agentName === 'Coder').map((dispatch) => dispatch.sessionId);
+    const brief = (reason: string) => (events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.reason === reason).at(-1) as LogEvent<'agent_started'>).data.brief ?? '';
+    const withFixes = () => {
+      world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+      world.agents.Critic.onDispatch = steps(verdictOf('approve_with_fixes', [{ text: 'Name the constant.', severity: 'small', file: 'a.txt', line: 1 }]));
+    };
+    const routing = (fast: typeof FAST | undefined) => {
+      asked.length = 0;
+      world.routeFor = (agentName, need) => {
+        const step = (need as { step?: string }).step;
+        asked.push({ agent: agentName, ...(step ? { step } : {}), ...(need.tier ? { tier: need.tier } : {}) });
+        return step === 'fix' ? fast : undefined;
+      };
+    };
+
+    test('unconfigured tiers or a pinned builder (no Fast route for a fix): the fixes go on in the builder\'s own chat, on its own route; no other turn is asked about a fix', async () => {
+      withFixes();
+      routing(undefined);
+      await startOn();
+      await build();
+      await merged();
+      const [built, fixed] = coderChats();
+      assert.equal(fixed, built, 'the same chat');
+      assert.equal(runtime.journal.getSession(fixed as string)?.runner?.route, undefined, 'on the builder\'s own route');
+      assert.doesNotMatch(brief('small'), /fresh session/);
+      assert.deepEqual(asked.filter((entry) => entry.step), [{ agent: 'Coder', step: 'fix' }], 'only the small-fix turn asks for the Fast tier');
+      assert.ok(asked.filter((entry) => entry.agent === 'Critic').every((entry) => !entry.step), 'a check is never asked as a fix');
+    });
+
+    test('the Fast route on the builder\'s own AI tool: the same chat goes on, switched to the Fast model, with the fix points in front of it', async () => {
+      world.fakeArgs = ['--options'];
+      withFixes();
+      routing(FAST);
+      await startOn();
+      await build();
+      await merged();
+      const [built, fixed] = coderChats();
+      assert.equal(fixed, built, 'the same chat');
+      const runner = runtime.journal.getSession(fixed as string)?.runner ?? {};
+      assert.deepEqual(runner.chosen, { model: 'fake-fast' });
+      assert.equal(runner.fixOn, 'fake-fast');
+      assert.match(brief('small'), /1\. \[Small\] a\.txt:1: Name the constant\./);
+      assert.doesNotMatch(brief('small'), /fresh session/);
+    });
+
+    test('the Fast route where the builder\'s chat cannot go on: a fresh chat on it, told the plan and the work so far, kept to the Fast pool; a later tests turn leaves it', async () => {
+      withFixes();
+      // (the tests fail once after the small fixes: a tests turn is never moved to Fast)
+      let run = 0;
+      tests.decide = (cwd) => (/slice/.test(cwd) && !/[\\/]merge$/.test(cwd) ? ((run += 1) === 2 ? { code: 1, tail: 'failed\n' } : { code: 0 }) : undefined);
+      routing(FAST);
+      await startOn();
+      await build();
+      await merged();
+      const [built, fixed, after] = coderChats();
+      assert.notEqual(fixed, built, 'a fresh chat');
+      const runner = runtime.journal.getSession(fixed as string)?.runner ?? {};
+      assert.deepEqual([(runner.route as typeof FAST).runner, (runner.route as typeof FAST).model], ['Fake', 'fake-fast']);
+      assert.deepEqual(runner.routeNeed, { step: 'fix' }, 'a usage limit carries it on in the Fast pool');
+      const said = brief('small');
+      assert.match(said, /1\. \[Small\] a\.txt:1: Name the constant\./);
+      assert.match(said, /You start this in a fresh session/);
+      assert.match(said, /git diff --stat/);
+      assert.deepEqual(kinds().filter((kind) => /^build/.test(kind)), ['build:build', 'build:small', 'build:tests']);
+      assert.ok(after && after !== fixed, 'the tests turn does not go on in the Fast chat');
+      assert.equal(runtime.journal.getSession(after as string)?.runner?.route, undefined, 'it is on the builder\'s own route');
+      assert.match(brief('tests'), /You start this in a fresh session/);
+    });
+  });
+
   test('changes needed twice: the builder fixes, the same reviewer looks again at its own findings, then Lead re-plans once and it is built again', async () => {
     const count = marker('critic-count');
     world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });

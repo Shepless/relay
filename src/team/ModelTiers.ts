@@ -18,14 +18,20 @@ export interface TierStep {
   review?: 'small' | 'normal' | 'ui' | 'risky';
   /** The review round (1 = the first check, 2+ = re-checking earlier findings). */
   round?: number;
+  /** What a builder's turn is: a build, or the small fixes a check approved the work with (`fix`, always Fast). */
+  step?: 'build' | 'fix';
 }
 
 /**
- * THE rule for which tier a step runs on. A Round 2+ re-check runs Fast (the small fixes an "approve_with_fixes" leaves
- * carry on in the builder's chat on its build route: running them on the Fast tier arrives with M9 Slice 7); a Risky check runs Deep; then the agent's own `tier:`; then Lead, Architect and Security run Deep; a Small
- * check runs Fast; everything else (builds, Round 1 Normal and UI checks) Standard.
+ * THE rule for which tier a step runs on. The small fixes an "approve_with_fixes" leaves (`step: 'fix'`) and a Round 2+
+ * re-check run Fast; a Risky check runs Deep; then the agent's own `tier:`; then Lead, Architect and Security run Deep;
+ * a Small check runs Fast; everything else (builds, Round 1 Normal and UI checks) Standard. (An agent pinned to its own
+ * model is not asked: `usesTiers`.)
  */
 export function tierForStep(step: TierStep): { tier: ModelTier; why: string } {
+  if (step.step === 'fix') {
+    return { tier: 'fast', why: 'small fixes after an approval' };
+  }
   const round = step.round ?? 1;
   if (round > 1) {
     return { tier: 'fast', why: `a round ${round} re-check` };

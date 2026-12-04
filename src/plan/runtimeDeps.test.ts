@@ -38,7 +38,7 @@ suite('runtimeDeps: risk rules, required reviewers, and routeFor effort/Round 2 
 
   const makeDeps = (
     runners: Record<string, { command: string; args?: string[] }>,
-    opts: { effortFollowsSize?: boolean; usage?: Array<{ runnerKind: string; label: string; usedPercent: number; resetsAt?: number | null; status?: string | null }> } = {},
+    opts: { effortFollowsSize?: boolean; usage?: Array<{ runnerKind: string; label: string; usedPercent: number; resetsAt?: number | null; status?: string | null }>; settings?: Record<string, unknown> } = {},
   ) => {
     useWorkspace({
       folders: () => [project],
@@ -57,7 +57,7 @@ suite('runtimeDeps: risk rules, required reviewers, and routeFor effort/Round 2 
         log: { info: () => undefined, warn: () => undefined },
         version: '0.0.0',
         installRoot: REPO_ROOT,
-        settings: readSettings((key) => (key === 'review.effortFollowsSize' ? (opts.effortFollowsSize ?? true) : undefined)),
+        settings: readSettings((key) => (key === 'review.effortFollowsSize' ? (opts.effortFollowsSize ?? true) : opts.settings?.[key])),
       },
       () => fakeRuntime,
     );
@@ -221,5 +221,27 @@ suite('runtimeDeps: risk rules, required reviewers, and routeFor effort/Round 2 
     const reviewerR2 = deps.routeFor?.('Reviewer', { tier: 'ui', round: 2 });
     assert.equal(reviewerR2?.runner, 'Claude Code');
     assert.equal(reviewerR2?.effort, 'low');
+  });
+
+  test('routeFor: the small fixes after an approval run on the Fast pool when the tiers are set; with none, or a pinned builder, they stay where the builder is', () => {
+    // (Coder as Relay ships it; an agent of the owner's own naming its model is pinned)
+    fs.mkdirSync(path.join(relayHome, 'agents'), { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, 'resources', 'team-defaults', 'Coder.agent.md'), path.join(relayHome, 'agents', 'Coder.agent.md'));
+    writeAgent('Pinned', { name: 'Pinned', agent: 'Claude Code', model: 'opus' });
+    const runners = { 'Claude Code': { command: 'claude' }, Antigravity: { command: 'agy' } };
+    const tiers = { 'modelTiers.fast': 'Claude Code/haiku, Antigravity/gemini-4-hydrogen', 'modelTiers.standard': 'Antigravity/gemini-4-argon', 'modelTiers.deep': 'Claude Code/fable' };
+    const on = (route: { runner: string; model?: string } | undefined) => route && [route.runner, route.model];
+
+    const deps = makeDeps(runners, { settings: tiers });
+    assert.deepEqual(on(deps.routeFor?.('Coder', { step: 'fix' })), ['Claude Code', 'haiku'], 'a fix: Fast');
+    assert.match(deps.routeFor?.('Coder', { step: 'fix' })?.why ?? '', /Fast tier \(small fixes after an approval\)/);
+    assert.deepEqual(on(deps.routeFor?.('Coder', { step: 'build' })), ['Antigravity', 'gemini-4-argon'], 'a build: Standard');
+    assert.deepEqual(on(deps.routeFor?.('Coder', {})), ['Antigravity', 'gemini-4-argon']);
+    // (quota first inside the Fast pool, as for any step)
+    const limited = makeDeps(runners, { settings: tiers, usage: [{ runnerKind: 'claude', label: 'Weekly Haiku limit', usedPercent: 100 }] });
+    assert.deepEqual(on(limited.routeFor?.('Coder', { step: 'fix' })), ['Antigravity', 'gemini-4-hydrogen']);
+    assert.equal(deps.routeFor?.('Pinned', { step: 'fix' }), undefined, 'a pinned builder keeps its own route');
+    assert.equal(makeDeps(runners).routeFor?.('Coder', { step: 'fix' }), undefined, 'no tiers: as today');
+    assert.equal(makeDeps(runners, { settings: { ...tiers, 'modelTiers.fast': '' } }).routeFor?.('Coder', { step: 'fix' }), undefined, 'an empty Fast pool: as today');
   });
 });

@@ -49,6 +49,17 @@ export function modelTiersSuite(): void {
       assert.deepEqual(tierForStep({ agent: reviewer, review: 'normal', round: 2 }), { tier: 'fast', why: 'a round 2 re-check' });
     });
 
+    test('routing: the small fixes after an approval run Fast, ahead of the agent\'s role and its own tier', () => {
+      const tierOf = (step: Parameters<typeof tierForStep>[0]) => tierForStep(step).tier;
+      assert.deepEqual(tierForStep({ agent: { name: 'Coder' }, step: 'fix' }), { tier: 'fast', why: 'small fixes after an approval' });
+      assert.equal(tierOf({ agent: { name: 'Coder' }, step: 'build' }), 'standard', 'a build stays Standard');
+      assert.equal(tierOf({ agent: { name: 'Coder', tier: 'deep' }, step: 'fix' }), 'fast', 'ahead of its own tier');
+      assert.equal(tierOf({ agent: { name: 'Architect' }, step: 'fix' }), 'fast', 'ahead of its role');
+      assert.equal(tierOf({ agent: { name: 'Coder', tier: 'deep' }, step: 'build' }), 'deep');
+      // (a pinned builder is never asked: usesTiers keeps it on its own model)
+      assert.equal(usesTiers(tiers, {}, true), false);
+    });
+
     test('routing: unset tiers and pinned agents keep their own model and fallbacks; an agent\'s own tier wins over its pin', () => {
       assert.equal(usesTiers(undefined, {}, false), false);
       assert.equal(usesTiers(tiers, {}, false), true);

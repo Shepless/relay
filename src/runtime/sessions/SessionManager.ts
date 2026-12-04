@@ -71,7 +71,7 @@ export interface SessionManagerDeps {
    */
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; round?: number }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; round?: number; /** A builder's turn: `fix` is the small fixes after an approval. */ step?: 'build' | 'fix' }): SessionRoute | undefined;
   /**
    * Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order, the
    * first option after the one it is on that has room (`tried`: options already cut off for this message, passed over).
@@ -222,6 +222,8 @@ export interface SessionRoute {
   why: string;
   /** A few words for the agent's card. */
   tag: string;
+  /** The builder's step Relay chose it for (`fix`: the small fixes after an approval), kept as the chat's route need. */
+  step?: 'build' | 'fix';
 }
 
 /** The next option for a chat a usage limit cut off: whether it is on the same AI tool, whether it has room, and what it ran out on. */
@@ -381,6 +383,8 @@ export interface OpenInput {
   secondOpinion?: boolean;
   tier?: Tier;
   round?: number;
+  /** A builder's turn: `fix` is the small fixes after an approval (the Fast tier, when the tiers are set). */
+  step?: 'build' | 'fix';
   route?: SessionRoute;
   lookOnly?: boolean;
   mayChange?: boolean;
@@ -520,12 +524,14 @@ export class SessionManager {
   private create(input: OpenInput): Session {
     // Decided once, when the chat is made: a chat that is continued later stays where it started
     // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
-    const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, round: input.round }));
-    const { differFromSession: _unused, secondOpinion: _second, tier: _tier, round: _round, route: _route, lookOnly, mayChange, folders, ...row } = input;
+    const asked = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, round: input.round, ...(input.step ? { step: input.step } : {}) };
+    const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, asked));
+    const { differFromSession: _unused, secondOpinion: _second, tier: _tier, round: _round, step: _step, route: _route, lookOnly, mayChange, folders, ...row } = input;
     const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
     if (route) {
       // (a route Relay chose is chosen again at each fresh start, for the same need: `reroute`)
-      const need = input.route ? undefined : { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, round: input.round };
+      // (a route given for a builder's step, such as the small fixes on the Fast tier, keeps that step as its need)
+      const need = input.route ? (input.route.step ? { step: input.route.step } : undefined) : asked;
       this.deps.journal.setRunnerInfo(session.id, { runner: { route, ...(need ? { routeNeed: need } : {}) } });
       this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
       this.deps.log.info('session.routed', { sessionId: session.id, agent: input.agentName, runner: route.runnerKind });
@@ -2171,7 +2177,7 @@ export class SessionManager {
   private reroute(session: Session): Session {
     const { journal } = this.deps;
     const runner = session.runner ?? {};
-    const need = runner.routeNeed as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number } | undefined;
+    const need = runner.routeNeed as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; step?: 'build' | 'fix' } | undefined;
     // (not its very first start: it was routed a moment ago, when it was made)
     if (!need || !runner.capabilities || runner.routeBy || (runner.chosen as { model?: string } | undefined)?.model || !this.deps.routeFor) {
       return session;

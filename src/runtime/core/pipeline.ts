@@ -13,6 +13,7 @@ import { higherTier, riskOf, type RiskRules, type Tier } from '../review/risk';
 import { reviewersFor, SECOND_OPINION } from '../review/verdict';
 import { cutOffByUsage } from '../sessions/limits';
 import type { SessionManager, SessionRoute } from '../sessions/SessionManager';
+import type { RunnerOption } from '../runners/RunnerAdapter';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
@@ -75,6 +76,8 @@ export interface PipelineDeps {
   planOf?(cwd: string, specPath: string): { title?: string; outcome?: string } | undefined;
   riskRules?(project: string): RiskRules;
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+  /** Where a new chat for an agent runs (the existing routing): asked with `step: 'fix'` for the small fixes after an approval, which only the Fast tier answers. */
+  routeFor?(agentName: string, need: { step?: 'build' | 'fix' }): SessionRoute | undefined;
   /** What an agent runs on next when it is out of allowance (the existing routing). */
   fallbackFor?(session: Session, tried?: { runner: string; model?: string }[]): (SessionRoute & { from?: { runner: string; model?: string } }) | undefined;
   /** How often every unfinished slice is looked at again as a safety net, how long an agent may sit idle on its step, how long before something blocked is tried again. */
@@ -1040,20 +1043,62 @@ export class Pipeline {
       this.add(at, 'agent_started', { role: 'build', step, taskId: adopted.id, agent: begun.data.builder, reason, stamp, brief: adopted.spec, ...(syncHead ? { syncHead } : {}) });
       return true;
     }
-    const said = this.buildBrief(at, reason, reason === 'clash' ? await this.clashFiles(at) : []);
-    const brief = heavy ? [said, await this.freshContext(at, reason, syncHead)].filter(Boolean).join('\n\n') : said;
     // The same chat, which has the work so far, unless it is out of allowance or its folder is gone
     const before = events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build' && !!event.data.sessionId && goOf(events).includes(event)).at(-1)?.data.sessionId;
-    const chat = before && !how.fresh && !heavy ? journal.getSession(before) : undefined;
-    const sessionId = chat && chat.agentName === begun.data.builder && (!chat.cwd || fs.existsSync(chat.cwd)) ? chat.id : undefined;
+    const warm = before && !how.fresh && !heavy ? journal.getSession(before) : undefined;
+    const usable = warm && warm.agentName === begun.data.builder && (!warm.cwd || fs.existsSync(warm.cwd)) ? warm : undefined;
+    // The small fixes after an approval run on the Fast tier when the tiers are set: in the same chat when that is on
+    // the Fast route's AI tool (its model switched there), else in a fresh chat on it told where the work stands
+    const fast = reason === 'small' && !how.route ? this.deps.routeFor?.(begun.data.builder, { step: 'fix' }) : undefined;
+    const moved = fast ? await this.onFastRoute(usable, fast) : undefined;
+    // (a chat moved to the Fast tier for small fixes is not where a later build turn goes on)
+    const chat = moved === 'fresh' || (reason !== 'small' && fixChat(usable)) ? undefined : usable;
+    const route: SessionRoute | undefined = fast && moved === 'fresh' ? { ...fast, step: 'fix' } : how.route;
+    const said = this.buildBrief(at, reason, reason === 'clash' ? await this.clashFiles(at) : []);
+    const compact = heavy || (!chat && (moved === 'fresh' || fixChat(usable)));
+    const brief = compact ? [said, await this.freshContext(at, reason, syncHead)].filter(Boolean).join('\n\n') : said;
+    const sessionId = chat?.id;
     const title = reason === 'build' ? begun.data.title : `${begun.data.title}: ${reason === 'tests' ? 'fix the failing tests' : reason === 'review' ? 'what the check asks for' : reason === 'small' ? 'the small fixes' : reason === 'nochange' ? 'nothing was changed' : reason === 'replanned' ? 'the new plan' : 'settle a clash'} (try ${n})`;
-    const started = orchestrator.startTask(run, { title, spec: brief, role: 'build', agent: begun.data.builder, sessionId, route: how.route, core: { ends: 'turn', step } });
+    const started = orchestrator.startTask(run, { title, spec: brief, role: 'build', agent: begun.data.builder, sessionId, route, core: { ends: 'turn', step } });
     if (!started.ok) {
       return this.holdToRetry(at, `Relay could not start ${begun.data.builder} on it yet (${started.detail ?? 'no reason given'}).`);
     }
     this.at('builder_started', at.sliceId);
     this.add(at, 'agent_started', { role: 'build', step, taskId: started.value.taskId, agent: begun.data.builder, reason, stamp, brief, ...(syncHead ? { syncHead } : {}) });
     return false;
+  }
+
+  /**
+   * Whether the builder's warm chat can make the small fixes on a Fast route: `same` when it already runs there, or its
+   * AI tool is the route's and takes the route's model (switched in the chat, as the owner's model pick is); `fresh`
+   * when there is no warm chat, it is on another AI tool, or that tool would not switch.
+   */
+  private async onFastRoute(chat: Session | undefined, fast: SessionRoute): Promise<'same' | 'fresh'> {
+    if (!chat || chat.runnerKind !== fast.runnerKind) {
+      return 'fresh';
+    }
+    const runner = chat.runner ?? {};
+    const on = runner.route as SessionRoute | undefined;
+    if (on && on.runner !== fast.runner) {
+      return 'fresh';
+    }
+    const model = (runner.chosen as { model?: string } | undefined)?.model ?? on?.model;
+    if (!fast.model || model === fast.model) {
+      return 'same';
+    }
+    const models = ((runner.options ?? []) as RunnerOption[]).find((option) => option.category === 'model');
+    const lower = fast.model.toLowerCase();
+    const value = models?.values.find((candidate) => candidate.id === fast.model || candidate.id.toLowerCase() === lower || candidate.label.toLowerCase() === lower);
+    if (!models || !value) {
+      return 'fresh';
+    }
+    const set = await this.deps.sessions.setOption(chat.id, models.id, value.id);
+    if (!set.ok) {
+      return 'fresh';
+    }
+    // (kept on the chat, so a later build turn does not go on in it on the Fast model)
+    this.deps.journal.setRunnerInfo(chat.id, { runner: { ...(this.deps.journal.getSession(chat.id)?.runner ?? {}), fixOn: fast.model } });
+    return 'same';
   }
 
   /** A task of the job that is this step, started before a crash that came before it was written down. */
@@ -2262,6 +2307,12 @@ const acceptanceOf = (file: string): string[] => {
     .map((line) => line.trim())
     .filter((line) => /^- /.test(line))
     .slice(0, 30);
+};
+
+/** A builder's chat Relay moved to the Fast tier for the small fixes after an approval (started there, or switched to its model). */
+const fixChat = (chat: Session | undefined): boolean => {
+  const runner = chat?.runner;
+  return !!runner && ((runner.routeNeed as { step?: string } | undefined)?.step === 'fix' || !!runner.fixOn);
 };
 
 const isInitialBuild = (reason: BuildReason): boolean => reason === 'build' || reason === 'nochange' || reason === 'replanned';
