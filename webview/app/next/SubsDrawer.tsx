@@ -1,7 +1,7 @@
 import { limitStanding, limitTone } from '../../../src/shared/limits';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Chip, Empty, Label, ListHead, Spinner } from '../kit';
+import { About, BarActions, Chip, Disclosure, Empty, KeyValue, Label, ListHead, Spinner } from '../kit';
 import { useState } from 'react';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import { LimitBar, VersionBlock, tightest, type SubscriptionActions } from '../cockpit/Subscriptions';
@@ -65,10 +65,11 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
 }
 
 /**
- * One subscription's own page: who is signed in, every allowance with when it starts again, the tiers that use it, its
- * version, its models and how it is started. Its buttons are in the page bar.
+ * One subscription's own page, in calm full-bleed sections split by hairlines: who is signed in, every allowance as a
+ * usage bar with when it starts again, and the tiers that use it. How it is started, its version and its models sit
+ * behind a closed **More details**. Its buttons are in the page bar.
  */
-export function SubPage({ sub, now: given, reading, actions }: { sub: Subscription; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; reading: boolean; actions: SubscriptionActions }) {
+export function SubPage({ sub, now: given, reading, actions, detailsOpen = false }: { sub: Subscription; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; reading: boolean; actions: SubscriptionActions; /** More details starts open (it starts closed, unless a version is being tried). */ detailsOpen?: boolean }) {
   const now = useClock(given);
   const read = Math.max(0, ...sub.limits.map((row) => row.updatedAt));
   const reached = sub.limits.filter((row) => limitStanding(row, now) === 'reached');
@@ -79,6 +80,8 @@ export function SubPage({ sub, now: given, reading, actions }: { sub: Subscripti
   // (it answers for itself: an account, usage read, or its models: it needs no signing in)
   const signedIn = !!sub.account || sub.limits.length > 0 || sub.models.length > 0;
   const [allModels, setAllModels] = useState(false);
+  // (its version said in a line; one with something to know or do says it in its own block, with its button)
+  const versionBlock = !(sub.version.kind === 'own' && !sub.version.trying && !sub.version.note);
   return (
     <>
       <PageTitle>{sub.name}</PageTitle>
@@ -101,32 +104,54 @@ export function SubPage({ sub, now: given, reading, actions }: { sub: Subscripti
           <p>{reached.map((row) => row.label).join(' and ')} used up. Below is when it starts again.</p>
         </section>
       ) : null}
-      <Label>Allowances</Label>
-      <div className="sd-limits">{sub.limits.length ? [...sub.limits].sort((a, b) => b.usedPercent - a.usedPercent).map((row) => <LimitBar key={row.label} row={row} />) : <Empty>{sub.usageSupported ? (reading ? 'Reading…' : 'Usage not read yet.') : `${sub.name} does not tell Relay how much is used.`}</Empty>}</div>
-      <Label>Runs on it</Label>
-      {/* (the tiers alone decide where agents run: a tool is used by the tiers whose models it gives) */}
-      {sub.tiers?.length ? <p>{tiersSaid(sub.tiers)}</p> : <Empty>No tier uses it. Model tiers, in Global Settings, decide what each tier runs on.</Empty>}
-      {/* (its version only when there is something to know or do: one that looks after itself says nothing) */}
-      {sub.version.kind === 'own' && !sub.version.trying && !sub.version.note ? null : <VersionBlock sub={sub} actions={actions} />}
-      <Label>Models</Label>
-      {sub.models.length ? (
-        <div className="k-line">
-          {(allModels ? sub.models : sub.models.slice(0, 4)).map((model) => (
-            <span key={model.id} className="k-chip" title={model.id}>
-              {model.label}
-            </span>
-          ))}
-          {sub.models.length > 4 ? (
-            <Button size="sm" variant="quiet" onClick={() => setAllModels(!allModels)}>
-              {allModels ? 'Show fewer' : `Show all ${sub.models.length}`}
-            </Button>
-          ) : null}
-          {/* (read when a place that shows them is opened, not on a timer: said when) */}
-          {sub.modelsReadAt ? <span className="k-hint">read {ago(sub.modelsReadAt, now)}</span> : null}
-        </div>
-      ) : (
-        <Empty>{sub.modelsState === 'reading' ? 'Asking it what models it offers…' : sub.modelsState === 'failed' ? 'It could not be asked. It may need signing in.' : 'Not read yet.'}</Empty>
-      )}
+      <section className="sd-sec">
+        <Label>Allowances</Label>
+        {/* (three columns on a desktop, its name, its bar and how full; stacked on a phone) */}
+        <div className="sd-usage">{sub.limits.length ? [...sub.limits].sort((a, b) => b.usedPercent - a.usedPercent).map((row) => <LimitBar key={row.label} row={row} />) : <Empty>{sub.usageSupported ? (reading ? 'Reading…' : 'Usage not read yet.') : `${sub.name} does not tell Relay how much is used.`}</Empty>}</div>
+      </section>
+      <section className="sd-sec">
+        <Label>Runs on it</Label>
+        {/* (the tiers alone decide where agents run: a tool is used by the tiers whose models it gives) */}
+        {sub.tiers?.length ? <p>{tiersSaid(sub.tiers)}</p> : <Empty>No tier uses it. Model tiers, in Global Settings, decide what each tier runs on.</Empty>}
+      </section>
+      <section className="sd-sec sd-details">
+        {/* (an update, a note or a version being tried is something to see: its details open by themselves; keyed so
+            another tool, or a trial starting, opens or closes them again) */}
+        <Disclosure key={`${sub.name}:${versionBlock}`} label="More details" defaultOpen={detailsOpen || versionBlock}>
+          <KeyValue
+            rows={[
+              ['Started with', <code key="command">{sub.command}</code>],
+              ...(versionBlock ? [] : [['Version', sub.version.current ?? 'Looks after itself'] as [string, string]]),
+              [
+                'Models',
+                sub.models.length ? (
+                  <div className="k-line" key="models">
+                    {(allModels ? sub.models : sub.models.slice(0, 4)).map((model) => (
+                      <span key={model.id} className="k-chip" title={model.id}>
+                        {model.label}
+                      </span>
+                    ))}
+                    {sub.models.length > 4 ? (
+                      <Button size="sm" variant="quiet" onClick={() => setAllModels(!allModels)}>
+                        {allModels ? 'Show fewer' : `Show all ${sub.models.length}`}
+                      </Button>
+                    ) : null}
+                    {/* (read when a place that shows them is opened, not on a timer: said when) */}
+                    {sub.modelsReadAt ? <span className="k-hint">read {ago(sub.modelsReadAt, now)}</span> : null}
+                  </div>
+                ) : sub.modelsState === 'reading' ? (
+                  'Asking it what models it offers…'
+                ) : sub.modelsState === 'failed' ? (
+                  'It could not be asked. It may need signing in.'
+                ) : (
+                  'Not read yet.'
+                ),
+              ],
+            ]}
+          />
+          {versionBlock ? <VersionBlock sub={sub} actions={actions} /> : null}
+        </Disclosure>
+      </section>
     </>
   );
 }

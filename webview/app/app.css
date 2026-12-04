@@ -3455,11 +3455,6 @@ button.composer-file {
   color: var(--failed);
   font-size: var(--k-t-xs);
 }
-.sd-limits {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 .sd-agents {
   display: flex;
   align-items: center;
@@ -7361,4 +7356,70 @@ body.vscode-high-contrast .gg-l1 {
 }
 .tm-about {
   margin-bottom: var(--k-s-1);
+}
+
+/* ── Global Subscriptions (Approach B): calm full-bleed sections split by hairlines, usage bars, More details ── */
+.sd-sec {
+  min-width: 0;
+  padding: var(--k-s-4) 0;
+  border-top: 1px solid var(--r-line);
+}
+.sd-sec > p {
+  margin: 0;
+}
+.sd-details {
+  padding-top: var(--k-s-2);
+}
+.sd-details .k-kv {
+  min-width: 0;
+}
+.sd-details .k-kv code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+/* (one usage bar a line: its name and when it starts again, its bar, how full, in three columns on a desktop) */
+.sd-usage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+  min-width: 0;
+}
+.sd-usage .limit {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) minmax(3ch, auto);
+  grid-template-areas: 'name bar value';
+  align-items: center;
+  gap: var(--k-s-1) var(--k-s-3);
+  margin: 0;
+  min-width: 0;
+}
+.sd-usage .limit-name {
+  grid-area: name;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sd-usage .bar {
+  grid-area: bar;
+}
+.sd-usage .limit-value {
+  grid-area: value;
+  text-align: right;
+}
+/* (on a phone: its name and how full on one line, the bar across under them; touch targets of 44px) */
+@media (max-width: 899px) {
+  .sd-usage .limit {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'name value' 'bar bar';
+  }
+  .sd-details .k-disc,
+  .sd-details .k-btn {
+    min-height: 44px;
+  }
+}
+.sf-mobile .sd-usage .limit {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'name value' 'bar bar';
+}
+.sf-mobile .sd-details .k-disc,
+.sf-mobile .sd-details .k-btn {
+  min-height: 44px;
 }

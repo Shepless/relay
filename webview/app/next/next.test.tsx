@@ -1,5 +1,7 @@
 import { limitTone } from '../../../src/shared/limits';
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { Button, IconButton } from '../Button';
 import { CommandBar, matchCommands, type Command } from './CommandBar';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -298,7 +300,7 @@ suite('The redesign: the subscriptions drawer', () => {
     // (signed in: Sign in is under More; Read usage again is plain, and there is no other way to read it again)
     assert.match(page, /^<h1 class="k-page-title">Claude Code<\/h1>.*>Sign in<\/button>.*>Remove<\/button>.*<button type="button" class="k-btn"[^>]*>.*Read usage again<\/button>/);
     assert.match(page, /<span class="k-chip k-chip-needs k-chip-lg">Nearly used up<\/span><span class="k-hint">Read 1 min ago<\/span>.*<p class="k-lede">Max plan<\/p>/);
-    assert.match(page, /Allowances.*Weekly.*Five-hour.*Runs on it<\/span><\/div><p>In the Fast and Deep tiers<\/p>.*Models.*Model 4.*Show all 6/);
+    assert.match(page, /Allowances.*Weekly.*Five-hour.*Runs on it<\/span><\/div><p>In the Fast and Deep tiers<\/p>/);
     // (the tiers say where agents run: no agent's name, and no fallback list)
     assert.doesNotMatch(page, /<span class="k-chip">(Lead|Coder)<\/span>|Falls back to it/);
     assert.deepEqual([tiersSaid(['standard']), tiersSaid(['fast', 'standard', 'deep'])], ['In the Standard tier', 'In the Fast, Standard and Deep tiers']);
@@ -308,6 +310,53 @@ suite('The redesign: the subscriptions drawer', () => {
     const used = sub('Claude Code', [{ label: 'Weekly', usedPercent: 100, status: 'rejected' }]);
     assert.equal(subStatus(used), 'prob');
     assert.match(renderToStaticMarkup(<SubPage sub={used} now={0} reading={false} actions={actions} />), /Used up<\/span>.*Weekly used up\./);
+  });
+
+  test('each part is a full-bleed hairline section, and every allowance a usage bar in its own row (three columns on a desktop, stacked on a phone)', () => {
+    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { tiers: ['standard'] })} now={0} reading={false} actions={actions} />);
+    assert.equal((page.match(/<section class="sd-sec[^"]*">/g) ?? []).length, 3);
+    assert.match(page, /<section class="sd-sec">.*Allowances.*<div class="sd-usage"><div class="limit"><span class="limit-name">Weekly<\/span><span class="limit-value">88%<\/span><span class="bar high" role="progressbar" aria-valuenow="88"[^>]*><i style="width:88%"><\/i><\/span><\/div><div class="limit"><span class="limit-name">Five-hour<\/span>/);
+    const css = fs.readFileSync(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'webview', 'app', 'app.css'), 'utf8');
+    const rule = (selector: string, from = 0) => {
+      const at = css.indexOf(`${selector} {`, from);
+      assert.ok(at >= 0, `${selector} is styled`);
+      return css.slice(at, css.indexOf('}', at));
+    };
+    const ours = css.indexOf('Global Subscriptions (Approach B)');
+    assert.match(rule('.sd-sec', ours), /border-top: 1px solid var\(--r-line\);/);
+    assert.match(rule('.sd-usage .limit', ours), /grid-template-columns: minmax\(0, 2fr\) minmax\(0, 3fr\) minmax\(3ch, auto\);[\s\S]*grid-template-areas: 'name bar value';/);
+    // (a phone: stacked, the bar under its name, and nothing wider than the screen; touch targets of 44px)
+    const phone = css.indexOf('@media (max-width: 899px)', ours);
+    assert.match(rule('.sd-usage .limit', phone), /grid-template-columns: minmax\(0, 1fr\) auto;[\s\S]*grid-template-areas: 'name value' 'bar bar';/);
+    assert.match(rule('.sf-mobile .sd-usage .limit', ours), /grid-template-areas: 'name value' 'bar bar';/);
+    assert.match(css.slice(phone), /\.sd-details \.k-disc,\s*\.sd-details \.k-btn \{\s*min-height: 44px;/);
+    assert.match(rule('.sf-mobile .sd-details .k-btn', ours), /min-height: 44px;/);
+    assert.match(rule('.sd-details .k-kv code', ours), /overflow-wrap: anywhere;/);
+    assert.doesNotMatch(css.slice(ours), /#[0-9a-fA-F]{3,8}\b|\brgba?\(|font-size: \d|border-radius: \d/, 'only k-* and r-* tokens');
+  });
+
+  test('how it is started, its version and its models are behind a closed More details; the tiers that use it stay in sight, and every action is still there', () => {
+    const models = [1, 2, 3, 4, 5, 6].map((n) => ({ id: `m${n}`, label: `Model ${n}` }));
+    const tool = sub('Claude Code', [{ label: 'Weekly', usedPercent: 20 }], { tiers: ['deep'], models, version: { kind: 'own', current: '2.3.1', available: null, trying: null, note: null } });
+    const shut = renderToStaticMarkup(<SubPage sub={tool} now={0} reading={false} actions={actions} />);
+    assert.match(shut, /<section class="sd-sec sd-details"><button type="button" class="k-disc" aria-expanded="false">.*<span>More details<\/span><\/button><\/section>/);
+    assert.match(shut, /In the Deep tier/);
+    assert.doesNotMatch(shut, /Started with|2\.3\.1|Model 1|k-kv/);
+    // (every action, in the page bar, as before)
+    assert.match(shut, />Sign in<\/button>.*>Edit how it is started<\/button>.*>Remove<\/button>.*Read usage again<\/button>/);
+    const open = renderToStaticMarkup(<SubPage sub={tool} now={0} reading={false} actions={actions} detailsOpen />);
+    assert.match(open, /aria-expanded="true">.*<dl class="k-kv">.*<dt>Started with<\/dt><dd><code>claude code<\/code><\/dd>.*<dt>Version<\/dt><dd>2\.3\.1<\/dd>.*<dt>Models<\/dt><dd>.*Model 4.*Show all 6/);
+    assert.doesNotMatch(open, /Model 5/);
+    // (an update waiting opens the details too, and the open state follows the tool and its trial: one key for each)
+    const update = sub('Claude Code', [], { version: { kind: 'tested', current: '2.3.1', available: '2.4.0', trying: null, note: null } });
+    assert.match(renderToStaticMarkup(<SubPage sub={update} now={0} reading={false} actions={actions} />), /aria-expanded="true"/);
+    // (the same tool, its trial over: closed again; the key changes with it, so the open state is not left over)
+    const idle = sub('Claude Code', [], { version: { kind: 'own', current: '2.3.1', available: null, trying: null, note: null } });
+    assert.match(renderToStaticMarkup(<SubPage sub={idle} now={0} reading={false} actions={actions} />), /aria-expanded="false"/);
+    // (a version with something to do says it in its own block, inside, and opens the details while it is tried)
+    const trying = renderToStaticMarkup(<SubPage sub={sub('Codex', [], { version: { kind: 'tested', current: '0.62', available: '0.63', trying: '0.63', note: null } })} now={0} reading={false} actions={actions} />);
+    assert.match(trying, /aria-expanded="true">.*<dt>Models<\/dt><dd>Not read yet\.<\/dd>.*Trying 0\.63…/);
+    assert.doesNotMatch(trying, /<dt>Version<\/dt>/);
   });
 
   test('a bar is plain until it fills: amber from 75%, red from 90%; one whose time to start again has passed is plain', () => {
