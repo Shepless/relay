@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { builtinHash, syncBuiltins } from '../config/Builtins';
 import { withShippedAccess } from '../config/agentWords';
 import { loadAgentDefinitions } from '../team/AgentDefinitions';
+import { defaultTierOf } from '../team/ModelTiers';
 import { buildTeam, saveAgent } from '../team/TeamModel';
 
 suite('The built-in team', () => {
@@ -316,7 +317,7 @@ suite('The built-in team', () => {
     syncBuiltins(customRes, relay);
 
     const def = loadAgentDefinitions([agents()]).definitions.get('Lead');
-    assert.equal(def?.model, 'opus');
+    assert.match(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), /model: opus/, 'the owner\'s edit is kept');
     assert.equal(def?.instructions, 'New body.');
   });
 
@@ -333,12 +334,12 @@ suite('The built-in team', () => {
     syncBuiltins(resources, relay);
     assert.equal(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), shipped);
 
-    // Frontmatter-edited pre-playbook Lead keeps custom model/effort while upgrading instructions
-    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), prePlaybook.replace('model: fable', 'model: opus'));
+    // Frontmatter-edited pre-playbook Lead keeps its custom effort while upgrading instructions
+    fs.writeFileSync(path.join(agents(), 'Lead.agent.md'), prePlaybook.replace('effort: medium', 'effort: high'));
     fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
     syncBuiltins(resources, relay);
     const upgraded = fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8');
-    assert.match(upgraded, /^model: opus$/m);
+    assert.match(upgraded, /^effort: high$/m);
     assert.match(upgraded, /app-updater\.mjs/);
 
     // Custom body edit is never clobbered
@@ -347,5 +348,78 @@ suite('The built-in team', () => {
     fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
     syncBuiltins(resources, relay);
     assert.equal(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), custom);
+  });
+
+  test('the shipped team names no AI tool, model, fallbacks or tier; each agent resolves to its tier by its role', () => {
+    const defaults = path.join(resources, 'team-defaults');
+    for (const name of fs.readdirSync(defaults)) {
+      const front = fs.readFileSync(path.join(defaults, name), 'utf8').split(/\r?\n---/)[0];
+      assert.doesNotMatch(front, /^(agent|model|fallbacks|tier)\s*:/m, `${name} still names one`);
+    }
+    const { definitions, errors } = loadAgentDefinitions([defaults]);
+    assert.deepEqual(errors, []);
+    const tiers = Object.fromEntries([...definitions.values()].map((definition) => [definition.name, defaultTierOf(definition)]));
+    assert.deepEqual(tiers, {
+      Architect: 'deep', Coder: 'standard', Lead: 'deep', Researcher: 'deep', Reviewer: 'standard', Security: 'deep', UIDesigner: 'standard', Writer: 'standard',
+    });
+  });
+
+  test('an untouched copy of the version that named a tool, model and fallbacks is replaced by the trimmed one, for every shipped agent; an edited copy is left alone', () => {
+    const defaults = path.join(resources, 'team-defaults');
+    // (the lines each shipped file lost: put back in front of its effort, where they were)
+    const lost: Record<string, string> = {
+      Architect: 'agent: Claude Code\nmodel: fable\neffort: high\nfallbacks: [Antigravity/gemini-4-carbon, Claude Code/opus]\n',
+      Coder: 'agent: Claude Code\nmodel: opus\neffort: medium\nfallbacks: [Antigravity/gemini-4-argon, Antigravity/gemini-4-carbon]\n',
+      Lead: 'agent: Claude Code\nmodel: fable\neffort: medium\nfallbacks: [Antigravity/gemini-4-argon, Claude Code/opus]\n',
+      Researcher: 'agent: Antigravity\nmodel: gemini-4-carbon\neffort: medium\nfallbacks: [Claude Code/fable, Antigravity/gemini-4-argon]\n',
+      Reviewer: 'agent: Antigravity\nmodel: gemini-4-carbon\neffort: high\nfallbacks: [Claude Code/opus, Antigravity/gemini-4-argon]\n',
+      Security: 'agent: Antigravity\nmodel: gemini-4-carbon\neffort: high\nfallbacks: [Claude Code/opus, Antigravity/gemini-4-argon]\n',
+      UIDesigner: 'agent: Claude Code\nmodel: fable\neffort: medium\nfallbacks: [Antigravity/gemini-4-hydrogen, Antigravity/gemini-4-argon]\n',
+      Writer: 'agent: Claude Code\nmodel: opus\neffort: medium\nfallbacks: [Antigravity/gemini-4-argon, Claude Code/sonnet]\n',
+    };
+    // (the two whose instructions changed too: the words that were taken out are put back)
+    const bodyBefore: Record<string, (text: string) => string> = {
+      Security: (text) => text
+        .replace('4. When given a quick question', '4. Note on model routing: keep fallbacks on unlocked defensive-capable models (`Claude Code/opus` or `Antigravity/gemini-4-argon`); avoid routing security audits to safety-throttled planner tiers that block legitimate defensive inspection.\n5. When given a quick question')
+        .replace('\n5. When you check a change', '\n6. When you check a change'),
+      UIDesigner: (text) => text.replace('when the model you run on can watch video', 'when running on a multimodal video-capable fallback'),
+    };
+    const shipped = (name: string) => fs.readFileSync(path.join(defaults, `${name}.agent.md`), 'utf8');
+    const before = (name: string) => (bodyBefore[name] ?? ((text: string) => text))(shipped(name).replace(/^effort: [^\n]*\n/m, lost[name]));
+    const names = fs.readdirSync(defaults).map((file) => file.replace(/\.agent\.md$/, ''));
+    assert.deepEqual(Object.keys(lost).sort(), names.sort());
+    for (const name of names) {
+      assert.notEqual(before(name), shipped(name), `${name}: the old copy differs from the shipped one`);
+    }
+    // (no manifest: only the shipped versions' hashes say the copy was never edited)
+    fs.mkdirSync(agents(), { recursive: true });
+    for (const name of names) {
+      fs.writeFileSync(path.join(agents(), `${name}.agent.md`), before(name));
+    }
+    syncBuiltins(resources, relay);
+    for (const name of names) {
+      assert.equal(fs.readFileSync(path.join(agents(), `${name}.agent.md`), 'utf8'), shipped(name), `${name}: an untouched old copy is replaced`);
+    }
+    // An old copy whose front matter was edited keeps it, and its untouched instructions are brought up to date
+    for (const name of ['Security', 'UIDesigner']) {
+      fs.writeFileSync(path.join(agents(), `${name}.agent.md`), before(name).replace(/^effort: [^\n]*$/m, 'effort: low'));
+    }
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    for (const name of ['Security', 'UIDesigner']) {
+      const kept = fs.readFileSync(path.join(agents(), `${name}.agent.md`), 'utf8');
+      assert.match(kept, /^effort: low$/m, `${name}: its front matter is kept`);
+      assert.equal(kept.slice(kept.indexOf('\n---', 4)), shipped(name).slice(shipped(name).indexOf('\n---', 4)), `${name}: its instructions are the shipped ones`);
+    }
+    // An edited copy is left alone, its old lines ignored on read
+    const edited = before('Security').replace('You are the Security specialist.', 'You are my security specialist.');
+    fs.writeFileSync(path.join(agents(), 'Security.agent.md'), edited);
+    fs.rmSync(path.join(relay, '.builtins.json'), { force: true });
+    syncBuiltins(resources, relay);
+    assert.equal(fs.readFileSync(path.join(agents(), 'Security.agent.md'), 'utf8'), edited);
+    const { definitions, errors } = loadAgentDefinitions([agents()]);
+    assert.deepEqual(errors, []);
+    assert.equal(definitions.get('Security')?.effort, 'high');
+    assert.deepEqual(['agent', 'model', 'fallbacks'].filter((key) => key in (definitions.get('Security') ?? {})), []);
   });
 });

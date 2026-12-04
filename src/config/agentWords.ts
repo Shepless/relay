@@ -54,7 +54,7 @@ export function correctAgentFiles(folder: string): string[] {
 /**
  * The front matter of an installed built-in agent, with the access level the shipped one sets when the installed one
  * sets none (`read-only:` or `access:`). An installed file whose front matter was edited is never given the shipped
- * front matter whole (the owner's runner, model and fallbacks are theirs), so a level added to a built-in later never
+ * front matter whole (the owner's effort, or an older file's AI tool, model and fallbacks, are theirs), so a level added to a built-in later never
  * reached it (the audit's finding 13: the installed Researcher had no `read-only: true`). A level the owner chose is
  * written as `access:`, so a file with neither never had one chosen. Undefined when nothing is to be added.
  */

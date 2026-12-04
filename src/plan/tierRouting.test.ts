@@ -7,6 +7,7 @@ import type { Runtime } from '../runtime/Runtime';
 import type { Session } from '../shared/contracts/journal';
 import { readSettings } from '../shared/settings';
 import { agentFileText, parseAgentDefinition } from '../team/AgentDefinitions';
+import { defaultTierOf } from '../team/ModelTiers';
 import { buildTeam, readAgentForEdit, saveAgent } from '../team/TeamModel';
 import { useWorkspace } from '../utils/Workspace';
 import { runtimeDeps } from './runtimeDeps';
@@ -190,31 +191,34 @@ suite('Routing runs on the tiers alone: agent files and the AI tool a chat start
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  test('agents: an optional tier beside the agent\'s own model and fallbacks, parsed, inherited and written back', () => {
+  test('agents: an optional tier, parsed and written back; an older file\'s tool, model and fallbacks load and are ignored', () => {
     const plain = parseAgentDefinition('---\nname: Coder\nagent: Claude Code\nmodel: opus\nfallbacks: [Antigravity/gemini-4-argon]\n---\nBuild.', 'Coder.agent.md');
-    assert.ok(typeof plain !== 'string');
-    assert.deepEqual([plain.tier, plain.model, plain.fallbacks], [undefined, 'opus', ['Antigravity/gemini-4-argon']]);
+    assert.ok(typeof plain !== 'string', String(plain));
+    assert.equal(plain.tier, undefined);
+    assert.deepEqual(['agent', 'model', 'fallbacks'].filter((key) => key in plain), [], 'the old lines are not read');
+    assert.equal(defaultTierOf(plain), 'standard');
     const tiered = parseAgentDefinition('---\nname: Scout\nagent: Claude Code\ntier: Deep\n---\nLook.', 'Scout.agent.md');
     assert.ok(typeof tiered !== 'string');
     assert.equal(tiered.tier, 'deep');
     const wrong = parseAgentDefinition('---\nname: Scout\nagent: Claude Code\ntier: turbo\n---\nLook.', 'Scout.agent.md');
     assert.ok(typeof wrong !== 'string');
     assert.equal(wrong.tier, undefined);
-    assert.match(agentFileText({ name: 'Scout', agent: 'Claude Code', model: 'opus', tier: 'fast', handoffs: ['Coder'] }, 'Look.'), /^---\nname: Scout\nagent: Claude Code\nmodel: opus\ntier: fast\nhandoffs: \[Coder\]\n---/);
+    assert.match(agentFileText({ name: 'Scout', tier: 'fast', handoffs: ['Coder'] }, 'Look.'), /^---\nname: Scout\ntier: fast\nhandoffs: \[Coder\]\n---/);
   });
 
-  test('an agent file without agent: loads; its base tool is the file\'s when set up, else the first set up', () => {
+  test('every agent\'s base tool is the first set up, whatever an older file names', () => {
     const bare = parseAgentDefinition('---\nname: Scout\ntier: deep\n---\nLook.', 'Scout.agent.md');
     assert.ok(typeof bare !== 'string', String(bare));
-    assert.deepEqual([bare.name, bare.agent, bare.tier], ['Scout', '', 'deep']);
+    assert.deepEqual([bare.name, bare.tier], ['Scout', 'deep']);
     makeDeps();
     writeAgent('Scout', '---\nname: Scout\n---\nLook.\n');
     writeAgent('Other', '---\nname: Other\nagent: Antigravity\n---\nLook.\n');
     writeAgent('Gone', '---\nname: Gone\nagent: Codex\n---\nLook.\n');
     const configs = getAgentConfigs();
-    assert.deepEqual([configs.Scout?.definition?.agent, configs.Scout?.command], ['Claude Code', 'claude'], 'no agent: the first set up');
-    assert.deepEqual([configs.Other?.definition?.agent, configs.Other?.command], ['Antigravity', 'agy'], 'its own, set up');
-    assert.deepEqual([configs.Gone?.definition?.agent, configs.Gone?.command], ['Claude Code', 'claude'], 'its own, not set up: the first set up');
+    assert.deepEqual([configs.Scout?.runner, configs.Scout?.command], ['Claude Code', 'claude'], 'no agent: the first set up');
+    assert.deepEqual([configs.Other?.runner, configs.Other?.command], ['Claude Code', 'claude'], 'an old agent: line is ignored');
+    assert.deepEqual([configs.Gone?.runner, configs.Gone?.command], ['Claude Code', 'claude'], 'an old agent: line naming no tool set up is ignored');
+    assert.deepEqual([configs['Other@Antigravity']?.runner, configs['Other@Antigravity']?.command], ['Antigravity', 'agy'], 'its copy on another tool');
   });
 
   test('a chat with no recorded route starts on the tool of its runnerKind, else its tier\'s home route; a routed one on its route', () => {

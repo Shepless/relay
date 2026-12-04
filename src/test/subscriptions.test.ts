@@ -6,10 +6,6 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
   const facts: SubscriptionFacts = {
     runners: { 'Claude Code': { command: 'npx', args: ['@agentclientprotocol/claude-agent-acp@latest'] }, Antigravity: { command: 'agy', args: ['acp'] }, Mine: { command: 'my-agent' } },
     kindOf: (runner) => ({ 'Claude Code': 'claude', Antigravity: 'antigravity' })[runner] ?? 'generic',
-    agents: [
-      { name: 'Lead', agent: 'Claude Code', model: 'fable', fallbacks: ['Antigravity/gemini-4-argon', 'Claude Code/opus'] },
-      { name: 'Reviewer', agent: 'Antigravity', model: 'gemini-4-carbon', fallbacks: ['sonnet-ish', 'Claude Code/opus'] },
-    ],
     sessions: [
       { runnerKind: 'claude', working: false, options: [{ category: 'model', values: [{ id: 'old', label: 'Old' }] }] },
       { runnerKind: 'claude', working: true, options: [{ category: 'model', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] }, { category: 'effort', values: [{ id: 'low', label: 'Low' }, { id: 'max', label: 'Max' }] }, { category: 'permission_mode', values: [{ id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan' }] }] },
@@ -97,12 +93,12 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
     assert.deepStrictEqual(buildSubscriptions(facts).map((sub) => [sub.name, sub.account?.email ?? null, sub.account?.plan ?? null]), [['Claude Code', 'someone@example.com', 'Max'], ['Antigravity', null, null], ['Mine', null, null]]);
   });
 
-  test('the editor\'s choices are what the tool last offered, plus the models the team already names', () => {
-    const catalogs = runnerCatalogs(facts);
-    // Offered by the tool, newest chat that reported any; "opus" is not added twice
-    assert.deepStrictEqual(catalogs['Claude Code'], { models: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'max'], modes: ['auto', 'plan'] });
-    // Never started: the models the team's files name, and the usual efforts
-    assert.deepStrictEqual(catalogs.Antigravity, { models: [{ id: 'gemini-4-argon', label: 'gemini-4-argon' }, { id: 'gemini-4-carbon', label: 'gemini-4-carbon' }, { id: 'sonnet-ish', label: 'sonnet-ish' }], efforts: ['low', 'medium', 'high'], modes: [] });
+  test('the editor\'s choices are what the tool last offered, plus the models the tiers\' pools already name', () => {
+    const catalogs = runnerCatalogs({ ...facts, tierPools: { fast: ['Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'], standard: ['Antigravity/gemini-4-argon', 'Claude Code/opus'], deep: ['Claude Code/fable', 'Antigravity/gemini-4-argon'] } });
+    // Offered by the tool, newest chat that reported any; "opus" and "fable" are not added twice, "haiku" from its pool is
+    assert.deepStrictEqual(catalogs['Claude Code'], { models: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }, { id: 'haiku', label: 'haiku' }], efforts: ['low', 'max'], modes: ['auto', 'plan'] });
+    // Never started: the models its pools name (each once), and the usual efforts
+    assert.deepStrictEqual(catalogs.Antigravity, { models: [{ id: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen' }, { id: 'gemini-4-argon', label: 'gemini-4-argon' }], efforts: ['low', 'medium', 'high'], modes: [] });
     assert.deepStrictEqual(catalogs.Mine, { models: [], efforts: ['low', 'medium', 'high'], modes: [] });
   });
 });

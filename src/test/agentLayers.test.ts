@@ -72,7 +72,6 @@ suite('Agent layers', () => {
     try {
       const q = loaded.definitions.get('Quant-Reviewer')!;
       assert.strictEqual(q.readOnly, true);
-      assert.strictEqual(q.agent, 'Antigravity');
       assert.strictEqual(q.scope, 'shared');
       assert.strictEqual(q.instructions, 'You review.\n\nCheck for look-ahead leakage.');
       assert.ok(!loaded.definitions.has('Broken'));

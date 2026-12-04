@@ -1,5 +1,4 @@
 import { workingFolder } from '../runtime/processes/workingFolder';
-import { getAgentDefinitions } from '../config/AgentConfig';
 import { fetchRegistry } from '../config/RegistryClient';
 import { signInCli } from '../config/RunnerKind';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
@@ -67,7 +66,6 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
     return {
       runners: set,
       kindOf: (runner) => runnerKindOfCommand(set[runner]?.command ?? '', set[runner]?.args ?? []),
-      agents: [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf),
       tierPools: tierPools(),
       sessions: sessions.map((session) => ({
         runnerKind: session.runnerKind,
@@ -252,10 +250,7 @@ export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () =>
       if (!set[name]) {
         return;
       }
-      // (with no tier pool set up, agents still run on their own AI tool: the old warning stands until the legacy path goes)
-      const pools = tierPools();
-      const users = pools ? [] : [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf && definition.agent === name).map((definition) => definition.name);
-      const detail = pools ? removalDetail(tiersUsing({ tierPools: pools }, name)) : users.length ? `${users.join(', ')} ${users.length === 1 ? 'runs' : 'run'} on it and will not start until ${users.length === 1 ? 'it is' : 'they are'} moved to another AI tool.` : 'No agent runs on it.';
+      const detail = removalDetail(tiersUsing({ tierPools: tierPools() ?? {} }, name));
       if (asked || (await env.confirm({ message: `Remove the subscription "${name}"?`, detail, action: 'Remove' }))) {
         delete set[name];
         await save(set);

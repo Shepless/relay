@@ -2,10 +2,7 @@
 name: Architect
 description: Designs system boundaries, interfaces, data flow and technical specs before code is written
 icon: layers
-agent: Claude Code
-model: fable
 effort: high
-fallbacks: [Antigravity/gemini-4-carbon, Claude Code/opus]
 read-only: true
 native-subagents: false
 ---

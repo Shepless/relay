@@ -19,6 +19,8 @@ export interface AgentConfigEntry {
   displayName?: string;
   /** Set when the entry comes from a `*.agent.md` file (see AgentDefinitions). */
   definition?: AgentDefinition;
+  /** An agent's entry: the AI tool (`relay.agents` entry) it is started through; its base copy's is the first set up. */
+  runner?: string;
 }
 
 const reportedErrors = new Set<string>();
@@ -56,7 +58,7 @@ export function getAgentDefinitions(): Map<string, AgentDefinition> {
 
 /**
  * Read agent configurations from VS Code settings, plus one entry per agent
- * file, which runs its `agent:` entry's command when that tool is set up, else the first tool set up.
+ * file, which runs the first AI tool set up (the model tiers decide where each step runs).
  * Returns a map of agent name → config.
  */
 export function getAgentConfigs(): Record<string, AgentConfigEntry> {
@@ -76,14 +78,14 @@ function buildAgentConfigs(definitions: Map<string, AgentDefinition>): Record<st
   // (the AI tools set up, before any agent joins the list)
   const tools = Object.keys(agents).filter(name => !agents[name].definition);
   const toolConfigs = Object.fromEntries(tools.map(name => [name, agents[name]]));
+  // Every agent's base tool is the first set up: the model tiers decide where it runs
+  const tool = tools[0];
   for (const def of definitions.values()) {
-    // Its base tool: the file's when it is set up, else the first set up (the model tiers decide where it runs)
-    const tool = def.agent && tools.includes(def.agent) ? def.agent : tools[0];
     if (!tool) {
       reportOnce(`${def.file}: no AI tool is set up in relay.agents to run "${def.name}"`);
       continue;
     }
-    agents[def.name] = { ...toolConfigs[tool], displayName: def.name, definition: tool === def.agent ? def : { ...def, agent: tool } };
+    agents[def.name] = { ...toolConfigs[tool], displayName: def.name, definition: def, runner: tool };
   }
   // Hidden copies of each agent on the other runners (`Reviewer@Claude Code`): a chat
   // that picks a model only another runner offers runs the agent through that runner
@@ -92,10 +94,10 @@ function buildAgentConfigs(definitions: Map<string, AgentDefinition>): Record<st
   const added = Object.values(agents).flatMap(c => (c.definition && !c.definition.variantOf ? [c.definition] : []));
   for (const def of added) {
     for (const [runner, base] of runners) {
-      if (runner === def.agent) { continue; }
+      if (runner === tool) { continue; }
       agents[variantName(def.name, runner)] = {
-        ...base, displayName: def.name,
-        definition: { ...def, agent: runner, model: undefined, effort: undefined, fallbacks: [], tier: undefined, isDefault: false, variantOf: def.name },
+        ...base, displayName: def.name, runner,
+        definition: { ...def, effort: undefined, tier: undefined, isDefault: false, variantOf: def.name },
       };
     }
   }

@@ -10,8 +10,6 @@ export interface SubscriptionFacts {
   /** `relay.agents`: each AI tool and the command that starts it. */
   runners: Record<string, { command: string; args?: string[] }>;
   kindOf(runner: string): string;
-  /** The team: who runs on what, and who falls back to what. */
-  agents: { name: string; agent: string; model?: string; fallbacks: string[] }[];
   /** Each global model tier's ordered pool of "Tool/model" entries (`relay.modelTiers`); none set up: no tier uses any tool. */
   tierPools?: Partial<Record<ModelTier, string[]>>;
   /** Every chat Relay knows, oldest first: which tool it is on, whether it is open, and what the tool offered. */
@@ -46,20 +44,10 @@ function offered(facts: SubscriptionFacts, kind: string, category: string, name?
   return last?.options.find((option) => option.category === category)?.values ?? [];
 }
 
-/** The models the team's files name for a tool: its agents' own, and the ones others fall back to. */
+/** The models the tiers' pools name for a tool: the model of each of its "Tool/model" entries, in all three tiers, each once. */
 function named(facts: SubscriptionFacts, runner: string): string[] {
-  const names = Object.keys(facts.runners);
-  return [
-    ...new Set(
-      facts.agents.flatMap((agent) => [
-        agent.agent === runner ? agent.model : undefined,
-        ...agent.fallbacks.map((entry) => {
-          const other = names.find((name) => entry.startsWith(`${name}/`));
-          return other ? (other === runner ? entry.slice(other.length + 1) : undefined) : agent.agent === runner ? entry : undefined;
-        }),
-      ]),
-    ),
-  ].filter((model): model is string => !!model);
+  const entries = MODEL_TIERS.flatMap((tier) => facts.tierPools?.[tier] ?? []);
+  return [...new Set(entries.filter((entry) => entry.startsWith(`${runner}/`)).map((entry) => entry.slice(runner.length + 1).trim()))].filter(Boolean);
 }
 
 /** The tiers whose pool names a tool ("Tool/model"), fastest first. */
@@ -91,7 +79,7 @@ const EFFORTS = ['low', 'medium', 'high'];
 
 /**
  * The choices the agent editor offers for each tool: what the tool itself offered last time, and
- * the models the team's files already name (so a tool that has never been started still has some).
+ * the models the tiers' pools already name (so a tool that has never been started still has some).
  */
 export function runnerCatalogs(facts: SubscriptionFacts): Record<string, RunnerCatalog> {
   return Object.fromEntries(

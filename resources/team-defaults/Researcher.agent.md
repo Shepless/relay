@@ -2,10 +2,7 @@
 name: Researcher
 description: Investigates large codebases, external documentation, APIs and benchmarks into grounded briefs
 icon: search
-agent: Antigravity
-model: gemini-4-carbon
 effort: medium
-fallbacks: [Claude Code/fable, Antigravity/gemini-4-argon]
 read-only: true
 native-subagents: false
 ---

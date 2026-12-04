@@ -177,7 +177,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
     const configs = getAgentConfigs();
     const own = configs[session.agentName];
     const runner = own?.definition ? launchRouteOf(session)?.runner : undefined;
-    return runner && own?.definition && runner !== own.definition.agent ? (configs[variantName(session.agentName, runner)] ?? own) : own;
+    return runner && own?.definition && runner !== own.runner ? (configs[variantName(session.agentName, runner)] ?? own) : own;
   };
   /** What the route pickers need to know about an agent: the AI tools set up, their usage, and the models the tiers name. */
   const routeQuestion = (agentName: string) => {

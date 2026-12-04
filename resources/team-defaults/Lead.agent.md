@@ -2,10 +2,7 @@
 name: Lead
 description: Plans the work, decides who does what, and reports back to you
 icon: compass
-agent: Claude Code
-model: fable
 effort: medium
-fallbacks: [Antigravity/gemini-4-argon, Claude Code/opus]
 handoffs: [Architect, UIDesigner, Coder, Reviewer, Researcher, Writer, Security]
 default: true
 native-subagents: false

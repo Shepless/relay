@@ -2,10 +2,7 @@
 name: Reviewer
 description: Performs independent, cross-family code review on diffs to catch logic bugs, contract drift and regressions
 icon: git-pull-request
-agent: Antigravity
-model: gemini-4-carbon
 effort: high
-fallbacks: [Claude Code/opus, Antigravity/gemini-4-argon]
 read-only: true
 native-subagents: false
 ---

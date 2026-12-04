@@ -5,9 +5,9 @@ import { unquote, yamlValue } from '../utils/FrontMatter';
 import { relayDir } from '../utils/RelayHome';
 
 /**
- * An agent defined in a `*.agent.md` file: a named role that runs on one of the
- * configured agents (`relay.agents`) with its own model, effort, instructions
- * and the agents it may hand work to.
+ * An agent defined in a `*.agent.md` file: a named role with its instructions, its access, its
+ * model tier, its effort and the agents it may hand work to. Where it runs is the global model
+ * tiers' to say (`relay.modelTiers`, `tierForStep`): a file names no AI tool, model or fallbacks.
  *
  *   ---
  *   name: Reviewer
@@ -15,12 +15,9 @@ import { relayDir } from '../utils/RelayHome';
  *   icon: eye                     # optional codicon for the picker
  *   default: true                 # optional: new chats start with this agent
  *   native-subagents: false       # optional: no subagents of its own (Claude's Agent tool)
- *   agent: Antigravity            # optional: an `relay.agents` entry (default: the first set up)
- *   model: gemini-4-carbon        # optional, a model the agent offers
  *   effort: high
- *   mode: plan                    # optional: the agent's own mode (default: auto, when it has one)                  # optional
- *   fallbacks: [gemini-4-argon]   # optional, tried in order on rate limits
- *   tier: deep                    # optional: the global model tier it runs on (fast, standard, deep)
+ *   mode: plan                    # optional: the agent's own mode (default: auto, when it has one)
+ *   tier: deep                    # optional: the model tier it runs on (fast, standard, deep); left out, its role decides
  *   handoffs: [Coder]             # optional, agents this one may hand off to
  *   max-rounds: 3                 # optional: hand-offs to the same agent per turn (default 3)
  *   read-only: true               # optional: may read but never change anything (enforced by Relay)
@@ -28,6 +25,9 @@ import { relayDir } from '../utils/RelayHome';
  *   extends: Lead                 # optional: builds on another agent (see below)
  *   ---
  *   You review diffs for bugs...
+ *
+ * Older files may still hold `agent:`, `model:` or `fallbacks:` lines: they are read without
+ * complaint and ignored, and dropped the next time the agent is saved through Relay.
  *
  * Agents are purely global across every project: `~/.relay/agents` holds the shared team.
  * Legacy per-project agent directories are ignored.
@@ -49,16 +49,9 @@ export interface AgentDefinition {
    * chat picks a model only that runner offers (e.g. Reviewer on Fable via Claude Code).
    */
   variantOf?: string;
-  /**
-   * The `relay.agents` entry that runs this agent by default (`agent:`, optional): empty when the file names none, then
-   * the first AI tool set up (AgentConfig). Where a step runs is the model tiers' to say (`tierForStep`).
-   */
-  agent: string;
-  model?: string;
   effort?: string;
   /** The agent's mode (its own: Claude Code's auto / plan / ..., Antigravity's ...); default `auto` when offered. */
   mode?: string;
-  fallbacks: string[];
   /**
    * The global model tier (`relay.modelTiers`) the agent runs on, when its file names one (`tier: deep`). Left out:
    * the step and the agent's role decide (`tierForStep`).
@@ -217,8 +210,6 @@ function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentD
   const has = (k: string) => k in meta && unquote(meta[k]) !== '';
   const str = (k: string, fallback?: string) => (has(k) ? unquote(meta[k]) : fallback);
   const bool = (k: string, yes: RegExp, fallback: boolean) => (has(k) ? yes.test(unquote(meta[k])) : fallback);
-  // (optional: the model tiers decide where an agent runs; left out, its base tool is the first AI tool set up, see AgentConfig)
-  const agent = str('agent', base?.agent) ?? '';
   const name = str('name') || (base && fileName(file) === base.name ? base.name : fileName(file));
   // (`@runner` and `#2` are Relay's own copy and instance syntax: such a name would read as another agent's)
   if (name.includes('@') || /#\d+$/.test(name)) { return `${file}: agent name "${name}" may not contain "@" or end in "#<number>"`; }
@@ -230,11 +221,9 @@ function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentD
     nativeSubagents: has('native-subagents') ? !/^(false|no|off)$/i.test(unquote(meta['native-subagents'])) : base?.nativeSubagents ?? true,
     ...accessOf(has('access') ? unquote(meta.access) : undefined, has('read-only') ? /^(true|yes|on)$/i.test(unquote(meta['read-only'])) : undefined, base),
     maxRounds: has('max-rounds') ? Math.max(1, Number.parseInt(unquote(meta['max-rounds']), 10) || 3) : base?.maxRounds ?? 3,
-    agent,
-    model: str('model', base?.model),
+    // (an older file's `agent:`, `model:` and `fallbacks:` are ignored: the model tiers decide where an agent runs)
     effort: str('effort', base?.effort),
     mode: str('mode', base?.mode),
-    fallbacks: has('fallbacks') ? parseList(meta.fallbacks) : base?.fallbacks ?? [],
     tier: tierOf(str('tier')) ?? base?.tier,
     // Hand-offs add to the base's (an extension can only widen who the agent may ask)
     handoffs: [...new Set([...(base?.handoffs ?? []), ...parseList(meta.handoffs)])].filter(h => h !== name),
@@ -337,7 +326,7 @@ function has(raw: RawAgentFile, key: string): boolean {
 }
 
 /** Front matter keys in the order agent files are written. */
-export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'agent', 'model', 'effort', 'access', 'mode', 'fallbacks', 'tier', 'handoffs', 'knowledge',
+export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'effort', 'access', 'mode', 'tier', 'handoffs', 'knowledge',
   'max-rounds', 'read-only', 'default', 'native-subagents'];
 
 /**
