@@ -88,6 +88,18 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     assert.ok(text().includes('Claude Code · Haiku 5.5'));
     assert.ok(text().includes('Antigravity · Gemini 4 Argon'));
     assert.ok(text().includes('Not set: agents on this tier run on their own model.'));
+    // Approach B: one hairline field row a tier, in view at once (no disclosure to open), its pool numbered in order
+    const tiersBlock = container.findAll((node) => (node.getAttribute('class') ?? '').split(' ').includes('gs-tiers'))[0];
+    assert.ok(tiersBlock, 'the tiers have a block of their own');
+    assert.equal(tiersBlock.findAll((node) => (node.getAttribute('class') ?? '').split(' ').includes('k-disc')).length, 0, 'the tiers are not behind a disclosure');
+    const tierRows = tiersBlock.findAll((node) => (node.getAttribute('class') ?? '').split(' ').includes('ps-field'));
+    assert.deepEqual(
+      tierRows.map((row) => row.findAll((node) => node.tagName === 'B')[0].textContent),
+      ['Fast / Low', 'Standard / Medium', 'Deep / High'],
+    );
+    assert.ok(tierRows[0].textContent.includes('2 in order, first tried first'));
+    assert.equal(tierRows[0].findAll((node) => (node.getAttribute('class') ?? '').split(' ').includes('gs-entry')).length, 2);
+    assert.ok(tierRows.every((row) => row.findAll((node) => node.tagName === 'SECTION' && node.getAttribute('aria-label') !== null).length === 1), 'each tier is a labelled section');
     const byLabel = (label: string) => {
       const found = container.findAll((node) => node.getAttribute('aria-label') === label)[0];
       assert.ok(found, `Expected "${label}"`);

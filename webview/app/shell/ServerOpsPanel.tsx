@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Chip, Setting, Settings } from '../kit';
+import { Button, Chip, Disclosure } from '../kit';
+import { FieldRow, FieldRows } from './FieldRow';
 
 interface EngineStat {
   id: string;
@@ -48,8 +49,8 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * Expanded Server Ops & CLI Health panel rendered under Settings › Server (web server mode only).
- * Uses only Relay kit primitives (`Settings`, `Setting`, `Button`, `Chip`) for 100% design-system consistency.
+ * Settings › Server (web server mode only), Approach B: backups, the AI tools' sign-ins and the project engines as
+ * hairline rows; earlier backups, each engine's process detail and the rare Docker clean-up behind disclosures.
  */
 export function ServerOpsPanel() {
   const [data, setData] = useState<ServerOpsData | null>(null);
@@ -103,69 +104,122 @@ export function ServerOpsPanel() {
   }
 
   const latestBackup = data?.coldBackups[0];
+  const backups = data?.coldBackups ?? [];
+  const clis = data?.cliHealth ?? [];
+  const engines = data?.engines ?? [];
+  const cliTrouble = clis.filter((cli) => !cli.ok).length;
+  const enginesUp = engines.filter((eng) => eng.up).length;
+  const busy = busyAction !== null;
 
   return (
-    <div className="k-stack">
+    <div className="k-stack gs-ops">
       <div className="k-line">
         <b>Server operations & CLI health</b>
         <span className="k-grow" />
-        <Button variant="link" disabled={loading || busyAction !== null} onClick={() => void load(true)}>
+        <Button variant="link" disabled={loading || busy} onClick={() => void load(true)}>
           {loading ? 'Refreshing…' : 'Refresh'}
         </Button>
       </div>
       {note ? <p className="rl-muted">{note}</p> : null}
 
-      <Settings>
-        <Setting
-          name="SQLite cold backups (ZFS)"
-          help={
-            latestBackup
-              ? `Latest: ${latestBackup.stamp} (${latestBackup.files} file${latestBackup.files === 1 ? '' : 's'}, ${formatBytes(latestBackup.totalBytes)}) · ${data?.coldBackups.length ?? 0} kept`
-              : 'No cold backups recorded yet.'
-          }
+      <FieldRows>
+        <FieldRow
+          name="Backups"
+          help={latestBackup ? `Latest ${latestBackup.stamp} · ${formatBytes(latestBackup.totalBytes)} · ${backups.length} kept` : 'No backups recorded yet.'}
         >
-          <Button variant="secondary" disabled={busyAction !== null} onClick={() => void runAction('backup', '/api/server/backup')}>
-            {busyAction === 'backup' ? 'Backing up…' : 'Backup now'}
-          </Button>
-        </Setting>
+          <div className="ps-ctl">
+            <Button variant="secondary" disabled={busy} onClick={() => void runAction('backup', '/api/server/backup')}>
+              {busyAction === 'backup' ? 'Backing up…' : 'Back up now'}
+            </Button>
+            {backups.length ? (
+              <Disclosure label="Earlier backups">
+                <div className="ps-list">
+                  {backups.map((backup) => (
+                    <span key={backup.dir} className="ps-item">
+                      {backup.stamp} · {backup.files} file{backup.files === 1 ? '' : 's'} · {formatBytes(backup.totalBytes)}
+                    </span>
+                  ))}
+                </div>
+              </Disclosure>
+            ) : null}
+          </div>
+        </FieldRow>
 
-        <Setting
-          name="Docker build cache"
-          help="Safely prunes unused build cache older than 24 hours. Never removes container images or rollback snapshots."
-        >
-          <Button variant="quiet" disabled={busyAction !== null} onClick={() => void runAction('prune', '/api/server/docker-prune')}>
-            {busyAction === 'prune' ? 'Pruning…' : 'Prune build cache'}
-          </Button>
-        </Setting>
+        {clis.length ? (
+          <FieldRow name="AI tools" help={cliTrouble ? `${cliTrouble} of ${clis.length} need a look` : `All ${clis.length} signed in`}>
+            <div className="ps-ctl">
+              <div className="ps-list">
+                {clis.map((cli) => (
+                  <span key={cli.id} className="ps-item gs-ops-item">
+                    <span className="gs-ops-n">{cli.label}</span>
+                    <Chip tone={cli.ok ? 'done' : 'needs'}>{cli.ok ? 'OK' : 'Check'}</Chip>
+                  </span>
+                ))}
+              </div>
+              <Disclosure label="Details">
+                <div className="ps-more">
+                  {clis.map((cli) => (
+                    <p key={cli.id}>
+                      {cli.label}: {cli.detail}
+                    </p>
+                  ))}
+                </div>
+              </Disclosure>
+            </div>
+          </FieldRow>
+        ) : null}
 
-        {(data?.cliHealth ?? []).map((cli) => (
-          <Setting key={cli.id} name={cli.label} help={cli.detail}>
-            <Chip tone={cli.ok ? 'done' : 'needs'}>{cli.ok ? 'OK' : 'Check'}</Chip>
-          </Setting>
-        ))}
+        {engines.length ? (
+          <FieldRow name="Project engines" help={`${enginesUp} of ${engines.length} running`}>
+            <div className="ps-ctl">
+              <div className="ps-list">
+                {engines.map((eng) => {
+                  const key = `eng:${eng.id}`;
+                  return (
+                    <span key={eng.id} className="ps-item gs-ops-item">
+                      <span className="gs-ops-n">{eng.name}</span>
+                      <Chip tone={eng.problem ? 'bad' : eng.up ? 'done' : 'work'}>{eng.problem ? 'Failed' : eng.up ? 'Up' : 'Starting'}</Chip>
+                      <Button variant="quiet" disabled={busy} onClick={() => void runAction(key, '/api/projects/restart-engine', { projectId: eng.id })}>
+                        {busyAction === key ? 'Restarting…' : 'Restart'}
+                      </Button>
+                    </span>
+                  );
+                })}
+              </div>
+              <Disclosure label="Engine details">
+                <div className="ps-more">
+                  {engines.map((eng) => (
+                    <p key={eng.id}>
+                      {eng.name}:{' '}
+                      {[
+                        eng.up ? 'Running' : eng.problem ? eng.problem : eng.startingPhase || 'Starting',
+                        eng.pid ? `PID ${eng.pid}` : null,
+                        eng.rssBytes !== null ? formatBytes(eng.rssBytes) : null,
+                        eng.working > 0 ? `${eng.working} working` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  ))}
+                </div>
+              </Disclosure>
+            </div>
+          </FieldRow>
+        ) : null}
 
-        {(data?.engines ?? []).map((eng) => {
-          const detail = [
-            eng.up ? 'Running' : eng.problem ? eng.problem : eng.startingPhase || 'Starting',
-            eng.pid ? `PID ${eng.pid}` : null,
-            eng.rssBytes !== null ? formatBytes(eng.rssBytes) : null,
-            eng.working > 0 ? `${eng.working} working` : null,
-          ]
-            .filter(Boolean)
-            .join(' · ');
-          const key = `eng:${eng.id}`;
-          return (
-            <Setting key={eng.id} name={`Engine: ${eng.name}`} help={detail}>
+        <FieldRow name="More actions">
+          <Disclosure label="Show">
+            <div className="ps-more">
+              <p>Docker build cache: prunes unused build cache older than 24 hours. Never removes container images or rollback snapshots.</p>
               <div className="k-line">
-                <Chip tone={eng.problem ? 'bad' : eng.up ? 'done' : 'work'}>{eng.problem ? 'Failed' : eng.up ? 'Up' : 'Starting'}</Chip>
-                <Button variant="quiet" disabled={busyAction !== null} onClick={() => void runAction(key, '/api/projects/restart-engine', { projectId: eng.id })}>
-                  {busyAction === key ? 'Restarting…' : 'Restart'}
+                <Button variant="quiet" disabled={busy} onClick={() => void runAction('prune', '/api/server/docker-prune')}>
+                  {busyAction === 'prune' ? 'Pruning…' : 'Prune build cache'}
                 </Button>
               </div>
-            </Setting>
-          );
-        })}
-      </Settings>
+            </div>
+          </Disclosure>
+        </FieldRow>
+      </FieldRows>
     </div>
   );
 }

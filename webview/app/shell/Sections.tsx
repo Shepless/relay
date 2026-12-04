@@ -38,6 +38,7 @@ import {
 import { hostAdapter } from '../hostAdapter';
 import { hostCapabilities } from '../hostCapabilities';
 import { ServerOpsPanel } from './ServerOpsPanel';
+import { FieldRow, FieldRows } from './FieldRow';
 import { Feedback, useFeedback } from '../feedback';
 import type { ModelTiersView, Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
@@ -238,27 +239,6 @@ export function ReadyRow({ core, now, onDo, field }: { core: CoreView | undefine
   );
 }
 
-/**
- * Project Settings (Approach B): one hairline row a setting, its name and a short line of help in a 220px column
- * beside its control; one column on a phone. Longer help and rare actions go behind a `Disclosure` under the control.
- */
-function FieldRow({ name, help, children }: { name: string; help?: string; children?: ReactNode }) {
-  return (
-    <div className="field ps-field">
-      <div className="fl">
-        <b>{name}</b>
-        {help ? <span>{help}</span> : null}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-/** The rows of a Project Settings tab, edge to edge between hairlines. */
-function FieldRows({ children }: { children: ReactNode }) {
-  return <div className="ps-fields">{children}</div>;
-}
-
 /** Settings: what is left to set up in this project and what Relay noticed about itself, and what the owner has allowed. Agents, knowledge, usage and the worktrees (on the Git page) have sections of their own. */
 function formatServerSummary(status: ServerStatusData, lastResult?: { ok?: boolean; message?: string; rolledBack?: boolean } | null): string {
   const parts: string[] = [`v${status.version}`];
@@ -347,38 +327,46 @@ function ServerStatusRows({ state }: { state: ReturnType<typeof useServerStatus>
   if (!status) {
     return null;
   }
-  const summary = formatServerSummary(status, snap.lastResult);
-  const help = snap.note ? `${summary} — ${snap.note}` : summary;
+  // (Approach B: the version and whether an update waits are said; uptime, load, memory and disk are behind "Server details")
+  const head = status.updateAvailable ? `v${status.version} · ${status.latestTag ? `Update ready: ${status.latestTag}` : 'Update available'}` : `v${status.version}`;
+  const help = snap.note ? `${head} — ${snap.note}` : head;
   const busy = snap.updating || snap.restarting || snap.checking;
   return (
-    <Setting name="Relay server" help={help}>
-      <div className="k-line">
-        {status.updateAvailable ? (
-          <Button variant="primary" disabled={snap.updating || snap.restarting} onClick={applyUpdate}>
-            {snap.updating ? 'Updating…' : status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
+    <FieldRow name="Relay server" help={help}>
+      <div className="ps-ctl">
+        <div className="k-line">
+          {status.updateAvailable ? (
+            <Button variant="primary" disabled={snap.updating || snap.restarting} onClick={applyUpdate}>
+              {snap.updating ? 'Updating…' : status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
+            </Button>
+          ) : null}
+          <Button variant="link" disabled={busy || confirmRestart} onClick={checkNow}>
+            {snap.checking ? 'Checking…' : 'Check for updates'}
           </Button>
-        ) : null}
-        {confirmRestart ? (
-          <>
-            <Button variant="danger" disabled={snap.updating || snap.restarting} onClick={restartNow}>
-              {snap.restarting ? 'Restarting…' : 'Confirm restart'}
-            </Button>
-            <Button variant="quiet" disabled={snap.restarting} onClick={() => setConfirmRestart(false)}>
-              Cancel
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="link" disabled={busy} onClick={checkNow}>
-              {snap.checking ? 'Checking…' : 'Check for updates'}
-            </Button>
-            <Button variant="quiet" disabled={busy} onClick={() => setConfirmRestart(true)}>
-              {snap.restarting ? 'Restarting…' : 'Restart'}
-            </Button>
-          </>
-        )}
+        </div>
+        <Disclosure label="Server details">
+          <div className="ps-more">
+            <p>{formatServerSummary(status, snap.lastResult)}</p>
+            <div className="k-line">
+              {confirmRestart ? (
+                <>
+                  <Button variant="danger" disabled={snap.updating || snap.restarting} onClick={restartNow}>
+                    {snap.restarting ? 'Restarting…' : 'Confirm restart'}
+                  </Button>
+                  <Button variant="quiet" disabled={snap.restarting} onClick={() => setConfirmRestart(false)}>
+                    Cancel
+                  </Button>
+                </>
+              ) : (
+                <Button variant="quiet" disabled={busy} onClick={() => setConfirmRestart(true)}>
+                  {snap.restarting ? 'Restarting…' : 'Restart the server'}
+                </Button>
+              )}
+            </div>
+          </div>
+        </Disclosure>
       </div>
-    </Setting>
+    </FieldRow>
   );
 }
 
@@ -474,8 +462,9 @@ function ServerLogsTab({ projectId, fixedSource }: { projectId?: string; fixedSo
     }
   };
 
+  // (Approach B: what to show and how on one bar that wraps, the log below it with nothing sideways, then which log it is)
   return (
-    <div className="k-stack rl-logs-wrap">
+    <div className="k-stack rl-logs-wrap gs-logs">
       <div className="k-line rl-logs-bar">
         {!fixedSource ? (
           <div className="k-seg" role="group" aria-label="Log source">
@@ -489,17 +478,14 @@ function ServerLogsTab({ projectId, fixedSource }: { projectId?: string; fixedSo
         ) : null}
         <div className="k-seg" role="group" aria-label="Log level filter">
           <button type="button" className="k-seg-b" aria-pressed={!filterWarn} onClick={() => setFilterWarn(false)}>
-            All
+            Everything
           </button>
           <button type="button" className="k-seg-b" aria-pressed={filterWarn} onClick={() => setFilterWarn(true)}>
-            Warn / Error
+            Warnings and errors
           </button>
         </div>
-        <span className="rl-muted" style={{ fontSize: 'var(--k-t-xs)' }}>
-          {label} ({shownLines.length} lines)
-        </span>
         <span className="k-grow" />
-        <label className="k-line" style={{ gap: 6, fontSize: 'var(--k-t-sm)' }}>
+        <label className="k-line gs-live">
           <Switch label="Live" on={live} onChange={setLive} />
           <span>Live</span>
         </label>
@@ -512,6 +498,9 @@ function ServerLogsTab({ projectId, fixedSource }: { projectId?: string; fixedSo
       <pre ref={preRef} className="rl-srv-logs">
         {loading && !shownLines.length ? 'Loading logs…' : shownLines.length ? shownLines.join('\n') : 'No matching log lines.'}
       </pre>
+      <span className="gs-logs-src">
+        {label} · {shownLines.length} {shownLines.length === 1 ? 'line' : 'lines'}
+      </span>
     </div>
   );
 }
@@ -756,19 +745,27 @@ function HealthFindings({ health, onCopyHealth, onClearHealth, emptyWhenNone }: 
     }
     return <Empty>{health === undefined ? 'Reading…' : 'Nothing noticed — Relay looks healthy.'}</Empty>;
   }
+  // (Approach B: one hairline row a finding, said in words; where it was seen is behind "Details")
   return (
     <>
       <Label end={<b>{health.now.length}</b>}>Relay noticed about itself</Label>
-      {health.now.map((finding) => (
-        <Box key={`${finding.kind}:${finding.ids.join(',')}`} tone={finding.severity === 'problem' ? 'bad' : 'plain'}>
-          <b>{finding.what}</b>
-          <span className="rl-muted">
-            {finding.count > 1 ? `${finding.count} times · ` : ''}
-            {finding.ids.join(', ')} · kept on this computer only
-          </span>
-        </Box>
-      ))}
-      <div className="k-line">
+      <div className="ps-list gs-health">
+        {health.now.map((finding) => (
+          <div key={`${finding.kind}:${finding.ids.join(',')}`} className="gs-finding">
+            <StatusDot tone={finding.severity === 'problem' ? 'bad' : 'needs'} />
+            <div className="gs-finding-b">
+              <b>{finding.what}</b>
+              <span>{finding.count > 1 ? `${finding.count} times · kept on this computer only` : 'Kept on this computer only'}</span>
+              {finding.ids.length ? (
+                <Disclosure label="Details">
+                  <p className="ps-more">{finding.ids.join(', ')}</p>
+                </Disclosure>
+              ) : null}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="k-line gs-actions">
         <Button onClick={onCopyHealth}>Copy report</Button>
         <Button variant="link" onClick={onClearHealth}>
           Dismiss
@@ -778,9 +775,37 @@ function HealthFindings({ health, onCopyHealth, onClearHealth, emptyWhenNone }: 
   );
 }
 
+/** The four app themes, each previewed by its own swatch card (`gs-sw`, coloured in app.css). */
+const THEMES: { value: Theme; label: string }[] = [
+  { value: 'original', label: 'Original' },
+  { value: 'graphite', label: 'Graphite' },
+  { value: 'midnight', label: 'Midnight' },
+  { value: 'carbon', label: 'Carbon' },
+];
+
+/** Global Settings › General's rows (Approach B hairline `field` rows); the caller puts them in `FieldRows`. */
 function GlobalGeneralRows({ hasServerStatus, serverStatus, theme, appPrefs, onChooseTheme, onTogglePref }: { hasServerStatus: boolean; serverStatus?: ReturnType<typeof useServerStatus>; theme: Theme | null | undefined; appPrefs: AppPrefs | null | undefined; onChooseTheme(value: Theme): void; onTogglePref(key: 'startAtLogin', on: boolean): void }) {
   return (
     <>
+      {theme ? (
+        <FieldRow name="Theme" help="Four dark themes; changes at once">
+          <div className="gs-swgrid" role="group" aria-label="Theme">
+            {THEMES.map(({ value, label }) => (
+              <button key={value} type="button" className="gs-sw" data-preview={value} aria-pressed={theme === value} onClick={() => onChooseTheme(value)}>
+                <span className="gs-sw-p" aria-hidden="true">
+                  <i />
+                  <b>
+                    <span />
+                    <span />
+                    <span />
+                  </b>
+                </span>
+                <span className="gs-sw-n">{label}</span>
+              </button>
+            ))}
+          </div>
+        </FieldRow>
+      ) : null}
       {hasServerStatus ? (
         serverStatus ? (
           <ServerStatusRows state={serverStatus} />
@@ -788,24 +813,9 @@ function GlobalGeneralRows({ hasServerStatus, serverStatus, theme, appPrefs, onC
           <ServerStatusRow />
         )
       ) : appPrefs ? (
-        <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
+        <FieldRow name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
           <Switch label="Start at log-in" on={appPrefs.startAtLogin} onChange={(on) => onTogglePref('startAtLogin', on)} />
-        </Setting>
-      ) : null}
-      {theme ? (
-        <Setting name="Theme" help="All four are dark. It can be changed any time.">
-          <Select
-            label="Theme"
-            value={theme}
-            onChange={(value) => onChooseTheme(value as Theme)}
-            options={[
-              { value: 'original', label: 'Original' },
-              { value: 'graphite', label: 'Graphite' },
-              { value: 'midnight', label: 'Midnight' },
-              { value: 'carbon', label: 'Carbon' },
-            ]}
-          />
-        </Setting>
+        </FieldRow>
       ) : null}
     </>
   );
@@ -902,69 +912,75 @@ export function ModelTiersEditor({ bridge }: { bridge: Bridge }) {
       }
     });
   };
+  // (Approach B: the tiers decide what every agent runs on, so they stay in view: one hairline row a tier, its pool in order)
   return (
-    <div className="k-stack">
+    <div className="k-stack gs-tiers">
       <Label>Model tiers</Label>
       <Hint>Each tier is tried in order: when the first runs out of usage, the next takes over. Agents choose their tier on their own page.</Hint>
-      {TIER_ROWS.map(({ tier, label }) => {
-        const pool = tiers[tier];
-        const draft = drafts[tier] ?? { runner: runners[0] ?? '', model: '' };
-        const entry = `${draft.runner}/${draft.model.trim()}`;
-        const setDraft = (change: Partial<{ runner: string; model: string }>) => setDrafts((old) => ({ ...old, [tier]: { ...draft, ...change } }));
-        return (
-          <section key={tier} className="k-stack" aria-label={label}>
-            <Label end={<b>{pool.length}</b>}>{label}</Label>
-            {pool.length ? (
-              pool.map((item, index) => {
-                const { runner, model } = tierEntryOf(item, runners);
-                return (
-                  <Row
-                    key={`${index}:${item}`}
-                    lead={<Num>{index + 1}</Num>}
-                    title={runner ? `${runner} · ${modelName(catalog, runner, model)}` : model}
-                    sub={!runner ? 'Names no AI tool' : runners.length && !runners.includes(runner) ? `${runner} is not set up` : undefined}
-                    end={
-                      <span className="k-seg" role="group" aria-label={`${label}: ${item}`}>
-                        <button type="button" aria-label={`Move ${item} up`} title="Move up" disabled={index === 0} onClick={() => save(tier, movedInPool(pool, index, -1))}>
-                          <span className="codicon codicon-arrow-up" aria-hidden="true" />
-                        </button>
-                        <button type="button" aria-label={`Move ${item} down`} title="Move down" disabled={index === pool.length - 1} onClick={() => save(tier, movedInPool(pool, index, 1))}>
-                          <span className="codicon codicon-arrow-down" aria-hidden="true" />
-                        </button>
-                        <button type="button" aria-label={`Remove ${item}`} title="Remove" onClick={() => save(tier, pool.filter((_, at) => at !== index))}>
-                          <span className="codicon codicon-close" aria-hidden="true" />
-                        </button>
-                      </span>
-                    }
-                  />
-                );
-              })
-            ) : (
-              <Hint>Not set: agents on this tier run on their own model.</Hint>
-            )}
-            {runners.length ? (
-              <div className="k-line">
-                <Select label={`${label}: AI tool to add`} value={draft.runner} onChange={(runner) => setDraft({ runner, model: '' })} options={runners.map((runner) => ({ value: runner, label: runner }))} />
-                <Choice label={`${label}: model to add`} value={draft.model} options={catalog[draft.runner]?.models ?? []} empty="Choose a model…" onChange={(model) => setDraft({ model })} />
-                <span className="k-seg" role="group" aria-label={`${label}: add`}>
-                  <button
-                    type="button"
-                    disabled={!draft.runner || !draft.model.trim() || poolHas(pool, entry)}
-                    onClick={() => {
-                      setDrafts((old) => ({ ...old, [tier]: { runner: draft.runner, model: '' } }));
-                      save(tier, [...pool, entry]);
-                    }}
-                  >
-                    <span className="codicon codicon-add" aria-hidden="true" /> Add
-                  </button>
-                </span>
-              </div>
-            ) : (
-              <Hint>{team ? 'No AI tool is set up yet. See Subscriptions.' : 'Reading your AI tools…'}</Hint>
-            )}
-          </section>
-        );
-      })}
+      <FieldRows>
+        {TIER_ROWS.map(({ tier, label }) => {
+          const pool = tiers[tier];
+          const draft = drafts[tier] ?? { runner: runners[0] ?? '', model: '' };
+          const entry = `${draft.runner}/${draft.model.trim()}`;
+          const setDraft = (change: Partial<{ runner: string; model: string }>) => setDrafts((old) => ({ ...old, [tier]: { ...draft, ...change } }));
+          return (
+            <FieldRow key={tier} name={label} help={pool.length ? `${pool.length} in order, first tried first` : undefined}>
+              <section className="ps-ctl gs-tier" aria-label={label}>
+                {pool.length ? (
+                  <div className="ps-list">
+                    {pool.map((item, index) => {
+                      const { runner, model } = tierEntryOf(item, runners);
+                      const sub = !runner ? 'Names no AI tool' : runners.length && !runners.includes(runner) ? `${runner} is not set up` : undefined;
+                      return (
+                        <div key={`${index}:${item}`} className="ps-item gs-entry">
+                          <Num>{index + 1}</Num>
+                          <span className="gs-entry-t">
+                            <b>{runner ? `${runner} · ${modelName(catalog, runner, model)}` : model}</b>
+                            {sub ? <span>{sub}</span> : null}
+                          </span>
+                          <span className="k-seg" role="group" aria-label={`${label}: ${item}`}>
+                            <button type="button" aria-label={`Move ${item} up`} title="Move up" disabled={index === 0} onClick={() => save(tier, movedInPool(pool, index, -1))}>
+                              <span className="codicon codicon-arrow-up" aria-hidden="true" />
+                            </button>
+                            <button type="button" aria-label={`Move ${item} down`} title="Move down" disabled={index === pool.length - 1} onClick={() => save(tier, movedInPool(pool, index, 1))}>
+                              <span className="codicon codicon-arrow-down" aria-hidden="true" />
+                            </button>
+                            <button type="button" aria-label={`Remove ${item}`} title="Remove" onClick={() => save(tier, pool.filter((_, at) => at !== index))}>
+                              <span className="codicon codicon-close" aria-hidden="true" />
+                            </button>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <Hint>Not set: agents on this tier run on their own model.</Hint>
+                )}
+                {runners.length ? (
+                  <div className="k-line gs-add">
+                    <Select label={`${label}: AI tool to add`} value={draft.runner} onChange={(runner) => setDraft({ runner, model: '' })} options={runners.map((runner) => ({ value: runner, label: runner }))} />
+                    <Choice label={`${label}: model to add`} value={draft.model} options={catalog[draft.runner]?.models ?? []} empty="Choose a model…" onChange={(model) => setDraft({ model })} />
+                    <span className="k-seg" role="group" aria-label={`${label}: add`}>
+                      <button
+                        type="button"
+                        disabled={!draft.runner || !draft.model.trim() || poolHas(pool, entry)}
+                        onClick={() => {
+                          setDrafts((old) => ({ ...old, [tier]: { runner: draft.runner, model: '' } }));
+                          save(tier, [...pool, entry]);
+                        }}
+                      >
+                        <span className="codicon codicon-add" aria-hidden="true" /> Add
+                      </button>
+                    </span>
+                  </div>
+                ) : (
+                  <Hint>{team ? 'No AI tool is set up yet. See Subscriptions.' : 'Reading your AI tools…'}</Hint>
+                )}
+              </section>
+            </FieldRow>
+          );
+        })}
+      </FieldRows>
       <Feedback said={feedback.said} />
     </div>
   );
@@ -1767,7 +1783,8 @@ export function GlobalSettingsSection({
     (caps.hasServerStatus && !hasServerRows && serverStatus.snap.checking);
 
   return (
-    <>
+    // (Approach B: hairline field rows, as Project Settings; `ps-page` lays out nothing itself, `gs-page` scopes Global's own look)
+    <div className="ps-page gs-page">
       <PageTitle>Settings</PageTitle>
       <Tabs<GlobalSettingsTab> label="Settings" tabs={visibleTabs.map(([id, label]) => ({ id, label }))} value={currentTab} onChange={selectTab} />
       {currentTab === 'general' ? (
@@ -1777,7 +1794,7 @@ export function GlobalSettingsSection({
           ) : !hasGeneralRows ? (
             <Empty>Theme and notifications follow your editor’s settings.</Empty>
           ) : (
-            <Settings>
+            <FieldRows>
               <GlobalGeneralRows
                 hasServerStatus={caps.hasServerStatus}
                 serverStatus={serverStatus}
@@ -1786,7 +1803,7 @@ export function GlobalSettingsSection({
                 onChooseTheme={(value) => void chooseTheme(value)}
                 onTogglePref={(key, on) => void choosePref(key, on)}
               />
-            </Settings>
+            </FieldRows>
           )}
           <Feedback said={feedback.said} />
           <ModelTiersEditor bridge={bridge} />
@@ -1819,7 +1836,7 @@ export function GlobalSettingsSection({
           <HealthFindings health={health} onCopyHealth={onCopyHealth} onClearHealth={onClearHealth} emptyWhenNone />
         </div>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -1857,19 +1874,16 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
           {!caps.hasServerStatus && theme === undefined && !appPrefs ? (
             <Empty>Reading…</Empty>
           ) : (
-            <>
-            <Settings>
-              <GlobalGeneralRows
-                hasServerStatus={caps.hasServerStatus}
-                theme={theme}
-                appPrefs={appPrefs}
-                onChooseTheme={(value) => void chooseTheme(value)}
-                onTogglePref={(key, on) => void choosePref(key, on)}
-              />
-            </Settings>
-            {/* (the project's rows are hairline field rows: kept out of the kit box so each look stays whole) */}
+            // (the app's and the project's rows alike are hairline field rows, Approach B)
             <div className="ps-page">
               <FieldRows>
+                <GlobalGeneralRows
+                  hasServerStatus={caps.hasServerStatus}
+                  theme={theme}
+                  appPrefs={appPrefs}
+                  onChooseTheme={(value) => void chooseTheme(value)}
+                  onTogglePref={(key, on) => void choosePref(key, on)}
+                />
                 <ProjectGeneralRows
                   core={core}
                   now={now}
@@ -1882,7 +1896,6 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
                 />
               </FieldRows>
             </div>
-            </>
           )}
           <Feedback said={feedback.said} />
         </div>
