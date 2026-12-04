@@ -11,9 +11,9 @@ import { AgentList } from '../shell/Sections';
 import { AgentEditor, AgentForm, AgentRead, agentSentences, applyRemoveFromTeam, applySaveToTeam, Choice, formValuesOf, TIER_CHOICES, tierChoiceOf, YesNo } from './AgentEditor';
 import { liveStates, modelName, SOURCE_LABEL } from './TeamTab';
 
-const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, runsOn: 'Claude Code', model: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: null, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
+const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, effort: null, mode: null, tier: 'standard', handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: null, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
 const team: Team = {
-  agents: [agent('Lead', { icon: 'compass', model: 'fable', effort: 'medium', tier: 'deep', isDefault: true, handoffs: ['Coder'], description: 'Plans' }), agent('Coder', { model: 'opus', tier: 'standard', source: 'builtin_changed', canReset: true }), agent('Loner', { tier: 'fast', source: 'yours' })],
+  agents: [agent('Lead', { icon: 'compass', effort: 'medium', tier: 'deep', isDefault: true, handoffs: ['Coder'], description: 'Plans' }), agent('Coder', { tier: 'standard', source: 'builtin_changed', canReset: true }), agent('Loner', { tier: 'fast', source: 'yours' })],
   runners: ['Claude Code', 'Antigravity'],
   problems: [],
   catalog: { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'medium', 'high'], modes: ['auto', 'plan'] }, Antigravity: { models: [{ id: 'gemini-4-argon', label: 'gemini-4-argon' }], efforts: ['low', 'medium', 'high'], modes: [] } },
@@ -402,7 +402,6 @@ suite('AgentEditor global-only UI, live team updates, and ChatView cache invalid
     );
     assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.tier, 'deep');
     assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.effort, 'high');
-    assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.model, 'opus', 'what it once ran on is carried, not rewritten');
     assert.equal(latestTeam?.agents.find((one) => one.name === 'Coder')?.source, 'builtin_changed');
     const listHtml = renderToStaticMarkup(<AgentList agents={latestTeam?.agents} catalog={latestTeam?.catalog ?? {}} dashboard={undefined} asking={new Set()} selected="Coder" onPick={() => undefined} onNew={() => undefined} onMap={() => undefined} />);
     assert.match(listHtml, /<b>Coder<\/b>/);

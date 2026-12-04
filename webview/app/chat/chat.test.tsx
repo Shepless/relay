@@ -493,7 +493,7 @@ suite('Chat rendering from journal fixtures', () => {
       renderToStaticMarkup(
         <StartForm
           agents={[{ name: 'Lead', runnerKind: 'claude', description: 'Plans the work', icon: 'compass', isDefault: true, runsOn: 'Claude Code · fable · medium' }, { name: 'Coder', runnerKind: 'claude', description: 'Writes code' }, { name: 'Claude Code', runnerKind: 'claude', plain: true }]}
-          tiers={{ Lead: 'deep', Coder: null }}
+          tiers={{ Lead: 'deep' }}
           folders={[{ name: 'app', path: '/work/app' }]}
           agent="Lead"
           folder="/work/app"
@@ -786,7 +786,7 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
   });
 
   test('a chat\'s picker offers the AI tool it is on, then the other tools set up, by name alone; a refusal the chat already says is not said again above the message box', () => {
-    const team = { runners: ['Claude Code', 'Antigravity', 'Codex'], agents: [{ name: 'Lead', runsOn: 'Claude Code', model: 'fable', fallbacks: ['Antigravity/gemini-4-neon', 'Claude Code/opus'] }] };
+    const team = { runners: ['Claude Code', 'Antigravity', 'Codex'], agents: [{ name: 'Lead' }] };
     assert.deepEqual(toolChoices(team, 'Lead', 'Claude Code'), {
       current: 'Claude Code',
       choices: [

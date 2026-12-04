@@ -6,7 +6,7 @@ import type { Bridge } from '../bridge';
 import type { Team, TeamAgent } from '../../../src/shared/contracts/team';
 import { TeamMap, TeamNode, teamPicture, tierSaid } from './TeamMap';
 
-const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, runsOn: 'Claude Code', model: null, effort: null, mode: null, fallbacks: [], tier: 'standard', handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: null, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
+const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, effort: null, mode: null, tier: 'standard', handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: null, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
 
 suite('The team map', () => {
   test('an arrow for each hand-off from the agent in charge down; a missing agent, a loop and an agent nothing reaches are each shown and named', () => {
@@ -31,8 +31,8 @@ suite('The team map', () => {
   });
 
   test('team-map-says-tier: each box and the picked agent name its tier; no fallbacks, no tool boxes, and it fits a phone', () => {
-    const lead = agent('Lead', { isDefault: true, tier: 'deep', effort: 'high', model: 'fable', fallbacks: ['Codex/gpt-5', 'Antigravity/'], handoffs: ['Coder'] });
-    const coder = agent('Coder', { model: 'opus', fallbacks: ['Codex/'] });
+    const lead = agent('Lead', { isDefault: true, tier: 'deep', effort: 'high', handoffs: ['Coder'] });
+    const coder = agent('Coder');
     const team: Team = { agents: [lead, coder], runners: ['Claude Code'], problems: [], catalog: {}, topics: [] };
 
     const picture = teamPicture(team);
@@ -42,7 +42,7 @@ suite('The team map', () => {
     assert.match(leadBox, /<span class="hint">Deep tier · thinks at high<\/span>/);
     assert.doesNotMatch(leadBox, /Claude Code|fable|Codex/);
     assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[1].data} />), /<span class="hint">Standard tier<\/span>/);
-    assert.deepEqual([tierSaid({ tier: 'fast', effort: null }), tierSaid({ tier: null, effort: 'low' })], ['Fast tier', 'thinks at low']);
+    assert.deepEqual([tierSaid({ tier: 'fast', effort: null }), tierSaid({ tier: 'deep', effort: 'low' })], ['Fast tier', 'Deep tier · thinks at low']);
 
     // The page: no "Show fallbacks", no fallback key, and the picked agent's detail says its tier
     const bridge = { host: async () => ({ ok: true, value: {} }), peekView: (view: string) => (view === 'team' ? team : undefined), watchView: () => () => undefined, on: () => () => undefined } as unknown as Bridge;

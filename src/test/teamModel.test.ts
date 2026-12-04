@@ -37,11 +37,13 @@ suite('Team model: the global roster, and edits written back to global agent fil
     write(project('Broken'), legacyBroken);
 
     const team = buildTeam({ ...places, notOffered: (agent) => (agent === 'Coder' ? ['Last time it started, its AI tool did not offer model "opus".'] : []) });
-    assert.deepStrictEqual(team.agents.map((agent) => [agent.name, agent.source, agent.runsOn, agent.model, agent.canReset]), [
-      ['Lead', 'builtin', 'Claude Code', 'fable', false],
-      ['Coder', 'builtin_changed', 'Claude Code', 'opus', true],
-      ['Mine', 'yours', 'Cursor', null, false],
+    assert.deepStrictEqual(team.agents.map((agent) => [agent.name, agent.source, agent.canReset]), [
+      ['Lead', 'builtin', false],
+      ['Coder', 'builtin_changed', true],
+      ['Mine', 'yours', false],
     ]);
+    // The roster carries no AI tool, model or fallbacks of an agent's own
+    assert.ok(team.agents.every((agent) => !('runsOn' in agent) && !('model' in agent) && !('fallbacks' in agent)));
     assert.deepStrictEqual(team.agents[0].handoffs, ['Coder', 'Ghost']);
     // Where an agent runs is its tier: no line about an AI tool or fallback that is not set up
     assert.deepStrictEqual(team.agents[0].checks, ['May give work to "Ghost", but there is no agent of that name.']);
@@ -57,13 +59,14 @@ suite('Team model: the global roster, and edits written back to global agent fil
     assert.strictEqual(fs.readFileSync(project('Broken'), 'utf8'), legacyBroken);
   });
 
-  test('saving a global agent keeps keys Relay does not know and drops what was emptied', () => {
+  test('saving a global agent keeps keys Relay does not know, drops what was emptied, and drops its old AI tool, model and fallbacks', () => {
     const edit = ok(readAgentForEdit(places, 'Lead', 'shared'));
-    assert.deepStrictEqual([edit.exists, edit.own.model, edit.own.handoffs, edit.own.default, edit.instructions], [true, 'fable', 'Coder, Ghost', 'true', 'You lead.']);
-    ok(saveAgent(places, { name: 'Lead', scope: 'shared', values: { ...edit.own, model: 'opus', effort: '', handoffs: 'Coder', 'max-rounds': '5' }, instructions: 'You lead well.\n' }));
+    assert.deepStrictEqual([edit.exists, edit.own.model, edit.own.agent, edit.own.fallbacks, edit.own.handoffs, edit.own.default, edit.instructions], [true, undefined, undefined, undefined, 'Coder, Ghost', 'true', 'You lead.']);
+    // (even a caller that still sends them cannot write them back)
+    ok(saveAgent(places, { name: 'Lead', scope: 'shared', values: { ...edit.own, agent: 'Claude Code', model: 'opus', fallbacks: 'Codex/gpt', effort: '', tier: 'deep', handoffs: 'Coder', 'max-rounds': '5' }, instructions: 'You lead well.\n' }));
     assert.strictEqual(
       fs.readFileSync(shared('Lead'), 'utf8'),
-      '---\nname: Lead\ndescription: Plans\nicon: compass\nagent: Claude Code\nmodel: opus\nfallbacks: [Antigravity/gemini, Codex/gpt]\nhandoffs: [Coder]\nmax-rounds: 5\ndefault: true\nx-custom: keep me\n---\nYou lead well.\n',
+      '---\nname: Lead\ndescription: Plans\nicon: compass\ntier: deep\nhandoffs: [Coder]\nmax-rounds: 5\ndefault: true\nx-custom: keep me\n---\nYou lead well.\n',
     );
     assert.strictEqual(buildTeam(places).agents[0].maxRounds, 5);
   });
@@ -81,11 +84,11 @@ suite('Team model: the global roster, and edits written back to global agent fil
     assert.strictEqual(fs.readFileSync(project('Coder'), 'utf8'), legacyOverride);
 
     // Saving a global agent persists regardless of which project is open
-    ok(saveAgent(places, { name: 'GlobalExpert', scope: 'shared', values: { agent: 'Antigravity', model: 'gemini-4-argon' }, instructions: 'Shared expert.', isNew: true }));
+    ok(saveAgent(places, { name: 'GlobalExpert', scope: 'shared', values: { tier: 'fast' }, instructions: 'Shared expert.', isNew: true }));
     const otherProject = { ...places, project: path.join(dir, 'other-ws') };
     const noProject = { ...places, project: undefined };
-    assert.strictEqual(buildTeam(otherProject).agents.find((a) => a.name === 'GlobalExpert')?.model, 'gemini-4-argon');
-    assert.strictEqual(buildTeam(noProject).agents.find((a) => a.name === 'GlobalExpert')?.model, 'gemini-4-argon');
+    assert.strictEqual(buildTeam(otherProject).agents.find((a) => a.name === 'GlobalExpert')?.tier, 'fast');
+    assert.strictEqual(buildTeam(noProject).agents.find((a) => a.name === 'GlobalExpert')?.tier, 'fast');
   });
 
   test('what an agent may do is one setting: the older read-only and mode keys are read, and leave the file when it is set', () => {
@@ -98,9 +101,10 @@ suite('Team model: the global roster, and edits written back to global agent fil
     const edit = ok(readAgentForEdit(places, 'Old', 'shared'));
     assert.strictEqual(edit.own.access, 'read-only');
     ok(saveAgent(places, { name: 'Old', scope: 'shared', values: { ...edit.own, access: 'auto' }, instructions: 'Old.' }));
-    assert.strictEqual(fs.readFileSync(shared('Old'), 'utf8'), '---\nagent: Claude Code\naccess: auto\n---\nOld.\n');
+    assert.strictEqual(fs.readFileSync(shared('Old'), 'utf8'), '---\naccess: auto\n---\nOld.\n');
     ok(saveAgent(places, { name: 'Old', scope: 'shared', values: { agent: 'Claude Code', access: '' }, instructions: 'Old.' }));
-    assert.strictEqual(fs.readFileSync(shared('Old'), 'utf8'), '---\nagent: Claude Code\n---\nOld.\n');
+    assert.strictEqual(fs.readFileSync(shared('Old'), 'utf8'), '---\nname: Old\n---\nOld.\n');
+    assert.ok(buildTeam(places).agents.some((agent) => agent.name === 'Old'), 'a file emptied of every key still reads back');
     assert.match(String(saveAgent(places, { name: 'Old', scope: 'shared', values: { agent: 'Claude Code', access: 'sometimes' }, instructions: '' })), /one of: read-only, auto, asks/);
   });
 
@@ -112,7 +116,7 @@ suite('Team model: the global roster, and edits written back to global agent fil
     }
     assert.match(String(saveAgent(places, { ...fresh, name: 'Probe', values: { agent: 'Antigravity', 'max-rounds': 'lots' } })), /whole number/);
     ok(saveAgent(places, { ...fresh, name: 'Probe' }));
-    assert.strictEqual(fs.readFileSync(shared('Probe'), 'utf8'), '---\ndescription: Tests things\nagent: Antigravity\n---\nYou test.\n');
+    assert.strictEqual(fs.readFileSync(shared('Probe'), 'utf8'), '---\ndescription: Tests things\n---\nYou test.\n');
     assert.strictEqual(buildTeam(places).agents.find((agent) => agent.name === 'Probe')?.source, 'yours');
     ok(removeAgent(places, 'Probe', 'shared'));
     assert.strictEqual(fs.existsSync(shared('Probe')), false);
@@ -127,26 +131,25 @@ suite('Team model: the global roster, and edits written back to global agent fil
   test('an agent is saved with no AI tool named, and a tool that is not set up is not refused', () => {
     ok(saveAgent(places, { name: 'Tierless', scope: 'shared', values: { description: 'Runs on its tier', tier: 'deep' }, instructions: 'Tiers only.', isNew: true }));
     assert.strictEqual(fs.readFileSync(shared('Tierless'), 'utf8'), '---\ndescription: Runs on its tier\ntier: deep\n---\nTiers only.\n');
-    ok(saveAgent(places, { name: 'Mine', scope: 'shared', values: { agent: 'Cursor', effort: 'high' }, instructions: 'Mine.' }));
-    assert.match(fs.readFileSync(shared('Mine'), 'utf8'), /agent: Cursor\neffort: high/);
+    ok(saveAgent(places, { name: 'Mine', scope: 'shared', values: { effort: 'high' }, instructions: 'Mine.' }));
+    assert.match(fs.readFileSync(shared('Mine'), 'utf8'), /^effort: high$/m);
+    assert.doesNotMatch(fs.readFileSync(shared('Mine'), 'utf8'), /^agent:/m);
   });
 
   test('all agent fields and custom prompts round-trip losslessly in global scope and restart reloads', () => {
     const fullShared = {
       description: 'Leads: "complex" work #1',
       icon: 'compass',
-      agent: 'Antigravity',
-      model: 'gemini-4-carbon',
       effort: 'xhigh',
       access: 'asks',
-      fallbacks: 'Claude Code/opus, Antigravity/gemini-4-argon, Claude Code/fable',
+      tier: 'fast',
       handoffs: 'Coder',
       knowledge: 'architecture, persistence',
       'max-rounds': '12',
       default: 'true',
       'native-subagents': 'false',
     };
-    const prompt = 'Line one.\n\n## Rules\n- Keep everything.\n- Never drop fallbacks.';
+    const prompt = 'Line one.\n\n## Rules\n- Keep everything.\n- Never drop handoffs.';
     ok(saveAgent(places, { name: 'Lead', scope: 'shared', values: fullShared, instructions: prompt }));
 
     const editShared = ok(readAgentForEdit(places, 'Lead', 'shared'));
@@ -157,11 +160,9 @@ suite('Team model: the global roster, and edits written back to global agent fil
     const reloadedShared = loadAgentDefinitions([path.join(dir, 'relay', 'agents')]).definitions.get('Lead')!;
     assert.strictEqual(reloadedShared.description, 'Leads: "complex" work #1');
     assert.strictEqual(reloadedShared.icon, 'compass');
-    assert.strictEqual(reloadedShared.agent, 'Antigravity');
-    assert.strictEqual(reloadedShared.model, 'gemini-4-carbon');
     assert.strictEqual(reloadedShared.effort, 'xhigh');
     assert.strictEqual(reloadedShared.access, 'ask');
-    assert.deepStrictEqual(reloadedShared.fallbacks, ['Claude Code/opus', 'Antigravity/gemini-4-argon', 'Claude Code/fable']);
+    assert.strictEqual(reloadedShared.tier, 'fast');
     assert.deepStrictEqual(reloadedShared.handoffs, ['Coder']);
     assert.deepStrictEqual(reloadedShared.knowledge, ['architecture', 'persistence']);
     assert.strictEqual(reloadedShared.maxRounds, 12);
@@ -171,11 +172,11 @@ suite('Team model: the global roster, and edits written back to global agent fil
   });
 
   test('access aliases normalize, clearing read-only succeeds, and multi-line YAML lists survive saveAgent', () => {
-    write(shared('Researcher'), '---\nname: Researcher\nagent: Antigravity\nread-only: true\nfallbacks:\n  - Claude Code/fable\n  - Antigravity/gemini-4-argon\n---\nResearch.\n');
-    ok(saveAgent(places, { name: 'Researcher', scope: 'shared', values: { agent: 'Antigravity', access: '', fallbacks: ok(readAgentForEdit(places, 'Researcher', 'shared')).own.fallbacks }, instructions: 'Research.' }));
+    write(shared('Researcher'), '---\nname: Researcher\nagent: Antigravity\nread-only: true\nknowledge:\n  - architecture\n  - persistence\n---\nResearch.\n');
+    ok(saveAgent(places, { name: 'Researcher', scope: 'shared', values: { access: '', knowledge: ok(readAgentForEdit(places, 'Researcher', 'shared')).own.knowledge }, instructions: 'Research.' }));
     const sharedText = fs.readFileSync(shared('Researcher'), 'utf8');
-    assert.doesNotMatch(sharedText, /read-only|access:/);
-    assert.match(sharedText, /fallbacks: \[Claude Code\/fable, Antigravity\/gemini-4-argon\]/);
+    assert.doesNotMatch(sharedText, /read-only|access:|^agent:/m);
+    assert.match(sharedText, /knowledge: \[architecture, persistence\]/);
 
     write(shared('Helper'), '---\nagent: Claude Code\naccess: ask\n---\nHelp.\n');
     const helperEdit = ok(readAgentForEdit(places, 'Helper', 'shared'));
@@ -184,32 +185,21 @@ suite('Team model: the global roster, and edits written back to global agent fil
     assert.match(fs.readFileSync(shared('Helper'), 'utf8'), /^access: read-only$/m);
   });
 
-  test('bracketed fallback model IDs round-trip losslessly and named extends agents in shared scope inherit runner', () => {
-    const bracketValues = {
-      agent: 'Claude Code',
-      model: 'opus[1m]',
-      fallbacks: 'Claude Code/opus[1m], Antigravity/gemini-4-argon',
-    };
-    ok(saveAgent(places, { name: 'Lead', scope: 'shared', values: bracketValues, instructions: 'Lead.' }));
-    const edit = ok(readAgentForEdit(places, 'Lead', 'shared'));
-    assert.strictEqual(edit.own.fallbacks, 'Claude Code/opus[1m], Antigravity/gemini-4-argon');
-    const reloaded = loadAgentDefinitions([path.join(dir, 'relay', 'agents')]).definitions.get('Lead')!;
-    assert.deepStrictEqual(reloaded.fallbacks, ['Claude Code/opus[1m]', 'Antigravity/gemini-4-argon']);
-
-    write(shared('Multi'), '---\nname: Multi\nagent: Claude Code\nfallbacks:\n  - Claude Code/opus[1m]\n  - Antigravity/gemini-4-carbon\n---\nMulti.\n');
+  test('an old file\'s AI tool, model and bracketed fallbacks leave it on save, and named extends agents in shared scope still inherit', () => {
+    write(shared('Multi'), '---\nname: Multi\nagent: Claude Code\nmodel: opus[1m]\nfallbacks:\n  - Claude Code/opus[1m]\n  - Antigravity/gemini-4-carbon\neffort: high\n---\nMulti.\n');
     const multiEdit = ok(readAgentForEdit(places, 'Multi', 'shared'));
-    assert.strictEqual(multiEdit.own.fallbacks, 'Claude Code/opus[1m], Antigravity/gemini-4-carbon');
+    assert.deepStrictEqual(multiEdit.own, { effort: 'high' });
     ok(saveAgent(places, { name: 'Multi', scope: 'shared', values: multiEdit.own, instructions: 'Multi.' }));
-    assert.deepStrictEqual(loadAgentDefinitions([path.join(dir, 'relay', 'agents')]).definitions.get('Multi')?.fallbacks, ['Claude Code/opus[1m]', 'Antigravity/gemini-4-carbon']);
+    assert.strictEqual(fs.readFileSync(shared('Multi'), 'utf8'), '---\nname: Multi\neffort: high\n---\nMulti.\n');
 
     write(shared('Reviewer'), '---\nname: Reviewer\nagent: Antigravity\nread-only: true\n---\nReview.\n');
     write(shared('Quant-Reviewer'), '---\nname: Quant-Reviewer\nextends: Reviewer\nmodel: gemini-4-carbon\n---\nCheck math.\n');
     const quantEdit = ok(readAgentForEdit(places, 'Quant-Reviewer', 'shared'));
     assert.strictEqual(quantEdit.own.agent, undefined);
-    ok(saveAgent(places, { name: 'Quant-Reviewer', scope: 'shared', values: { ...quantEdit.own, model: 'gemini-4-argon' }, instructions: 'Check math carefully.' }));
+    ok(saveAgent(places, { name: 'Quant-Reviewer', scope: 'shared', values: { ...quantEdit.own, tier: 'deep' }, instructions: 'Check math carefully.' }));
+    assert.doesNotMatch(fs.readFileSync(shared('Quant-Reviewer'), 'utf8'), /^model:/m);
     const quant = loadAgentDefinitions([path.join(dir, 'relay', 'agents')]).definitions.get('Quant-Reviewer')!;
-    assert.strictEqual(quant.agent, 'Antigravity');
-    assert.strictEqual(quant.model, 'gemini-4-argon');
+    assert.strictEqual(quant.tier, 'deep');
     assert.strictEqual(quant.readOnly, true);
     assert.strictEqual(quant.instructions, 'Review.\n\nCheck math carefully.');
   });

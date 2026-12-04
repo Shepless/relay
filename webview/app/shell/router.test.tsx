@@ -518,8 +518,8 @@ function createShellBridge(opts: { projectId?: string; drafts?: Record<string, s
       runners: ['Claude Code'],
       topics: [],
       agents: [
-        { name: 'Lead', runsOn: 'Claude Code', model: 'fable', description: 'Coordinator', icon: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: 'auto', isDefault: true, nativeSubagents: true, source: 'builtin', canReset: false, checks: [] },
-        { name: 'Coder', runsOn: 'Claude Code', model: 'fable', description: 'Builder', icon: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: 'auto', isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [] },
+        { name: 'Lead', description: 'Coordinator', icon: null, effort: null, mode: null, tier: 'deep', handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: 'auto', isDefault: true, nativeSubagents: true, source: 'builtin', canReset: false, checks: [] },
+        { name: 'Coder', description: 'Builder', icon: null, effort: null, mode: null, tier: 'standard', handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: 'auto', isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [] },
       ],
       catalog: {},
     },
@@ -609,8 +609,8 @@ function createShellBridge(opts: { projectId?: string; drafts?: Record<string, s
           value: {
             runners: ['Claude Code'],
             agents: [
-              { name: 'Lead', runsOn: 'Claude Code', model: null, fallbacks: [] },
-              { name: 'Coder', runsOn: 'Claude Code', model: null, fallbacks: [] },
+              { name: 'Lead' },
+              { name: 'Coder' },
             ],
             catalog: {},
           },
@@ -1300,7 +1300,7 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
             } else if (inner.name === 'host.run.get') {
               reply({ recipe: null, problem: null, targets: [], backups: [], run: { target: 'main', state: 'stopped', url: null, reason: null, copied: false } });
             } else if (inner.name === 'host.team.get') {
-              reply({ runners: ['Claude Code'], agents: [{ name: 'Lead', runsOn: 'Claude Code', model: null, fallbacks: [] }], catalog: {} });
+              reply({ runners: ['Claude Code'], agents: [{ name: 'Lead' }], catalog: {} });
             } else if (inner.name === 'agents.list') {
               reply([{ name: 'Lead', icon: 'compass', isDefault: true, plain: false, runsOn: 'Claude Code', model: null, fallbacks: [] }]);
             } else {

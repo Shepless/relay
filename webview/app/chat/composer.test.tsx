@@ -483,7 +483,7 @@ function createBridgeHarness(opts: HarnessOptions = {}) {
           respond([{ name: 'Lead', icon: 'compass', isDefault: true, plain: false, runsOn: 'Claude Code', model: null, fallbacks: [] }]);
           break;
         case 'host.team.get':
-          respond({ runners: ['Claude Code'], agents: [{ name: 'Lead', runsOn: 'Claude Code', model: null, fallbacks: [] }], catalog: {} });
+          respond({ runners: ['Claude Code'], agents: [{ name: 'Lead' }], catalog: {} });
           break;
         case 'host.said.get':
           respond({ messages: [] });
@@ -896,8 +896,7 @@ suite('Preserving unsent chat drafts across navigation', () => {
 
 suite("A chat's AI tool picker", () => {
   test('offers the tool the chat is on, then every other tool set up, from the runners alone: no agent model or fallback is read or named', () => {
-    // (the agent still carries an old model and fallbacks: they decide nothing and are never offered)
-    const team = { runners: ['Claude Code', 'Antigravity', 'Codex'], agents: [{ name: 'Lead', runsOn: 'Codex', model: 'fable', fallbacks: ['Antigravity/gemini-4-neon'] }] };
+    const team = { runners: ['Claude Code', 'Antigravity', 'Codex'], agents: [{ name: 'Lead' }] };
     assert.deepEqual(toolChoices(team, 'Lead', 'Claude Code'), {
       current: 'Claude Code',
       choices: [

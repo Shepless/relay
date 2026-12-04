@@ -22,23 +22,25 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
     ],
   };
 
-  test('each subscription carries its command, agents at work, usage, models and the agents on it', () => {
+  test('each subscription carries its command, agents at work, usage and models, and no per-agent tool list', () => {
     assert.deepStrictEqual(
-      buildSubscriptions(facts).map((sub) => [sub.name, sub.kind, sub.command, sub.working, sub.usageSupported, sub.limits.map((row) => row.label), sub.models.map((model) => model.id), sub.agents, sub.fallbacks]),
+      buildSubscriptions(facts).map((sub) => [sub.name, sub.kind, sub.command, sub.working, sub.usageSupported, sub.limits.map((row) => row.label), sub.models.map((model) => model.id)]),
       [
-        ['Claude Code', 'claude', 'npx @agentclientprotocol/claude-agent-acp@latest', 2, true, ['Current session'], ['fable', 'opus'], ['Lead'], ['Reviewer']],
-        ['Antigravity', 'antigravity', 'agy acp', 0, true, ['Weekly limit'], [], ['Reviewer'], ['Lead']],
-        ['Mine', 'generic', 'my-agent', 0, false, [], [], [], []],
+        ['Claude Code', 'claude', 'npx @agentclientprotocol/claude-agent-acp@latest', 2, true, ['Current session'], ['fable', 'opus']],
+        ['Antigravity', 'antigravity', 'agy acp', 0, true, ['Weekly limit'], []],
+        ['Mine', 'generic', 'my-agent', 0, false, [], []],
       ],
     );
+    // Where an agent runs is its tier's pool: a subscription no longer lists agents or fallbacks of its own
+    assert.ok(buildSubscriptions(facts).every((sub) => !('agents' in sub) && !('fallbacks' in sub)));
   });
 
-  test('each subscription names the tiers whose pool uses it, fastest first, and still lists its agents and fallbacks', () => {
+  test('each subscription names the tiers whose pool uses it, fastest first', () => {
     const pools = { ...facts, tierPools: { fast: ['Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'], standard: ['Claude Code/opus'], deep: ['Claude Code/fable', 'Antigravity/gemini-4-argon', 'Gone/x'] } };
-    assert.deepStrictEqual(buildSubscriptions(pools).map((sub) => [sub.name, sub.tiers, sub.agents, sub.fallbacks]), [
-      ['Claude Code', ['fast', 'standard', 'deep'], ['Lead'], ['Reviewer']],
-      ['Antigravity', ['fast', 'deep'], ['Reviewer'], ['Lead']],
-      ['Mine', [], [], []],
+    assert.deepStrictEqual(buildSubscriptions(pools).map((sub) => [sub.name, sub.tiers]), [
+      ['Claude Code', ['fast', 'standard', 'deep']],
+      ['Antigravity', ['fast', 'deep']],
+      ['Mine', []],
     ]);
     // No tier set up: no tier uses any tool
     assert.deepStrictEqual(buildSubscriptions(facts).map((sub) => sub.tiers), [[], [], []]);

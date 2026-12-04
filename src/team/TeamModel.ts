@@ -54,11 +54,8 @@ export function buildTeam(places: TeamPlaces): Team {
       name: definition.name,
       description: definition.description ?? null,
       icon: definition.icon ?? null,
-      runsOn: definition.agent,
-      model: definition.model ?? null,
       effort: definition.effort ?? null,
       mode: definition.mode ?? null,
-      fallbacks: definition.fallbacks,
       // (where it runs is the tier's pool, never its own AI tool: one rule, `defaultTierOf`)
       tier: defaultTierOf(definition),
       handoffs: definition.handoffs,
@@ -111,7 +108,9 @@ function rawFiles(dir: string | undefined): (RawAgentFile & { name: string })[] 
   });
 }
 
-const LISTS = new Set(['fallbacks', 'handoffs', 'knowledge']);
+const LISTS = new Set(['handoffs', 'knowledge']);
+/** The keys an agent file no longer needs: where it runs is its tier's pool. */
+const DEAD_KEYS = ['agent', 'model', 'fallbacks'];
 const ownText = (raw: RawAgentFile | undefined): Record<string, string> => ({
   // (a file that still says `read-only: true` is shown as the level it means)
   ...(raw && !unquote(raw.meta.access ?? '') && /^(true|yes|on)$/i.test(unquote(raw.meta['read-only'] ?? '')) ? { access: 'read-only' } : {}),
@@ -206,6 +205,10 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
     const value = values[key] ?? '';
     meta[key] = LISTS.has(key) ? parseList(value) : value;
   }
+  // (an agent runs on its tier alone: the AI tool, model and fallbacks it once named leave its file on save)
+  for (const key of DEAD_KEYS) {
+    delete meta[key];
+  }
   if (values.access) {
     const level = ACCESS_WORDS[values.access.toLowerCase()];
     if (!level) {
@@ -227,6 +230,10 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
     if (!AGENT_FILE_KEYS.includes(key) && !(found.raw && key in found.raw.meta)) {
       delete meta[key];
     }
+  }
+  // (a file with nothing left in its front matter could not be read back: it names its agent then)
+  if (!Object.values(meta).some((value) => (Array.isArray(value) ? value.some((item) => item.trim()) : !!value?.trim()))) {
+    meta.name = name;
   }
   try {
     const dir = nodePath.dirname(found.path);

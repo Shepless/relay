@@ -456,7 +456,7 @@ export function makeShellTestBridge(extra: { plan?: Plan; dashboard?: Partial<Da
         return { ok: true, value: { file: params?.path ?? 'a.ts', src: 'const x = 1;', pdfWorker: '' } };
       }
       if (name === 'host.team.get') {
-        return { ok: true, value: { runners: ['Claude Code'], agents: [{ name: 'Lead', runsOn: 'Claude Code', model: null, fallbacks: [] }], catalog: {} } };
+        return { ok: true, value: { runners: ['Claude Code'], agents: [{ name: 'Lead' }], catalog: {} } };
       }
       if (name === 'host.app.get') {
         return { ok: true, value: { startAtLogin: true, notify: true, newCore: true } };

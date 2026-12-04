@@ -301,9 +301,9 @@ suite('Lead managing a project, at work', function () {
     const reset = await call('agent_reset', { name: 'Coder' });
     assert.equal(reset.isError, false, reset.text);
     assert.equal(card().payload.title, 'Put Coder back to the file Relay ships? Your changes to it are lost.');
-    assert.match(fs.readFileSync(path.join(home, 'agents', 'Coder.agent.md'), 'utf8'), /gemini-4-argon/, 'nothing until the click');
+    assert.match(fs.readFileSync(path.join(home, 'agents', 'Coder.agent.md'), 'utf8'), /^tier: deep$/m, 'nothing until the click');
     click('Reset it');
-    await waitFor('the reset', () => !/gemini-4-argon, Claude Code\/opus\]/.test(fs.readFileSync(path.join(home, 'agents', 'Coder.agent.md'), 'utf8')));
+    await waitFor('the reset', () => !/^tier: deep$/m.test(fs.readFileSync(path.join(home, 'agents', 'Coder.agent.md'), 'utf8')));
     assert.equal(fs.readFileSync(path.join(home, 'agents', 'Coder.agent.md'), 'utf8'), fs.readFileSync(path.join(ROOT, 'resources', 'team-defaults', 'Coder.agent.md'), 'utf8'));
   });
 

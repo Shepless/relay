@@ -173,7 +173,7 @@ suite('The built-in team', () => {
     assert.deepEqual(buildTeam({ relay, project, runners: ['Claude Code'], builtins: [] }).agents[0].checks, ['May give work to "Ghost", but there is no agent of that name.']);
   });
 
-  test('upgrades and restarts preserve every user frontmatter edit (model, fallbacks, effort, access, handoffs, knowledge, max-rounds, native-subagents, default) and custom prompts', () => {
+  test('upgrades and restarts preserve every user frontmatter edit (tier, effort, access, handoffs, knowledge, max-rounds, native-subagents, default) and custom prompts', () => {
     const customRes = path.join(tmp, 'resources');
     const defaults = path.join(customRes, 'team-defaults');
     fs.mkdirSync(defaults, { recursive: true });
@@ -194,11 +194,9 @@ suite('The built-in team', () => {
       values: {
         description: 'Custom lead',
         icon: 'star',
-        agent: 'Antigravity',
-        model: 'gemini-4-carbon',
+        tier: 'fast',
         effort: 'high',
         access: 'auto',
-        fallbacks: 'Claude Code/opus, Antigravity/gemini-4-hydrogen',
         handoffs: 'Coder, Researcher',
         knowledge: 'arch, ops',
         'max-rounds': '7',
@@ -208,21 +206,23 @@ suite('The built-in team', () => {
       instructions: 'Shipped Lead v1 instructions.',
     });
     assert.notStrictEqual(typeof savedLead, 'string', String(savedLead));
+    // (the AI tool, model and fallbacks it shipped with leave the file: its tier alone says where it runs)
+    assert.doesNotMatch(fs.readFileSync(path.join(agents(), 'Lead.agent.md'), 'utf8'), /^(agent|model|fallbacks):/m);
 
-    // User clears Researcher's read-only access ("Relay's usual") and changes model
+    // User clears Researcher's read-only access ("Relay's usual") and sets its tier
     const savedResearcher = saveAgent(places, {
       name: 'Researcher',
       scope: 'shared',
-      values: { agent: 'Antigravity', model: 'gemini-4-argon', access: '', 'native-subagents': 'false' },
+      values: { tier: 'deep', access: '', 'native-subagents': 'false' },
       instructions: 'Shipped Researcher v1 instructions.',
     });
     assert.notStrictEqual(typeof savedResearcher, 'string', String(savedResearcher));
 
-    // User customizes Coder's prompt AND model
+    // User customizes Coder's prompt AND effort
     const savedCoder = saveAgent(places, {
       name: 'Coder',
       scope: 'shared',
-      values: { agent: 'Claude Code', model: 'fable', effort: 'high' },
+      values: { effort: 'high' },
       instructions: 'My custom Coder prompt.',
     });
     assert.notStrictEqual(typeof savedCoder, 'string', String(savedCoder));
@@ -248,11 +248,9 @@ suite('The built-in team', () => {
     const lead = defs.get('Lead')!;
     assert.equal(lead.description, 'Custom lead');
     assert.equal(lead.icon, 'star');
-    assert.equal(lead.agent, 'Antigravity');
-    assert.equal(lead.model, 'gemini-4-carbon');
+    assert.equal(lead.tier, 'fast');
     assert.equal(lead.effort, 'high');
     assert.equal(lead.access, 'auto');
-    assert.deepEqual(lead.fallbacks, ['Claude Code/opus', 'Antigravity/gemini-4-hydrogen']);
     assert.deepEqual(lead.handoffs, ['Coder', 'Researcher']);
     assert.deepEqual(lead.knowledge, ['arch', 'ops']);
     assert.equal(lead.maxRounds, 7);
@@ -260,16 +258,15 @@ suite('The built-in team', () => {
     assert.equal(lead.nativeSubagents, true);
     assert.equal(lead.instructions, 'Shipped Lead v2 instructions.');
 
-    // Researcher kept cleared access and custom model, and got v2 instructions
+    // Researcher kept cleared access and its tier, and got v2 instructions
     const researcher = defs.get('Researcher')!;
-    assert.equal(researcher.model, 'gemini-4-argon');
+    assert.equal(researcher.tier, 'deep');
     assert.equal(researcher.access, undefined);
     assert.equal(researcher.readOnly, false);
     assert.equal(researcher.instructions, 'Shipped Researcher v2 instructions.');
 
     // Coder kept BOTH custom prompt and custom frontmatter
     const coder = defs.get('Coder')!;
-    assert.equal(coder.model, 'fable');
     assert.equal(coder.effort, 'high');
     assert.equal(coder.instructions, 'My custom Coder prompt.');
   });

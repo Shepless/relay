@@ -273,7 +273,7 @@ suite('Git: what Relay did with git', () => {
 
 suite('The redesign: the subscriptions drawer', () => {
   const sub = (name: string, limits: { label: string; usedPercent: number; status?: string }[], more: Record<string, unknown> = {}) =>
-    ({ name, kind: 'claude', command: name.toLowerCase(), account: { label: null, email: null, plan: 'Max' }, working: 0, limits: limits.map((row) => ({ runnerKind: 'claude', resetsAt: null, status: null, updatedAt: 1_000, ...row })), usageSupported: true, models: [], modelsState: 'unknown', version: { kind: 'own', current: null, available: null, trying: null, note: null }, agents: ['Lead'], ...more }) as never;
+    ({ name, kind: 'claude', command: name.toLowerCase(), account: { label: null, email: null, plan: 'Max' }, working: 0, limits: limits.map((row) => ({ runnerKind: 'claude', resetsAt: null, status: null, updatedAt: 1_000, ...row })), usageSupported: true, models: [], modelsState: 'unknown', version: { kind: 'own', current: null, available: null, trying: null, note: null }, ...more }) as never;
   const actions = new Proxy({}, { get: () => () => undefined }) as never;
   const noop = () => undefined;
 
@@ -294,7 +294,7 @@ suite('The redesign: the subscriptions drawer', () => {
   });
 
   test('a subscription\'s page: how it stands, every allowance, the tiers that use it (not a list of agents); no empty parts; a limit used up is a problem, and said', () => {
-    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2, fallbacks: ['Coder'], tiers: ['fast', 'deep'], models: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `m${n}`, label: `Model ${n}` })) })} now={61_000} reading={false} actions={actions} />);
+    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2, tiers: ['fast', 'deep'], models: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `m${n}`, label: `Model ${n}` })) })} now={61_000} reading={false} actions={actions} />);
     // (signed in: Sign in is under More; Read usage again is plain, and there is no other way to read it again)
     assert.match(page, /^<h1 class="k-page-title">Claude Code<\/h1>.*>Sign in<\/button>.*>Remove<\/button>.*<button type="button" class="k-btn"[^>]*>.*Read usage again<\/button>/);
     assert.match(page, /<span class="k-chip k-chip-needs k-chip-lg">Nearly used up<\/span><span class="k-hint">Read 1 min ago<\/span>.*<p class="k-lede">Max plan<\/p>/);

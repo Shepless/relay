@@ -248,7 +248,7 @@ suite('The full layout: chats, agents and knowledge', () => {
   });
 
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {
-    const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'gemini-4-neon', tier: 'deep' }, { name: 'Coder', description: null, runsOn: 'Claude Code', model: 'fable', tier: 'standard' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity', model: null, tier: null }] as never;
+    const agents = [{ name: 'Lead', description: 'Plans the work', tier: 'deep' }, { name: 'Coder', description: null, tier: 'standard' }, { name: 'Critic', description: 'Reviews', tier: null }] as never;
     const catalog = { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }], efforts: [], modes: [] }, Antigravity: { models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }], efforts: [], modes: [] } };
     const live = dashboard({ now: [work('s1', 'Lead', 'working', [{ agent: 'Coder', state: 'working', children: [] }])] });
     const html = renderToStaticMarkup(<AgentList agents={agents} catalog={catalog} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);

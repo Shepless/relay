@@ -4,7 +4,7 @@ import { usageRowSchema } from './usage';
 
 /**
  * A subscription: one AI tool Relay can run agents on (an entry of `relay.agents`), with what is
- * known about it: its usage, its models, and who runs on it.
+ * known about it: its usage, its models, and the tiers that use it.
  */
 export const subscriptionSchema = z.object({
   name: z.string(),
@@ -37,10 +37,6 @@ export const subscriptionSchema = z.object({
     /** What the last update did, in plain words, and the version to go back to if it can be undone. */
     note: z.object({ text: z.string(), bad: z.boolean(), undo: z.string().nullable() }).nullable(),
   }),
-  /** The agents that run on it. */
-  agents: z.array(z.string()),
-  /** The agents that run on another tool and fall back to this one when theirs runs out. */
-  fallbacks: z.array(z.string()).optional(),
   /** The global model tiers whose pool names this tool (`relay.modelTiers`), fastest first. */
   tiers: z.array(z.enum(MODEL_TIERS)).optional(),
 });

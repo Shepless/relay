@@ -274,13 +274,10 @@ function buildTeamAgent(name: string, values: Record<string, string>, existing: 
     name,
     description: value('description') || null,
     icon: value('icon') || null,
-    // (the contract still carries what it once ran on; the form no longer reads or writes it)
-    runsOn: existing?.runsOn ?? '',
-    model: existing?.model ?? null,
     effort: value('effort') || null,
     mode: existing?.mode ?? null,
-    fallbacks: existing?.fallbacks ?? [],
-    tier: tierWordOf(value('tier')) ?? existing?.tier ?? null,
+    // (a placeholder shown until the real team arrives: the server's `defaultTierOf` stays the one rule)
+    tier: tierWordOf(value('tier')) ?? existing?.tier ?? 'standard',
     handoffs: list(value('handoffs')).filter((entry) => entry !== name),
     knowledge: list(value('knowledge')),
     maxRounds: Math.max(1, Number.parseInt(value('max-rounds'), 10) || 3),
@@ -301,6 +298,27 @@ export function applySaveToTeam(team: Team, opts: { name: string; values: Record
   const agents = sortAgents(existing ? team.agents.map((candidate) => (candidate.name === opts.name ? updated : candidate)) : [...team.agents, updated]);
   return { ...team, agents };
 }
+
+/**
+ * Whether the real team shows a save: its tier is compared only when the form picked one, never against
+ * the placeholder (with none picked, the server's `defaultTierOf` decides).
+ */
+export const saveShown = (trimmed: string, expected: TeamAgent | undefined, picked: TierChoice | null) => (real: Team) => {
+  const actual = real.agents.find((candidate) => candidate.name === trimmed);
+  if (!actual || !expected) {
+    return false;
+  }
+  return (
+    actual.effort === expected.effort &&
+    actual.description === expected.description &&
+    actual.icon === expected.icon &&
+    actual.isDefault === expected.isDefault &&
+    actual.access === expected.access &&
+    actual.maxRounds === expected.maxRounds &&
+    actual.nativeSubagents === expected.nativeSubagents &&
+    (!picked || actual.tier === picked)
+  );
+};
 
 /** Applies a global agent removal onto the cached `team` view immediately. */
 export function applyRemoveFromTeam(team: Team, opts: { name: string }): Team {
@@ -364,22 +382,6 @@ export function AgentEditor({ bridge, agentName, start = 'edit', onChat }: { bri
     return feedback.tell(answer, done, 'Relay could not do that.');
   };
   const ready = isNew || !!edit;
-  const saveShown = (trimmed: string, expected: TeamAgent | undefined) => (real: Team) => {
-    const actual = real.agents.find((candidate) => candidate.name === trimmed);
-    if (!actual || !expected) {
-      return false;
-    }
-    return (
-      actual.effort === expected.effort &&
-      actual.description === expected.description &&
-      actual.icon === expected.icon &&
-      actual.isDefault === expected.isDefault &&
-      actual.access === expected.access &&
-      actual.maxRounds === expected.maxRounds &&
-      actual.nativeSubagents === expected.nativeSubagents &&
-      (!expected.tier || actual.tier === expected.tier)
-    );
-  };
   const save = async () => {
     if (busyRef.current || !ready) {
       return;
@@ -389,7 +391,7 @@ export function AgentEditor({ bridge, agentName, start = 'edit', onChat }: { bri
     setBusy(true);
     let ok = false;
     const expectedAgent = applySaveToTeam(team, { name: trimmed, values }).agents.find((candidate) => candidate.name === trimmed);
-    const layer = bridge.layer?.('team', (current: Team) => applySaveToTeam(current, { name: trimmed, values }), saveShown(trimmed, expectedAgent));
+    const layer = bridge.layer?.('team', (current: Team) => applySaveToTeam(current, { name: trimmed, values }), saveShown(trimmed, expectedAgent, tierWordOf(values.tier)));
     try {
       const answer = await bridge.host('host.team.save', { name: trimmed, scope: 'shared', values, instructions, isNew });
       ok = said(answer, 'Saved. New chats use it; chats that are already open keep what they started with.');
